@@ -15,7 +15,7 @@ component Stillwater
     monthly      = store(ios="stillwater.pro.monthly",      android="pro:monthly"),
     annual_offer = store(ios="stillwater.pro.yearly.offer", android="pro:yearly-offer"))
 
-  state plan = annual
+  state plan = annual  persist
   state offer_due = false
   state ready = false
   state offer_ahead = false
