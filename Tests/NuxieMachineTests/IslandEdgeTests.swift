@@ -46,7 +46,7 @@ final class IslandEdgeTests: XCTestCase {
             XCTAssertEqual(read.text, "")
             XCTAssertNil(read.placeholder)
             XCTAssertFalse(read.look.obscured)
-            XCTAssertEqual(read.look.maxCharacters, 0)
+            XCTAssertEqual(read.look.maxCharacters, 20, "the fixture's maxlength=20")
             XCTAssertFalse(read.look.disabled)
             XCTAssertFalse(read.look.hasPlaceholder)
             try await run.close()
