@@ -300,7 +300,9 @@ package final class NuxieMachineSession {
     }
 
     /// The artboard the presentation `shown` is drawn in, by its position
-    /// among the records' artboards.
+    /// among the records' artboards: the records' page, the same for every
+    /// presentation. The presentation's component is the page's row keyed
+    /// by its instance, which its driver's first round mounts.
     package func sceneArtboard(for shown: NuxieMachineShown) throws -> Int {
         var artboard = 0
         try NuxieMachineError.check(nux_machine_scene_artboard(handle, shown.journey, shown.instance, &artboard))
@@ -384,6 +386,8 @@ package final class NuxieMachineSession {
         calls.mount_row = unsafeBitCast(writers.mountRow, to: type(of: calls.mount_row))
         calls.remove_row = unsafeBitCast(writers.removeRow, to: type(of: calls.remove_row))
         calls.move_row = unsafeBitCast(writers.moveRow, to: type(of: calls.move_row))
+        calls.mount_row_from = unsafeBitCast(
+            writers.mountRowFrom, to: type(of: calls.mount_row_from))
         var driver = NuxMachinePlayerDriver()
         try NuxieMachineError.check(nux_machine_scene_driver(handle, shown.journey, shown.instance, &calls, &driver))
         guard let drive = unsafeBitCast(driver.drive, to: UnsafeRawPointer?.self) else {

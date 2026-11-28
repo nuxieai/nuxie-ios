@@ -969,7 +969,8 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
     }
 
     /// A fit-content sheet takes the content's height as the engine
-    /// measures it after a frame; a height the engine cannot give leaves it.
+    /// measures it after a frame; no height, or one that is not a number,
+    /// leaves it.
     @MainActor
     func testAFitContentSheetTakesTheMeasuredHeight() throws {
         let loop = try Self.loop()
