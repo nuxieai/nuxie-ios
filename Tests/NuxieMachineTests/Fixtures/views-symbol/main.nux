@@ -1,0 +1,27 @@
+component Icons
+  entry
+    on event "opened"
+    do open
+
+  routes
+    icons  Marks(close=close)  cover
+
+  action open
+    go(icons)
+
+  action close
+    dismiss("closed")
+    exit
+
+component Marks
+  props
+    close: action
+
+  view
+    column width=100% height=100% padding=20 gap=20 align-items=flex-start background-color=#0d1214
+      symbol "close" color=#e8483c label="Dismiss"
+      symbol "close" width=48 color=#e8483c label="Dismiss, large"
+      symbol "heroicons:heart-solid" color=#30a848 label="Liked"
+      text "Quiet hours begin at nine" font-size=17 color=#eef3f1
+      button id="close" press=close
+        text "Close" font-size=16 color=#eef3f1

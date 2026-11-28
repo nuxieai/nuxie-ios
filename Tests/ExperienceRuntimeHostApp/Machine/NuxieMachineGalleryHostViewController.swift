@@ -140,7 +140,8 @@ enum NuxieMachineGalleryFixture {
         return NuxieMachinePlanSource(
             files: [NuxieMachineSourceFile(path: "main.nux",
                                            text: main.replacingOccurrences(of: coverRoute, with: sheetRoute))],
-            assets: try NuxieMachineFolder(named: folder, in: bundle).assets(), root: "main", app: "app",
+            assets: try NuxieMachineFolder(named: folder, in: bundle).assets(),
+            drawings: try NuxieMachineFolder(named: folder, in: bundle).drawings(), root: "main", app: "app",
             experience: "gallery", version: 1)
     }
 }

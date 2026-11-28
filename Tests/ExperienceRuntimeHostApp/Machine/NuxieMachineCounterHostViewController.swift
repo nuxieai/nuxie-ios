@@ -137,8 +137,9 @@ enum NuxieMachineCounterFixture {
         let files = try ["main.nux", "counter.nux"].map {
             NuxieMachineSourceFile(path: $0, text: String(decoding: try data($0), as: UTF8.self))
         }
-        let assets = try NuxieMachineFolder(named: folder, in: bundle).assets()
-        return NuxieMachinePlanSource(files: files, assets: assets, root: provenance.plan.root,
+        let found = try NuxieMachineFolder(named: folder, in: bundle)
+        return NuxieMachinePlanSource(files: files, assets: try found.assets(), drawings: try found.drawings(),
+                                      root: provenance.plan.root,
                                       app: provenance.plan.app, experience: provenance.plan.experience,
                                       version: provenance.plan.version)
     }

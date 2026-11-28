@@ -2,10 +2,11 @@ import Foundation
 import NuxieMachine
 
 /// An Experience's folder as the host app bundles it: the rows of the
-/// files in it that are not `.nux` sources, and a byte source over it.
-/// The rows are facts the host reads from the files themselves, never
-/// their bytes: each file's path inside the folder, its kind by its name,
-/// its size in bytes, and a PNG's size in pixels from its header.
+/// files in it that are not `.nux` sources, the drawings its `symbols`
+/// folder carries, and a byte source over it. The rows are facts the host
+/// reads from the files themselves, never their bytes: each file's path
+/// inside the folder, its kind by its name, its size in bytes, and a PNG's
+/// size in pixels from its header.
 struct NuxieMachineFolder {
     struct Missing: Error, CustomStringConvertible {
         let name: String
@@ -24,10 +25,20 @@ struct NuxieMachineFolder {
         NuxieMachineFolderByteSource(folder: url)
     }
 
+    /// The icons the folder's `symbol`s may name: each line of its
+    /// `symbols/<set>.tsv` files, in the `nux` tool's own form
+    /// ([`NuxieMachineDrawing.drawings(inFolder:)`]). None when it has no
+    /// `symbols` folder.
+    func drawings() throws -> [NuxieMachineDrawing] {
+        try NuxieMachineDrawing.drawings(inFolder: url)
+    }
+
     /// Every file under the folder, in the folders under it too, that is
     /// not a `.nux` file, by its path inside the folder with `/` between
     /// its parts, in the order of those paths. A symbolic link is passed
-    /// over, so nothing outside the folder is listed.
+    /// over, so nothing outside the folder is listed, and so are the
+    /// drawings' files under `symbols/`, which are drawings handed in, not
+    /// files a view shows.
     func assets() throws -> [NuxieMachineAsset] {
         let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
         let base = url.resolvingSymlinksInPath().standardizedFileURL.pathComponents
@@ -42,6 +53,7 @@ struct NuxieMachineFolder {
             let parts = file.resolvingSymlinksInPath().standardizedFileURL.pathComponents
             guard parts.starts(with: base) else { continue }
             let path = parts.dropFirst(base.count).joined(separator: "/")
+            guard !path.hasPrefix(NuxieMachineDrawing.symbolsFolder + "/") else { continue }
             rows.append(NuxieMachineAsset(path: path, kind: try Self.kind(of: file),
                                           byteCount: UInt64(values.fileSize ?? 0)))
         }
