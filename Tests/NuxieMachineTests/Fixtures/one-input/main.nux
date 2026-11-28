@@ -1,0 +1,33 @@
+component Typing
+  platforms ios android
+
+  state name = ""
+  state edits = 0
+  state sent = 0
+
+  entry
+    on event "opened"
+    do open
+
+  routes
+    home  Home(name=name, rename=rename, send=send_it)  cover
+
+  action open
+    go(home)
+
+  action rename(text: string)
+    name = text
+    edits = edits + 1
+
+  action send_it
+    sent = sent + 1
+
+component Home
+  props
+    name: string
+    rename: action(string)
+    send: action
+
+  view
+    column width=100% height=100% padding="120 0 0 20" align-items=flex-start
+      input id="name" value=name change=rename submit=send label="Name" width=280 height=44 padding=12

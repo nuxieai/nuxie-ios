@@ -397,6 +397,55 @@ package final class NuxieMachineSession {
                                        release: unsafeBitCast(driver.release, to: UnsafeRawPointer?.self))
     }
 
+    // MARK: Islands
+
+    /// How many islands the presentation `shown` has, as the session holds
+    /// them (`nux_machine.h`, ISLANDS): one per `input` it shows.
+    package func islandCount(for shown: NuxieMachineShown) throws -> Int {
+        var count = 0
+        try NuxieMachineError.check(nux_machine_scene_island_count(handle, shown.journey, shown.instance, &count))
+        return count
+    }
+
+    /// The island at `index` of the presentation `shown`. Its addresses are
+    /// copied out at once, since the session lends them only until its next
+    /// call that steps or reports.
+    package func island(at index: Int, for shown: NuxieMachineShown) throws -> NuxieMachineIsland {
+        var island = NuxMachineIsland()
+        island.struct_size = UInt32(MemoryLayout<NuxMachineIsland>.size)
+        try NuxieMachineError.check(nux_machine_scene_island(handle, shown.journey, shown.instance, index, &island))
+        guard let kind = NuxieMachineFieldKind(rawValue: island.kind) else {
+            throw NuxieMachineError.unknownAnswer(island.kind)
+        }
+        let box = try NuxieMachineSceneObjects.copy(island.box)
+        func object(_ localID: UInt32) -> NuxieNativeSceneObject {
+            NuxieNativeSceneObject(localID: Int(localID), path: box.path, rowKeys: box.rowKeys)
+        }
+        return NuxieMachineIsland(box: box, field: object(island.field),
+                                  placeholder: island.has_placeholder == 1 ? object(island.placeholder) : nil,
+                                  kind: kind)
+    }
+
+    /// Hands the person's edit, or Return, in the field over an island to
+    /// the machine. What it writes lands in the presentation's next round.
+    package func control(_ edit: NuxieMachineControl, field: NuxieNativeSceneObject, for shown: NuxieMachineShown,
+                         now: Int64) throws -> [NuxieMachineRow] {
+        let status: UInt32 = NuxieMachineSceneObjects.lend(field) { object in
+            switch edit {
+            case .change(let text):
+                let bytes = Array(text.utf8)
+                return bytes.withUnsafeBufferPointer { bytes in
+                    nux_machine_control(handle, shown.journey, shown.instance, object,
+                                        UInt32(NUX_MACHINE_CONTROL_CHANGE), bytes.baseAddress, bytes.count, now)
+                }
+            case .submit:
+                return nux_machine_control(handle, shown.journey, shown.instance, object,
+                                           UInt32(NUX_MACHINE_CONTROL_SUBMIT), nil, 0, now)
+            }
+        }
+        return try delivered(status)
+    }
+
     // MARK: Rows
 
     /// The rows of a call that delivered something. A call that ended the
@@ -867,6 +916,95 @@ extension NuxieMachineAsset {
     }
 }
 
+/// One `input` a phone host may draw as the platform's own field
+/// (`NuxMachineIsland`), its addresses copied out of the session: `box` is
+/// the object to place the field over, `field` the engine's text input
+/// inside it, the object an edit is sent for, and `placeholder` the text
+/// that shows its placeholder, when it has one. All three share `box`'s
+/// path and row keys.
+package struct NuxieMachineIsland: Equatable, Sendable {
+    package let box: NuxieNativeSceneObject
+    package let field: NuxieNativeSceneObject
+    package let placeholder: NuxieNativeSceneObject?
+    package let kind: NuxieMachineFieldKind
+
+    package init(box: NuxieNativeSceneObject, field: NuxieNativeSceneObject,
+                 placeholder: NuxieNativeSceneObject?, kind: NuxieMachineFieldKind) {
+        self.box = box
+        self.field = field
+        self.placeholder = placeholder
+        self.kind = kind
+    }
+}
+
+/// An `input`'s `type`, as the header numbers it.
+package enum NuxieMachineFieldKind: UInt32, Sendable {
+    case text = 0
+    case email = 1
+    case password = 2
+    case search = 3
+    case tel = 4
+    case url = 5
+    case number = 6
+}
+
+/// A person's act in the platform's field over an island: its whole text
+/// after an edit, or Return.
+package enum NuxieMachineControl: Equatable, Sendable {
+    case change(String)
+    case submit
+}
+
+/// Scene objects across the interface: copied out of what the session
+/// lends, and lent in for the length of one call.
+private enum NuxieMachineSceneObjects {
+    /// A borrowed object, copied.
+    static func copy(_ object: NuxMachineSceneObject) throws -> NuxieNativeSceneObject {
+        guard object.path_len == 0 || object.path != nil, object.row_key_count == 0 || object.row_keys != nil else {
+            throw NuxieMachineError.nullArgument
+        }
+        let path = (0..<object.path_len).map { index -> NuxieNativeSceneObject.PathSegment in
+            let segment = object.path![index]
+            return .init(artboardGlobalID: segment.artboard_global_id, localID: segment.local_id)
+        }
+        let rowKeys = try (0..<object.row_key_count).map { index -> NuxieNativeSceneObject.RowKey in
+            let row = object.row_keys![index]
+            guard row.key.len == 0 || row.key.data != nil else { throw NuxieMachineError.nullArgument }
+            let key = row.key.data.map { Data(bytes: $0, count: row.key.len) } ?? Data()
+            return .init(artboardGlobalID: row.artboard_global_id, hostLocalID: row.host_local_id, key: key)
+        }
+        return NuxieNativeSceneObject(localID: object.local_id, path: path, rowKeys: rowKeys)
+    }
+
+    /// `object` as a `NuxMachineSceneObject`, alive while `body` runs.
+    static func lend<Result>(_ object: NuxieNativeSceneObject,
+                             _ body: (UnsafePointer<NuxMachineSceneObject>) throws -> Result) rethrows -> Result {
+        let path = object.path.map {
+            NuxMachineScenePathSegment(artboard_global_id: $0.artboardGlobalID, local_id: $0.localID)
+        }
+        let keys = object.rowKeys.map { Array($0.key) }
+        let keyBuffers = keys.map { key -> UnsafeMutableBufferPointer<UInt8> in
+            let buffer = UnsafeMutableBufferPointer<UInt8>.allocate(capacity: max(key.count, 1))
+            _ = buffer.initialize(from: key)
+            return buffer
+        }
+        defer { keyBuffers.forEach { $0.deallocate() } }
+        let rowKeys = zip(object.rowKeys, keyBuffers).map { row, buffer in
+            NuxMachineSceneRowKey(artboard_global_id: row.artboardGlobalID, host_local_id: row.hostLocalID,
+                                  key: NuxMachineBytes(data: UnsafePointer(buffer.baseAddress), len: row.key.count))
+        }
+        return try path.withUnsafeBufferPointer { path in
+            try rowKeys.withUnsafeBufferPointer { rowKeys in
+                var lent = NuxMachineSceneObject(
+                    struct_size: UInt32(MemoryLayout<NuxMachineSceneObject>.size), local_id: object.localID,
+                    path: path.baseAddress, path_len: path.count, row_keys: rowKeys.baseAddress,
+                    row_key_count: rowKeys.count)
+                return try withUnsafePointer(to: &lent) { try body($0) }
+            }
+        }
+    }
+}
+
 /// Every status but `NUX_MACHINE_OK`, with the header's meaning.
 package enum NuxieMachineError: Error, Equatable, Sendable {
     /// A pointer the interface needed was NULL.
@@ -926,6 +1064,13 @@ package enum NuxieMachineError: Error, Equatable, Sendable {
     case assetDoesNotFit
     /// The host's fault is not one of the codes a host may report.
     case hostFaultDoesNotFit
+    /// The edit could not be read: another event, text with a submit, or a
+    /// field that does not fit.
+    case controlDoesNotFit
+    /// The field is no island's of that presentation.
+    case notAnIsland
+    /// The island's size is smaller than the header's.
+    case islandDoesNotFit
     /// A status this module does not know: the header grew.
     case unknownStatus(UInt32)
     /// An answer this module does not know (a detent's kind, what a swipe
@@ -959,6 +1104,9 @@ package enum NuxieMachineError: Error, Equatable, Sendable {
         case .placeDoesNotFit: "place_does_not_fit"
         case .assetDoesNotFit: "asset_does_not_fit"
         case .hostFaultDoesNotFit: "host_fault_does_not_fit"
+        case .controlDoesNotFit: "control_does_not_fit"
+        case .notAnIsland: "not_an_island"
+        case .islandDoesNotFit: "island_does_not_fit"
         case .unknownStatus(let status): "status_\(status)"
         case .unknownAnswer(let answer): "answer_\(answer)"
         }
@@ -995,6 +1143,9 @@ package enum NuxieMachineError: Error, Equatable, Sendable {
         UInt32(NUX_MACHINE_PLACE_DOES_NOT_FIT): .placeDoesNotFit,
         UInt32(NUX_MACHINE_ASSET_DOES_NOT_FIT): .assetDoesNotFit,
         UInt32(NUX_MACHINE_HOST_FAULT_DOES_NOT_FIT): .hostFaultDoesNotFit,
+        UInt32(NUX_MACHINE_CONTROL_DOES_NOT_FIT): .controlDoesNotFit,
+        UInt32(NUX_MACHINE_NOT_AN_ISLAND): .notAnIsland,
+        UInt32(NUX_MACHINE_ISLAND_DOES_NOT_FIT): .islandDoesNotFit,
     ]
 }
 

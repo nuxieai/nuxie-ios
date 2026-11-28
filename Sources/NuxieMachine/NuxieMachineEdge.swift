@@ -138,6 +138,45 @@ package enum NuxieMachineSwipeDid: Equatable, Sendable {
     case stopped
 }
 
+/// What came of an edit the edge was asked to send ([`NuxieMachineEdge.control`]).
+package enum NuxieMachineControlDid: Equatable, Sendable {
+    /// It was sent to the machine, and the rows it left were applied.
+    case delivered
+    /// The edge no longer holds the presentation, or the field is no
+    /// island of it: nothing was sent.
+    case dropped
+    /// Nothing was sent: the edge had stopped or closed, or the session
+    /// refused the edit, which stopped it.
+    case stopped
+}
+
+/// Which of a person's acts in the platform's field an edit was, as the
+/// log records it: never its text.
+package enum NuxieMachineControlEvent: Equatable, Sendable {
+    case change
+    case submit
+}
+
+/// One island of a presentation, read after its last step in a frame: the
+/// `input` it is, where its box sits and the clips over it, its field's
+/// look, and the field's text and its placeholder's.
+package struct NuxieMachineIslandRead: Equatable, Sendable {
+    package let island: NuxieMachineIsland
+    package let frame: NuxieNativeIslandFrame
+    package let look: NuxieNativeTextFieldLook
+    package let text: String
+    package let placeholder: String?
+
+    package init(island: NuxieMachineIsland, frame: NuxieNativeIslandFrame, look: NuxieNativeTextFieldLook,
+                 text: String, placeholder: String?) {
+        self.island = island
+        self.frame = frame
+        self.look = look
+        self.text = text
+        self.placeholder = placeholder
+    }
+}
+
 /// A row the edge tells its owner, as the edge applied it.
 package enum NuxieMachineHostRow: Equatable, Sendable {
     /// The machine's `dismiss`, with its reason or none, told when the
@@ -275,6 +314,13 @@ package enum NuxieMachineEdgeEntry: Equatable, Sendable {
     /// A swipe on a presentation the edge no longer holds. It belongs to
     /// that presentation, so it goes to no one.
     case droppedSwipe(NuxieMachineShown)
+    /// A person's edit in the platform's field over an island of this
+    /// presentation was sent to the machine. Its text is never recorded.
+    case control(NuxieMachineShown, NuxieMachineControlEvent)
+    /// An edit in a field that is no island of the presentation named, or
+    /// in one the edge no longer holds. It goes to no one, and it is no
+    /// fault.
+    case droppedControl(NuxieMachineShown)
     /// Pointers or a screen reader's taps that touched the presentation
     /// named (none when nothing was shown) arrived in a frame where the edge
     /// does not hold it. They belong to the Screen the person touched, so
@@ -349,13 +395,20 @@ package struct NuxieMachineFrame: Equatable, Sendable {
     /// settled: nothing in its player, a settling scroller included, needs
     /// another step.
     package let settled: Set<NuxieMachineShown>
+    /// Each presentation's islands, read after its last step in this frame,
+    /// so they match what is drawn: where each sits, the clips over it, its
+    /// look and its text. A password's text is here too, so nothing logs a
+    /// frame's islands.
+    package let islands: [NuxieMachineShown: [NuxieMachineIslandRead]]
 
     package init(reported: [String], keepGoing: Bool, scrolled: [NuxieMachineScrolled] = [],
-                 settled: Set<NuxieMachineShown> = []) {
+                 settled: Set<NuxieMachineShown> = [],
+                 islands: [NuxieMachineShown: [NuxieMachineIslandRead]] = [:]) {
         self.reported = reported
         self.keepGoing = keepGoing
         self.scrolled = scrolled
         self.settled = settled
+        self.islands = islands
     }
 }
 
@@ -893,7 +946,8 @@ package actor NuxieMachineEdge {
                 }
             }
             return NuxieMachineFrame(reported: stepped.reported, keepGoing: stepped.keepGoing,
-                                     scrolled: stepped.scrolled, settled: stepped.settled)
+                                     scrolled: stepped.scrolled, settled: stepped.settled,
+                                     islands: stepped.islands)
         }
     }
 
@@ -1103,6 +1157,47 @@ package actor NuxieMachineEdge {
                 log.append(.swipe(swiped, gesture, did: did))
                 await apply(rows, now: now, &delivery)
                 return .delivered(did)
+            }
+        }
+    }
+
+    /// Sends the field's whole text, or its submit, to the Experience. Each
+    /// edit is sent in order; none is merged with the next. A field that is
+    /// no island of the presentation is dropped and recorded, not a fault.
+    /// The log never holds the text.
+    ///
+    /// `field` is an island's `field` as a frame's islands gave it
+    /// ([`NuxieMachineFrame.islands`]), and `shown` the presentation it is
+    /// on. It is a delivery like a swipe: the rows it leaves are applied,
+    /// and what it writes is held for the presentation, which then owes a
+    /// step, so the delivery asks for the frame that applies it.
+    @discardableResult
+    package func control(_ edit: NuxieMachineControl, field: NuxieNativeSceneObject, on shown: NuxieMachineShown,
+                         now: Int64) async -> NuxieMachineControlDid {
+        await inTurn { turn in
+            await deliver(turn, stopped: .stopped) { delivery in
+                guard holds(shown) else {
+                    log.append(.droppedControl(shown))
+                    return .dropped
+                }
+                let event: NuxieMachineControlEvent
+                switch edit {
+                case .change: event = .change
+                case .submit: event = .submit
+                }
+                let rows: [NuxieMachineRow]
+                do {
+                    rows = try session.control(edit, field: field, for: shown, now: now)
+                } catch NuxieMachineError.notAnIsland {
+                    log.append(.droppedControl(shown))
+                    return .dropped
+                } catch {
+                    await refused(error, doing: "the \(event) in a field of \(shown.instance)", now: now, &delivery)
+                    return .stopped
+                }
+                log.append(.control(shown, event))
+                await apply(rows, now: now, &delivery)
+                return .delivered
             }
         }
     }
@@ -1380,6 +1475,7 @@ package actor NuxieMachineEdge {
         var keepGoing: Bool
         var scrolled: [NuxieMachineScrolled] = []
         var settled: Set<NuxieMachineShown> = []
+        var islands: [NuxieMachineShown: [NuxieMachineIslandRead]] = [:]
     }
 
     /// A frame's delivery: step the players of the presentations the edge
@@ -1487,8 +1583,58 @@ package actor NuxieMachineEdge {
             }
         }
         guard fault == nil else { return Stepped(reported: [], keepGoing: false, scrolled: scrolled) }
+        var islands: [NuxieMachineShown: [NuxieMachineIslandRead]] = [:]
+        for (shown, player) in players where settled[shown] != nil {
+            guard let read = await readIslands(of: shown, on: player, now: now, &delivery) else {
+                return Stepped(reported: [], keepGoing: false, scrolled: scrolled)
+            }
+            if !read.isEmpty { islands[shown] = read }
+        }
         return Stepped(reported: reported, keepGoing: keepGoing, scrolled: scrolled,
-                       settled: Set(settled.filter(\.value).keys))
+                       settled: Set(settled.filter(\.value).keys), islands: islands)
+    }
+
+    /// The islands of the presentation `shown`, read after the last step of
+    /// its player in this frame, from that step, so they match what is
+    /// drawn: each island's addresses copied out of the session, then its
+    /// frame and clips, its field's look and the field's and placeholder's
+    /// text from the player. A presentation the session no longer shows has
+    /// none. None, with the edge stopped, when a read fails.
+    private func readIslands(of shown: NuxieMachineShown, on player: NuxieNativeRuntime, now: Int64,
+                             _ delivery: inout Delivery) async -> [NuxieMachineIslandRead]? {
+        guard showing().contains(where: { $0.shown == shown }) else { return [] }
+        let held: [NuxieMachineIsland]
+        do {
+            let count = try session.islandCount(for: shown)
+            held = try (0..<count).map { try session.island(at: $0, for: shown) }
+        } catch {
+            await refused(error, doing: "the islands of \(shown.instance)", now: now, &delivery)
+            return nil
+        }
+        guard !held.isEmpty else { return [] }
+        do {
+            let frames = try await player.islandFrames(held.map(\.box))
+            let looks = try await player.textFields(held.map {
+                NuxieNativeTextFieldObjects(field: $0.field, placeholder: $0.placeholder)
+            })
+            var read: [NuxieMachineIslandRead] = []
+            for (index, island) in held.enumerated() {
+                let text = try await player.sceneText(island.field)
+                let placeholder: String?
+                if let object = island.placeholder {
+                    placeholder = try await player.sceneText(object)
+                } else {
+                    placeholder = nil
+                }
+                read.append(NuxieMachineIslandRead(island: island, frame: frames[index], look: looks[index],
+                                                   text: text, placeholder: placeholder))
+            }
+            return read
+        } catch {
+            fail(NuxieMachineEdgeFault(code: "engine.island",
+                detail: "read the islands of \(shown.instance): \(error)"), &delivery)
+            return nil
+        }
     }
 
     /// One step of the player of the presentation `shown`, then the rows it
