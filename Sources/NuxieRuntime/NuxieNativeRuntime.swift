@@ -1485,20 +1485,20 @@ package actor NuxieNativeRuntime {
     /// and nothing in it is read after the call that wrote it.
     package func islandFrames(_ boxes: [NuxieNativeSceneObject]) async throws -> [NuxieNativeIslandFrame] {
         let state = try requireState()
-        return try await executor.call { try state.player.islandFrames(boxes) }
+        return try await executor.call { try state.steppedPlayer.islandFrames(boxes) }
     }
 
     /// Each field's look from the last step, in order.
     package func textFields(_ fields: [NuxieNativeTextFieldObjects]) async throws -> [NuxieNativeTextFieldLook] {
         let state = try requireState()
-        return try await executor.call { try state.player.textFields(fields) }
+        return try await executor.call { try state.steppedPlayer.textFields(fields) }
     }
 
     /// The words `object` holds in the last step: a field's text or a
     /// text's. A password's text is copied too, so never log it.
     package func sceneText(_ object: NuxieNativeSceneObject) async throws -> String {
         let state = try requireState()
-        return try await executor.call { try state.player.sceneText(object) }
+        return try await executor.call { try state.steppedPlayer.sceneText(object) }
     }
 
     package func snapshot() async throws -> NuxieNativeViewModelSnapshot {
@@ -1904,6 +1904,12 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
     let artboard: NuxieNativeArtboardHandle
     let players: [NuxieNativePlayerHandle]
     var player: NuxieNativePlayerHandle { players[0] }
+    /// The player that stepped last, whose step result matches what is
+    /// drawn: a composite's auxiliary when it stepped, since its step moves
+    /// the shared artboard past the primary's result. The island, look and
+    /// text reads go to it.
+    var steppedPlayer: NuxieNativePlayerHandle { players[steppedPlayerIndex] }
+    private var steppedPlayerIndex = 0
     let viewModel: NuxieNativeViewModelHandle?
     let renderer: NuxieNativeRendererHandle
     private let sharedContext: NuxieNativeFileContext?
@@ -2134,6 +2140,7 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
             viewModelChanges.append(contentsOf: result.viewModelChanges)
         }
         auxiliaryPlayersNeedInitialStep = false
+        steppedPlayerIndex = finalPlayerIndex
         if let focusPlayerIndex {
             focusState = try players[focusPlayerIndex].focusState()
         }
