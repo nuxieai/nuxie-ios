@@ -72,8 +72,8 @@ package final class NuxieMachineSegmentController: UINavigationController {
 
     /// The height of the content of the page on top, in points, at the
     /// sheet's width, as the engine last measured it: what a `fit-content`
-    /// detent rests at. None until it is measured, or when the engine
-    /// cannot measure it; the detent then rests at the largest height.
+    /// detent rests at. None until the page on top has drawn a frame; until
+    /// then the detent rests at the largest height.
     package private(set) var contentHeight: CGFloat?
 
     /// Told when UIKit held a swipe, or the screen reader's escape asked for
@@ -454,8 +454,8 @@ package final class NuxieMachineSegmentController: UINavigationController {
 
     /// The content's height of the page on top as the engine measured it
     /// after a frame, for a sheet that rests at it: when it changes, UIKit
-    /// works the sheet's detents out again. A height the engine cannot give
-    /// leaves the detent where it is.
+    /// works the sheet's detents out again. No height, or one that is not a
+    /// positive number, leaves the detent where it is.
     package func measured(contentHeight height: CGFloat?) {
         guard let height, height.isFinite, height > 0, height != contentHeight else { return }
         contentHeight = height

@@ -394,7 +394,8 @@ package final class NuxieMachineFrameAsks: @unchecked Sendable {
 /// The edge between one session of the Nux machine and the engine, with no
 /// window. Each presentation the session shows is drawn from the plan's own
 /// compiled views: a player of its own on the compiled records, at the
-/// presentation's artboard, with the platform's own font loaded into the
+/// records' page, whose one row is the presented component, mounted by the
+/// driver's first round, with the platform's own font loaded into the
 /// records' font asset and the session's driver for that presentation set
 /// on it once, when the sync opens it. From then on the step itself carries
 /// the machine: the engine's reports go to the driver and its writes land
@@ -1791,7 +1792,9 @@ package actor NuxieMachineEdge {
 
     /// A presentation the session shows, opened by the sync or, once its
     /// files are in, by [`settleAssets`]: a player on the compiled records,
-    /// at the artboard its component is drawn in, with every asset of the
+    /// at the records' page, the same artboard for every presentation, whose
+    /// row for this presentation is made from its component's artboard by
+    /// the driver's first round, with every asset of the
     /// records filled ([`openRecords`]) and the session's driver for this
     /// presentation set on it once, with the canvas its surface is cleared
     /// to. The writes the presenting step made, and any made while it was
