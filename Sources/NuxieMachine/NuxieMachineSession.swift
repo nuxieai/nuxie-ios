@@ -709,13 +709,16 @@ package enum NuxieMachineTextStyle: Int, CaseIterable, Sendable {
 }
 
 /// The client's environment, as a session is told it: what is the same for
-/// every presentation of the session, the scheme, the person's text size
-/// and the size and weight of each of the phone's text styles at that
-/// setting. Where each presentation is shown is its own
-/// ([`NuxieMachineScreenPlace`]).
+/// every presentation of the session, the scheme, whether the app places
+/// its own text fields, the person's text size and the size and weight of
+/// each of the phone's text styles at that setting. Where each
+/// presentation is shown is its own ([`NuxieMachineScreenPlace`]).
 package struct NuxieMachineEnvironment: Equatable, Sendable {
     /// Whether the client shows in the dark scheme.
     package var dark: Bool
+    /// Whether this app places its own text fields on input islands. While
+    /// it is false, the Experience draws its fields itself.
+    package var platformControls: Bool = false
     /// The person's body text size, in points: one `rem` of the session's
     /// pages. 17 at an iPhone's default size, and larger or smaller as the
     /// person sets it.
@@ -749,11 +752,13 @@ package struct NuxieMachineEnvironment: Equatable, Sendable {
 
     /// The environment as the header lays it out: the one place the struct
     /// is made. Each style's size and weight goes in the place the header
-    /// gives that style.
-    fileprivate var carried: NuxMachineEnvironment {
+    /// gives that style. Internal, not file-private, so the machine suite
+    /// can read what is sent.
+    var carried: NuxMachineEnvironment {
         var carried = NuxMachineEnvironment()
         carried.struct_size = UInt32(MemoryLayout<NuxMachineEnvironment>.size)
         carried.dark = dark
+        carried.platform_controls = platformControls
         carried.text_size = textSize
         Self.fill(&carried.style_sizes, with: styleSizes)
         Self.fill(&carried.style_weights, with: styleWeights)
