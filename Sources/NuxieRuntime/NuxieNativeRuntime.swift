@@ -594,6 +594,137 @@ package struct NuxieNativePlayerDriver: @unchecked Sendable {
     }
 }
 
+/// One object of a player's artboard, or of an artboard nested in it, as
+/// the engine's `NuxSceneObject` names one, copied into Swift memory: its
+/// local id in the artboard `path` leads to, and the key of each row of a
+/// keyed list the path goes through, in path order.
+package struct NuxieNativeSceneObject: Hashable, Sendable {
+    /// One nested artboard on the way: the host's local id in the artboard
+    /// reached so far, and that artboard's id in the file.
+    package struct PathSegment: Hashable, Sendable {
+        package let artboardGlobalID: UInt32
+        package let localID: Int
+
+        package init(artboardGlobalID: UInt32, localID: Int) {
+            self.artboardGlobalID = artboardGlobalID
+            self.localID = localID
+        }
+    }
+
+    /// The row a path goes through in the keyed list whose host is
+    /// `hostLocalID` in the artboard `artboardGlobalID`, by its key's bytes.
+    package struct RowKey: Hashable, Sendable {
+        package let artboardGlobalID: UInt32
+        package let hostLocalID: Int
+        package let key: Data
+
+        package init(artboardGlobalID: UInt32, hostLocalID: Int, key: Data) {
+            self.artboardGlobalID = artboardGlobalID
+            self.hostLocalID = hostLocalID
+            self.key = key
+        }
+    }
+
+    package let localID: Int
+    package let path: [PathSegment]
+    package let rowKeys: [RowKey]
+
+    package init(localID: Int, path: [PathSegment], rowKeys: [RowKey]) {
+        self.localID = localID
+        self.path = path
+        self.rowKeys = rowKeys
+    }
+}
+
+/// One field to read the look of: an engine text input and, when it has
+/// one, the text that shows its placeholder.
+package struct NuxieNativeTextFieldObjects: Equatable, Sendable {
+    package let field: NuxieNativeSceneObject
+    package let placeholder: NuxieNativeSceneObject?
+
+    package init(field: NuxieNativeSceneObject, placeholder: NuxieNativeSceneObject?) {
+        self.field = field
+        self.placeholder = placeholder
+    }
+}
+
+/// Where a host places a platform view over one box, copied out of a step
+/// (`NuxIslandFrame`). `worldTransform` maps the box's layout space into the
+/// root artboard's, turns, skews and mirrors included; `frame` and
+/// `content` are in the box's layout space. `clips` are the clips the box
+/// draws under, outermost first: empty when nothing clips it or when it is
+/// not `placeable`. When `visible` is false the host hides the view, and
+/// the clips mean nothing.
+package struct NuxieNativeIslandFrame: Equatable, Sendable {
+    package let renderRevision: UInt64
+    package let worldTransform: CGAffineTransform
+    package let frame: CGRect
+    package let content: CGRect
+    package let visible: Bool
+    package let opacity: Float
+    package let clips: [NuxieNativeIslandClip]
+    package let placeable: Bool
+
+    package init(renderRevision: UInt64, worldTransform: CGAffineTransform, frame: CGRect, content: CGRect,
+                 visible: Bool, opacity: Float, clips: [NuxieNativeIslandClip], placeable: Bool) {
+        self.renderRevision = renderRevision
+        self.worldTransform = worldTransform
+        self.frame = frame
+        self.content = content
+        self.visible = visible
+        self.opacity = opacity
+        self.clips = clips
+        self.placeable = placeable
+    }
+}
+
+/// One clip a box draws under (`NuxIslandClip`): a rectangle in its own
+/// space, which `transform` takes to the root artboard's. An axis that is
+/// not bounded does not clip, and `rect`'s two edges on it are 0 and mean
+/// nothing. `radii` are the top left, top right, bottom right and bottom
+/// left corners, each x then y; all zero unless both axes are bounded.
+package struct NuxieNativeIslandClip: Equatable, Sendable {
+    package let transform: CGAffineTransform
+    package let boundedX: Bool
+    package let boundedY: Bool
+    package let rect: CGRect
+    package let radii: [CGSize]
+
+    package init(transform: CGAffineTransform, boundedX: Bool, boundedY: Bool, rect: CGRect, radii: [CGSize]) {
+        self.transform = transform
+        self.boundedX = boundedX
+        self.boundedY = boundedY
+        self.rect = rect
+        self.radii = radii
+    }
+}
+
+/// A text field's look, copied out of a step (`NuxTextFieldLook`). Colors
+/// are ARGB. `fontAsset` is the index of the font it draws with in the
+/// file's assets, or `UInt32.max` when it draws with none or with one the
+/// host gave (`fontFromHost`). `weight` means something only when
+/// `hasWeight`, and `placeholderColor` only when `hasPlaceholder`. `align`
+/// is 0 left, 1 right, 2 center. `maxCharacters` is 0 for no limit. The
+/// lengths are UTF-8 bytes.
+package struct NuxieNativeTextFieldLook: Equatable, Sendable {
+    package let renderRevision: UInt64
+    package let fontAsset: UInt32
+    package let fontFromHost: Bool
+    package let fontSize: Float
+    package let hasWeight: Bool
+    package let weight: Float
+    package let letterSpacing: Float
+    package let color: UInt32
+    package let hasPlaceholder: Bool
+    package let placeholderColor: UInt32
+    package let align: UInt32
+    package let obscured: Bool
+    package let maxCharacters: UInt32
+    package let disabled: Bool
+    package let valueLength: Int
+    package let placeholderLength: Int
+}
+
 /// The addresses of the engine's ten scene writer functions
 /// (`nux_scene_writer_set_number`, `_set_unsigned`, `_set_bool`,
 /// `_set_color`, `_set_text`, `_reset`, and the keyed list's `_mount_row`,
@@ -1346,6 +1477,28 @@ package actor NuxieNativeRuntime {
             let snapshot = try? state.viewModel?.snapshot()
             return (result, snapshot)
         }
+    }
+
+    /// Each box's island frame from the last step, in order, with the clips
+    /// it draws under, outermost first. The clips pass through one buffer
+    /// this player reuses: it grows to the largest total a read has needed,
+    /// and nothing in it is read after the call that wrote it.
+    package func islandFrames(_ boxes: [NuxieNativeSceneObject]) async throws -> [NuxieNativeIslandFrame] {
+        let state = try requireState()
+        return try await executor.call { try state.player.islandFrames(boxes) }
+    }
+
+    /// Each field's look from the last step, in order.
+    package func textFields(_ fields: [NuxieNativeTextFieldObjects]) async throws -> [NuxieNativeTextFieldLook] {
+        let state = try requireState()
+        return try await executor.call { try state.player.textFields(fields) }
+    }
+
+    /// The words `object` holds in the last step: a field's text or a
+    /// text's. A password's text is copied too, so never log it.
+    package func sceneText(_ object: NuxieNativeSceneObject) async throws -> String {
+        let state = try requireState()
+        return try await executor.call { try state.player.sceneText(object) }
     }
 
     package func snapshot() async throws -> NuxieNativeViewModelSnapshot {
@@ -3226,6 +3379,13 @@ private final class NuxieNativeArtboardHandle: @unchecked Sendable {
 
 private final class NuxieNativePlayerHandle: @unchecked Sendable {
     private let owned: NuxieNativeOwnedHandle
+    /// The last step's result stays alive until the next step or close, so
+    /// the island and look reads match what was drawn.
+    private var lastStep: NuxieNativePlayerStepResultHandle?
+    /// The buffer the island reads hand the engine for clips. It grows to
+    /// the largest total a read has needed and never shrinks; a read copies
+    /// out only the clips it wrote, before it returns.
+    private var islandClips: [NuxIslandClip] = []
 
     init(executor: NuxieRuntimePinnedThreadExecutor, handle: OpaquePointer) {
         self.owned = NuxieNativeOwnedHandle(
@@ -3326,7 +3486,9 @@ private final class NuxieNativePlayerHandle: @unchecked Sendable {
                             throw nativeFailure(status: status, operation: "step player")
                         }
                         let ownedResult = NuxieNativePlayerStepResultHandle(result)
-                        defer { try? ownedResult.close() }
+                        let earlier = lastStep
+                        lastStep = ownedResult
+                        try? earlier?.close()
                         return try ownedResult.copy(callStatus: status,
                             player: try owned.require(), textRunNames: textRunNames)
                     }
@@ -3342,7 +3504,161 @@ private final class NuxieNativePlayerHandle: @unchecked Sendable {
         return .init(hasFocus: state.has_focus == 1, expectsKeyboardInput: state.expects_keyboard_input == 1)
     }
 
-    func close() throws { try owned.close() }
+    func islandFrames(_ boxes: [NuxieNativeSceneObject]) throws -> [NuxieNativeIslandFrame] {
+        let player = try owned.require()
+        let step = try requireLastStep()
+        let storage = NuxieNativeBorrowedStorage()
+        defer { withExtendedLifetime(storage) {} }
+        let objects = boxes.map { storage.sceneObject($0) }
+        var blank = NuxIslandFrame()
+        blank.struct_size = UInt32(MemoryLayout<NuxIslandFrame>.size)
+        var frames = [NuxIslandFrame](repeating: blank, count: boxes.count)
+        var total = 0
+        func read() throws {
+            let capacity = islandClips.count
+            let status = objects.withUnsafeBufferPointer { objects in
+                frames.withUnsafeMutableBufferPointer { frames in
+                    islandClips.withUnsafeMutableBufferPointer { clips in
+                        nux_player_island_frames(player, step, objects.baseAddress, objects.count,
+                            frames.baseAddress, capacity == 0 ? nil : clips.baseAddress, capacity, &total)
+                    }
+                }
+            }
+            try requireOK(status, operation: "read island frames")
+        }
+        try read()
+        if total > islandClips.count {
+            var clip = NuxIslandClip()
+            clip.struct_size = UInt32(MemoryLayout<NuxIslandClip>.size)
+            islandClips.append(contentsOf: repeatElement(clip, count: total - islandClips.count))
+            try read()
+            guard total <= islandClips.count else {
+                throw NuxieNativeRuntimeError.invalidNativeValue("island clip total grew within one step")
+            }
+        }
+        var next = 0
+        return try frames.map { frame in
+            guard frame.struct_size == blank.struct_size else {
+                throw NuxieNativeRuntimeError.invalidNativeValue("island frame size")
+            }
+            let first = Int(frame.clip_first)
+            let count = Int(frame.clip_count)
+            guard first == next, first + count <= total else {
+                throw NuxieNativeRuntimeError.invalidNativeValue("island clips out of place")
+            }
+            next = first + count
+            let clips = try islandClips[first..<(first + count)].map { clip -> NuxieNativeIslandClip in
+                guard clip.struct_size == UInt32(MemoryLayout<NuxIslandClip>.size) else {
+                    throw NuxieNativeRuntimeError.invalidNativeValue("island clip size")
+                }
+                let radii = clip.radii
+                return NuxieNativeIslandClip(
+                    transform: nuxieAffine(clip.transform),
+                    boundedX: clip.bounded_x == 1,
+                    boundedY: clip.bounded_y == 1,
+                    rect: nuxieRect(minX: clip.min_x, minY: clip.min_y, maxX: clip.max_x, maxY: clip.max_y),
+                    radii: [
+                        CGSize(width: CGFloat(radii.0), height: CGFloat(radii.1)),
+                        CGSize(width: CGFloat(radii.2), height: CGFloat(radii.3)),
+                        CGSize(width: CGFloat(radii.4), height: CGFloat(radii.5)),
+                        CGSize(width: CGFloat(radii.6), height: CGFloat(radii.7)),
+                    ])
+            }
+            return NuxieNativeIslandFrame(
+                renderRevision: frame.render_revision,
+                worldTransform: nuxieAffine(frame.world_transform),
+                frame: nuxieRect(minX: frame.frame_min_x, minY: frame.frame_min_y,
+                                 maxX: frame.frame_max_x, maxY: frame.frame_max_y),
+                content: nuxieRect(minX: frame.content_min_x, minY: frame.content_min_y,
+                                   maxX: frame.content_max_x, maxY: frame.content_max_y),
+                visible: frame.visible == 1,
+                opacity: frame.opacity,
+                clips: clips,
+                placeable: frame.placeable == 1)
+        }
+    }
+
+    func textFields(_ fields: [NuxieNativeTextFieldObjects]) throws -> [NuxieNativeTextFieldLook] {
+        let player = try owned.require()
+        let step = try requireLastStep()
+        let storage = NuxieNativeBorrowedStorage()
+        defer { withExtendedLifetime(storage) {} }
+        let objects = fields.map { field -> NuxTextFieldObjects in
+            var value = NuxTextFieldObjects()
+            value.struct_size = UInt32(MemoryLayout<NuxTextFieldObjects>.size)
+            value.field = storage.sceneObject(field.field)
+            if let placeholder = field.placeholder {
+                value.has_placeholder = 1
+                value.placeholder = storage.sceneObject(placeholder)
+            }
+            return value
+        }
+        var blank = NuxTextFieldLook()
+        blank.struct_size = UInt32(MemoryLayout<NuxTextFieldLook>.size)
+        var looks = [NuxTextFieldLook](repeating: blank, count: fields.count)
+        let status = objects.withUnsafeBufferPointer { objects in
+            looks.withUnsafeMutableBufferPointer { looks in
+                nux_player_text_fields(player, step, objects.baseAddress, objects.count, looks.baseAddress)
+            }
+        }
+        try requireOK(status, operation: "read text fields")
+        return looks.map { look in
+            NuxieNativeTextFieldLook(
+                renderRevision: look.render_revision,
+                fontAsset: look.font_asset,
+                fontFromHost: look.font_from_host == 1,
+                fontSize: look.font_size,
+                hasWeight: look.has_weight == 1,
+                weight: look.weight,
+                letterSpacing: look.letter_spacing,
+                color: look.color,
+                hasPlaceholder: look.has_placeholder == 1,
+                placeholderColor: look.placeholder_color,
+                align: look.align,
+                obscured: look.obscured == 1,
+                maxCharacters: look.max_characters,
+                disabled: look.disabled == 1,
+                valueLength: look.value_length,
+                placeholderLength: look.placeholder_length)
+        }
+    }
+
+    func sceneText(_ object: NuxieNativeSceneObject) throws -> String {
+        let player = try owned.require()
+        let step = try requireLastStep()
+        let storage = NuxieNativeBorrowedStorage()
+        defer { withExtendedLifetime(storage) {} }
+        var native = storage.sceneObject(object)
+        var length = 0
+        try requireOK(nux_player_scene_text_copy(player, step, &native, nil, 0, &length),
+                      operation: "size scene text")
+        guard length > 0 else { return "" }
+        var bytes = [UInt8](repeating: 0, count: length)
+        let capacity = bytes.count
+        try requireOK(bytes.withUnsafeMutableBufferPointer {
+            nux_player_scene_text_copy(player, step, &native, $0.baseAddress, capacity, &length)
+        }, operation: "copy scene text")
+        guard length == capacity, let text = String(bytes: bytes, encoding: .utf8) else {
+            throw NuxieNativeRuntimeError.invalidNativeValue("scene text")
+        }
+        return text
+    }
+
+    private func requireLastStep() throws -> OpaquePointer {
+        guard let result = lastStep?.pointer else {
+            throw NuxieNativeRuntimeError.missingHandle("player step result")
+        }
+        return result
+    }
+
+    func close() throws {
+        let step = lastStep
+        lastStep = nil
+        var stepError: Error?
+        do { try step?.close() } catch { stepError = error }
+        try owned.close()
+        if let stepError { throw stepError }
+    }
     fileprivate func require() throws -> OpaquePointer { try owned.require() }
 }
 
@@ -3350,6 +3666,9 @@ private final class NuxieNativePlayerStepResultHandle {
     private var result: OpaquePointer?
 
     init(_ result: OpaquePointer) { self.result = result }
+
+    /// The result while it is alive: none once it has been freed.
+    var pointer: OpaquePointer? { result }
 
     deinit {
         if let result { _ = nux_player_step_result_free(result) }
@@ -4005,6 +4324,17 @@ private func nativeFailure(status: UInt32, operation: String) -> NuxieNativeRunt
     )
 }
 
+/// A matrix the engine gives as [a, b, c, d, tx, ty].
+private func nuxieAffine(_ value: (Float, Float, Float, Float, Float, Float)) -> CGAffineTransform {
+    CGAffineTransform(a: CGFloat(value.0), b: CGFloat(value.1), c: CGFloat(value.2), d: CGFloat(value.3),
+                      tx: CGFloat(value.4), ty: CGFloat(value.5))
+}
+
+/// A rectangle the engine gives as its least and greatest corners.
+private func nuxieRect(minX: Float, minY: Float, maxX: Float, maxY: Float) -> CGRect {
+    CGRect(x: CGFloat(minX), y: CGFloat(minY), width: CGFloat(maxX - minX), height: CGFloat(maxY - minY))
+}
+
 private func requireOK(_ status: UInt32, operation: String) throws {
     guard status == NUX_STATUS_OK.rawValue else {
         throw nativeFailure(status: status, operation: operation)
@@ -4056,10 +4386,12 @@ private func withStringView<T>(
 private final class NuxieNativeBorrowedStorage {
     private var strings: [UnsafeMutablePointer<CChar>] = []
     private var bytes: [UnsafeMutablePointer<UInt8>] = []
+    private var releases: [() -> Void] = []
 
     deinit {
         strings.forEach { $0.deallocate() }
         bytes.forEach { $0.deallocate() }
+        releases.forEach { $0() }
     }
 
     func stringView(_ value: String) -> NuxStringView {
@@ -4071,6 +4403,36 @@ private final class NuxieNativeBorrowedStorage {
         }
         strings.append(pointer)
         return NuxStringView(data: UnsafePointer(pointer), len: source.count)
+    }
+
+    /// `values` copied into memory that lives as long as this storage.
+    func array<Element>(_ values: [Element]) -> UnsafePointer<Element>? {
+        guard !values.isEmpty else { return nil }
+        let pointer = UnsafeMutablePointer<Element>.allocate(capacity: values.count)
+        pointer.initialize(from: values, count: values.count)
+        releases.append {
+            pointer.deinitialize(count: values.count)
+            pointer.deallocate()
+        }
+        return UnsafePointer(pointer)
+    }
+
+    /// `object` as the engine's `NuxSceneObject`, its path, row keys and key
+    /// bytes living as long as this storage.
+    func sceneObject(_ object: NuxieNativeSceneObject) -> NuxSceneObject {
+        var native = NuxSceneObject()
+        native.struct_size = UInt32(MemoryLayout<NuxSceneObject>.size)
+        native.local_id = object.localID
+        native.path = array(object.path.map {
+            NuxScenePathSegment(artboard_global_id: $0.artboardGlobalID, local_id: $0.localID)
+        })
+        native.path_len = object.path.count
+        native.row_keys = array(object.rowKeys.map {
+            NuxSceneRowKey(artboard_global_id: $0.artboardGlobalID, host_local_id: $0.hostLocalID,
+                           key: byteView($0.key))
+        })
+        native.row_key_count = object.rowKeys.count
+        return native
     }
 
     func byteView(_ value: Data) -> NuxByteView {
