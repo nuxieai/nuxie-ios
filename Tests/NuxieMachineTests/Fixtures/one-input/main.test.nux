@@ -1,0 +1,6 @@
+test "each edit reaches the root"
+  event "opened"
+  expect route home
+  type "name" "ab"
+  expect state name == "ab"
+  expect state edits == 1

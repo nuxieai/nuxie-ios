@@ -1,0 +1,7 @@
+test "each field reports to its own action"
+  event "opened"
+  expect route home
+  type "name" "ab"
+  type "mail" "a@b.c"
+  expect state name == "ab"
+  expect state mail == "a@b.c"
