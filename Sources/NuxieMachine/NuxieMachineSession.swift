@@ -26,12 +26,15 @@ package final class NuxieMachineSession {
 
     /// Compile `files` with `root` (the root file's path without `.nux`) under
     /// the app, Experience and version given, with `assets`, the rows of
-    /// the folder's other files, beside them; admit the plan, and hold it
-    /// with no record yet. A file a view shows that no row names is refused
-    /// (`asset.missing`).
+    /// the folder's other files, and `drawings`, the icons a `symbol` may
+    /// name, beside them; admit the plan, and hold it with no record yet. A
+    /// file a view shows that no row names is refused (`asset.missing`), and
+    /// an icon a `symbol` names that is not among `drawings`
+    /// (`symbol.unknown`).
     package init(
         files: [(path: String, text: String)],
         assets: [NuxieMachineAsset],
+        drawings: [NuxieMachineDrawing] = [],
         root: String,
         app: String,
         experience: String,
@@ -40,23 +43,32 @@ package final class NuxieMachineSession {
         var session: OpaquePointer?
         var name: UInt64 = 0
         var refusalsLength = 0
-        let borrowed = files.flatMap { [$0.path, $0.text] } + assets.map(\.path) + [root, app, experience]
+        let borrowed = files.flatMap { [$0.path, $0.text] } + assets.map(\.path)
+            + drawings.flatMap { [$0.set, $0.name, $0.body] } + [root, app, experience]
         let status: UInt32 = try NuxieMachineStrings.lend(borrowed) { views in
             var given: [NuxMachineFile] = []
             for at in files.indices {
                 given.append(NuxMachineFile(path: views[2 * at], text: views[2 * at + 1]))
             }
             let rows = assets.enumerated().map { at, asset in asset.carried(path: views[2 * files.count + at]) }
+            let drawn = 2 * files.count + assets.count
+            let icons = drawings.enumerated().map { at, drawing in
+                drawing.carried(set: views[drawn + 3 * at], name: views[drawn + 3 * at + 1],
+                                body: views[drawn + 3 * at + 2])
+            }
             let tail = views.count - 3
             var refusals = [UInt8](repeating: 0, count: 64 * 1024)
             let capacity = refusals.count
             let status = given.withUnsafeBufferPointer { files in
                 rows.withUnsafeBufferPointer { assets in
-                    refusals.withUnsafeMutableBufferPointer { buffer in
-                        nux_machine_session_new(
-                            files.baseAddress, files.count, assets.baseAddress, assets.count,
-                            views[tail], views[tail + 1], views[tail + 2], version,
-                            &session, &name, buffer.baseAddress, capacity, &refusalsLength)
+                    icons.withUnsafeBufferPointer { drawings in
+                        refusals.withUnsafeMutableBufferPointer { buffer in
+                            nux_machine_session_new(
+                                files.baseAddress, files.count, assets.baseAddress, assets.count,
+                                drawings.baseAddress, drawings.count,
+                                views[tail], views[tail + 1], views[tail + 2], version,
+                                &session, &name, buffer.baseAddress, capacity, &refusalsLength)
+                        }
                     }
                 }
             }
@@ -1002,6 +1014,14 @@ private enum NuxieMachineSceneObjects {
                 return try withUnsafePointer(to: &lent) { try body($0) }
             }
         }
+    }
+}
+
+extension NuxieMachineDrawing {
+    /// The drawing as the header lays it out, its strings lent for the call:
+    /// the one place the struct is made.
+    fileprivate func carried(set: NuxMachineStr, name: NuxMachineStr, body: NuxMachineStr) -> NuxMachineDrawing {
+        NuxMachineDrawing(set: set, name: name, width: width, height: height, body: body)
     }
 }
 

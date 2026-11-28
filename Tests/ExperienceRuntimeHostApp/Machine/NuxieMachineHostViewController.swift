@@ -461,8 +461,9 @@ enum NuxieMachineStillwaterFixture {
             let swapped = asCover && name == "main.nux" ? try Self.asCover(text) : text
             return NuxieMachineSourceFile(path: name, text: swapped)
         }
-        let assets = try NuxieMachineFolder(named: folder, in: bundle).assets()
-        return NuxieMachinePlanSource(files: files, assets: assets, root: provenance.plan.root,
+        let found = try NuxieMachineFolder(named: folder, in: bundle)
+        return NuxieMachinePlanSource(files: files, assets: try found.assets(), drawings: try found.drawings(),
+                                      root: provenance.plan.root,
                                       app: provenance.plan.app, experience: provenance.plan.experience,
                                       version: provenance.plan.version)
     }
@@ -513,7 +514,8 @@ enum NuxieMachineRouterSheetFixture {
         let files = try programFiles.map { name in
             NuxieMachineSourceFile(path: name, text: String(decoding: try data(name), as: UTF8.self))
         }
-        return NuxieMachinePlanSource(files: files, assets: try NuxieMachineFolder(named: folder, in: bundle).assets(),
+        let found = try NuxieMachineFolder(named: folder, in: bundle)
+        return NuxieMachinePlanSource(files: files, assets: try found.assets(), drawings: try found.drawings(),
                                       root: provenance.plan.root, app: provenance.plan.app,
                                       experience: provenance.plan.experience, version: provenance.plan.version)
     }
@@ -584,7 +586,8 @@ enum NuxieMachineScrollSheetFixture {
                                                                                             with: sheetRoute)),
                     NuxieMachineSourceFile(path: "paywall.nux", text: lines.joined(separator: "\n")),
                     NuxieMachineSourceFile(path: "plan-card.nux", text: try text("plan-card"))],
-            assets: try NuxieMachineFolder(named: folder, in: bundle).assets(), root: "main", app: "app",
+            assets: try NuxieMachineFolder(named: folder, in: bundle).assets(),
+            drawings: try NuxieMachineFolder(named: folder, in: bundle).drawings(), root: "main", app: "app",
             experience: "quietly", version: 1)
     }
 }
