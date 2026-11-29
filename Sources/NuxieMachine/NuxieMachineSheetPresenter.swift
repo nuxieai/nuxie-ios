@@ -241,15 +241,13 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     private let scheduled = NuxieMachineSheetSchedule()
     private var started = false
     private let logger = Logger(subsystem: "io.nuxie.sdk", category: "NuxieMachine")
-    /// The plan the presenter started, for [`addressSession`].
-    private var planSource: NuxieMachinePlanSource?
     /// A session of the same plan with no record, which answers only
     /// whether an address would be taken, on the main actor. The edge's own
     /// session is in use on the edge's actor whenever the lane is, and a
     /// call into a session while another runs is refused (`busy`) on both
     /// sides, so the answer cannot be read from it at once. The answer
-    /// depends on the plan alone, so this one gives the same. Compiled when
-    /// the first address arrives.
+    /// depends on the plan alone, so this one gives the same. Compiled at
+    /// the start beside the edge's own session, never when a link arrives.
     private var addressSession: NuxieMachineSession?
 
     /// The machine's answer for each address the presenter delivered,
@@ -384,11 +382,15 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
                        bytes: any NuxieMachineByteSource, event: String) async {
         guard !started else { return }
         started = true
-        planSource = plan
         let edge: NuxieMachineEdge
         do {
             let inbox = reports
             edge = try NuxieMachineEdge(plan: plan, store: store, bytes: bytes, onReport: { inbox.post($0) })
+            // Compiled where the edge's own session is, so an opened link
+            // is answered without compiling anything.
+            addressSession = try NuxieMachineSession(
+                files: plan.files.map { ($0.path, $0.text) }, assets: plan.assets, drawings: plan.drawings,
+                root: plan.root, app: plan.app, experience: plan.experience, version: plan.version)
         } catch {
             send(.hostFault(error as? NuxieMachineEdgeFault
                 ?? NuxieMachineEdgeFault(code: "edge.open", detail: "\(error)")))
@@ -744,10 +746,10 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     /// from the one given here (the record ended in between), that is
     /// logged too. Nothing is kept for later.
     package func navigate(to address: String) -> Bool {
-        guard recordOpen, let loop else { return false }
+        guard recordOpen, let loop, let addressSession else { return false }
         let would: Bool
         do {
-            would = try addressReader().navigateWould(address)
+            would = try addressSession.navigateWould(address)
         } catch {
             // A Swift string is always UTF-8, so the session refusing it
             // is a fault, and every fault takes one path.
@@ -761,18 +763,6 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
         loop.delivery.post({ now in await edge.navigate(to: address, now: now) },
                            then: { [weak self] taken in self?.navigated(taken, said: would) })
         return would
-    }
-
-    /// The session that answers whether an address would be taken
-    /// ([`addressSession`]), compiled from the started plan the first time.
-    private func addressReader() throws -> NuxieMachineSession {
-        if let addressSession { return addressSession }
-        guard let plan = planSource else { throw NuxieMachineError.noRecord }
-        let session = try NuxieMachineSession(
-            files: plan.files.map { ($0.path, $0.text) }, assets: plan.assets, drawings: plan.drawings,
-            root: plan.root, app: plan.app, experience: plan.experience, version: plan.version)
-        addressSession = session
-        return session
     }
 
     /// The edge delivered an address, its reports already taken: the
