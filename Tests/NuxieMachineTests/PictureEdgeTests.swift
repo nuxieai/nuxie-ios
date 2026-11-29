@@ -235,7 +235,8 @@ enum PictureFolder {
     /// The page presented as a sheet, where the folder presents it as a
     /// cover.
     static func asASheet() throws -> String {
-        try replacing("fits  Fits(close=close)  cover", with: "fits  Fits(close=close)  sheet", in: main())
+        try replacing("Fits(close=close)  presentation=cover",
+                      with: "Fits(close=close)  presentation=sheet swipe=\"close\"", in: main())
     }
 
     /// The page padded at the top by its place's top inset as well as its

@@ -357,26 +357,25 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
         }
     }
 
-    /// A paywall whose "Not now" dismisses and exits while the `restore`
-    /// call it started has not been answered.
+    /// A paywall whose "Not now" exits while the `restore` call it started
+    /// has not been answered.
     private static let leavesPlan = NuxieMachinePlanSource(
         files: [NuxieMachineSourceFile(path: "main.nux", text: """
             use restore, Purchase, PurchaseStatus from "nuxie/store"
+
+            routes nav
+              paywall "/"
 
             event client started()
 
             component App
               mutation restored: Purchase  then restored_purchases
 
-              routes
-                paywall  Card  sheet
-                  restore=restore_purchases
-                  close=leave
               on started
                 offer
 
               action offer
-                go(paywall)
+                nav = push(nav, path("paywall"))
 
               action restore_purchases
                 send restored = restore()
@@ -384,12 +383,14 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
               action restored_purchases
                 if restored != none
                   if restored.status == completed
-                    dismiss("left")
                     exit
 
               action leave
-                dismiss("left")
                 exit
+
+              view
+                for e in stack(nav) key=e.id
+                  Card(restore=restore_purchases, close=leave)  presentation=sheet swipe="close"
 
             component Card
               props
@@ -1925,7 +1926,7 @@ enum Fixture {
     /// `evening_offer` task, once the offer is ready and she is here.
     static func purchasingInTheEvening() throws -> NuxieMachinePlanSource {
         let plan = try load()
-        let presents = "  action show_offer\n    ready = false\n    go(offer)\n"
+        let presents = "  action show_offer\n    ready = false\n    nav = push(nav, path(\"offer\"))\n"
         let purchases = "  action show_offer\n    ready = false\n"
             + "    send bought = purchase(catalog[annual_offer])\n"
         let files = try plan.files.map { file -> NuxieMachineSourceFile in

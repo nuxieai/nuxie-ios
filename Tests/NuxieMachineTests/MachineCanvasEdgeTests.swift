@@ -50,11 +50,14 @@ final class MachineCanvasEdgeTests: XCTestCase {
     /// behind itself: inside it, where Card paints nothing, the page shows.
     func testANestedUsePaintsNothingBehindItself() async throws {
         let run = try Counter(plan: Self.plan(named: "page", props: "(more=more)", also: """
-                card  Card  sheet
+              card "/card"
+            """, rows: """
+                    case card
+                      Card  presentation=sheet swipe=none
             """, actions: """
 
               action more
-                go(card)
+                nav = push(nav, path("card"))
             """, page: """
             component Page
               props
@@ -109,25 +112,37 @@ final class MachineCanvasEdgeTests: XCTestCase {
     // MARK: Helpers
 
     /// A root that presents `page`'s first component as a cover when the app
-    /// sends `opened`, with the routes in `also` and the actions in
-    /// `actions` beside it, and `page` after it.
-    private static func plan(named route: String, props: String = "", also: String = "", actions: String = "",
-                             page: String) -> NuxieMachinePlanSource {
+    /// sends `opened`, with the routes in `also`, their rows of the stack in
+    /// `rows` and the actions in `actions` beside it, and `page` after it.
+    private static func plan(named route: String, props: String = "", also: String = "", rows: String = "",
+                             actions: String = "", page: String) -> NuxieMachinePlanSource {
         let component = page.split(separator: "\n").first.map { $0.replacingOccurrences(of: "component ", with: "") }
             ?? ""
+        let cover = "\(component)\(props)  presentation=cover"
+        let stack = rows.isEmpty ? "      \(cover)" : """
+                  match e.name
+                    case \(route)
+                      \(cover)
+            \(rows)
+            """
         let main = """
+            routes nav
+              \(route) "/"
+            \(also)
+
             event client opened()
 
             component App
               on opened
                 open
 
-              routes
-                \(route)  \(component)\(props)  cover
-            \(also)
               action open
-                go(\(route))
+                nav = push(nav, path("\(route)"))
             \(actions)
+
+              view
+                for e in stack(nav) key=e.id
+            \(stack)
 
             \(page)
 
