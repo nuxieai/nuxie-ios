@@ -384,6 +384,22 @@ package final class NuxieMachineSegmentController: UINavigationController {
         window.bounds.height - window.safeAreaInsets.top - window.safeAreaInsets.bottom
     }
 
+    /// The detent UIKit has this sheet at, by its identifier, and the
+    /// height in points it resolves to when it is one of this module's
+    /// ([`height(of:maximum:contentHeight:)`], against what UIKit last
+    /// resolved): none for the system's medium and large, which UIKit
+    /// works out, or before UIKit has resolved one. None for a cover.
+    /// For checks.
+    package var restingDetent: (identifier: String, height: CGFloat?)? {
+        guard isSheet, let sheet = sheetPresentationController, let applied = appliedDetents else { return nil }
+        let identifier = sheet.selectedDetentIdentifier ?? applied.first.map(Self.identifier(of:)) ?? .large
+        let detent = applied.first { Self.identifier(of: $0) == identifier }
+        let height = detent.flatMap { detent in
+            resolvedMaximum.flatMap { Self.height(of: detent, maximum: $0, contentHeight: contentHeight) }
+        }
+        return (identifier.rawValue, height)
+    }
+
     /// UIKit resolved one of this module's detents against `maximum`, its
     /// `maximumDetentValue`: the order follows it from then on, and the
     /// detents are worked out again when it changes it (a turn of the
