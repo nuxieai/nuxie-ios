@@ -195,10 +195,10 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
             }, [.pop(instance: shown.instance)])
             XCTAssertTrue(closing.contains(.wakeAt(Self.evening)), "the offer's start is not asked for: \(closing)")
             let waiting = try await run.edge.recordOpen()
-            XCTAssertTrue(waiting, "a swipe down leaves the offer's tasks owed")
+            XCTAssertTrue(waiting, "a native close leaves the offer's tasks owed")
             let noFault = await run.edge.fault
             XCTAssertNil(noFault)
-            XCTAssertTrue(run.owner.dismissals.isEmpty, "a swipe down has already closed the sheet")
+            XCTAssertTrue(run.owner.dismissals.isEmpty, "a native close has already closed the sheet")
 
             // 18:00: the offer goes live with nothing presented, and its end
             // is asked for.
@@ -943,13 +943,13 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
             let after = await Array(edge.log.dropFirst(written))
             let noFault = await edge.fault
             XCTAssertNil(noFault, "\(after)")
-            // The swipe pops the paywall; the evening offer's tasks keep the
-            // record open.
+            // The native close pops the paywall; the evening offer's tasks
+            // keep the record open.
             XCTAssertEqual(after.filter(Self.isPresentation), [.pop(instance: shown.instance)])
             let plan = try await edge.slot("plan")
-            XCTAssertEqual(plan, .enumeration("monthly"), "the Monthly tap landed before the swipe")
+            XCTAssertEqual(plan, .enumeration("monthly"), "the Monthly tap landed before the native close")
             let stillOpen = try await edge.recordOpen()
-            XCTAssertTrue(stillOpen, "the swipe ended the record while the offer's tasks are owed")
+            XCTAssertTrue(stillOpen, "the native close ended the record while the offer's tasks are owed")
             XCTAssertEqual(run.owner.dismissals, [])
             try await run.close()
         } catch {
@@ -1196,7 +1196,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
             }
             XCTAssertEqual(shownNow, [], "\(rows)")
             XCTAssertEqual(rows.last, .wakeAt(Self.evening), "\(rows)")
-            XCTAssertFalse(rows.contains(.end(.finished)), "a swipe down ended the record: \(rows)")
+            XCTAssertFalse(rows.contains(.end(.finished)), "a native close ended the record: \(rows)")
             XCTAssertEqual(run.owner.dismissals, [], "the person already took the sheet")
             try await run.close()
         } catch {
