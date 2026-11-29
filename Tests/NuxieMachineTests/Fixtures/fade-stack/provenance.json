@@ -1,12 +1,12 @@
 {
-  "note": "Scenario (a) of the motion plan for the Nux machine suite's rows drawn inside a page. welcome, the first page, a cover. goal, a fade row inside the cover's page, with its own Back; its Sleep better pushes note and its Focus at work replaces it with focus. note, a none row whose Done takes it away and whose Show me how pushes focus. focus, a fade row whose Start over goes back to welcome, taking every row above it at once. plans, a sheet that rests at fit-content, whose row says swipe=\"close\"; details, a fade row inside the sheet's page, taller than plans, with its own close. The event onboarding_completed opens welcome. Quick start fades goal in and arms a task that presents note 60 ms later; Quick look also arms one that pops note 60 ms after that, both inside goal's fade. Written for this suite. PENDING BUILDER STEP: set nuxieDevCommit to the nuxie-dev commit the NuxMachine library is built from, run nux check on this folder there, and refresh the hashes below if a file changed. The plan is the two program files; main.test.nux holds the folder's tests and is copied for provenance only, never handed to the session or compiled on the device.",
+  "note": "Scenario (a) of the motion plan for the Nux machine suite's rows drawn inside a page. welcome, the first page, a cover. goal, a fade row inside the cover's page, with its own Back; its Sleep better pushes note and its Focus at work replaces it with focus. note, a none row whose Done takes it away and whose Show me how pushes focus. focus, a fade row whose Start over goes back to welcome, taking every row above it at once. plans, a sheet that rests at fit-content, whose row says swipe=\"close\"; details, a fade row inside the sheet's page, taller than plans, with its own close. The event onboarding_completed opens welcome. Quick start fades goal in and arms a task that presents note 60 ms later; Quick look also arms one that pops note 60 ms after that, both inside goal's fade. Written for this suite. Checked with nux check at nuxieDevCommit: the program compiles, and its 9 tests pass. The plan is the two program files; main.test.nux holds the folder's tests and is copied for provenance only, never handed to the session or compiled on the device.",
   "plan": {
     "root": "main",
     "app": "app",
     "experience": "fade-stack",
     "version": 1
   },
-  "nuxieDevCommit": "pending-builder",
+  "nuxieDevCommit": "7bdb9e27bd3",
   "files": {
     "main.nux": {
       "sha256": "2998a1de0712df00565914f0af299e4845752ad7c970c27dab2b29b938f2b20f",
