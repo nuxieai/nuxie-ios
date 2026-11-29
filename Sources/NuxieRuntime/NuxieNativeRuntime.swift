@@ -723,6 +723,28 @@ package struct NuxieNativeTextFieldLook: Equatable, Sendable {
     package let disabled: Bool
     package let valueLength: Int
     package let placeholderLength: Int
+
+    package init(renderRevision: UInt64, fontAsset: UInt32, fontFromHost: Bool, fontSize: Float, hasWeight: Bool,
+                 weight: Float, letterSpacing: Float, color: UInt32, hasPlaceholder: Bool, placeholderColor: UInt32,
+                 align: UInt32, obscured: Bool, maxCharacters: UInt32, disabled: Bool, valueLength: Int,
+                 placeholderLength: Int) {
+        self.renderRevision = renderRevision
+        self.fontAsset = fontAsset
+        self.fontFromHost = fontFromHost
+        self.fontSize = fontSize
+        self.hasWeight = hasWeight
+        self.weight = weight
+        self.letterSpacing = letterSpacing
+        self.color = color
+        self.hasPlaceholder = hasPlaceholder
+        self.placeholderColor = placeholderColor
+        self.align = align
+        self.obscured = obscured
+        self.maxCharacters = maxCharacters
+        self.disabled = disabled
+        self.valueLength = valueLength
+        self.placeholderLength = placeholderLength
+    }
 }
 
 /// The addresses of the engine's ten scene writer functions
@@ -1704,6 +1726,9 @@ package actor NuxieNativeRuntime {
     }
 
     /// The shared file's writes cannot invalidate the frame between presentation and capture.
+    ///
+    /// `islands` are the boxes a host places platform views over; a capture
+    /// names the node each one owns ([`NuxieNativeSemanticCapture.islandNodes`]).
     package func renderFrame(
         layoutScaleFactor: Float,
         drawable: NuxieNativeDrawableState,
@@ -1711,6 +1736,7 @@ package actor NuxieNativeRuntime {
         readback: NuxieNativeFrameReadback? = nil,
         capturesSemantics: Bool = false,
         nativeInputs: [String] = [],
+        islands: [NuxieNativeSceneObject] = [],
         completion: (@Sendable () -> Void)? = nil
     ) async throws -> (outcome: NuxieNativeRendererOutcome, semantics: NuxieNativeSemanticCapture?) {
         let state: NuxieNativeRuntimeState
@@ -1739,7 +1765,8 @@ package actor NuxieNativeRuntime {
                 completion: completion
             )
             let semantics = capturesSemantics && outcome.disposition == .presented
-                ? try state.captureSemantics(executor: executor, textRuns: [], nativeInputs: nativeInputs) : nil
+                ? try state.captureSemantics(executor: executor, textRuns: [], nativeInputs: nativeInputs,
+                    islands: islands) : nil
             return (outcome, semantics)
         }
     }
@@ -1760,11 +1787,13 @@ package actor NuxieNativeRuntime {
         }
     }
 
-    package func captureSemantics(textRuns: [String] = [], nativeInputs: [String] = []) async throws -> NuxieNativeSemanticCapture {
+    package func captureSemantics(textRuns: [String] = [], nativeInputs: [String] = [],
+                                  islands: [NuxieNativeSceneObject] = []) async throws -> NuxieNativeSemanticCapture {
         let state = try requireState()
         let executor = self.executor
         return try await executor.call {
-            try state.captureSemantics(executor: executor, textRuns: textRuns, nativeInputs: nativeInputs)
+            try state.captureSemantics(executor: executor, textRuns: textRuns, nativeInputs: nativeInputs,
+                islands: islands)
         }
     }
 
@@ -2162,7 +2191,8 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
     func captureSemantics(
         executor: NuxieRuntimePinnedThreadExecutor,
         textRuns: [String],
-        nativeInputs: [String]
+        nativeInputs: [String],
+        islands: [NuxieNativeSceneObject] = []
     ) throws -> NuxieNativeSemanticCapture {
         let player = try self.player.require()
         var pointer: OpaquePointer?
@@ -2279,6 +2309,22 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
                 }
                 fields[run] = node
             }
+            // Each island's node, found from its box alone: the platform
+            // view placed over the box takes that node's place.
+            var islandNodes: [NuxieNativeSceneObject: UInt32] = [:]
+            let storage = NuxieNativeBorrowedStorage()
+            defer { withExtendedLifetime(storage) {} }
+            for box in islands {
+                var object = storage.sceneObject(box)
+                var id: UInt32 = 0
+                let status = nux_player_semantic_node_for_object(player, pointer, &object, &id)
+                if status == NUX_STATUS_NOT_FOUND.rawValue { continue }
+                try requireOK(status, operation: "associate an island with its semantic node")
+                guard byID[id] != nil else {
+                    throw NuxieNativeRuntimeError.invalidNativeValue("island's semantic node is not in the capture")
+                }
+                islandNodes[box] = id
+            }
             // A fresh presented frame can replace its native render revision
             // without changing accessibility. Preserve UIKit intent while the
             // tree and editor associations match, using the fresh native handle
@@ -2296,7 +2342,8 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
             try retireSemanticCapture()
             semanticCapture = (id, owned, fields, tree, inputIDs)
             return NuxieNativeSemanticCapture(id: id, tree: tree, fieldsByTextRun: fields, nativeInputs: inputs,
-                containsNativeObscuredValue: containsNativeObscuredValue, scrollRegions: scrollRegions)
+                containsNativeObscuredValue: containsNativeObscuredValue, scrollRegions: scrollRegions,
+                islandNodes: islandNodes)
         } catch {
             try? owned.close()
             throw error
