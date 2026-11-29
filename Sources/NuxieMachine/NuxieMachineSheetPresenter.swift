@@ -374,7 +374,17 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
         sending = true
         while !events.isEmpty {
             let next = events.removeFirst()
-            for effect in state.handle(next) {
+            let effects = state.handle(next)
+            // A Screen that no longer has reach is told before UIKit moves
+            // anything, so its field gives up the keyboard before a cover
+            // starts. One that gains reach is told after (below), once a
+            // cover's dismissal has begun and its transition can be waited
+            // for.
+            let reached = state.reachable
+            for (shown, controller) in controllers where shown != reached && controller.reachable {
+                controller.reachable = false
+            }
+            for effect in effects {
                 perform(effect)
             }
         }

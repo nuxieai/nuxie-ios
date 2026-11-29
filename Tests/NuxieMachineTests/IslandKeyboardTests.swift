@@ -75,6 +75,55 @@ final class IslandKeyboardTests: XCTestCase {
         XCTAssertNil(Self.firstResponder(in: page.window))
     }
 
+    /// S10. A cover over the whole screen takes the Screen out of its
+    /// window, and the Screen is reachable again the moment the cover
+    /// starts to leave, before UIKit has put it back. The field takes the
+    /// keyboard back when the cover's transition ends, not before.
+    @MainActor
+    func test_the_field_takes_the_keyboard_back_once_the_cover_has_gone() throws {
+        let holder = TransitionHolder()
+        let page = try KeyboardPage(world: CGAffineTransform(translationX: 20, y: 120), holder: holder)
+        defer { page.close() }
+        page.controller.reachable = false
+        XCTAssertFalse(page.field.isFirstResponder, "covered, the field kept the keyboard")
+        let screen = try XCTUnwrap(page.controller.viewIfLoaded)
+        screen.removeFromSuperview()
+
+        let leaving = FakeTransition()
+        holder.running = leaving
+        page.controller.reachable = true
+        XCTAssertFalse(page.field.isFirstResponder, "the field took the keyboard before the cover had gone")
+        holder.view.addSubview(screen)
+        leaving.end(cancelled: false)
+        holder.running = nil
+        XCTAssertTrue(page.field.isFirstResponder, "the field did not take the keyboard back")
+    }
+
+    /// A sheet over the page; the person starts swiping it down, which
+    /// makes the page reachable while the swipe runs, then lets go and the
+    /// sheet stays. The field under the sheet does not take the keyboard,
+    /// even if the swipe's end reaches the Screen before the presenter
+    /// says the sheet is back. When the sheet does go, the field takes it.
+    @MainActor
+    func test_a_swipe_let_go_leaves_the_field_under_the_sheet_without_the_keyboard() throws {
+        let holder = TransitionHolder()
+        let page = try KeyboardPage(world: CGAffineTransform(translationX: 20, y: 120), holder: holder)
+        defer { page.close() }
+        page.controller.reachable = false
+
+        let swipe = FakeTransition()
+        holder.running = swipe
+        page.controller.reachable = true
+        XCTAssertFalse(page.field.isFirstResponder, "the field took the keyboard while the swipe ran")
+        swipe.end(cancelled: true)
+        holder.running = nil
+        XCTAssertFalse(page.field.isFirstResponder, "the field under the sheet took the keyboard")
+
+        page.controller.reachable = false
+        page.controller.reachable = true
+        XCTAssertTrue(page.field.isFirstResponder, "the field did not take the keyboard back once the sheet went")
+    }
+
     @MainActor
     private static func firstResponder(in view: UIView) -> UIView? {
         if view.isFirstResponder { return view }
@@ -97,14 +146,25 @@ private final class KeyboardPage {
         controller.view.subviews.first ?? controller.view
     }
 
-    init(world: CGAffineTransform, content: CGRect = CGRect(x: 12, y: 12, width: 256, height: 20)) throws {
+    /// With `holder`, the Screen is its child and `holder` the window's
+    /// root; otherwise the Screen is the root.
+    init(world: CGAffineTransform, content: CGRect = CGRect(x: 12, y: 12, width: 256, height: 20),
+         holder: UIViewController? = nil) throws {
         run = try FieldRun(folder: "one-input")
         loop = NuxieMachineScreenLoop(edge: run.edge)
         let presented = NuxieMachinePresented(shown: NuxieMachineShown(journey: 1, instance: 1), route: "home",
                                               presentation: .cover)
         controller = NuxieMachineScreenViewController(presenting: presented, loop: loop)
         window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-        window.rootViewController = controller
+        if let holder {
+            window.rootViewController = holder
+            holder.addChild(controller)
+            controller.view.frame = holder.view.bounds
+            holder.view.addSubview(controller.view)
+            controller.didMove(toParent: holder)
+        } else {
+            window.rootViewController = controller
+        }
         window.isHidden = false
         controller.view.setNeedsLayout()
         window.layoutIfNeeded()
@@ -142,5 +202,63 @@ private final class KeyboardPage {
         let run = self.run
         Task { try? await run.close() }
     }
+}
+/// A parent for a Screen whose transition is the test's: UIKit runs no
+/// presentation in this suite, which has no app and so no scene.
+@MainActor
+private final class TransitionHolder: UIViewController {
+    var running: FakeTransition?
+
+    override var transitionCoordinator: (any UIViewControllerTransitionCoordinator)? {
+        if let running { return running }
+        return super.transitionCoordinator
+    }
+}
+
+/// A transition that runs until the test ends it, cancelled or not, and
+/// then calls each completion it was given, as UIKit's coordinator does.
+@MainActor
+private final class FakeTransition: NSObject, UIViewControllerTransitionCoordinator {
+    private var completions: [(any UIViewControllerTransitionCoordinatorContext) -> Void] = []
+    private(set) var isCancelled = false
+
+    func end(cancelled: Bool) {
+        isCancelled = cancelled
+        let waiting = completions
+        completions = []
+        for completion in waiting { completion(self) }
+    }
+
+    func animate(alongsideTransition animation: ((any UIViewControllerTransitionCoordinatorContext) -> Void)?,
+                 completion: ((any UIViewControllerTransitionCoordinatorContext) -> Void)?) -> Bool {
+        if let completion { completions.append(completion) }
+        return true
+    }
+
+    func animateAlongsideTransition(in view: UIView?,
+                                    animation: ((any UIViewControllerTransitionCoordinatorContext) -> Void)?,
+                                    completion: ((any UIViewControllerTransitionCoordinatorContext) -> Void)?)
+        -> Bool {
+        animate(alongsideTransition: animation, completion: completion)
+    }
+
+    func notifyWhenInteractionEnds(_ handler: @escaping (any UIViewControllerTransitionCoordinatorContext) -> Void) {}
+
+    func notifyWhenInteractionChanges(
+        _ handler: @escaping (any UIViewControllerTransitionCoordinatorContext) -> Void) {}
+
+    var isAnimated: Bool { true }
+    var presentationStyle: UIModalPresentationStyle { .fullScreen }
+    var initiallyInteractive: Bool { false }
+    var isInterruptible: Bool { false }
+    var isInteractive: Bool { false }
+    var transitionDuration: TimeInterval { 0.3 }
+    var percentComplete: CGFloat { 0 }
+    var completionVelocity: CGFloat { 1 }
+    var completionCurve: UIView.AnimationCurve { .easeInOut }
+    func viewController(forKey key: UITransitionContextViewControllerKey) -> UIViewController? { nil }
+    func view(forKey key: UITransitionContextViewKey) -> UIView? { nil }
+    var containerView: UIView { UIView() }
+    var targetTransform: CGAffineTransform { .identity }
 }
 #endif
