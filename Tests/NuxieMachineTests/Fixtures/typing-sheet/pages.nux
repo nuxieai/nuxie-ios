@@ -1,0 +1,42 @@
+component Home
+  props
+    name: string
+    rename: action(string)
+    write_x: action
+    offer: action
+    cover: action
+
+  view
+    column width=100% height=100% padding="120 0 0 20" gap=12 align-items=flex-start background-color=#0d1214
+      input id="name" value=name change=rename label="Name" width=280 height=44 padding=12 color=#eef3f1 background-color=#232c30
+      text name color=#eef3f1 font-size=16 id="typed"
+      button padding=12 background-color=#232c30 press=write_x id="write"
+        text "Write x" color=#eef3f1 font-size=16
+      button padding=12 background-color=#232c30 press=offer id="offer"
+        text "Offer" color=#eef3f1 font-size=16
+      button padding=12 background-color=#232c30 press=cover id="cover"
+        text "Cover" color=#eef3f1 font-size=16
+
+component Plans
+  props
+    code: string
+    recode: action(string)
+    close: action
+
+  view
+    column width=100% height=100% padding=24 align-items=flex-start background-color=#0d1214
+      input id="code" value=code change=recode label="Code" width=280 height=44 padding=12 color=#eef3f1 background-color=#232c30
+      column height=244
+      input id="low" value=code change=recode label="Low" width=280 height=60 padding=12 color=#eef3f1 background-color=#232c30
+      button padding=12 background-color=#232c30 press=close id="close"
+        text "Close" color=#eef3f1 font-size=16
+
+component Over
+  props
+    close: action
+
+  view
+    column width=100% height=100% padding="120 24 24 24" gap=12 background-color=#0d1214
+      text "Over" color=#eef3f1 font-size=24 id="title"
+      button padding=12 background-color=#232c30 press=close id="close"
+        text "Close" color=#eef3f1 font-size=16
