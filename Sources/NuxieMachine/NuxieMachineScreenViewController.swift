@@ -231,6 +231,9 @@ package final class NuxieMachineScreenViewController: UIViewController {
     /// Whether the surface's layer has been given the engine's Metal device,
     /// which every Screen the engine opens shares.
     private var deviceConfigured = false
+    /// Whether the last frame drawn showed a step playing inside the page,
+    /// so its elements were cleared ([`draw`]).
+    private var steppingInPage = false
 
     fileprivate struct Size: Equatable {
         let pixelWidth: UInt32
@@ -591,7 +594,16 @@ package final class NuxieMachineScreenViewController: UIViewController {
     /// The fields over its islands, read after the same step, are placed
     /// with the frame, before the snapshot is shown, so the snapshot and the
     /// fields are of one frame.
-    fileprivate func draw(_ runtime: NuxieNativeRuntime, islands reads: [NuxieMachineIslandRead]) async throws -> Bool {
+    ///
+    /// While a step plays inside the page (`stepping`), the screen reader is
+    /// shown nothing, as a step between two Screens of one page shows it
+    /// nothing, and a sheet that rests at its content's height keeps the
+    /// height it had. The first frame drawn after the step reads the page
+    /// again, with the reader's focus moved to the row now on top, and
+    /// measures the content again, forward and back. The fields are placed
+    /// from every frame, a step's included.
+    fileprivate func draw(_ runtime: NuxieNativeRuntime, islands reads: [NuxieMachineIslandRead],
+                          stepping: Bool) async throws -> Bool {
         guard let size = sized else { return true }
         guard let drawable = surface.metalLayer.nextDrawable() else { return false }
         let completion = NuxieMachineFrameCompletion()
@@ -610,6 +622,18 @@ package final class NuxieMachineScreenViewController: UIViewController {
         drawnAt = size
         if shell != .none, assets == .ready { reveal() }
         updateAccessibility()
+        if stepping {
+            if !steppingInPage {
+                steppingInPage = true
+                semantics.clear()
+            }
+            return true
+        }
+        if steppingInPage {
+            steppingInPage = false
+            semantics.setActive(true)
+            semantics.requestFocusOnNextPresentation()
+        }
         if let semantics = frame.semantics { show(semantics) }
         // A sheet that rests at its content's height reads it from the
         // page on top.
@@ -1343,7 +1367,8 @@ package final class NuxieMachineScreenLoop {
                 // only the Screen the frame sized and stepped is drawn.
                 let after = await edge.screen(for: screen.shown)
                 if let after, after === runtime {
-                    let drawn = try await screen.draw(after, islands: frame.islands[screen.shown] ?? [])
+                    let drawn = try await screen.draw(after, islands: frame.islands[screen.shown] ?? [],
+                                                      stepping: frame.stepping.contains(screen.shown))
                     if !drawn { frameRequested = true }
                 } else if after != nil {
                     frameRequested = true

@@ -94,6 +94,14 @@ import UIKit
 /// at its top and the "Low" field reaching past its edge at 320 points.
 /// "Cover" opens the `over` cover, whose "Close" goes back. Each field is a
 /// platform text field the screen reader finds by its label.
+///
+/// `--nuxie-machine-fade-stack` plays the machine suite's `fade-stack` in
+/// its place: "Finish onboarding" opens its `welcome` cover; "Continue"
+/// fades `goal` in inside the cover's page, whose "Back" fades it out again
+/// and whose "Sleep better" cuts to `note` with no fade; "See plans" opens
+/// the `plans` sheet, which rests at its content's height, where "Yearly
+/// details" fades in the taller `details` inside the sheet's page and "Back
+/// to plans" fades it out.
 @MainActor
 public final class NuxieMachineHostViewController: UIViewController {
     /// The Darwin notifications that turn the window, with the appearance
@@ -151,6 +159,11 @@ public final class NuxieMachineHostViewController: UIViewController {
     /// Whether the plan is the machine suite's `typing-sheet`.
     private static var showsTypingSheet: Bool {
         ProcessInfo.processInfo.arguments.contains("--nuxie-machine-typing-sheet")
+    }
+
+    /// Whether the plan is the machine suite's `fade-stack`.
+    private static var showsFadeStack: Bool {
+        ProcessInfo.processInfo.arguments.contains("--nuxie-machine-fade-stack")
     }
 
     /// Whether a presented sheet is turned to the medium detent once it is
@@ -335,6 +348,10 @@ public final class NuxieMachineHostViewController: UIViewController {
                 if Self.showsTypingSheet {
                     plan = try NuxieMachineTypingSheetFixture.load(from: .main)
                     named = NuxieMachineTypingSheetFixture.folder
+                } else if Self.showsFadeStack {
+                    plan = try NuxieMachineRouterSheetFixture.load(from: .main, folder: "fade-stack",
+                                                                   files: ["main.nux", "pages.nux"])
+                    named = "fade-stack"
                 } else if Self.showsPushStack {
                     plan = try NuxieMachineRouterSheetFixture.load(from: .main, folder: "router-push",
                                                                    files: ["main.nux", "pages.nux"])
@@ -655,6 +672,13 @@ enum NuxieMachineScrollSheetFixture {
 /// `place T R B L W H` once its page on top has a place; or `none`.
 /// `nuxie-machine-fields` is labeled with the top segment's island fields,
 /// `LABEL X Y W H` each in the window, `; ` between, or `none`.
+/// `nuxie-machine-row-steps` is labeled with every call of a step inside a
+/// page, in order, from the edge's log: `phase <instance> <phase> held` or
+/// `phase <instance> <phase> unheld`, `began <instance>`, `ended <instance>`
+/// or `ended <instance> watchdog`, `asleep <instance>`, `awake <instance>`
+/// and `left <instance>`, `; ` between, or `none`. And
+/// `nuxie-machine-reduce-motion` is labeled `on` or `off`, as the system's
+/// Reduce Motion setting is, which the host reads only to show it here.
 /// All are read four times a second, so a UI test can tell a frame the app drew
 /// wrong from a screenshot taken wrong, and see each place and environment
 /// told.
@@ -688,6 +712,8 @@ final class NuxieMachineSafeAreaWindow: UIWindow {
         private let presencesLabel = UILabel()
         private let segmentLabel = UILabel()
         private let fieldsLabel = UILabel()
+        private let rowStepsLabel = UILabel()
+        private let reduceMotionLabel = UILabel()
         private let edge: @MainActor () -> NuxieMachineEdge?
         /// Kept for the app's run, as the window is; it holds this weakly.
         private var timer: Timer?
@@ -753,6 +779,20 @@ final class NuxieMachineSafeAreaWindow: UIWindow {
             fieldsLabel.accessibilityIdentifier = "nuxie-machine-fields"
             fieldsLabel.accessibilityLabel = "none"
             view.addSubview(fieldsLabel)
+            rowStepsLabel.textColor = .clear
+            rowStepsLabel.font = .systemFont(ofSize: 1)
+            rowStepsLabel.frame = CGRect(x: 7, y: 0, width: 1, height: 1)
+            rowStepsLabel.isAccessibilityElement = true
+            rowStepsLabel.accessibilityIdentifier = "nuxie-machine-row-steps"
+            rowStepsLabel.accessibilityLabel = "none"
+            view.addSubview(rowStepsLabel)
+            reduceMotionLabel.textColor = .clear
+            reduceMotionLabel.font = .systemFont(ofSize: 1)
+            reduceMotionLabel.frame = CGRect(x: 8, y: 0, width: 1, height: 1)
+            reduceMotionLabel.isAccessibilityElement = true
+            reduceMotionLabel.accessibilityIdentifier = "nuxie-machine-reduce-motion"
+            reduceMotionLabel.accessibilityLabel = UIAccessibility.isReduceMotionEnabled ? "on" : "off"
+            view.addSubview(reduceMotionLabel)
             self.view = view
         }
 
@@ -763,6 +803,7 @@ final class NuxieMachineSafeAreaWindow: UIWindow {
                     self?.readSurface()
                     self?.readSegment()
                     self?.readPlaces()
+                    self?.reduceMotionLabel.accessibilityLabel = UIAccessibility.isReduceMotionEnabled ? "on" : "off"
                 }
             }
         }
@@ -869,6 +910,23 @@ final class NuxieMachineSafeAreaWindow: UIWindow {
                     return here ? "here" : "away"
                 }
                 self?.presencesLabel.accessibilityLabel = presences.isEmpty ? "none" : presences.joined(separator: "; ")
+                let steps = log.compactMap { entry -> String? in
+                    switch entry {
+                    case .rowPhase(let row, let phase, let held):
+                        return "phase \(row.instance) \(phase) \(held ? "held" : "unheld")"
+                    case .rowStepBegan(let row):
+                        return "began \(row.instance)"
+                    case .rowStepEnded(let row, let watchdog):
+                        return "ended \(row.instance)" + (watchdog ? " watchdog" : "")
+                    case .rowAsleep(let row, let asleep):
+                        return "\(asleep ? "asleep" : "awake") \(row.instance)"
+                    case .rowLeft(let row):
+                        return "left \(row.instance)"
+                    default:
+                        return nil
+                    }
+                }
+                self?.rowStepsLabel.accessibilityLabel = steps.isEmpty ? "none" : steps.joined(separator: "; ")
             }
         }
 
