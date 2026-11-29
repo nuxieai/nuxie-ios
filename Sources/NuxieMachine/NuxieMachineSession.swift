@@ -386,8 +386,20 @@ package final class NuxieMachineSession {
     package func sceneDriver(for shown: NuxieMachineShown, writers: NuxieNativeSceneWriterFunctions) throws
         -> NuxieNativePlayerDriver
     {
-        // Each field takes the engine function with the layout the header
-        // gives it.
+        var calls = Self.writerCalls(writers)
+        var driver = NuxMachinePlayerDriver()
+        try NuxieMachineError.check(nux_machine_scene_driver(handle, shown.journey, shown.instance, &calls, &driver))
+        guard let drive = unsafeBitCast(driver.drive, to: UnsafeRawPointer?.self) else {
+            throw NuxieMachineError.nullArgument
+        }
+        return NuxieNativePlayerDriver(context: driver.context, drive: drive,
+                                       release: unsafeBitCast(driver.release, to: UnsafeRawPointer?.self))
+    }
+
+    /// The scene writer table handed to `nux_machine_scene_driver`: each
+    /// field takes the engine function in `writers` with the layout the
+    /// header gives it. The machine refuses a table with any field NULL.
+    static func writerCalls(_ writers: NuxieNativeSceneWriterFunctions) -> NuxMachineSceneWriterCalls {
         var calls = NuxMachineSceneWriterCalls()
         calls.set_number = unsafeBitCast(writers.setNumber, to: type(of: calls.set_number))
         calls.set_unsigned = unsafeBitCast(writers.setUnsigned, to: type(of: calls.set_unsigned))
@@ -402,13 +414,7 @@ package final class NuxieMachineSession {
             writers.mountRowFrom, to: type(of: calls.mount_row_from))
         calls.set_row_input_number = unsafeBitCast(
             writers.setRowInputNumber, to: type(of: calls.set_row_input_number))
-        var driver = NuxMachinePlayerDriver()
-        try NuxieMachineError.check(nux_machine_scene_driver(handle, shown.journey, shown.instance, &calls, &driver))
-        guard let drive = unsafeBitCast(driver.drive, to: UnsafeRawPointer?.self) else {
-            throw NuxieMachineError.nullArgument
-        }
-        return NuxieNativePlayerDriver(context: driver.context, drive: drive,
-                                       release: unsafeBitCast(driver.release, to: UnsafeRawPointer?.self))
+        return calls
     }
 
     // MARK: Islands
