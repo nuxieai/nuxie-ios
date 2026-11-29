@@ -1,18 +1,21 @@
+routes nav
+  icons "/"
+
 event client opened()
 
 component Icons
   on opened
     open
 
-  routes
-    icons  Marks(close=close)  cover
-
   action open
-    go(icons)
+    nav = push(nav, path("icons"))
 
   action close
-    dismiss("closed")
     exit
+
+  view
+    for e in stack(nav) key=e.id
+      Marks(close=close)  presentation=cover
 
 component Marks
   props

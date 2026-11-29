@@ -1,3 +1,6 @@
+routes nav
+  home "/"
+
 event client opened()
 
 component Typing
@@ -8,11 +11,8 @@ component Typing
   on opened
     open
 
-  routes
-    home  Home(name=name, mail=mail, rename=rename, remail=remail)  cover
-
   action open
-    go(home)
+    nav = push(nav, path("home"))
 
   action rename(text: string)
     name = text
@@ -20,6 +20,10 @@ component Typing
 
   action remail(text: string)
     mail = text
+
+  view
+    for e in stack(nav) key=e.id
+      Home(name=name, mail=mail, rename=rename, remail=remail)  presentation=cover
 
 component Home
   props
