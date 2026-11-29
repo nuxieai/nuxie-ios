@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import Nuxie
+@_spi(Testing) @testable import Nuxie
 @testable import NuxieTestSupport
 
 /// The address of a link the app opened, as the Experience on screen hears
