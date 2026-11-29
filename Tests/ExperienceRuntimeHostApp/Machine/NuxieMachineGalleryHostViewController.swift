@@ -122,8 +122,8 @@ enum NuxieMachineGalleryFixture {
     /// The folder in the app bundle.
     static let folder = "views-picture"
 
-    static let coverRoute = "fits  Fits(close=close)  cover"
-    static let sheetRoute = "fits  Fits(close=close)  sheet"
+    static let coverRoute = "Fits(close=close)  presentation=cover"
+    static let sheetRoute = "Fits(close=close)  presentation=sheet swipe=\"close\""
 
     struct Missing: Error, CustomStringConvertible {
         let what: String
