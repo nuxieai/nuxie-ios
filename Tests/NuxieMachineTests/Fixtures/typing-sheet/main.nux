@@ -1,0 +1,45 @@
+use Home, Plans, Over from "pages"
+
+routes nav
+  home "/home"
+  plans "/plans"
+  over "/over"
+
+component Typing
+  state name = ""
+  state code = ""
+
+  entry covered
+    on event "onboarding_completed"
+    do open
+
+  action open
+    nav = push(nav, path("home"))
+
+  action rename(text: string)
+    name = text
+
+  action recode(text: string)
+    code = text
+
+  action write_x
+    name = "x"
+
+  action offer
+    nav = push(nav, path("plans"))
+
+  action cover
+    nav = push(nav, path("over"))
+
+  action close
+    nav = back(nav)
+
+  view
+    for e in stack(nav) key=e.id
+      match e.name
+        case home
+          Home(name=name, rename=rename, write_x=write_x, offer=offer, cover=cover)  presentation=cover
+        case plans
+          Plans(code=code, recode=recode, close=close)  presentation=sheet detent="320 medium large" swipe="close"
+        case over
+          Over(close=close)  presentation=cover

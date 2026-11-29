@@ -85,6 +85,15 @@ import UIKit
 /// open the `plans` sheet, where "Enter" pushes `detail` inside the sheet.
 /// What a swipe back from the edge, or down on the sheet, does is the
 /// machine's.
+///
+/// `--nuxie-machine-typing-sheet` plays the machine suite's `typing-sheet`
+/// in its place ([`NuxieMachineTypingSheetFixture`]): "Finish onboarding"
+/// opens its `home` cover, which holds the "Name" field, the name as text
+/// under it, and "Write x", "Offer" and "Cover". "Offer" opens the `plans`
+/// sheet, resting at 320 points, medium and large, with the "Code" field
+/// at its top and the "Low" field reaching past its edge at 320 points.
+/// "Cover" opens the `over` cover, whose "Close" goes back. Each field is a
+/// platform text field the screen reader finds by its label.
 @MainActor
 public final class NuxieMachineHostViewController: UIViewController {
     /// The Darwin notifications that turn the window, with the appearance
@@ -137,6 +146,11 @@ public final class NuxieMachineHostViewController: UIViewController {
     /// Whether the plan is the machine suite's `router-push`.
     private static var showsPushStack: Bool {
         ProcessInfo.processInfo.arguments.contains("--nuxie-machine-push-stack")
+    }
+
+    /// Whether the plan is the machine suite's `typing-sheet`.
+    private static var showsTypingSheet: Bool {
+        ProcessInfo.processInfo.arguments.contains("--nuxie-machine-typing-sheet")
     }
 
     /// Whether a presented sheet is turned to the medium detent once it is
@@ -318,7 +332,10 @@ public final class NuxieMachineHostViewController: UIViewController {
             do {
                 let plan: NuxieMachinePlanSource
                 let named: String
-                if Self.showsPushStack {
+                if Self.showsTypingSheet {
+                    plan = try NuxieMachineTypingSheetFixture.load(from: .main)
+                    named = NuxieMachineTypingSheetFixture.folder
+                } else if Self.showsPushStack {
                     plan = try NuxieMachineRouterSheetFixture.load(from: .main, folder: "router-push",
                                                                    files: ["main.nux", "pages.nux"])
                     named = "router-push"
@@ -518,6 +535,19 @@ enum NuxieMachineRouterSheetFixture {
         return NuxieMachinePlanSource(files: files, assets: try found.assets(), drawings: try found.drawings(),
                                       root: provenance.plan.root, app: provenance.plan.app,
                                       experience: provenance.plan.experience, version: provenance.plan.version)
+    }
+}
+
+/// The machine suite's `typing-sheet` as the staged host app bundles it
+/// under `typing-sheet/`: its two program files, `main.nux` and
+/// `pages.nux`, and the plan's header, as bundled. The bundled
+/// `main.test.nux` is there for provenance only.
+enum NuxieMachineTypingSheetFixture {
+    /// The folder in the app bundle.
+    static let folder = "typing-sheet"
+
+    static func load(from bundle: Bundle) throws -> NuxieMachinePlanSource {
+        try NuxieMachineRouterSheetFixture.load(from: bundle, folder: folder, files: ["main.nux", "pages.nux"])
     }
 }
 
