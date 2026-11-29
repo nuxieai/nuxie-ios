@@ -145,6 +145,21 @@ package final class NuxieMachineSession {
         return (answer, answer == .stays ? [] : rows)
     }
 
+    /// Deliver the address of a link the person opened at `now`: whether
+    /// it was taken, and the rows it left. It is taken while a record is
+    /// open and [`navigateWould`] says so: the root's `on navigate` hears
+    /// the location as one step, which replaces the rows. One not taken
+    /// delivers nothing, and gives no rows (the session's rows are still the
+    /// last call's). An ended record takes nothing.
+    package func navigate(to address: String, now: Int64) throws -> (taken: Bool, rows: [NuxieMachineRow]) {
+        var taken = false
+        let status = Array(address.utf8).withUnsafeBufferPointer { bytes in
+            nux_machine_navigate(handle, bytes.baseAddress, bytes.count, now, &taken)
+        }
+        let rows = try delivered(status)
+        return (taken, taken ? rows : [])
+    }
+
     /// The reply to the send `call` into a mutation: the fields of its
     /// declaration's answer type, or the failure that kept it from one.
     package func reply(_ call: NuxieMachineCallID, _ reply: NuxieMachineReply, now: Int64) throws
@@ -284,6 +299,21 @@ package final class NuxieMachineSession {
         var does: UInt32 = 0
         try NuxieMachineError.check(nux_machine_swipe_would(handle, index, gesture.carried, &does))
         return try NuxieMachineSwipeWould(does)
+    }
+
+    /// Whether the address of a link the person opened would be taken: the
+    /// root hears `navigate`, and the address matches a route's path or the
+    /// routes have a `notfound` row. `address` is the path, then an
+    /// optional `?query`, not percent-decoded, with no scheme or domain.
+    /// The answer depends on the plan alone, never on the record. Reads
+    /// only: it delivers nothing and leaves the rows as they are.
+    package func navigateWould(_ address: String) throws -> Bool {
+        var takes = false
+        let status = Array(address.utf8).withUnsafeBufferPointer { bytes in
+            nux_machine_navigate_would(handle, bytes.baseAddress, bytes.count, &takes)
+        }
+        try NuxieMachineError.check(status)
+        return takes
     }
 
     /// The route presented on top and its instance, or none.
