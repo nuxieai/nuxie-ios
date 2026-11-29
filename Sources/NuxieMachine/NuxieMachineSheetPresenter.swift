@@ -1,6 +1,8 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import CoreText
 import Foundation
+import enum Nuxie.ExperienceAddresses
+import protocol Nuxie.ExperienceAddressTaker
 import NuxieRuntime
 import os
 import UIKit
@@ -91,6 +93,16 @@ package struct NuxieMachineSheetStatus: Equatable, Sendable {
 ///   A page at the bottom of its segment takes no edge swipe. A pushed page
 ///   inside a sheet can take both gestures: each reads its own answer, and
 ///   UIKit gives the touch to one of the two recognizers.
+/// - A link the person opened reaches the record as its address
+///   ([`navigate(to:)`]). While the record is open the presenter is the
+///   Experience on screen that takes addresses
+///   ([`ExperienceAddresses.onScreen`]): it fills that slot when the record
+///   opens and clears it when the record ends, and a freed presenter leaves
+///   it empty. Whether an address is taken is answered at once from the
+///   plan (`nux_machine_navigate_would`), and the address is then delivered
+///   in the loop's lane, after every wake due by then. The answer can change
+///   in between (the record ended): the delivery's answer is logged, and a
+///   different one too (`machine.navigate.changed`).
 /// - The screen reader's escape on a page is the gesture it stands for
 ///   ([`NuxieMachineSegmentController.escape(from:)`]): a swipe back on a
 ///   pushed page, else a swipe down on a sheet, else nothing.
@@ -198,7 +210,9 @@ package struct NuxieMachineSheetStatus: Equatable, Sendable {
 /// Rows can arrive after the last presentation is gone (a purchase answered
 /// after a swipe down): they have nothing to draw into and are no fault.
 @MainActor
-package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationControllerDelegate {
+package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationControllerDelegate,
+    ExperienceAddressTaker
+{
     /// What the host shows: the plan last read from the record, and the
     /// record's state as the presenter's state has it.
     package var status: NuxieMachineSheetStatus {
@@ -227,6 +241,20 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     private let scheduled = NuxieMachineSheetSchedule()
     private var started = false
     private let logger = Logger(subsystem: "io.nuxie.sdk", category: "NuxieMachine")
+    /// The plan the presenter started, for [`addressSession`].
+    private var planSource: NuxieMachinePlanSource?
+    /// A session of the same plan with no record, which answers only
+    /// whether an address would be taken, on the main actor. The edge's own
+    /// session is in use on the edge's actor whenever the lane is, and a
+    /// call into a session while another runs is refused (`busy`) on both
+    /// sides, so the answer cannot be read from it at once. The answer
+    /// depends on the plan alone, so this one gives the same. Compiled when
+    /// the first address arrives.
+    private var addressSession: NuxieMachineSession?
+
+    /// The machine's answer for each address the presenter delivered,
+    /// oldest first, for checks.
+    package private(set) var navigationsDelivered: [Bool] = []
 
     /// The wake timer while one is set, for checks.
     package var scheduledWake: (any DispatchSourceTimer)? { scheduled.wake }
@@ -356,6 +384,7 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
                        bytes: any NuxieMachineByteSource, event: String) async {
         guard !started else { return }
         started = true
+        planSource = plan
         let edge: NuxieMachineEdge
         do {
             let inbox = reports
@@ -409,6 +438,7 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
         guard case .open = state.record else { return }
         scheduled.loop = loop
         loop.start()
+        ExperienceAddresses.onScreen = self
     }
 
     // MARK: Events
@@ -454,7 +484,18 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
         loop?.screens = held.compactMap { controllers[$0] }
         let reached = state.reachable
         for (shown, controller) in controllers { controller.reachable = shown == reached }
+        // A record that is no longer open takes no address: the slot is
+        // cleared, unless another presenter has filled it since.
+        if !recordOpen, ExperienceAddresses.onScreen === self {
+            ExperienceAddresses.onScreen = nil
+        }
         publish()
+    }
+
+    /// Whether the record is open, as the state has it.
+    private var recordOpen: Bool {
+        if case .open = state.record { return true }
+        return false
     }
 
     private func perform(_ effect: NuxieMachineSheetState.Effect) {
@@ -503,6 +544,7 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
             controllers = [:]
             segments = [:]
             toldPlaces = NuxieMachineToldPlaces()
+            addressSession = nil
         }
     }
 
@@ -687,6 +729,61 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
         let edge = loop.edge
         loop.delivery.post({ now in await edge.swipe(gesture, on: shown, now: now) },
                            then: { [weak self] did in self?.swiped(shown, did, native: native) })
+    }
+
+    // MARK: Addresses of opened links
+
+    /// A link the person opened, whose address is `address` (the path,
+    /// then an optional `?query`, as written): whether the Experience takes
+    /// it. With no record open it is not taken, and the machine is not
+    /// asked. Otherwise the answer is read now from the plan
+    /// (`nux_machine_navigate_would`): the root hears `navigate`, and the
+    /// address matches a route or the routes have a `notfound` row. The
+    /// address is then delivered in the loop's lane, after every wake due
+    /// by then, and the machine's own answer is logged; when it differs
+    /// from the one given here (the record ended in between), that is
+    /// logged too. Nothing is kept for later.
+    package func navigate(to address: String) -> Bool {
+        guard recordOpen, let loop else { return false }
+        let would: Bool
+        do {
+            would = try addressReader().navigateWould(address)
+        } catch {
+            // A Swift string is always UTF-8, so the session refusing it
+            // is a fault, and every fault takes one path.
+            let code = (error as? NuxieMachineError)?.code ?? "unknown"
+            send(.hostFault(NuxieMachineEdgeFault(
+                code: "machine.\(code)", detail: "the session refused the address of an opened link: \(error)")))
+            return false
+        }
+        logger.info("machine.navigate \(would, privacy: .public)")
+        let edge = loop.edge
+        loop.delivery.post({ now in await edge.navigate(to: address, now: now) },
+                           then: { [weak self] taken in self?.navigated(taken, said: would) })
+        return would
+    }
+
+    /// The session that answers whether an address would be taken
+    /// ([`addressSession`]), compiled from the started plan the first time.
+    private func addressReader() throws -> NuxieMachineSession {
+        if let addressSession { return addressSession }
+        guard let plan = planSource else { throw NuxieMachineError.noRecord }
+        let session = try NuxieMachineSession(
+            files: plan.files.map { ($0.path, $0.text) }, assets: plan.assets, drawings: plan.drawings,
+            root: plan.root, app: plan.app, experience: plan.experience, version: plan.version)
+        addressSession = session
+        return session
+    }
+
+    /// The edge delivered an address, its reports already taken: the
+    /// machine took it or did not, and `said` is what the presenter
+    /// answered.
+    private func navigated(_ taken: Bool, said: Bool) {
+        navigationsDelivered.append(taken)
+        logger.info("machine.navigate.did \(taken, privacy: .public)")
+        if taken != said {
+            logger.info("machine.navigate.changed \(taken, privacy: .public)")
+        }
     }
 
     /// The person tapped Try Again: the edge asks again for the files that

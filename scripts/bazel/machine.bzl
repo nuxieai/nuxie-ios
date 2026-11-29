@@ -23,7 +23,9 @@ def nuxie_machine_module(name):
         package_name = "Nuxie",
         srcs = native.glob(["*.swift"]),
         copts = ["-swift-version", "5", "-strict-concurrency=complete"],
-        deps = ["//:NuxieRuntime", "@nuxie_machine//:machine"],
+        # Nuxie only for the slot of the Experience that takes addresses;
+        # Nuxie never depends on this module.
+        deps = ["//:Nuxie", "//:NuxieRuntime", "@nuxie_machine//:machine"],
         visibility = [
             "//Tests/ExperienceRuntimeHostApp/Machine:__pkg__",
             "//Tests/NuxieMachineTests:__pkg__",
@@ -39,7 +41,7 @@ def nuxie_machine_tests(name):
         module_name = name,
         srcs = native.glob(["*.swift"]),
         strict_concurrency = True,
-        deps = ["//:NuxieRuntime", "//Sources/NuxieMachine"],
+        deps = ["//:Nuxie", "//:NuxieRuntime", "//Sources/NuxieMachine"],
     )
     apple_resource_group(
         name = name + "_fixtures",

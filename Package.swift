@@ -41,7 +41,8 @@ let nuxieRuntimeBinaryTarget = makeNuxieRuntimeBinaryTarget()
 
 // The Nux machine's library is for tests only: it carries the .nux compiler
 // and a fixed stand-in world. Its module exists only while the library is
-// staged, is not a product, and nothing in Nuxie depends on it.
+// staged, is not a product, and nothing in Nuxie depends on it. It depends
+// on Nuxie only for the slot of the Experience that takes addresses.
 let localMachinePath = ".artifacts/NuxMachine.xcframework"
 let machineTargets: [Target] = FileManager.default.fileExists(
     atPath: packageRoot.appendingPathComponent(localMachinePath).path
@@ -50,6 +51,7 @@ let machineTargets: [Target] = FileManager.default.fileExists(
     .target(
         name: "NuxieMachine",
         dependencies: [
+            "Nuxie",
             "NuxieRuntime",
             .target(name: "NuxMachineBinary", condition: .when(platforms: [.iOS])),
         ],
