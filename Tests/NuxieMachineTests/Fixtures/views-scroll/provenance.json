@@ -6,17 +6,17 @@
     "experience": "quietly",
     "version": 1
   },
-  "parentCommit": "f69b758fadf1197625b62d4a2518d0d56441aca5",
+  "parentCommit": "5b8620bd5b7a4b65d274061850301026167af8d0",
   "files": {
     "main.nux": {
-      "sha256": "9faf9910c313f6abd1f8a9e3531ff01063940fb2c8064232ffd730110a4a4a39",
-      "sizeBytes": 673,
-      "parentBlob": "1cce4309e36beb785d8c147f6b6f50054c4d7a98"
+      "sha256": "4f2c53d2ff444065b0ea1744bc6c12e9346606da577bf238f8a5e19f830e5899",
+      "sizeBytes": 715,
+      "parentBlob": "6998448034e2478293bc33f926eb41b2c555fd01"
     },
     "main.test.nux": {
-      "sha256": "ac498e60176f7b208ad3043ca6bbac860591b6adb27d87f164716bbcc9d11991",
-      "sizeBytes": 669,
-      "parentBlob": "e4c6cbc71ab78c8734ff17a4b4469cb2b32c23ed"
+      "sha256": "23f6493651d274ed21dd3d22812a86e9bc96eab6160aa21aafc8305d9f06eed4",
+      "sizeBytes": 665,
+      "parentBlob": "0fe1366b32f9749fb17a037327353614a635f308"
     },
     "paywall.nux": {
       "sha256": "4016580c7571cde8aa0560c6feaaff78601f5f1fd624dcb1827a64e479ff1e51",

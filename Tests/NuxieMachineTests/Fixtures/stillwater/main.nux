@@ -1,9 +1,12 @@
 use products, purchase, restore, store, owns, Purchase, PurchaseStatus from "nuxie/store"
-use customer, access, count, track from "nuxie/person"
+use customer, access from "nuxie/person"
 use assigned, exposed from "nuxie/experiments"
+use goal from "nuxie/goals"
 use Paywall, Plan, Choice from "paywall"
 use Offer, Thanks from "screens"
 use Done from "done"
+
+event client onboarding_completed()
 
 component Stillwater
   enum Headline calm sleep
@@ -33,12 +36,8 @@ component Stillwater
   derive offer_choice = Choice(plan=annual_offer, name="Tonight only", product=catalog[annual_offer])
   derive offered = (if offer_live then [offer_choice, yearly, monthly_choice] else [yearly, monthly_choice])
 
-  entry
-    on event "onboarding_completed"
-    if customer.plan == "free" and not (access.pro ?? false)
-    once
-    goal count("$purchase_completed") >= 1 within 14d after shown
-    do start
+  on onboarding_completed
+    once(start)
 
   routes
     paywall  Paywall sheet
@@ -56,12 +55,14 @@ component Stillwater
     done     Done(close=finish)
 
   action start
-    if owns[annual] or owns[monthly]
-      go(thanks)
-    else
-      exposed("headline")
-      offer_ahead = true
-      go(paywall)
+    if customer.plan == "free" and not (access.pro ?? false)
+      goal("purchased", event="$purchase_completed", within=14d)
+      if owns[annual] or owns[monthly]
+        go(thanks)
+      else
+        exposed("headline")
+        offer_ahead = true
+        go(paywall)
 
   action choose(picked: Plan)
     plan = picked

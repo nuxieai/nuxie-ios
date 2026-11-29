@@ -1,9 +1,10 @@
 use Counter from "counter"
 
+event client opened()
+
 component Tally
-  entry
-    on event "opened"
-    do open
+  on opened
+    open
 
   routes
     counter  Counter(close=close)  cover

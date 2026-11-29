@@ -1,5 +1,5 @@
 test "the counter opens and its buttons keep it open"
-  event "opened"
+  event opened
   expect route counter
   tap "bump"
   expect route counter
@@ -8,7 +8,7 @@ test "the counter opens and its buttons keep it open"
   expect route counter
 
 test "closing the counter ends the Journey"
-  event "opened"
+  event opened
   tap "close"
   expect route none
   expect ended

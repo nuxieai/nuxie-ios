@@ -6,7 +6,7 @@
     "experience": "tally",
     "version": 1
   },
-  "parentCommit": "f69b758fadf1197625b62d4a2518d0d56441aca5",
+  "parentCommit": "5b8620bd5b7a4b65d274061850301026167af8d0",
   "files": {
     "counter.nux": {
       "sha256": "4102769fdc71aaf0a71d9b1bfac55ec79c4281aedfb568320f6f9a1624eafdf4",
@@ -14,14 +14,14 @@
       "parentBlob": "4cb8fb4cbffa072e63dc2e9c5bd49380cf164f8a"
     },
     "main.nux": {
-      "sha256": "72ad32e666028e01b2f3eb1eb7bd4020ecf5301ae031e082a25ce3add13de7e3",
-      "sizeBytes": 215,
-      "parentBlob": "3df28f8eae004337e3e11ebd1f41971e67fe8d7f"
+      "sha256": "8906ad3b3779346e86723f7104bb302a21d5f363d576686bbfe3a52313899267",
+      "sizeBytes": 217,
+      "parentBlob": "12d2461669ecd83c84840e08201a42da3ad62fbc"
     },
     "main.test.nux": {
-      "sha256": "55361f7038c34c95d1c12c3fbef19105655efe287f96a9ac2d70ab7ece19270e",
-      "sizeBytes": 290,
-      "parentBlob": "324194cbf3d8d48f0e4b2f3df6abe7f9903b2ba1"
+      "sha256": "6591156f358e636b841bf49301f8dffb3deb854b66163b82bca2cc37d9380a40",
+      "sizeBytes": 286,
+      "parentBlob": "189827b12fe6d7c7a35ee649a93ef591b0d6c1bb"
     }
   }
 }

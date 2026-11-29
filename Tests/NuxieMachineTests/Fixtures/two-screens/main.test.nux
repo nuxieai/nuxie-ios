@@ -1,5 +1,5 @@
 test "a sheet opens over the cover, and back returns to the cover"
-  event "opened"
+  event opened
   expect route first
   tap "next"
   expect route second
@@ -7,7 +7,7 @@ test "a sheet opens over the cover, and back returns to the cover"
   expect route first
 
 test "a tap on the sheet changes what the cover under it shows"
-  event "opened"
+  event opened
   expect text "taps" == "Taps: 0"
   tap "next"
   tap "bump"
@@ -18,7 +18,7 @@ test "a tap on the sheet changes what the cover under it shows"
   expect text "taps" == "Taps: 1"
 
 test "a swap puts the sheet in the cover's place"
-  event "opened"
+  event opened
   tap "swap"
   expect route second
   tap "previous"
@@ -26,18 +26,18 @@ test "a swap puts the sheet in the cover's place"
   expect ended
 
 test "a sheet shown and taken back in one tap leaves the cover"
-  event "opened"
+  event opened
   tap "blink"
   expect route first
 
 test "a sheet shown and dismissed in one tap ends the Journey"
-  event "opened"
+  event opened
   tap "flash"
   expect route none
   expect ended
 
 test "close ends the Journey"
-  event "opened"
+  event opened
   tap "next"
   tap "close"
   expect route none
