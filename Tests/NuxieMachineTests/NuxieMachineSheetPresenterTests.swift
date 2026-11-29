@@ -1,6 +1,7 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import UIKit
 import XCTest
+import enum Nuxie.ExperienceAddresses
 import NuxieMachine
 
 /// What a sheet presenter owns really goes, on a simulator with no window:
@@ -596,6 +597,88 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
         XCTAssertEqual(presenter.status.record, .ended, "the offer was not given up")
         let log = await edge.log
         XCTAssertTrue(log.contains(.end(reason: .exited, fault: nil)), "the offer was not given up: \(log)")
+        withExtendedLifetime(host) {}
+    }
+
+    // MARK: Addresses of opened links
+
+    // Oracle: the header's rule for `nux_machine_navigate_would` and
+    // `nux_machine_navigate`. An address is taken only when the root hears
+    // `navigate` (an `on navigate` line), and these plans have none, so no
+    // address is taken; with no record open the presenter does not ask.
+
+    /// An open record fills the slot for the Experience on screen that
+    /// takes addresses. The read answers at once, while the loop's lane is
+    /// held, and says false; the address is delivered in the lane once it
+    /// is let go, and the machine says false too. The record stays open.
+    @MainActor
+    func testAnOpenRecordFillsTheSlotAndAnAddressNothingHearsIsNotTaken() async throws {
+        let plan = NuxieMachinePlanSource(
+            files: [NuxieMachineSourceFile(path: "main.nux", text: Self.waitsForTheEvening)],
+            assets: [], root: "main", app: "app", experience: "evening", version: 1)
+        let host = UIViewController()
+        let presenter = NuxieMachineSheetPresenter(host: host) { _ in }
+        await presenter.start(plan: plan, store: ProbeStore(), bytes: NoFolderFiles(), event: "go")
+        guard case .open = presenter.status.record else { return XCTFail("\(presenter.status)") }
+        let edge = try XCTUnwrap(presenter.edge)
+        let slot = try XCTUnwrap(ExperienceAddresses.onScreen, "the open record did not fill the slot")
+        XCTAssertTrue(slot === presenter, "another Experience is in the slot")
+
+        let lane = try await holdTheLane(of: presenter)
+        let said = slot.navigate(to: "/plans?code=FRIEND")
+        XCTAssertFalse(said, "an address nothing hears was taken")
+        XCTAssertEqual(presenter.navigationsDelivered, [], "the address was delivered outside the lane")
+        lane.open()
+        try await waitUntil("the address is delivered") { presenter.navigationsDelivered == [false] }
+        let log = await edge.log
+        XCTAssertTrue(log.contains(.navigate("/plans?code=FRIEND", taken: false)), "\(log)")
+        guard case .open = presenter.status.record else { return XCTFail("\(presenter.status)") }
+        XCTAssertTrue(ExperienceAddresses.onScreen === presenter, "the slot was cleared while the record is open")
+        withExtendedLifetime(host) {}
+    }
+
+    /// A record that ended clears the slot, and the presenter answers
+    /// false for an address without asking the machine or delivering it.
+    @MainActor
+    func testAnEndedRecordClearsTheSlotAndTakesNoAddress() async throws {
+        let host = UIViewController()
+        let (presenter, edge, midnight) = try await startTheEveningAtFive(host)
+        XCTAssertTrue(ExperienceAddresses.onScreen === presenter, "the open record did not fill the slot")
+        await presenter.presence(here: false)
+        Self.move(presenter, to: midnight + Self.day + 9 * Self.hour)
+        await presenter.presence(here: true)
+        XCTAssertEqual(presenter.status.record, .ended, "the offer was not given up")
+        XCTAssertNil(ExperienceAddresses.onScreen, "the ended record left the slot filled")
+
+        let written = await edge.log.count
+        XCTAssertFalse(presenter.navigate(to: "/plans"), "an ended record took an address")
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(presenter.navigationsDelivered, [], "an ended record's address was delivered")
+        let since = await Array(edge.log.dropFirst(written))
+        let delivered = since.contains { entry in
+            if case .navigate = entry { return true }
+            return false
+        }
+        XCTAssertFalse(delivered, "the edge was handed the address: \(since)")
+        withExtendedLifetime(host) {}
+    }
+
+    /// A presenter freed while its record is open leaves the slot empty.
+    @MainActor
+    func testAFreedPresenterLeavesTheSlotEmpty() async throws {
+        let plan = NuxieMachinePlanSource(
+            files: [NuxieMachineSourceFile(path: "main.nux", text: Self.waitsForTheEvening)],
+            assets: [], root: "main", app: "app", experience: "evening", version: 1)
+        let host = UIViewController()
+        var presenter: NuxieMachineSheetPresenter? = NuxieMachineSheetPresenter(host: host) { _ in }
+        weak let heldPresenter = presenter
+        await presenter?.start(plan: plan, store: ProbeStore(), bytes: NoFolderFiles(), event: "go")
+        XCTAssertNotNil(heldPresenter)
+        XCTAssertTrue(ExperienceAddresses.onScreen === heldPresenter, "the open record did not fill the slot")
+
+        presenter = nil
+        try await waitUntil("the presenter is freed") { heldPresenter == nil }
+        XCTAssertNil(ExperienceAddresses.onScreen, "the slot kept a freed presenter")
         withExtendedLifetime(host) {}
     }
 
