@@ -1,18 +1,21 @@
+routes nav
+  fits "/"
+
 event client opened()
 
 component Gallery
   on opened
     open
 
-  routes
-    fits  Fits(close=close)  cover
-
   action open
-    go(fits)
+    nav = push(nav, path("fits"))
 
   action close
-    dismiss("closed")
     exit
+
+  view
+    for e in stack(nav) key=e.id
+      Fits(close=close)  presentation=cover
 
 component Fits
   props

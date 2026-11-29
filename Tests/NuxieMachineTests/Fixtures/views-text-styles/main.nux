@@ -1,18 +1,21 @@
+routes nav
+  words "/"
+
 event client opened()
 
 component Hours
   on opened
     open
 
-  routes
-    words  Words(close=close)  cover
-
   action open
-    go(words)
+    nav = push(nav, path("words"))
 
   action close
-    dismiss("closed")
     exit
+
+  view
+    for e in stack(nav) key=e.id
+      Words(close=close)  presentation=cover
 
 component Words
   props
