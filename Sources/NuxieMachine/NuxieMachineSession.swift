@@ -907,7 +907,7 @@ package enum NuxieMachineSceneAsset: Equatable, Sendable {
     /// The face a text with no font of its own is drawn in: the
     /// platform's own, in the style the text asks for.
     case platformFont(NuxieMachineFontStyle)
-    /// A face a text draws in: the bytes of the folder's TTF file at
+    /// A face a text draws in: the bytes of the folder's TTF or OTF file at
     /// `path`.
     case font(path: String)
     /// A picture: the bytes of the folder's file at `path`.
