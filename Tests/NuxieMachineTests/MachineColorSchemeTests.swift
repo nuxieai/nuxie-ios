@@ -536,7 +536,8 @@ final class MachineColorSchemeTests: XCTestCase {
 
     // MARK: Helpers
 
-    /// The paywall's headline, as the fallback arm writes it.
+    /// The paywall's headline, as its `assigned` resource's first case
+    /// writes it until a server answers.
     private static let headline = "Ten quiet minutes,"
 
     /// The headline, the two plans and the buy button, top to bottom, each
