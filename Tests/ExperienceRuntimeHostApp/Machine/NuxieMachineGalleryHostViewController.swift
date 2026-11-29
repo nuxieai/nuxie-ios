@@ -6,15 +6,16 @@ import UIKit
 // staged, and the runtime host app shows this screen for
 // `--nuxie-machine-gallery`.
 
-/// A plain app screen that opens a gallery of one picture as a sheet.
-/// "Open the gallery" starts a record with the event `opened`, and the
-/// machine opens the `views-picture` page, its route turned into a sheet in
-/// memory ([`NuxieMachineGalleryFixture`]). One line says what the record
-/// holds.
+/// A plain app screen that opens today's picture as a sheet. "Open the
+/// gallery" starts a record with the event `opened`, and the machine opens
+/// the `views-today` page, which presents itself as a sheet whose swipe
+/// closes it ([`NuxieMachineGalleryFixture`]). One line says what the
+/// record holds.
 ///
-/// With `--nuxie-machine-files-never-come` the picture's bytes never come
-/// ([`NuxieMachineUnansweredBytes`]), so the sheet waits on its loading
-/// screen; otherwise they are read from the bundled folder.
+/// With `--nuxie-machine-files-never-come` the bytes of the page's picture
+/// and font never come ([`NuxieMachineUnansweredBytes`]), so the sheet
+/// waits on its loading screen; otherwise they are read from the bundled
+/// folder.
 @MainActor
 public final class NuxieMachineGalleryHostViewController: UIViewController {
     private let titleLabel = UILabel()
@@ -113,35 +114,34 @@ struct NuxieMachineUnansweredBytes: NuxieMachineByteSource {
     }
 }
 
-/// The picture page as the staged host app bundles it under
-/// `views-picture/`: its one source file, with its route presenting a sheet
-/// where the folder presents a cover, changed in memory, and the rows of
-/// the folder's other files as bundled. The same files the machine's
-/// simulator suite uses.
+/// Today's picture as the staged host app bundles it under `views-today/`:
+/// its two program files as they are, the rows of the picture and the font
+/// it shows, and the two drawings its symbols name. The same files the
+/// machine's simulator suite uses. The folder's other files (its tests, the
+/// script that draws the picture, the font's license, its provenance) are
+/// not handed in.
 enum NuxieMachineGalleryFixture {
     /// The folder in the app bundle.
-    static let folder = "views-picture"
+    static let folder = "views-today"
 
-    static let coverRoute = "Fits(close=close)  presentation=cover"
-    static let sheetRoute = "Fits(close=close)  presentation=sheet swipe=\"close\""
+    /// The program files, in the order they are handed in.
+    static let sources = ["main.nux", "today.nux"]
 
     struct Missing: Error, CustomStringConvertible {
         let what: String
-        var description: String { "views-picture: \(what)" }
+        var description: String { "views-today: \(what)" }
     }
 
     static func load(from bundle: Bundle) throws -> NuxieMachinePlanSource {
-        guard let url = bundle.url(forResource: "main", withExtension: "nux", subdirectory: folder)
-        else { throw Missing(what: "main.nux is not in the app bundle") }
-        let main = String(decoding: try Data(contentsOf: url), as: UTF8.self)
-        guard main.components(separatedBy: coverRoute).count == 2 else {
-            throw Missing(what: "main.nux does not have the page's route exactly once")
+        let files = try sources.map { path in
+            let name = (path as NSString).deletingPathExtension
+            guard let url = bundle.url(forResource: name, withExtension: "nux", subdirectory: folder)
+            else { throw Missing(what: "\(path) is not in the app bundle") }
+            return NuxieMachineSourceFile(path: path, text: String(decoding: try Data(contentsOf: url), as: UTF8.self))
         }
-        return NuxieMachinePlanSource(
-            files: [NuxieMachineSourceFile(path: "main.nux",
-                                           text: main.replacingOccurrences(of: coverRoute, with: sheetRoute))],
-            assets: try NuxieMachineFolder(named: folder, in: bundle).assets(),
-            drawings: try NuxieMachineFolder(named: folder, in: bundle).drawings(), root: "main", app: "app",
-            experience: "gallery", version: 1)
+        let contents = try NuxieMachineFolder(named: folder, in: bundle)
+        let shown = try contents.assets().filter { $0.kind != .other }
+        return NuxieMachinePlanSource(files: files, assets: shown, drawings: try contents.drawings(), root: "main",
+                                      app: "app", experience: "today", version: 1)
     }
 }

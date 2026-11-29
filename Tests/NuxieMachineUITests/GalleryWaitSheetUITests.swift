@@ -4,7 +4,8 @@ import XCTest
 /// host app, driven by the Nux machine, with no person. The host launches
 /// with `--nuxie-machine-gallery --nuxie-machine-files-never-come`;
 /// "Open the gallery" starts a record with `opened`, and the machine opens
-/// the `views-picture` page as a sheet, which waits for its picture.
+/// the `views-today` page as a sheet, which waits for its picture and its
+/// font.
 ///
 /// The oracle is the SDK's experience screen, which shows the same views
 /// in the same order (`ExperienceShellPresentationChromeTests`): the
