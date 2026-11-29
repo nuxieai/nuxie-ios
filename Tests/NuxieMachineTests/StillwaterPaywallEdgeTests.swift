@@ -136,14 +136,16 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
             XCTAssertTrue(Self.changes(failed, details, try details.region(of: Self.termsLine)),
                           "the terms line does not show")
 
-            // Then "Not now": the paywall is dismissed, the record stays
-            // open, and the evening offer's wake is recorded.
+            // Then "Not now": the router is emptied, which pops the paywall
+            // and tells no dismissal; the record stays open, and the evening
+            // offer's wake is recorded.
             written = await run.edge.log.count
             try await run.tap(details.center(of: "Not now"))
             let closing = await Array(run.edge.log.dropFirst(written))
-            XCTAssertTrue(closing.contains(.dismiss(reason: "paywall_closed")), "\(closing)")
+            XCTAssertEqual(closing.filter(Self.isPop).count, 1, "\(closing)")
+            XCTAssertFalse(closing.contains(where: Self.isDismiss), "\(closing)")
             XCTAssertTrue(closing.contains(.wakeAt(18 * Self.hour)), "\(closing)")
-            XCTAssertEqual(run.owner.dismissals, [.machine(reason: "paywall_closed")], "the owner hears one dismissal")
+            XCTAssertEqual(run.owner.dismissals, [], "an emptied router tells no dismissal")
             let stillOpen = try await run.edge.recordOpen()
             XCTAssertTrue(stillOpen, "the record waits for the evening offer")
             let noFault = await run.edge.fault
@@ -421,7 +423,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
             try await run.tap(card.center(of: "Not now"))
             let open = try await run.edge.recordOpen()
             XCTAssertFalse(open, "leaving ends the record")
-            XCTAssertEqual(run.owner.dismissals, [.machine(reason: "left")], "the owner hears one dismissal")
+            XCTAssertEqual(run.owner.dismissals, [.machine(reason: nil)], "the owner hears one dismissal")
 
             // The store cannot perform `restore`, and says so after the
             // record ended.
@@ -435,7 +437,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
             XCTAssertEqual(late, [.dropped(call.id, reply: nil)])
             let noFault = await run.edge.fault
             XCTAssertNil(noFault, "a late answer is no fault")
-            XCTAssertEqual(run.owner.dismissals, [.machine(reason: "left")], "a late answer tells nothing")
+            XCTAssertEqual(run.owner.dismissals, [.machine(reason: nil)], "a late answer tells nothing")
             try await run.close()
         } catch {
             run.store.release()
@@ -476,7 +478,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
             try await run.tap(card.center(of: "Not now"))
             let firstOpen = try await run.edge.recordOpen()
             XCTAssertFalse(firstOpen, "leaving ends the first record")
-            XCTAssertEqual(run.owner.dismissals, [.machine(reason: "left")])
+            XCTAssertEqual(run.owner.dismissals, [.machine(reason: nil)])
 
             await run.edge.start(event: "started", now: run.advance())
             try await run.layOut()
@@ -505,13 +507,13 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
             XCTAssertEqual(still, secondShown, "the second record's showing is untouched")
             let stillOpen = try await run.edge.recordOpen()
             XCTAssertTrue(stillOpen, "the second record is still open")
-            XCTAssertEqual(run.owner.dismissals, [.machine(reason: "left")],
+            XCTAssertEqual(run.owner.dismissals, [.machine(reason: nil)],
                            "the owner hears nothing for the second record")
 
             // The second record still works: a tap on "Not now" is handled.
             let again = try await run.look("second-card")
             try await run.tap(again.center(of: "Not now"))
-            XCTAssertEqual(run.owner.dismissals, [.machine(reason: "left"), .machine(reason: "left")])
+            XCTAssertEqual(run.owner.dismissals, [.machine(reason: nil), .machine(reason: nil)])
             let finalFault = await run.edge.fault
             XCTAssertNil(finalFault)
             XCTAssertEqual(run.store.calls.count, 1)
@@ -545,11 +547,11 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
                 default: return false
                 }
             }, [.reply(call.id, .purchase(.completed))], "\(after)")
-            XCTAssertTrue(after.contains(.dismiss(reason: "left")), "\(after)")
+            XCTAssertTrue(after.contains(.dismiss(reason: nil)), "\(after)")
             XCTAssertTrue(after.contains(.end(reason: .exited, fault: nil)), "\(after)")
             let noFault = await run.edge.fault
             XCTAssertNil(noFault)
-            XCTAssertEqual(run.owner.dismissals, [.machine(reason: "left")])
+            XCTAssertEqual(run.owner.dismissals, [.machine(reason: nil)])
             let open = try await run.edge.recordOpen()
             XCTAssertFalse(open, "the answer's `leave` ends the record")
             try await run.close()
@@ -724,7 +726,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
             let first = try XCTUnwrap(firstShown)
             let card = try await run.look("first-card")
             try await run.tap(card.center(of: "Not now"))
-            XCTAssertEqual(run.owner.dismissals, [.machine(reason: "left")])
+            XCTAssertEqual(run.owner.dismissals, [.machine(reason: nil)])
 
             await run.edge.start(event: "started", now: run.advance())
             try await run.layOut()
@@ -743,7 +745,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
             XCTAssertTrue(open)
             var noFault = await run.edge.fault
             XCTAssertNil(noFault)
-            XCTAssertEqual(run.owner.dismissals, [.machine(reason: "left")])
+            XCTAssertEqual(run.owner.dismissals, [.machine(reason: nil)])
 
             written = await run.edge.log.count
             await run.edge.closed(second, now: run.advance())
@@ -761,10 +763,10 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
     }
 
     /// One frame whose pointers tap "Not now" and then "About the trial":
-    /// "Not now" dismisses the paywall, so the second tap, on a paywall
-    /// the machine no longer shows, changes nothing. Nothing faults, the
-    /// owner hears the one dismissal, and the record waits for the evening
-    /// offer.
+    /// "Not now" empties the router, which pops the paywall, so the second
+    /// tap, on a paywall the machine no longer shows, changes nothing.
+    /// Nothing faults, the log holds the one pop, the owner hears no
+    /// dismissal, and the record waits for the evening offer.
     func testATapAfterItsPaywallWasDismissedInTheSameFrameChangesNothing() async throws {
         let run = try Run()
         do {
@@ -778,11 +780,11 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
                                      + Run.press(at: open.center(of: "About the trial")),
                                  on: touched, elapsedSeconds: Self.tick, now: run.advance())
             let after = await Array(run.edge.log.dropFirst(written))
-            XCTAssertEqual(after.filter { if case .dismiss = $0 { return true }; return false },
-                           [.dismiss(reason: "paywall_closed")], "\(after)")
+            XCTAssertEqual(after.filter(Self.isPop).count, 1, "\(after)")
+            XCTAssertFalse(after.contains(where: Self.isDismiss), "\(after)")
             let noFault = await run.edge.fault
             XCTAssertNil(noFault, "\(after)")
-            XCTAssertEqual(run.owner.dismissals, [.machine(reason: "paywall_closed")])
+            XCTAssertEqual(run.owner.dismissals, [], "an emptied router tells no dismissal")
             let stack = await run.edge.stack
             XCTAssertEqual(stack, [], "the paywall is still shown")
             let waiting = try await run.edge.recordOpen()
@@ -810,7 +812,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
             let open = try await run.look("open")
             let notNow = try open.center(of: "Not now")
             try await run.tap(notNow)
-            XCTAssertEqual(run.owner.dismissals, [.machine(reason: "paywall_closed")])
+            XCTAssertEqual(run.owner.dismissals, [], "an emptied router tells no dismissal")
             let reports = run.owner.reports.count
             let written = await run.edge.log.count
 
@@ -832,8 +834,8 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
     }
 
     /// One frame whose pointers tap Monthly and then "Not now": the choice
-    /// lands in the record before "Not now" dismisses the paywall in the
-    /// same frame. Nothing faults and the owner hears the one dismissal.
+    /// lands in the record before "Not now" pops the paywall in the same
+    /// frame. Nothing faults, and the emptied router tells no dismissal.
     func testAChoiceAndADismissalInOneFrameBothReachTheRecord() async throws {
         let run = try Run()
         do {
@@ -847,12 +849,12 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
                                      + Run.press(at: open.center(of: "Not now")),
                                  on: touched, elapsedSeconds: Self.tick, now: run.advance())
             let after = await Array(run.edge.log.dropFirst(written))
-            XCTAssertTrue(after.contains(.dismiss(reason: "paywall_closed")), "\(after)")
+            XCTAssertTrue(after.contains(where: Self.isPop), "\(after)")
             let plan = try await run.edge.slot("plan")
             XCTAssertEqual(plan, .enumeration("monthly"), "the record holds the choice")
             let noFault = await run.edge.fault
             XCTAssertNil(noFault)
-            XCTAssertEqual(run.owner.dismissals, [.machine(reason: "paywall_closed")])
+            XCTAssertEqual(run.owner.dismissals, [], "an emptied router tells no dismissal")
             try await run.close()
         } catch {
             try? await run.close()
@@ -1125,8 +1127,9 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
     /// The owner hears each delivery's rows for it, in one report, with
     /// what is shown: the start shows the paywall, with the identity the
     /// session gave it; a tap on a plan shows the same and dismisses
-    /// nothing; "Not now" shows nothing and tells its `dismiss` and its
-    /// wake. (The machine restates its wake moment in each delivery: 18:00
+    /// nothing; "Not now" empties the router, shows nothing, tells no
+    /// dismissal and tells its wake. The paywall's row says `swipe="close"`
+    /// and its close shows, so a swipe down presses it. (The machine restates its wake moment in each delivery: 18:00
     /// from the start, the evening offer joining the plans, and 18:00 again
     /// after "Not now", the offer owed for the evening.)
     func testEachDeliveryReportsTheRowsItsOwnerPerforms() async throws {
@@ -1140,7 +1143,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
                 return XCTFail("\(run.owner.reports)")
             }
             let paywall = NuxieMachinePresented(shown: NuxieMachineShown(journey: 1, instance: instance),
-                                                route: "paywall", presentation: .sheet, swipeDown: .closes)
+                                                route: "paywall", presentation: .sheet, swipeDown: .presses)
             XCTAssertEqual(shown, [paywall])
             XCTAssertTrue(started.contains(.wakeAt(Self.evening)), "the start asks for the offer's 18:00: \(started)")
             try await run.layOut()
@@ -1159,9 +1162,9 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
                 return XCTFail("\(run.owner.reports)")
             }
             XCTAssertEqual(closedShown, [])
-            XCTAssertTrue(rows.contains(.dismiss(reason: "paywall_closed")), "\(rows)")
+            XCTAssertFalse(rows.contains { if case .dismiss = $0 { true } else { false } }, "\(rows)")
             XCTAssertTrue(rows.contains(.wakeAt(18 * Self.hour)), "\(rows)")
-            XCTAssertEqual(run.owner.dismissals, [.machine(reason: "paywall_closed")])
+            XCTAssertEqual(run.owner.dismissals, [], "an emptied router tells no dismissal")
             try await run.close()
         } catch {
             try? await run.close()
@@ -1243,7 +1246,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
             try await run.tap(open.center(of: "Not now"))
             let asked = await run.edge.log
             XCTAssertTrue(asked.contains(.wakeAt(18 * Self.hour)), "\(asked)")
-            XCTAssertEqual(run.owner.dismissals, [.machine(reason: "paywall_closed")])
+            XCTAssertEqual(run.owner.dismissals, [], "an emptied router tells no dismissal")
             let written = asked.count
 
             run.jump(to: 18 * Self.hour)
@@ -1276,11 +1279,11 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
 
     /// "Not now" closes the paywall and leaves the evening offer owed: the
     /// record shows nothing, owes nothing on this device and awaits nothing,
-    /// so the machine says `hand over` last, after the dismiss and the wake.
+    /// so the machine says `hand over` last, after the pop and the wake.
     /// The record has not ended, and with no server to carry it to this host
-    /// keeps it: the log holds the dismiss, the wake at 18:00 and the hand
-    /// over, in that order; nothing is faulted; the owner hears the one
-    /// dismissal; the record stays open. At 18:00 the wake reaches it, and
+    /// keeps it: the log holds the paywall's pop, the wake at 18:00 and the
+    /// hand over, in that order; nothing is faulted; the emptied router
+    /// tells the owner no dismissal; the record stays open. At 18:00 the wake reaches it, and
     /// the evening offer opens on this device as before.
     func testAHandOverAfterACloseKeepsTheRecordAndItsWake() async throws {
         let run = try Run()
@@ -1289,20 +1292,22 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
             try await run.layOut()
             try await run.settle()
             let open = try await run.look("open")
+            let shown = await run.edge.shown
+            let paywall = try XCTUnwrap(shown)
             let written = await run.edge.log.count
             try await run.tap(open.center(of: "Not now"))
             let after = await Array(run.edge.log.dropFirst(written))
             let kept = after.filter {
                 switch $0 {
-                case .dismiss, .wakeAt, .handOver: true
+                case .dismiss, .pop, .wakeAt, .handOver: true
                 default: false
                 }
             }
-            XCTAssertEqual(kept, [.dismiss(reason: "paywall_closed"), .wakeAt(18 * Self.hour), .handOver],
+            XCTAssertEqual(kept, [.pop(instance: paywall.instance), .wakeAt(18 * Self.hour), .handOver],
                            "\(after)")
             let fault = await run.edge.fault
             XCTAssertNil(fault)
-            XCTAssertEqual(run.owner.dismissals, [.machine(reason: "paywall_closed")])
+            XCTAssertEqual(run.owner.dismissals, [], "an emptied router tells no dismissal")
             let waiting = try await run.edge.recordOpen()
             XCTAssertTrue(waiting, "the record handed over is still open")
 
@@ -1343,7 +1348,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
             XCTAssertTrue(waiting)
             let noFault = await run.edge.fault
             XCTAssertNil(noFault)
-            XCTAssertEqual(run.owner.dismissals, [.machine(reason: "paywall_closed")])
+            XCTAssertEqual(run.owner.dismissals, [], "an emptied router tells no dismissal")
 
             await run.edge.wake(now: 18 * Self.hour)
             let route = try await run.edge.topRoute()
@@ -1386,7 +1391,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
             }
             XCTAssertEqual(shown, [], "\(rows)")
             XCTAssertEqual(rows.last, .end(.exited), "\(rows)")
-            XCTAssertEqual(run.owner.dismissals, [.machine(reason: "paywall_closed")], "the owner heard a dismissal")
+            XCTAssertEqual(run.owner.dismissals, [], "the owner heard a dismissal")
             let fault = await run.edge.fault
             XCTAssertNil(fault)
             try await run.close()
@@ -1449,7 +1454,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
         try await run.tap(open.center(of: "Not now"))
         let closed = await run.edge.log
         XCTAssertTrue(closed.contains(.wakeAt(Self.evening)), "\"Not now\" does not ask for 18:00: \(closed)")
-        XCTAssertEqual(run.owner.dismissals, [.machine(reason: "paywall_closed")])
+        XCTAssertEqual(run.owner.dismissals, [], "an emptied router tells no dismissal")
         let written = closed.count
         await run.edge.presence(here: false, now: run.advance())
         let left = await Array(run.edge.log.dropFirst(written))
@@ -1460,7 +1465,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
         XCTAssertNil(fault, "leaving faulted")
     }
 
-    /// "Not now" dismisses the paywall, and the evening's wake starts a
+    /// "Not now" pops the paywall, and the evening's wake starts a
     /// purchase (in this variant of the plan) with nothing presented. The
     /// store answers with no frame running, and only a frame delivers an
     /// answer: the record takes it with no touch.
@@ -1472,7 +1477,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
             try await run.settle()
             let open = try await run.look("open")
             try await run.tap(open.center(of: "Not now"))
-            XCTAssertEqual(run.owner.dismissals, [.machine(reason: "paywall_closed")])
+            XCTAssertEqual(run.owner.dismissals, [], "an emptied router tells no dismissal")
             try await run.afterDelivery(onScreen: false)
 
             let written = await run.edge.log.count
@@ -1535,6 +1540,19 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
         case .present, .pop, .dismiss, .end: return true
         default: return false
         }
+    }
+
+    /// Whether `entry` is a pop: the router let a page go, which tells the
+    /// owner no dismissal.
+    private static func isPop(_ entry: NuxieMachineEdgeEntry) -> Bool {
+        if case .pop = entry { return true }
+        return false
+    }
+
+    /// Whether `entry` is the machine's dismissal of what it showed.
+    private static func isDismiss(_ entry: NuxieMachineEdgeEntry) -> Bool {
+        if case .dismiss = entry { return true }
+        return false
     }
 
     private static func presentedInstance(_ log: [NuxieMachineEdgeEntry]) -> UInt64? {
