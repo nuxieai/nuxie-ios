@@ -128,7 +128,9 @@ final class TextStyleEdgeTests: XCTestCase {
         let traits = UITraitCollection(preferredContentSizeCategory: .large)
         let environment = NuxieMachineSheetPresenter.environment(dark: false, in: traits)
         XCTAssertEqual(environment.styleSizes, [34, 28, 22, 20, 17, 17, 16, 15, 13, 12, 11])
-        XCTAssertEqual(environment, NuxieMachineEnvironment(dark: false, textSize: 17),
+        var expected = NuxieMachineEnvironment(dark: false, textSize: 17)
+        expected.platformControls = true
+        XCTAssertEqual(environment, expected,
                        "an environment made with no styles is not an iPhone's at the default setting")
     }
 

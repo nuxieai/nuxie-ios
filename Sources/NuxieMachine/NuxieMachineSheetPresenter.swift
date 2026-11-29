@@ -192,7 +192,7 @@ package struct NuxieMachineSheetStatus: Equatable, Sendable {
 /// Rows can arrive after the last presentation is gone (a purchase answered
 /// after a swipe down): they have nothing to draw into and are no fault.
 @MainActor
-package final class NuxieMachineSheetPresenter: NSObject, UIAdaptivePresentationControllerDelegate {
+package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationControllerDelegate {
     /// What the host shows: the plan last read from the record, and the
     /// record's state as the presenter's state has it.
     package var status: NuxieMachineSheetStatus {
@@ -582,6 +582,14 @@ package final class NuxieMachineSheetPresenter: NSObject, UIAdaptivePresentation
         }
     }
 
+    /// The person moved a sheet to another of its heights. UIKit says so
+    /// only for the person's own moves, so the sheet keeps that height when
+    /// typing ends ([`NuxieMachineSegmentController.personMovedTheSheet()`]).
+    package func sheetPresentationControllerDidChangeSelectedDetentIdentifier(
+        _ sheetPresentationController: UISheetPresentationController) {
+        (sheetPresentationController.presentedViewController as? NuxieMachineSegmentController)?.personMovedTheSheet()
+    }
+
     /// The person's swipe took the sheet. The coordinator says so too; the
     /// state takes whichever comes first.
     package func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
@@ -882,13 +890,19 @@ package final class NuxieMachineSheetPresenter: NSObject, UIAdaptivePresentation
     /// eleven text styles the font UIKit gives the style in `traits`, its
     /// point size and its weight ([`cssWeight(of:)`]). With no traits, the
     /// app's own.
+    ///
+    /// The presenter places the platform's own text field over each `input`
+    /// island, so the environment says it does, and the Experience hides its
+    /// own copy of each field.
     package static func environment(dark: Bool, in traits: UITraitCollection?) -> NuxieMachineEnvironment {
         let fonts = NuxieMachineTextStyle.allCases.map { style in
             UIFont.preferredFont(forTextStyle: style.uiKit, compatibleWith: traits)
         }
-        return NuxieMachineEnvironment(dark: dark, textSize: bodyTextSize(in: traits),
-                                       styleSizes: fonts.map { Double($0.pointSize) },
-                                       styleWeights: fonts.map { cssWeight(of: $0) })
+        var environment = NuxieMachineEnvironment(dark: dark, textSize: bodyTextSize(in: traits),
+                                                  styleSizes: fonts.map { Double($0.pointSize) },
+                                                  styleWeights: fonts.map { cssWeight(of: $0) })
+        environment.platformControls = true
+        return environment
     }
 
     /// The body text size UIKit gives `traits`, in points, as the SDK's
