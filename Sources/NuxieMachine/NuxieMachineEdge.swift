@@ -1970,14 +1970,21 @@ package actor NuxieMachineEdge {
     /// A `call` row: the store's work starts in a task of its own, and the
     /// delivery goes on. Its answer arrives later ([`arrived`]) and is
     /// delivered at a frame's turn.
+    ///
+    /// A call that runs on the server is made at once, and this edge has no
+    /// connection to a server, so it is answered at once with the `offline`
+    /// failure, as a client with no connection answers one
+    /// (`specs/experience-machine.md`, the `call` row of its effects table).
+    /// The answer arrives as a store's does, at a frame's turn.
     private func perform(_ call: NuxieMachineCall, _ delivery: inout Delivery) {
         log.append(.call(call))
+        unanswered.insert(call.id)
         guard call.place == .client else {
-            fail(NuxieMachineEdgeFault(code: "edge.unhandled-row",
-                detail: "\(call.externName) runs on the server, which this edge cannot reach"), &delivery)
+            working[call.id] = Task { [weak self] in
+                await self?.arrived(call, .success(.failure(Self.offline)))
+            }
             return
         }
-        unanswered.insert(call.id)
         let store = store
         // The task holds the edge weakly: an edge let go of takes no answer.
         // It is recorded before this method returns, and its answer needs
@@ -1992,6 +1999,12 @@ package actor NuxieMachineEdge {
             await self?.arrived(call, reply)
         }
     }
+
+    /// The answer to a call that runs on the server, from a client host with
+    /// no connection to one. Its source is the parent's `offline_failure()`
+    /// in `tools/nuxie-editor/crates/nux-machine-harness/src/harness.rs`.
+    private static let offline = NuxieMachineFailure(
+        code: .offline, reason: "offline", message: "You're offline. Try again when you're connected.")
 
     /// A call the session refused, after the rows `earlier` that calls of
     /// the same delivery made. A call that ended the session still left
