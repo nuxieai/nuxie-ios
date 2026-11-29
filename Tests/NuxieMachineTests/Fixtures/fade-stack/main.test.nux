@@ -1,5 +1,5 @@
 test "goal fades in over welcome, and its back takes it away"
-  event "onboarding_completed"
+  event onboarding_completed
   expect route welcome
   tap "continue"
   expect route goal
@@ -7,7 +7,7 @@ test "goal fades in over welcome, and its back takes it away"
   expect route welcome
 
 test "the note cuts in over goal with no fade, and done takes it away"
-  event "onboarding_completed"
+  event onboarding_completed
   tap "continue"
   tap "skip"
   expect route note
@@ -15,7 +15,7 @@ test "the note cuts in over goal with no fade, and done takes it away"
   expect route goal
 
 test "focus replaces goal inside the cover's page"
-  event "onboarding_completed"
+  event onboarding_completed
   tap "continue"
   tap "swap"
   expect route focus
@@ -23,7 +23,7 @@ test "focus replaces goal inside the cover's page"
   expect route welcome
 
 test "start over takes focus, the note and goal away at once"
-  event "onboarding_completed"
+  event onboarding_completed
   tap "continue"
   tap "skip"
   tap "next"
@@ -32,7 +32,7 @@ test "start over takes focus, the note and goal away at once"
   expect route welcome
 
 test "details fades in inside the plans sheet, and its close takes it away"
-  event "onboarding_completed"
+  event onboarding_completed
   tap "plans"
   expect route plans
   tap "details"
@@ -41,14 +41,29 @@ test "details fades in inside the plans sheet, and its close takes it away"
   expect route plans
 
 test "a swipe down on the sheet presses the close of details on top"
-  event "onboarding_completed"
+  event onboarding_completed
   tap "plans"
   tap "details"
   swipe
   expect route plans
 
 test "a swipe down on the sheet alone closes it by its close"
-  event "onboarding_completed"
+  event onboarding_completed
   tap "plans"
   swipe
   expect route welcome
+
+test "a quick start shows goal, then the note over it a moment later"
+  event onboarding_completed
+  tap "quick"
+  expect route goal
+  clock +60ms
+  expect route note
+
+test "a quick look shows the note a moment, then takes it away"
+  event onboarding_completed
+  tap "look"
+  clock +60ms
+  expect route note
+  clock +60ms
+  expect route goal

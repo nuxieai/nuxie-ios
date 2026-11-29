@@ -14,18 +14,24 @@ import NuxieRuntime
 ///
 /// The oracle is the header's order for a host (`nux_machine.h`, ROWS
 /// INSIDE A PAGE): a `fade` forward writes the arriving row's phase to
-/// entering and begins a row step on it, steps until the row says it has
+/// entering, which releases its mount, steps the page once so that round
+/// mounts it, begins a row step on it, steps until the row says it has
 /// entered or the watchdog runs out, then writes it idle, ends the step and
 /// puts the row beneath to sleep; a `fade` back wakes the row beneath,
 /// writes the leaving row's phase to exiting, begins a row step on the row
 /// beneath, waits for the row to say it has exited, then ends the step and
 /// says the row has left. A `none` row's phase write holds nothing, and its
-/// calls are one batch with no wait. The edge's log records each of those
-/// calls as it makes it. What the screen reader reads and what the sheet
+/// calls are one batch with no wait. A row is mounted only after its first
+/// phase write, so one presented while a step plays is neither phased nor
+/// drawn until that step ends, and one popped before then is forgotten.
+/// The edge's log records each of those calls as it makes it. What the screen reader reads and what the sheet
 /// measures are the engine's, read from the page's player.
 ///
 /// The frame clock moves one sixtieth of a second a frame, as the engine
-/// does, so the watchdog reads the time the fade plays in.
+/// does, so the watchdog reads the time the fade plays in. Each frame first
+/// delivers the wake the record last asked for once the clock has reached
+/// it, as a host does: Quick start and Quick look arm tasks that present
+/// and pop the note a moment into Goal's fade.
 final class FadeStackEdgeTests: XCTestCase {
     // Oracle for the words: `Fixtures/fade-stack/pages.nux` as written.
     private static let welcomeTitle = "Ten quiet minutes, every day."
@@ -300,6 +306,8 @@ final class FadeStackEdgeTests: XCTestCase {
             await run.edge.closed(plans, now: run.advance())
             let stack = await run.edge.stack
             XCTAssertEqual(stack.map(\.route), ["welcome"])
+            let gone = await run.edge.screen(for: plans)
+            XCTAssertNil(gone, "the closed page's Screen, and the step it held, are still kept")
             let after = await run.frame()
             XCTAssertTrue(after.stepping.isEmpty, "a step plays on with its page gone")
             let since = await Array(run.edge.log.dropFirst(written))
@@ -438,6 +446,87 @@ final class FadeStackEdgeTests: XCTestCase {
             throw error
         }
     }
+
+    /// A row presented while a step plays inside its page waits for that
+    /// step to end: Quick start fades Goal in, and a moment into the fade a
+    /// task presents the note. The session shows the note at once, but the
+    /// edge writes no phase for it, so it is not mounted and not drawn,
+    /// until Goal's arrival has ended; then the note arrives as a `none` row
+    /// in one batch over Goal.
+    func testARowPresentedDuringAStepIsNotPhasedUntilTheStepEnds() async throws {
+        let run = try Fades()
+        do {
+            await run.start()
+            let welcome = try await run.page()
+            let written = await run.edge.log.count
+            _ = try await run.tap("Quick start", on: welcome)
+            let goal = try await run.top()
+            let note = try await run.untilTheSessionShows("note", stepping: welcome)
+            let waiting = await run.edge.stack
+            XCTAssertEqual(waiting.map(\.route), ["welcome", "goal"], "the waiting note is followed before its step")
+            var since = await run.rowCalls(since: written)
+            XCTAssertFalse(since.contains { Fades.names($0) == note }, "the note was phased during Goal's step: \(since)")
+            let seen = try await run.look(welcome, name: "note-waiting", framed: false)
+            XCTAssertFalse(seen.text.contains(Self.noteTitle), "the waiting note is drawn: \(seen.text)")
+
+            _ = try await run.untilStill(welcome)
+            let shown = try await run.top()
+            XCTAssertEqual(shown.instance, note)
+            since = await run.rowCalls(since: written)
+            XCTAssertEqual(since, [
+                .rowPhase(goal, .entering, held: true), .rowStepBegan(goal),
+                .rowPhase(goal, .idle, held: true), .rowStepEnded(goal, watchdog: false),
+                .rowAsleep(welcome, true),
+                .rowPhase(shown, .entering, held: false), .rowStepBegan(shown),
+                .rowStepEnded(shown, watchdog: false), .rowAsleep(goal, true),
+            ])
+            let after = try await run.read(welcome, name: "note-arrived")
+            XCTAssertTrue(after.contains(Self.noteTitle), "the note is not read once it arrived: \(after)")
+            let fault = await run.edge.fault
+            XCTAssertNil(fault)
+            try await run.close()
+        } catch {
+            try? await run.close()
+            throw error
+        }
+    }
+
+    /// A row presented and popped while a step plays inside its page was
+    /// never mounted: Quick look fades Goal in, and a task presents the note
+    /// and a second one pops it before Goal's fade ends. The edge makes no
+    /// call for the note, no phase, no step and no leaving, and Goal's
+    /// arrival ends as if the note had never been shown.
+    func testARowPresentedAndPoppedWhileItWaitsLeavesNoStep() async throws {
+        let run = try Fades()
+        do {
+            await run.start()
+            let welcome = try await run.page()
+            let written = await run.edge.log.count
+            _ = try await run.tap("Quick look", on: welcome)
+            let goal = try await run.top()
+            let note = try await run.untilTheSessionShows("note", stepping: welcome)
+            _ = try await run.untilTheSessionShows("goal", stepping: welcome)
+
+            _ = try await run.untilStill(welcome)
+            let since = await run.rowCalls(since: written)
+            XCTAssertEqual(since, [
+                .rowPhase(goal, .entering, held: true), .rowStepBegan(goal),
+                .rowPhase(goal, .idle, held: true), .rowStepEnded(goal, watchdog: false),
+                .rowAsleep(welcome, true),
+            ], "a call was made for the note popped while it waited")
+            XCTAssertFalse(since.contains { Fades.names($0) == note })
+            let stack = await run.edge.stack
+            XCTAssertEqual(stack.map(\.route), ["welcome", "goal"])
+            let still = await run.frame()
+            XCTAssertFalse(still.stepping.contains(welcome), "a step began for the forgotten note")
+            let fault = await run.edge.fault
+            XCTAssertNil(fault, "a row popped while it waited is a fault")
+            try await run.close()
+        } catch {
+            try? await run.close()
+            throw error
+        }
+    }
 }
 
 /// A fresh session of the fade-stack plan on the driver path, its frame
@@ -449,6 +538,8 @@ private final class Fades {
     /// The pages laid out so far, and the size each was laid out at.
     private var laidOut: [NuxieMachineShown: CGSize] = [:]
     private var drawn = 0
+    /// The last wake delivered, as the record asked for it.
+    private var woken: Int64 = .min
 
     /// A frame's length on the frame clock, in milliseconds: no less than
     /// the sixtieth of a second the engine advances by.
@@ -507,14 +598,49 @@ private final class Fades {
     func frame(pointers: [NuxieNativePointerEvent] = [], on touched: NuxieMachineShown? = nil) async
         -> NuxieMachineFrame {
         now += Self.frameMilliseconds
+        await deliverWakes()
         return await edge.frame(pointers: pointers, on: touched, elapsedSeconds: CounterDriverEdgeTests.tick,
                                 now: now)
+    }
+
+    /// Deliver each wake the record asked for that the clock has reached,
+    /// at its own moment and in order, before the frame at `now`.
+    private func deliverWakes() async {
+        for _ in 0..<8 {
+            let asked = await edge.log.compactMap { entry -> Int64? in
+                if case .wakeAt(let moment?) = entry { return moment }
+                return nil
+            }.last
+            guard let moment = asked, moment > woken, moment <= now else { return }
+            woken = moment
+            await edge.wake(now: moment)
+        }
+    }
+
+    /// Frames until the session's top route is `route`, each checked to
+    /// still have a step playing inside `page`: the top's instance. Fails
+    /// past a second of frames, or when the step ended first, which would
+    /// mean the fixture's task runs later than the fade.
+    func untilTheSessionShows(_ route: String, stepping page: NuxieMachineShown) async throws -> UInt64 {
+        for _ in 0..<60 {
+            let frame = await frame()
+            let top = try await edge.topRoute()
+            if let top, top.route == route {
+                XCTAssertTrue(frame.stepping.contains(page),
+                              "the step ended before the session showed \(route): the task runs after the fade")
+                return top.instance
+            }
+            let fault = await edge.fault
+            XCTAssertNil(fault, "a frame faulted")
+        }
+        throw Unended(page: page)
     }
 
     /// One frame `jump` milliseconds later on the clock, advancing the
     /// engine by `elapsedSeconds`.
     func frame(jump: Int64, elapsedSeconds: Float) async -> NuxieMachineFrame {
         now += jump
+        await deliverWakes()
         return await edge.frame(elapsedSeconds: elapsedSeconds, now: now)
     }
 
@@ -536,11 +662,11 @@ private final class Fades {
         let page: NuxieMachineShown
     }
 
-    /// One frame with no touch, then the Screen of `page` read at the size
-    /// it was laid out at.
-    func look(_ page: NuxieMachineShown, name: String) async throws -> DrawnFrame {
+    /// One frame with no touch, unless `framed` is false, then the Screen of
+    /// `page` read at the size it was laid out at.
+    func look(_ page: NuxieMachineShown, name: String, framed: Bool = true) async throws -> DrawnFrame {
         let player = try await player(page)
-        await frame()
+        if framed { await frame() }
         drawn += 1
         return try await DrawnFrame.read(player, reported: [], name: "fades-\(drawn)-\(name)",
                                          size: laidOut[page] ?? Self.phone, capturesSemantics: true)
@@ -583,6 +709,17 @@ private final class Fades {
     /// `written` entries.
     func rowCalls(since written: Int) async -> [NuxieMachineEdgeEntry] {
         await Array(edge.log.dropFirst(written)).filter(Self.isRowCall)
+    }
+
+    /// The instance a row step call names.
+    static func names(_ entry: NuxieMachineEdgeEntry) -> UInt64? {
+        switch entry {
+        case .rowPhase(let row, _, _), .rowStepBegan(let row), .rowStepEnded(let row, _),
+             .rowAsleep(let row, _), .rowLeft(let row):
+            return row.instance
+        default:
+            return nil
+        }
     }
 
     static func isRowCall(_ entry: NuxieMachineEdgeEntry) -> Bool {
