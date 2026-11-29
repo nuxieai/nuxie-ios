@@ -130,12 +130,13 @@ final class RowListEdgeTests: XCTestCase {
         let main = """
         use Plans from "plans"
 
+        event client opened()
+
         component Picker
           state chosen = "none"
 
-          entry
-            on event "opened"
-            do open
+          on opened
+            open
 
           routes
             plans  Plans(pick=pick)  cover

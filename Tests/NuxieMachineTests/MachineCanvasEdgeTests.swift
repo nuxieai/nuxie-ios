@@ -116,10 +116,11 @@ final class MachineCanvasEdgeTests: XCTestCase {
         let component = page.split(separator: "\n").first.map { $0.replacingOccurrences(of: "component ", with: "") }
             ?? ""
         let main = """
+            event client opened()
+
             component App
-              entry
-                on event "opened"
-                do open
+              on opened
+                open
 
               routes
                 \(route)  \(component)\(props)  cover

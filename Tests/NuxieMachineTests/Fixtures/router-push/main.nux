@@ -7,6 +7,8 @@ routes nav
   plans "/plans"
   detail "/detail"
 
+event client onboarding_completed()
+
 component Pushes
   state showing = false
   state locked = false
@@ -14,9 +16,8 @@ component Pushes
   state backs = 0
   state closes = 0
 
-  entry opened
-    on event "onboarding_completed"
-    do open
+  on onboarding_completed
+    open
 
   action open
     nav = push(nav, path("home"))

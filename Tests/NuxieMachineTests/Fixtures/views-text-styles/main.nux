@@ -1,7 +1,8 @@
+event client opened()
+
 component Hours
-  entry
-    on event "opened"
-    do open
+  on opened
+    open
 
   routes
     words  Words(close=close)  cover

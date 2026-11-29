@@ -366,11 +366,12 @@ final class MachinePlaceTests: XCTestCase {
     private static func loop() throws -> NuxieMachineScreenLoop {
         let plan = NuxieMachinePlanSource(
             files: [NuxieMachineSourceFile(path: "main.nux", text: """
+                event client started()
+
                 component App
                   state due = false
-                  entry
-                    on event "go"
-                    do arm
+                  on started
+                    arm
                   action arm
                     due = true
                   task later  when due

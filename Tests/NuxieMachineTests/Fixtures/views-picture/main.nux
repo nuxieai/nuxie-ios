@@ -1,7 +1,8 @@
+event client opened()
+
 component Gallery
-  entry
-    on event "opened"
-    do open
+  on opened
+    open
 
   routes
     fits  Fits(close=close)  cover

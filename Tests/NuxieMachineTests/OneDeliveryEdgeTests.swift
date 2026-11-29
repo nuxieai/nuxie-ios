@@ -324,10 +324,11 @@ final class OneDeliveryEdgeTests: XCTestCase {
         compiledPlan(main: """
             use Clock from "clock"
 
+            event client opened()
+
             component Once
-              entry
-                on event "opened"
-                do start
+              on opened
+                start
 
               routes
                 clock  Clock(close=close)  cover
@@ -347,13 +348,14 @@ final class OneDeliveryEdgeTests: XCTestCase {
     private static let compiledReplacing = compiledPlan(main: """
         use Clock from "clock"
 
+        event client opened()
+
         component Twice
           state up = false
           state noon = false
 
-          entry
-            on event "opened"
-            do start
+          on opened
+            start
 
           routes
             clock  Clock(close=close)  cover
