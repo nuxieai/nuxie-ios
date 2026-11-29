@@ -651,6 +651,10 @@ package actor NuxieMachineEdge {
         /// draw, read with its artboard when its player opened, and set with
         /// it. 0 while it is held for its files, when nothing is drawn.
         var canvas: UInt32
+        /// The faces of the records, by their place in the session's list of
+        /// assets, each made once when the player opened and freed with the
+        /// presentation. None while it is held for its files.
+        var faces: [UInt32: NuxieMachineFace]
         /// Whether the player has not stepped since it opened, so it has
         /// drawn nothing yet. A step clears it. The writes the session holds
         /// for the presentation are not here: the session is asked for them
@@ -879,15 +883,19 @@ package actor NuxieMachineEdge {
         }
     }
 
-    /// What the owner draws for the presentation `shown` and the color it
-    /// clears its surface to first, in one turn: its player and canvas while
-    /// the edge holds it, and none while it is held for its files or once
-    /// the sync has closed it, as [`screen(for:)`] gives the player.
-    package func drawing(for shown: NuxieMachineShown) async -> (player: NuxieNativeRuntime, canvas: UInt32)? {
+    /// What the owner draws for the presentation `shown`, the color it
+    /// clears its surface to first and the faces its fields draw with, in
+    /// one turn: its player, canvas and faces while the edge holds it, and
+    /// none while it is held for its files or once the sync has closed it,
+    /// as [`screen(for:)`] gives the player. The faces are keyed by their
+    /// place in the records' assets, as a field's look names its font
+    /// (`NuxieNativeTextFieldLook.fontAsset`).
+    package func drawing(for shown: NuxieMachineShown) async
+        -> (player: NuxieNativeRuntime, canvas: UInt32, faces: [UInt32: NuxieMachineFace])? {
         await inTurn { _ in
             guard !closedScreen, let screen = screens.first(where: { $0.presented.shown == shown }),
                   let player = screen.player else { return nil }
-            return (player, screen.canvas)
+            return (player, screen.canvas, screen.faces)
         }
     }
 
@@ -1490,12 +1498,13 @@ package actor NuxieMachineEdge {
     /// ([`settleAssets`]).
     private func open(_ presented: NuxieMachinePresented, _ delivery: inout Delivery) async {
         guard paths.allSatisfy({ supplied[$0] != nil }) else {
-            screens.append(Screen(presented: presented, player: nil, canvas: 0, undrawn: true))
+            screens.append(Screen(presented: presented, player: nil, canvas: 0, faces: [:], undrawn: true))
             log.append(.held(presented.shown))
             return
         }
         guard let opened = await openPlayer(for: presented, &delivery) else { return }
-        screens.append(Screen(presented: presented, player: opened.player, canvas: opened.canvas, undrawn: true))
+        screens.append(Screen(presented: presented, player: opened.player, canvas: opened.canvas,
+                              faces: opened.faces, undrawn: true))
         log.append(.opened(presented.shown))
     }
 
@@ -1511,6 +1520,7 @@ package actor NuxieMachineEdge {
             guard let opened = await openPlayer(for: presented, &delivery) else { return }
             screens[index].player = opened.player
             screens[index].canvas = opened.canvas
+            screens[index].faces = opened.faces
             log.append(.opened(presented.shown))
         }
     }
@@ -2019,20 +2029,24 @@ package actor NuxieMachineEdge {
     /// the driver's first round, with every asset of the
     /// records filled ([`openRecords`]) and the session's driver for this
     /// presentation set on it once, with the canvas its surface is cleared
-    /// to. The writes the presenting step made, and any made while it was
-    /// held, are held for that driver and land in the player's first step.
-    /// None, with the edge stopped, when any of it fails.
-    private func openPlayer(for presented: NuxieMachinePresented,
-                            _ delivery: inout Delivery) async -> (player: NuxieNativeRuntime, canvas: UInt32)? {
+    /// to, and the records' faces ([`openRecords`]). The writes the
+    /// presenting step made, and any made while it was held, are held for
+    /// that driver and land in the player's first step. None, with the edge
+    /// stopped, when any of it fails.
+    private func openPlayer(for presented: NuxieMachinePresented, _ delivery: inout Delivery) async
+        -> (player: NuxieNativeRuntime, canvas: UInt32, faces: [UInt32: NuxieMachineFace])? {
         let route = presented.route
         let player: NuxieNativeRuntime
+        let faces: [UInt32: NuxieMachineFace]
         let canvas: UInt32
         do {
             let records = try session.sceneRecords()
             let artboard = try session.sceneArtboard(for: presented.shown)
             canvas = session.sceneCanvas(for: presented)
             let assets = try session.sceneAssets()
-            player = try await Self.openRecords(records, artboard: artboard, assets: assets, supplied: supplied)
+            let opened = try await Self.openRecords(records, artboard: artboard, assets: assets, supplied: supplied)
+            player = opened.player
+            faces = opened.faces
         } catch NuxieMachineError.noArtboard {
             fail(NuxieMachineEdgeFault(code: "edge.no-view",
                 detail: "present \(route) as \(presented.shown.instance); its component has no view"), &delivery)
@@ -2058,7 +2072,7 @@ package actor NuxieMachineEdge {
             fail(Self.openFault(error, doing: "read \(route) aloud"), &delivery)
             return nil
         }
-        return (player, canvas)
+        return (player, canvas, faces)
     }
 
     private static func openFault(_ error: any Error, doing what: String) -> NuxieMachineEdgeFault {
@@ -2087,8 +2101,14 @@ package actor NuxieMachineEdge {
     /// to give the import what it expects. Records that hold an asset the
     /// session's list does not name, or a path with no bytes, stop the edge
     /// with `edge.unsupplied-asset`, naming it.
+    ///
+    /// Each face the import is given, a folder's or the platform's, is also
+    /// made a `CGFont` here, once, by its position: the face a platform
+    /// field draws with when its look names that font. A face whose bytes
+    /// hold none is left out, and its field draws in the system font.
     private static func openRecords(_ records: Data, artboard: Int, assets: [NuxieMachineSceneAsset],
-                                    supplied: [String: Data]) async throws -> NuxieNativeRuntime {
+                                    supplied: [String: Data]) async throws
+        -> (player: NuxieNativeRuntime, faces: [UInt32: NuxieMachineFace]) {
         var external: [Int: Data] = [:]
         var platformFont: [(position: Int, style: NuxieMachineFontStyle)] = []
         for (position, asset) in assets.enumerated() {
@@ -2128,7 +2148,18 @@ package actor NuxieMachineEdge {
                 bytes: records, artboardIndex: artboard, player: .defaultScene, pixelWidth: 390, pixelHeight: 844,
                 importMode: .configured(moduleName: "nuxie", expectedAssets: expected, externalAssets: external))
             ExperienceRuntimeSystemFontCache.shared.didImport(leases)
-            return player
+            var faces: [UInt32: NuxieMachineFace] = [:]
+            for (position, asset) in assets.enumerated() {
+                switch asset {
+                case .font, .platformFont:
+                    if let bytes = external[position], let face = NuxieMachineFace(bytes) {
+                        faces[UInt32(position)] = face
+                    }
+                case .picture:
+                    break
+                }
+            }
+            return (player, faces)
         } catch {
             ExperienceRuntimeSystemFontCache.shared.didFailImport(leases)
             throw error
