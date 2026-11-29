@@ -1,0 +1,86 @@
+component Welcome
+  props
+    next: action
+    plans: action
+
+  view
+    column padding=24 gap=16 background-color=#0d1214
+      text "Stillwater" color=#8fb8a8 font-size=15 id="brand"
+      text "Ten quiet minutes, every day." color=#eef3f1 font-size=28 id="title"
+      text "Guided breathing and short sits that fit around your morning." color=#b4c2bd font-size=16
+      button padding=14 background-color=#2f6f5e press=next id="continue"
+        text "Continue" color=#eef3f1 font-size=16
+      button padding=14 background-color=#232c30 press=plans id="plans"
+        text "See plans" color=#eef3f1 font-size=16
+
+component Goal
+  props
+    back: action
+    skip: action
+    swap: action
+
+  view
+    column padding=24 gap=16 background-color=#0d1214
+      text "What brings you here?" color=#eef3f1 font-size=28 id="title"
+      text "Pick one for now. You can change it later." color=#b4c2bd font-size=16
+      button padding=14 background-color=#232c30 press=skip id="skip"
+        text "Sleep better" color=#eef3f1 font-size=16
+      button padding=14 background-color=#232c30 press=swap id="swap"
+        text "Focus at work" color=#eef3f1 font-size=16
+      button padding=14 background-color=#232c30 press=back id="back"
+        text "Back" color=#eef3f1 font-size=16
+
+component Note
+  props
+    done: action
+    next: action
+
+  view
+    column padding=24 gap=16 background-color=#0d1214
+      text "Wind down tonight" color=#eef3f1 font-size=28 id="title"
+      text "We will start you on wind-down sessions in the evening." color=#b4c2bd font-size=16
+      button padding=14 background-color=#2f6f5e press=next id="next"
+        text "Show me how" color=#eef3f1 font-size=16
+      button padding=14 background-color=#232c30 press=done id="done"
+        text "Done" color=#eef3f1 font-size=16
+
+component Focus
+  props
+    home: action
+
+  view
+    column padding=24 gap=16 background-color=#0d1214
+      text "Clear your head" color=#eef3f1 font-size=28 id="title"
+      text "Three minutes of box breathing before your first meeting." color=#b4c2bd font-size=16
+      button padding=14 background-color=#232c30 press=home id="home"
+        text "Start over" color=#eef3f1 font-size=16
+
+component Plans
+  props
+    details: action
+    close: action
+
+  view
+    column padding=24 gap=12 background-color=#151c1f
+      text "Choose a plan" color=#eef3f1 font-size=22 id="title"
+      button padding=14 background-color=#2f6f5e press=details id="details"
+        text "Yearly details" color=#eef3f1 font-size=16
+      button padding=14 background-color=#232c30 press=close id="close"
+        text "Close" color=#eef3f1 font-size=16
+
+component Details
+  props
+    close: action
+
+  view
+    column padding=24 gap=12 background-color=#151c1f
+      text "Yearly" color=#eef3f1 font-size=22 id="title"
+      text "Billed once a year, after a seven-day trial." color=#b4c2bd font-size=16
+      text "Every guided session and course" color=#eef3f1 font-size=16
+      text "Sleep stories and wind-down sounds" color=#eef3f1 font-size=16
+      text "Offline downloads" color=#eef3f1 font-size=16
+      text "Reminders that follow your routine" color=#eef3f1 font-size=16
+      text "Cancel any time in Settings." color=#b4c2bd font-size=14
+      column height=120 background-color=#232c30
+      button padding=14 background-color=#232c30 press=close id="close"
+        text "Back to plans" color=#eef3f1 font-size=16
