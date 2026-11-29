@@ -124,15 +124,15 @@ final class TypingSheetUITests: XCTestCase {
         keep("s10-3-back", app)
     }
 
-    /// Q2. With the Japanese Romaji keyboard, n, i, h, o compose "にほ",
-    /// still marked, and the name under the field follows it. "Write x"
-    /// sets the name to "x" while it composes: the text under the field
-    /// reads "x", and the field keeps "にほ", marked, holding the write.
-    /// The keyboard's confirm key ends the composition, and the held write
-    /// wins: the field and the text under it both read "x".
+    /// Q2. With the Japanese Romaji keyboard, the host's only keyboard for
+    /// this launch, n, i, h, o compose "にほ", still marked, and the name
+    /// under the field follows it. "Write x" sets the name to "x" while it
+    /// composes: the text under the field reads "x", and the field keeps
+    /// "にほ", marked, holding the write. The keyboard's confirm key ends
+    /// the composition, and the held write wins: the field and the text
+    /// under it both read "x".
     func testJapaneseCompositionFollowsTheBoundValueAndAHeldWriteWaits() throws {
-        addTheJapaneseRomajiKeyboard()
-        let app = try launch()
+        let app = try launch(keyboards: Self.japaneseRomaji)
         let name = app.textFields["Name"]
         name.tap()
         waitForKeyboard(app)
@@ -224,9 +224,16 @@ final class TypingSheetUITests: XCTestCase {
     // MARK: Driving the host
 
     /// Launch the host, tap "Finish onboarding" and wait for home's "Name".
-    private func launch() throws -> XCUIApplication {
+    /// `keyboards`, when given, is the host's keyboard list for this launch
+    /// alone, passed as the `AppleKeyboards` default, with the list shown
+    /// (`AppleKeyboardsExpanded`); the simulator's own settings are left
+    /// alone.
+    private func launch(keyboards: String? = nil) throws -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["--nuxie-machine-paywall", "--nuxie-machine-typing-sheet"]
+        if let keyboards {
+            app.launchArguments += ["-AppleKeyboards", "(\(keyboards))", "-AppleKeyboardsExpanded", "1"]
+        }
         app.launch()
         let finish = app.buttons["nuxie-machine-finish-onboarding"]
         XCTAssertTrue(finish.waitForExistence(timeout: 20), app.debugDescription)
@@ -255,6 +262,8 @@ final class TypingSheetUITests: XCTestCase {
     private static let at320 = "nuxie.points.320.0"
     private static let medium = UISheetPresentationController.Detent.Identifier.medium.rawValue
     private static let large = UISheetPresentationController.Detent.Identifier.large.rawValue
+    /// The Japanese Romaji keyboard, as the `AppleKeyboards` default names it.
+    private static let japaneseRomaji = "ja_JP-Romaji@sw=QWERTY-Japanese;hw=Automatic"
 
     /// The detent UIKit has the top segment at, and the height it resolves
     /// to (none for medium and large), from the host's
@@ -352,68 +361,9 @@ final class TypingSheetUITests: XCTestCase {
             NSPredicate(format: "label IN %@", ["確定", "confirm", "Confirm"])).firstMatch
     }
 
-    /// Add the Japanese Romaji keyboard in Settings, when this simulator
-    /// has none: General, Keyboard, Keyboards, and if Romaji is not there,
-    /// Add New Keyboard, Japanese, Romaji and Done. Each row is found by
-    /// its label, or the identifier Settings gives it ([`tapRow`]).
-    private func addTheJapaneseRomajiKeyboard() {
-        let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
-        settings.launch()
-        // iOS 27 lists each row as a button named `com.apple.settings.*`;
-        // earlier versions as a cell holding the row's text.
-        tapRow(in: settings, identifier: "com.apple.settings.general", label: "General")
-        tapRow(in: settings, identifier: "com.apple.settings.general.keyboard", label: "Keyboard")
-        tapRow(in: settings, identifier: "KEYBOARDS", label: "Keyboards")
-        let romaji = NSPredicate(format: "label CONTAINS 'Japanese' AND label CONTAINS 'Romaji'")
-        if !settings.staticTexts.matching(romaji).firstMatch.waitForExistence(timeout: 2) {
-            tapRow(in: settings, identifier: "AddNewKeyboard", label: "Add New Keyboard")
-            tapRow(in: settings, identifier: "", label: "Japanese")
-            tapRow(in: settings, identifier: "", label: "Romaji")
-            let done = settings.buttons["Done"]
-            XCTAssertTrue(done.waitForExistence(timeout: 5), "no Done: \(settings.debugDescription)")
-            done.tap()
-        }
-        settings.terminate()
-    }
-
-    /// Tap the Settings row whose label begins with `label`, or failing
-    /// that the one `identifier` names, once it is on the screen with a
-    /// frame that has stopped moving: a push's rows arrive while it
-    /// animates. It is tapped at its frame's middle, never asked whether it
-    /// can be tapped, since Settings holds rows XCUITest cannot answer that
-    /// for. The tree is printed when the row is not there.
-    private func tapRow(in settings: XCUIApplication, identifier: String, label: String) {
-        let kinds = [XCUIElement.ElementType.button.rawValue, XCUIElement.ElementType.cell.rawValue,
-                     XCUIElement.ElementType.staticText.rawValue]
-        let labeled = settings.descendants(matching: .any)
-            .matching(NSPredicate(format: "label BEGINSWITH %@ AND elementType IN %@", label, kinds))
-        let named = settings.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier == %@ AND elementType IN %@", identifier, kinds))
-        let screen = settings.frame
-        func shown(_ query: XCUIElementQuery) -> CGRect? {
-            query.allElementsBoundByIndex.lazy.map(\.frame)
-                .first { !$0.isEmpty && $0.width > 1 && $0.height > 1 && screen.contains(CGPoint(x: $0.midX, y: $0.midY)) }
-        }
-        var frame: CGRect?
-        var last: CGRect?
-        let deadline = Date().addingTimeInterval(10)
-        while frame == nil, Date() < deadline {
-            let seen = shown(labeled) ?? (identifier.isEmpty ? nil : shown(named))
-            if let seen, seen == last { frame = seen } else {
-                last = seen
-                Thread.sleep(forTimeInterval: 0.3)
-            }
-        }
-        guard let frame else {
-            print("typing-sheet settings, no \(label): \(settings.debugDescription)")
-            XCTFail("Settings has no \(label) row to tap")
-            return
-        }
-        settings.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.midX, dy: frame.midY)).tap()
-    }
-
     /// Hold the globe and choose the Japanese keyboard, as
-    /// `JapaneseKeyboardTests` does.
+    /// `JapaneseKeyboardTests` does. With Japanese the only keyboard there
+    /// is no globe, and nothing to choose.
     private func switchToJapanese(_ app: XCUIApplication) {
         let globe = app.buttons["Next keyboard"]
         guard globe.exists else { return }
