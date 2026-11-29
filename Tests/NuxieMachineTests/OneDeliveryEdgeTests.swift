@@ -71,11 +71,11 @@ final class OneDeliveryEdgeTests: XCTestCase {
         try await run.edge.close()
     }
 
-    /// Stillwater's entry is `once`. A second start on its event while the
-    /// paywall is up did not happen (`once`), and nothing is wrong: the
-    /// owner hears that and nothing else, nothing is applied, and the open
-    /// record keeps what it shows and the player it draws with.
-    func testASecondStartOnAOnceEntryIsQuietAndLeavesTheOpenRecordAsItWas() async throws {
+    /// Stillwater's `on` line runs `once(start)`. A second start on its
+    /// event while the paywall is up did not happen (`once`), and nothing is
+    /// wrong: the owner hears that and nothing else, nothing is applied, and
+    /// the open record keeps what it shows and the player it draws with.
+    func testASecondStartOnAOnceStartIsQuietAndLeavesTheOpenRecordAsItWas() async throws {
         let run = try OneDelivery(compiled: Fixture.load())
         await run.edge.start(event: "onboarding_completed", now: run.now)
         let stack = await run.edge.stack

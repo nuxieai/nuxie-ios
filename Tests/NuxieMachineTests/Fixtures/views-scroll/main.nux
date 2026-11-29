@@ -1,5 +1,7 @@
 use Paywall from "paywall"
 
+event client onboarding_completed()
+
 component Quietly
   state picked = "Yearly"
   state restoring = false
@@ -7,9 +9,8 @@ component Quietly
 
   derive note = (if restoring then "Looking for your purchases." else (if reminded then "We will remind you two days before." else ""))
 
-  entry
-    on event "onboarding_completed"
-    do go(paywall)
+  on onboarding_completed
+    begin
 
   routes
     paywall  Paywall cover
@@ -20,6 +21,9 @@ component Quietly
       remind=remind
       restore=restore
       close=close
+
+  action begin
+    go(paywall)
 
   action choose(plan: string)
     picked = plan

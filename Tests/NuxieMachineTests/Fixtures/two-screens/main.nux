@@ -1,11 +1,12 @@
 use Card from "card"
 
+event client opened()
+
 component Stack
   state taps = 0
 
-  entry
-    on event "opened"
-    do open
+  on opened
+    open
 
   routes
     first   Card(title="First", taps=taps, bump=bump, next=deeper, previous=leave, swap=swap, blink=blink, flash=flash, close=close)  cover

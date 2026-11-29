@@ -6,7 +6,7 @@
     "experience": "stillwater",
     "version": 1
   },
-  "parentCommit": "f69b758fadf1197625b62d4a2518d0d56441aca5",
+  "parentCommit": "5b8620bd5b7a4b65d274061850301026167af8d0",
   "files": {
     "done.nux": {
       "sha256": "c230d3dc279f84e71cf47e064a418d8655542c00f50f0e1da9ed720c7b35d17a",
@@ -14,14 +14,14 @@
       "parentBlob": "92ed4db27ec2043ca7c22afa46aa9113f5b95c7e"
     },
     "main.nux": {
-      "sha256": "61e7787bd5205fc8963eef0067e94f3dae12ed443c353962dd1bbf93cc537139",
-      "sizeBytes": 3733,
-      "parentBlob": "c6b6774b661421abadf40cbd03b06fd64b977133"
+      "sha256": "793dacdcbe320b0dddd3f21bad06691e6c04cb2c319d98d101827f1db0fa173d",
+      "sizeBytes": 3771,
+      "parentBlob": "adc89dbeda7256625245b79449402e49a0ce71e2"
     },
     "main.test.nux": {
-      "sha256": "fe2e804280be1ea12517cf3023cb018d979eef1cd14d0bd31c95745999cf4695",
-      "sizeBytes": 3385,
-      "parentBlob": "4c3d52a9bf875622e9dec12156895250ba5a12a6"
+      "sha256": "b8bfc31e374968d7a75fdaef045538e1118ef291abef2f980044ab7f49c9123a",
+      "sizeBytes": 3361,
+      "parentBlob": "0a1ef63de2c0d8d5e7dfeb4eaaa1480190414c57"
     },
     "paywall.nux": {
       "sha256": "3b8ba7cfba5817b13c8c28fd49bb338a299979ab451ba00726183328a67715ae",
