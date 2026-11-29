@@ -1,11 +1,12 @@
+event client opened()
+
 component Typing
   state name = ""
   state edits = 0
   state sent = 0
 
-  entry
-    on event "opened"
-    do open
+  on opened
+    open
 
   routes
     home  Home(name=name, rename=rename, send=send_it)  cover

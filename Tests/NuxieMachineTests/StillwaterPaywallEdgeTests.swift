@@ -363,6 +363,8 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
         files: [NuxieMachineSourceFile(path: "main.nux", text: """
             use restore, Purchase, PurchaseStatus from "nuxie/store"
 
+            event client started()
+
             component App
               mutation restored: Purchase  then restored_purchases
 
@@ -370,9 +372,11 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
                 paywall  Card  sheet
                   restore=restore_purchases
                   close=leave
-              entry
-                on event "go"
-                do go(paywall)
+              on started
+                offer
+
+              action offer
+                go(paywall)
 
               action restore_purchases
                 send restored = restore()
@@ -408,7 +412,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
     func testAnAnswerAfterTheRecordEndedIsDropped() async throws {
         let run = try Run(plan: Self.leavesPlan, holdingStore: true, refusing: ["restore"])
         do {
-            await run.edge.start(event: "go", now: run.now)
+            await run.edge.start(event: "started", now: run.now)
             try await run.layOut()
             try await run.settle()
             let card = try await run.look("card")
@@ -463,7 +467,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
                                                dropped reply: NuxieMachineReply?) async throws {
         let run = try Run(plan: Self.leavesPlan, holdingStore: true, answering: answering, refusing: refusing)
         do {
-            await run.edge.start(event: "go", now: run.now)
+            await run.edge.start(event: "started", now: run.now)
             try await run.layOut()
             try await run.settle()
             let card = try await run.look("first-card")
@@ -473,7 +477,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
             XCTAssertFalse(firstOpen, "leaving ends the first record")
             XCTAssertEqual(run.owner.dismissals, [.machine(reason: "left")])
 
-            await run.edge.start(event: "go", now: run.advance())
+            await run.edge.start(event: "started", now: run.advance())
             try await run.layOut()
             try await run.settle()
             let second = await run.edge.shown
@@ -523,7 +527,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
     func testAnAnswerForTheOpenRecordsOwnCallIsDeliveredOnce() async throws {
         let run = try Run(plan: Self.leavesPlan, holdingStore: true, answering: ["restore": .purchase(.completed)])
         do {
-            await run.edge.start(event: "go", now: run.now)
+            await run.edge.start(event: "started", now: run.now)
             try await run.layOut()
             try await run.settle()
             let card = try await run.look("card")
@@ -712,7 +716,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
     func testACloseForAnEndedShowingIsDropped() async throws {
         let run = try Run(plan: Self.leavesPlan)
         do {
-            await run.edge.start(event: "go", now: run.now)
+            await run.edge.start(event: "started", now: run.now)
             try await run.layOut()
             try await run.settle()
             let firstShown = await run.edge.shown
@@ -721,7 +725,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
             try await run.tap(card.center(of: "Not now"))
             XCTAssertEqual(run.owner.dismissals, [.machine(reason: "left")])
 
-            await run.edge.start(event: "go", now: run.advance())
+            await run.edge.start(event: "started", now: run.advance())
             try await run.layOut()
             try await run.settle()
             let secondShown = await run.edge.shown

@@ -1,7 +1,8 @@
+event client opened()
+
 component Icons
-  entry
-    on event "opened"
-    do open
+  on opened
+    open
 
   routes
     icons  Marks(close=close)  cover

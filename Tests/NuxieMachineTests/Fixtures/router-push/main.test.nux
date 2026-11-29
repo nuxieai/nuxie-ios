@@ -1,5 +1,5 @@
 test "an edge swipe pops the step while its back is not showing"
-  event "onboarding_completed"
+  event onboarding_completed
   tap "next"
   expect route step
   expect missing "back"
@@ -8,7 +8,7 @@ test "an edge swipe pops the step while its back is not showing"
   expect state backs == 0
 
 test "an edge swipe presses back once it shows"
-  event "onboarding_completed"
+  event onboarding_completed
   tap "next"
   tap "allow"
   expect has "back"
@@ -17,7 +17,7 @@ test "an edge swipe presses back once it shows"
   expect state backs == 1
 
 test "a disabled back shows on the step"
-  event "onboarding_completed"
+  event onboarding_completed
   tap "next"
   tap "allow"
   tap "lock"
@@ -26,7 +26,7 @@ test "a disabled back shows on the step"
   expect state backs == 0
 
 test "the page that says swipe=none leaves by its own control"
-  event "onboarding_completed"
+  event onboarding_completed
   tap "next"
   tap "deeper"
   expect route stuck
@@ -34,7 +34,7 @@ test "the page that says swipe=none leaves by its own control"
   expect route step
 
 test "a page pushed inside a sheet pops by an edge swipe"
-  event "onboarding_completed"
+  event onboarding_completed
   tap "next"
   tap "deeper"
   tap "offer"
@@ -45,7 +45,7 @@ test "a page pushed inside a sheet pops by an edge swipe"
   expect route plans
 
 test "a swipe down on the sheet alone presses its close"
-  event "onboarding_completed"
+  event onboarding_completed
   tap "next"
   tap "deeper"
   tap "offer"
@@ -54,7 +54,7 @@ test "a swipe down on the sheet alone presses its close"
   expect state closes == 1
 
 test "a swipe down on the sheet with a page pushed inside it closes the sheet"
-  event "onboarding_completed"
+  event onboarding_completed
   tap "next"
   tap "deeper"
   tap "offer"
@@ -64,7 +64,7 @@ test "a swipe down on the sheet with a page pushed inside it closes the sheet"
   expect state closes == 0
 
 test "a swipe back that empties the stack ends the Experience"
-  event "onboarding_completed"
+  event onboarding_completed
   tap "next"
   tap "allow"
   tap "leave"

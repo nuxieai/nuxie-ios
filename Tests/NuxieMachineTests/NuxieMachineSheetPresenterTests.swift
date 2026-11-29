@@ -18,11 +18,12 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
     /// A plan whose start asks for a wake at the next 18:00 and presents
     /// nothing, as Stillwater's record does after "Not now".
     private static let waitsForTheEvening = """
+        event client started()
+
         component App
           state due = false
-          entry
-            on event "go"
-            do arm
+          on started
+            arm
           action arm
             due = true
           task later  when due
@@ -73,7 +74,7 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
         do {
             let store = ProbeStore()
             edgeStore = store
-            await presenter?.start(plan: plan, store: store, bytes: NoFolderFiles(), event: "go")
+            await presenter?.start(plan: plan, store: store, bytes: NoFolderFiles(), event: "started")
         }
 
         let status = try XCTUnwrap(presenter?.status)
@@ -97,13 +98,13 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
     /// A plan whose start changes nothing, so the machine answers that it
     /// did not happen (`unstarted`).
     private static let changesNothing = """
+        event client started()
+
         component Quiet
           state n = 0
 
-          entry
-            on event "go"
-            once
-            do look
+          on started
+            once(look)
 
           action look
             n = 0
@@ -117,7 +118,7 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
     /// changed nothing. No fault is told.
     @MainActor
     func testAStartThatDidNotHappenPresentsNothingAndTellsTheHostOnce() async throws {
-        for (source, event) in [(Self.waitsForTheEvening, "nope"), (Self.changesNothing, "go")] {
+        for (source, event) in [(Self.waitsForTheEvening, "nope"), (Self.changesNothing, "started")] {
             let plan = NuxieMachinePlanSource(
                 files: [NuxieMachineSourceFile(path: "main.nux", text: source)],
                 assets: [], root: "main", app: "app", experience: "quiet", version: 1)
@@ -180,7 +181,7 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
         XCTAssertEqual(presenter.clockAhead, 0, "the clock's offset is not 0 by default")
 
         let before = Self.wallNow()
-        await presenter.start(plan: plan, store: ProbeStore(), bytes: NoFolderFiles(), event: "go")
+        await presenter.start(plan: plan, store: ProbeStore(), bytes: NoFolderFiles(), event: "started")
         let after = Self.wallNow()
 
         guard case .open(let moment?) = presenter.status.record else { return XCTFail("\(presenter.status)") }
@@ -212,13 +213,14 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
     /// it is taken at once (`taken`); with her away it waits six hours for
     /// her, and is then given up, which ends the record.
     private static let theEveningOffer = """
+        event client started()
+
         component App
           state offer_due = false
           state ready = false
           state taken = false
-          entry
-            on event "go"
-            do arm
+          on started
+            arm
           action arm
             offer_due = true
           task offer_time  when offer_due
@@ -253,7 +255,7 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
         let presenter = NuxieMachineSheetPresenter(host: host) { _ in }
         let midnight = Self.wallNow() / Self.day * Self.day
         Self.move(presenter, to: midnight + 17 * Self.hour)
-        await presenter.start(plan: plan, store: ProbeStore(), bytes: NoFolderFiles(), event: "go")
+        await presenter.start(plan: plan, store: ProbeStore(), bytes: NoFolderFiles(), event: "started")
         let edge = try XCTUnwrap(presenter.edge, "the record did not stay open")
         XCTAssertEqual(presenter.status.record, .open(wakeAt: midnight + 18 * Self.hour))
         XCTAssertTrue(presenter.here, "a session starts with her here")
@@ -380,7 +382,7 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
         await presenter.presence(here: false)
         XCTAssertTrue(presenter.here, "the session was told before it was made")
         XCTAssertEqual(presenter.presencesWaiting.map(\.here), [false], "away was not kept for the start")
-        await presenter.start(plan: plan, store: ProbeStore(), bytes: NoFolderFiles(), event: "go")
+        await presenter.start(plan: plan, store: ProbeStore(), bytes: NoFolderFiles(), event: "started")
         XCTAssertFalse(presenter.here)
         XCTAssertEqual(presenter.presencesWaiting, [], "away was kept after the start told it")
         let edge = try XCTUnwrap(presenter.edge)
@@ -1317,14 +1319,15 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
             NuxieMachineSourceFile(path: "main.nux", text: """
                 use Clock from "clock"
 
+                event client opened()
+
                 component Again
                   state first_up = false
                   state later = false
                   state ready = false
 
-                  entry
-                    on event "opened"
-                    do start
+                  on opened
+                    start
 
                   routes
                     clock  Clock(close=close)  cover

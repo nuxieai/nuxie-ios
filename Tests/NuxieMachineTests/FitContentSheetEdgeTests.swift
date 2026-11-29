@@ -135,10 +135,11 @@ final class FitContentSheetEdgeTests: XCTestCase {
             routes nav
               plans "/plans"
 
+            event client opened()
+
             component App
-              entry
-                on event "opened"
-                do open
+              on opened
+                open
 
               action open
                 nav = push(nav, path("plans"))

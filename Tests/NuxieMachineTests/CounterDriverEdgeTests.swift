@@ -396,6 +396,8 @@ final class Counter {
 
         enum Plan annual
 
+        event client opened()
+
         component Upgrade
           derive catalog = products(Plan,
             annual = store(ios="app.pro.yearly", android="pro:yearly"))
@@ -404,9 +406,8 @@ final class Counter {
 
           mutation bought: Purchase  then purchased
 
-          entry
-            on event "opened"
-            do start
+          on opened
+            start
 
           routes
             paywall  Paywall(failed=purchase_failed, buy=buy, close=close)  cover
@@ -458,13 +459,14 @@ final class Counter {
         let main = """
         use Clock from "clock"
 
+        event client opened()
+
         component Evening
           state armed = false
           state line = "Not evening yet."
 
-          entry
-            on event "opened"
-            do start
+          on opened
+            start
 
           routes
             clock  Clock(line=line, close=close)  cover
@@ -513,6 +515,8 @@ final class Counter {
 
         enum Plan annual
 
+        event client opened()
+
         component Evening
           derive catalog = products(Plan,
             annual = store(ios="app.pro.yearly", android="pro:yearly"))
@@ -524,9 +528,8 @@ final class Counter {
 
           mutation bought: Purchase  then purchased
 
-          entry
-            on event "opened"
-            do start
+          on opened
+            start
 
           routes
             clock  Clock(line=line, close=close)  cover
@@ -584,10 +587,11 @@ final class Counter {
         let main = """
         use Paint from "paint"
 
+        event client opened()
+
         component Spoiled
-          entry
-            on event "opened"
-            do open
+          on opened
+            open
 
           routes
             paint  Paint(close=close)  cover

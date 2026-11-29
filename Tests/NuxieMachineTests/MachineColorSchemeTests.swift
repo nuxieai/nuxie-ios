@@ -130,7 +130,7 @@ final class MachineColorSchemeTests: XCTestCase {
             let presenter = NuxieMachineSheetPresenter(host: host) { _ in }
             presenter.colorSchemeMode = mode
             await presenter.start(plan: Self.waitsForTheEvening, store: NuxieMachineStandInStore(),
-                                  bytes: NoFolderFiles(), event: "go")
+                                  bytes: NoFolderFiles(), event: "started")
             let told = try XCTUnwrap(presenter.environment, "nothing was told before the start")
             XCTAssertEqual(told.dark, dark, "a \(mode) app on a phone in \(phone.rawValue)")
             let log = try await XCTUnwrap(presenter.edge).log
@@ -150,7 +150,7 @@ final class MachineColorSchemeTests: XCTestCase {
         let (host, window) = Self.host(.light)
         let presenter = NuxieMachineSheetPresenter(host: host) { _ in }
         await presenter.start(plan: Self.waitsForTheEvening, store: NuxieMachineStandInStore(),
-                              bytes: NoFolderFiles(), event: "go")
+                              bytes: NoFolderFiles(), event: "started")
         let edge = try XCTUnwrap(presenter.edge)
         XCTAssertEqual(presenter.environment?.dark, false)
 
@@ -345,7 +345,7 @@ final class MachineColorSchemeTests: XCTestCase {
         host.updateTraitsIfNeeded()
         let presenter = NuxieMachineSheetPresenter(host: host) { _ in }
         await presenter.start(plan: Self.waitsForTheEvening, store: NuxieMachineStandInStore(),
-                              bytes: NoFolderFiles(), event: "go")
+                              bytes: NoFolderFiles(), event: "started")
         let edge = try XCTUnwrap(presenter.edge)
         let first = try XCTUnwrap(presenter.environment, "nothing was told before the start")
         XCTAssertEqual(first.textSize, 17, accuracy: 0.5, "the default size was not told before the start")
@@ -392,7 +392,7 @@ final class MachineColorSchemeTests: XCTestCase {
                        "the host did not take its window's text size")
         let second = NuxieMachineSheetPresenter(host: larger) { _ in }
         await second.start(plan: Self.waitsForTheEvening, store: NuxieMachineStandInStore(),
-                           bytes: NoFolderFiles(), event: "go")
+                           bytes: NoFolderFiles(), event: "started")
         let secondEdge = try XCTUnwrap(second.edge)
         let toldFirst = await Self.textSizes(secondEdge)
         Self.expect(toldFirst, [23], "23 was not told before the start")
@@ -501,7 +501,7 @@ final class MachineColorSchemeTests: XCTestCase {
         host.updateTraitsIfNeeded()
         let presenter = NuxieMachineSheetPresenter(host: host) { _ in }
         await presenter.start(plan: Self.waitsForTheEvening, store: NuxieMachineStandInStore(),
-                              bytes: NoFolderFiles(), event: "go")
+                              bytes: NoFolderFiles(), event: "started")
         let edge = try XCTUnwrap(presenter.edge)
         let regular = try XCTUnwrap(presenter.environment, "nothing was told before the start")
         XCTAssertEqual(regular.styleSizes, TextStyleEdgeTests.sizes(in: host.traitCollection))
@@ -574,11 +574,12 @@ final class MachineColorSchemeTests: XCTestCase {
     /// nothing, so its presenter needs no sheet.
     private static let waitsForTheEvening = NuxieMachinePlanSource(
         files: [NuxieMachineSourceFile(path: "main.nux", text: """
+            event client started()
+
             component App
               state due = false
-              entry
-                on event "go"
-                do arm
+              on started
+                arm
               action arm
                 due = true
               task later  when due

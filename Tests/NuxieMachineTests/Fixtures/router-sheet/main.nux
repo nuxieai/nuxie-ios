@@ -5,18 +5,19 @@ routes nav
   plans "/plans"
   frozen "/frozen"
 
+event client onboarding_completed()
+event client offered()
+
 component Sheets
   state closable = false
   state locked = false
   state closes = 0
 
-  entry covered
-    on event "onboarding_completed"
-    do open
+  on onboarding_completed
+    open
 
-  entry offered
-    on event "offered"
-    do offer
+  on offered
+    offer
 
   action open
     nav = push(nav, path("home"))
