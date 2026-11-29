@@ -1150,19 +1150,25 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
             .allSatisfy { abs($0) < 0.5 }
     }
 
-    /// A swipe down takes the sheet, and the record stays open: the evening
-    /// offer's tasks, armed when the paywall opened at 09:00, are still owed
-    /// (a swipe down runs no `close`), so it waits for 18:00. With the clock
-    /// moved to 21:00, both of the offer's moments are delivered, its start
-    /// and its end, and the record ends.
-    func testASwipeDownTakesTheSheetAndTheRecordEndsOnceTheOfferHasPassed() throws {
+    /// A swipe down on the paywall presses its `close`: the row says
+    /// `swipe="close"` and "Not now" shows, so UIKit holds the swipe and the
+    /// machine's pop takes the sheet. `close` sets the evening offer due, so
+    /// the record stays open and waits for 18:00. With the clock moved to
+    /// 21:00, the wake at 18:00 finds her here and presents the offer as a
+    /// sheet, as after "Not now" (the parent's paywall test
+    /// `after_not_now_and_a_hand_over_the_wake_at_18_presents_the_evening_offer`,
+    /// and the copied Stillwater's story "the offer waits for her to come
+    /// back"). Its "No thanks" declines the offer, which empties the router
+    /// and exits, and the record ends.
+    func testASwipeDownPressesCloseSoTheEveningOfferIsPresentedAndNoThanksEndsTheRecord() throws {
         let app = launch(clock: "09:00,21:00")
         let screen = try openPaywall(app)
         XCTAssertTrue(app.buttons["Continue"].waitForExistence(timeout: 15), app.debugDescription)
+        let record = app.staticTexts["nuxie-machine-record"]
 
-        // The plan's routes close a sheet a swipe takes: UIKit dismisses it
-        // natively, the machine is told of the swipe, and pops the paywall. It runs down most of the sheet and stops
-        // short of the screen's bottom inset.
+        // The swipe runs down most of the sheet and stops short of the
+        // screen's bottom inset; the machine presses `close`, and its pop
+        // takes the sheet.
         let sheet = screen.frame
         let screenInsets = try insets(app)
         let from = try swipeStart(app, sheet)
@@ -1172,14 +1178,26 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
             .press(forDuration: 0.1, thenDragTo: origin.withOffset(CGVector(dx: to.x, dy: to.y)))
         waitUntilGone(screen, "the swipe from \(from) to \(to) on the sheet \(sheet), with the screen's insets "
                           + "\(screenInsets), did not take the sheet; the Screen is \(screen.exists ? "\(screen.frame)" : "gone")")
-        waitFor(app.staticTexts["nuxie-machine-record"], labelContaining: "Record: open, " + wake(at: 18))
+        waitFor(record, labelContaining: "Record: open, " + wake(at: 18))
         keep("1-after-swipe", app, nil)
 
-        // 21:00: the offer's start and end are delivered in turn, nothing is
-        // owed, and the record ends.
+        // 21:00: the wake at 18:00 finds her here and presents the evening
+        // offer as a sheet.
         moveTheClock(to: "21:00")
-        waitFor(app.staticTexts["nuxie-machine-record"], labelContaining: "Record: ended")
-        keep("2-after-the-offer-passed", app, nil)
+        let offer = app.descendants(matching: .any)["nuxie-machine-screen"]
+        XCTAssertTrue(offer.waitForExistence(timeout: 30), "the evening offer was not presented: \(app.debugDescription)")
+        XCTAssertTrue(text(app, beginningWith: "A year of quiet minutes, for less.").waitForExistence(timeout: 15),
+                      app.debugDescription)
+        XCTAssertTrue(app.buttons["Claim the offer"].waitForExistence(timeout: 10), app.debugDescription)
+        waitFor(offer, valueContaining: "Record: open")
+        keep("2-the-evening-offer", app, offer)
+
+        // "No thanks" declines the offer: the router is emptied, the
+        // Experience exits, and the record ends.
+        app.buttons["No thanks"].tap()
+        waitUntilGone(offer)
+        waitFor(record, labelContaining: "Record: ended")
+        keep("3-after-no-thanks", app, nil)
     }
 
     /// At 19:00, so the open paywall's wake (20:00 today, tonight's offer
