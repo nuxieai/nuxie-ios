@@ -183,9 +183,15 @@ private actor RecordingFeatureService: FeatureServiceProtocol {
 private actor SuspendedNativePurchaseAdapter: NativeStoreKitPurchasing {
     private var product: StoreProduct?
     private var continuation: CheckedContinuation<NativePurchaseResult, Never>?
+    private var result: NativePurchaseResult?
+    private var arrivals: [UUID: CheckedContinuation<StoreProduct?, Never>] = [:]
 
     func purchase(product: StoreProduct) async -> NativePurchaseResult {
         self.product = product
+        let waiting = arrivals
+        arrivals.removeAll()
+        waiting.values.forEach { $0.resume(returning: product) }
+        if let result { return result }
         return await withCheckedContinuation { continuation = $0 }
     }
 
@@ -193,9 +199,27 @@ private actor SuspendedNativePurchaseAdapter: NativeStoreKitPurchasing {
 
     func heldOriginalTransactionIds(productId: String) async -> Set<String> { [] }
 
-    func receivedProduct() -> StoreProduct? { product }
+    /// The product the purchase brought to StoreKit, the moment it arrives,
+    /// or nil when it has not arrived within `seconds`.
+    func receivedProduct(within seconds: UInt64) async -> StoreProduct? {
+        if let product { return product }
+        let arrival = UUID()
+        return await withCheckedContinuation { continuation in
+            arrivals[arrival] = continuation
+            Task {
+                try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
+                await self.giveUp(on: arrival)
+            }
+        }
+    }
 
+    private func giveUp(on arrival: UUID) {
+        arrivals.removeValue(forKey: arrival)?.resume(returning: nil)
+    }
+
+    /// Settles the purchase now, or the moment it arrives.
     func complete(_ result: NativePurchaseResult) {
+        self.result = result
         continuation?.resume(returning: result)
         continuation = nil
     }
@@ -494,14 +518,14 @@ final class TransactionServiceTests: AsyncSpec {
                             outcomeCorrelation: correlation
                         )
                     }
-                    var receivedProduct: StoreProduct?
-                    for _ in 0..<100 where receivedProduct == nil {
-                        receivedProduct = await suspended.receivedProduct()
-                        if receivedProduct == nil {
-                            try await Task.sleep(nanoseconds: 10_000_000)
-                        }
+                    let receivedProduct = await suspended.receivedProduct(within: 30)
+                    guard receivedProduct != nil else {
+                        // Settle the purchase so a miss fails this test alone.
+                        fail("the purchase never reached StoreKit")
+                        purchase.cancel()
+                        await suspended.complete(.cancelled)
+                        return
                     }
-                    expect(receivedProduct).toNot(beNil())
 
                     let entries = PendingPurchaseStore(
                         customStoragePath: pendingStorageURL,
