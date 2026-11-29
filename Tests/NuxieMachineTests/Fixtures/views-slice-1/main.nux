@@ -1,17 +1,20 @@
 use Counter from "counter"
 
+routes nav
+  counter "/"
+
 event client opened()
 
 component Tally
   on opened
     open
 
-  routes
-    counter  Counter(close=close)  cover
-
   action open
-    go(counter)
+    nav = push(nav, path("counter"))
 
   action close
-    dismiss("closed")
     exit
+
+  view
+    for e in stack(nav) key=e.id
+      Counter(close=close)  presentation=cover

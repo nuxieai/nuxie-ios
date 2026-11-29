@@ -7,7 +7,7 @@ test "restore, below the fold, looks for the person's purchases"
   expect text "note" == "Looking for your purchases."
   expect route paywall
 
-test "the page shows its plans, its reminder sets one, and not now ends the Journey"
+test "the page shows its plans, its reminder sets one, and not now ends the Experience"
   event onboarding_completed
   expect text "title" == "Sleep better, a little every night."
   expect text "choice" == "Yearly, free for the first week"

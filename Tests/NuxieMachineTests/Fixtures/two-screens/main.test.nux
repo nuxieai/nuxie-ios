@@ -30,13 +30,13 @@ test "a sheet shown and taken back in one tap leaves the cover"
   tap "blink"
   expect route first
 
-test "a sheet shown and dismissed in one tap ends the Journey"
+test "a sheet shown and dismissed in one tap ends the Experience"
   event opened
   tap "flash"
   expect route none
   expect ended
 
-test "close ends the Journey"
+test "close ends the Experience"
   event opened
   tap "next"
   tap "close"

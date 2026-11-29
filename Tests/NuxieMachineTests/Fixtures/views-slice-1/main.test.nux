@@ -7,7 +7,7 @@ test "the counter opens and its buttons keep it open"
   tap "hide"
   expect route counter
 
-test "closing the counter ends the Journey"
+test "closing the counter ends the Experience"
   event opened
   tap "close"
   expect route none
