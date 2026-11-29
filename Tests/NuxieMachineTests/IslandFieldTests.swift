@@ -85,22 +85,42 @@ final class IslandFieldTests: XCTestCase {
 
     // MARK: The limit
 
-    /// The limit counts UTF-16 code units: "😀" is two, "日" one.
+    /// The limit counts UTF-16 code units, so most emoji count two.
     ///
-    /// These hand rows are to be replaced by the rows of
-    /// tools/nuxie-editor/crates/nux-plan/tests/vectors/lengths.tsv in
-    /// nuxie-dev once UNIV-7392 (b) merges.
+    /// The rows are nuxie-dev's shared vectors, the nux-plan crate's
+    /// tests/vectors/lengths.tsv at
+    /// 981c91f18ad28f41abf3edc53a919155987e7075, copied as written: a text,
+    /// a field's limit, what the field keeps of the text typed into it, and
+    /// the text's length in UTF-16 code units.
     @MainActor
     func test_the_limit_counts_utf16_code_units() async {
-        let rows: [(max: UInt32, start: String, insert: String, expected: String)] = [
-            (4, "ab", "😀", "ab😀"),
-            (3, "ab", "😀", "ab"),
-            (3, "ab", "日", "ab日"),
+        let rows: [(text: String, limit: UInt32, kept: String, length: Int)] = [
+            ("a", 1, "a", 1),
+            ("\u{e9}", 1, "\u{e9}", 1),
+            ("e\u{301}", 1, "e", 2),
+            ("e\u{301}", 2, "e\u{301}", 2),
+            ("\u{65e5}\u{672c}", 1, "\u{65e5}", 2),
+            ("\u{1f600}", 1, "", 2),
+            ("\u{1f600}", 2, "\u{1f600}", 2),
+            ("\u{1f44d}\u{1f3fd}", 2, "\u{1f44d}", 4),
+            ("\u{1f44d}\u{1f3fd}", 3, "\u{1f44d}", 4),
+            ("\u{1f44d}\u{1f3fd}", 4, "\u{1f44d}\u{1f3fd}", 4),
+            ("a\u{1f44d}\u{1f3fd}", 2, "a", 5),
+            ("a\u{1f44d}\u{1f3fd}", 4, "a\u{1f44d}", 5),
+            ("\u{e9}\u{20ac}\u{1f642}\u{e9}", 3, "\u{e9}\u{20ac}", 5),
+            ("\u{e9}\u{20ac}\u{1f642}\u{e9}", 4, "\u{e9}\u{20ac}\u{1f642}", 5),
+            ("\u{e9}\u{20ac}\u{1f642}\u{e9}", 5, "\u{e9}\u{20ac}\u{1f642}\u{e9}", 5),
+            ("\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}", 4, "\u{1f468}\u{200d}", 8),
+            ("\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}", 5, "\u{1f468}\u{200d}\u{1f469}", 8),
+            ("\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}", 8, "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}", 8),
+            ("\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}", 40, "\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}", 80),
+            ("", 1, "", 0),
         ]
         for row in rows {
-            let (field, _) = Self.field(max: row.max, text: row.start)
-            Typing.type(row.insert, in: field)
-            XCTAssertEqual(field.text, row.expected, "max \(row.max), \(row.start) + \(row.insert)")
+            XCTAssertEqual((row.text as NSString).length, row.length, "the length of \(row.text)")
+            let (field, _) = Self.field(max: row.limit, text: "")
+            Typing.type(row.text, in: field)
+            XCTAssertEqual(field.text, row.kept, "limit \(row.limit), \(row.text)")
             await field.editsDelivered()
         }
     }
