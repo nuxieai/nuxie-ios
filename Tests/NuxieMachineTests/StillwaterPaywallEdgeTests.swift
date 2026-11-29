@@ -18,7 +18,10 @@ import NuxieRuntime
 ///
 /// The script is the parent repository's headless story of the same
 /// paywall, in five frames: open, Monthly chosen, buying, failed, and the
-/// trial's terms open. Then "Not now", or a swipe down in a second run.
+/// trial's terms open. Then "Not now", or a native close in a second run.
+/// (A native close is the host's own close of the sheet, `edge.closed`. A
+/// swipe down presses the paywall's `close`, since its row says
+/// `swipe="close"`.)
 ///
 /// Pixel checks compare a region of one frame with the same region of the
 /// frame before, both drawn at twice the layout size. A region "changes"
@@ -159,14 +162,14 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
         }
     }
 
-    /// A swipe down pops the paywall, and the record stays open: the
+    /// A native close pops the paywall, and the record stays open: the
     /// evening offer's tasks, armed when the paywall opened, are still owed,
-    /// and a swipe down runs no `close`. So the record asks for 18:00, the
+    /// and a native close runs no `close`. So the record asks for 18:00, the
     /// offer's start. Delivered then, the offer goes live with nothing
     /// presented and asks for 20:00, its end; delivered then, nothing is
     /// left owed and the record ends normally, which the owner hears as the
     /// last row, with no dismissal at any point.
-    func testASwipeDownPopsThePaywallAndTheRecordEndsWhenTheOfferHasPassed() async throws {
+    func testANativeClosePopsThePaywallAndTheRecordEndsWhenTheOfferHasPassed() async throws {
         let run = try Run()
         do {
             await run.edge.start(event: "onboarding_completed", now: run.now)
@@ -305,15 +308,15 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
 
     // MARK: Deliveries that meet
 
-    /// A swipe down while the store has not answered the purchase is a
+    /// A native close while the store has not answered the purchase is a
     /// normal close, as the machine's rows say: it pops the paywall with no
-    /// `dismiss` row (the gesture has already closed the sheet), and the
+    /// `dismiss` row (the host has already closed the sheet), and the
     /// record stays open, asking for 18:00, the evening offer's start, whose
-    /// tasks a swipe down leaves owed. The owner hears no dismissal and
+    /// tasks a native close leaves owed. The owner hears no dismissal and
     /// nothing faults. The store's answer, released after, goes to the
     /// session; the offer's tasks keep the record open, and it tells
     /// nothing.
-    func testASwipeDownWhileThePurchaseWaitsIsANormalCloseAndTheOfferStillWaits() async throws {
+    func testANativeCloseWhileThePurchaseWaitsIsANormalCloseAndTheOfferStillWaits() async throws {
         let run = try Run(holdingStore: true)
         do {
             await run.edge.start(event: "onboarding_completed", now: run.now)
@@ -903,9 +906,10 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
 
     /// Requests asked for together, none awaited before the next is asked,
     /// are applied in arrival order, each whole: a pointer down and up on
-    /// Monthly, a frame after, a tap on "About the trial", then a swipe
-    /// down. Were a delivery to start while another is suspended, the swipe
-    /// down would pop the paywall inside a step, and the rest would fault.
+    /// Monthly, a frame after, a tap on "About the trial", then a native
+    /// close. Were a delivery to start while another is suspended, the
+    /// native close would pop the paywall inside a step, and the rest would
+    /// fault.
     ///
     /// The tasks start on the main actor in the order they are made, so each
     /// reaches the edge before the next one is asked.
@@ -1129,9 +1133,10 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
     /// session gave it; a tap on a plan shows the same and dismisses
     /// nothing; "Not now" empties the router, shows nothing, tells no
     /// dismissal and tells its wake. The paywall's row says `swipe="close"`
-    /// and its close shows, so a swipe down presses it. (The machine restates its wake moment in each delivery: 18:00
-    /// from the start, the evening offer joining the plans, and 18:00 again
-    /// after "Not now", the offer owed for the evening.)
+    /// and its close shows, so a swipe down presses it. (The machine
+    /// restates its wake moment in each delivery: 18:00 from the start, the
+    /// evening offer joining the plans, and 18:00 again after "Not now", the
+    /// offer owed for the evening.)
     func testEachDeliveryReportsTheRowsItsOwnerPerforms() async throws {
         let run = try Run()
         do {
@@ -1172,12 +1177,12 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
         }
     }
 
-    /// A swipe down's close tells the owner that nothing is shown, with no
+    /// A native close tells the owner that nothing is shown, with no
     /// dismissal and no end: its last row restates the wake for 18:00, the
-    /// evening offer's start, whose tasks a swipe down leaves owed. (The end
-    /// it reaches once the offer has passed is in
-    /// `testASwipeDownPopsThePaywallAndTheRecordEndsWhenTheOfferHasPassed`.)
-    func testASwipeDownReportsThatNothingIsShownAndTheOffersWake() async throws {
+    /// evening offer's start, whose tasks a native close leaves owed. (The
+    /// end it reaches once the offer has passed is in
+    /// `testANativeClosePopsThePaywallAndTheRecordEndsWhenTheOfferHasPassed`.)
+    func testANativeCloseReportsThatNothingIsShownAndTheOffersWake() async throws {
         let run = try Run()
         do {
             await run.edge.start(event: "onboarding_completed", now: run.now)
