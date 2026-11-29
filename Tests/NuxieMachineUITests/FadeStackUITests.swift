@@ -56,6 +56,39 @@ final class FadeStackUITests: XCTestCase {
         keep("fade-3-welcome-again", app)
     }
 
+    /// Scenario (a) with a `none` row: over Goal, Sleep better cuts the
+    /// Note in with no fade, and its Done cuts it away, leaving Goal as it
+    /// was. Neither phase write is held, so neither step waits.
+    func testANoneRowCutsInAndOutInsideTheCover() throws {
+        let app = launch()
+        let next = app.buttons["Continue"]
+        XCTAssertTrue(next.waitForExistence(timeout: 30), app.debugDescription)
+        let cover = try settled(screen(holding: "Continue", app))
+        next.tap()
+        let skip = app.buttons["Sleep better"]
+        XCTAssertTrue(skip.waitForExistence(timeout: 10), app.debugDescription)
+        _ = try rowSteps(app, containing: ["entering held", "asleep"])
+        keep("none-1-goal", app)
+
+        skip.tap()
+        let done = app.buttons["Done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 10), app.debugDescription)
+        waitUntilGone(skip, "the Note did not take Goal's place")
+        let steps = try rowSteps(app, containing: ["entering unheld"])
+        XCTAssertEqual(try settled(screen(holding: "Done", app)), cover, "the none row is not drawn in the cover")
+        XCTAssertEqual(screens(app), 1, "the none row has a Screen of its own: \(app.debugDescription)")
+        XCTAssertFalse(steps.contains("watchdog"), "a none row waited on its watchdog: \(steps)")
+        keep("none-2-note", app)
+
+        done.tap()
+        XCTAssertTrue(skip.waitForExistence(timeout: 10), app.debugDescription)
+        waitUntilGone(done, "Done did not take the Note away")
+        let after = try rowSteps(app, containing: ["exiting unheld", "left"])
+        XCTAssertFalse(after.contains("watchdog"), "a none row waited on its watchdog: \(after)")
+        XCTAssertTrue(app.staticTexts[Self.goalTitle].exists, "Goal is not there as it was: \(app.debugDescription)")
+        keep("none-3-goal-again", app)
+    }
+
     /// With the system's Reduce Motion on, the fade still plays: Goal's
     /// phase write is still held and its step still ends by the row. The
     /// host never reads the setting for a fade, so this check only reads
