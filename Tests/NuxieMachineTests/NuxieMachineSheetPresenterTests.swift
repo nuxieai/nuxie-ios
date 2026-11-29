@@ -603,25 +603,22 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
     // MARK: Addresses of opened links
 
     // Oracle: the header's rule for `nux_machine_navigate_would` and
-    // `nux_machine_navigate`. An address is taken only when the root hears
-    // `navigate` (an `on navigate` line), and these plans have none, so no
-    // address is taken; with no record open the presenter does not ask.
+    // `nux_machine_navigate`, and the coordinator's ruling on the slot. An
+    // address is taken only when the root hears `navigate` (an `on
+    // navigate` line), and these plans have none, so no address is taken.
+    // The presenter takes addresses only while its record is open and shows
+    // a page; otherwise it answers false and does not ask.
 
-    /// An open record fills the slot for the Experience on screen that
-    /// takes addresses. The read answers at once, while the loop's lane is
-    /// held, and says false; the address is delivered in the lane once it
-    /// is let go, and the machine says false too. The record stays open.
+    /// A shown page fills the slot for the Experience on screen that takes
+    /// addresses. The read answers at once, while the loop's lane is held,
+    /// and says false; the address is delivered in the lane once it is let
+    /// go, and the machine says false too. The page stays.
     @MainActor
-    func testAnOpenRecordFillsTheSlotAndAnAddressNothingHearsIsNotTaken() async throws {
-        let plan = NuxieMachinePlanSource(
-            files: [NuxieMachineSourceFile(path: "main.nux", text: Self.waitsForTheEvening)],
-            assets: [], root: "main", app: "app", experience: "evening", version: 1)
+    func testAShownPageFillsTheSlotAndAnAddressNothingHearsIsNotTaken() async throws {
         let host = UIViewController()
-        let presenter = NuxieMachineSheetPresenter(host: host) { _ in }
-        await presenter.start(plan: plan, store: ProbeStore(), bytes: NoFolderFiles(), event: "go")
-        guard case .open = presenter.status.record else { return XCTFail("\(presenter.status)") }
-        let edge = try XCTUnwrap(presenter.edge)
-        let slot = try XCTUnwrap(ExperienceAddresses.onScreen, "the open record did not fill the slot")
+        let window = Self.window(host)
+        let (presenter, edge, _) = try await startShowingTheClock(Self.presentsTwice, on: host)
+        let slot = try XCTUnwrap(ExperienceAddresses.onScreen, "a shown page did not fill the slot")
         XCTAssertTrue(slot === presenter, "another Experience is in the slot")
 
         let lane = try await holdTheLane(of: presenter)
@@ -632,9 +629,44 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
         try await waitUntil("the address is delivered") { presenter.navigationsDelivered == [false] }
         let log = await edge.log
         XCTAssertTrue(log.contains(.navigate("/plans?code=FRIEND", taken: false)), "\(log)")
+        let stack = await edge.stack
+        XCTAssertEqual(stack.map(\.route), ["clock"], "an address not taken moved what is shown")
+        XCTAssertTrue(ExperienceAddresses.onScreen === presenter, "the slot was cleared while the page shows")
+        presenter.screenLoop?.stop()
+        withExtendedLifetime(window) {}
+    }
+
+    /// An open record that shows no page takes no address: one that never
+    /// showed one (it waits for its evening), and one whose page the
+    /// machine dismissed (it waits for the evening to show it again). The
+    /// slot is empty, and the presenter answers false without asking.
+    @MainActor
+    func testAnOpenRecordShowingNoPageTakesNoAddress() async throws {
+        // Never shown.
+        let plan = NuxieMachinePlanSource(
+            files: [NuxieMachineSourceFile(path: "main.nux", text: Self.waitsForTheEvening)],
+            assets: [], root: "main", app: "app", experience: "evening", version: 1)
+        let quietHost = UIViewController()
+        let waiting = NuxieMachineSheetPresenter(host: quietHost) { _ in }
+        await waiting.start(plan: plan, store: ProbeStore(), bytes: NoFolderFiles(), event: "go")
+        guard case .open = waiting.status.record else { return XCTFail("\(waiting.status)") }
+        XCTAssertFalse(ExperienceAddresses.onScreen === waiting, "a record showing nothing filled the slot")
+        try await expectNotAsked(waiting, "a record that never showed a page")
+
+        // Shown, then dismissed by the machine at noon.
+        let host = UIViewController()
+        let window = Self.window(host)
+        let (presenter, _, midnight) = try await startShowingTheClock(Self.presentsTwice, on: host)
+        XCTAssertTrue(ExperienceAddresses.onScreen === presenter, "the shown page did not fill the slot")
+        Self.move(presenter, to: midnight + 12 * Self.hour + 60_000)
+        try await waitUntil("the noon wake dismisses the page") {
+            presenter.wakesDelivered.count == 1 && host.presentedViewController == nil
+        }
         guard case .open = presenter.status.record else { return XCTFail("\(presenter.status)") }
-        XCTAssertTrue(ExperienceAddresses.onScreen === presenter, "the slot was cleared while the record is open")
-        withExtendedLifetime(host) {}
+        XCTAssertNil(ExperienceAddresses.onScreen, "a record whose page was dismissed left the slot filled")
+        try await expectNotAsked(presenter, "a record whose page was dismissed")
+        presenter.screenLoop?.stop()
+        withExtendedLifetime((quietHost, window)) {}
     }
 
     /// A record that ended clears the slot, and the presenter answers
@@ -642,44 +674,105 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
     @MainActor
     func testAnEndedRecordClearsTheSlotAndTakesNoAddress() async throws {
         let host = UIViewController()
-        let (presenter, edge, midnight) = try await startTheEveningAtFive(host)
-        XCTAssertTrue(ExperienceAddresses.onScreen === presenter, "the open record did not fill the slot")
-        await presenter.presence(here: false)
-        Self.move(presenter, to: midnight + Self.day + 9 * Self.hour)
-        await presenter.presence(here: true)
-        XCTAssertEqual(presenter.status.record, .ended, "the offer was not given up")
+        let window = Self.window(host)
+        let (presenter, _, midnight) = try await startShowingTheClock(Self.endsAtTen, on: host)
+        XCTAssertTrue(ExperienceAddresses.onScreen === presenter, "the shown page did not fill the slot")
+        Self.move(presenter, to: midnight + 10 * Self.hour + 60_000)
+        try await waitUntil("the ten o'clock wake ends the record") { presenter.status.record == .ended }
         XCTAssertNil(ExperienceAddresses.onScreen, "the ended record left the slot filled")
-
-        let written = await edge.log.count
-        XCTAssertFalse(presenter.navigate(to: "/plans"), "an ended record took an address")
-        try await Task.sleep(nanoseconds: 200_000_000)
-        XCTAssertEqual(presenter.navigationsDelivered, [], "an ended record's address was delivered")
-        let since = await Array(edge.log.dropFirst(written))
-        let delivered = since.contains { entry in
-            if case .navigate = entry { return true }
-            return false
-        }
-        XCTAssertFalse(delivered, "the edge was handed the address: \(since)")
-        withExtendedLifetime(host) {}
+        try await expectNotAsked(presenter, "an ended record")
+        withExtendedLifetime(window) {}
     }
 
-    /// A presenter freed while its record is open leaves the slot empty.
+    /// A presenter freed while its page shows leaves the slot empty.
     @MainActor
     func testAFreedPresenterLeavesTheSlotEmpty() async throws {
-        let plan = NuxieMachinePlanSource(
-            files: [NuxieMachineSourceFile(path: "main.nux", text: Self.waitsForTheEvening)],
-            assets: [], root: "main", app: "app", experience: "evening", version: 1)
         let host = UIViewController()
-        var presenter: NuxieMachineSheetPresenter? = NuxieMachineSheetPresenter(host: host) { _ in }
+        let window = Self.window(host)
+        var presenter: NuxieMachineSheetPresenter?
+        presenter = try await startShowingTheClock(Self.presentsTwice, on: host).0
         weak let heldPresenter = presenter
-        await presenter?.start(plan: plan, store: ProbeStore(), bytes: NoFolderFiles(), event: "go")
-        XCTAssertNotNil(heldPresenter)
-        XCTAssertTrue(ExperienceAddresses.onScreen === heldPresenter, "the open record did not fill the slot")
+        XCTAssertTrue(ExperienceAddresses.onScreen === heldPresenter, "the shown page did not fill the slot")
 
+        presenter?.screenLoop?.stop()
         presenter = nil
         try await waitUntil("the presenter is freed") { heldPresenter == nil }
         XCTAssertNil(ExperienceAddresses.onScreen, "the slot kept a freed presenter")
-        withExtendedLifetime(host) {}
+        host.dismiss(animated: false)
+        withExtendedLifetime(window) {}
+    }
+
+    /// A record that shows the clock as a cover and ends at the wake its
+    /// start asks for an hour later, at 10:00.
+    private static let endsAtTen = NuxieMachinePlanSource(
+        files: [
+            NuxieMachineSourceFile(path: "main.nux", text: """
+                use Clock from "clock"
+
+                component Ends
+                  state up = false
+
+                  entry
+                    on event "opened"
+                    do start
+
+                  routes
+                    clock  Clock(close=close)  cover
+
+                  action start
+                    up = true
+                    go(clock)
+
+                  task later  when up
+                    after(1h, finish)
+
+                  action finish
+                    up = false
+                    dismiss("done")
+                    exit
+
+                  action close
+                    dismiss("closed")
+                    exit
+
+                """),
+            presentsTwice.files[1],
+        ],
+        assets: [], root: "main", app: "app", experience: "ends", version: 1)
+
+    /// A presenter whose record starts at 09:00 (UTC) today on its clock
+    /// with `plan`'s event `opened`, presents the clock as a cover over
+    /// `host`, which is in a window, and has had its first frame; its edge,
+    /// and today's midnight.
+    @MainActor
+    private func startShowingTheClock(_ plan: NuxieMachinePlanSource, on host: UIViewController) async throws
+        -> (NuxieMachineSheetPresenter, NuxieMachineEdge, Int64) {
+        let presenter = NuxieMachineSheetPresenter(host: host) { _ in }
+        let midnight = Self.wallNow() / Self.day * Self.day
+        Self.move(presenter, to: midnight + 9 * Self.hour)
+        await presenter.start(plan: plan, store: ProbeStore(), bytes: NoFolderFiles(), event: "opened")
+        let edge = try XCTUnwrap(presenter.edge, "the record did not stay open: \(presenter.status)")
+        try await waitUntil("the clock is presented") { host.presentedViewController != nil }
+        let stack = await edge.stack
+        XCTAssertEqual(stack.map(\.route), ["clock"])
+        return (presenter, edge, midnight)
+    }
+
+    /// `presenter` answers false for an address and delivers nothing.
+    @MainActor
+    private func expectNotAsked(_ presenter: NuxieMachineSheetPresenter, _ what: String) async throws {
+        let before = presenter.navigationsDelivered
+        XCTAssertFalse(presenter.navigate(to: "/plans"), "\(what) took an address")
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(presenter.navigationsDelivered, before, "\(what) had an address delivered")
+        if let edge = presenter.edge {
+            let log = await edge.log
+            let delivered = log.contains { entry in
+                if case .navigate = entry { return true }
+                return false
+            }
+            XCTAssertFalse(delivered, "\(what) handed the edge an address: \(log)")
+        }
     }
 
     /// Hold `presenter`'s lane, as a frame in flight holds it, until the
