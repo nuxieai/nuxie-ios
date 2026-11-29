@@ -97,6 +97,7 @@ experience view controller or request a release by version.
 | Entry point | Semantics |
 | --- | --- |
 | `dismiss() async` | Dismisses the currently presented Journey UI, if any. It waits for in-flight purchase work that must finish safely and then lets the Journey continue through its authored dismissal outcome. |
+| `navigate(to:) -> Bool` | Main actor. Hands a link the app opened to the Experience on screen. The address is the URL's path and query, as written, with no scheme or domain; a custom scheme's host is its first segment. Returns true when the Experience took it (a route matched, or it has a not-found page) and false when the SDK is not set up, no Experience on screen listens for addresses, or none matched, so the app routes the link itself. It never starts an Experience and keeps nothing for later. |
 
 ## Features
 

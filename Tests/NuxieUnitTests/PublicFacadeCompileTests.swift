@@ -24,4 +24,11 @@ final class PublicFacadeCompileTests: XCTestCase {
         try await sdk.setLocaleIdentifier(nil)
         await sdk.dismiss()
     }
+
+    @MainActor
+    private func applicationLinkExample(_ sdk: NuxieSDK, url: URL) -> Bool {
+        if sdk.navigate(to: url) { return true }
+        sdk.navigate(to: url)
+        return false
+    }
 }

@@ -646,6 +646,21 @@ private func runningOperation() -> SerializedSDKLifecycle<NuxieSDKRun>.Operation
       .dismissCurrentExperienceFromHost()
   }
 
+  /// Hands a link the app opened to the Experience on screen.
+  /// Returns true when the Experience took it: one of its routes matched,
+  /// or it has a not-found page. Returns false when no Experience is on
+  /// screen, none listens for addresses, or none matched; the app then
+  /// routes the link itself.
+  @MainActor @discardableResult
+  public func navigate(to url: URL) -> Bool {
+    guard let operation = runningOperation() else { return false }
+    defer { operation.finish() }
+    // It never starts an Experience and keeps nothing: with none on screen
+    // that takes addresses, the link is the app's.
+    guard let experience = ExperienceAddresses.onScreen else { return false }
+    return experience.navigate(to: ExperienceAddresses.address(of: url))
+  }
+
   // MARK: - Profile Management
 
   /// Change the locale and fetch that locale's profile at once. Events the
