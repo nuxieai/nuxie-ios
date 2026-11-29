@@ -117,8 +117,6 @@ final class MachineCanvasEdgeTests: XCTestCase {
             ?? ""
         let main = """
             component App
-              platforms ios android
-
               entry
                 on event "opened"
                 do open

@@ -325,8 +325,6 @@ final class OneDeliveryEdgeTests: XCTestCase {
             use Clock from "clock"
 
             component Once
-              platforms ios android
-
               entry
                 on event "opened"
                 do start
@@ -350,8 +348,6 @@ final class OneDeliveryEdgeTests: XCTestCase {
         use Clock from "clock"
 
         component Twice
-          platforms ios android
-
           state up = false
           state noon = false
 
@@ -394,8 +390,6 @@ final class OneDeliveryEdgeTests: XCTestCase {
             event client signed_up(plan: string)
 
             component Hears
-              platforms ios android
-
               state chosen = ""
 
               on signed_up

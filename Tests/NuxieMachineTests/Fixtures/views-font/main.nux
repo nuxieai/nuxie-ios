@@ -1,8 +1,6 @@
 font "Brand" = "assets/brand.ttf"
 
 component Hours
-  platforms ios android
-
   entry
     on event "opened"
     do open
