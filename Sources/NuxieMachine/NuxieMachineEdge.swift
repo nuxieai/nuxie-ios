@@ -2147,8 +2147,8 @@ package actor NuxieMachineEdge {
     /// A back step inside the page `page`: `leaving` leave it, `top` the
     /// one on top, and `destination` is shown again. The destination is
     /// woken, the top row's phase written to exiting and a row step begun
-    /// on the destination. A top row that plays no fade ends in the same
-    /// batch, with no step begun.
+    /// on the destination. A top row that plays no fade makes the same
+    /// calls in one batch, its step ended as soon as it has begun.
     private func back(from top: NuxieMachineShown, to destination: NuxieMachineShown,
                       leaving: [NuxieMachineShown], in page: NuxieMachineShown, rows: [NuxieMachinePresented],
                       player: NuxieNativeRuntime, now: Int64, _ delivery: inout Delivery) async {
@@ -2162,13 +2162,13 @@ package actor NuxieMachineEdge {
             screen.rows = rows
             screen.undrawn = true
         }
+        guard await beginRow(on: destination, key: key, player: player, &delivery) else { return }
         guard fades else {
-            await finish(step, in: page, begun: false, fades: false, watchdog: false, player: player, now: now,
+            await finish(step, in: page, begun: true, fades: false, watchdog: false, player: player, now: now,
                          &delivery)
             return
         }
-        guard await beginRow(on: destination, key: key, player: player, &delivery),
-              let fade = await rowFade(of: top, now: now, &delivery) else { return }
+        guard let fade = await rowFade(of: top, now: now, &delivery) else { return }
         step.deadline = now + fade.exitingMilliseconds + Self.watchdogMargin
         changeScreen(page) { $0.step = step }
     }
