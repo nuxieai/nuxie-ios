@@ -1,5 +1,8 @@
 use Paywall from "paywall"
 
+routes nav
+  paywall "/"
+
 event client onboarding_completed()
 
 component Quietly
@@ -12,18 +15,8 @@ component Quietly
   on onboarding_completed
     begin
 
-  routes
-    paywall  Paywall cover
-      plans=["Yearly", "Monthly", "Weekly"]
-      selected=picked
-      note=note
-      select=choose
-      remind=remind
-      restore=restore
-      close=close
-
   action begin
-    go(paywall)
+    nav = push(nav, path("paywall"))
 
   action choose(plan: string)
     picked = plan
@@ -36,3 +29,7 @@ component Quietly
 
   action close
     exit
+
+  view
+    for e in stack(nav) key=e.id
+      Paywall(plans=["Yearly", "Monthly", "Weekly"], selected=picked, note=note, select=choose, remind=remind, restore=restore, close=close)  presentation=cover

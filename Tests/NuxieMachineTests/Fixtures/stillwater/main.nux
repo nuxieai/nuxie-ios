@@ -1,10 +1,16 @@
 use products, purchase, restore, store, owns, Purchase, PurchaseStatus from "nuxie/store"
-use customer, access from "nuxie/person"
+use customer, access, track from "nuxie/person"
 use assigned, exposed from "nuxie/experiments"
 use goal from "nuxie/goals"
 use Paywall, Plan, Choice from "paywall"
 use Offer, Thanks from "screens"
 use Done from "done"
+
+routes nav
+  paywall "/paywall"
+  offer "/offer"
+  thanks "/thanks"
+  done "/done"
 
 event client onboarding_completed()
 
@@ -39,30 +45,15 @@ component Stillwater
   on onboarding_completed
     once(start)
 
-  routes
-    paywall  Paywall sheet
-      headline=headline_text
-      plans=offered
-      selected=plan
-      busy=pending(bought)
-      failed=purchase_failed
-      select=choose
-      buy=buy
-      restore=restore_purchases
-      close=close
-    offer    Offer(product=catalog[annual_offer], busy=pending(bought), buy=buy_offer, close=decline)  sheet
-    thanks   Thanks(close=finish)  sheet
-    done     Done(close=finish)
-
   action start
     if customer.plan == "free" and not (access.pro ?? false)
       goal("purchased", event="$purchase_completed", within=14d)
       if owns[annual] or owns[monthly]
-        go(thanks)
+        nav = push(nav, path("thanks"))
       else
         exposed("headline")
         offer_ahead = true
-        go(paywall)
+        nav = push(nav, path("paywall"))
 
   action choose(picked: Plan)
     plan = picked
@@ -82,7 +73,7 @@ component Stillwater
       if bought.status == completed
         offer_ahead = false
         offer_live = false
-        go(done, replace)
+        nav = replace(nav, path("done"))
       else if bought.status == failed
         purchase_failed = true
 
@@ -90,7 +81,8 @@ component Stillwater
     offer_ahead = false
     offer_live = false
     offer_due = true
-    dismiss("paywall_closed")
+    track("paywall_closed")
+    nav = empty(nav)
 
   task offer_missed  when offer_ahead
     after(next 20:00, skip_offer)
@@ -130,16 +122,30 @@ component Stillwater
 
   action show_offer
     ready = false
-    go(offer)
+    nav = push(nav, path("offer"))
 
   action give_up
     ready = false
     exit
 
   action decline
-    dismiss("offer_declined")
+    track("offer_declined")
+    nav = empty(nav)
     exit
 
   action finish
-    dismiss("purchased")
+    track("purchased")
+    nav = empty(nav)
     exit
+
+  view
+    for e in stack(nav) key=e.id
+      match e.name
+        case paywall
+          Paywall(headline=headline_text, plans=offered, selected=plan, busy=pending(bought), failed=purchase_failed, select=choose, buy=buy, restore=restore_purchases, close=close)  presentation=sheet swipe="close"
+        case offer
+          Offer(product=catalog[annual_offer], busy=pending(bought), buy=buy_offer, close=decline)  presentation=sheet swipe="close"
+        case thanks
+          Thanks(close=finish)  presentation=sheet swipe="close"
+        case done
+          Done(close=finish)

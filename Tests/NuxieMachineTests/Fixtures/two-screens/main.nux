@@ -1,5 +1,9 @@
 use Card from "card"
 
+routes nav
+  first "/"
+  second "/second"
+
 event client opened()
 
 component Stack
@@ -8,33 +12,34 @@ component Stack
   on opened
     open
 
-  routes
-    first   Card(title="First", taps=taps, bump=bump, next=deeper, previous=leave, swap=swap, blink=blink, flash=flash, close=close)  cover
-    second  Card(title="Second", taps=taps, bump=bump, next=deeper, previous=leave, swap=swap, blink=blink, flash=flash, close=close)  sheet
-
   action open
-    go(first)
+    nav = push(nav, path("first"))
 
   action deeper
-    go(second)
+    nav = push(nav, path("second"))
 
   action leave
-    back
+    nav = back(nav)
 
   action bump
     taps = taps + 1
 
   action swap
-    go(second, replace)
+    nav = replace(nav, path("second"))
 
   action blink
-    go(second)
-    back
+    nav = back(push(nav, path("second")))
 
   action flash
-    go(second)
-    dismiss("flashed")
+    nav = empty(push(nav, path("second")))
 
   action close
-    dismiss("closed")
     exit
+
+  view
+    for e in stack(nav) key=e.id
+      match e.name
+        case first
+          Card(title="First", taps=taps, bump=bump, next=deeper, previous=leave, swap=swap, blink=blink, flash=flash, close=close)  presentation=cover
+        case second
+          Card(title="Second", taps=taps, bump=bump, next=deeper, previous=leave, swap=swap, blink=blink, flash=flash, close=close)  presentation=sheet swipe="close"
