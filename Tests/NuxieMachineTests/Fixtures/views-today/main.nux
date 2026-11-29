@@ -1,0 +1,27 @@
+use Today from "today"
+
+font "Brand" = "assets/brand.ttf"
+
+routes nav
+  today "/"
+
+event client opened()
+
+component Gallery
+  state liked = false
+
+  on opened
+    open
+
+  action open
+    nav = push(nav, path("today"))
+
+  action like
+    liked = not liked
+
+  action close
+    nav = back(nav)
+
+  view
+    for e in stack(nav) key=e.id
+      Today(liked=liked, like=like, close=close)  presentation=sheet swipe="close"

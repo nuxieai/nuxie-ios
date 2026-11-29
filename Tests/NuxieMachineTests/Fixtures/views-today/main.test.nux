@@ -1,0 +1,23 @@
+test "today's picture opens with its title, its picture and its two symbols"
+  event opened
+  expect route today
+  expect text "day" == "Today"
+  expect text "title" == "Low sun, three hills"
+  expect text "credit" == "Drawn for the first week of spring."
+  expect has "picture"
+  expect has "close"
+  expect has "like"
+
+test "a tap on the heart likes the picture, and another takes it back"
+  event opened
+  expect text "note" == "Tap the heart to keep it"
+  tap "like"
+  expect text "note" == "You like this"
+  tap "like"
+  expect text "note" == "Tap the heart to keep it"
+
+test "the close symbol takes the page away, and the Experience is over"
+  event opened
+  tap "close"
+  expect route none
+  expect ended
