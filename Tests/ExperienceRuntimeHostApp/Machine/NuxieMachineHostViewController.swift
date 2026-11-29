@@ -454,17 +454,18 @@ enum NuxieMachineStillwaterFixture {
         var description: String { "stillwater/\(name) is not in the app bundle" }
     }
 
-    /// The paywall's route as bundled, and as a cover.
-    static let sheetRoute = "    paywall  Paywall sheet\n"
-    static let coverRoute = "    paywall  Paywall cover\n"
+    /// The end of the paywall's row of the stack as bundled, and as a
+    /// cover, which has no swipe.
+    static let sheetRoute = "close=close)  presentation=sheet swipe=\"close\"\n"
+    static let coverRoute = "close=close)  presentation=cover\n"
 
     struct NoSheetRoute: Error, CustomStringConvertible {
         var description: String { "stillwater/main.nux does not have the paywall's route exactly once" }
     }
 
     /// Stillwater's files, or with `asCover` the same files with the
-    /// paywall's route presenting a cover: only that one word of `main.nux`
-    /// changes, in memory. The bundled files are not touched.
+    /// paywall's row presenting a cover: only that row's presentation of
+    /// `main.nux` changes, in memory. The bundled files are not touched.
     static func load(from bundle: Bundle, asCover: Bool = false) throws -> NuxieMachinePlanSource {
         func data(_ name: String) throws -> Data {
             let parts = name.split(separator: ".", maxSplits: 1).map(String.init)
@@ -487,7 +488,7 @@ enum NuxieMachineStillwaterFixture {
 }
 
 extension NuxieMachineStillwaterFixture {
-    /// `main` with the paywall's route presenting a cover.
+    /// `main` with the paywall's row presenting a cover.
     static func asCover(_ main: String) throws -> String {
         guard main.components(separatedBy: sheetRoute).count == 2 else { throw NoSheetRoute() }
         return main.replacingOccurrences(of: sheetRoute, with: coverRoute)
@@ -576,8 +577,8 @@ enum NuxieMachineScrollSheetFixture {
         var description: String { "views-scroll: \(what)" }
     }
 
-    static let coverRoute = "    paywall  Paywall cover\n"
-    static let sheetRoute = "    paywall  Paywall sheet\n"
+    static let coverRoute = "close=close)  presentation=cover\n"
+    static let sheetRoute = "close=close)  presentation=sheet swipe=\"close\"\n"
     static let page = "    scroll width=100% height=100% background-color=night id=\"page\""
 
     static func load(from bundle: Bundle) throws -> NuxieMachinePlanSource {
