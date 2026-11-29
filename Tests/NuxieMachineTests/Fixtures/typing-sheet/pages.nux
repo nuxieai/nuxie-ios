@@ -25,10 +25,10 @@ component Plans
 
   view
     column width=100% height=100% padding=24 align-items=flex-start background-color=#0d1214
-      input id="code" value=code change=recode label="Code" width=280 height=44 padding=12 color=#eef3f1 background-color=#232c30
-      column height=244
-      input id="low" value=code change=recode label="Low" width=280 height=60 padding=12 color=#eef3f1 background-color=#232c30
-      button padding=12 background-color=#232c30 press=close id="close"
+      input id="code" value=code change=recode label="Code" width=280 height=44 flex-shrink=0 padding=12 color=#eef3f1 background-color=#232c30
+      column height=244 flex-shrink=0
+      input id="low" value=code change=recode label="Low" width=280 height=60 flex-shrink=0 padding=12 color=#eef3f1 background-color=#232c30
+      button flex-shrink=0 padding=12 background-color=#232c30 press=close id="close"
         text "Close" color=#eef3f1 font-size=16
 
 component Over

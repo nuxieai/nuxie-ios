@@ -1,5 +1,5 @@
 {
-  "note": "A router for the Nux machine suite's typing checks, each `input` a platform field on a native island: a cover, home, with the Name field, the name as text under it (`typed`), and Write x, Offer and Cover; a sheet, plans, that rests at 320 points, medium and large, whose swipe presses its close, with the Code field at its top and the Low field, bound to the same code, from 312 to 372 points down the sheet, so at 320 points it reaches past the sheet's edge; and a cover, over, whose Close goes back. The event onboarding_completed opens home. Written for this suite and checked with nux check at nuxieDevCommit, where the program compiled and its four tests passed. The plan is the two program files; main.test.nux holds the folder's tests and is copied for provenance only, never handed to the session or compiled on the device.",
+  "note": "A router for the Nux machine suite's typing checks, each `input` a platform field on a native island: a cover, home, with the Name field, the name as text under it (`typed`), and Write x, Offer and Cover; a sheet, plans, that rests at 320 points, medium and large, whose swipe presses its close, with its children kept at their size, the Code field at its top and the Low field, bound to the same code, from 312 to 372 points down the sheet, so at 320 points it reaches past the sheet's edge; and a cover, over, whose Close goes back. The event onboarding_completed opens home. Written for this suite and checked with nux check at nuxieDevCommit, where the program compiled and its four tests passed. The plan is the two program files; main.test.nux holds the folder's tests and is copied for provenance only, never handed to the session or compiled on the device.",
   "plan": {
     "root": "main",
     "app": "app",
@@ -17,8 +17,8 @@
       "sizeBytes": 741
     },
     "pages.nux": {
-      "sha256": "1331aaf3462fb2715d214b4af0d028aaad56e0af57cac49081836bdc6ce4c3cf",
-      "sizeBytes": 1694
+      "sha256": "52728b8eda6e18ecffd5afcece218020f71bae01922cbc42c0c3078f8783f841",
+      "sizeBytes": 1750
     }
   }
 }

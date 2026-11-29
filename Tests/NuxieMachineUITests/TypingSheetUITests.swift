@@ -173,26 +173,29 @@ final class TypingSheetUITests: XCTestCase {
     func testAFieldPartlyPastTheSheetsEdgeIsCutThere() throws {
         let app = try launch()
         let sheet = try openOffer(app)
-        // "Code" sits on its box. Its box is at (24, 24) in the page, 280 by
-        // 44 with 12 of padding all round, so its content starts at (36, 36)
-        // and is 256 wide. The field is the input's one line, at the top of
-        // that content: as tall as the line the compiler gives the text, at
-        // the TextStyle's default size of 12 (the fixture sets none) and a
-        // line height of -1, CSS's `normal`, the face's own. The fixture has
-        // no font, so the face is the system font, whose line is (1950 +
-        // 494) / 2048 = 1.1934 of its size: 12 × 1.1934 = 14.32 points.
+        // "Code" sits on its box. The page is a column, 24 of padding all
+        // round, whose children keep their size (`flex-shrink=0`): they add
+        // up to 44 + 244 + 60 + 43.09 = 391.09 points, more than the page
+        // has, and the page is as tall as the sheet. Code's box is at (24,
+        // 24), 280 by 44 with 12 of padding all round, so the field, which
+        // fills the box's content, is at (36, 36), 256 by 20. Low's box
+        // follows the 244 of space at y 312, 280 by 60, so its field is at
+        // (36, 324), 256 by 36, and ends at 360, past the page's 354 (320
+        // and the 34 of the home indicator).
         // The page fills the sheet and is drawn into the sheet's frame from
         // its bounds, so each of those is scaled by the frame's width over
         // the bounds' width and moved by the frame's origin. On iOS 27 the
-        // sheet at 320 floats: its page is drawn 8 points in at 374/390, so
-        // the sheet's frame is 374 by 354 × 374/390 = 339.48 (320 and the
-        // 34 of the home indicator), at x 8. Before iOS 27 the scale is 1
-        // and the origin (0, ...). Where the field is comes from the host,
+        // sheet at 320 floats: its page is drawn 8 points in at 374/390 =
+        // 0.95897, so the sheet's frame is 374 by 354 × 0.95897 = 339.48,
+        // at (8, 496.52), ending at 836. In the window Code is then at
+        // (42.52, 531.05), 245.50 by 19.18, and Low at (42.52, 807.23),
+        // 245.50 by 34.52, ending at 841.75. Before iOS 27 the scale is 1
+        // and the origin (0, ...). Where each field is comes from the host,
         // which reads UIKit's frame for the field itself.
         let bounds = try surfaceBounds(app)
         let scale = sheet.width / bounds.width
         let box = CGRect(x: sheet.minX + 36 * scale, y: sheet.minY + 36 * scale, width: 256 * scale,
-                         height: 14.32 * scale)
+                         height: 20 * scale)
         let code = try fieldFrame("Code", app)
         let placed = "Code is at \(code), not on its box at \(box), in the sheet \(sheet) drawn from \(bounds)"
         XCTAssertEqual(code.minX, box.minX, accuracy: 0.5, placed)
@@ -207,10 +210,10 @@ final class TypingSheetUITests: XCTestCase {
         XCTAssertGreaterThan(field.maxY, sheet.maxY, "Low does not reach past the sheet's edge: \(field) in \(sheet)")
         keep("a14-1-cut", app)
 
-        // Four points into the field from its top, which is inside the
-        // sheet and clear of the screen's bottom inset.
-        let inside = min(field.maxY, sheet.maxY) - field.minY
-        let at = CGPoint(x: field.midX, y: field.minY + min(4, inside / 2))
+        // Two points into the field from its top, which is inside the
+        // sheet: on iOS 27, y 809.2, above the home indicator's band, which
+        // starts at 810 (844 less its 34).
+        let at = CGPoint(x: field.midX, y: field.minY + 2)
         app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: at.x, dy: at.y)).tap()
         waitUntil("a tap at \(at) on Low's part inside the sheet \(sheet) did not focus it") { self.isFocused(low) }
         waitForKeyboard(app)
