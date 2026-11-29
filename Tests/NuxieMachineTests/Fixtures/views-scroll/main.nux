@@ -1,8 +1,6 @@
 use Paywall from "paywall"
 
 component Quietly
-  platforms ios android
-
   state picked = "Yearly"
   state restoring = false
   state reminded = false

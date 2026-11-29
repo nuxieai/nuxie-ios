@@ -6,12 +6,12 @@
     "experience": "quietly",
     "version": 1
   },
-  "parentCommit": "464c7d58f8177130144dad722a204ff3a326bcbe",
+  "parentCommit": "f69b758fadf1197625b62d4a2518d0d56441aca5",
   "files": {
     "main.nux": {
-      "sha256": "436a7ad78ea5f16d6d68dfd69dae680bd93305102ca813c97a7af110120e7427",
-      "sizeBytes": 698,
-      "parentBlob": "5aeb968ace62877b940e3f897896100870367dc8"
+      "sha256": "9faf9910c313f6abd1f8a9e3531ff01063940fb2c8064232ffd730110a4a4a39",
+      "sizeBytes": 673,
+      "parentBlob": "1cce4309e36beb785d8c147f6b6f50054c4d7a98"
     },
     "main.test.nux": {
       "sha256": "ac498e60176f7b208ad3043ca6bbac860591b6adb27d87f164716bbcc9d11991",
