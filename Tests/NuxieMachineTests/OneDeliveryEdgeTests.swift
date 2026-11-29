@@ -29,12 +29,28 @@ final class OneDeliveryEdgeTests: XCTestCase {
         try await run.edge.close()
     }
 
-    /// A start whose step presents a page and exits changed nothing either:
-    /// it did not happen (`unstarted`), with no fault and no record.
+    /// A start whose step pushes a page and exits never opens the page: the
+    /// owner hears one delivery that shows nothing and ends the record
+    /// `exited`, with no fault, no player and no record left. Writing the
+    /// router is a change, so the start is a counted one that exited, not
+    /// one that did not happen (nux-machine `Stepping::exited`: only a start
+    /// that changed nothing ends `unstarted`).
     func testAScreenPresentedThenExitedInOneDeliveryIsNeverOpened() async throws {
         let run = try OneDelivery(compiled: Self.compiled(["nav = push(nav, path(\"clock\"))", "exit"]))
         await run.edge.start(event: "opened", now: run.now)
-        try await expectNotStarted(run, on: "opened", reason: "unstarted")
+        let fault = await run.edge.fault
+        XCTAssertNil(fault, "a start that exited faulted")
+        XCTAssertEqual(run.owner.reports, [.delivered(shown: [], rows: [.end(.exited)])])
+        let shown = await run.edge.shown
+        XCTAssertNil(shown, "a presentation is under way")
+        let stack = await run.edge.stack
+        XCTAssertEqual(stack.map(\.shown), [], "the edge holds \(stack)")
+        let player = await run.edge.screen()
+        XCTAssertNil(player, "a player was opened")
+        let opened = await run.edge.log.filter { if case .opened = $0 { true } else { false } }
+        XCTAssertEqual(opened, [], "the edge opened \(opened)")
+        let open = try await run.edge.recordOpen()
+        XCTAssertFalse(open, "a start that exited left a record")
         try await run.edge.close()
     }
 

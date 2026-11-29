@@ -9,8 +9,8 @@ import NuxieRuntime
 /// no window, over `Fixtures/two-screens`: a cover, `first`, and a sheet,
 /// `second`, each a Card with buttons that present the sheet ("Deeper"),
 /// pop the top ("Back"), replace the top with the sheet ("Swap"), present
-/// the sheet and pop it in one tap ("Blink"), present it and dismiss
-/// everything in one tap ("Flash"), and close. Real pointers go in through
+/// the sheet and pop it in one change of the router ("Blink"), push it
+/// and empty the router in one change ("Flash"), and close (`exit`). Real pointers go in through
 /// each presentation's own player; the buttons are found with text
 /// recognition. After every delivery the edge holds exactly what the
 /// session shows, by identity, each presentation with a player of its own.
@@ -65,10 +65,12 @@ final class PresentedStackEdgeTests: XCTestCase {
         }
     }
 
-    /// A swipe that closes the sheet is the person's close: the machine pops
-    /// it and the cover stays. A second close for the same sheet goes to no
-    /// one.
-    func testASwipeClosesTheSheetAndTheCoverStays() async throws {
+    /// A native close of the sheet (the host says it closed) takes it and
+    /// leaves the cover below: no action runs, and the owner hears no
+    /// dismissal. A second close for the same sheet goes to no one. (The
+    /// sheet's row says `swipe="close"`, so a swipe down presses `close`;
+    /// this is the host's own close, not the swipe.)
+    func testANativeCloseOfTheSheetLeavesTheCoverBelow() async throws {
         let run = try Stack()
         do {
             await run.edge.start(event: "opened", now: run.now)
@@ -78,7 +80,7 @@ final class PresentedStackEdgeTests: XCTestCase {
             await run.edge.closed(second, now: run.advance())
             let after = await run.edge.stack
             XCTAssertEqual(after.map(\.shown), [first])
-            XCTAssertNil(run.owner.dismissals.first, "a swipe tells no dismissal")
+            XCTAssertNil(run.owner.dismissals.first, "a native close tells no dismissal")
 
             let written = await run.edge.log.count
             await run.edge.closed(second, now: run.advance())
@@ -122,9 +124,10 @@ final class PresentedStackEdgeTests: XCTestCase {
         }
     }
 
-    /// A sheet presented and popped in one tap is never opened, and the
-    /// cover under it is untouched; the owner is told of no dismissal, and
-    /// every report shows the cover alone.
+    /// A sheet pushed and popped in one change of the router is never
+    /// presented, so never opened, and the cover under it is untouched; the
+    /// owner is told of no dismissal, and every report shows the cover
+    /// alone.
     func testASheetPresentedAndPoppedInOneTapIsNeverOpened() async throws {
         let run = try Stack()
         do {
@@ -137,8 +140,8 @@ final class PresentedStackEdgeTests: XCTestCase {
             let after = await run.edge.stack
             XCTAssertEqual(after.map(\.shown), [first])
             let since = await Array(run.edge.log.dropFirst(written))
-            XCTAssertTrue(since.contains { if case .present("second", _, _) = $0 { true } else { false } },
-                          "the machine did not present the sheet: \(since)")
+            XCTAssertFalse(since.contains { if case .present = $0 { true } else { false } },
+                           "the machine presented the blinked sheet: \(since)")
             XCTAssertEqual(since.filter(Self.isSync), [], "\(since)")
             let told = Array(run.owner.reports.dropFirst(reports))
             for report in told {
@@ -156,9 +159,9 @@ final class PresentedStackEdgeTests: XCTestCase {
         }
     }
 
-    /// A sheet presented and dismissed with everything in one tap is never
-    /// opened; the cover is closed once, and the owner hears the dismissal
-    /// and the end, with nothing shown.
+    /// A sheet pushed with the router emptied in the same change is never
+    /// presented, so never opened; the cover is popped once, which tells the
+    /// owner no dismissal, and the owner hears the end, with nothing shown.
     func testASheetPresentedAndDismissedInOneTapIsNeverOpened() async throws {
         let run = try Stack()
         do {
@@ -175,7 +178,8 @@ final class PresentedStackEdgeTests: XCTestCase {
             }
             XCTAssertEqual(shown, [])
             XCTAssertEqual(rows.filter { if case .wakeAt = $0 { false } else { true } },
-                           [.dismiss(reason: "flashed"), .end(.finished)])
+                           [.end(.finished)])
+            XCTAssertNil(run.owner.reports.last?.dismissal, "a pop tells no dismissal")
             let open = try await run.edge.recordOpen()
             XCTAssertFalse(open)
             try await run.close()
@@ -197,7 +201,7 @@ final class PresentedStackEdgeTests: XCTestCase {
             try await run.tap("Close", on: first)
             let ended = await run.edge.stack
             XCTAssertEqual(ended, [])
-            XCTAssertEqual(run.owner.dismissals, [.machine(reason: "closed")])
+            XCTAssertEqual(run.owner.dismissals, [.machine(reason: nil)], "an exit with a page up dismisses it")
 
             let written = await run.edge.log.count
             await run.edge.start(event: "opened", now: run.advance())
