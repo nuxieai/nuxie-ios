@@ -163,8 +163,10 @@ final class FadeStackEdgeTests: XCTestCase {
 
     /// A `none` row's phase write holds nothing, so its arrival is one
     /// batch in the tap's frame (the step begun and ended, the row beneath
-    /// put to sleep) and its leaving another (the row beneath woken, the row
-    /// told left). No frame waits on either.
+    /// put to sleep) and its leaving another (the row beneath woken, a step
+    /// begun and ended on it, the row told left), the same calls as a fade
+    /// with no wait (`nux_machine.h`, ROWS INSIDE A PAGE). No frame waits on
+    /// either.
     func testANoneRowArrivesAndLeavesInOneFrameEach() async throws {
         let run = try Fades()
         do {
@@ -190,7 +192,8 @@ final class FadeStackEdgeTests: XCTestCase {
             written = await run.edge.log.count
             let done = try await run.tap("Done", on: welcome)
             since = await run.rowCalls(since: written)
-            XCTAssertEqual(since, [.rowAsleep(goal, false), .rowPhase(note, .exiting, held: false), .rowLeft(note)])
+            XCTAssertEqual(since, [.rowAsleep(goal, false), .rowPhase(note, .exiting, held: false),
+                                   .rowStepBegan(goal), .rowStepEnded(goal, watchdog: false), .rowLeft(note)])
             XCTAssertFalse(done.stepping.contains(welcome), "a none row's leaving waits on something")
             let back = await run.edge.stack
             XCTAssertEqual(back.map(\.route), ["welcome", "goal"])
