@@ -381,8 +381,8 @@ package final class NuxieMachineSession {
     }
 
     /// A driver for the presentation `shown`, whose rounds write through
-    /// the engine's functions `writers`. One per player, and a new one for
-    /// each presentation.
+    /// the engine's eleven functions `writers`. One per player, and a new
+    /// one for each presentation.
     package func sceneDriver(for shown: NuxieMachineShown, writers: NuxieNativeSceneWriterFunctions) throws
         -> NuxieNativePlayerDriver
     {
@@ -400,6 +400,8 @@ package final class NuxieMachineSession {
         calls.move_row = unsafeBitCast(writers.moveRow, to: type(of: calls.move_row))
         calls.mount_row_from = unsafeBitCast(
             writers.mountRowFrom, to: type(of: calls.mount_row_from))
+        calls.set_row_input_number = unsafeBitCast(
+            writers.setRowInputNumber, to: type(of: calls.set_row_input_number))
         var driver = NuxMachinePlayerDriver()
         try NuxieMachineError.check(nux_machine_scene_driver(handle, shown.journey, shown.instance, &calls, &driver))
         guard let drive = unsafeBitCast(driver.drive, to: UnsafeRawPointer?.self) else {
