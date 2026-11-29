@@ -62,7 +62,7 @@ final class NavigateEdgeTests: XCTestCase {
     /// the plan, and the delivery says false.
     func testAnEndedRecordTakesNothing() throws {
         let session = try Self.session(plan: Self.endsAtTen)
-        _ = try session.start(event: "go", now: 9 * Self.hour)
+        _ = try session.start(event: "began", now: 9 * Self.hour)
         _ = try session.wake(now: 10 * Self.hour)
         XCTAssertFalse(try session.recordOpen(), "the record did not end")
         XCTAssertFalse(try session.navigateWould("/plans"))
@@ -103,7 +103,7 @@ final class NavigateEdgeTests: XCTestCase {
     func testAnEndedRecordTakesNothingAndAClosedEdgeDeliversNothing() async throws {
         let edge = try NuxieMachineEdge(plan: Self.endsAtTen, store: NuxieMachineStandInStore(),
                                         bytes: NoFolderFiles(), onReport: { _ in })
-        await edge.start(event: "go", now: 9 * Self.hour)
+        await edge.start(event: "began", now: 9 * Self.hour)
         await edge.wake(now: 10 * Self.hour)
         let open = try await edge.recordOpen()
         XCTAssertFalse(open, "the record did not end")
@@ -127,12 +127,12 @@ final class NavigateEdgeTests: XCTestCase {
     /// for, an hour later.
     private static let endsAtTen = NuxieMachinePlanSource(
         files: [NuxieMachineSourceFile(path: "main.nux", text: """
-            event client go()
+            event client began()
 
             component App
               state due = false
 
-              on go
+              on began
                 arm
 
               action arm
