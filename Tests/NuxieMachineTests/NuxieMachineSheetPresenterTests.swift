@@ -646,7 +646,7 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
         let quietHost = UIViewController()
         let waiting = NuxieMachineSheetPresenter(host: quietHost) { _ in }
         await waiting.start(plan: Self.waitsShowingNothing, store: ProbeStore(), bytes: NoFolderFiles(),
-                            event: "go")
+                            event: "began")
         guard case .open = waiting.status.record else { return XCTFail("\(waiting.status)") }
         XCTAssertFalse(ExperienceAddresses.onScreen === waiting, "a record showing nothing filled the slot")
         try await expectNotAsked(waiting, "a record that never showed a page")
@@ -706,12 +706,12 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
     /// the language of the staged compiler.
     private static let waitsShowingNothing = NuxieMachinePlanSource(
         files: [NuxieMachineSourceFile(path: "main.nux", text: """
-            event client go()
+            event client began()
 
             component App
               state due = false
 
-              on go
+              on began
                 arm
 
               action arm
