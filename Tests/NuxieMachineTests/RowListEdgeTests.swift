@@ -131,8 +131,6 @@ final class RowListEdgeTests: XCTestCase {
         use Plans from "plans"
 
         component Picker
-          platforms ios android
-
           state chosen = "none"
 
           entry

@@ -364,8 +364,6 @@ final class CounterAccessibilityTests: XCTestCase {
                 use Hold from "hold"
 
                 component Holding
-                  platforms ios android
-
                   entry
                     on event "opened"
                     do open

@@ -397,8 +397,6 @@ final class Counter {
         enum Plan annual
 
         component Upgrade
-          platforms ios android
-
           derive catalog = products(Plan,
             annual = store(ios="app.pro.yearly", android="pro:yearly"))
 
@@ -461,8 +459,6 @@ final class Counter {
         use Clock from "clock"
 
         component Evening
-          platforms ios android
-
           state armed = false
           state line = "Not evening yet."
 
@@ -518,8 +514,6 @@ final class Counter {
         enum Plan annual
 
         component Evening
-          platforms ios android
-
           derive catalog = products(Plan,
             annual = store(ios="app.pro.yearly", android="pro:yearly"))
 
@@ -591,8 +585,6 @@ final class Counter {
         use Paint from "paint"
 
         component Spoiled
-          platforms ios android
-
           entry
             on event "opened"
             do open

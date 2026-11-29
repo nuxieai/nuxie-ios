@@ -6,8 +6,6 @@ routes nav
   frozen "/frozen"
 
 component Sheets
-  platforms ios android
-
   state closable = false
   state locked = false
   state closes = 0
@@ -40,7 +38,7 @@ component Sheets
     if depth(nav) > 1
       nav = back(nav)
     else
-      nav = clear(nav)
+      nav = empty(nav)
       exit
 
   view

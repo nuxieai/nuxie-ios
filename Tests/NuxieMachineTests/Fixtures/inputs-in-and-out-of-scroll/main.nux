@@ -1,6 +1,4 @@
 component Typing
-  platforms ios android
-
   state name = ""
   state mail = ""
   state edits = 0

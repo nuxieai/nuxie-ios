@@ -136,8 +136,6 @@ final class FitContentSheetEdgeTests: XCTestCase {
               plans "/plans"
 
             component App
-              platforms ios android
-
               entry
                 on event "opened"
                 do open
@@ -146,7 +144,7 @@ final class FitContentSheetEdgeTests: XCTestCase {
                 nav = push(nav, path("plans"))
 
               action close
-                nav = clear(nav)
+                nav = empty(nav)
                 exit
 
               view

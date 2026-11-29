@@ -98,8 +98,6 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
     /// did not happen (`unstarted`).
     private static let changesNothing = """
         component Quiet
-          platforms ios android
-
           state n = 0
 
           entry
@@ -1095,8 +1093,6 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
                 use Clock from "clock"
 
                 component Again
-                  platforms ios android
-
                   state first_up = false
                   state later = false
                   state ready = false

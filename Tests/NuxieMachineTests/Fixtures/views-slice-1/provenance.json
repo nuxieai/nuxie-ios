@@ -6,7 +6,7 @@
     "experience": "tally",
     "version": 1
   },
-  "parentCommit": "464c7d58f8177130144dad722a204ff3a326bcbe",
+  "parentCommit": "f69b758fadf1197625b62d4a2518d0d56441aca5",
   "files": {
     "counter.nux": {
       "sha256": "4102769fdc71aaf0a71d9b1bfac55ec79c4281aedfb568320f6f9a1624eafdf4",
@@ -14,9 +14,9 @@
       "parentBlob": "4cb8fb4cbffa072e63dc2e9c5bd49380cf164f8a"
     },
     "main.nux": {
-      "sha256": "13888407b38a61a4d98225d1c67e1c8f34fcd12a255be262bee105bf13636ad8",
-      "sizeBytes": 240,
-      "parentBlob": "76466c4a283a43c3fae40df6b6e86a5d110560f1"
+      "sha256": "72ad32e666028e01b2f3eb1eb7bd4020ecf5301ae031e082a25ce3add13de7e3",
+      "sizeBytes": 215,
+      "parentBlob": "3df28f8eae004337e3e11ebd1f41971e67fe8d7f"
     },
     "main.test.nux": {
       "sha256": "55361f7038c34c95d1c12c3fbef19105655efe287f96a9ac2d70ab7ece19270e",

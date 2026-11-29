@@ -1,6 +1,4 @@
 component Gallery
-  platforms ios android
-
   entry
     on event "opened"
     do open

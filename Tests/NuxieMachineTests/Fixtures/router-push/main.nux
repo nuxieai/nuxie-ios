@@ -8,8 +8,6 @@ routes nav
   detail "/detail"
 
 component Pushes
-  platforms ios android
-
   state showing = false
   state locked = false
   state leaving = false
@@ -47,7 +45,7 @@ component Pushes
   action retreat
     backs = backs + 1
     if leaving
-      nav = clear(nav)
+      nav = empty(nav)
       exit
     else
       nav = back(nav)

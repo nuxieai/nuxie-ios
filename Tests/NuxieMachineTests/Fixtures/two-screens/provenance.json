@@ -6,7 +6,7 @@
     "experience": "stack",
     "version": 1
   },
-  "parentCommit": "464c7d58f8177130144dad722a204ff3a326bcbe",
+  "parentCommit": "f69b758fadf1197625b62d4a2518d0d56441aca5",
   "files": {
     "card.nux": {
       "sha256": "33a53cb3cc11915719fa7e9624d15c9f355407b6542d8eb986b81951f236b49a",
@@ -14,9 +14,9 @@
       "parentBlob": "fdeb5c900f866ffe63359e5df5278dcc8ec7369e"
     },
     "main.nux": {
-      "sha256": "c919a4ccb72cc9d3d5dad01054a2f757ba62927f0473b4b16ec07e0227e1c417",
-      "sizeBytes": 715,
-      "parentBlob": "28db48ff0aa394cfa6a720d6c1a725788d75aac2"
+      "sha256": "f978742b39f3000bdd9cbec72fe7cd3bb53176fd066a602c59606e1db5930cfe",
+      "sizeBytes": 690,
+      "parentBlob": "a37ce9ba7e91ca33edf8a87d46418fed87adb19d"
     },
     "main.test.nux": {
       "sha256": "00061261052ba0740c3ea5ca131a89a58db3124256316899f5b25ec3cf1c7f34",

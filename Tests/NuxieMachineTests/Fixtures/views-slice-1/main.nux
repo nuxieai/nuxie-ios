@@ -1,8 +1,6 @@
 use Counter from "counter"
 
 component Tally
-  platforms ios android
-
   entry
     on event "opened"
     do open
