@@ -396,6 +396,9 @@ final class Counter {
 
         enum Plan annual
 
+        routes nav
+          paywall "/"
+
         event client opened()
 
         component Upgrade
@@ -409,11 +412,8 @@ final class Counter {
           on opened
             start
 
-          routes
-            paywall  Paywall(failed=purchase_failed, buy=buy, close=close)  cover
-
           action start
-            go(paywall)
+            nav = push(nav, path("paywall"))
 
           action buy
             purchase_failed = false
@@ -422,14 +422,16 @@ final class Counter {
           action purchased
             if bought != none
               if bought.status == completed
-                dismiss("closed")
                 exit
               else if bought.status == failed
                 purchase_failed = true
 
           action close
-            dismiss("closed")
             exit
+
+          view
+            for e in stack(nav) key=e.id
+              Paywall(failed=purchase_failed, buy=buy, close=close)  presentation=cover
         """
         let paywall = """
         component Paywall
@@ -459,6 +461,9 @@ final class Counter {
         let main = """
         use Clock from "clock"
 
+        routes nav
+          clock "/"
+
         event client opened()
 
         component Evening
@@ -468,12 +473,9 @@ final class Counter {
           on opened
             start
 
-          routes
-            clock  Clock(line=line, close=close)  cover
-
           action start
             armed = true
-            go(clock)
+            nav = push(nav, path("clock"))
 
           task evening  when armed
             after(next 18:00, ring)
@@ -483,8 +485,11 @@ final class Counter {
             line = "It is evening."
 
           action close
-            dismiss("closed")
             exit
+
+          view
+            for e in stack(nav) key=e.id
+              Clock(line=line, close=close)  presentation=cover
         """
         let clock = """
         component Clock
@@ -515,6 +520,9 @@ final class Counter {
 
         enum Plan annual
 
+        routes nav
+          clock "/"
+
         event client opened()
 
         component Evening
@@ -531,12 +539,9 @@ final class Counter {
           on opened
             start
 
-          routes
-            clock  Clock(line=line, close=close)  cover
-
           action start
             armed = true
-        \(presentsFirst ? "    go(clock)\n" : "")
+        \(presentsFirst ? "    nav = push(nav, path(\"clock\"))\n" : "")
           task evening  when armed
             after(next 18:00, mark_ready)
 
@@ -554,15 +559,17 @@ final class Counter {
           action purchased
             if bought != none
               if bought.status == completed
-                dismiss("closed")
                 exit
               else if bought.status == failed
                 purchase_failed = true
                 line = "The purchase did not go through."
-        \(presentsFirst ? "" : "        go(clock)\n")
+        \(presentsFirst ? "" : "        nav = push(nav, path(\"clock\"))\n")
           action close
-            dismiss("closed")
             exit
+
+          view
+            for e in stack(nav) key=e.id
+              Clock(line=line, close=close)  presentation=cover
         """
         let clock = """
         component Clock
@@ -587,21 +594,24 @@ final class Counter {
         let main = """
         use Paint from "paint"
 
+        routes nav
+          paint "/"
+
         event client opened()
 
         component Spoiled
           on opened
             open
 
-          routes
-            paint  Paint(close=close)  cover
-
           action open
-            go(paint)
+            nav = push(nav, path("paint"))
 
           action close
-            dismiss("closed")
             exit
+
+          view
+            for e in stack(nav) key=e.id
+              Paint(close=close)  presentation=cover
         """
         let paint = """
         component Paint

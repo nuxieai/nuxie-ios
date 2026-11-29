@@ -363,21 +363,24 @@ final class CounterAccessibilityTests: XCTestCase {
             NuxieMachineSourceFile(path: "main.nux", text: """
                 use Hold from "hold"
 
+                routes nav
+                  hold "/"
+
                 event client opened()
 
                 component Holding
                   on opened
                     open
 
-                  routes
-                    hold  Hold(close=close)  cover
-
                   action open
-                    go(hold)
+                    nav = push(nav, path("hold"))
 
                   action close
-                    dismiss("closed")
                     exit
+
+                  view
+                    for e in stack(nav) key=e.id
+                      Hold(close=close)  presentation=cover
 
                 """),
             NuxieMachineSourceFile(path: "hold.nux", text: """

@@ -130,6 +130,9 @@ final class RowListEdgeTests: XCTestCase {
         let main = """
         use Plans from "plans"
 
+        routes nav
+          plans "/"
+
         event client opened()
 
         component Picker
@@ -138,14 +141,15 @@ final class RowListEdgeTests: XCTestCase {
           on opened
             open
 
-          routes
-            plans  Plans(pick=pick)  cover
-
           action open
-            go(plans)
+            nav = push(nav, path("plans"))
 
           action pick(name: string)
             chosen = name
+
+          view
+            for e in stack(nav) key=e.id
+              Plans(pick=pick)  presentation=cover
         """
         let plans = """
         use Card from "card"

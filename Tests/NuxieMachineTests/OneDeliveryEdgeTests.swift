@@ -19,11 +19,11 @@ final class OneDeliveryEdgeTests: XCTestCase {
 
     // MARK: Begun and ended in one delivery
 
-    /// A start whose step presents a page and dismisses it changed
-    /// nothing, so the machine answers that it did not happen (`unstarted`):
-    /// no fault, no record, and the edge goes on.
+    /// A start whose step pushes a page and empties the router in one
+    /// change changed nothing, so the machine answers that it did not happen
+    /// (`unstarted`): no fault, no record, and the edge goes on.
     func testAScreenPresentedAndDismissedInOneDeliveryIsNeverOpened() async throws {
-        let run = try OneDelivery(compiled: Self.compiled(["go(clock)", "dismiss(\"gone\")"]))
+        let run = try OneDelivery(compiled: Self.compiled(["nav = empty(push(nav, path(\"clock\")))"]))
         await run.edge.start(event: "opened", now: run.now)
         try await expectNotStarted(run, on: "opened", reason: "unstarted")
         try await run.edge.close()
@@ -32,16 +32,17 @@ final class OneDeliveryEdgeTests: XCTestCase {
     /// A start whose step presents a page and exits changed nothing either:
     /// it did not happen (`unstarted`), with no fault and no record.
     func testAScreenPresentedThenExitedInOneDeliveryIsNeverOpened() async throws {
-        let run = try OneDelivery(compiled: Self.compiled(["go(clock)", "exit"]))
+        let run = try OneDelivery(compiled: Self.compiled(["nav = push(nav, path(\"clock\"))", "exit"]))
         await run.edge.start(event: "opened", now: run.now)
         try await expectNotStarted(run, on: "opened", reason: "unstarted")
         try await run.edge.close()
     }
 
-    /// A start whose step presents a page and goes back changed nothing
-    /// either: it did not happen (`unstarted`), with no fault and no record.
+    /// A start whose step pushes a page and goes back in one change changed
+    /// nothing either: it did not happen (`unstarted`), with no fault and no
+    /// record.
     func testAScreenPresentedThenPoppedInOneDeliveryIsNeverOpened() async throws {
-        let run = try OneDelivery(compiled: Self.compiled(["go(clock)", "back"]))
+        let run = try OneDelivery(compiled: Self.compiled(["nav = back(push(nav, path(\"clock\")))"]))
         await run.edge.start(event: "opened", now: run.now)
         try await expectNotStarted(run, on: "opened", reason: "unstarted")
         try await run.edge.close()
@@ -53,7 +54,7 @@ final class OneDeliveryEdgeTests: XCTestCase {
     /// is wrong: no fault and no reason, and the edge goes on, so a later
     /// start on the entry's own event is delivered and opens its page.
     func testAStartOnAnEventNoEntryStartsOnIsQuietAndTheEdgeGoesOn() async throws {
-        let run = try OneDelivery(compiled: Self.compiled(["go(clock)"]))
+        let run = try OneDelivery(compiled: Self.compiled(["nav = push(nav, path(\"clock\"))"]))
         await run.edge.start(event: "nope", now: run.now)
         try await expectNotStarted(run, on: "nope", reason: nil)
 
@@ -133,7 +134,7 @@ final class OneDeliveryEdgeTests: XCTestCase {
     /// is over: each is opened once, bottom first, with a player of its own,
     /// and the owner is told both in one report.
     func testTwoScreensPresentedInOneDeliveryAreEachOpenedOnce() async throws {
-        let run = try OneDelivery(compiled: Self.compiled(["go(clock)", "go(other)"], twoRoutes: true))
+        let run = try OneDelivery(compiled: Self.compiled(["nav = push(push(nav, path(\"clock\")), path(\"other\"))"], twoRoutes: true))
         await run.edge.start(event: "opened", now: run.now)
         let fault = await run.edge.fault
         XCTAssertNil(fault)
@@ -154,10 +155,10 @@ final class OneDeliveryEdgeTests: XCTestCase {
 
     // MARK: One presentation replaced by another in one delivery
 
-    /// The noon wake dismisses the Screen and presents it again: the first
-    /// presentation's player is freed, and the second, a new instance, is
-    /// opened once, as the session shows it. The owner hears the dismissal
-    /// and what is shown now.
+    /// The noon wake empties the router and pushes the Screen again in one
+    /// change: the first presentation's player is freed, and the second, a
+    /// new instance, is opened once, as the session shows it. The owner
+    /// hears what is shown now.
     func testAScreenReplacedInOneDeliveryOpensTheNewOneOnce() async throws {
         let run = try OneDelivery(compiled: Self.compiledReplacing)
         await run.edge.start(event: "opened", now: run.now)
@@ -244,7 +245,7 @@ final class OneDeliveryEdgeTests: XCTestCase {
             if case .delivered(_, let rows) = report { return rows }
             return []
         }
-        XCTAssertTrue(told.contains(.dismiss(reason: "closed")), "the new Screen took no tap: \(told)",
+        XCTAssertTrue(told.contains(.dismiss(reason: nil)), "the new Screen took no tap: \(told)",
                       file: file, line: line)
         XCTAssertTrue(told.contains(.end(.exited)), "\(told)", file: file, line: line)
         let gone = await run.edge.shown
@@ -284,8 +285,9 @@ final class OneDeliveryEdgeTests: XCTestCase {
 
     /// The delivery since the owner's first `written` reports ended `first`
     /// and presented a new instance as `presentation`, with no fault: the
-    /// owner heard the machine's dismissal and then the new presentation,
-    /// once each.
+    /// owner heard the new presentation once. The router was emptied and
+    /// pushed in one change, so the first instance is popped, which tells
+    /// the owner no dismissal.
     private func expectReplaced(_ first: NuxieMachineShown, in run: OneDelivery, since written: Int,
                                 as presentation: NuxieMachinePresentation,
                                 file: StaticString = #filePath, line: UInt = #line) async throws -> NuxieMachineShown {
@@ -300,7 +302,7 @@ final class OneDeliveryEdgeTests: XCTestCase {
             XCTFail("one report for the wake: \(reports)", file: file, line: line)
             return second
         }
-        XCTAssertEqual(rows.filter { Self.isShowing($0) }, [.dismiss(reason: "swapped")], file: file, line: line)
+        XCTAssertEqual(rows.filter { Self.isShowing($0) }, [], file: file, line: line)
         XCTAssertEqual(shownNow.map(\.shown), [second], file: file, line: line)
         XCTAssertEqual(shownNow.map(\.presentation), [presentation], file: file, line: line)
         let log = await run.edge.log
@@ -321,32 +323,45 @@ final class OneDeliveryEdgeTests: XCTestCase {
     /// A root whose start runs `lines`, over a compiled Clock presented as a
     /// cover (and a second route to it, `other`, with `twoRoutes`).
     private static func compiled(_ lines: [String], twoRoutes: Bool = false) -> NuxieMachinePlanSource {
-        compiledPlan(main: """
+        let rows = twoRoutes ? """
+                  match e.name
+                    case clock
+                      Clock(close=close)  presentation=cover
+                    case other
+                      Clock(close=close)  presentation=cover
+            """ : "      Clock(close=close)  presentation=cover"
+        return compiledPlan(main: """
             use Clock from "clock"
 
+            routes nav
+              clock "/"
+            \(twoRoutes ? "  other \"/other\"\n" : "")
             event client opened()
 
             component Once
               on opened
                 start
 
-              routes
-                clock  Clock(close=close)  cover
-            \(twoRoutes ? "    other  Clock(close=close)  cover\n" : "")
               action start
             \(lines.map { "    " + $0 }.joined(separator: "\n"))
 
               action close
-                dismiss("closed")
                 exit
+
+              view
+                for e in stack(nav) key=e.id
+            \(rows)
 
             """)
     }
 
-    /// A root whose start presents the Clock, and whose noon wake
-    /// dismisses it and presents it again in the same action.
+    /// A root whose start presents the Clock, and whose noon wake empties
+    /// the router and pushes the Clock again in the same change.
     private static let compiledReplacing = compiledPlan(main: """
         use Clock from "clock"
+
+        routes nav
+          clock "/"
 
         event client opened()
 
@@ -357,12 +372,9 @@ final class OneDeliveryEdgeTests: XCTestCase {
           on opened
             start
 
-          routes
-            clock  Clock(close=close)  cover
-
           action start
             up = true
-            go(clock)
+            nav = push(nav, path("clock"))
 
           task at_noon  when up
             after(next 12:00, mark_noon)
@@ -376,12 +388,14 @@ final class OneDeliveryEdgeTests: XCTestCase {
 
           action swap
             noon = false
-            dismiss("swapped")
-            go(clock)
+            nav = push(empty(nav), path("clock"))
 
           action close
-            dismiss("closed")
             exit
+
+          view
+            for e in stack(nav) key=e.id
+              Clock(close=close)  presentation=cover
 
         """)
 
