@@ -233,10 +233,14 @@ package struct NuxieMachineSheetState: Equatable, Sendable {
 
     /// What is shown, cut into segments, bottom first: a segment starts at
     /// the first entry and at every entry that is not a push; each push
-    /// after the first entry is a page of the segment below it.
+    /// after the first entry is a page of the segment below it. Only native
+    /// pages are cut: an entry drawn inside the page beneath it (a `fade`
+    /// or `none` row, whose native page the session names as another) is
+    /// that page's row, which the page's own player draws, so it starts no
+    /// segment and is no view controller.
     package static func cut(_ shown: [NuxieMachinePresented]) -> [[NuxieMachinePresented]] {
         var cut: [[NuxieMachinePresented]] = []
-        for presented in shown {
+        for presented in shown where presented.isPage {
             if cut.isEmpty || presented.presentation != .push {
                 cut.append([presented])
             } else {
@@ -432,9 +436,13 @@ package struct NuxieMachineSheetState: Equatable, Sendable {
         // answers its close; nothing opens in its place meanwhile.
         guard !next.contains(where: { closing.contains($0.shown) }) else { return [] }
         let first = next[0]
-        guard first.presentation == .sheet || first.presentation == .cover || first.presentation == .push else {
+        // A native page's bottom entry is a push, a sheet or a cover, or
+        // the first entry whatever it says, which arrives as a cover. This
+        // host refuses a `move`.
+        guard first.presentation != .move, first.presentation != .unknown else {
             return fail(NuxieMachineEdgeFault(code: "edge.unsupported-presentation",
-                detail: "present \(first.route) as \(first.presentation); only a push, a sheet and a cover are presented"))
+                detail: "present \(first.route) as \(first.presentation); a push, a sheet, a cover and the rows "
+                    + "drawn inside a page are presented"))
                 + sync()
         }
         segments.append(Segment(pages: next, phase: .arriving))

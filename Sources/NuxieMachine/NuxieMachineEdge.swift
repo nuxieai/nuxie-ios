@@ -167,9 +167,9 @@ package struct NuxieMachineShown: Hashable, Sendable {
 }
 
 /// One presentation of what is shown: its identity, its route, how the
-/// route is presented, the heights a sheet may rest at, what a swipe down
-/// on a sheet does now, and what a swipe back from the edge on a pushed
-/// page does now.
+/// route is presented, the native page it is drawn in, the heights a sheet
+/// may rest at, what a swipe down on a sheet does now, and what a swipe
+/// back from the edge on a pushed page does now.
 package struct NuxieMachinePresented: Equatable, Sendable {
     package let shown: NuxieMachineShown
     package let route: String
@@ -188,17 +188,26 @@ package struct NuxieMachinePresented: Equatable, Sendable {
     /// anything not shown as a push: a sheet, a cover, and the first page
     /// of the Experience, which arrives as a cover.
     package let swipeBack: NuxieMachineSwipeWould?
+    /// The native page the presentation is drawn in, by its bottom entry,
+    /// as the session names it (`nux_machine_scene_native_page`): the
+    /// presentation itself for a page's own bottom entry, which the platform
+    /// presents, and the page beneath for a row drawn inside it.
+    package let page: NuxieMachineShown
 
     package init(shown: NuxieMachineShown, route: String, presentation: NuxieMachinePresentation,
                  detents: [NuxieMachineDetent] = [], swipeDown: NuxieMachineSwipeWould? = nil,
-                 swipeBack: NuxieMachineSwipeWould? = nil) {
+                 swipeBack: NuxieMachineSwipeWould? = nil, page: NuxieMachineShown? = nil) {
         self.shown = shown
         self.route = route
         self.presentation = presentation
         self.detents = detents
         self.swipeDown = swipeDown
         self.swipeBack = swipeBack
+        self.page = page ?? shown
     }
+
+    /// Whether the presentation is a native page's own bottom entry.
+    package var isPage: Bool { page == shown }
 }
 
 /// What came of a swipe the edge was asked to deliver.
@@ -402,6 +411,26 @@ package enum NuxieMachineEdgeEntry: Equatable, Sendable {
     /// does not hold it. They belong to the Screen the person touched, so
     /// they go to no one; the frame still runs.
     case droppedTouches(NuxieMachineShown?)
+    /// Pointers or a screen reader's requests that touched the native page
+    /// named arrived while a step plays inside it. No input reaches a page
+    /// during a step, so they go to no one; the frame still runs.
+    case touchesDuringStep(NuxieMachineShown)
+    /// The phase of the row named was written (`nux_machine_scene_row_phase`),
+    /// and whether the session held anything for it: false for a row that
+    /// plays no fade, whose step is then one batch with no wait.
+    case rowPhase(NuxieMachineShown, NuxieMachineRowPhase, held: Bool)
+    /// A row step began on the row named (`nux_player_step_begin_row`): the
+    /// arriving row forward, the row beneath back.
+    case rowStepBegan(NuxieMachineShown)
+    /// The row step on the row named ended (`nux_player_step_end_row`): its
+    /// half was over, or, when `watchdog` is true, its watchdog ran out.
+    case rowStepEnded(NuxieMachineShown, watchdog: Bool)
+    /// The row named was put to sleep (`asleep` true) or woken
+    /// (`nux_player_set_keyed_row_collapsed`).
+    case rowAsleep(NuxieMachineShown, Bool)
+    /// The session was told the row named has left its page
+    /// (`nux_machine_scene_row_left`).
+    case rowLeft(NuxieMachineShown)
     /// The engine refused a screen reader's tap on node `node` of the
     /// presentation named: the snapshot it was asked of is no longer the
     /// player's, or the node is gone or no longer offers a tap. The tap is
@@ -476,15 +505,21 @@ package struct NuxieMachineFrame: Equatable, Sendable {
     /// look and its text. A password's text is here too, so nothing logs a
     /// frame's islands.
     package let islands: [NuxieMachineShown: [NuxieMachineIslandRead]]
+    /// The native pages, by their bottom entries, inside which a step still
+    /// plays when the frame is over. Such a page takes no input, and its
+    /// Screen shows the screen reader nothing until the step ends.
+    package let stepping: Set<NuxieMachineShown>
 
     package init(reported: [String], keepGoing: Bool, scrolled: [NuxieMachineScrolled] = [],
                  settled: Set<NuxieMachineShown> = [],
-                 islands: [NuxieMachineShown: [NuxieMachineIslandRead]] = [:]) {
+                 islands: [NuxieMachineShown: [NuxieMachineIslandRead]] = [:],
+                 stepping: Set<NuxieMachineShown> = []) {
         self.reported = reported
         self.keepGoing = keepGoing
         self.scrolled = scrolled
         self.settled = settled
         self.islands = islands
+        self.stepping = stepping
     }
 }
 
@@ -635,14 +670,16 @@ package actor NuxieMachineEdge {
     /// Where this edge asks its host for a frame ([`waitsForFrame`]).
     package nonisolated let frameAsks = NuxieMachineFrameAsks()
 
-    /// Everything that belongs to one presentation, in one value: made
+    /// Everything that belongs to one native page, in one value: made
     /// whole by the sync that opens it and dropped whole by the sync that
-    /// closes it ([`sync`]). What outlives a presentation (the session, the
-    /// record's calls, the mailbox, the log) is kept outside it.
+    /// closes it ([`sync`]). What outlives a page (the session, the
+    /// record's calls, the mailbox, the log) is kept outside it. The rows
+    /// drawn inside the page over its bottom entry are its own: they arrive
+    /// and leave by steps its player plays ([`followRows`]), and go with it.
     private struct Screen {
-        /// What the session last showed of it: its identity never changes,
-        /// and the sync takes its `swipeDown` and `swipeBack` afresh after
-        /// every delivery.
+        /// What the session last showed of the page's bottom entry: its
+        /// identity never changes, and the sync takes its `swipeDown` and
+        /// `swipeBack` afresh after every delivery.
         var presented: NuxieMachinePresented
         /// The presentation's player, with the session's driver for this
         /// presentation set on it. None while the presentation is held for
@@ -659,19 +696,30 @@ package actor NuxieMachineEdge {
         /// Whether the player has not stepped since it opened, so it has
         /// drawn nothing yet. A step clears it. The writes the session holds
         /// for the presentation are not here: the session is asked for them
-        /// ([`owesStep`]).
+        /// ([`owesStep`]). Set again by a call on the engine that changes
+        /// the page outside a round (a row step begun or ended, a row put
+        /// to sleep or woken), so the frame steps it before it is drawn.
         var undrawn: Bool
+        /// The rows drawn inside the page over its bottom entry, bottom
+        /// first, as the edge last followed them: a row is here from the
+        /// moment its step begins, and gone from the moment its leaving
+        /// begins.
+        var rows: [NuxieMachinePresented] = []
+        /// The step playing inside the page, if one is.
+        var step: RowStep?
     }
 
-    /// The presentations the edge holds, bottom first: after every
-    /// delivery, what the session shows.
+    /// The native pages the edge holds, bottom first: after every
+    /// delivery, the pages the session shows.
     private var screens: [Screen] = []
 
-    /// The presentation on top, while one is shown. A host names a
-    /// presentation when the person closes it ([`closed`]).
+    /// The bottom entry of the native page on top, while one is shown: the
+    /// presentation a host names when the person closes it ([`closed`]) or
+    /// touches it ([`frame`]).
     package var shown: NuxieMachineShown? { screens.last?.presented.shown }
-    /// What the edge shows, bottom first.
-    package var stack: [NuxieMachinePresented] { screens.map(\.presented) }
+    /// What the edge shows, bottom first: each native page's bottom entry,
+    /// then the rows drawn inside it.
+    package var stack: [NuxieMachinePresented] { screens.flatMap { [$0.presented] + $0.rows } }
     /// The open record's calls the edge has started at the store and not
     /// yet delivered an answer for. The record's `end` row retires them all.
     private var unanswered: Set<NuxieMachineCallID> = []
@@ -728,8 +776,27 @@ package actor NuxieMachineEdge {
     /// the only place the mailbox fills and the byte source's answers are
     /// kept. So a host that runs a frame for each ask never rests while it
     /// holds, and keeps no state of its own about it.
+    ///
+    /// A page inside which a step plays waits for frames until it ends, and
+    /// so does a page whose rows the session changed since the edge last
+    /// followed them: only a frame's step takes a row's arrival or leaving
+    /// ([`followRows`]).
     private var waitsForFrame: Bool {
-        fault == nil && !closedScreen && (!mailbox.isEmpty || assetNews || screens.contains(where: owesStep))
+        guard fault == nil, !closedScreen else { return false }
+        if !mailbox.isEmpty || assetNews || screens.contains(where: owesStep) { return true }
+        if screens.contains(where: { $0.step != nil }) { return true }
+        let wanted = showing()
+        return screens.contains { screen in
+            screen.player != nil && Self.rows(of: screen.presented.shown, in: wanted).map(\.shown)
+                != screen.rows.map(\.shown)
+        }
+    }
+
+    /// The rows of `wanted` drawn inside the native page `page`, bottom
+    /// first, as the session names each one's page.
+    private static func rows(of page: NuxieMachineShown,
+                             in wanted: [NuxieMachinePresented]) -> [NuxieMachinePresented] {
+        wanted.filter { $0.page == page && !$0.isPage }
     }
 
     /// Whether the presentation `screen` owes a step: something it has not
@@ -750,6 +817,12 @@ package actor NuxieMachineEdge {
         guard screen.player != nil else { return false }
         if screen.undrawn { return true }
         return (try? holdsWrites(screen.presented.shown)) ?? true
+    }
+
+    /// Whether the native page `page` has not stepped since the edge
+    /// opened it or changed it on the engine ([`Screen.undrawn`]).
+    private func undrawn(_ page: NuxieMachineShown) -> Bool {
+        screens.first(where: { $0.presented.shown == page })?.undrawn ?? false
     }
 
     /// Whether the session holds writes for the presentation `shown`
@@ -1015,6 +1088,10 @@ package actor NuxieMachineEdge {
                     log.append(.droppedTouches(touched))
                     dropped = scrolls.map { NuxieMachineScrolled($0, .refused) }
                     forwarded = Input()
+                } else if !forwarded.isEmpty, let touched, stepping(touched) {
+                    log.append(.touchesDuringStep(touched))
+                    dropped = scrolls.map { NuxieMachineScrolled($0, .refused) }
+                    forwarded = Input()
                 }
                 var result = await step(forwarded, on: touched, elapsedSeconds: elapsedSeconds, now: now, &delivery)
                 result.scrolled = dropped + result.scrolled
@@ -1030,9 +1107,10 @@ package actor NuxieMachineEdge {
                     await answer(arrived, now: now, &delivery)
                 }
             }
+            let stepping = Set(screens.filter { $0.step != nil }.map(\.presented.shown))
             return NuxieMachineFrame(reported: stepped.reported, keepGoing: stepped.keepGoing,
                                      scrolled: stepped.scrolled, settled: stepped.settled,
-                                     islands: stepped.islands)
+                                     islands: stepped.islands, stepping: closedScreen ? [] : stepping)
         }
     }
 
@@ -1261,7 +1339,7 @@ package actor NuxieMachineEdge {
                          now: Int64) async -> NuxieMachineControlDid {
         await inTurn { turn in
             await deliver(turn, stopped: .stopped) { delivery in
-                guard holds(shown) else {
+                guard holdsDrawn(shown) else {
                     log.append(.droppedControl(shown))
                     return .dropped
                 }
@@ -1408,9 +1486,24 @@ package actor NuxieMachineEdge {
         if waitsForFrame { frameAsks.ask() }
     }
 
-    /// Whether the edge holds the presentation `shown`.
+    /// Whether the edge holds the native page whose bottom entry is
+    /// `shown`.
     private func holds(_ shown: NuxieMachineShown?) -> Bool {
         screens.contains { $0.presented.shown == shown }
+    }
+
+    /// Whether the edge draws the presentation `shown`: a native page's
+    /// bottom entry, a row inside a page, or a row still leaving one.
+    private func holdsDrawn(_ shown: NuxieMachineShown) -> Bool {
+        screens.contains { screen in
+            screen.presented.shown == shown || screen.rows.contains { $0.shown == shown }
+                || (screen.step?.leaving.contains(shown) ?? false)
+        }
+    }
+
+    /// Whether a step plays inside the native page `page`.
+    private func stepping(_ page: NuxieMachineShown) -> Bool {
+        screens.contains { $0.presented.shown == page && $0.step != nil }
     }
 
     /// What the session shows now, bottom first: empty once a fault has
@@ -1429,8 +1522,12 @@ package actor NuxieMachineEdge {
     /// shows, bottom first. A fault leaves the session showing nothing, so
     /// it closes everything, once. Opening that fails is a fault, which then
     /// closes everything too.
+    ///
+    /// Only native pages are compared here. A page's rows are followed by
+    /// the frame that steps it ([`followRows`]), since only a step can play
+    /// a row's arrival or leaving.
     private func sync(_ delivery: inout Delivery) async {
-        let wanted = showing()
+        let wanted = showing().filter(\.isPage)
         let keep = held(of: wanted)
         // What a swipe down would do is read again with what is shown: a
         // kept presentation takes the session's answer as it is now.
@@ -1606,6 +1703,13 @@ package actor NuxieMachineEdge {
     /// does, at most [`settlingPasses`] times. The frame drawn shows what the
     /// machine wrote in it, on every Screen.
     ///
+    /// After every step of a page's player, its rows are followed
+    /// ([`followRows`]): a row's arrival or leaving begins, a step playing
+    /// inside the page is watched, and one whose half is over ends. What
+    /// those calls write is held for the page, or changes it on the engine,
+    /// so the page owes another step, which the settling passes pay before
+    /// the frame is drawn.
+    ///
     /// A step that failed because a round failed has ended the session by
     /// its one fault path, and its rows end in that fault; they are applied,
     /// which stops the edge, and the sync then frees every player.
@@ -1644,6 +1748,7 @@ package actor NuxieMachineEdge {
             reported += step.events.map(\.name)
             keepGoing = keepGoing || step.keepGoing
             settled[shown] = step.settled
+            await followRows(of: shown, now: now, &delivery)
         }
         if !waiting.isEmpty, fault == nil {
             // The presentation they touched ended earlier in this frame.
@@ -1654,7 +1759,7 @@ package actor NuxieMachineEdge {
             guard fault == nil else { break }
             let owing: [(shown: NuxieMachineShown, player: NuxieNativeRuntime)]
             do {
-                owing = try players.filter { try holdsWrites($0.shown) }
+                owing = try players.filter { try undrawn($0.shown) || holdsWrites($0.shown) }
             } catch {
                 await refused(error, doing: "which presentations hold writes", now: now, &delivery)
                 break
@@ -1667,33 +1772,53 @@ package actor NuxieMachineEdge {
                 reported += step.events.map(\.name)
                 keepGoing = keepGoing || step.keepGoing
                 settled[shown] = step.settled
+                await followRows(of: shown, now: now, &delivery)
             }
         }
         guard fault == nil else { return Stepped(reported: [], keepGoing: false, scrolled: scrolled) }
         var islands: [NuxieMachineShown: [NuxieMachineIslandRead]] = [:]
         for (shown, player) in players where settled[shown] != nil {
-            guard let read = await readIslands(of: shown, on: player, now: now, &delivery) else {
-                return Stepped(reported: [], keepGoing: false, scrolled: scrolled)
+            // Islands stay each presentation's own: the page's bottom entry,
+            // each row inside it, and each row still leaving it, all drawn
+            // by the page's player.
+            for member in drawn(in: shown) {
+                guard let read = await readIslands(of: member, in: shown, on: player, now: now, &delivery) else {
+                    return Stepped(reported: [], keepGoing: false, scrolled: scrolled)
+                }
+                if !read.isEmpty { islands[member] = read }
             }
-            if !read.isEmpty { islands[shown] = read }
         }
         return Stepped(reported: reported, keepGoing: keepGoing, scrolled: scrolled,
                        settled: Set(settled.filter(\.value).keys), islands: islands)
     }
 
-    /// The islands of the presentation `shown`, read after the last step of
-    /// its player in this frame, from that step, so they match what is
-    /// drawn: each island's addresses copied out of the session, then its
-    /// frame and clips, its field's look and the field's and placeholder's
-    /// text from the player. A presentation the session no longer shows has
-    /// none. None, with the edge stopped, when a read fails.
-    private func readIslands(of shown: NuxieMachineShown, on player: NuxieNativeRuntime, now: Int64,
-                             _ delivery: inout Delivery) async -> [NuxieMachineIslandRead]? {
-        guard showing().contains(where: { $0.shown == shown }) else { return [] }
+    /// The presentations the native page `page` draws: its bottom entry,
+    /// its rows, and the rows still leaving it.
+    private func drawn(in page: NuxieMachineShown) -> [NuxieMachineShown] {
+        guard let screen = screens.first(where: { $0.presented.shown == page }) else { return [] }
+        return [page] + screen.rows.map(\.shown) + (screen.step?.leaving ?? [])
+    }
+
+    /// The islands of the presentation `shown`, drawn in the native page
+    /// `page`, read after the last step of the page's player in this frame,
+    /// from that step, so they match what is drawn: each island's addresses
+    /// copied out of the session, then its frame and clips, its field's
+    /// look and the field's and placeholder's text from the player. A page
+    /// the session no longer shows has none, and so has a row the session
+    /// no longer knows. A row asleep beneath another reads as the session
+    /// gives it, not visible, and a leaving row keeps its islands until it
+    /// has left. None, with the edge stopped, when a read fails.
+    private func readIslands(of shown: NuxieMachineShown, in page: NuxieMachineShown, on player: NuxieNativeRuntime,
+                             now: Int64, _ delivery: inout Delivery) async -> [NuxieMachineIslandRead]? {
+        if shown == page {
+            guard showing().contains(where: { $0.shown == shown }) else { return [] }
+        }
         let held: [NuxieMachineIsland]
         do {
             let count = try session.islandCount(for: shown)
             held = try (0..<count).map { try session.island(at: $0, for: shown) }
+        } catch NuxieMachineError.unknownInstance where shown != page {
+            return []
         } catch {
             await refused(error, doing: "the islands of \(shown.instance)", now: now, &delivery)
             return nil
@@ -1863,6 +1988,315 @@ package actor NuxieMachineEdge {
         guard fault == nil, !closedScreen else { return }
         mailbox.append(Answer(call: call, reply: reply))
         askIfWaiting()
+    }
+
+    // MARK: Rows inside a page
+
+    /// A step playing inside a native page: a row arriving over the rows
+    /// beneath it, or the top row leaving to the row beneath. Each row's
+    /// own state machine plays its half on the phase written to it, and
+    /// says when the half is over (`nux_machine_scene_row_half`).
+    private struct RowStep {
+        /// The row whose half the step waits on: the arriving row forward,
+        /// the leaving top row back.
+        let waitsOn: NuxieMachineShown
+        /// The half that ends the step.
+        let half: NuxieMachineRowHalf
+        /// The row the engine's row step was begun on, and its key: the
+        /// arriving row forward, the row beneath back.
+        let keyed: NuxieMachineShown
+        let key: Data
+        /// The rows put to sleep once the step ends: the row that was on
+        /// top, and any other row that arrived beneath the arriving one.
+        /// None back.
+        let sleepers: [NuxieMachineShown]
+        /// The rows that left the page, top last, told left once the step
+        /// ends.
+        let leaving: [NuxieMachineShown]
+        /// The frame moment at which the watchdog ends the step.
+        var deadline: Int64
+    }
+
+    /// How long past a half's own length the watchdog waits, in
+    /// milliseconds.
+    private static let watchdogMargin: Int64 = 250
+
+    /// Follow the rows the session shows inside the native page `page`,
+    /// after a step of its player in a frame at `now`. The one place a
+    /// row's arrival or leaving begins and ends.
+    ///
+    /// While a step plays inside the page, its row's half is watched, and
+    /// the step ends once the row says the half is over or the watchdog
+    /// runs out; any change to the page's rows meanwhile waits in the
+    /// session until it has ended. So a row never goes from exiting
+    /// straight to entering: a row that left is told left at the end of its
+    /// own step and arrives in none, and a row shown again is a new row.
+    ///
+    /// Otherwise the session's rows are compared with the ones the edge
+    /// followed, by identity, from the bottom up. Rows the session shows
+    /// past those make a forward step in the style of the top one, which
+    /// begins once the round that mounts them has run (nothing is held for
+    /// the page); rows the edge followed past those, with none arriving,
+    /// make a back step in the style of the top one. Whether a step waits is
+    /// the session's answer to the arriving or leaving row's phase write
+    /// (`nux_machine_scene_row_phase`): a row that plays a fade waits on its
+    /// half, and one that plays none is one batch.
+    private func followRows(of page: NuxieMachineShown, now: Int64, _ delivery: inout Delivery) async {
+        guard fault == nil, let index = screens.firstIndex(where: { $0.presented.shown == page }),
+              let player = screens[index].player else { return }
+        let wanted = showing()
+        // A page an earlier round closed goes with the sync, its rows with it.
+        guard wanted.contains(where: { $0.shown == page }) else { return }
+        if let step = screens[index].step {
+            await watch(step, in: page, player: player, now: now, &delivery)
+            return
+        }
+        let rows = Self.rows(of: page, in: wanted)
+        let had = screens[index].rows
+        var keep = 0
+        while keep < had.count, keep < rows.count, had[keep].shown == rows[keep].shown { keep += 1 }
+        let leaving = had.dropFirst(keep).map(\.shown)
+        let arriving = rows.dropFirst(keep).map(\.shown)
+        guard let top = arriving.last ?? leaving.last else {
+            // The same rows: take what the session says of them now.
+            screens[index].rows = rows
+            return
+        }
+        if arriving.isEmpty {
+            await back(from: top, to: rows.last?.shown ?? page, leaving: leaving, in: page, rows: rows,
+                       player: player, now: now, &delivery)
+            return
+        }
+        let mounting: Bool
+        do {
+            mounting = try holdsWrites(page)
+        } catch {
+            await refused(error, doing: "whether the rows of \(page.instance) are mounted", now: now, &delivery)
+            return
+        }
+        // The round that mounts the arriving rows has not run: the page's
+        // next step runs it, and this is asked again after it.
+        guard !mounting else { return }
+        let sleepers = [had.last?.shown ?? page] + arriving.dropLast()
+        await forward(top, over: sleepers, leaving: leaving, in: page, rows: rows, player: player, now: now,
+                      &delivery)
+    }
+
+    /// A forward step inside the page `page`: the row `top` arrives over
+    /// `sleepers`, which sleep once it has, and `leaving` (a replaced row)
+    /// leaves when it ends. The arriving row's phase is written to entering
+    /// and a row step begun on it, and the page owes a step, which applies
+    /// the phase before the frame is drawn, so its first drawn frame is the
+    /// start of its fade. A row that plays no fade ends in the same batch.
+    private func forward(_ top: NuxieMachineShown, over sleepers: [NuxieMachineShown],
+                         leaving: [NuxieMachineShown], in page: NuxieMachineShown, rows: [NuxieMachinePresented],
+                         player: NuxieNativeRuntime, now: Int64, _ delivery: inout Delivery) async {
+        guard let key = await rowKey(of: top, now: now, &delivery),
+              let fades = await writePhase(.entering, of: top, now: now, &delivery),
+              await beginRow(on: top, key: key, player: player, &delivery) else { return }
+        var step = RowStep(waitsOn: top, half: .entered, keyed: top, key: key, sleepers: sleepers,
+                           leaving: leaving, deadline: now)
+        changeScreen(page) { screen in
+            screen.rows = rows
+            screen.undrawn = true
+        }
+        guard fades else {
+            await finish(step, in: page, begun: true, fades: false, watchdog: false, player: player, now: now,
+                         &delivery)
+            return
+        }
+        guard let fade = await rowFade(of: top, now: now, &delivery) else { return }
+        step.deadline = now + fade.enteringMilliseconds + Self.watchdogMargin
+        changeScreen(page) { $0.step = step }
+    }
+
+    /// A back step inside the page `page`: `leaving` leave it, `top` the
+    /// one on top, and `destination` is shown again. The destination is
+    /// woken, the top row's phase written to exiting and a row step begun
+    /// on the destination. A top row that plays no fade ends in the same
+    /// batch, with no step begun.
+    private func back(from top: NuxieMachineShown, to destination: NuxieMachineShown,
+                      leaving: [NuxieMachineShown], in page: NuxieMachineShown, rows: [NuxieMachinePresented],
+                      player: NuxieNativeRuntime, now: Int64, _ delivery: inout Delivery) async {
+        guard let list = await pageList(now: now, &delivery),
+              let key = await rowKey(of: destination, now: now, &delivery),
+              await sleep(destination, false, key: key, list: list, player: player, &delivery),
+              let fades = await writePhase(.exiting, of: top, now: now, &delivery) else { return }
+        var step = RowStep(waitsOn: top, half: .exited, keyed: destination, key: key, sleepers: [],
+                           leaving: leaving, deadline: now)
+        changeScreen(page) { screen in
+            screen.rows = rows
+            screen.undrawn = true
+        }
+        guard fades else {
+            await finish(step, in: page, begun: false, fades: false, watchdog: false, player: player, now: now,
+                         &delivery)
+            return
+        }
+        guard await beginRow(on: destination, key: key, player: player, &delivery),
+              let fade = await rowFade(of: top, now: now, &delivery) else { return }
+        step.deadline = now + fade.exitingMilliseconds + Self.watchdogMargin
+        changeScreen(page) { $0.step = step }
+    }
+
+    /// Watch the step playing inside the page `page` at the frame moment
+    /// `now`: it ends once its row says its half is over, or at its
+    /// deadline, whichever comes first.
+    private func watch(_ step: RowStep, in page: NuxieMachineShown, player: NuxieNativeRuntime, now: Int64,
+                       _ delivery: inout Delivery) async {
+        let half: NuxieMachineRowHalf?
+        do {
+            half = try session.rowHalf(for: step.waitsOn)
+        } catch {
+            await refused(error, doing: "the half of row \(step.waitsOn.instance)", now: now, &delivery)
+            return
+        }
+        let over = half == step.half
+        guard over || now >= step.deadline else { return }
+        await finish(step, in: page, begun: true, fades: true, watchdog: !over, player: player, now: now,
+                     &delivery)
+    }
+
+    /// End `step` inside the page `page`: an arriving row that fades is
+    /// written idle, the row step ends when one was begun, the rows beneath
+    /// an arrival sleep, and each row that left is told so. The page then
+    /// owes a step, which applies all of it before the frame is drawn.
+    private func finish(_ step: RowStep, in page: NuxieMachineShown, begun: Bool, fades: Bool, watchdog: Bool,
+                        player: NuxieNativeRuntime, now: Int64, _ delivery: inout Delivery) async {
+        changeScreen(page) { $0.step = nil }
+        if fades, step.half == .entered {
+            guard await writePhase(.idle, of: step.waitsOn, now: now, &delivery) != nil else { return }
+        }
+        if begun {
+            guard await endRow(on: step.keyed, key: step.key, watchdog: watchdog, player: player, &delivery)
+            else { return }
+        }
+        if !step.sleepers.isEmpty {
+            guard let list = await pageList(now: now, &delivery) else { return }
+            for sleeper in step.sleepers {
+                guard let key = await rowKey(of: sleeper, now: now, &delivery),
+                      await sleep(sleeper, true, key: key, list: list, player: player, &delivery) else { return }
+            }
+        }
+        for row in step.leaving {
+            guard await left(row, now: now, &delivery) else { return }
+        }
+        changeScreen(page) { $0.undrawn = true }
+    }
+
+    /// Change the Screen of the native page `page`, while the edge holds it.
+    private func changeScreen(_ page: NuxieMachineShown, _ change: (inout Screen) -> Void) {
+        guard let index = screens.firstIndex(where: { $0.presented.shown == page }) else { return }
+        change(&screens[index])
+    }
+
+    /// The key the row of `row` is mounted by in its page's list, as the
+    /// session gives it. None, with the edge stopped, when it refuses.
+    private func rowKey(of row: NuxieMachineShown, now: Int64, _ delivery: inout Delivery) async -> Data? {
+        do {
+            return try session.rowKey(for: row)
+        } catch {
+            await refused(error, doing: "the key of row \(row.instance)", now: now, &delivery)
+            return nil
+        }
+    }
+
+    /// The name of the page's keyed list, as the session gives it.
+    private func pageList(now: Int64, _ delivery: inout Delivery) async -> String? {
+        do {
+            return try session.pageList()
+        } catch {
+            await refused(error, doing: "the page's list", now: now, &delivery)
+            return nil
+        }
+    }
+
+    /// How long each half of the fade of `row` lasts.
+    private func rowFade(of row: NuxieMachineShown, now: Int64, _ delivery: inout Delivery) async
+        -> NuxieMachineRowFade? {
+        do {
+            return try session.rowFade(for: row)
+        } catch {
+            await refused(error, doing: "the fade of row \(row.instance)", now: now, &delivery)
+            return nil
+        }
+    }
+
+    /// Write `phase` for `row`: whether the session held it, which is
+    /// whether the row plays a fade and its step waits. None, with the edge
+    /// stopped, when the session refuses it.
+    private func writePhase(_ phase: NuxieMachineRowPhase, of row: NuxieMachineShown, now: Int64,
+                            _ delivery: inout Delivery) async -> Bool? {
+        do {
+            let held = try session.rowPhase(phase, for: row)
+            log.append(.rowPhase(row, phase, held: held))
+            return held
+        } catch {
+            await refused(error, doing: "the \(phase) phase of row \(row.instance)", now: now, &delivery)
+            return nil
+        }
+    }
+
+    /// Tell the session `row` has left its page. A row whose page is gone
+    /// answers that the session does not know it, which is no fault: the
+    /// page took it. False, with the edge stopped, for any other refusal.
+    private func left(_ row: NuxieMachineShown, now: Int64, _ delivery: inout Delivery) async -> Bool {
+        do {
+            try session.rowLeft(row)
+            log.append(.rowLeft(row))
+        } catch NuxieMachineError.unknownInstance {
+            return true
+        } catch {
+            await refused(error, doing: "that row \(row.instance) left", now: now, &delivery)
+            return false
+        }
+        return true
+    }
+
+    /// Begin a row step on `row`, mounted by `key`. False, with the edge
+    /// stopped, when the engine refuses it.
+    private func beginRow(on row: NuxieMachineShown, key: Data, player: NuxieNativeRuntime,
+                          _ delivery: inout Delivery) async -> Bool {
+        do {
+            try await player.stepBeginRow(incomingKey: key)
+        } catch {
+            fail(NuxieMachineEdgeFault(code: "engine.row-step",
+                detail: "begin the row step on \(row.instance): \(error)"), &delivery)
+            return false
+        }
+        log.append(.rowStepBegan(row))
+        return true
+    }
+
+    /// End the row step begun on `row`, mounted by `key`. False, with the
+    /// edge stopped, when the engine refuses it.
+    private func endRow(on row: NuxieMachineShown, key: Data, watchdog: Bool, player: NuxieNativeRuntime,
+                        _ delivery: inout Delivery) async -> Bool {
+        do {
+            try await player.stepEndRow(incomingKey: key)
+        } catch {
+            fail(NuxieMachineEdgeFault(code: "engine.row-step",
+                detail: "end the row step on \(row.instance): \(error)"), &delivery)
+            return false
+        }
+        log.append(.rowStepEnded(row, watchdog: watchdog))
+        return true
+    }
+
+    /// Put `row`, mounted by `key` in the page's list `list`, to sleep, or
+    /// wake it. False, with the edge stopped, when the engine refuses it.
+    private func sleep(_ row: NuxieMachineShown, _ asleep: Bool, key: Data, list: String,
+                       player: NuxieNativeRuntime, _ delivery: inout Delivery) async -> Bool {
+        do {
+            try await player.setKeyedRowCollapsed(list: list, key: key, collapsed: asleep)
+        } catch {
+            fail(NuxieMachineEdgeFault(code: "engine.row-step",
+                detail: "\(asleep ? "put row \(row.instance) to sleep" : "wake row \(row.instance)"): \(error)"),
+                &delivery)
+            return false
+        }
+        log.append(.rowAsleep(row, asleep))
+        return true
     }
 
     // MARK: The byte source
