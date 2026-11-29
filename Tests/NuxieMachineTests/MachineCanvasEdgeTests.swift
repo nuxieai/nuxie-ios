@@ -146,7 +146,8 @@ final class MachineCanvasEdgeTests: XCTestCase {
         let top = await run.edge.shown
         let shown = try XCTUnwrap(top, "nothing is presented")
         await run.edge.frame(on: shown, elapsedSeconds: CounterDriverEdgeTests.tick, now: run.advance())
-        let drawing = try XCTUnwrap(await run.edge.drawing(for: shown), "the edge draws nothing for what it shows")
+        let drawn = await run.edge.drawing(for: shown)
+        let drawing = try XCTUnwrap(drawn, "the edge draws nothing for what it shows")
         return (drawing.player, drawing.canvas)
     }
 
