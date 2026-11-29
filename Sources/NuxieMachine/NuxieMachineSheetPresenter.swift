@@ -94,11 +94,12 @@ package struct NuxieMachineSheetStatus: Equatable, Sendable {
 ///   inside a sheet can take both gestures: each reads its own answer, and
 ///   UIKit gives the touch to one of the two recognizers.
 /// - A link the person opened reaches the record as its address
-///   ([`navigate(to:)`]). While the record is open the presenter is the
-///   Experience on screen that takes addresses
-///   ([`ExperienceAddresses.onScreen`]): it fills that slot when the record
-///   opens and clears it when the record ends, and a freed presenter leaves
-///   it empty. Whether an address is taken is answered at once from the
+///   ([`navigate(to:)`]). While the record is open and the edge's last
+///   report shows a page, the presenter is the Experience on screen that
+///   takes addresses ([`ExperienceAddresses.onScreen`]): it fills that slot
+///   when a page is first shown and clears it when none is (the record
+///   waits for a wake or an answer) or the record ends, and a freed
+///   presenter leaves it empty. Whether an address is taken is answered at once from the
 ///   plan (`nux_machine_navigate_would`), and the address is then delivered
 ///   in the loop's lane, after every wake due by then. The answer can change
 ///   in between (the record ended): the delivery's answer is logged, and a
@@ -248,7 +249,10 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     /// sides, so the answer cannot be read from it at once. The answer
     /// depends on the plan alone, so this one gives the same. Compiled at
     /// the start beside the edge's own session, never when a link arrives.
+    // UNIV-7494 makes `nux_machine_navigate_would` take the plan, not a session.
     private var addressSession: NuxieMachineSession?
+    /// Whether the presenter last filled the slot ([`takesAddresses`]).
+    private var fillsSlot = false
 
     /// The machine's answer for each address the presenter delivered,
     /// oldest first, for checks.
@@ -440,7 +444,6 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
         guard case .open = state.record else { return }
         scheduled.loop = loop
         loop.start()
-        ExperienceAddresses.onScreen = self
     }
 
     // MARK: Events
@@ -486,18 +489,27 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
         loop?.screens = held.compactMap { controllers[$0] }
         let reached = state.reachable
         for (shown, controller) in controllers { controller.reachable = shown == reached }
-        // A record that is no longer open takes no address: the slot is
-        // cleared, unless another presenter has filled it since.
-        if !recordOpen, ExperienceAddresses.onScreen === self {
-            ExperienceAddresses.onScreen = nil
+        // The slot follows whether the presenter takes addresses: filled
+        // when it starts to, and cleared when it stops, unless another
+        // presenter has filled it since.
+        let takes = takesAddresses
+        if takes != fillsSlot {
+            fillsSlot = takes
+            if takes {
+                ExperienceAddresses.onScreen = self
+            } else if ExperienceAddresses.onScreen === self {
+                ExperienceAddresses.onScreen = nil
+            }
         }
         publish()
     }
 
-    /// Whether the record is open, as the state has it.
-    private var recordOpen: Bool {
-        if case .open = state.record { return true }
-        return false
+    /// Whether the presenter takes addresses: its record is open and the
+    /// edge's last report shows a page. An open record showing nothing (it
+    /// waits for a wake or an answer) takes none.
+    private var takesAddresses: Bool {
+        guard case .open = state.record else { return false }
+        return !state.wanted.isEmpty
     }
 
     private func perform(_ effect: NuxieMachineSheetState.Effect) {
@@ -737,8 +749,8 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
 
     /// A link the person opened, whose address is `address` (the path,
     /// then an optional `?query`, as written): whether the Experience takes
-    /// it. With no record open it is not taken, and the machine is not
-    /// asked. Otherwise the answer is read now from the plan
+    /// it. With no record open, or one that shows no page, it is not
+    /// taken, and the machine is not asked. Otherwise the answer is read now from the plan
     /// (`nux_machine_navigate_would`): the root hears `navigate`, and the
     /// address matches a route or the routes have a `notfound` row. The
     /// address is then delivered in the loop's lane, after every wake due
@@ -746,7 +758,7 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     /// from the one given here (the record ended in between), that is
     /// logged too. Nothing is kept for later.
     package func navigate(to address: String) -> Bool {
-        guard recordOpen, let loop, let addressSession else { return false }
+        guard takesAddresses, let loop, let addressSession else { return false }
         let would: Bool
         do {
             would = try addressSession.navigateWould(address)
