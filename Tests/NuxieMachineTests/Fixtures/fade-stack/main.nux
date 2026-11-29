@@ -1,0 +1,57 @@
+use Welcome, Goal, Note, Focus, Plans, Details from "pages"
+
+routes nav
+  welcome "/welcome"
+  goal "/goal"
+  note "/note"
+  focus "/focus"
+  plans "/plans"
+  details "/details"
+
+component Onboarding
+  entry opened
+    on event "onboarding_completed"
+    do open
+
+  action open
+    nav = push(nav, path("welcome"))
+
+  action to_goal
+    nav = push(nav, path("goal"))
+
+  action to_note
+    nav = push(nav, path("note"))
+
+  action to_focus
+    nav = push(nav, path("focus"))
+
+  action swap_to_focus
+    nav = replace(nav, path("focus"))
+
+  action start_over
+    nav = go(nav, path("welcome"))
+
+  action to_plans
+    nav = push(nav, path("plans"))
+
+  action to_details
+    nav = push(nav, path("details"))
+
+  action back_one
+    nav = back(nav)
+
+  view
+    for e in stack(nav) key=e.id
+      match e.name
+        case welcome
+          Welcome(next=to_goal, plans=to_plans)  presentation=cover
+        case goal
+          Goal(back=back_one, skip=to_note, swap=swap_to_focus)  presentation=fade
+        case note
+          Note(done=back_one, next=to_focus)  presentation=none
+        case focus
+          Focus(home=start_over)  presentation=fade
+        case plans
+          Plans(details=to_details, close=back_one)  presentation=sheet detent=fit-content swipe="close"
+        case details
+          Details(close=back_one)  presentation=fade

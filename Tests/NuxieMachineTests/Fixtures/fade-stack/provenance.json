@@ -1,0 +1,24 @@
+{
+  "note": "Scenario (a) of the motion plan for the Nux machine suite's rows drawn inside a page. welcome, the first page, a cover. goal, a fade row inside the cover's page, with its own Back; its Sleep better pushes note and its Focus at work replaces it with focus. note, a none row whose Done takes it away and whose Show me how pushes focus. focus, a fade row whose Start over goes back to welcome, taking every row above it at once. plans, a sheet that rests at fit-content, whose row says swipe=\"close\"; details, a fade row inside the sheet's page, taller than plans, with its own close. The event onboarding_completed opens welcome. Written for this suite. PENDING BUILDER STEP: set nuxieDevCommit to the nuxie-dev commit the NuxMachine library is built from, run nux check on this folder there, and refresh the hashes below if a file changed. The plan is the two program files; main.test.nux holds the folder's tests and is copied for provenance only, never handed to the session or compiled on the device.",
+  "plan": {
+    "root": "main",
+    "app": "app",
+    "experience": "fade-stack",
+    "version": 1
+  },
+  "nuxieDevCommit": "pending-builder",
+  "files": {
+    "main.nux": {
+      "sha256": "85da252dbbba7fef2f1139d43e32be13552aee305729d769390be041cead4a04",
+      "sizeBytes": 1343
+    },
+    "main.test.nux": {
+      "sha256": "cb40fc8eda7358443ca706cff93eaff49b1a395cca9a0b4785c0f9a2cc8cf63e",
+      "sizeBytes": 1255
+    },
+    "pages.nux": {
+      "sha256": "34a33075a84bd31c8b3447eb92e9acf4c0936664ea74950774fe04a91ada80ae",
+      "sizeBytes": 3415
+    }
+  }
+}

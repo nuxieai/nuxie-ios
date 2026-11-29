@@ -416,25 +416,57 @@ final class NuxieMachineSheetStateTests: XCTestCase {
         XCTAssertEqual(state.record, .ended)
     }
 
-    /// A row that says `fade`, `none` or `move` is still not presented: it
-    /// is a fault, alone or over a sheet, and what is up goes.
-    func testFadeNoneAndMoveStillFault() {
-        for how in [NuxieMachinePresentation.fade, .none, .move] {
-            var state = State()
-            _ = state.handle(.started)
-            let alone = NuxieMachinePresented(shown: paywall.shown, route: "paywall", presentation: how)
-            let effects = state.handle(shows([alone]))
-            guard case .faulted(let fault) = state.record else { return XCTFail("\(how): \(state.record)") }
-            XCTAssertEqual(fault.code, "edge.unsupported-presentation", "\(how)")
-            XCTAssertEqual(effects, [.schedule(nil), .stop(fault), .release], "\(how)")
+    /// A row that says `move` is not presented: it is a fault, alone or
+    /// over a sheet, and what is up goes.
+    func testMoveStillFaults() {
+        var state = State()
+        _ = state.handle(.started)
+        let alone = NuxieMachinePresented(shown: paywall.shown, route: "paywall", presentation: .move)
+        let effects = state.handle(shows([alone]))
+        guard case .faulted(let fault) = state.record else { return XCTFail("\(state.record)") }
+        XCTAssertEqual(fault.code, "edge.unsupported-presentation")
+        XCTAssertEqual(effects, [.schedule(nil), .stop(fault), .release])
 
-            var over = sheetUp()
-            let above = NuxieMachinePresented(shown: offer.shown, route: "offer", presentation: how)
-            let overEffects = over.handle(shows([paywall, above]))
-            guard case .faulted(let second) = over.record else { return XCTFail("\(how): \(over.record)") }
-            XCTAssertEqual(second.code, "edge.unsupported-presentation", "\(how)")
-            XCTAssertEqual(overEffects, [.schedule(nil), .stop(second), .dismiss(paywall.shown)], "\(how)")
+        var over = sheetUp()
+        let above = NuxieMachinePresented(shown: offer.shown, route: "offer", presentation: .move)
+        let overEffects = over.handle(shows([paywall, above]))
+        guard case .faulted(let second) = over.record else { return XCTFail("\(over.record)") }
+        XCTAssertEqual(second.code, "edge.unsupported-presentation")
+        XCTAssertEqual(overEffects, [.schedule(nil), .stop(second), .dismiss(paywall.shown)])
+    }
+
+    /// A `fade` or `none` row drawn inside the page beneath it is that
+    /// page's row, not a native presentation: it starts no segment, adds no
+    /// page to the segment it is drawn in, and opens no view controller.
+    /// Its arrival and its leaving change nothing UIKit holds.
+    func testARowDrawnInsideAPageIsNoSegmentAndNoPage() {
+        for how in [NuxieMachinePresentation.fade, .none] {
+            var state = sheetUp()
+            let row = NuxieMachinePresented(shown: offer.shown, route: "offer", presentation: how, page: paywall.shown)
+            XCTAssertEqual(state.handle(shows([paywall, row])), [], "\(how)")
+            XCTAssertEqual(state.segments, [State.Segment(pages: [paywall], phase: .up)], "\(how)")
+            XCTAssertEqual(state.reachable, paywall.shown, "\(how): the page is what a screen reader reaches")
+            XCTAssertEqual(state.handle(shows([paywall])), [], "\(how)")
+            XCTAssertEqual(state.segments, [State.Segment(pages: [paywall], phase: .up)], "\(how)")
+            XCTAssertEqual(state.record, .open(wakeAt: nil), "\(how)")
         }
+        let fade = NuxieMachinePresented(shown: NuxieMachineShown(journey: 1, instance: 7), route: "goal",
+                                         presentation: .fade, page: cover.shown)
+        let none = NuxieMachinePresented(shown: NuxieMachineShown(journey: 1, instance: 8), route: "note",
+                                         presentation: .none, page: sheet.shown)
+        XCTAssertEqual(State.cut([cover, fade, sheet, none]).map { $0.map(\.shown) },
+                       [[cover.shown], [sheet.shown]])
+    }
+
+    /// The first entry is a native page whatever its row says: one that
+    /// says `fade` is its own page, so it arrives as a cover does.
+    func testAFirstEntryThatSaysFadeArrivesAsItsOwnPage() {
+        var state = State()
+        _ = state.handle(.started)
+        let first = NuxieMachinePresented(shown: offer.shown, route: "offer", presentation: .fade)
+        XCTAssertEqual(state.handle(shows([first])), [.present([first], over: nil)])
+        XCTAssertEqual(state.handle(.presented(first.shown)), [])
+        XCTAssertEqual(state.segments, [State.Segment(pages: [first], phase: .up)])
     }
 
     // MARK: Several presentations
