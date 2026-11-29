@@ -171,7 +171,8 @@ package final class NuxieMachineIslandField: UITextField, UITextFieldDelegate {
 
     /// The keyboard for `kind`, and its Return key: Search for a search,
     /// Done for the rest. A phone number and a number have no Return key,
-    /// so they get a bar with Done above the keyboard.
+    /// so they get a bar with Done above the keyboard. A password never
+    /// capitalizes or corrects, on every iOS version, because this says so.
     private func keyboard(for kind: NuxieMachineFieldKind) {
         keyboardType = .default
         autocapitalizationType = .sentences
@@ -187,6 +188,8 @@ package final class NuxieMachineIslandField: UITextField, UITextFieldDelegate {
             autocapitalizationType = .none
             autocorrectionType = .no
         case .password:
+            autocapitalizationType = .none
+            autocorrectionType = .no
             textContentType = .password
         case .search:
             keyboardType = .webSearch
