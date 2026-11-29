@@ -701,9 +701,10 @@ package actor NuxieMachineEdge {
         /// to sleep or woken), so the frame steps it before it is drawn.
         var undrawn: Bool
         /// The rows drawn inside the page over its bottom entry, bottom
-        /// first, as the edge last followed them: a row is here from the
-        /// moment its step begins, and gone from the moment its leaving
-        /// begins.
+        /// first, as the edge last followed them: a row is here from its
+        /// first phase write, which releases its mount, and gone from the
+        /// moment its leaving begins. A row the session shows past these
+        /// waits, unmounted, until the step playing ends.
         var rows: [NuxieMachinePresented] = []
         /// The step playing inside the page, if one is.
         var step: RowStep?
@@ -1995,7 +1996,9 @@ package actor NuxieMachineEdge {
     /// A step playing inside a native page: a row arriving over the rows
     /// beneath it, or the top row leaving to the row beneath. Each row's
     /// own state machine plays its half on the phase written to it, and
-    /// says when the half is over (`nux_machine_scene_row_half`).
+    /// says when the half is over (`nux_machine_scene_row_half`). An
+    /// arrival's row step begins only once the round its first phase write
+    /// released has mounted it.
     private struct RowStep {
         /// The row whose half the step waits on: the arriving row forward,
         /// the leaving top row back.
@@ -2013,7 +2016,14 @@ package actor NuxieMachineEdge {
         /// The rows that left the page, top last, told left once the step
         /// ends.
         let leaving: [NuxieMachineShown]
-        /// The frame moment at which the watchdog ends the step.
+        /// Whether the phase write held a phase: the step waits on the half
+        /// when it did, and is one batch when it did not.
+        let fades: Bool
+        /// Whether the engine's row step has begun. An arrival waits for the
+        /// round that mounts its row first.
+        var begun: Bool
+        /// The frame moment at which the watchdog ends the step, once it has
+        /// begun.
         var deadline: Int64
     }
 
@@ -2032,13 +2042,17 @@ package actor NuxieMachineEdge {
     /// straight to entering: a row that left is told left at the end of its
     /// own step and arrives in none, and a row shown again is a new row.
     ///
+    /// A row presented meanwhile is not phased until the step has ended,
+    /// so it is not mounted or drawn before its own arrival begins; one
+    /// popped before then was never mounted, and the session forgets it
+    /// with no leaving.
+    ///
     /// Otherwise the session's rows are compared with the ones the edge
     /// followed, by identity, from the bottom up. Rows the session shows
-    /// past those make a forward step in the style of the top one, which
-    /// begins once the round that mounts them has run (nothing is held for
-    /// the page); rows the edge followed past those, with none arriving,
-    /// make a back step in the style of the top one. Whether a step waits is
-    /// the session's answer to the arriving or leaving row's phase write
+    /// past those make a forward step in the style of the top one; rows the
+    /// edge followed past those, with none arriving, make a back step in the
+    /// style of the top one. Whether a step waits is the session's answer to
+    /// the arriving or leaving row's phase write
     /// (`nux_machine_scene_row_phase`): a row that plays a fade waits on its
     /// half, and one that plays none is one batch.
     private func followRows(of page: NuxieMachineShown, now: Int64, _ delivery: inout Delivery) async {
@@ -2067,47 +2081,67 @@ package actor NuxieMachineEdge {
                        player: player, now: now, &delivery)
             return
         }
-        let mounting: Bool
-        do {
-            mounting = try holdsWrites(page)
-        } catch {
-            await refused(error, doing: "whether the rows of \(page.instance) are mounted", now: now, &delivery)
-            return
-        }
-        // The round that mounts the arriving rows has not run: the page's
-        // next step runs it, and this is asked again after it.
-        guard !mounting else { return }
         let sleepers = [had.last?.shown ?? page] + arriving.dropLast()
-        await forward(top, over: sleepers, leaving: leaving, in: page, rows: rows, player: player, now: now,
-                      &delivery)
+        await forward(top, over: sleepers, arrivingBeneath: Array(arriving.dropLast()), leaving: leaving,
+                      in: page, rows: rows, now: now, &delivery)
     }
 
     /// A forward step inside the page `page`: the row `top` arrives over
     /// `sleepers`, which sleep once it has, and `leaving` (a replaced row)
-    /// leaves when it ends. The arriving row's phase is written to entering
-    /// and a row step begun on it, and the page owes a step, which applies
-    /// the phase before the frame is drawn, so its first drawn frame is the
-    /// start of its fade. A row that plays no fade ends in the same batch.
+    /// leaves when it ends. Each row's first phase write releases its
+    /// mount: a row arriving beneath the top one, which sleeps at the end,
+    /// is written idle, and the arriving row entering. The page then holds
+    /// writes and owes a step, whose round mounts the rows, the arriving one
+    /// at the start of its fade; the row step begins once that round has
+    /// run ([`watch`]).
     private func forward(_ top: NuxieMachineShown, over sleepers: [NuxieMachineShown],
-                         leaving: [NuxieMachineShown], in page: NuxieMachineShown, rows: [NuxieMachinePresented],
-                         player: NuxieNativeRuntime, now: Int64, _ delivery: inout Delivery) async {
+                         arrivingBeneath: [NuxieMachineShown], leaving: [NuxieMachineShown],
+                         in page: NuxieMachineShown, rows: [NuxieMachinePresented], now: Int64,
+                         _ delivery: inout Delivery) async {
+        for row in arrivingBeneath {
+            guard await writePhase(.idle, of: row, now: now, &delivery) != nil else { return }
+        }
         guard let key = await rowKey(of: top, now: now, &delivery),
-              let fades = await writePhase(.entering, of: top, now: now, &delivery),
-              await beginRow(on: top, key: key, player: player, &delivery) else { return }
-        var step = RowStep(waitsOn: top, half: .entered, keyed: top, key: key, sleepers: sleepers,
-                           leaving: leaving, deadline: now)
+              let fades = await writePhase(.entering, of: top, now: now, &delivery) else { return }
+        let step = RowStep(waitsOn: top, half: .entered, keyed: top, key: key, sleepers: sleepers,
+                           leaving: leaving, fades: fades, begun: false, deadline: now)
         changeScreen(page) { screen in
             screen.rows = rows
+            screen.step = step
             screen.undrawn = true
         }
-        guard fades else {
+    }
+
+    /// Begin the row step of the arrival `step` inside the page `page`,
+    /// once the round its phase write released has run: nothing is held
+    /// for the page. Before that the engine refuses the key, which is not
+    /// mounted yet, so the page's next step runs the round and this is
+    /// asked again after it. A row that plays no fade ends in the same
+    /// batch; one that fades waits on its half from here.
+    private func mounted(_ step: RowStep, in page: NuxieMachineShown, player: NuxieNativeRuntime, now: Int64,
+                         _ delivery: inout Delivery) async {
+        let mounting: Bool
+        do {
+            mounting = try holdsWrites(page)
+        } catch {
+            await refused(error, doing: "whether row \(step.keyed.instance) is mounted", now: now, &delivery)
+            return
+        }
+        guard !mounting else { return }
+        guard await beginRow(on: step.keyed, key: step.key, player: player, &delivery) else { return }
+        guard step.fades else {
             await finish(step, in: page, begun: true, fades: false, watchdog: false, player: player, now: now,
                          &delivery)
             return
         }
-        guard let fade = await rowFade(of: top, now: now, &delivery) else { return }
-        step.deadline = now + fade.enteringMilliseconds + Self.watchdogMargin
-        changeScreen(page) { $0.step = step }
+        guard let fade = await rowFade(of: step.waitsOn, now: now, &delivery) else { return }
+        var begun = step
+        begun.begun = true
+        begun.deadline = now + fade.enteringMilliseconds + Self.watchdogMargin
+        changeScreen(page) { screen in
+            screen.step = begun
+            screen.undrawn = true
+        }
     }
 
     /// A back step inside the page `page`: `leaving` leave it, `top` the
@@ -2123,7 +2157,7 @@ package actor NuxieMachineEdge {
               await sleep(destination, false, key: key, list: list, player: player, &delivery),
               let fades = await writePhase(.exiting, of: top, now: now, &delivery) else { return }
         var step = RowStep(waitsOn: top, half: .exited, keyed: destination, key: key, sleepers: [],
-                           leaving: leaving, deadline: now)
+                           leaving: leaving, fades: fades, begun: true, deadline: now)
         changeScreen(page) { screen in
             screen.rows = rows
             screen.undrawn = true
@@ -2140,10 +2174,15 @@ package actor NuxieMachineEdge {
     }
 
     /// Watch the step playing inside the page `page` at the frame moment
-    /// `now`: it ends once its row says its half is over, or at its
-    /// deadline, whichever comes first.
+    /// `now`: an arrival whose row step has not begun begins it once its
+    /// row is mounted; otherwise the step ends once its row says its half is
+    /// over, or at its deadline, whichever comes first.
     private func watch(_ step: RowStep, in page: NuxieMachineShown, player: NuxieNativeRuntime, now: Int64,
                        _ delivery: inout Delivery) async {
+        guard step.begun else {
+            await mounted(step, in: page, player: player, now: now, &delivery)
+            return
+        }
         let half: NuxieMachineRowHalf?
         do {
             half = try session.rowHalf(for: step.waitsOn)

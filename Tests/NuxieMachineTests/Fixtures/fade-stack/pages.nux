@@ -2,6 +2,8 @@ component Welcome
   props
     next: action
     plans: action
+    quick: action
+    look: action
 
   view
     column padding=24 gap=16 background-color=#0d1214
@@ -12,6 +14,10 @@ component Welcome
         text "Continue" color=#eef3f1 font-size=16
       button padding=14 background-color=#232c30 press=plans id="plans"
         text "See plans" color=#eef3f1 font-size=16
+      button padding=14 background-color=#232c30 press=quick id="quick"
+        text "Quick start" color=#eef3f1 font-size=16
+      button padding=14 background-color=#232c30 press=look id="look"
+        text "Quick look" color=#eef3f1 font-size=16
 
 component Goal
   props

@@ -1,5 +1,7 @@
 use Welcome, Goal, Note, Focus, Plans, Details from "pages"
 
+event client onboarding_completed()
+
 routes nav
   welcome "/welcome"
   goal "/goal"
@@ -9,9 +11,17 @@ routes nav
   details "/details"
 
 component Onboarding
-  entry opened
-    on event "onboarding_completed"
-    do open
+  state noting = false
+  state unnoting = false
+
+  on onboarding_completed
+    open
+
+  task follow  when noting and here
+    after(60ms, show_note)
+
+  task unfollow  when unnoting and here
+    after(120ms, hide_note)
 
   action open
     nav = push(nav, path("welcome"))
@@ -21,6 +31,23 @@ component Onboarding
 
   action to_note
     nav = push(nav, path("note"))
+
+  action quick_start
+    nav = push(nav, path("goal"))
+    noting = true
+
+  action quick_look
+    nav = push(nav, path("goal"))
+    noting = true
+    unnoting = true
+
+  action show_note
+    nav = push(nav, path("note"))
+    noting = false
+
+  action hide_note
+    nav = back(nav)
+    unnoting = false
 
   action to_focus
     nav = push(nav, path("focus"))
@@ -44,7 +71,7 @@ component Onboarding
     for e in stack(nav) key=e.id
       match e.name
         case welcome
-          Welcome(next=to_goal, plans=to_plans)  presentation=cover
+          Welcome(next=to_goal, plans=to_plans, quick=quick_start, look=quick_look)  presentation=cover
         case goal
           Goal(back=back_one, skip=to_note, swap=swap_to_focus)  presentation=fade
         case note
