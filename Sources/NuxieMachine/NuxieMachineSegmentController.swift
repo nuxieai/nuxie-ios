@@ -102,6 +102,12 @@ package final class NuxieMachineSegmentController: UINavigationController {
     private var resolvedMaximum: CGFloat?
     /// The detents last handed to UIKit, in that order.
     private var appliedDetents: [NuxieMachineDetent]?
+    /// While the person types in a field of this sheet: the detent it
+    /// rested at before, and whether the person has moved it since.
+    private var typing: (before: UISheetPresentationController.Detent.Identifier?, moved: Bool)?
+    /// The restore after typing ends, waiting for the next turn of the main
+    /// queue, so moving from one field to the next is no end.
+    private var typingRestore: Task<Void, Never>?
     /// The navigation delegate and the pop recognizer's delegate: an object
     /// of its own, so nothing UIKit's navigation controller does for itself
     /// is overridden.
@@ -299,6 +305,63 @@ package final class NuxieMachineSegmentController: UINavigationController {
             modalReasons.insert(.loading)
         } else {
             modalReasons.remove(.loading)
+        }
+    }
+
+    // MARK: Typing
+
+    /// Focusing a field in a sheet raises the sheet to its tallest height.
+    /// It goes back when typing ends, unless the person moved it.
+    ///
+    /// A field of a page of this segment began editing: a sheet rises to
+    /// the tallest of its detents as UIKit holds them, and remembers where
+    /// it rested before, once for the whole spell of typing. A restore
+    /// still waiting is cancelled, so going from one field to the next
+    /// keeps the sheet up. A cover does nothing.
+    package func raiseForTyping() {
+        typingRestore?.cancel()
+        typingRestore = nil
+        guard isSheet, let sheet = sheetPresentationController else { return }
+        if typing == nil { typing = (sheet.selectedDetentIdentifier, false) }
+        guard typing?.moved == false else { return }
+        let tallest = appliedDetents?.last.map { Self.identifier(of: $0) } ?? .large
+        guard sheet.selectedDetentIdentifier != tallest else { return }
+        if sheet.containerView == nil {
+            sheet.selectedDetentIdentifier = tallest
+        } else {
+            sheet.animateChanges { sheet.selectedDetentIdentifier = tallest }
+        }
+    }
+
+    /// A field of a page of this segment ended editing: on the next turn of
+    /// the main queue, unless another field began meanwhile, the sheet goes
+    /// back to where it rested before typing, unless the person moved it.
+    package func typingEnded() {
+        guard typing != nil else { return }
+        typingRestore?.cancel()
+        typingRestore = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            self.typingRestore = nil
+            self.restoreAfterTyping()
+        }
+    }
+
+    /// The person moved the sheet to another height (UIKit says so only for
+    /// the person's own moves). While typing, that height stays when typing
+    /// ends.
+    package func personMovedTheSheet() {
+        typing?.moved = true
+    }
+
+    private func restoreAfterTyping() {
+        guard let spell = typing else { return }
+        typing = nil
+        guard !spell.moved, let sheet = sheetPresentationController,
+              sheet.selectedDetentIdentifier != spell.before else { return }
+        if sheet.containerView == nil {
+            sheet.selectedDetentIdentifier = spell.before
+        } else {
+            sheet.animateChanges { sheet.selectedDetentIdentifier = spell.before }
         }
     }
 
