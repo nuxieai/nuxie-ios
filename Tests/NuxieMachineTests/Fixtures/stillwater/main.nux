@@ -6,8 +6,6 @@ use Offer, Thanks from "screens"
 use Done from "done"
 
 component Stillwater
-  platforms ios android
-
   enum Headline calm sleep
 
   derive catalog = products(Plan,
