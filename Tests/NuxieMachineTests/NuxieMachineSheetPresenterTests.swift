@@ -617,7 +617,7 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
     func testAShownPageFillsTheSlotAndAnAddressNothingHearsIsNotTaken() async throws {
         let host = UIViewController()
         let window = Self.window(host)
-        let (presenter, edge, _) = try await startShowingTheClock(Self.presentsTwice, on: host)
+        let (presenter, edge, _) = try await startShowingTheClock(on: host)
         let slot = try XCTUnwrap(ExperienceAddresses.onScreen, "a shown page did not fill the slot")
         XCTAssertTrue(slot === presenter, "another Experience is in the slot")
 
@@ -638,17 +638,15 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
 
     /// An open record that shows no page takes no address: one that never
     /// showed one (it waits for its evening), and one whose page the
-    /// machine dismissed (it waits for the evening to show it again). The
+    /// machine dismissed at noon (it waits for the evening to end). The
     /// slot is empty, and the presenter answers false without asking.
     @MainActor
     func testAnOpenRecordShowingNoPageTakesNoAddress() async throws {
         // Never shown.
-        let plan = NuxieMachinePlanSource(
-            files: [NuxieMachineSourceFile(path: "main.nux", text: Self.waitsForTheEvening)],
-            assets: [], root: "main", app: "app", experience: "evening", version: 1)
         let quietHost = UIViewController()
         let waiting = NuxieMachineSheetPresenter(host: quietHost) { _ in }
-        await waiting.start(plan: plan, store: ProbeStore(), bytes: NoFolderFiles(), event: "go")
+        await waiting.start(plan: Self.waitsShowingNothing, store: ProbeStore(), bytes: NoFolderFiles(),
+                            event: "go")
         guard case .open = waiting.status.record else { return XCTFail("\(waiting.status)") }
         XCTAssertFalse(ExperienceAddresses.onScreen === waiting, "a record showing nothing filled the slot")
         try await expectNotAsked(waiting, "a record that never showed a page")
@@ -656,7 +654,7 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
         // Shown, then dismissed by the machine at noon.
         let host = UIViewController()
         let window = Self.window(host)
-        let (presenter, _, midnight) = try await startShowingTheClock(Self.presentsTwice, on: host)
+        let (presenter, _, midnight) = try await startShowingTheClock(on: host)
         XCTAssertTrue(ExperienceAddresses.onScreen === presenter, "the shown page did not fill the slot")
         Self.move(presenter, to: midnight + 12 * Self.hour + 60_000)
         try await waitUntil("the noon wake dismisses the page") {
@@ -675,10 +673,12 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
     func testAnEndedRecordClearsTheSlotAndTakesNoAddress() async throws {
         let host = UIViewController()
         let window = Self.window(host)
-        let (presenter, _, midnight) = try await startShowingTheClock(Self.endsAtTen, on: host)
+        let (presenter, _, midnight) = try await startShowingTheClock(on: host)
         XCTAssertTrue(ExperienceAddresses.onScreen === presenter, "the shown page did not fill the slot")
-        Self.move(presenter, to: midnight + 10 * Self.hour + 60_000)
-        try await waitUntil("the ten o'clock wake ends the record") { presenter.status.record == .ended }
+        Self.move(presenter, to: midnight + 12 * Self.hour + 60_000)
+        try await waitUntil("the noon wake dismisses the page") { presenter.wakesDelivered.count == 1 }
+        Self.move(presenter, to: midnight + 18 * Self.hour + 60_000)
+        try await waitUntil("the evening wake ends the record") { presenter.status.record == .ended }
         XCTAssertNil(ExperienceAddresses.onScreen, "the ended record left the slot filled")
         try await expectNotAsked(presenter, "an ended record")
         withExtendedLifetime(window) {}
@@ -690,7 +690,7 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
         let host = UIViewController()
         let window = Self.window(host)
         var presenter: NuxieMachineSheetPresenter?
-        presenter = try await startShowingTheClock(Self.presentsTwice, on: host).0
+        presenter = try await startShowingTheClock(on: host).0
         weak let heldPresenter = presenter
         XCTAssertTrue(ExperienceAddresses.onScreen === heldPresenter, "the shown page did not fill the slot")
 
@@ -702,19 +702,45 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
         withExtendedLifetime(window) {}
     }
 
-    /// A record that shows the clock as a cover and ends at the wake its
-    /// start asks for an hour later, at 10:00.
-    private static let endsAtTen = NuxieMachinePlanSource(
+    /// A record that waits for the evening and shows nothing, written in
+    /// the language of the staged compiler.
+    private static let waitsShowingNothing = NuxieMachinePlanSource(
+        files: [NuxieMachineSourceFile(path: "main.nux", text: """
+            event client go()
+
+            component App
+              state due = false
+
+              on go
+                arm
+
+              action arm
+                due = true
+
+              task later  when due
+                after(next 18:00, fire)
+
+              action fire
+                due = false
+
+            """)],
+        assets: [], root: "main", app: "app", experience: "evening", version: 1)
+
+    /// A record that shows the clock as a cover on `opened`, dismisses it
+    /// at the next 12:00 and stays open, and ends at the next 18:00.
+    private static let theClocksDay = NuxieMachinePlanSource(
         files: [
             NuxieMachineSourceFile(path: "main.nux", text: """
                 use Clock from "clock"
 
-                component Ends
-                  state up = false
+                event client opened()
 
-                  entry
-                    on event "opened"
-                    do start
+                component Day
+                  state up = false
+                  state later = false
+
+                  on opened
+                    start
 
                   routes
                     clock  Clock(close=close)  cover
@@ -723,12 +749,19 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
                     up = true
                     go(clock)
 
-                  task later  when up
-                    after(1h, finish)
+                  task noon  when up
+                    after(next 12:00, hide)
+
+                  action hide
+                    up = false
+                    later = true
+                    dismiss("hidden")
+
+                  task evening  when later
+                    after(next 18:00, finish)
 
                   action finish
-                    up = false
-                    dismiss("done")
+                    later = false
                     exit
 
                   action close
@@ -736,21 +769,31 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
                     exit
 
                 """),
-            presentsTwice.files[1],
-        ],
-        assets: [], root: "main", app: "app", experience: "ends", version: 1)
+            NuxieMachineSourceFile(path: "clock.nux", text: """
+                component Clock
+                  props
+                    close: action
 
-    /// A presenter whose record starts at 09:00 (UTC) today on its clock
-    /// with `plan`'s event `opened`, presents the clock as a cover over
-    /// `host`, which is in a window, and has had its first frame; its edge,
-    /// and today's midnight.
+                  view
+                    column
+                      text "The clock." id="line"
+                      button id="close" press=close
+                        text "Close"
+
+                """),
+        ],
+        assets: [], root: "main", app: "app", experience: "day", version: 1)
+
+    /// A presenter whose record ([`theClocksDay`]) starts at 09:00 (UTC)
+    /// today on its clock and presents the clock as a cover over `host`,
+    /// which is in a window; its edge, and today's midnight.
     @MainActor
-    private func startShowingTheClock(_ plan: NuxieMachinePlanSource, on host: UIViewController) async throws
+    private func startShowingTheClock(on host: UIViewController) async throws
         -> (NuxieMachineSheetPresenter, NuxieMachineEdge, Int64) {
         let presenter = NuxieMachineSheetPresenter(host: host) { _ in }
         let midnight = Self.wallNow() / Self.day * Self.day
         Self.move(presenter, to: midnight + 9 * Self.hour)
-        await presenter.start(plan: plan, store: ProbeStore(), bytes: NoFolderFiles(), event: "opened")
+        await presenter.start(plan: Self.theClocksDay, store: ProbeStore(), bytes: NoFolderFiles(), event: "opened")
         let edge = try XCTUnwrap(presenter.edge, "the record did not stay open: \(presenter.status)")
         try await waitUntil("the clock is presented") { host.presentedViewController != nil }
         let stack = await edge.stack
