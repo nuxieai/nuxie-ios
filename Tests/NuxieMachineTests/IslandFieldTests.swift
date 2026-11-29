@@ -1,0 +1,513 @@
+#if os(iOS) && !targetEnvironment(macCatalyst)
+import CoreGraphics
+import Foundation
+import UIKit
+import XCTest
+import NuxieMachine
+import NuxieRuntime
+
+/// The platform's field over an island: the look it takes, the limit it
+/// keeps, the edits it sends and the writes it takes from the Experience.
+///
+/// Most checks build the look by hand and hear the edits the field hands
+/// its Screen. The ones that say "the door" run `Fixtures/one-input` (one
+/// `input` with `maxlength=20`, whose `change` sets `name` and counts
+/// `edits`, and whose `submit` counts `sent`) through a Screen in a window,
+/// so each edit goes through the loop's lane to the edge.
+///
+/// With no app, UIKit dispatches no control actions, so a check that types
+/// does what UIKit does for a key or a paste: it asks the field's delegate,
+/// applies the edit when the delegate allows it, then tells the field its
+/// text changed ([`Typing`]).
+///
+/// Oracle: the field's rules as the build map writes them (S5, S6a, S6b),
+/// worked out by hand for each case.
+final class IslandFieldTests: XCTestCase {
+    // MARK: The look
+
+    /// The caret and the selection take the text's color, and the
+    /// placeholder its own, each from ARGB.
+    @MainActor
+    func test_caret_takes_the_input_text_color() throws {
+        let (field, _) = Self.field()
+        field.apply(look: Hand.look(color: 0xff33_6699, hasPlaceholder: true, placeholderColor: 0x5533_6699),
+                    placeholder: "Name", kind: .text, face: nil)
+        Self.assertColor(field.textColor, red: 0x33, green: 0x66, blue: 0x99, alpha: 0xff)
+        Self.assertColor(field.tintColor, red: 0x33, green: 0x66, blue: 0x99, alpha: 0xff)
+        let placeholder = try XCTUnwrap(field.attributedPlaceholder, "the placeholder is not shown")
+        XCTAssertEqual(placeholder.string, "Name")
+        let color = placeholder.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor
+        Self.assertColor(color, red: 0x33, green: 0x66, blue: 0x99, alpha: 0x55)
+    }
+
+    @MainActor
+    func test_the_look_sets_size_kerning_and_alignment() throws {
+        let (field, _) = Self.field()
+        field.apply(look: Hand.look(fontSize: 18, letterSpacing: 1.5, align: 2), placeholder: nil, kind: .text,
+                    face: nil)
+        XCTAssertEqual(try XCTUnwrap(field.font).pointSize, 18, accuracy: 0.001)
+        let kern = try XCTUnwrap(field.defaultTextAttributes[.kern] as? NSNumber, "no letter spacing")
+        XCTAssertEqual(kern.doubleValue, 1.5, accuracy: 0.001)
+        XCTAssertEqual(field.textAlignment, .center)
+    }
+
+    /// The face made from `views-font`'s font file draws the field when the
+    /// look names the file's first font.
+    @MainActor
+    func test_a_face_from_the_file_draws_the_field() throws {
+        let bytes = try Data(contentsOf: FontFolder.url().appendingPathComponent("assets/brand.ttf"))
+        let face = try XCTUnwrap(NuxieMachineFace(bytes), "brand.ttf holds no face")
+        let (field, _) = Self.field()
+        field.apply(look: Hand.look(fontAsset: 0, fontSize: 20), placeholder: nil, kind: .text, face: face.font)
+        let font = try XCTUnwrap(field.font)
+        XCTAssertEqual(font.fontName, try XCTUnwrap(face.font.postScriptName) as String)
+        XCTAssertEqual(font.pointSize, 20, accuracy: 0.001)
+    }
+
+    @MainActor
+    func test_password_input_is_secure() {
+        let (field, _) = Self.field(kind: .password)
+        field.apply(look: Hand.look(obscured: true), placeholder: nil, kind: .password, face: nil)
+        XCTAssertTrue(field.isSecureTextEntry)
+        XCTAssertEqual(field.textContentType, .password)
+    }
+
+    /// A disabled field, in a window, cannot take the keyboard.
+    @MainActor
+    func test_a_disabled_field_takes_no_focus() {
+        let (field, _) = Self.field()
+        let window = Self.window(holding: field)
+        defer { window.isHidden = true }
+        field.apply(look: Hand.look(disabled: true), placeholder: nil, kind: .text, face: nil)
+        XCTAssertFalse(field.isEnabled)
+        XCTAssertFalse(field.becomeFirstResponder())
+    }
+
+    // MARK: The limit
+
+    /// The limit counts UTF-16 code units: "😀" is two, "日" one.
+    ///
+    /// These hand rows are to be replaced by the rows of
+    /// tools/nuxie-editor/crates/nux-plan/tests/vectors/lengths.tsv in
+    /// nuxie-dev once UNIV-7392 (b) merges.
+    @MainActor
+    func test_the_limit_counts_utf16_code_units() async {
+        let rows: [(max: UInt32, start: String, insert: String, expected: String)] = [
+            (4, "ab", "😀", "ab😀"),
+            (3, "ab", "😀", "ab"),
+            (3, "ab", "日", "ab日"),
+        ]
+        for row in rows {
+            let (field, _) = Self.field(max: row.max, text: row.start)
+            Typing.type(row.insert, in: field)
+            XCTAssertEqual(field.text, row.expected, "max \(row.max), \(row.start) + \(row.insert)")
+            await field.editsDelivered()
+        }
+    }
+
+    /// An insert that would pass the limit keeps its longest part of whole
+    /// scalars that fits, and that part goes as one change.
+    @MainActor
+    func test_a_long_insert_is_cut_on_a_scalar_boundary() async {
+        let (accent, _) = Self.field(max: 3, text: "ab")
+        Typing.type("e\u{301}", in: accent)
+        XCTAssertEqual(accent.text, "abe")
+        await accent.editsDelivered()
+
+        let (paste, heard) = Self.field(max: 5, text: "abc")
+        Typing.type("defg", in: paste)
+        XCTAssertEqual(paste.text, "abcde")
+        await paste.editsDelivered()
+        XCTAssertEqual(heard.edits, [.change("abcde")])
+    }
+
+    @MainActor
+    func test_nothing_is_refused_while_composing() async throws {
+        let (field, _) = Self.field(max: 3, text: "ab")
+        let window = Self.window(holding: field)
+        defer { window.isHidden = true }
+        try Typing.focus(field)
+        try Typing.mark("かな", in: field)
+        XCTAssertEqual(field.text, "abかな")
+        XCTAssertNotNil(field.markedTextRange)
+        await field.editsDelivered()
+    }
+
+    /// Nothing the Experience writes is cut, and none of it is sent back.
+    @MainActor
+    func test_a_write_from_the_experience_is_not_cut() async {
+        let (field, heard) = Self.field(max: 3)
+        field.write("abcdef")
+        XCTAssertEqual(field.text, "abcdef")
+        await field.editsDelivered()
+        XCTAssertEqual(heard.edits, [])
+    }
+
+    /// A deletion from a text already past the limit makes it shorter, so
+    /// it is allowed.
+    @MainActor
+    func test_a_deletion_from_an_over_long_text_is_allowed() async {
+        let (field, _) = Self.field(max: 3, text: "abcdef")
+        Typing.type("", in: field, replacing: NSRange(location: 5, length: 1))
+        XCTAssertEqual(field.text, "abcde")
+        await field.editsDelivered()
+    }
+
+    /// A composition committed past the limit keeps what fits of what it
+    /// added, cut where a scalar ends: "かな" after "ab" with room for one
+    /// more unit keeps "か". The commit sends that text, once.
+    @MainActor
+    func test_an_over_long_commit_is_cut() async throws {
+        let (field, heard) = Self.field(max: 3, text: "ab")
+        let window = Self.window(holding: field)
+        defer { window.isHidden = true }
+        try Typing.focus(field)
+        try Typing.mark("かな", in: field)
+        await field.editsDelivered()
+        let before = heard.edits.count
+        Typing.commit(field)
+        XCTAssertEqual(field.text, "abか")
+        await field.editsDelivered()
+        XCTAssertEqual(Array(heard.edits.dropFirst(before)), [.change("abか")])
+    }
+
+    // MARK: Edits and writes, through the door
+
+    /// "hi" typed, then Return: the text, then the submit, reach the
+    /// Experience in that order, and the keyboard goes.
+    @MainActor
+    func test_return_sends_change_then_submit_and_lowers_the_keyboard() async throws {
+        let door = try await FieldDoor.open()
+        do {
+            let field = door.field
+            _ = field.becomeFirstResponder()
+            Typing.type("hi", in: field)
+            XCTAssertFalse(field.textFieldShouldReturn(field))
+            await field.editsDelivered()
+            let controls = await door.run.controls(on: door.shown)
+            XCTAssertEqual(controls, [.change, .submit])
+            let name = try await door.run.edge.slot("name")
+            XCTAssertEqual(name, .text("hi"))
+            let sent = try await door.run.edge.slot("sent")
+            XCTAssertEqual(sent, .number(1))
+            XCTAssertFalse(field.isFirstResponder)
+            try await door.close()
+        } catch {
+            try? await door.close()
+            throw error
+        }
+    }
+
+    /// While an edit waits for the lane, a frame's text, read before that
+    /// edit arrived, does not write over it.
+    @MainActor
+    func test_a_frame_does_not_write_over_an_edit_still_waiting() async throws {
+        let door = try await FieldDoor.open()
+        do {
+            let field = door.field
+            let gate = EditGate()
+            let loop = door.loop
+            let holding = Task { @MainActor in await loop.inLane { await gate.wait() } }
+            while !gate.entered { await Task.yield() }
+            Typing.type("ab", in: field)
+            XCTAssertEqual(field.editsWaiting, 1)
+            door.controller.placeFields([Hand.read(door.read.island, frame: door.read.frame, look: door.read.look,
+                                                   text: "a")])
+            XCTAssertEqual(field.text, "ab")
+            gate.release()
+            await holding.value
+            await field.editsDelivered()
+            try await door.close()
+        } catch {
+            try? await door.close()
+            throw error
+        }
+    }
+
+    /// A write of the text the field holds already changes nothing: not the
+    /// selection, not the undo history.
+    @MainActor
+    func test_an_equal_write_changes_nothing() throws {
+        let (field, _) = Self.field(text: "hello")
+        let window = Self.window(holding: field)
+        defer { window.isHidden = true }
+        try Typing.focus(field)
+        try Typing.select(1, 3, in: field)
+        let undo = try XCTUnwrap(field.undoManager, "the field has no undo manager")
+        undo.groupsByEvent = false
+        undo.beginUndoGrouping()
+        undo.registerUndo(withTarget: field) { _ in }
+        undo.endUndoGrouping()
+        XCTAssertTrue(undo.canUndo)
+        field.write("hello")
+        XCTAssertEqual(field.text, "hello")
+        XCTAssertEqual(Typing.selection(in: field)?.0, 1)
+        XCTAssertEqual(Typing.selection(in: field)?.1, 3)
+        XCTAssertTrue(undo.canUndo)
+    }
+
+    /// "hello world" becomes "hello there" by changing only "world": the
+    /// caret at 2, before the change, stays at 2.
+    @MainActor
+    func test_a_write_carries_the_selection() throws {
+        let (field, _) = Self.field(text: "hello world")
+        let window = Self.window(holding: field)
+        defer { window.isHidden = true }
+        try Typing.focus(field)
+        try Typing.select(2, 2, in: field)
+        field.write("hello there")
+        XCTAssertEqual(field.text, "hello there")
+        XCTAssertEqual(Typing.selection(in: field)?.0, 2)
+        XCTAssertEqual(Typing.selection(in: field)?.1, 2)
+    }
+
+    /// Text still being composed reaches the Experience as it stands.
+    @MainActor
+    func test_a_change_is_sent_while_text_is_marked() async throws {
+        let door = try await FieldDoor.open()
+        do {
+            let field = door.field
+            try Typing.focus(field)
+            try Typing.mark("か", in: field)
+            await field.editsDelivered()
+            let controls = await door.run.controls(on: door.shown)
+            XCTAssertEqual(controls, [.change])
+            let name = try await door.run.edge.slot("name")
+            XCTAssertEqual(name, .text("か"))
+            try await door.close()
+        } catch {
+            try? await door.close()
+            throw error
+        }
+    }
+
+    // MARK: The keyboard per kind
+
+    @MainActor
+    func test_number_keyboard_has_a_done_bar() throws {
+        let (field, _) = Self.field(kind: .number)
+        field.apply(look: Hand.look(), placeholder: nil, kind: .number, face: nil)
+        XCTAssertEqual(field.keyboardType, .decimalPad)
+        let bar = try XCTUnwrap(field.inputAccessoryView as? UIToolbar, "no bar above the keyboard")
+        XCTAssertEqual((bar.items ?? []).filter { $0.style == .done }.count, 1)
+    }
+
+    /// Each `type` of `input` gets the keyboard the build map's table gives
+    /// it, and Return reads Done for all but a search.
+    @MainActor
+    func test_each_kind_gets_its_keyboard() {
+        let rows: [(kind: NuxieMachineFieldKind, keyboard: UIKeyboardType, capitals: UITextAutocapitalizationType,
+                    correction: UITextAutocorrectionType, content: UITextContentType?, returnKey: UIReturnKeyType,
+                    doneBar: Bool)] = [
+            (.text, .default, .sentences, .default, nil, .done, false),
+            (.email, .emailAddress, .none, .no, nil, .done, false),
+            (.password, .default, .sentences, .default, .password, .done, false),
+            (.search, .webSearch, .sentences, .default, nil, .search, false),
+            (.tel, .phonePad, .sentences, .default, nil, .done, true),
+            (.url, .URL, .none, .default, nil, .done, false),
+            (.number, .decimalPad, .sentences, .default, nil, .done, true),
+        ]
+        for row in rows {
+            let (field, _) = Self.field(kind: row.kind)
+            field.apply(look: Hand.look(obscured: row.kind == .password), placeholder: nil, kind: row.kind,
+                        face: nil)
+            let named = "\(row.kind)"
+            XCTAssertEqual(field.keyboardType, row.keyboard, named)
+            XCTAssertEqual(field.autocapitalizationType, row.capitals, named)
+            XCTAssertEqual(field.autocorrectionType, row.correction, named)
+            XCTAssertEqual(field.textContentType, row.content, named)
+            XCTAssertEqual(field.returnKeyType, row.returnKey, named)
+            XCTAssertEqual(field.isSecureTextEntry, row.kind == .password, named)
+            XCTAssertEqual(field.inputAccessoryView is UIToolbar, row.doneBar, named)
+        }
+    }
+
+    // MARK: Helpers
+
+    /// A field over a hand-built island of `kind`, its look's limit `max`,
+    /// holding `text` as the Experience wrote it, and what it sends.
+    @MainActor
+    static func field(kind: NuxieMachineFieldKind = .text, max: UInt32 = 0,
+                      text: String = "") -> (NuxieMachineIslandField, EditRecord) {
+        let heard = EditRecord()
+        let field = NuxieMachineIslandField(island: Hand.island(kind: kind)) { edit, _ in
+            heard.edits.append(edit)
+        }
+        field.frame = CGRect(x: 20, y: 120, width: 256, height: 20)
+        field.apply(look: Hand.look(maxCharacters: max), placeholder: nil, kind: kind, face: nil)
+        if !text.isEmpty { field.write(text) }
+        return (field, heard)
+    }
+
+    /// A window at a phone's size with `view` in it.
+    @MainActor
+    static func window(holding view: UIView) -> UIWindow {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let root = UIViewController()
+        window.rootViewController = root
+        window.isHidden = false
+        root.view.addSubview(view)
+        window.layoutIfNeeded()
+        return window
+    }
+
+    static func assertColor(_ color: UIColor?, red: Int, green: Int, blue: Int, alpha: Int,
+                            file: StaticString = #filePath, line: UInt = #line) {
+        guard let color else { return XCTFail("no color", file: file, line: line) }
+        var (r, g, b, a): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+        XCTAssertTrue(color.getRed(&r, green: &g, blue: &b, alpha: &a), "\(color)", file: file, line: line)
+        for (got, want) in [(r, red), (g, green), (b, blue), (a, alpha)] {
+            XCTAssertEqual(got, CGFloat(want) / 255, accuracy: 0.001, "\(color)", file: file, line: line)
+        }
+    }
+}
+
+// MARK: - Shared helpers for the field suites
+
+/// The edits a hand-built field handed its Screen, in order.
+@MainActor
+final class EditRecord {
+    var edits: [NuxieMachineControl] = []
+}
+
+/// Holds the loop's lane until released, so an edit waits behind it.
+@MainActor
+final class EditGate {
+    private var waiting: CheckedContinuation<Void, Never>?
+    private var released = false
+    /// Whether the lane's holder has reached the gate.
+    private(set) var entered = false
+
+    func wait() async {
+        entered = true
+        guard !released else { return }
+        await withCheckedContinuation { waiting = $0 }
+    }
+
+    func release() {
+        released = true
+        waiting?.resume()
+        waiting = nil
+    }
+}
+
+/// What UIKit does for the person's keys, with no app to dispatch its
+/// control actions.
+@MainActor
+enum Typing {
+    /// A key or a paste of `string` over `range` (the end of the text when
+    /// none): the delegate is asked, the edit applied when it allows it,
+    /// and the field told its text changed.
+    static func type(_ string: String, in field: NuxieMachineIslandField, replacing range: NSRange? = nil) {
+        let current = (field.text ?? "") as NSString
+        let range = range ?? NSRange(location: current.length, length: 0)
+        guard field.textField(field, shouldChangeCharactersIn: range, replacementString: string) else { return }
+        field.text = current.replacingCharacters(in: range, with: string)
+        field.editingChanged()
+    }
+
+    /// The field takes the keyboard. It must, for marked text and the
+    /// selection to hold.
+    static func focus(_ field: NuxieMachineIslandField) throws {
+        _ = field.becomeFirstResponder()
+        guard field.isFirstResponder else { throw TypingFault("the field did not take the keyboard") }
+    }
+
+    /// An input method's marked text `string` at the caret, then the
+    /// change it makes.
+    static func mark(_ string: String, in field: NuxieMachineIslandField) throws {
+        field.setMarkedText(string, selectedRange: NSRange(location: (string as NSString).length, length: 0))
+        guard field.markedTextRange != nil else { throw TypingFault("the field holds no marked text") }
+        field.editingChanged()
+    }
+
+    /// The input method commits its marked text, then the change it makes.
+    static func commit(_ field: NuxieMachineIslandField) {
+        field.unmarkText()
+        field.editingChanged()
+    }
+
+    /// The selection from `start` to `end`, in UTF-16 code units.
+    static func select(_ start: Int, _ end: Int, in field: NuxieMachineIslandField) throws {
+        guard let from = field.position(from: field.beginningOfDocument, offset: start),
+              let to = field.position(from: field.beginningOfDocument, offset: end) else {
+            throw TypingFault("no position \(start) or \(end)")
+        }
+        field.selectedTextRange = field.textRange(from: from, to: to)
+        guard selection(in: field)?.0 == start, selection(in: field)?.1 == end else {
+            throw TypingFault("the field did not take the selection")
+        }
+    }
+
+    static func selection(in field: NuxieMachineIslandField) -> (Int, Int)? {
+        field.selectedTextRange.map {
+            (field.offset(from: field.beginningOfDocument, to: $0.start),
+             field.offset(from: field.beginningOfDocument, to: $0.end))
+        }
+    }
+}
+
+struct TypingFault: Error, CustomStringConvertible {
+    let description: String
+    init(_ description: String) { self.description = description }
+}
+
+/// `one-input`'s Screen in a window, with the environment saying the app
+/// places its own fields, its first frame run and its field placed. Each
+/// edit goes through the Screen's loop's lane to the edge.
+@MainActor
+final class FieldDoor {
+    let run: FieldRun
+    let loop: NuxieMachineScreenLoop
+    let controller: NuxieMachineScreenViewController
+    let window: UIWindow
+    let shown: NuxieMachineShown
+    /// The one input's island, as the first frame read it.
+    let read: NuxieMachineIslandRead
+    let field: NuxieMachineIslandField
+
+    private init(run: FieldRun, loop: NuxieMachineScreenLoop, controller: NuxieMachineScreenViewController,
+                 window: UIWindow, shown: NuxieMachineShown, read: NuxieMachineIslandRead,
+                 field: NuxieMachineIslandField) {
+        self.run = run
+        self.loop = loop
+        self.controller = controller
+        self.window = window
+        self.shown = shown
+        self.read = read
+        self.field = field
+    }
+
+    static func open() async throws -> FieldDoor {
+        let run = try FieldRun(folder: "one-input")
+        do {
+            let frame = try await run.begin(platformControls: true)
+            let shown = try await run.shown()
+            let presented = try await run.presented()
+            let read = try XCTUnwrap(frame.islands[shown]?.first, "the frame read no islands: \(frame.islands)")
+            let loop = NuxieMachineScreenLoop(edge: run.edge)
+            loop.clock = { run.advance() }
+            let controller = NuxieMachineScreenViewController(presenting: presented, loop: loop)
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+            window.rootViewController = controller
+            window.isHidden = false
+            controller.view.setNeedsLayout()
+            window.layoutIfNeeded()
+            controller.placeFields([read])
+            let field = try XCTUnwrap(controller.field(for: read.island.box), "no field over the island")
+            return FieldDoor(run: run, loop: loop, controller: controller, window: window, shown: shown,
+                             read: read, field: field)
+        } catch {
+            try? await run.close()
+            throw error
+        }
+    }
+
+    func close() async throws {
+        field.resignFirstResponder()
+        loop.stop()
+        window.isHidden = true
+        try await run.close()
+    }
+}
+#endif

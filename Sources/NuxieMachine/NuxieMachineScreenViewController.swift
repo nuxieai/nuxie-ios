@@ -54,10 +54,24 @@ package final class NuxieMachineScreenViewController: UIViewController {
     /// Covered, it drops what the screen reader asked of it and has not
     /// been sent ([`dropScreenReaderRequests`]): the reader's focus is on
     /// what covers it, and a held tap must not press a node under a sheet.
+    ///
+    /// Covered, the Screen's field gives up the keyboard. When the cover
+    /// goes, the field that had it takes it back, unless something else
+    /// took the focus.
     package var reachable = true {
         didSet {
             viewIfLoaded?.accessibilityElementsHidden = !reachable
             if !reachable { dropScreenReaderRequests() }
+            guard reachable != oldValue else { return }
+            if !reachable {
+                if let field = focusedField {
+                    coveredFocus = field
+                    field.resignFirstResponder()
+                }
+            } else if let field = coveredFocus {
+                coveredFocus = nil
+                refocus(field)
+            }
         }
     }
 
@@ -174,11 +188,30 @@ package final class NuxieMachineScreenViewController: UIViewController {
     private weak var loop: NuxieMachineScreenLoop?
     private let surface = NuxieMachineSurfaceView()
     private let container = UIView()
-    /// The Screen's lines and buttons, as its surface's accessibility
-    /// elements: the engine's semantic snapshot of each frame drawn, shown
-    /// the way every Screen the engine draws shows it.
+    /// The page as the person sees it: the surface, and the islands' fields
+    /// over it. The keyboard moves it ([`keyboardChanged(_:)`]).
+    private let content = UIView()
+    /// The platform's fields over the Screen's input islands, at the
+    /// surface's size.
+    private let islands: NuxieMachineIslandsView
+    /// The field over each island the last frame read, by its box.
+    private var fields: [NuxieNativeSceneObject: NuxieMachineIslandField] = [:]
+    /// Each island's frame as the last frame read it, by its box.
+    private var islandFrames: [NuxieNativeSceneObject: NuxieNativeIslandFrame] = [:]
+    /// The faces the presentation's fields draw with, by their place in the
+    /// records' assets. The loop sets them from the edge with the canvas.
+    fileprivate var faces: [UInt32: NuxieMachineFace] = [:]
+    /// The field that had the keyboard when the Screen was covered, until
+    /// the cover goes ([`reachable`]).
+    private weak var coveredFocus: NuxieMachineIslandField?
+    /// The Screen's lines and buttons, and its fields in their nodes'
+    /// places, as the page's accessibility elements: the engine's semantic
+    /// snapshot of each frame drawn, shown the way every Screen the engine
+    /// draws shows it. They are the page's, not the surface's, so the
+    /// fields over it are read once, in the one reading order, and move with
+    /// it.
     private lazy var semantics = ExperienceSemanticAccessibilityContainer(
-        view: surface, pageScrolled: { [weak self] argument in self?.pageScrolled(argument) })
+        view: content, pageScrolled: { [weak self] argument in self?.pageScrolled(argument) })
     /// The snapshot the elements show now; an activation acts on it only.
     private var latest: NuxieNativeSemanticCapture?
     /// Whether the surface's layer has been given the engine's Metal device,
@@ -210,6 +243,7 @@ package final class NuxieMachineScreenViewController: UIViewController {
         self.assets = assets
         self.recoveryDelay = recoveryDelay
         self.swipeBack = presented.swipeBack
+        self.islands = NuxieMachineIslandsView(shown: presented.shown)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -253,18 +287,36 @@ package final class NuxieMachineScreenViewController: UIViewController {
             loop?.requestFrame()
         }
         surface.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(surface)
+        content.translatesAutoresizingMaskIntoConstraints = false
+        islands.translatesAutoresizingMaskIntoConstraints = false
+        content.backgroundColor = .clear
+        content.addSubview(surface)
+        content.addSubview(islands)
+        container.addSubview(content)
         view = container
-        // The surface reaches every edge of what the Screen is presented
-        // in, a cover's screen or a sheet; its place is the safe-area insets
-        // that gives it.
+        // The page, and the surface in it, reach every edge of what the
+        // Screen is presented in, a cover's screen or a sheet; its place is
+        // the safe-area insets that gives it. The islands lie over the
+        // surface at its size.
         container.backgroundColor = .clear
         NSLayoutConstraint.activate([
-            surface.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            surface.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            surface.topAnchor.constraint(equalTo: container.topAnchor),
-            surface.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            content.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            content.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            content.topAnchor.constraint(equalTo: container.topAnchor),
+            content.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            surface.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            surface.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            surface.topAnchor.constraint(equalTo: content.topAnchor),
+            surface.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            islands.leadingAnchor.constraint(equalTo: surface.leadingAnchor),
+            islands.trailingAnchor.constraint(equalTo: surface.trailingAnchor),
+            islands.topAnchor.constraint(equalTo: surface.topAnchor),
+            islands.bottomAnchor.constraint(equalTo: surface.bottomAnchor),
         ])
+        for name in [UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardWillHideNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(keyboardChanged(_:)), name: name,
+                                                   object: nil)
+        }
         addShell()
         updateAccessibility()
     }
@@ -521,17 +573,25 @@ package final class NuxieMachineScreenViewController: UIViewController {
     /// The Screen is read again with every frame drawn: the frame's step
     /// settled every write the machine made, its settle passes included, so
     /// the snapshot taken with the frame is what the frame shows ([`show`]).
-    fileprivate func draw(_ runtime: NuxieNativeRuntime) async throws -> Bool {
+    /// The fields over its islands, read after the same step, are placed
+    /// with the frame, before the snapshot is shown, so the snapshot and the
+    /// fields are of one frame.
+    fileprivate func draw(_ runtime: NuxieNativeRuntime, islands reads: [NuxieMachineIslandRead]) async throws -> Bool {
         guard let size = sized else { return true }
         guard let drawable = surface.metalLayer.nextDrawable() else { return false }
         let completion = NuxieMachineFrameCompletion()
         let frame = try await runtime.renderFrame(
             layoutScaleFactor: size.scale, drawable: .available(NuxieNativeDrawable(drawable)),
-            clearColor: canvas, capturesSemantics: true, completion: { completion.fire() })
+            clearColor: canvas, capturesSemantics: true, islands: reads.map(\.island.box),
+            completion: { completion.fire() })
         await completion.wait()
         try Self.requireHealthy(frame.outcome, doing: "render")
         guard frame.outcome.disposition == .presented else { return false }
         framesDrawn += 1
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        placeFields(reads)
+        CATransaction.commit()
         drawnAt = size
         if shell != .none, assets == .ready { reveal() }
         updateAccessibility()
@@ -552,13 +612,23 @@ package final class NuxieMachineScreenViewController: UIViewController {
     /// longer has goes; one it still has is the same element, read anew.
     /// When elements appear, go or move, the reader is told the layout
     /// changed.
+    ///
+    /// Each island's field stands for the node its box owns in the capture
+    /// ([`NuxieNativeSemanticCapture.islandNodes`]), in that node's place,
+    /// and is named by the node's label.
     package func show(_ capture: NuxieNativeSemanticCapture) {
         latest = capture
         shownSinceFrame = true
         // A sheet's swipe asks the surface about the scroll regions of the
         // frame on screen ([`NuxieMachineSheetPan`]).
         surface.scrollRegions = capture.scrollRegions
-        semantics.update(capture: capture, nativeControls: [:], project: { [surface] node in
+        var controls: [UInt32: UIView] = [:]
+        for (box, node) in capture.islandNodes {
+            guard let field = fields[box] else { continue }
+            controls[node] = field
+            field.accessibilityLabel = capture.tree.nodes.first(where: { $0.id == node })?.label
+        }
+        semantics.update(capture: capture, nativeControls: controls, project: { [surface] node in
             Self.projection(for: node, on: surface.bounds)
         }, submit: { [weak self] captureID, nodeID, action in
             self?.activate(nodeID, in: captureID, action) ?? false
@@ -767,6 +837,144 @@ package final class NuxieMachineScreenViewController: UIViewController {
     /// the Screen can be stepped, a move of a `scroll` the screen reader
     /// asked for.
     package var hasInput: Bool { !pointers.isEmpty || semanticTap != nil || (hasSize && scrolling.wantsFrames) }
+
+    // MARK: The islands
+
+    /// Place the platform's field over each island `reads` holds, read
+    /// after the step this frame drew: a field for each new island, the
+    /// island's look and the Experience's text taken by each, and each
+    /// placed where the engine drew its box ([`NuxieMachineIslandsView.place(_:)`]).
+    /// A field whose island left the frame goes. The draw calls it with the
+    /// frame's islands.
+    package func placeFields(_ reads: [NuxieMachineIslandRead]) {
+        let boxes = Set(reads.map(\.island.box))
+        for box in Array(fields.keys) where !boxes.contains(box) { fields[box] = nil }
+        islandFrames = [:]
+        var placed: [(box: NuxieNativeSceneObject, field: UIView, frame: NuxieNativeIslandFrame)] = []
+        for read in reads {
+            let box = read.island.box
+            let field = fields[box] ?? makeField(for: read.island)
+            fields[box] = field
+            field.follow(read.island)
+            field.apply(look: read.look, placeholder: read.placeholder, kind: read.island.kind,
+                        face: faces[read.look.fontAsset]?.font)
+            field.write(read.text)
+            islandFrames[box] = read.frame
+            placed.append((box: box, field: field as UIView, frame: read.frame))
+        }
+        islands.place(placed)
+    }
+
+    /// The field over the island whose box is `box`, as the last frame
+    /// placed it. For checks.
+    package func field(for box: NuxieNativeSceneObject) -> NuxieMachineIslandField? {
+        fields[box]
+    }
+
+    /// A field for `island`, whose edits go to the Experience in the loop's
+    /// lane, and whose editing raises a sheet that holds the page.
+    private func makeField(for island: NuxieMachineIsland) -> NuxieMachineIslandField {
+        let field = NuxieMachineIslandField(island: island) { [weak self] edit, object in
+            await self?.deliver(edit, field: object)
+        }
+        field.onEditing = { [weak self] began in self?.editing(began) }
+        return field
+    }
+
+    /// Send `edit` of the engine's text input `object` to the edge, in the
+    /// loop's lane after everything asked of it before, at the loop's
+    /// clock. Each edit is its own call, so none is merged with another.
+    private func deliver(_ edit: NuxieMachineControl, field object: NuxieNativeSceneObject) async {
+        guard let loop else { return }
+        let edge = loop.edge
+        let shown = self.shown
+        await loop.inLane {
+            let now = loop.clock()
+            await edge.control(edit, field: object, on: shown, now: now)
+        }
+    }
+
+    /// The person began (`began`) or ended editing in a field of this page:
+    /// the sheet that holds it rises to its tallest height, and goes back
+    /// once typing ends ([`NuxieMachineSegmentController.raiseForTyping()`]).
+    private func editing(_ began: Bool) {
+        guard let segment = navigationController as? NuxieMachineSegmentController else { return }
+        if began { segment.raiseForTyping() } else { segment.typingEnded() }
+    }
+
+    /// The field of this Screen that has the keyboard, if one has.
+    private var focusedField: NuxieMachineIslandField? {
+        fields.values.first(where: { $0.isFirstResponder })
+    }
+
+    /// The cover went: `field` takes the keyboard back, if its island is
+    /// still in the last frame, drawn and placeable, and nothing in the
+    /// window has the focus.
+    private func refocus(_ field: NuxieMachineIslandField) {
+        let box = field.island.box
+        guard fields[box] === field, let frame = islandFrames[box], frame.visible, frame.placeable,
+              let window = container.window, Self.firstResponder(in: window) == nil else { return }
+        field.becomeFirstResponder()
+    }
+
+    /// The view in `view`'s tree that is first responder, if one is.
+    private static func firstResponder(in view: UIView) -> UIView? {
+        if view.isFirstResponder { return view }
+        for subview in view.subviews {
+            if let found = firstResponder(in: subview) { return found }
+        }
+        return nil
+    }
+
+    // MARK: The keyboard
+
+    /// While the keyboard is up, the page moves so the focused field sits
+    /// 12 points above it, in time with the keyboard.
+    ///
+    /// The page moves up by the focused field's lowest point, with the
+    /// page where it rests, plus 12, less the keyboard's top in the
+    /// Screen's view, and never down ([`rise(of:in:keyboardTop:)`]). When
+    /// the keyboard goes, or leaves the Screen's view, or no field of this
+    /// Screen has it, the page comes back to where it rests.
+    @objc private func keyboardChanged(_ notification: Notification) {
+        let info = notification.userInfo ?? [:]
+        let duration = (info[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue ?? 0
+        let curve = (info[UIResponder.keyboardAnimationCurveUserInfoKey] as? NSNumber)?.uintValue
+            ?? UInt(UIView.AnimationCurve.easeInOut.rawValue)
+        var rise: CGFloat = 0
+        if notification.name != UIResponder.keyboardWillHideNotification,
+           let end = (info[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue,
+           let field = focusedField {
+            let keyboard: CGRect
+            if let screen = container.window?.windowScene?.screen {
+                keyboard = container.convert(end, from: screen.coordinateSpace)
+            } else {
+                keyboard = container.convert(end, from: nil as UIView?)
+            }
+            if keyboard.intersects(container.bounds) {
+                rise = Self.rise(of: field, in: content, keyboardTop: keyboard.minY)
+            }
+        }
+        let moved = rise == 0 ? CGAffineTransform.identity : CGAffineTransform(translationX: 0, y: -rise)
+        guard content.transform != moved else { return }
+        UIView.animate(withDuration: duration, delay: 0,
+                       options: [UIView.AnimationOptions(rawValue: curve << 16), .beginFromCurrentState],
+                       animations: { self.content.transform = moved })
+    }
+
+    /// How far the page rises for the keyboard with its top at
+    /// `keyboardTop`: `max(0, bottom + 12 - keyboardTop)`, where `bottom` is
+    /// the greatest y of `field`'s four corners in `content`, the page, with
+    /// no rise applied.
+    package static func rise(of field: UIView, in content: UIView, keyboardTop: CGFloat) -> CGFloat {
+        let box = field.bounds
+        let corners = [
+            CGPoint(x: box.minX, y: box.minY), CGPoint(x: box.maxX, y: box.minY),
+            CGPoint(x: box.maxX, y: box.maxY), CGPoint(x: box.minX, y: box.maxY),
+        ]
+        let bottom = corners.map { field.convert($0, to: content).y }.max() ?? 0
+        return max(0, bottom + 12 - keyboardTop)
+    }
 
     private func updateAccessibility() {
         container.accessibilityValue = framesDrawn > 0 ? "\(statusText) Frames drawn: \(framesDrawn)." : "loading"
@@ -1018,6 +1226,7 @@ package final class NuxieMachineScreenLoop {
                 guard let drawing = await edge.drawing(for: screen.shown) else { continue }
                 let runtime = drawing.player
                 screen.canvas = drawing.canvas
+                screen.faces = drawing.faces
                 try await screen.applySize(runtime)
                 stepped.append((screen, runtime))
             }
@@ -1030,7 +1239,7 @@ package final class NuxieMachineScreenLoop {
                 // only the Screen the frame sized and stepped is drawn.
                 let after = await edge.screen(for: screen.shown)
                 if let after, after === runtime {
-                    let drawn = try await screen.draw(after)
+                    let drawn = try await screen.draw(after, islands: frame.islands[screen.shown] ?? [])
                     if !drawn { frameRequested = true }
                 } else if after != nil {
                     frameRequested = true
