@@ -57,7 +57,9 @@ package final class NuxieMachineScreenViewController: UIViewController {
     ///
     /// Covered, the Screen's field gives up the keyboard. When the cover
     /// goes, the field that had it takes it back, unless something else
-    /// took the focus.
+    /// took the focus: once the cover's transition has ended, when one is
+    /// running, since a cover over the whole screen has the Screen out of
+    /// its window until then; at once otherwise.
     package var reachable = true {
         didSet {
             viewIfLoaded?.accessibilityElementsHidden = !reachable
@@ -70,7 +72,7 @@ package final class NuxieMachineScreenViewController: UIViewController {
                 }
             } else if let field = coveredFocus {
                 coveredFocus = nil
-                refocus(field)
+                refocusOnceUncovered(field)
             }
         }
     }
@@ -905,6 +907,42 @@ package final class NuxieMachineScreenViewController: UIViewController {
     /// The field of this Screen that has the keyboard, if one has.
     private var focusedField: NuxieMachineIslandField? {
         fields.values.first(where: { $0.isFirstResponder })
+    }
+
+    /// The cover went: `field` takes the keyboard back when the cover's
+    /// transition ends, if one is running, or at once. When the transition
+    /// is cancelled (a swipe down let go, the sheet staying), or the Screen
+    /// is covered again by then, the field waits for the cover to go.
+    private func refocusOnceUncovered(_ field: NuxieMachineIslandField) {
+        guard let transition = runningTransition,
+              transition.animate(alongsideTransition: nil, completion: { [weak self, weak field] context in
+                  let cancelled = context.isCancelled
+                  MainActor.assumeIsolated {
+                      guard let self, let field else { return }
+                      if self.reachable, !cancelled {
+                          self.refocus(field)
+                      } else if self.coveredFocus == nil {
+                          self.coveredFocus = field
+                      }
+                  }
+              })
+        else {
+            refocus(field)
+            return
+        }
+    }
+
+    /// The transition running for this Screen or what presents it, or for
+    /// what is presented over it: a cover arriving or leaving.
+    private var runningTransition: UIViewControllerTransitionCoordinator? {
+        var controller: UIViewController? = self
+        while let current = controller {
+            if let running = current.transitionCoordinator ?? current.presentedViewController?.transitionCoordinator {
+                return running
+            }
+            controller = current.parent
+        }
+        return nil
     }
 
     /// The cover went: `field` takes the keyboard back, if its island is
