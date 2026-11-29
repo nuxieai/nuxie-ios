@@ -1,5 +1,6 @@
 test "the offer waits for her to come back"
   given customer.plan = "free"
+  given headline = calm
   clock to 09:00
   event onboarding_completed
   expect text "title" == "Ten quiet minutes,\nevery day."
@@ -15,6 +16,7 @@ test "the offer waits for her to come back"
 
 test "an offer nobody came back for is given up"
   given customer.plan = "free"
+  given headline = calm
   clock to 09:00
   event onboarding_completed
   tap "close"
@@ -26,6 +28,7 @@ test "an offer nobody came back for is given up"
 
 test "she already paid on her tablet"
   given customer.plan = "free"
+  given headline = calm
   given owns[annual] = true
   event onboarding_completed
   expect route thanks
@@ -33,6 +36,7 @@ test "she already paid on her tablet"
 
 test "she buys the plan chosen when the paywall opens"
   given customer.plan = "free"
+  given headline = calm
   event onboarding_completed
   expect sent exposed name="headline"
   expect state plan == annual
@@ -45,6 +49,7 @@ test "she buys the plan chosen when the paywall opens"
 
 test "a purchase that does not go through says so"
   given customer.plan = "free"
+  given headline = calm
   event onboarding_completed
   expect missing "error"
   tap "buy"
@@ -55,6 +60,7 @@ test "a purchase that does not go through says so"
 
 test "a busy buy button takes no press"
   given customer.plan = "free"
+  given headline = calm
   event onboarding_completed
   tap "buy"
   expect called purchase product=catalog[annual]
@@ -63,6 +69,7 @@ test "a busy buy button takes no press"
 
 test "the trial's terms open and close"
   given customer.plan = "free"
+  given headline = calm
   event onboarding_completed
   expect missing "terms"
   tap "details"
@@ -72,6 +79,7 @@ test "the trial's terms open and close"
 
 test "the evening offer joins the plans while she looks"
   given customer.plan = "free"
+  given headline = calm
   clock to 17:00
   event onboarding_completed
   expect text "buy" == "Continue"
@@ -84,6 +92,7 @@ test "the evening offer joins the plans while she looks"
 
 test "the evening offer leaves when it ends"
   given customer.plan = "free"
+  given headline = calm
   clock to 17:00
   event onboarding_completed
   clock to 18:00
@@ -95,6 +104,7 @@ test "the evening offer leaves when it ends"
 
 test "an offer missed while she was away is skipped"
   given customer.plan = "free"
+  given headline = calm
   clock to 17:00
   event onboarding_completed
   app closes
@@ -107,6 +117,7 @@ test "an offer missed while she was away is skipped"
 
 test "an offer she comes back to in time leaves at 20:00"
   given customer.plan = "free"
+  given headline = calm
   clock to 17:00
   event onboarding_completed
   app closes
@@ -121,6 +132,7 @@ test "an offer she comes back to in time leaves at 20:00"
 
 test "a paywall first opened after 18:00 has no offer tonight"
   given customer.plan = "free"
+  given headline = calm
   clock to 19:00
   event onboarding_completed
   clock to 20:00
