@@ -10,14 +10,14 @@ import NuxieRuntime
 /// Oracle: the header's rule. An address is taken only when the root hears
 /// `navigate` (it has an `on navigate` line) and the address matches a
 /// route's path or the routes have a `notfound` row, and the delivery takes
-/// it only while a record is open. `Fixtures/router-push` has routes
-/// (`/home`, `/plans` and the rest) and no `on navigate` line, so no
-/// address is taken: not one of its own routes' paths, not one that matches
-/// none. One not taken delivers nothing and leaves the rows as they were.
+/// it only while a record is open. [`routed`] has routes (`/home`,
+/// `/plans`) and no `on navigate` line, so no address is taken: not one of
+/// its own routes' paths, not one that matches none. One not taken delivers
+/// nothing and leaves the rows as they were.
 final class NavigateEdgeTests: XCTestCase {
     private static let hour: Int64 = 3_600_000
 
-    /// Addresses that match a route of router-push, one that matches none,
+    /// Addresses that match a route of [`routed`], one that matches none,
     /// one with a query, and the empty one.
     private static let addresses = ["/plans", "/home", "/nowhere", "/plans?code=FRIEND", "/", ""]
 
@@ -30,7 +30,7 @@ final class NavigateEdgeTests: XCTestCase {
         for address in Self.addresses {
             XCTAssertFalse(try session.navigateWould(address), "taken before a record: \(address)")
         }
-        _ = try session.start(event: "onboarding_completed", now: 9 * Self.hour)
+        _ = try session.start(event: "opened", now: 9 * Self.hour)
         XCTAssertTrue(try session.recordOpen())
         for address in Self.addresses {
             XCTAssertFalse(try session.navigateWould(address), "taken with a record open: \(address)")
@@ -45,7 +45,7 @@ final class NavigateEdgeTests: XCTestCase {
         XCTAssertEqual(unopened.taken, false, "taken with no record")
         XCTAssertEqual(unopened.rows, [])
 
-        let started = try session.start(event: "onboarding_completed", now: 9 * Self.hour)
+        let started = try session.start(event: "opened", now: 9 * Self.hour)
         XCTAssertFalse(started.isEmpty, "the start left no rows")
         let shown = try session.presented()
         for (step, address) in Self.addresses.enumerated() {
@@ -78,9 +78,9 @@ final class NavigateEdgeTests: XCTestCase {
     /// nothing, and what is shown stays.
     func testTheEdgeDeliversAnAddressNothingHearsAndTellsTheOwnerNothing() async throws {
         let owner = NavigateOwner()
-        let edge = try NuxieMachineEdge(plan: Self.routerPush(), store: NuxieMachineStandInStore(),
+        let edge = try NuxieMachineEdge(plan: Self.routed, store: NuxieMachineStandInStore(),
                                         bytes: NoFolderFiles(), onReport: { owner.heard($0) })
-        await edge.start(event: "onboarding_completed", now: 9 * Self.hour)
+        await edge.start(event: "opened", now: 9 * Self.hour)
         let stack = await edge.stack
         XCTAssertEqual(stack.map(\.route), ["home"], "the start opens home")
         let heard = owner.reports.count
@@ -127,15 +127,20 @@ final class NavigateEdgeTests: XCTestCase {
     /// for, an hour later.
     private static let endsAtTen = NuxieMachinePlanSource(
         files: [NuxieMachineSourceFile(path: "main.nux", text: """
+            event client go()
+
             component App
               state due = false
-              entry
-                on event "go"
-                do arm
+
+              on go
+                arm
+
               action arm
                 due = true
+
               task later  when due
                 after(1h, finish)
+
               action finish
                 due = false
                 exit
@@ -143,25 +148,51 @@ final class NavigateEdgeTests: XCTestCase {
             """)],
         assets: [], root: "main", app: "app", experience: "ends", version: 1)
 
-    private static func session(plan: NuxieMachinePlanSource? = nil) throws -> NuxieMachineSession {
-        let plan = try plan ?? routerPush()
-        return try NuxieMachineSession(
+    /// A router with two routes and their paths, `/home` and `/plans`, and
+    /// no `on navigate` line. The event `opened` pushes home.
+    private static let routed = NuxieMachinePlanSource(
+        files: [NuxieMachineSourceFile(path: "main.nux", text: """
+            event client opened()
+
+            routes nav
+              home "/home"
+              plans "/plans"
+
+            component Pages
+              on opened
+                open
+
+              action open
+                nav = push(nav, path("home"))
+
+              action close
+                exit
+
+              view
+                for e in stack(nav) key=e.id
+                  match e.name
+                    case home
+                      Page(close=close)
+                    case plans
+                      Page(close=close)
+
+            component Page
+              props
+                close: action
+
+              view
+                column
+                  text "A page" id="line"
+                  button id="close" press=close
+                    text "Close"
+
+            """)],
+        assets: [], root: "main", app: "app", experience: "routed", version: 1)
+
+    private static func session(plan: NuxieMachinePlanSource = routed) throws -> NuxieMachineSession {
+        try NuxieMachineSession(
             files: plan.files.map { ($0.path, $0.text) }, assets: plan.assets, drawings: plan.drawings,
             root: plan.root, app: plan.app, experience: plan.experience, version: plan.version)
-    }
-
-    /// `Fixtures/router-push`'s two program files.
-    private static func routerPush() throws -> NuxieMachinePlanSource {
-        func text(_ name: String) throws -> String {
-            let url = try XCTUnwrap(Bundle(for: NavigateOwner.self).url(
-                forResource: name, withExtension: "nux", subdirectory: "router-push"),
-                "the test bundle carries router-push/\(name).nux")
-            return try String(contentsOf: url, encoding: .utf8)
-        }
-        return NuxieMachinePlanSource(
-            files: [NuxieMachineSourceFile(path: "main.nux", text: try text("main")),
-                    NuxieMachineSourceFile(path: "pages.nux", text: try text("pages"))],
-            assets: [], root: "main", app: "app", experience: "router-push", version: 1)
     }
 }
 
