@@ -172,18 +172,23 @@ package struct NuxieNativeSemanticCapture: Sendable {
     /// The scroll viewports the frame drew that a drag on this player would
     /// reach, in tree order, so a region's parent always comes before it.
     package let scrollRegions: [NuxieNativeScrollRegion]
+    /// The node each island's box owns in this capture, so the platform
+    /// field takes that node's place in the one reading order.
+    package let islandNodes: [NuxieNativeSceneObject: UInt32]
 
     package init(id: UUID, tree: NuxieNativeSemanticTree,
         fieldsByTextRun: [String: NuxieNativeSemanticNode],
         nativeInputs: [String: [NuxieNativeInputOccurrence]] = [:],
         containsNativeObscuredValue: Bool = false,
-        scrollRegions: [NuxieNativeScrollRegion] = []) {
+        scrollRegions: [NuxieNativeScrollRegion] = [],
+        islandNodes: [NuxieNativeSceneObject: UInt32] = [:]) {
         self.id = id
         self.tree = tree
         self.fieldsByTextRun = fieldsByTextRun
         self.nativeInputs = nativeInputs
         self.containsNativeObscuredValue = containsNativeObscuredValue
         self.scrollRegions = scrollRegions
+        self.islandNodes = islandNodes
     }
 }
 
