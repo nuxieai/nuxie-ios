@@ -1439,6 +1439,28 @@ package actor NuxieNativeRuntime {
         try await executor.call { try state.player.stepEnd(incomingScreen: incomingScreen, stepName: stepName) }
     }
 
+    /// Begin the nameless step whose arriving end is the row of the page's
+    /// keyed list mounted by `incomingKey`. The step holds that row until
+    /// `stepEndRow(incomingKey:)` ends it.
+    package func stepBeginRow(incomingKey: Data) async throws {
+        let state = try requireState()
+        try await executor.call { try state.player.stepBeginRow(incomingKey: incomingKey) }
+    }
+
+    /// End the step `stepBeginRow(incomingKey:)` began on the same key.
+    package func stepEndRow(incomingKey: Data) async throws {
+        let state = try requireState()
+        try await executor.call { try state.player.stepEndRow(incomingKey: incomingKey) }
+    }
+
+    /// Put the row of the page's keyed list `list` mounted by `key` to
+    /// sleep, or wake it. A sleeping row keeps its playback, state and
+    /// place.
+    package func setKeyedRowCollapsed(list: String, key: Data, collapsed: Bool) async throws {
+        let state = try requireState()
+        try await executor.call { try state.player.setKeyedRowCollapsed(list: list, key: key, collapsed: collapsed) }
+    }
+
     package func setRowCollapsed(list: String, index: Int, collapsed: Bool,
                                  rowReference: NuxieNativeViewModelReference? = nil) async throws {
         if let rowReference { try checkRowWrite([rowReference.rawValue]) }
@@ -3485,6 +3507,25 @@ private final class NuxieNativePlayerHandle: @unchecked Sendable {
         }, operation: "end page step")
     }
 
+    func stepBeginRow(incomingKey: Data) throws {
+        let player = try owned.require()
+        try requireOK(withByteView(incomingKey) { nux_player_step_begin_row(player, $0) },
+                      operation: "begin row step")
+    }
+
+    func stepEndRow(incomingKey: Data) throws {
+        let player = try owned.require()
+        try requireOK(withByteView(incomingKey) { nux_player_step_end_row(player, $0) },
+                      operation: "end row step")
+    }
+
+    func setKeyedRowCollapsed(list: String, key: Data, collapsed: Bool) throws {
+        let player = try owned.require()
+        try requireOK(withStringView(list) { name in
+            withByteView(key) { nux_player_set_keyed_row_collapsed(player, name, $0, collapsed ? 1 : 0) }
+        }, operation: "collapse keyed page row")
+    }
+
     func setRowCollapsed(list: String, index: UInt32, collapsed: Bool) throws {
         let player = try owned.require()
         try requireOK(withStringView(list) {
@@ -4437,6 +4478,18 @@ private func withStringView<T>(
     try value.utf8CString.withUnsafeBufferPointer { buffer in
         let count = max(0, buffer.count - 1)
         return try operation(NuxStringView(data: buffer.baseAddress, len: count))
+    }
+}
+
+/// `value`'s bytes as a byte view for the length of `operation`. Empty
+/// bytes are a null pointer with no length.
+private func withByteView<T>(
+    _ value: Data,
+    _ operation: (NuxByteView) throws -> T
+) rethrows -> T {
+    guard !value.isEmpty else { return try operation(NuxByteView(data: nil, len: 0)) }
+    return try value.withUnsafeBytes { raw in
+        try operation(NuxByteView(data: raw.bindMemory(to: UInt8.self).baseAddress, len: raw.count))
     }
 }
 

@@ -227,12 +227,13 @@ package final class NuxieMachineSession {
     }
 
     /// What is shown: the record's presented stack, bottom first, each
-    /// with its identity, its route and how it is presented, and what each
-    /// swipe a host lets a person make on it would do now: down on a sheet,
-    /// and back from the edge on a page shown as a push (every push but the
-    /// first entry, which arrives as a cover). Empty before
-    /// the first start, once the record has ended, and once a fault has
-    /// ended the session.
+    /// with its identity, its route, how it is presented and the native
+    /// page it is drawn in, and what each swipe a host lets a person make
+    /// on it would do now: down on a sheet, and back from the edge on a
+    /// page shown as a push (every push but the first entry, which arrives
+    /// as a cover). A row drawn inside the page beneath it has no detents
+    /// and no swipe of its own. Empty before the first start, once the
+    /// record has ended, and once a fault has ended the session.
     package func presented() throws -> [NuxieMachinePresented] {
         var count = 0
         try NuxieMachineError.check(nux_machine_presented_count(handle, &count))
@@ -246,13 +247,17 @@ package final class NuxieMachineSession {
             // The route is copied before the next call lends anything else.
             let name = NuxieMachineStrings.copy(route) ?? ""
             let how = NuxieMachinePresentation(rawValue: presentation) ?? .unknown
+            let shown = NuxieMachineShown(journey: journey, instance: instance)
+            let page = try nativePage(for: shown)
+            let bottom = page == shown
             return NuxieMachinePresented(
-                shown: NuxieMachineShown(journey: journey, instance: instance),
+                shown: shown,
                 route: name,
                 presentation: how,
-                detents: try detents(at: index),
-                swipeDown: how == .sheet ? try swipeWould(at: index, .down) : nil,
-                swipeBack: how == .push && index > 0 ? try swipeWould(at: index, .back) : nil)
+                detents: bottom ? try detents(at: index) : [],
+                swipeDown: bottom && how == .sheet ? try swipeWould(at: index, .down) : nil,
+                swipeBack: bottom && how == .push && index > 0 ? try swipeWould(at: index, .back) : nil,
+                page: page)
         }
     }
 
@@ -380,9 +385,10 @@ package final class NuxieMachineSession {
         try NuxieMachineError.check(nux_machine_set_now(handle, now))
     }
 
-    /// A driver for the presentation `shown`, whose rounds write through
-    /// the engine's eleven functions `writers`. One per player, and a new
-    /// one for each presentation.
+    /// A driver for the native page whose bottom entry is `shown`, whose
+    /// rounds write through the engine's eleven functions `writers`. One per
+    /// player, and a new one for each native page; the page's rows are
+    /// driven by it too. Throws `inAPage` for a row.
     package func sceneDriver(for shown: NuxieMachineShown, writers: NuxieNativeSceneWriterFunctions) throws
         -> NuxieNativePlayerDriver
     {
@@ -415,6 +421,96 @@ package final class NuxieMachineSession {
         calls.set_row_input_number = unsafeBitCast(
             writers.setRowInputNumber, to: type(of: calls.set_row_input_number))
         return calls
+    }
+
+    // MARK: Rows inside a page
+
+    /// The native page the presentation `shown` is drawn in, by its bottom
+    /// entry: `shown` itself for a page's own bottom entry, and for a row
+    /// that has left, the page it left. Throws `unknownInstance` for a
+    /// presentation neither shown nor leaving a page still shown.
+    package func nativePage(for shown: NuxieMachineShown) throws -> NuxieMachineShown {
+        var bottom: UInt64 = 0
+        try NuxieMachineError.check(nux_machine_scene_native_page(handle, shown.journey, shown.instance, &bottom))
+        return NuxieMachineShown(journey: shown.journey, instance: bottom)
+    }
+
+    /// The key the row of the presentation `shown` is mounted by in the
+    /// page's keyed list, as the engine's row step and keyed collapse take
+    /// it. The bytes are the session's; a host compares them only for
+    /// equality.
+    package func rowKey(for shown: NuxieMachineShown) throws -> Data {
+        var buffer = [UInt8](repeating: 0, count: 32)
+        var length = 0
+        let first = buffer.withUnsafeMutableBufferPointer { out in
+            nux_machine_scene_row_key(handle, shown.journey, shown.instance, out.baseAddress, out.count, &length)
+        }
+        if first == NuxieMachineStatus.ok { return Data(buffer[0..<min(length, buffer.count)]) }
+        guard first == NuxieMachineStatus.outOfRange else {
+            try NuxieMachineError.check(first)
+            return Data()
+        }
+        // The key is longer than the first guess: ask again at its length.
+        buffer = [UInt8](repeating: 0, count: length)
+        try NuxieMachineError.check(buffer.withUnsafeMutableBufferPointer { out in
+            nux_machine_scene_row_key(handle, shown.journey, shown.instance, out.baseAddress, out.count, &length)
+        })
+        return Data(buffer[0..<min(length, buffer.count)])
+    }
+
+    /// The name of the page's keyed list, the list the engine's keyed
+    /// collapse takes. Throws `noArtboard` when no view is drawn.
+    package func pageList() throws -> String {
+        var name = NuxMachineStr(ptr: nil, len: 0)
+        try NuxieMachineError.check(nux_machine_scene_page_list(handle, &name))
+        return NuxieMachineStrings.copy(name) ?? ""
+    }
+
+    /// Hold `phase` for the row of the presentation `shown`, applied in its
+    /// page's next round, and clear the half it last said had ended.
+    /// Allowed for a row that has left. Whether anything was held: false
+    /// for a row that plays no fade and for a page's own bottom entry,
+    /// which is the one answer a host waits on.
+    package func rowPhase(_ phase: NuxieMachineRowPhase, for shown: NuxieMachineShown) throws -> Bool {
+        var held = false
+        try NuxieMachineError.check(
+            nux_machine_scene_row_phase(handle, shown.journey, shown.instance, phase.carried, &held))
+        return held
+    }
+
+    /// The half of its step the row of the presentation `shown` said had
+    /// ended since its phase was last written, or none.
+    package func rowHalf(for shown: NuxieMachineShown) throws -> NuxieMachineRowHalf? {
+        var done = false
+        var half: UInt32 = 0
+        try NuxieMachineError.check(nux_machine_scene_row_half(handle, shown.journey, shown.instance, &done, &half))
+        guard done else { return nil }
+        switch half {
+        case NuxieMachineStatus.halfEntered: return .entered
+        case NuxieMachineStatus.halfExited: return .exited
+        default: throw NuxieMachineError.unknownAnswer(half)
+        }
+    }
+
+    /// Whether the row of the presentation `shown` plays a fade, and how
+    /// long each half lasts: the longest a host waits on a half before its
+    /// watchdog ends it, with its margin added by the host.
+    package func rowFade(for shown: NuxieMachineShown) throws -> NuxieMachineRowFade {
+        var fades = false
+        var entering: UInt32 = 0
+        var exiting: UInt32 = 0
+        try NuxieMachineError.check(
+            nux_machine_scene_row_fade(handle, shown.journey, shown.instance, &fades, &entering, &exiting))
+        return NuxieMachineRowFade(fades: fades, enteringMilliseconds: Int64(entering),
+                                   exitingMilliseconds: Int64(exiting))
+    }
+
+    /// Say the row of the presentation `shown`, popped from a page still
+    /// shown, has left it: the page's next round removes its row, and the
+    /// session forgets it. Throws `unknownInstance` for a presentation
+    /// still shown, or one that left no page still shown.
+    package func rowLeft(_ shown: NuxieMachineShown) throws {
+        try NuxieMachineError.check(nux_machine_scene_row_left(handle, shown.journey, shown.instance))
     }
 
     // MARK: Islands
@@ -682,6 +778,32 @@ package enum NuxieMachineFailureCode: String, Sendable {
 package enum NuxieMachinePresentation: UInt32, Sendable {
     case push = 0, sheet = 1, cover = 2, fade = 3, none = 4, move = 5
     case unknown = 0xFFFF_FFFF
+}
+
+/// A row's phase in a step inside its page, which the row's own state
+/// machine plays: arriving, at rest, or leaving.
+package enum NuxieMachineRowPhase: Sendable {
+    case idle, entering, exiting
+
+    fileprivate var carried: UInt32 {
+        switch self {
+        case .idle: NuxieMachineStatus.phaseIdle
+        case .entering: NuxieMachineStatus.phaseEntering
+        case .exiting: NuxieMachineStatus.phaseExiting
+        }
+    }
+}
+
+/// The half of a row's step its state machine said had ended.
+package enum NuxieMachineRowHalf: Equatable, Sendable {
+    case entered, exited
+}
+
+/// Whether a row plays a fade, and how long each of its halves lasts.
+package struct NuxieMachineRowFade: Equatable, Sendable {
+    package let fades: Bool
+    package let enteringMilliseconds: Int64
+    package let exitingMilliseconds: Int64
 }
 
 /// A height a sheet may rest at, as its row of the router's table writes
@@ -1102,8 +1224,12 @@ package enum NuxieMachineError: Error, Equatable, Sendable {
     /// A status this module does not know: the header grew.
     case unknownStatus(UInt32)
     /// An answer this module does not know (a detent's kind, what a swipe
-    /// does, or the kind of an asset of the records): the header grew.
+    /// does, the kind of an asset of the records, or a row's half): the
+    /// header grew.
     case unknownAnswer(UInt32)
+    /// The presentation is a row drawn inside the page beneath it: ask for
+    /// its page's bottom entry.
+    case inAPage
 
     /// The header's name for the status, as a fault code reads it.
     package var code: String {
@@ -1137,6 +1263,7 @@ package enum NuxieMachineError: Error, Equatable, Sendable {
         case .islandDoesNotFit: "island_does_not_fit"
         case .unknownStatus(let status): "status_\(status)"
         case .unknownAnswer(let answer): "answer_\(answer)"
+        case .inAPage: "in_a_page"
         }
     }
 
@@ -1174,6 +1301,7 @@ package enum NuxieMachineError: Error, Equatable, Sendable {
         UInt32(NUX_MACHINE_CONTROL_DOES_NOT_FIT): .controlDoesNotFit,
         UInt32(NUX_MACHINE_NOT_AN_ISLAND): .notAnIsland,
         UInt32(NUX_MACHINE_ISLAND_DOES_NOT_FIT): .islandDoesNotFit,
+        UInt32(NUX_MACHINE_IN_A_PAGE): .inAPage,
     ]
 }
 
@@ -1201,6 +1329,12 @@ private enum NuxieMachineStatus {
     static let assetOther = UInt32(NUX_MACHINE_ASSET_OTHER)
     static let assetPlatformFont = UInt32(NUX_MACHINE_ASSET_PLATFORM_FONT)
     static let assetPlatformFontItalic = UInt32(NUX_MACHINE_ASSET_PLATFORM_FONT_ITALIC)
+    static let outOfRange = UInt32(NUX_MACHINE_OUT_OF_RANGE)
+    static let phaseIdle = UInt32(NUX_MACHINE_PHASE_IDLE)
+    static let phaseEntering = UInt32(NUX_MACHINE_PHASE_ENTERING)
+    static let phaseExiting = UInt32(NUX_MACHINE_PHASE_EXITING)
+    static let halfEntered = UInt32(NUX_MACHINE_HALF_ENTERED)
+    static let halfExited = UInt32(NUX_MACHINE_HALF_EXITED)
 }
 
 /// Strings across the interface: lent in for the length of one call, copied
