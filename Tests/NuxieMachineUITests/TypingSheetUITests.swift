@@ -22,8 +22,11 @@ import XCTest
 /// - the "Low" field reaches past the sheet's edge at 320 points, and is
 ///   cut there (A14).
 ///
-/// Where the sheet is comes from the host's `nuxie-machine-segment` line.
-/// Screenshots are kept.
+/// Where the sheet is, and the detent UIKit has it at, come from the
+/// host's `nuxie-machine-segment` line. The detent says which height the
+/// sheet rests at; the frame only compares one height with another, since
+/// UIKit draws a sheet below large differently by version (on iOS 27 it
+/// floats, 8 points in and scaled down). Screenshots are kept.
 final class TypingSheetUITests: XCTestCase {
     override func setUp() {
         super.setUp()
@@ -42,7 +45,7 @@ final class TypingSheetUITests: XCTestCase {
         waitUntil("Code did not take the focus") { self.isFocused(code) }
         let raised = try settledSheet(app)
         keep("s9-1-raised", app)
-        XCTAssertLessThan(raised.minY, app.frame.height / 4, "focus did not raise the sheet to large: \(raised)")
+        XCTAssertEqual(try detent(app).identifier, Self.large, "focus did not raise the sheet to large: \(raised)")
         XCTAssertGreaterThan(raised.height, resting.height + 100, "focus did not raise the sheet: it rested at "
                              + "\(resting) and is at \(raised)")
 
@@ -50,6 +53,7 @@ final class TypingSheetUITests: XCTestCase {
         waitUntil("the keyboard did not go down") { !app.keyboards.firstMatch.exists }
         let back = try settledSheet(app)
         keep("s9-2-back", app)
+        XCTAssertEqual(try detent(app).identifier, Self.at320, "the sheet did not come back to 320 points: \(back)")
         XCTAssertEqual(back.minY, resting.minY, accuracy: 0.5, "the sheet did not come back: it rested at "
                        + "\(resting) and is at \(back)")
         XCTAssertEqual(back.height, resting.height, accuracy: 0.5, "the sheet did not come back: it rested at "
@@ -67,7 +71,7 @@ final class TypingSheetUITests: XCTestCase {
         code.tap()
         waitForKeyboard(app)
         let raised = try settledSheet(app)
-        XCTAssertLessThan(raised.minY, app.frame.height / 4, "focus did not raise the sheet to large: \(raised)")
+        XCTAssertEqual(try detent(app).identifier, Self.large, "focus did not raise the sheet to large: \(raised)")
 
         // The sheet shows no grabber, so the drag starts on the sheet's top
         // band, right of the field, and ends with the sheet's top at the
@@ -76,15 +80,18 @@ final class TypingSheetUITests: XCTestCase {
         drag(app, from: from, to: CGPoint(x: from.x, y: app.frame.height / 2 + 12))
         let moved = try settledSheet(app)
         keep("s9-3-dragged", app)
-        XCTAssertGreaterThan(moved.minY, app.frame.height / 4, "the drag did not take the sheet down from large: "
-                             + "\(moved)")
+        XCTAssertEqual(try detent(app).identifier, Self.medium, "the drag did not take the sheet to medium: "
+                       + "\(moved)")
         XCTAssertGreaterThan(moved.height, resting.height + 20, "the drag took the sheet to 320 points, not "
                              + "medium: it rested at \(resting) and is at \(moved)")
 
-        try done(app)
+        // On iOS 27 dragging the sheet ends typing and the keyboard goes
+        // with it; before, typing goes on until Done.
+        if app.keyboards.firstMatch.exists { try done(app) }
         waitUntil("the keyboard did not go down") { !app.keyboards.firstMatch.exists }
         let after = try settledSheet(app)
         keep("s9-4-stayed", app)
+        XCTAssertEqual(try detent(app).identifier, Self.medium, "the sheet did not stay at medium: \(after)")
         XCTAssertEqual(after.minY, moved.minY, accuracy: 0.5, "the sheet did not stay where it was put: it was "
                        + "dragged to \(moved) and is at \(after)")
         XCTAssertEqual(after.height, moved.height, accuracy: 0.5, "the sheet did not stay where it was put: it "
@@ -159,15 +166,43 @@ final class TypingSheetUITests: XCTestCase {
         keep("q2-3-committed", app)
     }
 
-    /// A14. At 320 points, "Low" starts inside the sheet and reaches past
-    /// its bottom edge, where it is cut. A tap on its part inside the sheet
-    /// focuses it.
+    /// A14. At 320 points, "Code" sits on its box, wherever and at whatever
+    /// scale UIKit draws the sheet, and "Low" starts inside the sheet and
+    /// reaches past its bottom edge, where it is cut. A tap on its part
+    /// inside the sheet focuses it.
     func testAFieldPartlyPastTheSheetsEdgeIsCutThere() throws {
         let app = try launch()
         let sheet = try openOffer(app)
+        // "Code" sits on its box. Its box is at (24, 24) in the page, 280 by
+        // 44 with 12 of padding all round, so its content starts at (36, 36)
+        // and is 256 wide. The field is the input's one line, at the top of
+        // that content: as tall as the line the compiler gives the text, at
+        // the TextStyle's default size of 12 (the fixture sets none) and a
+        // line height of -1, CSS's `normal`, the face's own. The fixture has
+        // no font, so the face is the system font, whose line is (1950 +
+        // 494) / 2048 = 1.1934 of its size: 12 × 1.1934 = 14.32 points.
+        // The page fills the sheet and is drawn into the sheet's frame from
+        // its bounds, so each of those is scaled by the frame's width over
+        // the bounds' width and moved by the frame's origin. On iOS 27 the
+        // sheet at 320 floats: its page is drawn 8 points in at 374/390, so
+        // the sheet's frame is 374 by 354 × 374/390 = 339.48 (320 and the
+        // 34 of the home indicator), at x 8. Before iOS 27 the scale is 1
+        // and the origin (0, ...). Where the field is comes from the host,
+        // which reads UIKit's frame for the field itself.
+        let bounds = try surfaceBounds(app)
+        let scale = sheet.width / bounds.width
+        let box = CGRect(x: sheet.minX + 36 * scale, y: sheet.minY + 36 * scale, width: 256 * scale,
+                         height: 14.32 * scale)
+        let code = try fieldFrame("Code", app)
+        let placed = "Code is at \(code), not on its box at \(box), in the sheet \(sheet) drawn from \(bounds)"
+        XCTAssertEqual(code.minX, box.minX, accuracy: 0.5, placed)
+        XCTAssertEqual(code.minY, box.minY, accuracy: 0.5, placed)
+        XCTAssertEqual(code.width, box.width, accuracy: 0.5, placed)
+        XCTAssertEqual(code.height, box.height, accuracy: 0.5, placed)
+
         let low = app.textFields["Low"]
         XCTAssertTrue(low.waitForExistence(timeout: 10), app.debugDescription)
-        let field = low.frame
+        let field = try fieldFrame("Low", app)
         XCTAssertLessThan(field.minY, sheet.maxY, "Low starts below the sheet: \(field) in \(sheet)")
         XCTAssertGreaterThan(field.maxY, sheet.maxY, "Low does not reach past the sheet's edge: \(field) in \(sheet)")
         keep("a14-1-cut", app)
@@ -198,19 +233,61 @@ final class TypingSheetUITests: XCTestCase {
         return app
     }
 
-    /// Tap "Offer" and wait for the `plans` sheet to rest: its frame, at
-    /// 320 points, as UIKit gives a custom detent its height, with or
-    /// without the screen's bottom inset.
+    /// Tap "Offer" and wait for the `plans` sheet to rest at its 320-point
+    /// detent, which resolves to 320 points: its frame.
     private func openOffer(_ app: XCUIApplication) throws -> CGRect {
         app.buttons["Offer"].tap()
         XCTAssertTrue(app.textFields["Code"].waitForExistence(timeout: 30), app.debugDescription)
         let sheet = try settledSheet(app)
-        let bottom = try insets(app).bottom
-        XCTAssertTrue(abs(sheet.height - 320) <= 1 || abs(sheet.height - 320 - bottom) <= 1,
-                      "the sheet does not rest at 320 points: \(sheet), bottom inset \(bottom)")
-        XCTAssertEqual(sheet.maxY, app.frame.maxY, accuracy: 0.5, "the sheet does not reach the bottom: \(sheet)")
+        let resting = try detent(app)
+        XCTAssertEqual(resting.identifier, Self.at320, "the sheet does not rest at its 320-point detent: \(sheet)")
+        XCTAssertEqual(resting.height ?? 0, 320, accuracy: 0.5,
+                       "the 320-point detent resolves to \(String(describing: resting.height))")
         keep("1-plans", app)
         return sheet
+    }
+
+    /// The `plans` sheet's detents as the host names them: the one written
+    /// `320`, and UIKit's medium and large.
+    private static let at320 = "nuxie.points.320.0"
+    private static let medium = UISheetPresentationController.Detent.Identifier.medium.rawValue
+    private static let large = UISheetPresentationController.Detent.Identifier.large.rawValue
+
+    /// The detent UIKit has the top segment at, and the height it resolves
+    /// to (none for medium and large), from the host's
+    /// `nuxie-machine-segment` line (`... detent ID height H ...`).
+    private func detent(_ app: XCUIApplication) throws -> (identifier: String, height: Double?) {
+        let label = app.descendants(matching: .any)["nuxie-machine-segment"].label
+        let words = label.split(separator: " ").map(String.init)
+        guard let at = words.firstIndex(of: "detent"), at + 3 < words.count, words[at + 2] == "height"
+        else { throw Unread(what: "the sheet's detent", last: label) }
+        return (words[at + 1], Double(words[at + 3]))
+    }
+
+    /// The island field labeled `label` on the top segment, its frame in
+    /// the window as UIKit has it, from the host's `nuxie-machine-fields`
+    /// line (`LABEL X Y W H; ...`).
+    private func fieldFrame(_ label: String, _ app: XCUIApplication) throws -> CGRect {
+        let line = app.descendants(matching: .any)["nuxie-machine-fields"].label
+        for entry in line.components(separatedBy: "; ") {
+            let words = entry.split(separator: " ").map(String.init)
+            let numbers = words.suffix(4).compactMap { Double($0) }
+            guard words.count >= 5, numbers.count == 4, words.dropLast(4).joined(separator: " ") == label
+            else { continue }
+            return CGRect(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3])
+        }
+        throw Unread(what: "the field \(label)", last: line)
+    }
+
+    /// The presented Screen's surface bounds, in its own points, from the
+    /// host's `nuxie-machine-surface` line (`bounds W H ...`).
+    private func surfaceBounds(_ app: XCUIApplication) throws -> CGSize {
+        let label = app.descendants(matching: .any)["nuxie-machine-surface"].label
+        let words = label.split(separator: " ").map(String.init)
+        guard let at = words.firstIndex(of: "bounds"), at + 2 < words.count,
+              let width = Double(words[at + 1]), let height = Double(words[at + 2]), width > 0
+        else { throw Unread(what: "the surface's bounds", last: label) }
+        return CGSize(width: width, height: height)
     }
 
     /// The top segment's frame in its window, from the host's
@@ -238,16 +315,6 @@ final class TypingSheetUITests: XCTestCase {
     private struct Unread: Error {
         let what: String
         let last: String
-    }
-
-    /// UIKit's safe-area insets for the screen, as the host shows them
-    /// (`nuxie-machine-safe-area`, `T R B L`).
-    private func insets(_ app: XCUIApplication) throws -> UIEdgeInsets {
-        let shown = app.descendants(matching: .any)["nuxie-machine-safe-area"]
-        XCTAssertTrue(shown.waitForExistence(timeout: 10), "the host does not show the safe area")
-        let numbers = shown.label.split(separator: " ").compactMap { Double($0) }
-        guard numbers.count == 4 else { throw Unread(what: "the safe area", last: shown.label) }
-        return UIEdgeInsets(top: numbers[0], left: numbers[3], bottom: numbers[2], right: numbers[1])
     }
 
     /// Whether `element` is there and has the keyboard's focus.

@@ -641,7 +641,11 @@ enum NuxieMachineScrollSheetFixture {
 /// `nuxie-machine-segment` is labeled with the top segment, the native
 /// presentation on top: `segment X Y W H` (its view's frame in its window),
 /// `insets T R B L` (the safe-area insets UIKit gives its view), `pages N`,
-/// then `place T R B L W H` once its page on top has a place; or `none`.
+/// for a sheet `detent ID height H` (the detent UIKit has it at, and the
+/// height that detent resolves to, or `none` for medium and large), then
+/// `place T R B L W H` once its page on top has a place; or `none`.
+/// `nuxie-machine-fields` is labeled with the top segment's island fields,
+/// `LABEL X Y W H` each in the window, `; ` between, or `none`.
 /// All are read four times a second, so a UI test can tell a frame the app drew
 /// wrong from a screenshot taken wrong, and see each place and environment
 /// told.
@@ -674,6 +678,7 @@ final class NuxieMachineSafeAreaWindow: UIWindow {
         private let environmentsLabel = UILabel()
         private let presencesLabel = UILabel()
         private let segmentLabel = UILabel()
+        private let fieldsLabel = UILabel()
         private let edge: @MainActor () -> NuxieMachineEdge?
         /// Kept for the app's run, as the window is; it holds this weakly.
         private var timer: Timer?
@@ -732,6 +737,13 @@ final class NuxieMachineSafeAreaWindow: UIWindow {
             segmentLabel.accessibilityIdentifier = "nuxie-machine-segment"
             segmentLabel.accessibilityLabel = "none"
             view.addSubview(segmentLabel)
+            fieldsLabel.textColor = .clear
+            fieldsLabel.font = .systemFont(ofSize: 1)
+            fieldsLabel.frame = CGRect(x: 6, y: 0, width: 1, height: 1)
+            fieldsLabel.isAccessibilityElement = true
+            fieldsLabel.accessibilityIdentifier = "nuxie-machine-fields"
+            fieldsLabel.accessibilityLabel = "none"
+            view.addSubview(fieldsLabel)
             self.view = view
         }
 
@@ -784,19 +796,43 @@ final class NuxieMachineSafeAreaWindow: UIWindow {
             }
             guard let segment = top, let shown = segment.viewIfLoaded else {
                 segmentLabel.accessibilityLabel = "none"
+                fieldsLabel.accessibilityLabel = "none"
                 return
             }
+            fieldsLabel.accessibilityLabel = Self.fields(in: shown)
             func words(_ numbers: [CGFloat]) -> String { numbers.map { "\(Double($0))" }.joined(separator: " ") }
             let frame = shown.convert(shown.bounds, to: nil)
             let insets = shown.safeAreaInsets
             var text = "segment " + words([frame.minX, frame.minY, frame.width, frame.height])
                 + " insets " + words([insets.top, insets.right, insets.bottom, insets.left])
                 + " pages \(segment.pages.count)"
+            if let resting = segment.restingDetent {
+                text += " detent \(resting.identifier) height " + (resting.height.map { "\(Double($0))" } ?? "none")
+            }
             if let page = segment.pages.last, page === segment.topViewController, let place = page.place {
                 text += " place " + [place.top, place.right, place.bottom, place.left, place.width, place.height]
                     .map { "\($0)" }.joined(separator: " ")
             }
             segmentLabel.accessibilityLabel = text
+        }
+
+        /// Each island field in `view`'s tree, as `LABEL X Y W H` (its
+        /// bounds in its window, which a turn or a scale above it moves),
+        /// `; ` between, or `none`: where UIKit has the field itself, not
+        /// the line of text the screen reader reports for it.
+        private static func fields(in view: UIView) -> String {
+            var found: [String] = []
+            func walk(_ view: UIView) {
+                if let field = view as? NuxieMachineIslandField {
+                    let frame = field.convert(field.bounds, to: nil)
+                    found.append("\(field.accessibilityLabel ?? "") " + [frame.minX, frame.minY, frame.width,
+                                                                           frame.height].map { "\(Double($0))" }
+                        .joined(separator: " "))
+                }
+                view.subviews.forEach(walk)
+            }
+            walk(view)
+            return found.isEmpty ? "none" : found.joined(separator: "; ")
         }
 
         /// Every place, environment and presence the session took, from
