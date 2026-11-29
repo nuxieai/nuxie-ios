@@ -321,7 +321,7 @@ final class IslandFieldTests: XCTestCase {
                     doneBar: Bool)] = [
             (.text, .default, .sentences, .default, nil, .done, false),
             (.email, .emailAddress, .none, .no, nil, .done, false),
-            (.password, .default, .sentences, .default, .password, .done, false),
+            (.password, .default, .none, .no, .password, .done, false),
             (.search, .webSearch, .sentences, .default, nil, .search, false),
             (.tel, .phonePad, .sentences, .default, nil, .done, true),
             (.url, .URL, .none, .default, nil, .done, false),
