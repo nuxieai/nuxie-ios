@@ -654,12 +654,12 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
         // Shown, then dismissed by the machine at noon.
         let host = UIViewController()
         let window = Self.window(host)
-        let (presenter, _, midnight) = try await startShowingTheClock(on: host)
+        let (presenter, edge, midnight) = try await startShowingTheClock(on: host)
         XCTAssertTrue(ExperienceAddresses.onScreen === presenter, "the shown page did not fill the slot")
         Self.move(presenter, to: midnight + 12 * Self.hour + 60_000)
-        try await waitUntil("the noon wake dismisses the page") {
-            presenter.wakesDelivered.count == 1 && host.presentedViewController == nil
-        }
+        try await waitUntil("the noon wake is delivered") { presenter.wakesDelivered.count == 1 }
+        let stack = await edge.stack
+        XCTAssertEqual(stack, [], "the noon wake did not dismiss the page")
         guard case .open = presenter.status.record else { return XCTFail("\(presenter.status)") }
         XCTAssertNil(ExperienceAddresses.onScreen, "a record whose page was dismissed left the slot filled")
         try await expectNotAsked(presenter, "a record whose page was dismissed")
