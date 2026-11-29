@@ -399,6 +399,9 @@ package enum NuxieMachineEdgeEntry: Equatable, Sendable {
     /// A swipe on a presentation the edge no longer holds. It belongs to
     /// that presentation, so it goes to no one.
     case droppedSwipe(NuxieMachineShown)
+    /// The address of a link the person opened was delivered, and the
+    /// machine took it or did not.
+    case navigate(String, taken: Bool)
     /// A person's edit in the platform's field over an island of this
     /// presentation was sent to the machine. Its text is never recorded.
     case control(NuxieMachineShown, NuxieMachineControlEvent)
@@ -1352,6 +1355,33 @@ package actor NuxieMachineEdge {
                 log.append(.swipe(swiped, gesture, did: did))
                 await apply(rows, now: now, &delivery)
                 return .delivered(did)
+            }
+        }
+    }
+
+    /// The person opened a link whose address is `address` (the path, then
+    /// an optional `?query`, as written): a delivery like a close. The
+    /// machine takes it while a record is open and its root hears
+    /// `navigate` for that address; then its `on navigate` runs as one
+    /// step, whose rows are applied, and the next sync shows the rest.
+    /// Whether it was taken is given back, as the machine says it. One not
+    /// taken delivers nothing. A stopped or closed edge takes nothing, and
+    /// a call the session refuses is a fault like any other.
+    @discardableResult
+    package func navigate(to address: String, now: Int64) async -> Bool {
+        await inTurn { turn in
+            await deliver(turn, stopped: false) { delivery in
+                let taken: Bool
+                let rows: [NuxieMachineRow]
+                do {
+                    (taken, rows) = try session.navigate(to: address, now: now)
+                } catch {
+                    await refused(error, doing: "the address of an opened link", now: now, &delivery)
+                    return false
+                }
+                log.append(.navigate(address, taken: taken))
+                await apply(rows, now: now, &delivery)
+                return taken
             }
         }
     }
