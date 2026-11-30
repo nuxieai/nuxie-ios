@@ -178,6 +178,49 @@ final class MachineColorSchemeTests: XCTestCase {
         withExtendedLifetime(window) {}
     }
 
+    /// Reduce Motion is one more field of the environment, told on the same
+    /// path: the value set before the start is told before it, a change
+    /// while open is told before the next frame, and the same value again,
+    /// set or said, tells nothing. The stand-in decides here, so the
+    /// simulator's own setting cannot.
+    ///
+    /// Oracle: nuxie-dev's `specs/experience-machine.md`, the environment
+    /// rule: the host sends it whenever a field changes, and the same
+    /// environment sent twice writes nothing; the header's `reduce_motion`.
+    @MainActor
+    func testReduceMotionIsToldBeforeTheStartAndOnceForEachChange() async throws {
+        let (host, window) = Self.host(.light)
+        let presenter = NuxieMachineSheetPresenter(host: host) { _ in }
+        presenter.reducesMotion = false
+        await presenter.start(plan: Self.waitsForTheEvening, store: NuxieMachineStandInStore(),
+                              bytes: NoFolderFiles(), event: "started")
+        let edge = try XCTUnwrap(presenter.edge)
+        XCTAssertEqual(presenter.environment?.reduceMotion, false)
+
+        presenter.reducesMotion = true
+        try await waitUntil("the session is told to reduce motion") { presenter.environment?.reduceMotion == true }
+        // Set and said again, with frames running between: nothing more.
+        for _ in 0..<3 {
+            presenter.reducesMotion = true
+            presenter.environmentChanged()
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        var told = await Self.reducedMotion(edge)
+        XCTAssertEqual(told, [false, true], "the same value was told more than once")
+
+        presenter.reducesMotion = false
+        try await waitUntil("the session is told motion is not reduced") {
+            presenter.environment?.reduceMotion == false
+        }
+        told = await Self.reducedMotion(edge)
+        XCTAssertEqual(told, [false, true, false])
+        let schemes = await Self.environments(edge)
+        XCTAssertEqual(schemes, [false, false, false], "a change of Reduce Motion changed the scheme")
+        let open = try await edge.recordOpen()
+        XCTAssertTrue(open, "a change of Reduce Motion ended the record")
+        withExtendedLifetime(window) {}
+    }
+
     // MARK: A Screen's own scheme
 
     /// A Screen says when its colors would change, and only then; it draws
@@ -602,6 +645,14 @@ final class MachineColorSchemeTests: XCTestCase {
         window.isHidden = false
         window.layoutIfNeeded()
         return (host, window)
+    }
+
+    /// The `reduceMotion` of each environment the edge took, in order.
+    private static func reducedMotion(_ edge: NuxieMachineEdge) async -> [Bool] {
+        await edge.log.compactMap { entry in
+            if case .environment(let environment) = entry { return environment.reduceMotion }
+            return nil
+        }
     }
 
     /// The `dark` of each environment the edge took, in order.

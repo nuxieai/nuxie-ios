@@ -15,9 +15,10 @@ import NuxieRuntime
 /// The folder has no other file, so nothing is asked of the byte source.
 ///
 /// Each run tells the session the environment the presenter would tell for
-/// the test's traits ([`NuxieMachineSheetPresenter.environment(dark:in:)`])
-/// before the start, as the presenter does, so the first frame is drawn in
-/// it.
+/// the test's traits
+/// ([`NuxieMachineSheetPresenter.environment(dark:in:reduceMotion:)`]),
+/// motion not reduced, before the start, as the presenter does, so the
+/// first frame is drawn in it.
 final class TextStyleEdgeTests: XCTestCase {
     static let title = "Quiet hours"
     static let headline = "Begin at nine"
@@ -109,7 +110,7 @@ final class TextStyleEdgeTests: XCTestCase {
         let weights: [Double] = [400, 400, 400, 400, 600, 400, 400, 400, 400, 400, 400]
         for category in categories {
             let traits = UITraitCollection(preferredContentSizeCategory: category)
-            let environment = NuxieMachineSheetPresenter.environment(dark: true, in: traits)
+            let environment = NuxieMachineSheetPresenter.environment(dark: true, in: traits, reduceMotion: false)
             XCTAssertTrue(environment.dark)
             XCTAssertEqual(environment.textSize, Double(Self.font(.body, traits).pointSize))
             XCTAssertEqual(environment.styleSizes, Self.sizes(in: traits), "the sizes at \(category.rawValue)")
@@ -126,7 +127,7 @@ final class TextStyleEdgeTests: XCTestCase {
     @MainActor
     func testAtTheDefaultSettingTheEnvironmentIsTheDefaultOne() {
         let traits = UITraitCollection(preferredContentSizeCategory: .large)
-        let environment = NuxieMachineSheetPresenter.environment(dark: false, in: traits)
+        let environment = NuxieMachineSheetPresenter.environment(dark: false, in: traits, reduceMotion: false)
         XCTAssertEqual(environment.styleSizes, [34, 28, 22, 20, 17, 17, 16, 15, 13, 12, 11])
         var expected = NuxieMachineEnvironment(dark: false, textSize: 17)
         expected.platformControls = true
@@ -184,7 +185,9 @@ final class TextStyleEdgeTests: XCTestCase {
     /// The page opened in a fresh session that was told, before its start,
     /// the environment the presenter tells for `traits`, and drawn.
     static func look(_ plan: NuxieMachinePlanSource, traits: UITraitCollection, name: String) async throws -> Look {
-        let environment = await MainActor.run { NuxieMachineSheetPresenter.environment(dark: true, in: traits) }
+        let environment = await MainActor.run {
+            NuxieMachineSheetPresenter.environment(dark: true, in: traits, reduceMotion: false)
+        }
         let run = try FontRun(plan: plan, bytes: NoFolderFiles())
         do {
             await run.edge.environment(environment, now: run.now)

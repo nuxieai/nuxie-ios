@@ -46,8 +46,9 @@ package struct NuxieMachineSheetStatus: Equatable, Sendable {
 ///   cover, or a first entry that says `push` or nothing, as a native cover
 ///   over the whole screen, which has no swipe down. Each later push is a
 ///   page pushed inside the segment below it, with the platform's push.
-///   `fade`, `none` and `move` are not presented: a row that says one is a
-///   fault.
+///   A row that says `fade`, `none` or `move` is not presented: it is drawn
+///   inside the page beneath it, which plays its arrival and its leaving. A
+///   first entry is a cover whatever it says.
 /// - When a report no longer shows a segment, it is dismissed, with every
 ///   one above it; when a kept segment's pages differ, they are set in one
 ///   change, which UIKit animates as a push when the new top page is new
@@ -131,8 +132,13 @@ package struct NuxieMachineSheetStatus: Equatable, Sendable {
 ///   start and before the first frame after it changes. One `rem` of the
 ///   session's pages is that size.
 /// - Each of the phone's eleven text styles is told with it, from the same
-///   traits ([`environment(dark:in:)`]): the size and weight UIKit gives the
-///   style there, which a page's `font=title1` draws at.
+///   traits ([`environment(dark:in:reduceMotion:)`]): the size and weight
+///   UIKit gives the style there, which a page's `font=title1` draws at.
+/// - Whether the person asked to reduce motion is told on the same path
+///   ([`motionReduced`]), when the phone's setting changes
+///   ([`observeReduceMotion()`]) or a test stands in for it
+///   ([`reducesMotion`]). The session reads it to choose a `move` row's
+///   step; the presenter never chooses by it.
 /// - Each page is told where it is shown, its place
 ///   ([`NuxieMachineScreenViewController.place`]): the insets of the
 ///   segment it is in, which its Screen fills to every edge, a cover's the
@@ -286,6 +292,25 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
         }
     }
 
+    /// Whether the session is told the person asked to reduce motion: none
+    /// (the default) follows the phone's Reduce Motion setting, and true or
+    /// false stands in for it. A test sets it, since a simulator's setting
+    /// does not reliably reach a running app; an app has no reason to. The
+    /// session reads it to choose a `move` row's step, and a change is told
+    /// before the next frame, as any change of the environment is.
+    package var reducesMotion: Bool? {
+        didSet {
+            guard oldValue != reducesMotion else { return }
+            loop?.requestFrame()
+        }
+    }
+
+    /// Whether the session is told to reduce motion now: the stand-in when
+    /// one is set, else the phone's setting.
+    package var motionReduced: Bool {
+        reducesMotion ?? UIAccessibility.isReduceMotionEnabled
+    }
+
     /// The environment the session was last told, for checks. None before
     /// the start.
     package private(set) var environment: NuxieMachineEnvironment?
@@ -361,6 +386,7 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
         }
         self.loop = loop
         observePresence()
+        observeReduceMotion()
         logger.info("machine.start \(event, privacy: .public)")
         await loop.lane.inLane {
             // The environment goes first, so the start's first frame is
@@ -849,6 +875,19 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
         loop.delivery.post(atLeast: moment) { _ in }
     }
 
+    /// Hear the phone's Reduce Motion setting change while the record is
+    /// shown. It is not a trait, so no Screen hears it as it hears the
+    /// scheme and the text size; the environment is read again, and told if
+    /// it changed, before the next frame ([`environmentChanged()`]). A step
+    /// already playing goes on as it began, and the next one reads it.
+    private func observeReduceMotion() {
+        scheduled.observe([
+            NotificationCenter.default.addObserver(
+                forName: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil, queue: .main
+            ) { [weak self] _ in MainActor.assumeIsolated { self?.environmentChanged() } },
+        ])
+    }
+
     // MARK: The environment: light and dark, and the text size
 
     /// The session's environment may have changed: the phone turned dark or
@@ -872,13 +911,14 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     /// background) are two environments, and each is told.
     private func tellEnvironment(at now: Int64) async {
         guard let edge = loop?.edge else { return }
-        let current = Self.environment(dark: colorScheme == .dark, in: textTraits)
+        let current = Self.environment(dark: colorScheme == .dark, in: textTraits, reduceMotion: motionReduced)
         guard current != environment else { return }
         environment = current
         let scheme = current.dark ? "dark" : "light"
         logger.info("""
             machine.environment \(scheme, privacy: .public) \(current.textSize, privacy: .public) \
-            sizes \(current.styleSizes, privacy: .public) weights \(current.styleWeights, privacy: .public)
+            sizes \(current.styleSizes, privacy: .public) weights \(current.styleWeights, privacy: .public) \
+            reduce motion \(current.reduceMotion, privacy: .public)
             """)
         await edge.environment(current, now: now)
         takeReports()
@@ -924,8 +964,11 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     ///
     /// The presenter places the platform's own text field over each `input`
     /// island, so the environment says it does, and the Experience hides its
-    /// own copy of each field.
-    package static func environment(dark: Bool, in traits: UITraitCollection?) -> NuxieMachineEnvironment {
+    /// own copy of each field. `reduceMotion` is told as given: the caller
+    /// reads it ([`motionReduced`]), so a check that builds an environment
+    /// never reads the simulator's setting by accident.
+    package static func environment(dark: Bool, in traits: UITraitCollection?,
+                                    reduceMotion: Bool) -> NuxieMachineEnvironment {
         let fonts = NuxieMachineTextStyle.allCases.map { style in
             UIFont.preferredFont(forTextStyle: style.uiKit, compatibleWith: traits)
         }
@@ -933,6 +976,7 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
                                                   styleSizes: fonts.map { Double($0.pointSize) },
                                                   styleWeights: fonts.map { cssWeight(of: $0) })
         environment.platformControls = true
+        environment.reduceMotion = reduceMotion
         return environment
     }
 
