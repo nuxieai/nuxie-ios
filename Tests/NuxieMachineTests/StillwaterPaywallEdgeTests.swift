@@ -67,6 +67,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
             // compiled view: every line and button is there, and nothing
             // under an `if` shows.
             await run.edge.start(event: "onboarding_completed", now: run.now)
+            await run.answerProducts()
             let presented = await run.edge.log.compactMap { entry -> String? in
                 if case .present(let route, _, let presentation) = entry, presentation == .sheet { return route }
                 return nil
@@ -106,8 +107,8 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
             var written = await run.edge.log.count
             try await run.tap(monthly.center(of: "Continue"))
             let buying = try await run.look("3-buying")
-            XCTAssertEqual(run.store.calls.map(\.externName), ["purchase"])
-            XCTAssertEqual(run.store.calls.map(\.awaited), [true])
+            XCTAssertEqual(run.store.calls.map(\.externName), ["product", "product", "product", "purchase"])
+            XCTAssertEqual(run.store.calls.map(\.awaited), [true, true, true, true])
             XCTAssertFalse(try buying.isEnabled("Continue"), "\(buying.reading)")
             let buy = try monthly.region(of: "Continue")
             XCTAssertTrue(Self.changes(monthly, buying, buy), "the buy button never looks busy")
@@ -153,7 +154,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
             XCTAssertTrue(stillOpen, "the record waits for the evening offer")
             let noFault = await run.edge.fault
             XCTAssertNil(noFault)
-            XCTAssertEqual(run.store.calls.count, 1, "one call in the whole script")
+            XCTAssertEqual(run.store.calls.count, 4, "three product asks and one purchase in the whole script")
             try await run.close()
         } catch {
             run.store.release()
@@ -173,6 +174,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
         let run = try Run()
         do {
             await run.edge.start(event: "onboarding_completed", now: run.now)
+            await run.answerProducts()
             try await run.layOut()
             try await run.settle()
             let open = try await run.look("open")
@@ -243,6 +245,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
         let run = try Run(refusing: ["restore"])
         do {
             await run.edge.start(event: "onboarding_completed", now: run.now)
+            await run.answerProducts()
             try await run.layOut()
             try await run.settle()
             let open = try await run.look("open")
@@ -254,7 +257,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
             let recorded = await run.edge.fault
             let fault = try XCTUnwrap(recorded)
             XCTAssertEqual(fault.code, "store.unknown-extern")
-            XCTAssertEqual(run.store.calls.map(\.externName), ["restore"])
+            XCTAssertEqual(run.store.calls.map(\.externName), ["product", "product", "product", "restore"])
             XCTAssertEqual(run.owner.dismissals, [.fault(fault)], "the owner hears one dismissal")
             let screen = await run.edge.screen()
             XCTAssertNil(screen, "the fault closed the paywall")
@@ -276,6 +279,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
         let run = try Run()
         do {
             await run.edge.start(event: "onboarding_completed", now: run.now)
+            await run.answerProducts()
             try await run.layOut()
             try await run.settle()
             let open = try await run.look("open")
@@ -284,7 +288,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
             await run.edge.storeAnswered()
             try await run.settle()
             let restored = try await run.look("restore-failed")
-            XCTAssertEqual(run.store.calls.map(\.externName), ["restore"])
+            XCTAssertEqual(run.store.calls.map(\.externName), ["product", "product", "product", "restore"])
             let answered = await run.edge.log.dropFirst(written).compactMap { entry -> NuxieMachineReply? in
                 if case .reply(_, let reply) = entry { return reply }
                 return nil
@@ -320,11 +324,12 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
         let run = try Run(holdingStore: true)
         do {
             await run.edge.start(event: "onboarding_completed", now: run.now)
+            await run.answerProducts()
             try await run.layOut()
             try await run.settle()
             let open = try await run.look("open")
             try await run.tap(open.center(of: "Continue"))
-            XCTAssertEqual(run.store.calls.map(\.externName), ["purchase"])
+            XCTAssertEqual(run.store.calls.map(\.externName), ["product", "product", "product", "purchase"])
             let written = await run.edge.log.count
             let current = await run.edge.shown
             let shown = try XCTUnwrap(current)
@@ -343,7 +348,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
             let beforeAnswer = await run.edge.log.count
             try await run.settle(frames: 2)
             let late = await Array(run.edge.log.dropFirst(beforeAnswer))
-            let call = try XCTUnwrap(run.store.calls.first)
+            let call = try XCTUnwrap(run.store.calls.last)
             XCTAssertEqual(late.filter { if case .wakeAt = $0 { false } else { true } },
                            [.reply(call.id, .purchase(.failed)), .handOver], "\(late)")
             let failed = try await run.edge.slot("purchase_failed")
@@ -353,7 +358,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
             let stillNoFault = await run.edge.fault
             XCTAssertNil(stillNoFault)
             XCTAssertEqual(run.owner.dismissals, [], "the answer tells nothing")
-            XCTAssertEqual(run.store.calls.count, 1)
+            XCTAssertEqual(run.store.calls.count, 4)
             try await run.close()
         } catch {
             run.store.release()
@@ -576,6 +581,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
         let run = try Run(holdingStore: true, answering: ["purchase": .failure(failure)])
         do {
             await run.edge.start(event: "onboarding_completed", now: run.now)
+            await run.answerProducts()
             try await run.layOut()
             try await run.settle()
             let open = try await run.look("open")
@@ -588,7 +594,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
             await run.edge.storeAnswered()
             try await run.settle()
             let after = await Array(run.edge.log.dropFirst(written))
-            let call = try XCTUnwrap(run.store.calls.first)
+            let call = try XCTUnwrap(run.store.calls.last)
             XCTAssertEqual(after.filter { if case .reply = $0 { return true }; return false },
                            [.reply(call.id, .failure(failure))], "\(after)")
             let settled = try await run.look("settled")
@@ -619,6 +625,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
         let run = try Run(holdingStore: true, answering: ["restore": .purchase(.failed)])
         do {
             await run.edge.start(event: "onboarding_completed", now: run.now)
+            await run.answerProducts()
             try await run.layOut()
             try await run.settle()
             let open = try await run.look("open")
@@ -627,7 +634,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
             try await run.tap(open.center(of: "Restore purchases"))
             try await run.settle()
             let calls = run.store.calls
-            XCTAssertEqual(calls.map(\.externName), ["restore", "restore"])
+            XCTAssertEqual(calls.map(\.externName), ["product", "product", "product", "restore", "restore"])
             let resting = await run.edge.waitingForFrame()
             XCTAssertFalse(resting, "nothing waits for a frame while the store holds both")
 
@@ -637,7 +644,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
             try await waitUntil("the older reply arrived") { await run.edge.waitingForFrame() }
             try await run.settle()
             let older = await Array(run.edge.log.dropFirst(beforeOlder))
-            XCTAssertEqual(older.filter(Self.isReplyOrDropped), [.dropped(calls[0].id, reply: .purchase(.failed))],
+            XCTAssertEqual(older.filter(Self.isReplyOrDropped), [.dropped(calls[3].id, reply: .purchase(.failed))],
                            "\(older)")
             let noFault = await run.edge.fault
             XCTAssertNil(noFault, "a late reply to a send no longer out is no fault")
@@ -652,7 +659,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
             await run.edge.storeAnswered()
             try await run.settle()
             let newer = await Array(run.edge.log.dropFirst(beforeNewer))
-            XCTAssertEqual(newer.filter(Self.isReplyOrDropped), [.reply(calls[1].id, .purchase(.failed))],
+            XCTAssertEqual(newer.filter(Self.isReplyOrDropped), [.reply(calls[4].id, .purchase(.failed))],
                            "\(newer)")
             let marked = try await run.edge.slot("purchase_failed")
             XCTAssertEqual(marked, .bool(true))
@@ -663,7 +670,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
             let stillNoFault = await run.edge.fault
             XCTAssertNil(stillNoFault)
             XCTAssertEqual(run.owner.dismissals, [])
-            XCTAssertEqual(run.store.calls.count, 2)
+            XCTAssertEqual(run.store.calls.count, 5)
             try await run.close()
         } catch {
             run.store.release()
@@ -696,6 +703,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
         let run = try Run(holdingStore: true, answering: ["purchase": .answer([])])
         do {
             await run.edge.start(event: "onboarding_completed", now: run.now)
+            await run.answerProducts()
             try await run.layOut()
             try await run.settle()
             let open = try await run.look("open")
@@ -774,6 +782,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
         let run = try Run()
         do {
             await run.edge.start(event: "onboarding_completed", now: run.now)
+            await run.answerProducts()
             try await run.layOut()
             try await run.settle()
             let open = try await run.look("open")
@@ -808,6 +817,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
         let run = try Run()
         do {
             await run.edge.start(event: "onboarding_completed", now: run.now)
+            await run.answerProducts()
             try await run.layOut()
             try await run.settle()
             let firstShown = await run.edge.shown
@@ -843,6 +853,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
         let run = try Run()
         do {
             await run.edge.start(event: "onboarding_completed", now: run.now)
+            await run.answerProducts()
             try await run.layOut()
             try await run.settle()
             let open = try await run.look("open")
@@ -872,6 +883,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
         let run = try Run(holdingStore: true)
         do {
             await run.edge.start(event: "onboarding_completed", now: run.now)
+            await run.answerProducts()
             try await run.layOut()
             try await run.settle()
             let open = try await run.look("open")
@@ -895,7 +907,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
             let noFault = await run.edge.fault
             XCTAssertNil(noFault)
             XCTAssertEqual(run.owner.dismissals, [])
-            XCTAssertEqual(run.store.calls.map(\.externName), ["purchase"])
+            XCTAssertEqual(run.store.calls.map(\.externName), ["product", "product", "product", "purchase"])
             try await run.close()
         } catch {
             run.store.release()
@@ -918,6 +930,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
         let run = try Run()
         do {
             await run.edge.start(event: "onboarding_completed", now: run.now)
+            await run.answerProducts()
             try await run.layOut()
             try await run.settle()
             let open = try await run.look("open")
@@ -984,6 +997,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
             // 1. 17:59.
             run.jump(to: Self.evening - Self.minute)
             await run.edge.start(event: "onboarding_completed", now: run.now)
+            await run.answerProducts()
             let started = await run.edge.log
             XCTAssertTrue(started.contains(.wakeAt(Self.evening)), "the start asks for no wake at 18:00: \(started)")
             try await run.layOut()
@@ -1141,6 +1155,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
         let run = try Run()
         do {
             await run.edge.start(event: "onboarding_completed", now: run.now)
+            await run.answerProducts()
             let log = await run.edge.log
             let instance = try XCTUnwrap(Self.presentedInstance(log))
             guard case .delivered(let shown, let started)? = run.owner.reports.first, run.owner.reports.count == 1
@@ -1186,6 +1201,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
         let run = try Run()
         do {
             await run.edge.start(event: "onboarding_completed", now: run.now)
+            await run.answerProducts()
             try await run.layOut()
             try await run.settle()
             let current = await run.edge.shown
@@ -1212,6 +1228,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
         let run = try Run()
         do {
             await run.edge.start(event: "onboarding_completed", now: run.now)
+            await run.answerProducts()
             try await run.layOut()
             try await run.settle()
             let written = await run.edge.log.count
@@ -1245,6 +1262,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
         let run = try Run()
         do {
             await run.edge.start(event: "onboarding_completed", now: run.now)
+            await run.answerProducts()
             try await run.layOut()
             try await run.settle()
             let open = try await run.look("open")
@@ -1294,6 +1312,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
         let run = try Run()
         do {
             await run.edge.start(event: "onboarding_completed", now: run.now)
+            await run.answerProducts()
             try await run.layOut()
             try await run.settle()
             let open = try await run.look("open")
@@ -1340,6 +1359,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
         let run = try Run()
         do {
             await run.edge.start(event: "onboarding_completed", now: run.now)
+            await run.answerProducts()
             try await run.layOut()
             try await run.settle()
             let open = try await run.look("open")
@@ -1453,6 +1473,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
     private func closeThePaywallAndLeave(at moment: Int64, _ run: Run) async throws {
         run.jump(to: moment)
         await run.edge.start(event: "onboarding_completed", now: run.now)
+        await run.answerProducts()
         try await run.layOut()
         try await run.settle()
         let open = try await run.look("away-open")
@@ -1478,6 +1499,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
         let run = try Run(plan: Fixture.purchasingInTheEvening())
         do {
             await run.edge.start(event: "onboarding_completed", now: run.now)
+            await run.answerProducts()
             try await run.layOut()
             try await run.settle()
             let open = try await run.look("open")
@@ -1510,13 +1532,14 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
         do {
             await run.edge.start(event: "onboarding_completed", now: run.now)
             XCTAssertTrue(run.asks.take(), "the start's writes wait for the paywall's first step")
+            await run.answerProducts()
             try await run.layOut()
             try await run.settle()
             let open = try await run.look("open")
             try await run.tap(open.center(of: "Continue"))
             // Frames for every ask the tap left, none waiting on the store.
             try await run.answerAsks()
-            XCTAssertEqual(run.store.calls.map(\.externName), ["purchase"])
+            XCTAssertEqual(run.store.calls.map(\.externName), ["product", "product", "product", "purchase"])
             let holding = await run.edge.waitingForFrame()
             XCTAssertFalse(holding, "a purchase in flight waits on the store, not on a frame")
             XCTAssertFalse(run.asks.take(), "a purchase in flight asked for a frame")
@@ -1716,6 +1739,15 @@ private final class Run {
         edge = try NuxieMachineEdge(plan: plan ?? Fixture.load(), store: store,
                                     bytes: NoFolderFiles(), onReport: { owner.heard($0) })
         asks = FrameAskCount(edge)
+    }
+
+    /// Stillwater's three `product` reads, asked of the store as the start
+    /// runs, answered before anything else happens, as the script of
+    /// nux-machine-capi's `paywall.rs` answers them after the event. A
+    /// holding store lets the three go; the next frame delivers the answers.
+    func answerProducts() async {
+        for _ in 0..<3 { store.release() }
+        await edge.storeAnswered()
     }
 
     /// Move the clock to `moment`, as a host does before delivering a wake:
