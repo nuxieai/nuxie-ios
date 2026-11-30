@@ -301,6 +301,30 @@ final class IslandFieldTests: XCTestCase {
         }
     }
 
+    /// While "にほ" is marked, a write of "x" is held; a newer write of
+    /// "にほ", the field's own text, drops it. The commit then keeps the
+    /// composition's text and sends it, as any commit does, and the
+    /// obsolete "x" is never applied.
+    @MainActor
+    func test_a_newer_write_of_the_marked_text_drops_the_held_one() async throws {
+        let (field, heard) = Self.field()
+        let window = Self.window(holding: field)
+        defer { window.isHidden = true }
+        try Typing.focus(field)
+        try Typing.mark("にほ", in: field)
+        await field.editsDelivered()
+        field.write("x")
+        XCTAssertEqual(field.held, "x")
+        XCTAssertEqual(field.text, "にほ")
+        field.write("にほ")
+        XCTAssertNil(field.held)
+        let before = heard.edits.count
+        Typing.commit(field)
+        XCTAssertEqual(field.text, "にほ")
+        await field.editsDelivered()
+        XCTAssertEqual(Array(heard.edits.dropFirst(before)), [.change("にほ")])
+    }
+
     // MARK: The keyboard per kind
 
     @MainActor
