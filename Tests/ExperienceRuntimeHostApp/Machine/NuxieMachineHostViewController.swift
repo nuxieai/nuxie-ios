@@ -86,6 +86,13 @@ import UIKit
 /// What a swipe back from the edge, or down on the sheet, does is the
 /// machine's.
 ///
+/// `--nuxie-machine-navigate` plays the machine suite's `router-navigate` in
+/// its place: "Finish onboarding" opens its `home` page, a push shown as a
+/// cover. The app sets the SDK up for it, and a link the app opens with the
+/// `nuxie-machine-host` scheme goes to `NuxieSDK.navigate(to:)`, which hands
+/// it to this record while its page shows: `nuxie-machine-host://plans?code=FRIEND`
+/// pushes `plans`, which shows the code.
+///
 /// `--nuxie-machine-typing-sheet` plays the machine suite's `typing-sheet`
 /// in its place ([`NuxieMachineTypingSheetFixture`]): "Finish onboarding"
 /// opens its `home` cover, which holds the "Name" field, the name as text
@@ -177,6 +184,11 @@ public final class NuxieMachineHostViewController: UIViewController {
     /// Whether the plan is the machine suite's `router-push`.
     private static var showsPushStack: Bool {
         ProcessInfo.processInfo.arguments.contains("--nuxie-machine-push-stack")
+    }
+
+    /// Whether the plan is the machine suite's `router-navigate`.
+    private static var showsLinks: Bool {
+        ProcessInfo.processInfo.arguments.contains("--nuxie-machine-navigate")
     }
 
     /// Whether the plan is the machine suite's `typing-sheet`.
@@ -396,7 +408,11 @@ public final class NuxieMachineHostViewController: UIViewController {
             do {
                 let plan: NuxieMachinePlanSource
                 let named: String
-                if Self.showsTypingSheet {
+                if Self.showsLinks {
+                    plan = try NuxieMachineRouterSheetFixture.load(from: .main, folder: "router-navigate",
+                                                                   files: ["main.nux", "pages.nux"])
+                    named = "router-navigate"
+                } else if Self.showsTypingSheet {
                     plan = try NuxieMachineTypingSheetFixture.load(from: .main)
                     named = NuxieMachineTypingSheetFixture.folder
                 } else if Self.showsFadeStack {
@@ -742,6 +758,10 @@ enum NuxieMachineScrollSheetFixture {
 /// `nuxie-machine-keyboard` is labeled `hides N`: how many times UIKit has
 /// said the keyboard will hide since launch, so a UI test can tell the
 /// keyboard moving from one field to another from it going down and up.
+/// `nuxie-machine-process` is labeled with the app's process id and
+/// `nuxie-machine-scene` with this window's scene's session id, so a UI
+/// test can tell that a link opened into the app it already showed, not a
+/// relaunched app or a new scene.
 /// All are read four times a second, so a UI test can tell a frame the app drew
 /// wrong from a screenshot taken wrong, and see each place and environment
 /// told.
@@ -753,7 +773,8 @@ final class NuxieMachineSafeAreaWindow: UIWindow {
         windowLevel = UIWindow.Level(rawValue: UIWindow.Level.normal.rawValue + 1)
         backgroundColor = .clear
         isUserInteractionEnabled = false
-        rootViewController = Reader(edge: edge, reducesMotion: reducesMotion)
+        rootViewController = Reader(scene: windowScene.session.persistentIdentifier, edge: edge,
+                                    reducesMotion: reducesMotion)
         isHidden = false
     }
 
@@ -781,6 +802,9 @@ final class NuxieMachineSafeAreaWindow: UIWindow {
         private let keyboardLabel = UILabel()
         /// How many times UIKit said the keyboard will hide.
         private var keyboardHides = 0
+        private let processLabel = UILabel()
+        private let sceneLabel = UILabel()
+        private let scene: String
         private let edge: @MainActor () -> NuxieMachineEdge?
         /// Whether the session is told to reduce motion, as the presenter
         /// tells it; none with no presenter, when the system's setting is
@@ -789,7 +813,9 @@ final class NuxieMachineSafeAreaWindow: UIWindow {
         /// Kept for the app's run, as the window is; it holds this weakly.
         private var timer: Timer?
 
-        init(edge: @escaping @MainActor () -> NuxieMachineEdge?, reducesMotion: @escaping @MainActor () -> Bool?) {
+        init(scene: String, edge: @escaping @MainActor () -> NuxieMachineEdge?,
+             reducesMotion: @escaping @MainActor () -> Bool?) {
+            self.scene = scene
             self.edge = edge
             self.reducesMotion = reducesMotion
             super.init(nibName: nil, bundle: nil)
@@ -878,6 +904,18 @@ final class NuxieMachineSafeAreaWindow: UIWindow {
             keyboardLabel.accessibilityIdentifier = "nuxie-machine-keyboard"
             keyboardLabel.accessibilityLabel = "hides 0"
             view.addSubview(keyboardLabel)
+            for (at, probe, identifier, value) in [
+                (10, processLabel, "nuxie-machine-process", String(ProcessInfo.processInfo.processIdentifier)),
+                (11, sceneLabel, "nuxie-machine-scene", scene),
+            ] {
+                probe.textColor = .clear
+                probe.font = .systemFont(ofSize: 1)
+                probe.frame = CGRect(x: CGFloat(at), y: 0, width: 1, height: 1)
+                probe.isAccessibilityElement = true
+                probe.accessibilityIdentifier = identifier
+                probe.accessibilityLabel = value
+                view.addSubview(probe)
+            }
             self.view = view
         }
 

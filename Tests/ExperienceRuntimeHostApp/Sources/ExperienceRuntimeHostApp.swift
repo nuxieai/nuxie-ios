@@ -13,6 +13,14 @@ struct NuxieExperienceRuntimeHostApp: App {
         WindowGroup {
             ExperienceRuntimeHostView()
                 .ignoresSafeArea()
+                // A link the app opens (the `nuxie-machine-host` scheme) goes
+                // to the Experience on screen first, as an app hands its
+                // links to the SDK. This host routes no link itself. The app
+                // has one scene (its Info.plist turns multiple scenes off),
+                // and that scene claims every link, so a link reaches the
+                // scene already showing the Experience, not a new one.
+                .onOpenURL { url in _ = NuxieSDK.shared.navigate(to: url) }
+                .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
         }
     }
 }
@@ -22,6 +30,9 @@ private struct ExperienceRuntimeHostView: UIViewControllerRepresentable {
         #if canImport(NuxieMachineHost)
         // Present only in the build with the Nux machine's library staged.
         if ProcessInfo.processInfo.arguments.contains("--nuxie-machine-paywall") {
+            if ProcessInfo.processInfo.arguments.contains("--nuxie-machine-navigate") {
+                MachineLinksSDK.setUp()
+            }
             return UINavigationController(rootViewController: NuxieMachineHostViewController())
         }
         if ProcessInfo.processInfo.arguments.contains("--nuxie-machine-counter") {
@@ -52,6 +63,43 @@ private struct ExperienceRuntimeHostView: UIViewControllerRepresentable {
 
     func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}
 }
+
+#if canImport(NuxieMachineHost)
+/// The SDK set up for `--nuxie-machine-navigate`, so a link the app opens
+/// reaches the machine's Experience on screen through
+/// `NuxieSDK.navigate(to:)`. It reaches no network and runs nothing in the
+/// background: the Experience is the machine's, started by the host's
+/// screen, not one the SDK fetched.
+private enum MachineLinksSDK {
+    @MainActor
+    static func setUp() {
+        let sessions = URLSessionConfiguration.ephemeral
+        sessions.protocolClasses = [NoNetwork.self]
+        let configuration = NuxieConfiguration(apiKey: "machine-navigate")
+        configuration.environment = .development
+        configuration.testingOverrides.apiEndpoint = URL(string: "https://machine.sdk-fixtures.nuxie.test")
+        configuration.testingOverrides.urlSession = URLSession(configuration: sessions)
+        configuration.testingOverrides.suppressBackgroundWork = true
+        configuration.testingOverrides.customStoragePath = FileManager.default.temporaryDirectory
+            .appendingPathComponent("machine-navigate/\(UUID().uuidString)", isDirectory: true)
+        do {
+            try NuxieSDK.shared.setup(with: configuration)
+        } catch {
+            preconditionFailure("the SDK did not set up for --nuxie-machine-navigate: \(error)")
+        }
+    }
+
+    /// Answers every request with no connection.
+    private final class NoNetwork: URLProtocol {
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func startLoading() {
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+        }
+        override func stopLoading() {}
+    }
+}
+#endif
 
 private struct ExperienceRuntimeHostConfiguration {
     let fixtureNames: [String]
