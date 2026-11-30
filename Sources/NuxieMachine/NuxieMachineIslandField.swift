@@ -349,7 +349,7 @@ package final class NuxieMachineIslandField: UITextField, UITextFieldDelegate {
     private func returned() {
         guard markedTextRange == nil else { return }
         let now = text ?? ""
-        if now != lastSent { send(.change(now)) }
+        if !Self.same(now, as: lastSent) { send(.change(now)) }
         send(.submit)
         resignFirstResponder()
     }
@@ -412,10 +412,10 @@ package final class NuxieMachineIslandField: UITextField, UITextFieldDelegate {
         guard editsWaiting == 0 else { return }
         let current = text ?? ""
         guard markedTextRange == nil else {
-            held = value == current ? nil : value
+            held = Self.same(current, as: value) ? nil : value
             return
         }
-        guard value != current else { return }
+        guard !Self.same(current, as: value) else { return }
         replace(with: value)
     }
 
@@ -467,6 +467,16 @@ package final class NuxieMachineIslandField: UITextField, UITextFieldDelegate {
     }
 
     // MARK: Text
+
+    /// Whether the field's `text` is `value`: the same UTF-16 code units,
+    /// as the engine compares strings and the limit counts them. Swift's
+    /// `==` takes canonically equivalent text as equal, so "\u{e9}" and
+    /// "e\u{301}" would be the same text there; here they are not. No
+    /// value is never the field's text.
+    private static func same(_ text: String, as value: String?) -> Bool {
+        guard let value else { return false }
+        return text.utf16.elementsEqual(value.utf16)
+    }
 
     private func moveCaret(to offset: Int) {
         guard let at = position(from: beginningOfDocument, offset: offset) else { return }
