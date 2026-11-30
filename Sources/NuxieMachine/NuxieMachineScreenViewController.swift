@@ -188,8 +188,8 @@ package final class NuxieMachineScreenViewController: UIViewController {
     private var palette = ExperienceShellPalette(prefersLightContent: true)
 
     private weak var loop: NuxieMachineScreenLoop?
-    /// The loop's outbox, which this Screen's fields post their edits to.
-    private let edits: NuxieMachineEditOutbox
+    /// The loop's lane, which this Screen's fields post their edits to.
+    private let lane: NuxieMachineLane
     /// What the page's rise for the keyboard is worked out from
     /// ([`keyboardRise()`]). Each of its three inputs has one writer: the
     /// keyboard ([`keyboardChanged(_:)`]), the fields' boxes
@@ -257,7 +257,7 @@ package final class NuxieMachineScreenViewController: UIViewController {
         self.recoveryDelay = recoveryDelay
         self.swipeBack = presented.swipeBack
         self.islands = NuxieMachineIslandsView(shown: presented.shown)
-        self.edits = loop.edits
+        self.lane = loop.lane
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -894,29 +894,24 @@ package final class NuxieMachineScreenViewController: UIViewController {
         fields[box]
     }
 
-    /// A field for `island`, whose edits go to the Experience through the
-    /// loop's outbox, in its lane, and whose editing raises a sheet that
-    /// holds the page.
+    /// A field for `island`, whose edits go to the Experience in the loop's
+    /// lane, and whose editing raises a sheet that holds the page.
+    ///
+    /// Each edit is sent to the edge at the loop's clock, in the place it
+    /// took in the lane when the person made it, as its own call, so none
+    /// is merged with another. It holds the edge and the clock itself, not
+    /// this Screen or the loop: an edit still waiting when the presenter
+    /// lets go of them reaches the edge, before the close posted after it.
     private func makeField(for island: NuxieMachineIsland) -> NuxieMachineIslandField {
-        let field = NuxieMachineIslandField(island: island, outbox: edits) { [weak self] edit, object in
-            await self?.deliver(edit, field: object)
+        let edge = loop?.edge
+        let clock = loop?.clock ?? { nuxieMachineNow() }
+        let shown = self.shown
+        let field = NuxieMachineIslandField(island: island, lane: lane) { edit, object in
+            await edge?.control(edit, field: object, on: shown, now: clock())
         }
         let box = island.box
         field.onEditing = { [weak self] began in self?.editing(began, in: box) }
         return field
-    }
-
-    /// Send `edit` of the engine's text input `object` to the edge, in the
-    /// loop's lane after everything asked of it before, at the loop's
-    /// clock. Each edit is its own call, so none is merged with another.
-    private func deliver(_ edit: NuxieMachineControl, field object: NuxieNativeSceneObject) async {
-        guard let loop else { return }
-        let edge = loop.edge
-        let shown = self.shown
-        await loop.inLane {
-            let now = loop.clock()
-            await edge.control(edit, field: object, on: shown, now: now)
-        }
     }
 
     /// The person began (`began`) or ended editing in the field over `box`:
@@ -1125,9 +1120,10 @@ package struct NuxieMachineSurfaceFacts: Equatable, Sendable {
 /// that arrived, with the presentation they touched (the edge drops them
 /// when it no longer shows it), the edge's frame (each presentation's engine
 /// step, which carries the machine, and the store's answers), then a draw of
-/// each Screen the frame stepped. Frames run in the loop's lane ([`inLane`]),
-/// where the owner makes its own calls to the edge, so the edge hears a
-/// frame, a wake and a close in the order they were asked for. One frame is
+/// each Screen the frame stepped. Frames run in the loop's lane ([`lane`]),
+/// where the person's edits and the owner's own calls to the edge run too,
+/// so the edge hears a frame, an edit, a wake and a close in the order they
+/// were asked for. One frame is
 /// in flight at a time, and a frame's draws wait for the GPU, so a frame
 /// never starts before the last one is on screen.
 ///
@@ -1145,9 +1141,11 @@ package struct NuxieMachineSurfaceFacts: Equatable, Sendable {
 package final class NuxieMachineScreenLoop {
     /// The edge this loop runs frames for. It owns the session.
     package let edge: NuxieMachineEdge
-    /// Where every field of every Screen this loop drives posts the
-    /// person's edits, so they reach the edge in the order they were made.
-    package let edits = NuxieMachineEditOutbox()
+    /// The one queue to the edge: frames, the person's edits from every
+    /// field of every Screen this loop drives, and the owner's calls reach
+    /// it one at a time, in the order they took their places. It outlives
+    /// the loop: an owner may still call the edge after [`stop`].
+    package let lane = NuxieMachineLane()
 
     /// Told before each frame with the moment the frame runs at, so the
     /// owner can deliver what is due by then first (a wake the machine asked
@@ -1184,9 +1182,6 @@ package final class NuxieMachineScreenLoop {
     private nonisolated(unsafe) var displayLink: CADisplayLink?
     private var frameInFlight = false
     private var frameRequested = true
-    /// Whether the lane is held, and the calls waiting for it in order.
-    private var laneHeld = false
-    private var laneWaiting: [CheckedContinuation<Void, Never>] = []
     /// The display time of the last frame; none after a rest, so the frame
     /// that wakes the loop advances by zero, not by the time it rested.
     private var lastTimestamp: CFTimeInterval?
@@ -1229,31 +1224,11 @@ package final class NuxieMachineScreenLoop {
         displayLink?.isPaused = false
     }
 
-    /// Run `body` holding the loop's lane, after every call asked for
-    /// before it. Frames run in it, and the owner makes its calls to the
-    /// edge in it, so they reach the edge one at a time and in order. The
-    /// lane outlives the loop: an owner may still call the edge after
-    /// [`stop`].
-    package func inLane<Value>(_ body: () async throws -> Value) async rethrows -> Value {
-        if laneHeld {
-            await withCheckedContinuation { laneWaiting.append($0) }
-        } else {
-            laneHeld = true
-        }
-        defer {
-            // The next waiting call takes it over still held.
-            if laneWaiting.isEmpty {
-                laneHeld = false
-            } else {
-                laneWaiting.removeFirst().resume()
-            }
-        }
-        return try await body()
-    }
-
     /// Stop the loop for good. A frame in flight finishes; none follows.
     /// What the loop scheduled goes with it: the display link and the
-    /// foreground observer.
+    /// foreground observer. What waits in the lane stays and runs in turn:
+    /// an edit the person made before the stop still reaches the edge,
+    /// and a frame waiting there finds the loop stopped and does nothing.
     package func stop() {
         stopped = true
         displayLink?.invalidate()
@@ -1269,20 +1244,21 @@ package final class NuxieMachineScreenLoop {
 
     // MARK: Frames
 
-    fileprivate func tick(at timestamp: CFTimeInterval) {
+    /// One display tick: the frame takes the input waiting now and its
+    /// place in the lane at once ([`NuxieMachineLane.post(_:)`]), after
+    /// every edit made before the tick and before every edit made after it.
+    /// The display link calls it; checks call it by hand.
+    package func tick(at timestamp: CFTimeInterval) {
         guard !stopped, !frameInFlight else { return }
         frameRequested = false
         frameInFlight = true
         let input = takeInput()
         let elapsed = lastTimestamp.map { Float(max(0, timestamp - $0)) } ?? 0
         lastTimestamp = timestamp
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            await self.inLane {
-                await self.runFrame(pointers: input.pointers, semanticTaps: input.semanticTaps,
-                                    scrolls: input.scrolls, touched: input.touching?.shown,
-                                    touching: input.touching, elapsedSeconds: elapsed)
-            }
+        lane.post { [weak self] in
+            await self?.runFrame(pointers: input.pointers, semanticTaps: input.semanticTaps,
+                                 scrolls: input.scrolls, touched: input.touching?.shown,
+                                 touching: input.touching, elapsedSeconds: elapsed)
         }
     }
 
@@ -1389,6 +1365,81 @@ package final class NuxieMachineScreenLoop {
 /// Milliseconds since the Unix epoch, the clock the machine reads.
 func nuxieMachineNow() -> Int64 {
     Int64((Date().timeIntervalSince1970 * 1000).rounded(.down))
+}
+
+/// One queue of work to an edge: the loop's frames, the person's edits and
+/// the owner's calls run in it one at a time, each after everything that
+/// took its place before it.
+@MainActor
+package final class NuxieMachineLane {
+    /// What waits for the lane, oldest first: an async caller of
+    /// [`inLane`], resumed in its turn, or work posted, run in its turn.
+    private enum Entry {
+        case resume(CheckedContinuation<Void, Never>)
+        case run(@MainActor () async -> Void)
+    }
+
+    /// Whether something holds the lane now.
+    private var held = false
+    private var waiting: [Entry] = []
+
+    package init() {}
+
+    /// Run `work` in the lane after everything that took its place before
+    /// this call, and return at once. Its place is taken now, in the call:
+    /// a caller that starts from synchronous code (a field's delegate
+    /// callback, the display link's tick, a UIKit or timer callback) takes
+    /// its place here, and never from a Task it starts, whose place would be
+    /// taken only when the Task first runs. [`inLane`] is for an async
+    /// caller that awaits the lane's result. Both take their place through
+    /// [`take(_:)`], the only place the lane's order is fixed.
+    package func post(_ work: @escaping @MainActor () async -> Void) {
+        take(.run(work))
+    }
+
+    /// Run `body` holding the lane, after everything that took its place
+    /// before this call, and return what it returns. For an async caller
+    /// that awaits the result; one that starts from synchronous code posts
+    /// ([`post(_:)`]).
+    package func inLane<Value>(_ body: () async throws -> Value) async rethrows -> Value {
+        await withCheckedContinuation { take(.resume($0)) }
+        defer { handOver() }
+        return try await body()
+    }
+
+    /// The one place the lane's order is fixed: `entry` holds the lane now
+    /// if nothing does, or waits after everything waiting already.
+    private func take(_ entry: Entry) {
+        if held {
+            waiting.append(entry)
+        } else {
+            held = true
+            begin(entry)
+        }
+    }
+
+    /// `entry`'s turn, the lane held for it.
+    private func begin(_ entry: Entry) {
+        switch entry {
+        case .resume(let caller):
+            caller.resume()
+        case .run(let work):
+            Task { @MainActor in
+                await work()
+                self.handOver()
+            }
+        }
+    }
+
+    /// What held the lane is done: the next waiting takes it over still
+    /// held, or it is free.
+    private func handOver() {
+        if waiting.isEmpty {
+            held = false
+        } else {
+            begin(waiting.removeFirst())
+        }
+    }
 }
 
 /// The display link's target, holding the loop weakly so the link does not

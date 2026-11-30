@@ -342,7 +342,7 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
         self.loop = loop
         observePresence()
         logger.info("machine.start \(event, privacy: .public)")
-        await loop.inLane {
+        await loop.lane.inLane {
             // The environment goes first, so the start's first frame is
             // drawn in it; then where the person is, which the session
             // keeps for the start. With no record open the session keeps
@@ -426,7 +426,7 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
             guard let loop else { return }
             loop.stop()
             let edge = loop.edge
-            Task { await loop.inLane { try? await edge.close() } }
+            loop.lane.post { try? await edge.close() }
         case .assets(let now):
             for controller in controllers.values { controller.assets = now }
             if case .failed(let failures) = now {
@@ -631,15 +631,13 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
         let which = gesture == .back ? "back" : "down"
         logger.info("machine.swipe \(which, privacy: .public) \(shown.journey).\(shown.instance) \(how, privacy: .public)")
         let edge = loop.edge
-        Task { @MainActor [weak self] in
-            await loop.inLane {
-                let now = self?.machineNow() ?? nuxieMachineNow()
-                await self?.catchUp(to: now)
-                let did = await edge.swipe(gesture, on: shown, now: now)
-                self?.takeReports()
-                self?.swiped(shown, did, native: native)
-                await self?.readPlan()
-            }
+        loop.lane.post { [weak self] in
+            let now = self?.machineNow() ?? nuxieMachineNow()
+            await self?.catchUp(to: now)
+            let did = await edge.swipe(gesture, on: shown, now: now)
+            self?.takeReports()
+            self?.swiped(shown, did, native: native)
+            await self?.readPlan()
         }
     }
 
@@ -648,11 +646,9 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     private func refresh() {
         guard let loop else { return }
         let edge = loop.edge
-        Task { @MainActor [weak self] in
-            await loop.inLane {
-                await edge.refreshAssets()
-                self?.takeReports()
-            }
+        loop.lane.post { [weak self] in
+            await edge.refreshAssets()
+            self?.takeReports()
         }
     }
 
@@ -662,13 +658,11 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     private func tellHostFault(_ fault: NuxieMachineHostFault) {
         guard let loop else { return }
         let edge = loop.edge
-        Task { @MainActor [weak self] in
-            await loop.inLane {
-                let now = self?.machineNow() ?? nuxieMachineNow()
-                await self?.catchUp(to: now)
-                await edge.hostFault(fault, now: now)
-                self?.takeReports()
-            }
+        loop.lane.post { [weak self] in
+            let now = self?.machineNow() ?? nuxieMachineNow()
+            await self?.catchUp(to: now)
+            await edge.hostFault(fault, now: now)
+            self?.takeReports()
         }
     }
 
@@ -691,17 +685,25 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
         }
         logger.info("machine.wake-at \(moment)")
         // The timer runs on the wall clock: the moment is the machine's.
+        // The wake's source is made on the main queue
+        // (NuxieMachineSheetSchedule.setWake's
+        // `DispatchSource.makeTimerSource(queue: .main)`), so it fires on
+        // the main actor; `assumeIsolated` traps if that ever changes.
         scheduled.setWake(at: moment - clockAhead) { [weak self] in
-            Task { @MainActor in await self?.wakeNow() }
+            MainActor.assumeIsolated { self?.wakeNow() }
         }
     }
 
-    /// The timer fired: deliver what is due, in the loop's lane. A wake
-    /// that leaves work for a frame (a step owed, a store's answer to come)
-    /// has the edge ask for it.
-    private func wakeNow() async {
+    /// The timer fired: deliver what is due, in the loop's lane, in the
+    /// place the wake takes as it fires, at the clock's moment when the lane
+    /// reaches it. A wake that leaves work for a frame (a step owed, a
+    /// store's answer to come) has the edge ask for it.
+    private func wakeNow() {
         guard let loop else { return }
-        await loop.inLane { await catchUp(to: machineNow()) }
+        loop.lane.post { [weak self] in
+            guard let self else { return }
+            await self.catchUp(to: self.machineNow())
+        }
     }
 
     /// Tell the session each notice received that the person left or came
@@ -753,13 +755,20 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     }
 
     /// Run the lane for the notice received at `moment`, if the presenter
-    /// holds a loop: the run made for it, which every notice has. Its moment
+    /// holds a loop, and return once it has run: the run made for it, which
+    /// every notice has ([`catchUp(toReceived:)`]). For an async caller; a
+    /// UIKit notice posts the run instead ([`left()`], [`cameBack()`]).
+    private func tellReceived(at moment: Int64) async {
+        guard let loop else { return }
+        await loop.lane.inLane { await catchUp(toReceived: moment) }
+    }
+
+    /// The lane's run made for the notice received at `moment`. Its moment
     /// is the clock's when the lane is reached and never earlier than the
     /// notice's, so the notice is told in it at the latest, even when a run
     /// before it left the notice for later or the clock was set back.
-    private func tellReceived(at moment: Int64) async {
-        guard let loop else { return }
-        await loop.inLane { await catchUp(to: max(machineNow(), moment)) }
+    private func catchUp(toReceived moment: Int64) async {
+        await catchUp(to: max(machineNow(), moment))
     }
 
     /// Tell the session each notice received at or before `now`, the lane
@@ -815,17 +824,17 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     }
 
     private func left() {
-        guard let moment = receive(here: false) else { return }
+        guard let moment = receive(here: false), let loop else { return }
         let held = NuxieMachineBackgroundTask(named: "nuxie.machine.presence")
-        Task { @MainActor [weak self] in
-            await self?.tellReceived(at: moment)
+        loop.lane.post { [weak self] in
+            await self?.catchUp(toReceived: moment)
             held.end()
         }
     }
 
     private func cameBack() {
-        guard let moment = receive(here: true) else { return }
-        Task { @MainActor [weak self] in await self?.tellReceived(at: moment) }
+        guard let moment = receive(here: true), let loop else { return }
+        loop.lane.post { [weak self] in await self?.catchUp(toReceived: moment) }
     }
 
     // MARK: The environment: light and dark, and the text size
