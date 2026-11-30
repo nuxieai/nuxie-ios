@@ -6,7 +6,7 @@
     "experience": "stack",
     "version": 1
   },
-  "parentCommit": "ed366fc7bd3da425cc29bceba0f6ac02d0bbc6c3",
+  "parentCommit": "b53868ccf535f532080ac7e6578eb2304f7142a8",
   "files": {
     "card.nux": {
       "sha256": "33a53cb3cc11915719fa7e9624d15c9f355407b6542d8eb986b81951f236b49a",

@@ -1,6 +1,10 @@
 test "the offer waits for her to come back"
-  given customer.plan = "free"
+  given who.plan = "free"
+  given pro = false
   given headline = calm
+  given annual_product.id = "stillwater.pro.yearly"
+  given monthly_product.id = "stillwater.pro.monthly"
+  given offer_product.id = "stillwater.pro.yearly.offer"
   clock to 09:00
   event onboarding_completed
   expect text "title" == "Ten quiet minutes,\nevery day."
@@ -15,8 +19,12 @@ test "the offer waits for her to come back"
   expect text "buy" == "Claim the offer"
 
 test "an offer nobody came back for is given up"
-  given customer.plan = "free"
+  given who.plan = "free"
+  given pro = false
   given headline = calm
+  given annual_product.id = "stillwater.pro.yearly"
+  given monthly_product.id = "stillwater.pro.monthly"
+  given offer_product.id = "stillwater.pro.yearly.offer"
   clock to 09:00
   event onboarding_completed
   tap "close"
@@ -27,29 +35,41 @@ test "an offer nobody came back for is given up"
   expect ended
 
 test "she already paid on her tablet"
-  given customer.plan = "free"
+  given who.plan = "free"
+  given pro = false
   given headline = calm
-  given owns[annual] = true
+  given annual_product.id = "stillwater.pro.yearly"
+  given monthly_product.id = "stillwater.pro.monthly"
+  given offer_product.id = "stillwater.pro.yearly.offer"
+  given annual_product.owned = true
   event onboarding_completed
   expect route thanks
   expect text "close" == "Done"
 
 test "she buys the plan chosen when the paywall opens"
-  given customer.plan = "free"
+  given who.plan = "free"
+  given pro = false
   given headline = calm
+  given annual_product.id = "stillwater.pro.yearly"
+  given monthly_product.id = "stillwater.pro.monthly"
+  given offer_product.id = "stillwater.pro.yearly.offer"
   event onboarding_completed
   expect sent exposed name="headline"
   expect state plan == annual
   tap "buy"
-  expect called purchase product=catalog[annual]
+  expect called purchase product.id="stillwater.pro.yearly"
   purchase answers status=completed
   expect route done
   expect missing "buy"
   expect not called restore
 
 test "a purchase that does not go through says so"
-  given customer.plan = "free"
+  given who.plan = "free"
+  given pro = false
   given headline = calm
+  given annual_product.id = "stillwater.pro.yearly"
+  given monthly_product.id = "stillwater.pro.monthly"
+  given offer_product.id = "stillwater.pro.yearly.offer"
   event onboarding_completed
   expect missing "error"
   tap "buy"
@@ -59,17 +79,25 @@ test "a purchase that does not go through says so"
   expect route paywall
 
 test "a busy buy button takes no press"
-  given customer.plan = "free"
+  given who.plan = "free"
+  given pro = false
   given headline = calm
+  given annual_product.id = "stillwater.pro.yearly"
+  given monthly_product.id = "stillwater.pro.monthly"
+  given offer_product.id = "stillwater.pro.yearly.offer"
   event onboarding_completed
   tap "buy"
-  expect called purchase product=catalog[annual]
+  expect called purchase product.id="stillwater.pro.yearly"
   tap "buy"
   expect not called purchase
 
 test "the trial's terms open and close"
-  given customer.plan = "free"
+  given who.plan = "free"
+  given pro = false
   given headline = calm
+  given annual_product.id = "stillwater.pro.yearly"
+  given monthly_product.id = "stillwater.pro.monthly"
+  given offer_product.id = "stillwater.pro.yearly.offer"
   event onboarding_completed
   expect missing "terms"
   tap "details"
@@ -78,8 +106,12 @@ test "the trial's terms open and close"
   expect missing "terms"
 
 test "the evening offer joins the plans while she looks"
-  given customer.plan = "free"
+  given who.plan = "free"
+  given pro = false
   given headline = calm
+  given annual_product.id = "stillwater.pro.yearly"
+  given monthly_product.id = "stillwater.pro.monthly"
+  given offer_product.id = "stillwater.pro.yearly.offer"
   clock to 17:00
   event onboarding_completed
   expect text "buy" == "Continue"
@@ -88,11 +120,15 @@ test "the evening offer joins the plans while she looks"
   expect state plan == annual_offer
   expect text "buy" == "Claim the offer"
   tap "buy"
-  expect called purchase product=catalog[annual_offer]
+  expect called purchase product.id="stillwater.pro.yearly.offer"
 
 test "the evening offer leaves when it ends"
-  given customer.plan = "free"
+  given who.plan = "free"
+  given pro = false
   given headline = calm
+  given annual_product.id = "stillwater.pro.yearly"
+  given monthly_product.id = "stillwater.pro.monthly"
+  given offer_product.id = "stillwater.pro.yearly.offer"
   clock to 17:00
   event onboarding_completed
   clock to 18:00
@@ -103,8 +139,12 @@ test "the evening offer leaves when it ends"
   expect route paywall
 
 test "an offer missed while she was away is skipped"
-  given customer.plan = "free"
+  given who.plan = "free"
+  given pro = false
   given headline = calm
+  given annual_product.id = "stillwater.pro.yearly"
+  given monthly_product.id = "stillwater.pro.monthly"
+  given offer_product.id = "stillwater.pro.yearly.offer"
   clock to 17:00
   event onboarding_completed
   app closes
@@ -116,8 +156,12 @@ test "an offer missed while she was away is skipped"
   expect route paywall
 
 test "an offer she comes back to in time leaves at 20:00"
-  given customer.plan = "free"
+  given who.plan = "free"
+  given pro = false
   given headline = calm
+  given annual_product.id = "stillwater.pro.yearly"
+  given monthly_product.id = "stillwater.pro.monthly"
+  given offer_product.id = "stillwater.pro.yearly.offer"
   clock to 17:00
   event onboarding_completed
   app closes
@@ -131,8 +175,12 @@ test "an offer she comes back to in time leaves at 20:00"
   expect text "buy" == "Continue"
 
 test "a paywall first opened after 18:00 has no offer tonight"
-  given customer.plan = "free"
+  given who.plan = "free"
+  given pro = false
   given headline = calm
+  given annual_product.id = "stillwater.pro.yearly"
+  given monthly_product.id = "stillwater.pro.monthly"
+  given offer_product.id = "stillwater.pro.yearly.offer"
   clock to 19:00
   event onboarding_completed
   clock to 20:00
