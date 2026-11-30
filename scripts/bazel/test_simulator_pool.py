@@ -19,9 +19,21 @@ class CoreSimulator:
         self.runtime = 'com.apple.CoreSimulator.SimRuntime.iOS-27-0'
         self.devices = {'personal': {'udid': 'personal', 'name': 'My iPhone', 'state': 'Booted', 'runtime': self.runtime, 'data': {'personal': True}}}
         self.calls = []; self.count = 0; self.fail_boot = False
+        # Xcode's own device set for parallel testing (simctl --set testing).
+        self.testing = {}
+
+    def clone_for_testing(self, udid, name):
+        self.testing[udid] = {'udid': udid, 'name': name, 'state': 'Booted', 'runtime': self.runtime}
 
     def __call__(self, args):
         self.calls.append(args)
+        if args[:2] == ['--set', 'testing']:
+            if args[2:] == ['list', '-j', 'devices']:
+                return json.dumps({'devices': {self.runtime: list(self.testing.values())}})
+            if args[2] == 'delete':
+                del self.testing[args[3]]
+                return ''
+            raise AssertionError(args)
         if args == ['list', '-j']:
             return json.dumps({'runtimes': [{'identifier': self.runtime, 'version': '27.0', 'buildversion': '27A1', 'isAvailable': True}],
                                'devices': {self.runtime: list(self.devices.values())}})
@@ -137,6 +149,54 @@ class SimulatorPoolTests(unittest.TestCase):
         rows[11] = (10, 0, "/bundle/UITests-Runner.app/UITests-Runner")
         with patch('simulator_pool.process_sample', return_value=rows):
             self.assertTrue(device_in_use('owned'))
+        rows = {30: (1, 0, "launchd_sim /Users/levi/Library/Developer/XCTestDevices/clone/data/var/run/launchd_bootstrap.plist"),
+                31: (30, 0, "/bundle/UITests-Runner.app/UITests-Runner")}
+        with patch('simulator_pool.process_sample', return_value=rows):
+            self.assertTrue(device_in_use('clone'))
+            self.assertFalse(device_in_use('owned'))
+
+    def test_xcode_testing_clones_of_the_lease_are_deleted_and_no_other_device(self):
+        first = self.pool.create('27.0', 'iPhone 17 Pro', 101)
+        second = self.pool.create('27.0', 'iPhone 17 Pro', 102)
+        mine, other = self.sim.devices[first]['name'], self.sim.devices[second]['name']
+        self.sim.clone_for_testing('clone-1', 'Clone 1 of ' + mine)
+        self.sim.clone_for_testing('clone-2', 'Clone 2 of ' + mine)
+        self.sim.clone_for_testing('other-clone', 'Clone 1 of ' + other)
+        self.sim.clone_for_testing('unrelated', 'Clone 1 of My iPhone')
+        self.sim.clone_for_testing('named-alike', mine)
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            self.assertTrue(self.pool.cleanup(first, 101))
+        self.assertIn('Simulator deleted %s (%s)' % (mine, first), stderr.getvalue())
+        self.assertIn('Xcode testing clones of %s: 2 found' % mine, stderr.getvalue())
+        self.assertIn('Xcode testing clone deleted: Clone 1 of %s (clone-1)' % mine, stderr.getvalue())
+        self.assertIn('Xcode testing clone deleted: Clone 2 of %s (clone-2)' % mine, stderr.getvalue())
+        self.assertNotIn(other, stderr.getvalue())
+        self.assertEqual(sorted(self.sim.testing), ['named-alike', 'other-clone', 'unrelated'])
+        self.assertIn(second, self.sim.devices); self.assertIn('personal', self.sim.devices)
+        deletes = [c for c in self.sim.calls if 'delete' in c]
+        self.assertEqual(sorted(deletes), sorted([['delete', first], ['--set', 'testing', 'delete', 'clone-1'],
+                                                  ['--set', 'testing', 'delete', 'clone-2']]))
+
+    def test_a_testing_clone_still_in_use_keeps_the_lease_for_a_later_reap(self):
+        first = self.pool.create('27.0', 'iPhone 17 Pro', 101)
+        self.sim.clone_for_testing('clone-1', 'Clone 1 of ' + self.sim.devices[first]['name'])
+        self.sim.clone_for_testing('clone-2', 'Clone 2 of ' + self.sim.devices[first]['name'])
+        self.busy.add('clone-1')
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            self.assertFalse(self.pool.cleanup(first, 101))
+        self.assertRegex(stderr.getvalue(), r'Xcode testing clone .*\(clone-1\) is still in use; kept')
+        self.assertRegex(stderr.getvalue(), r'Xcode testing clone deleted: .*\(clone-2\)')
+        self.assertEqual(sorted(self.sim.testing), ['clone-1'])
+        self.assertEqual(len(list((self.root / 'leases').glob('*.json'))), 1)
+        del self.owners[101]
+        with self.pool.lock(): self.pool.reap()
+        self.assertEqual(sorted(self.sim.testing), ['clone-1'])
+        self.busy.clear()
+        with self.pool.lock(): self.pool.reap()
+        self.assertEqual(self.sim.testing, {})
+        self.assertEqual(list((self.root / 'leases').glob('*.json')), [])
 
     def test_in_flight_simulator_clone_is_preserved_without_a_recorded_udid(self):
         path = self.root / 'leases' / 'preparing.json'
@@ -232,9 +292,12 @@ class SimulatorPoolTests(unittest.TestCase):
         self.assertEqual(self.sim.devices[udid]['state'], 'Booted')
         for step in ('lock wait', 'reap', 'seed', 'clone', 'bootstatus', 'quiet wait'):
             self.assertRegex(err, r'Simulator step %s took \d+\.\ds' % step)
+        name = self.sim.devices[udid]['name']
         out, err = self.run_main('cleanup', SIMULATOR_RUNNER_PID='101', SIMULATOR_UDID=udid)
         self.assertEqual(out, '')
         self.assertNotIn(udid, self.sim.devices)
+        self.assertIn('Simulator deleted %s (%s)' % (name, udid), err)
+        self.assertIn('Xcode testing clones of %s: 0 found' % name, err)
         for step in ('lock wait', 'in-use check', 'delete'):
             self.assertRegex(err, r'Simulator step %s took \d+\.\ds' % step)
 

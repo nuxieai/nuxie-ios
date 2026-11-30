@@ -573,6 +573,41 @@ class NativeCommandSelectionTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "test log is missing"):
                     sdk.verify_test_results(["//:NuxieSDKUnitTests"])
 
+    # The parallel lines are copied from a machine UI run with Xcode's
+    # parallel testing on (pool request f1d461a1), which has no count line.
+    PARALLEL_CLONE = "Clone 1 of NuxieSDKTest-5fc46178d2724179a97d31ce89192e76 - NuxieMachineUITests-Runner (88694)"
+    PARALLEL_START = ("** TEST EXECUTE SUCCEEDED **\n\nTesting started\n"
+                      f"Test suite 'StillwaterPaywallPlansUITests' started on '{PARALLEL_CLONE}'\n")
+
+    def verify_ui_log(self, text):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log = root / "Tests/NuxieMachineUITests/NuxieMachineUITests/test.log"
+            log.parent.mkdir(parents=True)
+            log.write_text(text)
+            with patch.object(sdk, "run", return_value=str(root)):
+                sdk.verify_test_results(["//Tests/NuxieMachineUITests:NuxieMachineUITests"])
+
+    def test_a_parallel_log_whose_tests_all_pass_counts_them_as_executed(self):
+        self.verify_ui_log(self.PARALLEL_START
+                           + "Test case 'StillwaterPaywallPlansUITests.testTheEveningOfferJoinsAndLeavesThePlans()' "
+                           f"passed on '{self.PARALLEL_CLONE}' (39.243 seconds)\n"
+                           + "Test case 'StillwaterPaywallPlansUITests.testTheOpenPaywallFollowsThePhone()' "
+                           f"passed on '{self.PARALLEL_CLONE}' (12.897 seconds)\n")
+
+    def test_a_parallel_log_with_a_failing_test_still_counts_its_tests_as_executed(self):
+        # As for a serial log, which counts "Executed N tests" whatever their
+        # failures; the test's own exit status reports the failure.
+        self.verify_ui_log(self.PARALLEL_START
+                           + "Test case 'StillwaterPaywallPlansUITests.testTheEveningOfferJoinsAndLeavesThePlans()' "
+                           f"passed on '{self.PARALLEL_CLONE}' (39.243 seconds)\n"
+                           + "Test case 'StillwaterPaywallPlansUITests.testTheOpenPaywallFollowsThePhone()' "
+                           f"failed on '{self.PARALLEL_CLONE}' (12.897 seconds)\n")
+
+    def test_a_parallel_log_with_no_test_cases_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "executed no XCTest cases"):
+            self.verify_ui_log(self.PARALLEL_START)
+
     def test_ci_uses_owned_output_root_batch_mode_and_standalone_launcher(self):
         with patch.dict("os.environ", {"CI": "1", "NUXIE_BAZEL_OUTPUT_USER_ROOT": "/tmp/owned CI"}, clear=True), \
                 patch.object(sdk.shutil, "which", return_value=None), \

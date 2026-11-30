@@ -93,12 +93,17 @@ def nuxie_machine_ui_tests(name):
         srcs = native.glob(["*.swift"]),
     )
     # A simulator of its own for each run, removed after, as the machine
-    # suite's runner does.
+    # suite's runner does. Xcode runs the test classes three at a time, a
+    # class to each of three clones it makes of that simulator in its own
+    # testing device set ("Clone <n> of <the simulator's name>"); the
+    # simulator pool deletes any of those clones still there with the
+    # simulator. Xcode prints no "Executed N tests" line in this mode, so the
+    # frontend counts its "Test case '...' passed on '<clone>'" lines.
     sdk_ios_test_runner(
         name = name + "_runner",
         create_xcresult_bundle = True,
         reuse_simulator = False,
-        xcodebuild_args = ["-parallel-testing-enabled", "NO"],
+        xcodebuild_args = ["-parallel-testing-enabled", "YES", "-parallel-testing-worker-count", "3"],
     )
     ios_ui_test(
         name = name,
