@@ -14,6 +14,13 @@ import NuxieRuntime
 /// `/plans`) and no `on navigate` line, so no address is taken: not one of
 /// its own routes' paths, not one that matches none. One not taken delivers
 /// nothing and leaves the rows as they were.
+///
+/// The rows where an address is taken rest on the `router-navigate`
+/// fixture and its `main.test.nux`, which `nux check` runs at the fixture's
+/// `nuxieDevCommit`: each test here names the test of that file it rests
+/// on. Its root hears `navigate`, pushes the location the address matched,
+/// counts it in `follows`, and each page shows the `code` its address's
+/// query carries.
 final class NavigateEdgeTests: XCTestCase {
     private static let hour: Int64 = 3_600_000
 
@@ -121,6 +128,150 @@ final class NavigateEdgeTests: XCTestCase {
         XCTAssertEqual(since, [], "a closed edge delivered \(since)")
     }
 
+    // MARK: Taken: the session
+
+    /// The read is true for a route's path, a route's path with a query, a
+    /// path that fills a route's parameter, and a path no route matches,
+    /// since the routes have a `notfound` row; with no record yet and with
+    /// one open. An address whose path is not text is not taken.
+    /// Rests on `router-navigate/main.test.nux`: "an address of a route
+    /// pushes that route", "an address with a query shows the code it
+    /// carries", "an address of a route with a parameter shows that route
+    /// with it", "an address no route matches shows the notfound row" and
+    /// "an address whose path is not text is turned away".
+    func testTheReadIsTrueForARouteAQueryAParameterAndAPathNoRouteMatches() throws {
+        let session = try Self.session(plan: Self.linkedPlan())
+        let taken = ["/", "/plans", "/plans?code=FRIEND", "/detail/42?code=AUTUMN", "/nowhere"]
+        for address in taken {
+            XCTAssertTrue(try session.navigateWould(address), "not taken before a record: \(address)")
+        }
+        XCTAssertFalse(try session.navigateWould("/%FF"), "an address whose path is not text was taken")
+        _ = try session.start(event: "onboarding_completed", now: 9 * Self.hour)
+        XCTAssertTrue(try session.recordOpen())
+        for address in taken {
+            XCTAssertTrue(try session.navigateWould(address), "not taken with a record open: \(address)")
+        }
+        XCTAssertFalse(try session.navigateWould("/%FF"), "an address whose path is not text was taken")
+    }
+
+    /// With a record open the delivery takes what the read says it takes,
+    /// and its step replaces the rows: the route the address matched is
+    /// pushed, with its parameter, and `follows` counts it. An address no
+    /// route matches pushes the `notfound` row. One whose path is not text
+    /// gives no rows and moves nothing.
+    /// Rests on `router-navigate/main.test.nux`: "an address of a route with
+    /// a parameter shows that route with it", "an address no route matches
+    /// shows the notfound row" and "an address whose path is not text is
+    /// turned away".
+    func testAnOpenRecordTakesAnAddressAndItsStepReplacesTheRows() throws {
+        let session = try Self.session(plan: Self.linkedPlan())
+        _ = try session.start(event: "onboarding_completed", now: 9 * Self.hour)
+        XCTAssertEqual(try session.topRoute()?.route, "home")
+
+        let detail = try session.navigate(to: "/detail/42?code=AUTUMN", now: 9 * Self.hour + 1)
+        XCTAssertTrue(detail.taken)
+        XCTAssertFalse(detail.rows.isEmpty, "a step that pushed a route gave no rows")
+        XCTAssertEqual(detail.rows, try session.rows(), "the rows given are not the session's rows")
+        XCTAssertEqual(try session.topRoute()?.route, "detail")
+        XCTAssertEqual(try session.presented().count, 2, "the route was not pushed over home")
+        XCTAssertEqual(try session.slot("follows"), .number(1))
+
+        let lost = try session.navigate(to: "/nowhere", now: 9 * Self.hour + 2)
+        XCTAssertTrue(lost.taken)
+        XCTAssertEqual(try session.topRoute()?.route, "notfound")
+        XCTAssertEqual(try session.slot("follows"), .number(2))
+
+        let rows = try session.rows()
+        let refused = try session.navigate(to: "/%FF", now: 9 * Self.hour + 3)
+        XCTAssertFalse(refused.taken)
+        XCTAssertEqual(refused.rows, [])
+        XCTAssertEqual(try session.rows(), rows, "an address not taken replaced the rows")
+        XCTAssertEqual(try session.topRoute()?.route, "notfound")
+        XCTAssertEqual(try session.slot("follows"), .number(2))
+    }
+
+    // MARK: Taken: the edge
+
+    /// With a record open the edge's delivery is taken: it is logged as
+    /// taken, the route is pushed over home, the owner is told, and the
+    /// page on top shows the query's code. Once the person closes that page
+    /// the record ends, and the next address is delivered and not taken.
+    /// Rests on `router-navigate/main.test.nux`: "an address with a query
+    /// shows the code it carries" and "the person closes the page and the
+    /// Experience ends".
+    func testTheEdgeTakesAnAddressWhileARecordIsOpenAndNothingOnceItEnds() async throws {
+        let owner = NavigateOwner()
+        let edge = try NuxieMachineEdge(plan: Self.linkedPlan(), store: NuxieMachineStandInStore(),
+                                        bytes: NoFolderFiles(), onReport: { owner.heard($0) })
+        do {
+            var now = 9 * Self.hour
+            await edge.start(event: "onboarding_completed", now: now)
+            let home = await edge.stack
+            XCTAssertEqual(home.map(\.route), ["home"], "the start opens home")
+            let heard = owner.reports.count
+            let written = await edge.log.count
+
+            now += 1000
+            let taken = await edge.navigate(to: "/plans?code=FRIEND", now: now)
+            XCTAssertTrue(taken)
+            let since = await Array(edge.log.dropFirst(written))
+            XCTAssertEqual(since.first, .navigate("/plans?code=FRIEND", taken: true), "\(since)")
+            let stack = await edge.stack
+            XCTAssertEqual(stack.map(\.route), ["home", "plans"], "the address did not push plans")
+            XCTAssertGreaterThan(owner.reports.count, heard, "the owner was not told of the push")
+            let follows = try await edge.slot("follows")
+            XCTAssertEqual(follows, .number(1))
+            let fault = await edge.fault
+            XCTAssertNil(fault)
+
+            let plans = try XCTUnwrap(stack.last).shown
+            now += 1000
+            let page = try await Self.read(plans, on: edge, now: now)
+            XCTAssertTrue(page.contains { $0.label == "Plans" }, "plans is not on top: \(page.map(\.label))")
+            XCTAssertTrue(page.contains { $0.label == "Code: FRIEND" }, "the code is not shown: \(page.map(\.label))")
+
+            let close = try XCTUnwrap(page.first { $0.label == "Close" }, "no Close among \(page.map(\.label))")
+            now += 1000
+            let press = [NuxieNativePointerKind.down, .up].map {
+                NuxieNativePointerEvent(kind: $0, x: Float(close.bounds.midX), y: Float(close.bounds.midY))
+            }
+            await edge.frame(pointers: press, on: plans, elapsedSeconds: Self.tick, now: now)
+            let open = try await edge.recordOpen()
+            XCTAssertFalse(open, "Close did not end the record")
+
+            let ended = await edge.log.count
+            now += 1000
+            let after = await edge.navigate(to: "/plans", now: now)
+            XCTAssertFalse(after, "an ended record took an address")
+            let last = await Array(edge.log.dropFirst(ended))
+            XCTAssertEqual(last, [.navigate("/plans", taken: false)])
+            try await edge.close()
+        } catch {
+            try? await edge.close()
+            throw error
+        }
+    }
+
+    /// One frame of the edge with no touch, then what the page of `shown`
+    /// says, read from its semantic snapshot: laid out and drawn at a
+    /// phone's size, as a Screen's view does.
+    private static func read(_ shown: NuxieMachineShown, on edge: NuxieMachineEdge,
+                             now: Int64) async throws -> [NuxieNativeSemanticNode] {
+        let screen = await edge.screen(for: shown)
+        let player = try XCTUnwrap(screen, "the edge holds no player for \(shown)")
+        try await player.setLayoutSize(width: Float(CounterDriverEdgeTests.width),
+                                       height: Float(CounterDriverEdgeTests.height))
+        _ = try await player.resize(pixelWidth: UInt32(2 * CounterDriverEdgeTests.width),
+                                    pixelHeight: UInt32(2 * CounterDriverEdgeTests.height))
+        await edge.frame(elapsedSeconds: tick, now: now)
+        let drawn = try await DrawnFrame.read(player, reported: [], name: "navigate-\(shown.instance)",
+                                              capturesSemantics: true)
+        return try XCTUnwrap(drawn.semantics, "the frame was read without its semantic snapshot")
+            .tree.visibleReadingOrder
+    }
+
+    private static let tick: Float = 1.0 / 60.0
+
     // MARK: Plans
 
     /// A record that presents nothing and ends at the wake its start asks
@@ -188,6 +339,22 @@ final class NavigateEdgeTests: XCTestCase {
 
             """)],
         assets: [], root: "main", app: "app", experience: "routed", version: 1)
+
+    /// The `router-navigate` fixture's two program files, as the test
+    /// bundle carries them; the folder's `main.test.nux` is not one of
+    /// them.
+    static func linkedPlan() throws -> NuxieMachinePlanSource {
+        func text(_ name: String) throws -> String {
+            let url = try XCTUnwrap(Bundle(for: NavigateOwner.self).url(
+                forResource: name, withExtension: "nux", subdirectory: "router-navigate"),
+                "the test bundle carries router-navigate/\(name).nux")
+            return try String(contentsOf: url, encoding: .utf8)
+        }
+        return NuxieMachinePlanSource(
+            files: [NuxieMachineSourceFile(path: "main.nux", text: try text("main")),
+                    NuxieMachineSourceFile(path: "pages.nux", text: try text("pages"))],
+            assets: [], root: "main", app: "app", experience: "router-navigate", version: 1)
+    }
 
     private static func session(plan: NuxieMachinePlanSource = routed) throws -> NuxieMachineSession {
         try NuxieMachineSession(
