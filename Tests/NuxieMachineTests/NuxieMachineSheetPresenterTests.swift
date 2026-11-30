@@ -652,11 +652,17 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
     }
 
     /// A presenter started at 17:00 today on its clock over `main`'s form,
-    /// in a window, once a frame has placed the field over its input. Its
-    /// frames are then stopped and what waits in its lane has run, so from
-    /// here only the field's own deliveries reach the edge: no frame can
-    /// catch up or take what an edit left. Its edge, the field, the window
-    /// and today's midnight.
+    /// in a window, with the field placed over its input on the Screen it
+    /// presented. Its frames are stopped and what waits in its lane has
+    /// run, so from here only the field's own deliveries reach the edge: no
+    /// frame can catch up or take what an edit left. Its edge, the field,
+    /// the window and today's midnight.
+    ///
+    /// The field is placed by hand, as `FieldDoor` places it: the window is
+    /// in no scene, so the Screen is never drawn and no frame places it.
+    /// One frame is read in the lane for the input's island, and the Screen
+    /// places it, so the field is the Screen's own, made with the
+    /// presenter's delivery.
     @MainActor
     private func startTheFormAtFive(_ main: String) async throws
         -> (NuxieMachineSheetPresenter, NuxieMachineEdge, NuxieMachineIslandField, UIWindow, Int64) {
@@ -667,21 +673,24 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
         await presenter.start(plan: Self.plan(main), store: ProbeStore(), bytes: NoFolderFiles(), event: "go")
         let edge = try XCTUnwrap(presenter.edge, "the record did not stay open")
         let screen = try await AssetWaitPresenterTests.presented(on: host)
-        func placed() -> NuxieMachineIslandField? { Self.fields(in: screen.view).first }
-        try await waitUntil("a frame places the field") { placed() != nil }
-        let field = try XCTUnwrap(placed())
         let loop = try XCTUnwrap(presenter.screenLoop, "the presenter holds no loop")
         loop.stop()
         await loop.lane.inLane {}
+        let shown = screen.shown
+        let frame = try await loop.lane.inLane { () async throws -> NuxieMachineFrame in
+            let opened = await edge.screen(for: shown)
+            let player = try XCTUnwrap(opened, "the form is not presented")
+            try await player.setLayoutSize(width: 390, height: 844)
+            _ = try await player.resize(pixelWidth: 780, pixelHeight: 1688)
+            return await edge.frame(elapsedSeconds: IslandEdgeTests.tick,
+                                    now: Self.wallNow() + presenter.clockAhead)
+        }
+        let read = try XCTUnwrap(frame.islands[shown]?.first, "the frame read no islands: \(frame.islands)")
+        screen.placeFields([read])
+        let field = try XCTUnwrap(screen.field(for: read.island.box), "no field over the input")
         XCTAssertEqual(presenter.status, NuxieMachineSheetStatus(plan: "browsing",
                                                                  record: .open(wakeAt: midnight + 18 * Self.hour)))
         return (presenter, edge, field, window, midnight)
-    }
-
-    /// The platform's fields in `view`, in its tree's order.
-    @MainActor
-    private static func fields(in view: UIView) -> [NuxieMachineIslandField] {
-        ((view as? NuxieMachineIslandField).map { [$0] } ?? []) + view.subviews.flatMap { fields(in: $0) }
     }
 
     /// Return in the field ends the Experience and dismisses the last
