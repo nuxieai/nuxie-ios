@@ -28,10 +28,10 @@ package struct NuxieMachineFace: @unchecked Sendable {
 ///
 /// What the person types goes to the Experience as the field's whole text,
 /// one edit at a time and in order with every other field's and with the
-/// loop's frames: each edit takes its place in the loop's lane as the
-/// person makes it ([`NuxieMachineLane.post(_:)`]) and reaches the
-/// Experience there ([`deliver`]). What the Experience holds comes back
-/// with each frame ([`write(_:)`]).
+/// loop's frames: each edit is a delivery that takes its place in the
+/// loop's lane as the person makes it ([`NuxieMachineDelivery.post(atLeast:_:then:)`])
+/// and reaches the Experience there ([`call`]). What the Experience holds
+/// comes back with each frame ([`write(_:)`]).
 @MainActor
 package final class NuxieMachineIslandField: UITextField, UITextFieldDelegate {
     /// The island the field stands over, as the last frame read it.
@@ -41,15 +41,17 @@ package final class NuxieMachineIslandField: UITextField, UITextFieldDelegate {
     /// the editing ends (false).
     package var onEditing: (@MainActor (Bool) -> Void)?
 
-    /// How an edit reaches the Experience: the edit and the engine's text
-    /// input it is for. It runs in the lane, in the edit's place.
-    private let deliver: @MainActor (NuxieMachineControl, NuxieNativeSceneObject) async -> Void
-    /// The loop's lane, where every field's edits and the loop's frames
-    /// take their places in the order they are made.
-    private let lane: NuxieMachineLane
+    /// How an edit reaches the Experience: the edit, the engine's text
+    /// input it is for, and the delivery's moment. It runs in the lane, in
+    /// the edit's place, between the owner's two halves.
+    private let call: @MainActor (NuxieMachineControl, NuxieNativeSceneObject, Int64) async -> Void
+    /// The loop's deliveries: its lane, where every field's edits and the
+    /// loop's frames take their places in the order they are made, its
+    /// clock and its owner's halves.
+    private let delivery: NuxieMachineDelivery
     /// How many of the person's edits in this field have not reached the
     /// Experience yet: counted when the edit takes its place in the lane,
-    /// and no longer once its work there has run.
+    /// and no longer once its delivery there has run.
     package private(set) var editsWaiting = 0
     /// The last text sent to the Experience.
     private var lastSent: String?
@@ -91,12 +93,13 @@ package final class NuxieMachineIslandField: UITextField, UITextFieldDelegate {
         let hasFace: Bool
     }
 
-    /// A field over `island`, whose edits go to `deliver` in `lane`.
-    package init(island: NuxieMachineIsland, lane: NuxieMachineLane,
-                 deliver: @escaping @MainActor (NuxieMachineControl, NuxieNativeSceneObject) async -> Void) {
+    /// A field over `island`, whose edits go to `call`, each a delivery of
+    /// `delivery`'s.
+    package init(island: NuxieMachineIsland, delivery: NuxieMachineDelivery,
+                 call: @escaping @MainActor (NuxieMachineControl, NuxieNativeSceneObject, Int64) async -> Void) {
         self.island = island
-        self.lane = lane
-        self.deliver = deliver
+        self.delivery = delivery
+        self.call = call
         super.init(frame: .zero)
         delegate = self
         borderStyle = .none
@@ -416,22 +419,19 @@ package final class NuxieMachineIslandField: UITextField, UITextFieldDelegate {
     /// Send `edit` in the place it takes in the lane now, as the person
     /// makes it: after everything that took its place before, this field's
     /// edits, every other field's and the loop's frames
-    /// ([`NuxieMachineLane.post(_:)`]). Each is its own work there; none is
-    /// merged with another.
+    /// ([`NuxieMachineDelivery.post(atLeast:_:then:)`]). Each is its own
+    /// delivery there; none is merged with another.
     private func send(_ edit: NuxieMachineControl) {
         if case .change(let value) = edit { lastSent = value }
         editsWaiting += 1
         let field = island.field
-        lane.post { [deliver] in
-            await deliver(edit, field)
-            self.editsWaiting -= 1
-        }
+        delivery.post({ [call] now in await call(edit, field, now) }, then: { _ in self.editsWaiting -= 1 })
     }
 
     /// Returns once everything that took its place in the lane so far, every
     /// field's edits among it, has run. For checks.
     package func editsDelivered() async {
-        await lane.inLane {}
+        await delivery.lane.inLane {}
     }
 
     // MARK: Text

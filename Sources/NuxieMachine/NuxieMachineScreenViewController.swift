@@ -188,8 +188,9 @@ package final class NuxieMachineScreenViewController: UIViewController {
     private var palette = ExperienceShellPalette(prefersLightContent: true)
 
     private weak var loop: NuxieMachineScreenLoop?
-    /// The loop's lane, which this Screen's fields post their edits to.
-    private let lane: NuxieMachineLane
+    /// The loop's deliveries, held from this Screen's start, which its
+    /// fields send their edits through.
+    private let delivery: NuxieMachineDelivery
     /// What the page's rise for the keyboard is worked out from
     /// ([`keyboardRise()`]). Each of its three inputs has one writer: the
     /// keyboard ([`keyboardChanged(_:)`]), the fields' boxes
@@ -257,7 +258,7 @@ package final class NuxieMachineScreenViewController: UIViewController {
         self.recoveryDelay = recoveryDelay
         self.swipeBack = presented.swipeBack
         self.islands = NuxieMachineIslandsView(shown: presented.shown)
-        self.lane = loop.lane
+        self.delivery = loop.delivery
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -897,17 +898,18 @@ package final class NuxieMachineScreenViewController: UIViewController {
     /// A field for `island`, whose edits go to the Experience in the loop's
     /// lane, and whose editing raises a sheet that holds the page.
     ///
-    /// Each edit is sent to the edge at the loop's clock, in the place it
-    /// took in the lane when the person made it, as its own call, so none
-    /// is merged with another. It holds the edge and the clock itself, not
-    /// this Screen or the loop: an edit still waiting when the presenter
-    /// lets go of them reaches the edge, before the close posted after it.
+    /// Each edit is a delivery of the loop's ([`NuxieMachineScreenLoop.delivery`]),
+    /// in the place it took in the lane when the person made it, as its own
+    /// call, so none is merged with another: the owner catches up to its
+    /// moment first and takes what it left after. It holds the edge and the
+    /// delivery itself, not this Screen or the loop: an edit still waiting
+    /// when the presenter lets go of them reaches the edge, before the
+    /// close posted after it.
     private func makeField(for island: NuxieMachineIsland) -> NuxieMachineIslandField {
         let edge = loop?.edge
-        let clock: @MainActor () -> Int64 = loop?.clock ?? { nuxieMachineNow() }
         let shown = self.shown
-        let field = NuxieMachineIslandField(island: island, lane: lane) { edit, object in
-            await edge?.control(edit, field: object, on: shown, now: clock())
+        let field = NuxieMachineIslandField(island: island, delivery: delivery) { edit, object, now in
+            await edge?.control(edit, field: object, on: shown, now: now)
         }
         let box = island.box
         field.onEditing = { [weak self] began in self?.editing(began, in: box) }
@@ -1145,19 +1147,29 @@ package final class NuxieMachineScreenLoop {
     /// field of every Screen this loop drives, and the owner's calls reach
     /// it one at a time, in the order they took their places. It outlives
     /// the loop: an owner may still call the edge after [`stop`].
-    package let lane = NuxieMachineLane()
+    package let lane: NuxieMachineLane
 
-    /// Told before each frame with the moment the frame runs at, so the
-    /// owner can deliver what is due by then first (a wake the machine asked
-    /// for at an earlier moment).
-    package var beforeFrame: (@MainActor (Int64) async -> Void)?
-    /// Told after each frame, once its turn is over and its draws are done.
-    package var onFrame: (@MainActor (NuxieMachineFrame) async -> Void)?
+    /// The owner's first half of every delivery to the edge, frames and
+    /// the rest ([`NuxieMachineDelivery`]): told the moment the delivery
+    /// runs at, before its call, so the owner can deliver what is due by
+    /// then first (a wake the machine asked for at an earlier moment).
+    private let before: @MainActor (Int64) async -> Void
+    /// The owner's second half of every delivery, after its call: for a
+    /// frame, once its turn is over and its draws are done. The owner takes
+    /// what the call left for it there.
+    private let after: @MainActor () async -> Void
     /// Told once when drawing fails; the loop has stopped by then.
     package var onFault: (@MainActor (NuxieMachineEdgeFault) -> Void)?
-    /// The moment each frame runs at: the wall clock, unless the owner
-    /// reads the machine's clock from elsewhere.
-    package var clock: @MainActor () -> Int64 = { nuxieMachineNow() }
+    /// The moment each frame and delivery runs at.
+    private let clock: @MainActor () -> Int64
+
+    /// Every call to the edge but a frame, wrapped in the owner's halves at
+    /// the loop's clock and put in its lane: made once, with the loop, from
+    /// what the owner gave it, and held by each Screen from its own start.
+    /// It holds the lane, the clock and the halves, not the loop, so a
+    /// field's edit still waiting when the owner lets go of the loop
+    /// reaches the edge.
+    package let delivery: NuxieMachineDelivery
 
     /// The native presentations the loop draws, bottom first, as the owner
     /// holds them.
@@ -1188,8 +1200,21 @@ package final class NuxieMachineScreenLoop {
     // Touched off the main actor only by `deinit`, after every other use.
     private nonisolated(unsafe) var notificationTokens: [NSObjectProtocol] = []
 
-    package init(edge: NuxieMachineEdge) {
+    /// A loop for `edge` whose frames and deliveries run at `clock` (the
+    /// wall clock when none is given), each between the owner's halves
+    /// `before` and `after` (nothing when none is given). They are the
+    /// loop's for good: nothing sets them later.
+    package init(edge: NuxieMachineEdge, clock: (@MainActor () -> Int64)? = nil,
+                 before: @escaping @MainActor (Int64) async -> Void = { _ in },
+                 after: @escaping @MainActor () async -> Void = {}) {
         self.edge = edge
+        let lane = NuxieMachineLane()
+        self.lane = lane
+        let chosen = clock ?? { nuxieMachineNow() }
+        self.clock = chosen
+        self.before = before
+        self.after = after
+        delivery = NuxieMachineDelivery(lane: lane, clock: chosen, before: before, after: after)
         edge.frameAsks.listen { [weak self] in
             Task { @MainActor in self?.requestFrame() }
         }
@@ -1290,7 +1315,7 @@ package final class NuxieMachineScreenLoop {
         let frame: NuxieMachineFrame
         var doing = "resize"
         let now = clock()
-        await beforeFrame?(now)
+        await before(now)
         guard !stopped else {
             frameInFlight = false
             return
@@ -1347,7 +1372,7 @@ package final class NuxieMachineScreenLoop {
             return
         }
         frameInFlight = false
-        await onFrame?(frame)
+        await after()
         rest(after: frame, drawing: drawing)
     }
 
@@ -1365,6 +1390,70 @@ package final class NuxieMachineScreenLoop {
 /// Milliseconds since the Unix epoch, the clock the machine reads.
 func nuxieMachineNow() -> Int64 {
     Int64((Date().timeIntervalSince1970 * 1000).rounded(.down))
+}
+
+/// One delivery to the edge from outside a frame: the person's edit in a
+/// field, a swipe, a host's fault, a wake, a presence notice, Try Again.
+/// Each runs in the lane, in the place it takes when it is made, and in the
+/// order a frame runs: the clock's moment, the owner's first half
+/// (`before`, which catches up to that moment), the call at that moment,
+/// then the owner's second half (`after`, which takes what the call left).
+/// A frame runs the same two halves around its own body
+/// ([`NuxieMachineScreenLoop.before`], [`NuxieMachineScreenLoop.after`]).
+/// There is one body for both forms ([`run(atLeast:_:)`]).
+@MainActor
+package struct NuxieMachineDelivery {
+    /// The lane the deliveries run in.
+    package let lane: NuxieMachineLane
+    private let clock: @MainActor () -> Int64
+    private let before: @MainActor (Int64) async -> Void
+    private let after: @MainActor () async -> Void
+
+    /// Deliveries in `lane` at `clock` (the wall clock when none is
+    /// given), wrapped in `before` and `after`; with neither, each delivery
+    /// is its call alone.
+    package init(lane: NuxieMachineLane, clock: (@MainActor () -> Int64)? = nil,
+                 before: @escaping @MainActor (Int64) async -> Void = { _ in },
+                 after: @escaping @MainActor () async -> Void = {}) {
+        self.lane = lane
+        self.clock = clock ?? { nuxieMachineNow() }
+        self.before = before
+        self.after = after
+    }
+
+    /// Run `call` as a delivery in the place it takes in the lane now
+    /// ([`NuxieMachineLane.post(_:)`]), and hand what it returns to `then`
+    /// once the owner's second half has run, so `then` sees what the call
+    /// left already taken. For a caller that starts from synchronous code.
+    /// Its moment is the clock's when the lane reaches it, and no earlier
+    /// than `moment`.
+    package func post<Value>(atLeast moment: Int64? = nil, _ call: @escaping @MainActor (Int64) async -> Value,
+                             then: @escaping @MainActor (Value) -> Void) {
+        lane.post { then(await run(atLeast: moment, call)) }
+    }
+
+    /// Run `call` as a delivery in the place it takes in the lane now.
+    package func post(atLeast moment: Int64? = nil, _ call: @escaping @MainActor (Int64) async -> Void) {
+        post(atLeast: moment, call, then: { _ in })
+    }
+
+    /// Run `call` as a delivery in the lane, after everything that took its
+    /// place before this call, and return what it returns once the owner's
+    /// second half has run. For an async caller that awaits it
+    /// ([`NuxieMachineLane.inLane(_:)`]).
+    package func inLane<Value>(atLeast moment: Int64? = nil,
+                               _ call: @MainActor (Int64) async -> Value) async -> Value {
+        await lane.inLane { await run(atLeast: moment, call) }
+    }
+
+    /// The one body of a delivery, the lane held for it.
+    private func run<Value>(atLeast moment: Int64?, _ call: @MainActor (Int64) async -> Value) async -> Value {
+        let now = max(clock(), moment ?? .min)
+        await before(now)
+        let value = await call(now)
+        await after()
+        return value
+    }
 }
 
 /// One queue of work to an edge: the loop's frames, the person's edits and

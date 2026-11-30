@@ -253,7 +253,8 @@ final class IslandFieldTests: XCTestCase {
         let gate = EditGate()
         let record = OrderRecord()
         func field(_ localID: Int, _ name: String) -> NuxieMachineIslandField {
-            NuxieMachineIslandField(island: Hand.island(localID), lane: lane) { edit, _ in
+            NuxieMachineIslandField(island: Hand.island(localID), delivery: NuxieMachineDelivery(lane: lane)) {
+                edit, _, _ in
                 guard case .change(let text) = edit else { return }
                 record.heard.append(name + " " + text)
                 // The lane is busy with the first edit until the gate opens.
@@ -280,16 +281,18 @@ final class IslandFieldTests: XCTestCase {
 
     /// Three edits made while the lane is busy, then a display tick, as the
     /// frame a tap waits for: the frame takes its place after the three, so
-    /// all three have reached the Experience when it runs.
+    /// all three have reached the Experience when it runs. Each delivery
+    /// says how many edits wait as its first half runs: each edit counts
+    /// itself and those after it, and the frame, last, finds none.
     @MainActor
     func test_edits_made_while_the_lane_is_busy_reach_the_experience_before_a_later_frame() async throws {
-        let door = try await FieldDoor.open()
+        let deliveries = WaitingRecord()
+        let door = try await FieldDoor.open(before: { _ in deliveries.count() })
         do {
             let field = door.field
+            deliveries.field = field
             let loop = door.loop
             let gate = EditGate()
-            let frames = WaitingRecord()
-            loop.beforeFrame = { _ in frames.waiting.append(field.editsWaiting) }
             let holding = Task { @MainActor in await loop.lane.inLane { await gate.wait() } }
             while !gate.entered { await Task.yield() }
             Typing.type("a", in: field)
@@ -300,7 +303,7 @@ final class IslandFieldTests: XCTestCase {
             gate.release()
             await holding.value
             await field.editsDelivered()
-            XCTAssertEqual(frames.waiting, [0], "the frame ran before an edit made ahead of it")
+            XCTAssertEqual(deliveries.waiting, [3, 2, 1, 0], "the frame ran before an edit made ahead of it")
             try await door.close()
         } catch {
             try? await door.close()
@@ -312,22 +315,24 @@ final class IslandFieldTests: XCTestCase {
     /// the order asked, whichever comes first: each takes its place in the
     /// lane in the call, not when a task started for it first runs. The
     /// edit first, it has reached the Experience when the frame runs; the
-    /// tick first, the edit still waits then.
+    /// tick first, the edit still waits then. Each delivery says how many
+    /// edits wait as its first half runs: "a" (1), its frame (0), then the
+    /// second frame with "b" waiting (1), then "b" (1).
     @MainActor
     func test_an_edit_and_a_tick_in_one_turn_run_in_the_order_asked() async throws {
-        let door = try await FieldDoor.open()
+        let deliveries = WaitingRecord()
+        let door = try await FieldDoor.open(before: { _ in deliveries.count() })
         do {
             let field = door.field
+            deliveries.field = field
             let loop = door.loop
-            let frames = WaitingRecord()
-            loop.beforeFrame = { _ in frames.waiting.append(field.editsWaiting) }
             Typing.type("a", in: field)
             loop.tick(at: 1)
             await field.editsDelivered()
             loop.tick(at: 2)
             Typing.type("b", in: field)
             await field.editsDelivered()
-            XCTAssertEqual(frames.waiting, [0, 1])
+            XCTAssertEqual(deliveries.waiting, [1, 0, 1, 1])
             XCTAssertEqual(field.editsWaiting, 0)
             try await door.close()
         } catch {
@@ -339,7 +344,8 @@ final class IslandFieldTests: XCTestCase {
     /// Edits waiting in the lane when the loop stops, as it does when the
     /// Experience ends, then the edge's close posted after them, as the
     /// presenter posts it: the edits reach the Experience first, and the
-    /// close runs once none waits.
+    /// close runs once none waits. An edit made after the close calls the
+    /// closed edge, which takes nothing from it.
     @MainActor
     func test_edits_waiting_when_the_loop_stops_reach_the_experience_before_the_close() async throws {
         let door = try await FieldDoor.open()
@@ -362,6 +368,13 @@ final class IslandFieldTests: XCTestCase {
             await holding.value
             await field.editsDelivered()
             XCTAssertEqual(closing.waiting, [0], "the close ran before an edit made ahead of it")
+            XCTAssertEqual(field.editsWaiting, 0)
+            let before = await door.run.controls(on: door.shown)
+            XCTAssertEqual(before, [.change, .change])
+            Typing.type("c", in: field)
+            await field.editsDelivered()
+            let after = await door.run.controls(on: door.shown)
+            XCTAssertEqual(after, before, "the closed edge took an edit made after the close")
             XCTAssertEqual(field.editsWaiting, 0)
             try await door.close()
         } catch {
@@ -532,8 +545,9 @@ final class IslandFieldTests: XCTestCase {
     static func field(kind: NuxieMachineFieldKind = .text, max: UInt32 = 0,
                       text: String = "") -> (NuxieMachineIslandField, EditRecord) {
         let heard = EditRecord()
-        let field = NuxieMachineIslandField(island: Hand.island(kind: kind), lane: NuxieMachineLane()) {
-            edit, _ in heard.edits.append(edit)
+        let field = NuxieMachineIslandField(island: Hand.island(kind: kind),
+                                            delivery: NuxieMachineDelivery(lane: NuxieMachineLane())) {
+            edit, _, _ in heard.edits.append(edit)
         }
         field.frame = CGRect(x: 20, y: 120, width: 256, height: 20)
         field.apply(look: Hand.look(maxCharacters: max), placeholder: nil, kind: kind, face: nil)
@@ -580,9 +594,17 @@ final class OrderRecord {
 }
 
 /// How many of a field's edits still waited each time something ran in
-/// the lane: a frame, or a close.
+/// the lane: a delivery, a frame, or a close.
+@MainActor
 final class WaitingRecord {
     var waiting: [Int] = []
+    /// The field whose edits [`count()`] counts.
+    weak var field: NuxieMachineIslandField?
+
+    /// Note how many of the field's edits wait now.
+    func count() {
+        waiting.append(field?.editsWaiting ?? -1)
+    }
 }
 
 /// Holds the loop's lane until released, so an edit waits behind it.
@@ -693,15 +715,15 @@ final class FieldDoor {
         self.field = field
     }
 
-    static func open() async throws -> FieldDoor {
+    /// The door, its loop's first half of every delivery `before`.
+    static func open(before: @escaping @MainActor (Int64) async -> Void = { _ in }) async throws -> FieldDoor {
         let run = try FieldRun(folder: "one-input")
         do {
             let frame = try await run.begin(platformControls: true)
             let shown = try await run.shown()
             let presented = try await run.presented()
             let read = try XCTUnwrap(frame.islands[shown]?.first, "the frame read no islands: \(frame.islands)")
-            let loop = NuxieMachineScreenLoop(edge: run.edge)
-            loop.clock = { run.advance() }
+            let loop = NuxieMachineScreenLoop(edge: run.edge, clock: { run.advance() }, before: before)
             let controller = NuxieMachineScreenViewController(presenting: presented, loop: loop)
             let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
             window.rootViewController = controller

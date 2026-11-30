@@ -315,6 +315,13 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     /// the machine shows is drawn from the plan's own views, with the bytes
     /// of the folder's files it shows from `bytes`, and presented natively.
     /// A presenter starts once.
+    ///
+    /// The start runs in the loop's lane but is no delivery of the loop's
+    /// ([`NuxieMachineDelivery`]): it runs before the loop does, and no
+    /// record is open before it, so no wake is due to catch up on and no
+    /// Screen has a place to tell. It tells the environment and the
+    /// notices received before it itself, and takes its reports in its own
+    /// way, the start first unless it did not happen ([`takeStartReports()`]).
     package func start(plan: NuxieMachinePlanSource, store: any NuxieMachineStore,
                        bytes: any NuxieMachineByteSource, event: String) async {
         guard !started else { return }
@@ -328,13 +335,26 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
                 ?? NuxieMachineEdgeFault(code: "edge.open", detail: "\(error)")))
             return
         }
-        let loop = NuxieMachineScreenLoop(edge: edge)
-        loop.clock = { [weak self] in self?.machineNow() ?? nuxieMachineNow() }
-        loop.beforeFrame = { [weak self] now in await self?.catchUp(to: now) }
-        loop.onFrame = { [weak self] _ in
-            self?.takeReports()
-            await self?.readPlan()
-        }
+        // The loop's clock is the presenter's, and its two halves are the
+        // presenter's part of every delivery to the edge, a frame's and
+        // every other call's: catch up to its moment first, and after it
+        // take its reports and read the plan. The loop is the presenter's,
+        // so they hold the presenter weakly. A field holds them past the
+        // presenter's release, so an edit made before the stop still
+        // reaches the edge before the close; one that runs after the close
+        // calls the closed edge and gets `.stopped`. Once the presenter is
+        // gone the halves do nothing, and while it lives on without its
+        // loop they find no edge to catch up or read the plan from, and the
+        // reports they take come after the record's end, which moves the
+        // state no more.
+        let loop = NuxieMachineScreenLoop(
+            edge: edge,
+            clock: { [weak self] in self?.machineNow() ?? nuxieMachineNow() },
+            before: { [weak self] now in await self?.catchUp(to: now) },
+            after: { [weak self] in
+                self?.takeReports()
+                await self?.readPlan()
+            })
         loop.onFault = { [weak self] fault in
             self?.takeReports()
             self?.send(.hostFault(fault))
@@ -426,6 +446,9 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
             guard let loop else { return }
             loop.stop()
             let edge = loop.edge
+            // The close is no delivery ([`NuxieMachineDelivery`]): it takes
+            // no moment, the record has ended or faulted so nothing is due
+            // to it, and it reports nothing and applies no rows.
             loop.lane.post { try? await edge.close() }
         case .assets(let now):
             for controller in controllers.values { controller.assets = now }
@@ -619,11 +642,12 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
         send(.swipeRefused(segment.id))
     }
 
-    /// The machine hears `gesture` on the presentation `shown`, after every
-    /// wake due by then, and its answer is taken: what is shown says the
-    /// rest. Down is the sheet's own entry, back the pushed page. `native`
-    /// says whether the native dismissal or pop ran: when it did and the
-    /// machine did not close the sheet or the page, it comes back.
+    /// The machine hears `gesture` on the presentation `shown`, as a
+    /// delivery ([`NuxieMachineDelivery`]): after every wake due by then,
+    /// and its answer taken. What is shown says the rest. Down is the
+    /// sheet's own entry, back the pushed page. `native` says whether the
+    /// native dismissal or pop ran: when it did and the machine did not
+    /// close the sheet or the page, it comes back.
     private func swipe(_ gesture: NuxieMachineSwipeGesture, on shown: NuxieMachineShown) {
         guard let loop else { return }
         let native = state.closing.contains(shown)
@@ -631,42 +655,32 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
         let which = gesture == .back ? "back" : "down"
         logger.info("machine.swipe \(which, privacy: .public) \(shown.journey).\(shown.instance) \(how, privacy: .public)")
         let edge = loop.edge
-        loop.lane.post { [weak self] in
-            let now = self?.machineNow() ?? nuxieMachineNow()
-            await self?.catchUp(to: now)
-            let did = await edge.swipe(gesture, on: shown, now: now)
-            self?.takeReports()
-            self?.swiped(shown, did, native: native)
-            await self?.readPlan()
-        }
+        loop.delivery.post({ now in await edge.swipe(gesture, on: shown, now: now) },
+                           then: { [weak self] did in self?.swiped(shown, did, native: native) })
     }
 
     /// The person tapped Try Again: the edge asks again for the files that
-    /// failed, and its answer is taken.
+    /// failed, as a delivery, and its answer is taken. It catches up first,
+    /// as every delivery does, though the ask takes no moment.
     private func refresh() {
         guard let loop else { return }
         let edge = loop.edge
-        loop.lane.post { [weak self] in
-            await edge.refreshAssets()
-            self?.takeReports()
-        }
+        loop.delivery.post { _ in await edge.refreshAssets() }
     }
 
     /// The person closed a page that waits for its files: the edge is told
-    /// the host's fault, after every wake due by then, and its answer is
-    /// taken. The answer is the record's fault, which dismisses everything.
+    /// the host's fault, as a delivery, after every wake due by then, and
+    /// its answer is taken. The answer is the record's fault, which
+    /// dismisses everything.
     private func tellHostFault(_ fault: NuxieMachineHostFault) {
         guard let loop else { return }
         let edge = loop.edge
-        loop.lane.post { [weak self] in
-            let now = self?.machineNow() ?? nuxieMachineNow()
-            await self?.catchUp(to: now)
-            await edge.hostFault(fault, now: now)
-            self?.takeReports()
-        }
+        loop.delivery.post { now in await edge.hostFault(fault, now: now) }
     }
 
-    /// The edge answered the swipe on `shown`, its reports already taken.
+    /// The edge answered the swipe on `shown`, its reports already taken:
+    /// they go before `.swipeDelivered`, which takes `shown` out of the
+    /// closing.
     private func swiped(_ shown: NuxieMachineShown, _ did: NuxieMachineSwipeDid, native: Bool) {
         let said = String(describing: did)
         logger.info("machine.swipe.did \(shown.journey).\(shown.instance) \(said, privacy: .public)")
@@ -694,24 +708,25 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
         }
     }
 
-    /// The timer fired: deliver what is due, in the loop's lane, in the
-    /// place the wake takes as it fires, at the clock's moment when the lane
-    /// reaches it. A wake that leaves work for a frame (a step owed, a
-    /// store's answer to come) has the edge ask for it.
+    /// The timer fired: deliver what is due, as a delivery whose catching
+    /// up is the whole of it, in the place the wake takes as it fires, at
+    /// the clock's moment when the lane reaches it. The plan is read after
+    /// it, so a wake that writes the plan and leaves no step owed is read.
+    /// A wake that leaves work for a frame (a step owed, a store's answer
+    /// to come) has the edge ask for it.
     private func wakeNow() {
         guard let loop else { return }
-        loop.lane.post { [weak self] in
-            guard let self else { return }
-            await self.catchUp(to: self.machineNow())
-        }
+        loop.delivery.post { _ in }
     }
 
     /// Tell the session each notice received that the person left or came
     /// back, in order, each at its own moment, then deliver every wake the
     /// record asks for at or before `now`, each at its own moment, oldest
     /// first, then the client's environment at `now` if it changed, then
-    /// each presented Screen's place that changed. Runs inside the loop's
-    /// lane, before each frame, close and timer's wake, and for each notice.
+    /// each presented Screen's place that changed. The first half of every
+    /// delivery ([`NuxieMachineScreenLoop.before`]): runs inside the loop's
+    /// lane, before each frame, edit, swipe and timer's wake, and for each
+    /// notice.
     private func catchUp(to now: Int64) async {
         await tellPresences(by: now)
         await deliverWakes(dueBy: now)
@@ -754,21 +769,17 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
         return moment
     }
 
-    /// Run the lane for the notice received at `moment`, if the presenter
-    /// holds a loop, and return once it has run: the run made for it, which
-    /// every notice has ([`catchUp(toReceived:)`]). For an async caller; a
-    /// UIKit notice posts the run instead ([`left()`], [`cameBack()`]).
-    private func tellReceived(at moment: Int64) async {
-        guard let loop else { return }
-        await loop.lane.inLane { await catchUp(toReceived: moment) }
-    }
-
-    /// The lane's run made for the notice received at `moment`. Its moment
+    /// Run the delivery made for the notice received at `moment`, if the
+    /// presenter holds a loop, and return once it has run; every notice has
+    /// one. For an async caller; a UIKit notice posts it instead ([`left()`],
+    /// [`cameBack()`]). Its catching up is the whole of it, and its moment
     /// is the clock's when the lane is reached and never earlier than the
     /// notice's, so the notice is told in it at the latest, even when a run
-    /// before it left the notice for later or the clock was set back.
-    private func catchUp(toReceived moment: Int64) async {
-        await catchUp(to: max(machineNow(), moment))
+    /// before it left the notice for later or the clock was set back. The
+    /// plan is read after it, as after every delivery.
+    private func tellReceived(at moment: Int64) async {
+        guard let loop else { return }
+        await loop.delivery.inLane(atLeast: moment) { _ in }
     }
 
     /// Tell the session each notice received at or before `now`, the lane
@@ -823,18 +834,19 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
         ])
     }
 
+    /// The delivery made for the notice that she left, as
+    /// [`tellReceived(at:)`] makes it, under the background task.
     private func left() {
         guard let moment = receive(here: false), let loop else { return }
         let held = NuxieMachineBackgroundTask(named: "nuxie.machine.presence")
-        loop.lane.post { [weak self] in
-            await self?.catchUp(toReceived: moment)
-            held.end()
-        }
+        loop.delivery.post(atLeast: moment, { _ in }, then: { _ in held.end() })
     }
 
+    /// The delivery made for the notice that she came back, as
+    /// [`tellReceived(at:)`] makes it.
     private func cameBack() {
         guard let moment = receive(here: true), let loop else { return }
-        loop.lane.post { [weak self] in await self?.catchUp(toReceived: moment) }
+        loop.delivery.post(atLeast: moment) { _ in }
     }
 
     // MARK: The environment: light and dark, and the text size
