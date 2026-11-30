@@ -75,9 +75,10 @@ package final class NuxieMachineIslandField: UITextField, UITextFieldDelegate {
     /// changes nothing.
     private var applied: Style?
     /// How far the input's content sits inside its box, its padding and
-    /// borders: the field is placed on the whole box, and its text, its
-    /// placeholder and its editing keep to the content
-    /// ([`NuxieMachineIslandsView.place(_:)`]).
+    /// borders: the field is placed on the whole box, and its text and
+    /// its editing keep to the content
+    /// ([`NuxieMachineIslandsView.place(_:)`]). The placeholder is not
+    /// inset again: UIKit places it from the text's rect.
     package var contentInset: UIEdgeInsets = .zero {
         didSet { if contentInset != oldValue { setNeedsLayout() } }
     }
@@ -142,10 +143,6 @@ package final class NuxieMachineIslandField: UITextField, UITextFieldDelegate {
 
     override package func editingRect(forBounds bounds: CGRect) -> CGRect {
         super.editingRect(forBounds: bounds.inset(by: contentInset))
-    }
-
-    override package func placeholderRect(forBounds bounds: CGRect) -> CGRect {
-        super.placeholderRect(forBounds: bounds.inset(by: contentInset))
     }
 
     /// A drag on the field never pans the page around it: a pan that is

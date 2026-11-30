@@ -37,7 +37,7 @@ package final class NuxieMachineSurfaceView: UIView {
     override package class var layerClass: AnyClass { CAMetalLayer.self }
 
     /// Pointers, in artboard points, in the order the touches arrived.
-    var onPointers: (([NuxieNativePointerEvent]) -> Void)?
+    package var onPointers: (([NuxieNativePointerEvent]) -> Void)?
     /// The view's size, scale or window changed.
     var onGeometryChange: (() -> Void)?
 
