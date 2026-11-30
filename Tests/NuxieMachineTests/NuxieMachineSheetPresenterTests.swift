@@ -1,8 +1,11 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import UIKit
+import OSLog
 import XCTest
+@_spi(Testing) import Nuxie
 import enum Nuxie.ExperienceAddresses
 import NuxieMachine
+import NuxieRuntime
 
 /// What a sheet presenter owns really goes, on a simulator with no window:
 /// a real presenter over Stillwater's plan and the engine. The host is a
@@ -700,6 +703,120 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
         XCTAssertNil(ExperienceAddresses.onScreen, "the slot kept a freed presenter")
         host.dismiss(animated: false)
         withExtendedLifetime(window) {}
+    }
+
+    /// While its page shows, the presenter is the Experience the SDK hands
+    /// a link to: `NuxieSDK.navigate(to:)` answers true at once, from the
+    /// read, while the loop's lane is held, and delivers nothing yet. Once
+    /// the lane is let go the address is delivered and taken, so the read
+    /// and the delivery agree and `machine.navigate.changed` is not logged;
+    /// the plans page is pushed over home. Once the person closes the page
+    /// the record ends, and the SDK answers false.
+    /// Rests on `router-navigate/main.test.nux`: "an address with a query
+    /// shows the code it carries" and "the person closes the page and the
+    /// Experience ends".
+    @MainActor
+    func testWhileThePageShowsTheSDKHandsItALinkAndTheReadAndTheDeliveryAgree() async throws {
+        try setUpTheSDK()
+        let host = UIViewController()
+        let window = Self.window(host)
+        let presenter = NuxieMachineSheetPresenter(host: host) { _ in }
+        await presenter.start(plan: try NavigateEdgeTests.linkedPlan(), store: ProbeStore(), bytes: NoFolderFiles(),
+                              event: "onboarding_completed")
+        let edge = try XCTUnwrap(presenter.edge, "the record did not stay open: \(presenter.status)")
+        try await waitUntil("home is presented") { host.presentedViewController != nil }
+        XCTAssertTrue(ExperienceAddresses.onScreen === presenter, "the shown page did not fill the slot")
+
+        let logs = try OSLogStore(scope: .currentProcessIdentifier)
+        let since = logs.position(date: Date())
+        let lane = try await holdTheLane(of: presenter)
+        let link = try XCTUnwrap(URL(string: "nuxie-machine-host://plans?code=FRIEND"))
+        XCTAssertTrue(NuxieSDK.shared.navigate(to: link), "the SDK did not hand the link to the page")
+        XCTAssertEqual(presenter.navigationsDelivered, [], "the address was delivered outside the lane")
+        lane.open()
+        try await waitUntil("the address is delivered") { !presenter.navigationsDelivered.isEmpty }
+        XCTAssertEqual(presenter.navigationsDelivered, [true], "the delivery does not agree with the read")
+        let log = await edge.log
+        XCTAssertTrue(log.contains(.navigate("/plans?code=FRIEND", taken: true)), "\(log)")
+        let stack = await edge.stack
+        XCTAssertEqual(stack.map(\.route), ["home", "plans"], "the address did not push plans")
+
+        let messages = try await Self.navigateLines(in: logs, since: since, until: "machine.navigate.did true")
+        XCTAssertTrue(messages.contains { $0.contains("machine.navigate.did true") },
+                      "the delivery's answer was not logged: \(messages)")
+        XCTAssertFalse(messages.contains { $0.contains("machine.navigate.changed") },
+                       "the answer changed between the read and the delivery: \(messages)")
+
+        try await press("Close", on: presenter)
+        try await waitUntil("Close ends the record") { presenter.status.record == .ended }
+        XCTAssertNil(ExperienceAddresses.onScreen, "the ended record left the slot filled")
+        XCTAssertFalse(NuxieSDK.shared.navigate(to: link), "the SDK handed a link to an ended record")
+        XCTAssertEqual(presenter.navigationsDelivered, [true], "an ended record had an address delivered")
+        withExtendedLifetime(window) {}
+    }
+
+    /// The SDK set up as an app sets it up, with nothing that reaches a
+    /// network or runs in the background, and shut down when the test ends.
+    @MainActor
+    private func setUpTheSDK() throws {
+        let sessions = URLSessionConfiguration.ephemeral
+        sessions.protocolClasses = [NoNetwork.self]
+        let configuration = NuxieConfiguration(apiKey: "machine-navigate")
+        configuration.environment = .development
+        configuration.testingOverrides.apiEndpoint = URL(string: "https://machine.sdk-fixtures.nuxie.test")
+        configuration.testingOverrides.urlSession = URLSession(configuration: sessions)
+        configuration.testingOverrides.suppressBackgroundWork = true
+        configuration.testingOverrides.customStoragePath = FileManager.default.temporaryDirectory
+            .appendingPathComponent("machine-navigate/\(UUID().uuidString)", isDirectory: true)
+        try NuxieSDK.shared.setup(with: configuration)
+        addTeardownBlock { await NuxieSDK.shared.shutdown() }
+    }
+
+    /// The presenter's lines about addresses logged since `position`, read
+    /// until one holds `awaited` or a few seconds pass.
+    private static func navigateLines(in store: OSLogStore, since position: OSLogPosition,
+                                      until awaited: String) async throws -> [String] {
+        var lines: [String] = []
+        let deadline = Date().addingTimeInterval(5)
+        repeat {
+            lines = try store.getEntries(at: position).compactMap { entry in
+                guard let entry = entry as? OSLogEntryLog, entry.subsystem == "io.nuxie.sdk",
+                      entry.composedMessage.hasPrefix("machine.navigate") else { return nil }
+                return entry.composedMessage
+            }
+            if lines.contains(where: { $0.contains(awaited) }) { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        } while Date() < deadline
+        return lines
+    }
+
+    /// Press the button labeled `label` on the presenter's page on top with
+    /// a touch, delivered as a real touch is: the edge's frame with the
+    /// touch's pointers, on that page, as a delivery in the presenter's lane,
+    /// so the presenter's own work runs before and after it. The button is
+    /// not pressed through its accessibility element: the test's window is
+    /// in no scene and the suite runs with no host app, so the loop draws no
+    /// live frame and the page's elements are never shown. Its bounds are
+    /// read from the page drawn off screen instead, in the lane, with the
+    /// loop stopped so no frame of its own lays the page out again.
+    @MainActor
+    private func press(_ label: String, on presenter: NuxieMachineSheetPresenter) async throws {
+        let edge = try XCTUnwrap(presenter.edge, "the record is not open")
+        let loop = try XCTUnwrap(presenter.screenLoop, "the presenter holds no loop")
+        let stack = await edge.stack
+        let page = try XCTUnwrap(stack.last, "no page shows").shown
+        loop.stop()
+        let bounds = try await loop.lane.inLane { () async throws -> CGRect in
+            let read = try await NavigateEdgeTests.read(page, on: edge, now: Self.wallNow() + presenter.clockAhead)
+            let button = try XCTUnwrap(read.first { $0.label == label }, "no \(label) among \(read.map(\.label))")
+            return button.bounds
+        }
+        let touch = [NuxieNativePointerKind.down, .up].map {
+            NuxieNativePointerEvent(kind: $0, x: Float(bounds.midX), y: Float(bounds.midY))
+        }
+        _ = await loop.delivery.inLane { now in
+            await edge.frame(pointers: touch, on: page, elapsedSeconds: NavigateEdgeTests.tick, now: now)
+        }
     }
 
     /// A record that waits for the evening and shows nothing, written in
@@ -1824,5 +1941,16 @@ private final class ProbeStore: NuxieMachineStore {
     func perform(_ call: NuxieMachineCall) -> Task<NuxieMachineReply, any Error> {
         standIn.perform(call)
     }
+}
+
+/// Answers every request with no connection, so the SDK set up in a test
+/// reaches no network.
+private final class NoNetwork: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+    }
+    override func stopLoading() {}
 }
 #endif
