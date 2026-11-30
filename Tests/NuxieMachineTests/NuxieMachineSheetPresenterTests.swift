@@ -554,13 +554,14 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
     /// step owed: no frame follows it. A task waits six hours more, so the
     /// record stays open.
     private static let theEveningPlan = """
+        event client started()
+
         component App
           state plan = "waiting"
           state due = false
           state ready = false
-          entry
-            on event "go"
-            do arm
+          on started
+            arm
           action arm
             due = true
           task evening  when due
@@ -582,22 +583,23 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
     /// stays open with nothing shown. 18:00 makes it `ready`.
     private static func theEveningForm(submit: String) -> String {
         """
+        routes nav
+          home "/"
+
+        event client started()
+
         component Form
           state name = ""
           state plan = "browsing"
           state due = false
           state ready = false
 
-          entry
-            on event "go"
-            do open
-
-          routes
-            home  Home(name=name, rename=rename, send=send_it)  cover
+          on started
+            open
 
           action open
             due = true
-            go(home)
+            nav = push(nav, path("home"))
 
           task evening  when due
             after(next 18:00, evening_came)
@@ -619,6 +621,10 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
           action send_it
         \(submit)
 
+          view
+            for e in stack(nav) key=e.id
+              Home(name=name, rename=rename, send=send_it)  presentation=cover
+
         component Home
           props
             name: string
@@ -633,18 +639,18 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
     }
 
     /// Return chooses the evening's plan once 18:00 has come, the day's
-    /// before it, and dismisses the form; the record stays open.
+    /// before it, and empties the router, which takes the form; the record
+    /// stays open.
     private static let chooses = """
             if ready
               plan = "evening"
             else
               plan = "day"
-            dismiss("chosen")
+            nav = empty(nav)
         """
 
-    /// Return dismisses the form and ends the Experience.
+    /// Return ends the Experience, which dismisses the form.
     private static let ends = """
-            dismiss("sent")
             exit
         """
 
@@ -672,7 +678,7 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
         let presenter = NuxieMachineSheetPresenter(host: host) { _ in }
         let midnight = Self.wallNow() / Self.day * Self.day
         Self.move(presenter, to: midnight + 17 * Self.hour)
-        await presenter.start(plan: Self.plan(main), store: ProbeStore(), bytes: NoFolderFiles(), event: "go")
+        await presenter.start(plan: Self.plan(main), store: ProbeStore(), bytes: NoFolderFiles(), event: "started")
         let edge = try XCTUnwrap(presenter.edge, "the record did not stay open")
         let screen = try await AssetWaitPresenterTests.presented(on: host)
         let loop = try XCTUnwrap(presenter.screenLoop, "the presenter holds no loop")
@@ -758,7 +764,7 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
         let midnight = Self.wallNow() / Self.day * Self.day
         Self.move(presenter, to: midnight + 17 * Self.hour)
         await presenter.start(plan: Self.plan(Self.theEveningPlan), store: ProbeStore(), bytes: NoFolderFiles(),
-                              event: "go")
+                              event: "started")
         XCTAssertEqual(presenter.status.plan, "waiting")
         let loop = try XCTUnwrap(presenter.screenLoop, "the presenter holds no loop")
 

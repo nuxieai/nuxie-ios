@@ -6,15 +6,15 @@
     "experience": "typing-sheet",
     "version": 1
   },
-  "nuxieDevCommit": "981c91f18ad",
+  "nuxieDevCommit": "ed366fc7bd3",
   "files": {
     "main.nux": {
-      "sha256": "5864da287adce051ff4d0fe87ddc306cddc25937af66183346bd4e19fcd9da7c",
-      "sizeBytes": 908
+      "sha256": "441a14d8a78536ec87190c9bcb7650d43ddb644b1707a481c9ac141a908ee008",
+      "sizeBytes": 916
     },
     "main.test.nux": {
-      "sha256": "c36ebd22945ebd7b691c68a7a6321891215ad661dec26cabcfd01aac13752c4a",
-      "sizeBytes": 741
+      "sha256": "56a57fe8df7b3a56ecb4fd95872fee565eaf998999b84f62c1cfc6942e28c08c",
+      "sizeBytes": 733
     },
     "pages.nux": {
       "sha256": "52728b8eda6e18ecffd5afcece218020f71bae01922cbc42c0c3078f8783f841",
