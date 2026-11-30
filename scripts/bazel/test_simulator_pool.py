@@ -1,4 +1,7 @@
+import contextlib
 import copy
+import fcntl
+import io
 import json
 import os
 from pathlib import Path
@@ -8,7 +11,7 @@ import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
 
-from simulator_pool import MAX_SEEDS, Pool, device_in_use, process_identity, wait_quiet
+from simulator_pool import MAX_SEEDS, Pool, device_in_use, main, process_identity, wait_quiet
 
 
 class CoreSimulator:
@@ -160,6 +163,31 @@ class SimulatorPoolTests(unittest.TestCase):
             wait_quiet('owned', timeout=30)
         self.assertEqual(samples[0], 9)
 
+    def drive_quiet_wait(self, cpu, timeout=30):
+        """Run wait_quiet on a fake clock, one second per sleep, with the
+        device's total CPU seconds at each sample taken from `cpu`."""
+        clock = [0.0]; samples = iter(cpu); stderr = io.StringIO()
+        with patch('simulator_pool.cpu_sample', side_effect=lambda _: {10: next(samples)}), \
+                patch('simulator_pool.time.monotonic', side_effect=lambda: clock[0]), \
+                patch('simulator_pool.time.sleep', side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)), \
+                contextlib.redirect_stderr(stderr):
+            try:
+                wait_quiet('owned', timeout=timeout)
+            except TimeoutError as error:
+                return stderr.getvalue(), error
+        return stderr.getvalue(), None
+
+    def test_the_quiet_wait_reports_its_samples_when_it_settles(self):
+        # Two seconds at two cores, then five quiet seconds.
+        err, error = self.drive_quiet_wait([0, 2, 4, 4, 4, 4, 4, 4])
+        self.assertIsNone(error)
+        self.assertIn('Simulator quiet wait: 7 samples, 2 busy, last busy 2.0s in, highest 2.00 cores', err)
+
+    def test_the_quiet_wait_reports_its_samples_when_it_gives_up(self):
+        err, error = self.drive_quiet_wait([n * 1.5 for n in range(100)], timeout=10)
+        self.assertRegex(str(error), 'did not settle')
+        self.assertIn('Simulator quiet wait: 9 samples, 9 busy, last busy 9.0s in, highest 1.50 cores', err)
+
     def test_cleanup_failure_keeps_the_original_preparation_error(self):
         self.sim.fail_boot = True
         with patch.object(self.pool, 'remove', side_effect=RuntimeError('observation unavailable')):
@@ -188,6 +216,52 @@ class SimulatorPoolTests(unittest.TestCase):
             second = process_identity(os.getpid())
         self.assertIsNotNone(first)
         self.assertEqual(first, second)
+
+    def run_main(self, operation, **environment):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch('simulator_pool.Pool', return_value=self.pool), patch.dict(os.environ, environment), \
+                contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            main(operation)
+        return stdout.getvalue(), stderr.getvalue()
+
+    def test_step_times_go_to_stderr_and_stdout_carries_only_the_udid(self):
+        out, err = self.run_main('create', SIMULATOR_RUNNER_PID='101', SIMULATOR_OS_VERSION='27.0',
+                                 SIMULATOR_DEVICE_TYPE='iPhone 17 Pro')
+        udid = out.strip()
+        self.assertEqual(out, udid + '\n')
+        self.assertEqual(self.sim.devices[udid]['state'], 'Booted')
+        for step in ('lock wait', 'reap', 'seed', 'clone', 'bootstatus', 'quiet wait'):
+            self.assertRegex(err, r'Simulator step %s took \d+\.\ds' % step)
+        out, err = self.run_main('cleanup', SIMULATOR_RUNNER_PID='101', SIMULATOR_UDID=udid)
+        self.assertEqual(out, '')
+        self.assertNotIn(udid, self.sim.devices)
+        for step in ('lock wait', 'in-use check', 'delete'):
+            self.assertRegex(err, r'Simulator step %s took \d+\.\ds' % step)
+
+    def test_step_times_are_printed_when_the_device_does_not_settle(self):
+        def never_quiet(_):
+            raise TimeoutError('simulator first-boot services did not settle within 180s')
+        self.pool.quiet = never_quiet
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), self.assertRaisesRegex(TimeoutError, 'did not settle'):
+            self.pool.create('27.0', 'iPhone 17 Pro', 101)
+        err = stderr.getvalue()
+        for step in ('lock wait', 'bootstatus', 'quiet wait'):
+            self.assertRegex(err, r'Simulator step %s took \d+\.\ds' % step)
+        self.assertLess(err.index('Simulator step bootstatus'), err.index('Simulator step quiet wait'))
+
+    def test_lock_wait_is_printed_when_the_queue_limit_is_passed(self):
+        holder = os.open(self.root / 'boot.lock', os.O_RDWR | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, holder)
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        clock = [0.0]
+        stderr = io.StringIO()
+        with patch('simulator_pool.time.monotonic', side_effect=lambda: clock[0]), \
+                patch('simulator_pool.time.sleep', side_effect=lambda seconds: clock.__setitem__(0, clock[0] + 100)), \
+                contextlib.redirect_stderr(stderr), self.assertRaisesRegex(TimeoutError, 'exceeded 600s'):
+            with self.pool.lock():
+                pass
+        self.assertRegex(stderr.getvalue(), r'Simulator step lock wait took 700\.0s')
 
     def test_pool_and_receipts_cannot_be_symlinks(self):
         with tempfile.TemporaryDirectory() as target:

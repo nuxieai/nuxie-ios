@@ -90,6 +90,7 @@ device data in its normal device directory.
 Exit and cancellation cleanup removes the action's clone, and subsequent
 preparation reaps controller-owned orphan devices after their runner and
 XCTest have ended. Unowned devices and existing pool jobs remain untouched.
+Each step of preparation and cleanup prints its time to the test log.
 Xcode's test agent initializes UIKit and Metal; direct `simctl` process spawning
 does not provide the same context. Bazel still compiles and packages every
 Swift target directly, and the authored tests stay unchanged.
