@@ -30,7 +30,8 @@ component Promo
       column height=96 flex-shrink=0 gap=8
         text "Redeem a code" color=#eef3f1 font-size=28 id="title"
         text "Codes take money off your first year." color=#b4c2bd font-size=16
-      input id="code" value=code change=recode submit=apply label="Promo code" placeholder="SPRING" width=100% height=44 flex-shrink=0 padding=12 color=#eef3f1 background-color=#232c30
+        text "SPRING, this season's code, applies itself." color=#b4c2bd font-size=16
+      input id="code" value=code change=recode submit=apply label="Promo code" placeholder="Your code" width=100% height=44 flex-shrink=0 padding=12 color=#eef3f1 background-color=#232c30
       button padding=12 background-color=#2f6f5e press=apply id="apply"
         text "Apply code" color=#eef3f1 font-size=16
       button padding=12 background-color=#232c30 press=cancel id="cancel"

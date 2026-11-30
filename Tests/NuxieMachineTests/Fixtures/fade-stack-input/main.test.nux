@@ -18,12 +18,13 @@ test "the promo code fades in over the paywall, and its own field writes the cod
   expect text "promo" == "Code SPRING applied"
   expect text "email" == "ada@example.com"
 
-test "cancel takes the promo code away and applies nothing"
+test "cancel takes the promo code away, drops what was typed and applies nothing"
   event onboarding_completed
   tap "promo"
   type "code" "SPR"
   tap "cancel"
   expect route paywall
+  expect state code == ""
   expect state applied == ""
   expect text "promo" == "Have a promo code?"
 
@@ -34,6 +35,46 @@ test "return in the promo code applies it"
   type "code" key "Enter"
   expect route paywall
   expect state applied == "SPRING"
+
+test "this season's code applies itself a moment after it is typed, and the promo code closes"
+  event onboarding_completed
+  type "email" "ada@example.com"
+  tap "promo"
+  type "code" "SPRING"
+  expect route promo
+  clock +800ms
+  expect route paywall
+  expect state applied == "SPRING"
+  expect text "promo" == "Code SPRING applied"
+  expect text "email" == "ada@example.com"
+
+test "another code waits for apply code"
+  event onboarding_completed
+  tap "promo"
+  type "code" "FRIEND"
+  clock +800ms
+  expect route promo
+  tap "apply"
+  expect route paywall
+  expect text "promo" == "Code FRIEND applied"
+
+test "this season's code applied by hand is not applied again a moment later"
+  event onboarding_completed
+  tap "promo"
+  type "code" "SPRING"
+  tap "apply"
+  clock +800ms
+  expect route paywall
+  expect text "promo" == "Code SPRING applied"
+
+test "cancel before this season's code applies itself keeps the paywall and applies nothing"
+  event onboarding_completed
+  tap "promo"
+  type "code" "SPRING"
+  tap "cancel"
+  clock +800ms
+  expect route paywall
+  expect state applied == ""
 
 test "the gift cuts in over the paywall, and its own field writes who it is for"
   event onboarding_completed
