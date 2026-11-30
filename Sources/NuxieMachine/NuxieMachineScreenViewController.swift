@@ -619,29 +619,36 @@ package final class NuxieMachineScreenViewController: UIViewController {
     /// changed.
     ///
     /// Each island's field stands for the node its box owns in the capture
-    /// ([`NuxieNativeSemanticCapture.islandNodes`]), in that node's place,
-    /// and is named by the node's label.
+    /// ([`NuxieNativeSemanticCapture.islandNodes`]), in that node's place:
+    /// it is named by the node's label, and the reader's focus and scroll
+    /// gestures on it reach this Screen as they do from the node's element
+    /// ([`NuxieMachineIslandField.read(as:focused:scroll:)`]).
     package func show(_ capture: NuxieNativeSemanticCapture) {
         latest = capture
         shownSinceFrame = true
         // A sheet's swipe asks the surface about the scroll regions of the
         // frame on screen ([`NuxieMachineSheetPan`]).
         surface.scrollRegions = capture.scrollRegions
+        let focused: ExperienceSemanticAccessibilityElement.Focused = { [weak self] nodeID, gained in
+            self?.focused(nodeID, gained)
+        }
+        let scroll: ExperienceSemanticAccessibilityElement.Scroll = { [weak self] nodeID, direction in
+            self?.scroll(from: nodeID, direction) ?? false
+        }
         var controls: [UInt32: UIView] = [:]
-        for (box, node) in capture.islandNodes {
-            guard let field = fields[box] else { continue }
+        for (box, field) in fields {
+            guard let node = capture.islandNodes[box] else {
+                field.read(as: nil, focused: nil, scroll: nil)
+                continue
+            }
             controls[node] = field
-            field.accessibilityLabel = capture.tree.nodes.first(where: { $0.id == node })?.label
+            field.read(as: capture.tree.nodes.first(where: { $0.id == node }), focused: focused, scroll: scroll)
         }
         semantics.update(capture: capture, nativeControls: controls, project: { [surface] node in
             Self.projection(for: node, on: surface.bounds)
         }, submit: { [weak self] captureID, nodeID, action in
             self?.activate(nodeID, in: captureID, action) ?? false
-        }, focused: { [weak self] nodeID, gained in
-            self?.focused(nodeID, gained)
-        }, scroll: { [weak self] nodeID, direction in
-            self?.scroll(from: nodeID, direction) ?? false
-        })
+        }, focused: focused, scroll: scroll)
     }
 
     /// How a machine Screen whose surface has `bounds` shows `node`, or none
