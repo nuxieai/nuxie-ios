@@ -83,6 +83,107 @@ final class IslandFieldTests: XCTestCase {
         XCTAssertFalse(field.becomeFirstResponder())
     }
 
+    // MARK: The box and the focusing tap
+
+    /// The field is placed on the input's whole box, 280 by 44, and keeps
+    /// its text, its placeholder and its editing to the content, inset 12
+    /// all round: (12, 12, 256, 20).
+    @MainActor
+    func test_the_text_keeps_to_the_content_box() {
+        let (field, _) = Self.field()
+        field.bounds = CGRect(x: 0, y: 0, width: 280, height: 44)
+        field.contentInset = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        let content = CGRect(x: 12, y: 12, width: 256, height: 20)
+        IslandEdgeTests.assertRect(field.textRect(forBounds: field.bounds), content)
+        IslandEdgeTests.assertRect(field.editingRect(forBounds: field.bounds), content)
+        IslandEdgeTests.assertRect(field.placeholderRect(forBounds: field.bounds), content)
+    }
+
+    /// M6. A first tap on a platform field puts the caret at the nearer
+    /// edge of the word under it. The field holds "hello world again" in
+    /// the system font at 17, 280 by 44 with no inset, tapped at y 22.
+    ///
+    /// Oracle: the native field's caret, read twice on fresh launches on
+    /// iOS 27 (BUILD-23, "Native check of sample 2"). A tap at x 56.1, 30%
+    /// into the "o" of "world" (between character edges 7 and 8), gave 6,
+    /// the word's start; one at x 69.8, 30% into the "l" (between edges 9
+    /// and 10), gave 11, the word's end. Each tap's place between its two
+    /// edges is checked here from the field's own caret rects, so a font
+    /// that measured differently would say so rather than pass by chance.
+    @MainActor
+    func test_a_focusing_tap_puts_the_caret_at_the_nearer_word_edge() throws {
+        let (field, _) = Self.field(text: "hello world again")
+        let window = Self.window(holding: field)
+        defer {
+            field.resignFirstResponder()
+            window.isHidden = true
+        }
+        field.frame = CGRect(x: 20, y: 200, width: 280, height: 44)
+        window.layoutIfNeeded()
+        func edge(_ offset: Int) throws -> CGFloat {
+            let at = try XCTUnwrap(field.position(from: field.beginningOfDocument, offset: offset))
+            return field.caretRect(for: at).midX
+        }
+        for (x, low, expected) in [(CGFloat(56.1), 7, 6), (CGFloat(69.8), 9, 11)] {
+            let (left, right) = try (edge(low), edge(low + 1))
+            XCTAssertTrue(left < x && x < right, "x \(x) is not between edges \(low) (\(left)) and \(low + 1) (\(right))")
+            field.resignFirstResponder()
+            field.focus(at: CGPoint(x: x, y: 22))
+            XCTAssertTrue(field.isFirstResponder, "the tap at \(x) did not focus the field")
+            let selection = try XCTUnwrap(Typing.selection(in: field))
+            XCTAssertEqual(selection.0, expected, "the tap at x \(x) put the caret at \(selection)")
+            XCTAssertEqual(selection.1, expected, "the tap at x \(x) put the caret at \(selection)")
+        }
+    }
+
+    /// A focusing tap in the padding right of the text, on a field placed
+    /// on its box (280 by 44, its content inset 12), puts the caret at the
+    /// text's end: "hello" is 5 long.
+    @MainActor
+    func test_a_focusing_tap_right_of_the_text_puts_the_caret_at_the_end() throws {
+        let (field, _) = Self.field(text: "hello")
+        let window = Self.window(holding: field)
+        defer {
+            field.resignFirstResponder()
+            window.isHidden = true
+        }
+        field.frame = CGRect(x: 20, y: 120, width: 280, height: 44)
+        field.contentInset = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        window.layoutIfNeeded()
+        field.focus(at: CGPoint(x: 274, y: 22))
+        XCTAssertTrue(field.isFirstResponder)
+        let selection = try XCTUnwrap(Typing.selection(in: field))
+        XCTAssertEqual(selection.0, 5, "\(selection)")
+        XCTAssertEqual(selection.1, 5, "\(selection)")
+    }
+
+    /// The screen reader's activation focuses an enabled field that is not
+    /// focused, and says it did. A disabled field, and one on a Screen
+    /// whose elements are hidden, answer false and stay unfocused. Oracle:
+    /// UIKit's own answer is false (UIAccessibility.h), and a Screen under
+    /// another takes no reader's action.
+    @MainActor
+    func test_the_reader_s_activation_focuses_the_field() {
+        let (field, _) = Self.field()
+        let window = Self.window(holding: field)
+        defer {
+            field.resignFirstResponder()
+            window.isHidden = true
+        }
+        XCTAssertTrue(field.accessibilityActivate())
+        XCTAssertTrue(field.isFirstResponder)
+        field.resignFirstResponder()
+
+        field.superview?.accessibilityElementsHidden = true
+        XCTAssertFalse(field.accessibilityActivate())
+        XCTAssertFalse(field.isFirstResponder)
+        field.superview?.accessibilityElementsHidden = false
+
+        field.apply(look: Hand.look(disabled: true), placeholder: nil, kind: .text, face: nil)
+        XCTAssertFalse(field.accessibilityActivate())
+        XCTAssertFalse(field.isFirstResponder)
+    }
+
     // MARK: The limit
 
     /// The limit counts UTF-16 code units, so most emoji count two.

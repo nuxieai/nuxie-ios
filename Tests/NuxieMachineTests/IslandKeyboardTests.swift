@@ -11,21 +11,23 @@ import NuxieRuntime
 /// the keyboard's frame as UIKit tells it.
 ///
 /// Oracle: the rise the build map writes (S8), `max(0, bottom + 12 -
-/// keyboardTop)`, worked out by hand from each field's corners. A field's
-/// content box is (12, 12, 256, 20) unless a check says otherwise, so a box
-/// placed at (20, y) has its field's bottom at y + 32.
+/// keyboardTop)`, worked out by hand from each field's corners. The field
+/// is placed on its input's whole box, as Chrome scrolls an element's box
+/// into view. A box is 280 by 44 (its content (12, 12, 256, 20)) unless a
+/// check says otherwise, so a box placed at (20, y) has its field's bottom
+/// at y + 44.
 final class IslandKeyboardTests: XCTestCase {
-    /// A field whose bottom is at 700, and the keyboard's top at 500: the
-    /// page rises 700 + 12 - 500 = 212 points.
+    /// A field whose bottom is at 712, and the keyboard's top at 500: the
+    /// page rises 712 + 12 - 500 = 224 points.
     @MainActor
     func test_the_page_rises_twelve_points_above_the_keyboard() throws {
         let page = try KeyboardPage(world: CGAffineTransform(translationX: 20, y: 668))
         defer { page.close() }
         page.keyboard(top: 500)
-        IslandEdgeTests.assertTransform(page.content.transform, CGAffineTransform(translationX: 0, y: -212))
+        IslandEdgeTests.assertTransform(page.content.transform, CGAffineTransform(translationX: 0, y: -224))
     }
 
-    /// A field whose bottom is at 400 is clear of a keyboard whose top is at
+    /// A field whose bottom is at 412 is clear of a keyboard whose top is at
     /// 500: the page stays.
     @MainActor
     func test_a_field_above_the_keyboard_moves_nothing() throws {
@@ -35,25 +37,26 @@ final class IslandKeyboardTests: XCTestCase {
         IslandEdgeTests.assertTransform(page.content.transform, .identity)
     }
 
-    /// The turned field of `IslandPlacementTests`: its lowest corner is its
-    /// content box's (200, 44), at 200 + 0.5 x 200 + 0.8660254 x 44 =
-    /// 338.10512, so with the keyboard's top at 300 the page rises
-    /// 338.10512 + 12 - 300 = 50.10512 points.
+    /// The turned field of `IslandPlacementTests`: its box is 213 by 53
+    /// (its content (13, 9, 187, 35) with the same space after it), and its
+    /// lowest corner is the box's (213, 53), at 200 + 0.5 x 213 +
+    /// 0.8660254 x 53 = 352.39935, so with the keyboard's top at 300 the
+    /// page rises 352.39935 + 12 - 300 = 64.39935 points.
     @MainActor
     func test_a_turned_field_rises_by_its_lowest_corner() throws {
         let page = try KeyboardPage(world: Hand.turned, content: Hand.turnedContent)
         defer { page.close() }
         page.keyboard(top: 300)
-        XCTAssertEqual(page.content.transform.ty, -50.10512, accuracy: 0.001)
+        XCTAssertEqual(page.content.transform.ty, -64.39935, accuracy: 0.001)
         XCTAssertEqual(page.content.transform.tx, 0, accuracy: 0.001)
         XCTAssertEqual(page.content.transform.a, 1, accuracy: 0.001)
         XCTAssertEqual(page.content.transform.d, 1, accuracy: 0.001)
     }
 
     /// The keyboard stays up with its top at 500 while frames move the
-    /// focused field. Its bottom at 400 is clear: the page stays. A frame
-    /// that moves it to 700 raises the page 700 + 12 - 500 = 212 points at
-    /// once, with no word from the keyboard; one that moves it back to 400
+    /// focused field. Its bottom at 412 is clear: the page stays. A frame
+    /// that moves it to 712 raises the page 712 + 12 - 500 = 224 points at
+    /// once, with no word from the keyboard; one that moves it back to 412
     /// brings the page back to where it rests.
     @MainActor
     func test_the_page_follows_a_field_a_frame_moves_under_the_keyboard() throws {
@@ -62,16 +65,16 @@ final class IslandKeyboardTests: XCTestCase {
         page.keyboard(top: 500)
         IslandEdgeTests.assertTransform(page.content.transform, .identity)
         page.place(world: CGAffineTransform(translationX: 20, y: 668))
-        IslandEdgeTests.assertTransform(page.content.transform, CGAffineTransform(translationX: 0, y: -212))
+        IslandEdgeTests.assertTransform(page.content.transform, CGAffineTransform(translationX: 0, y: -224))
         page.place(world: CGAffineTransform(translationX: 20, y: 368))
         IslandEdgeTests.assertTransform(page.content.transform, .identity)
     }
 
     /// Two fields under a keyboard whose top stays at 500: the first's
-    /// bottom at 400, the second's (island 9) at 700. With the focus on the
+    /// bottom at 412, the second's (island 9) at 712. With the focus on the
     /// first the page stays. The focus moving to the second, with no word
-    /// from the keyboard and no frame, raises the page 700 + 12 - 500 =
-    /// 212 points, in time with the keyboard's last move; the focus leaving
+    /// from the keyboard and no frame, raises the page 712 + 12 - 500 =
+    /// 224 points, in time with the keyboard's last move; the focus leaving
     /// it brings the page back to where it rests.
     @MainActor
     func test_the_page_follows_the_focus_moving_between_fields_under_the_keyboard() throws {
@@ -85,7 +88,7 @@ final class IslandKeyboardTests: XCTestCase {
         IslandEdgeTests.assertTransform(page.content.transform, .identity)
         XCTAssertNil(page.content.layer.animationKeys(), "the page moved with nothing to move for")
         try Typing.focus(second)
-        IslandEdgeTests.assertTransform(page.content.transform, CGAffineTransform(translationX: 0, y: -212))
+        IslandEdgeTests.assertTransform(page.content.transform, CGAffineTransform(translationX: 0, y: -224))
         XCTAssertFalse(page.content.layer.animationKeys()?.isEmpty ?? true,
                        "the page jumped instead of moving in time with the keyboard")
         second.resignFirstResponder()
@@ -98,7 +101,7 @@ final class IslandKeyboardTests: XCTestCase {
         let page = try KeyboardPage(world: CGAffineTransform(translationX: 20, y: 668))
         defer { page.close() }
         page.keyboard(top: 500)
-        IslandEdgeTests.assertTransform(page.content.transform, CGAffineTransform(translationX: 0, y: -212))
+        IslandEdgeTests.assertTransform(page.content.transform, CGAffineTransform(translationX: 0, y: -224))
         page.keyboardGoes()
         IslandEdgeTests.assertTransform(page.content.transform, .identity)
     }

@@ -3,6 +3,7 @@ import NuxieRuntime
 import os
 import QuartzCore
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 /// Where an island that cannot be placed is reported when nothing else
 /// listens: the NuxieMachine log, as the presenter writes it.
@@ -10,10 +11,24 @@ private let islandLogger = Logger(subsystem: "io.nuxie.sdk", category: "NuxieMac
 
 /// The Screen's islands, over its surface and the surface's size. It cuts
 /// every field at the surface's edge, since the engine lists no clip that
-/// holds the whole surface. A touch on it that meets no field goes to the
-/// surface.
+/// holds the whole surface. Each field sits on its input's whole box, its
+/// text in the box's content.
+///
+/// It decides every touch over a field:
+///
+/// - Only the focused field is hit. Any other touch, one on a field that is
+///   not focused included, goes to the surface, so the engine hears it: a
+///   drag that starts on a field scrolls the page, and the sheet's swipe
+///   asks the surface, as on any other point.
+/// - A tap on a field that is not focused focuses it, through a tap it
+///   listens with on the surface ([`listen(on:)`]). The tap fails once the
+///   engine says a scroll took its touch's pointer, and the field is
+///   focused only once a frame has carried the touch's lift without a
+///   scroll ever having taken it ([`heard(_:taken:)`]). The engine decides
+///   when a press is no longer a tap; the view holds no threshold of its
+///   own and never guesses from a field moving.
 @MainActor
-package final class NuxieMachineIslandsView: UIView {
+package final class NuxieMachineIslandsView: UIView, UIGestureRecognizerDelegate {
     /// The presentation whose islands these are, which the report names.
     package let shown: NuxieMachineShown
 
@@ -35,6 +50,13 @@ package final class NuxieMachineIslandsView: UIView {
     private var placed: [NuxieNativeSceneObject: Placed] = [:]
     /// The boxes already reported as unplaceable on this presentation.
     private var reported: Set<NuxieNativeSceneObject> = []
+    /// The tap that focuses a field, on the surface, once it listens.
+    private var tap: NuxieMachineFieldTap?
+    /// A tap recognized on a field and not yet heard lifting: its touch's
+    /// pointer, the field, and the tap's point in the field's space.
+    private var held: (pointer: Int32, field: NuxieMachineIslandField, point: CGPoint)?
+    /// The pointers a scroll took whose lift no frame has carried yet.
+    private var taken: Set<Int32> = []
 
     /// An empty view for the islands of `shown`. Its owner sizes it to the
     /// surface.
@@ -50,15 +72,109 @@ package final class NuxieMachineIslandsView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    /// A touch that meets no field goes past the islands, to the surface.
+    /// Only the focused field, or a view inside it, is hit. Any other touch
+    /// goes past the islands, to the surface.
     override package func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
-        return hit === self ? nil : hit
+        var view = hit
+        while let current = view, current !== self {
+            if current.isFirstResponder { return hit }
+            view = current.superview
+        }
+        return nil
     }
 
-    /// Place each island's field where the engine drew its box: under one
-    /// holder per clip, outermost first, with the box's whole placement. A
-    /// field the engine drew nowhere, or one it can't place, is hidden.
+    /// The field a touch at `point` meets, focused or not: one that is
+    /// shown, enabled and not transparent, whose bounds hold the point,
+    /// inside every clip it draws under, masks included, and inside the
+    /// islands view, which cuts every field at the surface's edge. None
+    /// when the point meets no field.
+    package func focusTarget(at point: CGPoint) -> NuxieMachineIslandField? {
+        guard bounds.contains(point) else { return nil }
+        for entry in placed.values {
+            guard let field = entry.field as? NuxieMachineIslandField, field.superview != nil, !field.isHidden,
+                  field.alpha >= 0.01, field.isEnabled,
+                  field.bounds.contains(convert(point, to: field)),
+                  entry.holders.allSatisfy({ $0.point(inside: convert(point, to: $0), with: nil) })
+            else { continue }
+            return field
+        }
+        return nil
+    }
+
+    // MARK: The tap
+
+    /// Listen for taps on fields that are not focused on `surface`, the
+    /// view under the islands, which is the hit view for them. The tap
+    /// leaves the surface's touches as they are, so the engine hears every
+    /// one ([`NuxieMachineFieldTap`]).
+    package func listen(on surface: NuxieMachineSurfaceView) {
+        if let tap { tap.view?.removeGestureRecognizer(tap) }
+        let tap = NuxieMachineFieldTap(target: self, action: #selector(recognized(_:)))
+        tap.cancelsTouchesInView = false
+        tap.delaysTouchesEnded = false
+        tap.delegate = self
+        tap.pointerOf = { [weak surface] touch in surface?.pointer(of: touch) }
+        surface.addGestureRecognizer(tap)
+        self.tap = tap
+    }
+
+    /// The tap takes only a touch that meets a field.
+    package func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard gestureRecognizer === tap else { return true }
+        return focusTarget(at: touch.location(in: self)) != nil
+    }
+
+    @objc private func recognized(_ tap: NuxieMachineFieldTap) {
+        guard tap.state == .ended, let pointer = tap.pointer else { return }
+        tapped(pointer: pointer, at: tap.location(in: self))
+    }
+
+    /// A tap was recognized at `point`, its touch the engine's `pointer`:
+    /// held for the field it meets, which is not focused yet. UIKit
+    /// recognizes a tap as the finger lifts, before the engine has stepped
+    /// the lift, and one quick flick can start a scroll and lift in the
+    /// same step; so the field waits for the frame that carries the lift
+    /// ([`heard(_:taken:)`]). The action UIKit sends for the tap runs as it
+    /// hears the lift, before the surface's next frame, so no frame has
+    /// carried the lift yet.
+    package func tapped(pointer: Int32, at point: CGPoint) {
+        guard !taken.contains(pointer), let field = focusTarget(at: point) else { return }
+        held = (pointer, field, convert(point, to: field))
+    }
+
+    /// A frame carried `pointers` to the engine, and a scroll took
+    /// `taken`, the frame's list ([`NuxieMachineFrame.takenPointers`]).
+    /// The one place a tap becomes focus:
+    ///
+    /// - a taken pointer is never a tap: the tap following it fails, and a
+    ///   tap held for it goes, with nothing focused;
+    /// - a held tap whose lift the frame carried focuses its field at the
+    ///   tap's point ([`NuxieMachineIslandField.focus(at:)`]), unless a
+    ///   scroll took its pointer in this frame or any before it;
+    /// - a pointer that lifted or was cancelled is forgotten, so the id is
+    ///   free for the next touch.
+    package func heard(_ pointers: [NuxieNativePointerEvent], taken listed: [Int32]) {
+        for pointer in listed {
+            taken.insert(pointer)
+            if tap?.pointer == pointer { tap?.takenByScroll() }
+            if held?.pointer == pointer { held = nil }
+        }
+        for event in pointers where event.kind == .up || event.kind == .exit {
+            if let hold = held, hold.pointer == event.pointerID {
+                held = nil
+                if event.kind == .up, !taken.contains(event.pointerID), hold.field.superview != nil {
+                    hold.field.focus(at: hold.point)
+                }
+            }
+            taken.remove(event.pointerID)
+        }
+    }
+
+    /// Place each island's field where the engine drew its box: on the
+    /// whole box, its text in the box's content, under one holder per clip,
+    /// outermost first, with the box's whole placement. A field the engine
+    /// drew nowhere, or one it can't place, is hidden.
     ///
     /// `islands` is every island of one frame, each its box, its field and
     /// its frame. A field whose island left the frame resigns, then goes,
@@ -83,7 +199,11 @@ package final class NuxieMachineIslandsView: UIView {
     }
 
     /// Place one field over `box` as `frame` says, or hide it. A field shown
-    /// for the first time joins the islands, hidden or not.
+    /// for the first time joins the islands, hidden or not. The field's
+    /// bounds are the box's size, and its top left is the box's, through
+    /// the box's world transform and back through the innermost clip's. A
+    /// platform field keeps its text in the box's content, inset by the
+    /// box's padding and borders.
     private func place(_ field: UIView, for box: NuxieNativeSceneObject, at frame: NuxieNativeIslandFrame) {
         var entry = placed[box] ?? Placed(field: field, holders: [])
         defer { placed[box] = entry }
@@ -116,11 +236,15 @@ package final class NuxieMachineIslandsView: UIView {
             outer = clip.transform
         }
         if field.superview !== parent { parent.addSubview(field) }
+        let box = frame.frame
         let content = frame.content
-        let placement = CGAffineTransform(translationX: content.minX, y: content.minY)
+        (field as? NuxieMachineIslandField)?.contentInset = UIEdgeInsets(
+            top: content.minY - box.minY, left: content.minX - box.minX,
+            bottom: box.maxY - content.maxY, right: box.maxX - content.maxX)
+        let placement = CGAffineTransform(translationX: box.minX, y: box.minY)
             .concatenating(world).concatenating(outer.inverted())
         field.layer.anchorPoint = .zero
-        field.bounds = CGRect(x: 0, y: 0, width: content.width, height: content.height)
+        field.bounds = CGRect(x: 0, y: 0, width: box.width, height: box.height)
         field.layer.position = CGPoint(x: placement.tx, y: placement.ty)
         field.transform = CGAffineTransform(a: placement.a, b: placement.b, c: placement.c, d: placement.d,
                                             tx: 0, ty: 0)
@@ -261,6 +385,50 @@ package final class NuxieMachineIslandHolder: UIView {
         }
         path.closeSubpath()
         return path
+    }
+}
+
+/// The islands view's tap on the surface. It knows its touch's engine
+/// pointer, from the surface, once the surface has given the touch one,
+/// and it fails when the engine says a scroll took that pointer
+/// ([`takenByScroll()`]). UIKit's own tap allows far more movement than
+/// the engine's scroll does before it starts, so it is the engine, not
+/// the tap, that says when a press stops being a tap.
+@MainActor
+package final class NuxieMachineFieldTap: UITapGestureRecognizer {
+    /// The touch's engine pointer, from the surface, as the tap hears it
+    /// move or lift.
+    package private(set) var pointer: Int32?
+    /// The surface's pointer for a touch ([`NuxieMachineSurfaceView.pointer(of:)`]).
+    var pointerOf: ((UITouch) -> Int32?)?
+
+    /// A scroll took the touch: the tap fails, unless it has already ended.
+    package func takenByScroll() {
+        if state == .possible { state = .failed }
+    }
+
+    override package func reset() {
+        super.reset()
+        pointer = nil
+    }
+
+    override package func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        learnPointer(touches)
+        super.touchesMoved(touches, with: event)
+    }
+
+    override package func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        learnPointer(touches)
+        super.touchesEnded(touches, with: event)
+    }
+
+    /// The surface gives a touch its pointer as it hears it go down, after
+    /// the tap has heard it begin, and takes it back as it hears it end,
+    /// after the tap has. So the tap reads it as the touch moves or ends,
+    /// before the engine hears either.
+    private func learnPointer(_ touches: Set<UITouch>) {
+        guard pointer == nil, let touch = touches.first else { return }
+        pointer = pointerOf?(touch)
     }
 }
 #endif

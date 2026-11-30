@@ -74,6 +74,13 @@ package final class NuxieMachineIslandField: UITextField, UITextFieldDelegate {
     /// What the field last took from the look, so an unchanged frame
     /// changes nothing.
     private var applied: Style?
+    /// How far the input's content sits inside its box, its padding and
+    /// borders: the field is placed on the whole box, and its text, its
+    /// placeholder and its editing keep to the content
+    /// ([`NuxieMachineIslandsView.place(_:)`]).
+    package var contentInset: UIEdgeInsets = .zero {
+        didSet { if contentInset != oldValue { setNeedsLayout() } }
+    }
 
     /// A composition while it runs, in UTF-16 code units: how long the text
     /// was when it began, and how much of the text lies before and after
@@ -125,6 +132,70 @@ package final class NuxieMachineIslandField: UITextField, UITextFieldDelegate {
     /// Take the island as the frame read it now.
     package func follow(_ island: NuxieMachineIsland) {
         if self.island != island { self.island = island }
+    }
+
+    // MARK: The box
+
+    override package func textRect(forBounds bounds: CGRect) -> CGRect {
+        super.textRect(forBounds: bounds.inset(by: contentInset))
+    }
+
+    override package func editingRect(forBounds bounds: CGRect) -> CGRect {
+        super.editingRect(forBounds: bounds.inset(by: contentInset))
+    }
+
+    override package func placeholderRect(forBounds bounds: CGRect) -> CGRect {
+        super.placeholderRect(forBounds: bounds.inset(by: contentInset))
+    }
+
+    /// A drag on the field never pans the page around it: a pan that is
+    /// not on the field or a view inside it, the sheet's swipe among them,
+    /// may not begin from it. UIKit's own answer is yes for every pan. The
+    /// swipe back from the edge, and every other recognizer, are answered
+    /// as UIKit would. Only a focused field is ever the hit view
+    /// ([`NuxieMachineIslandsView.hitTest(_:with:)`]), so this holds while
+    /// it is focused.
+    override package func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer is UIPanGestureRecognizer, !(gestureRecognizer is UIScreenEdgePanGestureRecognizer),
+           let view = gestureRecognizer.view, !view.isDescendant(of: self) {
+            return false
+        }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+
+    // MARK: Focus
+
+    /// A focusing tap at `point`, in the field's space: the field takes the
+    /// keyboard, and the caret goes to the nearer edge of the word under
+    /// the tap, as a first tap on a platform field puts it
+    /// ([`caretOffset(at:)`]).
+    package func focus(at point: CGPoint) {
+        guard becomeFirstResponder() else { return }
+        moveCaret(to: caretOffset(at: point))
+    }
+
+    /// Where a focusing tap at `point` puts the caret, in UTF-16 code
+    /// units: the nearer end of the word the field's own tokenizer finds at
+    /// the closest position to the tap, measured between the caret's places
+    /// at the word's two ends. With no word there, the closest position
+    /// itself: past the text's end, its end.
+    package func caretOffset(at point: CGPoint) -> Int {
+        guard let closest = closestPosition(to: point) else { return offset(from: beginningOfDocument, to: endOfDocument) }
+        let word = tokenizer.rangeEnclosingPosition(closest, with: .word, inDirection: .storage(.forward))
+            ?? tokenizer.rangeEnclosingPosition(closest, with: .word, inDirection: .storage(.backward))
+        guard let word else { return offset(from: beginningOfDocument, to: closest) }
+        let start = abs(caretRect(for: word.start).midX - point.x)
+        let end = abs(caretRect(for: word.end).midX - point.x)
+        return offset(from: beginningOfDocument, to: start <= end ? word.start : word.end)
+    }
+
+    /// The screen reader's activation focuses a field that is not focused
+    /// and takes focus, on a Screen that may take the reader's actions;
+    /// UIKit's own answer does nothing ([`ExperienceSemanticAccessibilityElement.allowsAccessibilityAction(in:)`]).
+    override package func accessibilityActivate() -> Bool {
+        guard !isFirstResponder, isEnabled, ExperienceSemanticAccessibilityElement.allowsAccessibilityAction(in: self)
+        else { return false }
+        return becomeFirstResponder()
     }
 
     // MARK: The look
