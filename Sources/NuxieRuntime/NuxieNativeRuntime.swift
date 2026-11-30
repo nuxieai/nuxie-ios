@@ -1821,6 +1821,27 @@ package actor NuxieNativeRuntime {
         }
     }
 
+    /// Whether the player has been told its pointers' times are real
+    /// ([`trustPointerTimes`]).
+    package private(set) var trustsPointerTimes = false
+
+    /// From now on, for the player's life, a `scroll` times a drag by the
+    /// `timestamp` its down, move and up pointers carry, not by the step
+    /// that delivers them. Ask it only when every pointer this player will
+    /// be stepped with carries a real time, in seconds, on one clock: two
+    /// moves stepped together then keep the spacing their times give. Until
+    /// it is asked, a `scroll` times a drag by its steps. There is no way
+    /// back, and asking again does nothing. A static player, or one that
+    /// plays a linear animation, refuses it.
+    package func trustPointerTimes() async throws {
+        guard !trustsPointerTimes else { return }
+        let state = try requireState()
+        try await executor.call {
+            try requireOK(nux_player_trust_pointer_times(try state.player.require()), operation: "trust pointer times")
+        }
+        trustsPointerTimes = true
+    }
+
     package func captureSemantics(textRuns: [String] = [], nativeInputs: [String] = [],
                                   islands: [NuxieNativeSceneObject] = []) async throws -> NuxieNativeSemanticCapture {
         let state = try requireState()
