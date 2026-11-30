@@ -1,0 +1,24 @@
+{
+  "note": "Rows with their own fields inside a native page, for the Nux machine suite (UNIV-7550): a paywall into a promo code and a gift. paywall, the first page, a cover, holds the Email input, a price line, and two buttons that show what the rows wrote: Have a promo code?, which becomes Code <code> applied, and Send as a gift, which becomes Gift for <name>. promo, a fade row inside the cover's page, holds the Promo code input (Return applies it), Apply code and Cancel; Cancel drops what was typed. SPRING, this season's code, applies itself: a task of the root runs Apply code 800 ms after code becomes SPRING, so the row fades out with no tap. gift, a none row inside the cover's page, holds the Recipient input and Done. Each input is written by its own change= action, so a row's field writes its row's state and never the paywall's. The event onboarding_completed opens paywall. Written for this suite. Checked with nux check at nuxieDevCommit: the program compiles, and its 9 tests pass. The plan is the two program files; main.test.nux holds the folder's tests and is copied for provenance only, never handed to the session or compiled on the device.",
+  "plan": {
+    "root": "main",
+    "app": "app",
+    "experience": "fade-stack-input",
+    "version": 1
+  },
+  "nuxieDevCommit": "fc5c55667331",
+  "files": {
+    "main.nux": {
+      "sha256": "7a9d547ad97f62c2bc550777718218628b8f7ba8ee6588cdaaef7758ecd0717c",
+      "sizeBytes": 1617
+    },
+    "main.test.nux": {
+      "sha256": "edc70790bf61def5b7ef84f608b0485b198f73cd7e45de3760305a89626b164f",
+      "sizeBytes": 2598
+    },
+    "pages.nux": {
+      "sha256": "65bd29a4c7266a73e72b30580c683e44f59b59fab5507616021918eab2499a40",
+      "sizeBytes": 2598
+    }
+  }
+}
