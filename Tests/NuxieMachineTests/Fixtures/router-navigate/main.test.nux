@@ -1,0 +1,40 @@
+test "an address of a route pushes that route"
+  event onboarding_completed
+  expect route home
+  navigate "/plans"
+  expect route plans
+  expect text "title" == "Plans"
+  expect text "code" == "Code: "
+  expect state follows == 1
+
+test "an address with a query shows the code it carries"
+  event onboarding_completed
+  navigate "/plans?code=FRIEND"
+  expect route plans
+  expect text "code" == "Code: FRIEND"
+
+test "an address of a route with a parameter shows that route with it"
+  event onboarding_completed
+  navigate "/detail/42?code=AUTUMN"
+  expect route detail
+  expect text "title" == "Detail 42"
+  expect text "code" == "Code: AUTUMN"
+
+test "an address no route matches shows the notfound row"
+  event onboarding_completed
+  navigate "/nowhere"
+  expect route notfound
+  expect text "title" == "Not found"
+  expect state follows == 1
+
+test "an address whose path is not text is turned away"
+  event onboarding_completed
+  navigate "/%FF" refused
+  expect route home
+  expect state follows == 0
+
+test "the person closes the page and the Experience ends"
+  event onboarding_completed
+  navigate "/plans"
+  tap "close"
+  expect ended

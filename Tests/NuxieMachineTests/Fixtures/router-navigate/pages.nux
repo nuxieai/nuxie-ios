@@ -1,0 +1,12 @@
+component Page
+  props
+    title: string
+    code: string
+    close: action
+
+  view
+    column padding=24 gap=12 background-color=#0d1214
+      text title color=#eef3f1 font-size=24 id="title"
+      text `Code: ${code}` color=#c9d3d0 font-size=16 id="code"
+      button padding=12 background-color=#232c30 press=close id="close"
+        text "Close" color=#eef3f1 font-size=16
