@@ -53,7 +53,7 @@ package final class NuxieMachineIslandsView: UIView, UIGestureRecognizerDelegate
     /// The tap that focuses a field, on the surface, once it listens.
     private var tap: NuxieMachineFieldTap?
     /// A tap recognized on a field and not yet heard lifting: its touch's
-    /// pointer, the field, and the tap's point in the field's space.
+    /// pointer, the field, and the tap's point in the islands view.
     private var held: (pointer: Int32, field: NuxieMachineIslandField, point: CGPoint)?
     /// The pointers a scroll took whose lift no frame has carried yet.
     private var taken: Set<Int32> = []
@@ -144,7 +144,7 @@ package final class NuxieMachineIslandsView: UIView, UIGestureRecognizerDelegate
     /// carried the lift yet.
     package func tapped(pointer: Int32, at point: CGPoint) {
         guard !taken.contains(pointer), let field = focusTarget(at: point) else { return }
-        held = (pointer, field, convert(point, to: field))
+        held = (pointer, field, point)
     }
 
     /// A frame carried `pointers` to the engine, and a scroll took
@@ -155,7 +155,9 @@ package final class NuxieMachineIslandsView: UIView, UIGestureRecognizerDelegate
     ///   tap held for it goes, with nothing focused;
     /// - a held tap whose lift the frame carried focuses its field at the
     ///   tap's point ([`NuxieMachineIslandField.focus(at:)`]), unless a
-    ///   scroll took its pointer in this frame or any before it;
+    ///   scroll took its pointer in this frame or any before it, or the
+    ///   point no longer meets the field ([`focusTarget(at:)`]): hidden,
+    ///   disabled, gone or covered since the tap;
     /// - a pointer that lifted or was cancelled is forgotten, and the
     ///   surface frees its id only after this
     ///   ([`NuxieMachineSurfaceView.released(_:)`]), so a lift heard here
@@ -181,8 +183,12 @@ package final class NuxieMachineIslandsView: UIView, UIGestureRecognizerDelegate
         for event in pointers where event.kind == .up || event.kind == .exit {
             if let hold = held, hold.pointer == event.pointerID {
                 held = nil
-                if event.kind == .up, !taken.contains(event.pointerID), hold.field.superview != nil {
-                    hold.field.focus(at: hold.point)
+                // The frame that carried the lift has placed the fields:
+                // the tap's point must still meet its field, shown and
+                // enabled, or nothing is focused.
+                if event.kind == .up, !taken.contains(event.pointerID),
+                   focusTarget(at: hold.point) === hold.field {
+                    hold.field.focus(at: convert(hold.point, to: hold.field))
                 }
             }
             taken.remove(event.pointerID)
