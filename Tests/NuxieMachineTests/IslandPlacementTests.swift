@@ -258,11 +258,17 @@ final class IslandPlacementTests: XCTestCase {
     /// focused, so no touch meets it: its middle (160, 52) goes on to the
     /// surface, as do (1, 1), outside the clip's path, and (150, 150),
     /// inside it and below the field. The focus target, which ignores
-    /// focus, is the field at its middle and in its padding at (24, 34). At
-    /// (299, 31) it is nothing: inside the field's bounds, but outside the
-    /// clip's top right corner, whose quarter ellipse is centered at (270,
-    /// 20), 30 wide and 20 tall, since ((299 - 270) / 30)² + ((31 - 20) /
-    /// 20)² = 1.24 > 1.
+    /// focus, is the field at its middle and in its padding at (24, 34).
+    ///
+    /// Then the same field moves up to (20, 0), so its top right reaches
+    /// into the clip's top right corner. That corner is a quarter ellipse
+    /// 30 wide and 20 tall, centered at (300 - 30, 0 + 20) = (270, 20); it
+    /// cuts the points with x above 270 and y below 20 for which
+    /// ((x - 270) / 30)² + ((y - 20) / 20)² > 1. At (295, 4), inside the
+    /// field's bounds (x 20 to 300, y 0 to 44), that is (25 / 30)² +
+    /// (16 / 20)² = 0.69 + 0.64 = 1.33 > 1: cut, so nothing. At (280, 10)
+    /// it is (10 / 30)² + (10 / 20)² = 0.11 + 0.25 = 0.36 < 1: inside the
+    /// curve, so the field.
     @MainActor
     func test_a_touch_that_meets_no_field_reaches_the_surface() {
         let islands = Hand.islands()
@@ -273,8 +279,13 @@ final class IslandPlacementTests: XCTestCase {
         XCTAssertNil(islands.hitTest(CGPoint(x: 160, y: 52), with: nil), "a field that is not focused was hit")
         XCTAssertTrue(islands.focusTarget(at: CGPoint(x: 160, y: 52)) === field)
         XCTAssertTrue(islands.focusTarget(at: CGPoint(x: 24, y: 34)) === field, "the padding is not the field's")
-        XCTAssertNil(islands.focusTarget(at: CGPoint(x: 299, y: 31)), "the clip's corner did not cut the field")
         XCTAssertNil(islands.focusTarget(at: CGPoint(x: 150, y: 150)))
+
+        islands.place([(Hand.box(7), field, Hand.frame(world: CGAffineTransform(translationX: 20, y: 0), clips: [
+            Hand.clip(.identity, CGRect(x: 0, y: 0, width: 300, height: 200), radius: CGSize(width: 30, height: 20)),
+        ]))])
+        XCTAssertNil(islands.focusTarget(at: CGPoint(x: 295, y: 4)), "the clip's corner did not cut the field")
+        XCTAssertTrue(islands.focusTarget(at: CGPoint(x: 280, y: 10)) === field, "the corner cut inside its curve")
     }
 
     /// A focused field, in a window, is hit in its padding: the box is at

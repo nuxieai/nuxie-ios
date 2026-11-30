@@ -98,23 +98,22 @@ final class IslandFieldTests: XCTestCase {
         IslandEdgeTests.assertRect(field.editingRect(forBounds: field.bounds), content)
     }
 
-    /// The placeholder sits where the text does, inset once. A 280 by 44
-    /// field with padding 12 on each side, laid out in a window, with a
+    /// The placeholder starts at the content box and is not padded twice,
+    /// and its height is UIKit's line. A 280 by 44 field with padding 12 on
+    /// each side, laid out in a window, in the system font at 17, with a
     /// placeholder.
     ///
-    /// Derivation: the field overrides only `textRect(forBounds:)` and
-    /// `editingRect(forBounds:)`, each calling super with the bounds inset
-    /// by `contentInset`: (0, 0, 280, 44) less 12 on each side is
-    /// (12, 12, 256, 20), and super with no border, clear button or side
-    /// views returns that rect unchanged. UIKit's documentation says only
-    /// that `placeholderRect(forBounds:)` returns the placeholder's drawing
-    /// rect and may be overridden; it does not say the default is built
-    /// from `textRect(forBounds:)`. If it is, as the review's reading has
-    /// it, the placeholder reads (12, 12, 256, 20), the text's rect, and an
-    /// override that also inset its bounds would pad it twice. Reading
-    /// does not settle what UIKit does: the simulator turn checks it.
+    /// Derivation: the field insets only `textRect(forBounds:)` and
+    /// `editingRect(forBounds:)`: (0, 0, 280, 44) less 12 on each side is
+    /// the content box (12, 12, 256, 20). UIKit places the placeholder from
+    /// the text's rect, so it starts at the content box's origin, (12, 12),
+    /// and is as wide, 256; a second inset would start it at x 24 and make
+    /// it 232 wide. Its height is not the box's 20 but the font's line,
+    /// `lineHeight`, rounded up to the screen's pixel grid: ceil(lineHeight
+    /// x scale) / scale. For the system font at 17 on a 3x screen that is
+    /// ceil(20.29 x 3) / 3 = 61 / 3 = 20.33.
     @MainActor
-    func test_the_placeholder_keeps_to_the_content_box() {
+    func test_the_placeholder_starts_at_the_content_box_once_and_is_one_line_tall() {
         let (field, _) = Self.field()
         let window = Self.window(holding: field)
         defer { window.isHidden = true }
@@ -122,8 +121,10 @@ final class IslandFieldTests: XCTestCase {
         field.contentInset = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
         field.attributedPlaceholder = NSAttributedString(string: "Note")
         field.layoutIfNeeded()
+        let scale = window.screen.scale
+        let line = (UIFont.systemFont(ofSize: 17).lineHeight * scale).rounded(.up) / scale
         IslandEdgeTests.assertRect(field.placeholderRect(forBounds: field.bounds),
-                                   CGRect(x: 12, y: 12, width: 256, height: 20))
+                                   CGRect(x: 12, y: 12, width: 256, height: line))
     }
 
     /// M6. A first tap on a platform field puts the caret at the nearer
