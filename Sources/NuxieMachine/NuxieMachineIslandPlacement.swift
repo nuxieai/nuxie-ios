@@ -149,31 +149,37 @@ package final class NuxieMachineIslandsView: UIView, UIGestureRecognizerDelegate
     }
 
     /// A frame carried `pointers` to the engine, and a scroll took
-    /// `taken`, the frame's list ([`NuxieMachineFrame.takenPointers`]).
-    /// The one place a tap becomes focus:
+    /// `taken`, the frame's list ([`NuxieMachineFrame.takenPointers`]);
+    /// `placed` says whether the frame placed these islands' fields. The
+    /// one place a tap becomes focus.
+    ///
+    /// The invariant: a tap focuses only from a frame whose fields were
+    /// placed, read after that placement. A held tap whose lift this frame
+    /// carried is decided here and only here, from one read: when `placed`,
+    /// its pointer was never taken by a scroll, and [`focusTarget(at:)`]
+    /// finds a field at its point now, that field is focused there
+    /// ([`NuxieMachineIslandField.focus(at:)`]). That read answers a field
+    /// hidden, disabled, gone or covered since the tap. A frame that placed
+    /// nothing (not drawn, or not presented) focuses nothing, and no tap
+    /// is kept for a later frame: the person taps again.
+    ///
+    /// Besides that decision:
     ///
     /// - a taken pointer is never a tap: the tap following it fails;
-    /// - a held tap whose lift the frame carried is decided from this
-    ///   frame's state alone: unless a scroll took its pointer in this
-    ///   frame or any before it, the field its point meets now
-    ///   ([`focusTarget(at:)`]), if any, is focused there
-    ///   ([`NuxieMachineIslandField.focus(at:)`]);
     /// - a pointer that lifted or was cancelled is forgotten, and the
     ///   surface frees its id only after this
     ///   ([`NuxieMachineSurfaceView.released(_:)`]), so a lift heard here
     ///   is never a later touch's;
     /// - a pointer that went down is a new touch, so no scroll taken from
-    ///   its id before holds it. This is only for a touch that vanished
-    ///   with no lift sent; every lift or cancel already cleared its id
-    ///   below before the surface freed it. A tap held for its id stays,
-    ///   since the tap is recognized at its lift, and one frame can carry
-    ///   its down and lift together.
-    package func heard(_ pointers: [NuxieNativePointerEvent], taken listed: [Int32]) {
+    ///   its id before holds it (below).
+    package func heard(_ pointers: [NuxieNativePointerEvent], taken listed: [Int32], placed: Bool) {
         // Only for a touch the surface dropped with no lift or cancel sent,
         // so its id was never held back: the surface left its window
         // ([`NuxieMachineSurfaceView.didMoveToWindow`]), or the touch's
         // last point was not finite. Every other id comes back through its
-        // lift, which the loop below has already cleared.
+        // lift, which the loop below has already cleared. A tap held for
+        // the id stays: it is recognized at its lift, and one frame can
+        // carry its down and lift together.
         for event in pointers where event.kind == .down { taken.remove(event.pointerID) }
         for pointer in listed {
             taken.insert(pointer)
@@ -182,8 +188,8 @@ package final class NuxieMachineIslandsView: UIView, UIGestureRecognizerDelegate
         for event in pointers where event.kind == .up || event.kind == .exit {
             if let hold = held, hold.pointer == event.pointerID {
                 held = nil
-                // The frame that carried the lift has placed the fields.
-                if event.kind == .up, !taken.contains(event.pointerID), let field = focusTarget(at: hold.point) {
+                if placed, event.kind == .up, !taken.contains(event.pointerID),
+                   let field = focusTarget(at: hold.point) {
                     field.focus(at: convert(hold.point, to: field))
                 }
             }
