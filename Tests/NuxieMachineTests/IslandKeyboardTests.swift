@@ -67,6 +67,31 @@ final class IslandKeyboardTests: XCTestCase {
         IslandEdgeTests.assertTransform(page.content.transform, .identity)
     }
 
+    /// Two fields under a keyboard whose top stays at 500: the first's
+    /// bottom at 400, the second's (island 9) at 700. With the focus on the
+    /// first the page stays. The focus moving to the second, with no word
+    /// from the keyboard and no frame, raises the page 700 + 12 - 500 =
+    /// 212 points, in time with the keyboard's last move; the focus leaving
+    /// it brings the page back to where it rests.
+    @MainActor
+    func test_the_page_follows_the_focus_moving_between_fields_under_the_keyboard() throws {
+        let page = try KeyboardPage(world: CGAffineTransform(translationX: 20, y: 368))
+        defer { page.close() }
+        let lower = Hand.read(Hand.island(9), frame: Hand.frame(world: CGAffineTransform(translationX: 20, y: 668)))
+        page.controller.placeFields([Hand.read(frame: Hand.frame(world: CGAffineTransform(translationX: 20, y: 368))),
+                                     lower])
+        let second = try XCTUnwrap(page.controller.field(for: lower.island.box), "no field over island 9")
+        page.keyboard(top: 500, duration: 0.25)
+        IslandEdgeTests.assertTransform(page.content.transform, .identity)
+        XCTAssertNil(page.content.layer.animationKeys(), "the page moved with nothing to move for")
+        try Typing.focus(second)
+        IslandEdgeTests.assertTransform(page.content.transform, CGAffineTransform(translationX: 0, y: -212))
+        XCTAssertFalse(page.content.layer.animationKeys()?.isEmpty ?? true,
+                       "the page jumped instead of moving in time with the keyboard")
+        second.resignFirstResponder()
+        IslandEdgeTests.assertTransform(page.content.transform, .identity)
+    }
+
     /// When the keyboard goes, the page comes back to where it rests.
     @MainActor
     func test_the_page_comes_down_when_the_keyboard_goes() throws {
@@ -197,10 +222,12 @@ private final class KeyboardPage {
     }
 
     /// UIKit tells the Screen the keyboard will end with its top at `top`,
-    /// across the window's width, at once.
-    func keyboard(top: CGFloat) {
+    /// across the window's width, over `duration` seconds (at once by
+    /// default).
+    func keyboard(top: CGFloat, duration: Double = 0) {
         NotificationCenter.default.post(name: UIResponder.keyboardWillChangeFrameNotification, object: nil,
-                                        userInfo: Self.info(CGRect(x: 0, y: top, width: 390, height: 844 - top)))
+                                        userInfo: Self.info(CGRect(x: 0, y: top, width: 390, height: 844 - top),
+                                                            duration: duration))
     }
 
     /// UIKit tells the Screen the keyboard will go, at once.
@@ -209,10 +236,10 @@ private final class KeyboardPage {
                                         userInfo: Self.info(CGRect(x: 0, y: 844, width: 390, height: 336)))
     }
 
-    private static func info(_ end: CGRect) -> [AnyHashable: Any] {
+    private static func info(_ end: CGRect, duration: Double = 0) -> [AnyHashable: Any] {
         [
             UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: end),
-            UIResponder.keyboardAnimationDurationUserInfoKey: NSNumber(value: 0.0),
+            UIResponder.keyboardAnimationDurationUserInfoKey: NSNumber(value: duration),
             UIResponder.keyboardAnimationCurveUserInfoKey: NSNumber(value: UIView.AnimationCurve.easeInOut.rawValue),
         ]
     }
