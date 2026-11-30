@@ -277,6 +277,79 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
         }
     }
 
+    /// Each of the presenter's UIKit notices, posted as UIKit posts it,
+    /// reaches the session for as long as the presenter runs, and none is
+    /// heard once it has let go. At 17:00 the app enters the background
+    /// and then comes back: away and back are each told once. The phone's
+    /// Reduce Motion setting then changes, with only its notice to say so:
+    /// it is told once. At 18:00 the offer is taken with her here and the
+    /// record finishes, so the presenter lets go, and no observer is left.
+    ///
+    /// Oracle: the presenter's own account of what it hears (away when the
+    /// app enters the background, back when it is about to enter the
+    /// foreground, a change of Reduce Motion read again before the next
+    /// frame) and of its release, which keeps nothing; and the session's
+    /// log of what it was told. With a later registration replacing an
+    /// earlier one, away and back never reach the session.
+    @MainActor
+    func testEveryNoticeIsHeardWhileThePresenterRunsAndNoneOnceItLetsGo() async throws {
+        let plan = NuxieMachinePlanSource(
+            files: [NuxieMachineSourceFile(path: "main.nux", text: Self.theEveningOffer)],
+            assets: [], root: "main", app: "app", experience: "evening", version: 1)
+        let host = UIViewController()
+        let presenter = NuxieMachineSheetPresenter(host: host) { _ in }
+        let phone = PhoneSetting()
+        presenter.phoneReducesMotion = { phone.reducesMotion }
+        let midnight = Self.wallNow() / Self.day * Self.day
+        Self.move(presenter, to: midnight + 17 * Self.hour)
+        await presenter.start(plan: plan, store: ProbeStore(), bytes: NoFolderFiles(), event: "started")
+        let edge = try XCTUnwrap(presenter.edge, "the record did not stay open")
+        XCTAssertEqual(presenter.environment?.reduceMotion, false)
+        XCTAssertEqual(presenter.noticesObserved, 3, "the presenter does not observe each of its three notices")
+
+        let center = NotificationCenter.default
+        center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        try await waitUntil("away is told") { presenter.presencesTold.map(\.here) == [false] }
+        center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        try await waitUntil("back is told") { presenter.presencesTold.map(\.here) == [false, true] }
+        phone.reducesMotion = true
+        center.post(name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
+        try await waitUntil("Reduce Motion is told") { presenter.environment?.reduceMotion == true }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let told = await Self.presences(edge)
+        XCTAssertEqual(told, [false, true], "away and back did not each reach the session once")
+        let reduced = await Self.reducedMotion(edge)
+        XCTAssertEqual(reduced, [false, true], "the change of Reduce Motion did not reach the session once")
+
+        Self.move(presenter, to: midnight + 18 * Self.hour + 60_000)
+        try await waitUntil("the record finishes") { presenter.status.record == .ended }
+        XCTAssertEqual(presenter.noticesObserved, 0, "an observer outlived the presenter's release")
+        let toldBefore = presenter.presencesTold
+        center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        phone.reducesMotion = false
+        center.post(name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(presenter.presencesTold, toldBefore, "a notice was told after the release")
+        XCTAssertEqual(presenter.presencesWaiting, [], "a notice was kept after the release")
+        XCTAssertEqual(presenter.environment?.reduceMotion, true, "Reduce Motion was told after the release")
+        withExtendedLifetime(host) {}
+    }
+
+    /// The phone's Reduce Motion setting, as a check changes it.
+    private final class PhoneSetting {
+        var reducesMotion = false
+    }
+
+    /// Whether each environment the session took asked to reduce motion,
+    /// in order.
+    private static func reducedMotion(_ edge: NuxieMachineEdge) async -> [Bool] {
+        await edge.log.compactMap { entry -> Bool? in
+            if case .environment(let environment) = entry { return environment.reduceMotion }
+            return nil
+        }
+    }
+
     /// (a) Away at 17:00, back at 09:00 the next day: the presence call
     /// delivers the 18:00 wake she missed with her away, so the offer
     /// waits six hours for her and is given up at midnight, as Stillwater's

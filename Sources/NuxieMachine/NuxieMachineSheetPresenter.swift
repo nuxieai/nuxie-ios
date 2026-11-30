@@ -136,7 +136,7 @@ package struct NuxieMachineSheetStatus: Equatable, Sendable {
 ///   UIKit gives the style there, which a page's `font=title1` draws at.
 /// - Whether the person asked to reduce motion is told on the same path
 ///   ([`motionReduced`]), when the phone's setting changes
-///   ([`observeReduceMotion()`]) or a test stands in for it
+///   ([`observeNotices()`]) or a test stands in for it
 ///   ([`reducesMotion`]). The session reads it to choose a `move` row's
 ///   step; the presenter never chooses by it.
 /// - Each page is told where it is shown, its place
@@ -308,8 +308,13 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     /// Whether the session is told to reduce motion now: the stand-in when
     /// one is set, else the phone's setting.
     package var motionReduced: Bool {
-        reducesMotion ?? UIAccessibility.isReduceMotionEnabled
+        reducesMotion ?? phoneReducesMotion()
     }
+
+    /// The phone's Reduce Motion setting as the presenter reads it, which a
+    /// check replaces to change it the way the phone does, with only the
+    /// notice to say so.
+    package var phoneReducesMotion: () -> Bool = { UIAccessibility.isReduceMotionEnabled }
 
     /// The environment the session was last told, for checks. None before
     /// the start.
@@ -385,8 +390,7 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
             self?.send(.hostFault(fault))
         }
         self.loop = loop
-        observePresence()
-        observeReduceMotion()
+        observeNotices()
         logger.info("machine.start \(event, privacy: .public)")
         await loop.lane.inLane {
             // The environment goes first, so the start's first frame is
@@ -835,20 +839,29 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
         }
     }
 
-    /// Hear UIKit's notices that the person left the app and came back,
-    /// once for the presenter, however many Screens it shows: away when
-    /// the app enters the background, back when it is about to enter the
-    /// foreground. Resigning active is not leaving.
+    /// Hear every notice the presenter takes from UIKit, once for the
+    /// presenter, however many Screens it shows, all registered here and
+    /// nowhere else, and kept until the presenter lets go
+    /// ([`NuxieMachineSheetSchedule`]):
     ///
-    /// Each notice is kept where UIKit posts it, on the main thread, with
-    /// the clock's moment then, so whatever runs the lane after it goes by
-    /// it, even when a frame held the lane and the app was suspended
-    /// before the lane ran again. Leaving is told in the loop's lane right
-    /// away, under a background task, so the call reaches the session
-    /// before the app is suspended: no frame runs in the background, and
-    /// the lane's work runs on the main actor while UIKit lets the app
-    /// finish it.
-    private func observePresence() {
+    /// - That the person left the app and came back: away when the app
+    ///   enters the background, back when it is about to enter the
+    ///   foreground. Resigning active is not leaving.
+    /// - That the phone's Reduce Motion setting changed. It is not a trait,
+    ///   so no Screen hears it as it hears the scheme and the text size; the
+    ///   environment is read again, and told if it changed, before the next
+    ///   frame ([`environmentChanged()`]). A step already playing goes on as
+    ///   it began, and the next one reads it.
+    ///
+    /// Each presence notice is kept where UIKit posts it, on the main
+    /// thread, with the clock's moment then, so whatever runs the lane
+    /// after it goes by it, even when a frame held the lane and the app was
+    /// suspended before the lane ran again. Leaving is told in the loop's
+    /// lane right away, under a background task, so the call reaches the
+    /// session before the app is suspended: no frame runs in the
+    /// background, and the lane's work runs on the main actor while UIKit
+    /// lets the app finish it.
+    private func observeNotices() {
         let center = NotificationCenter.default
         scheduled.observe([
             center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) {
@@ -857,8 +870,17 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
             center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) {
                 [weak self] _ in MainActor.assumeIsolated { self?.cameBack() }
             },
+            center.addObserver(forName: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil,
+                               queue: .main) {
+                [weak self] _ in MainActor.assumeIsolated { self?.environmentChanged() }
+            },
         ])
     }
+
+    /// How many of UIKit's notices the presenter observes now, for checks:
+    /// every one [`observeNotices()`] registers while it runs, none once it
+    /// has let go.
+    package var noticesObserved: Int { scheduled.observing }
 
     /// The delivery made for the notice that she left, as
     /// [`tellReceived(at:)`] makes it, under the background task.
@@ -873,19 +895,6 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     private func cameBack() {
         guard let moment = receive(here: true), let loop else { return }
         loop.delivery.post(atLeast: moment) { _ in }
-    }
-
-    /// Hear the phone's Reduce Motion setting change while the record is
-    /// shown. It is not a trait, so no Screen hears it as it hears the
-    /// scheme and the text size; the environment is read again, and told if
-    /// it changed, before the next frame ([`environmentChanged()`]). A step
-    /// already playing goes on as it began, and the next one reads it.
-    private func observeReduceMotion() {
-        scheduled.observe([
-            NotificationCenter.default.addObserver(
-                forName: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil, queue: .main
-            ) { [weak self] _ in MainActor.assumeIsolated { self?.environmentChanged() } },
-        ])
     }
 
     // MARK: The environment: light and dark, and the text size
@@ -1135,14 +1144,19 @@ private final class NuxieMachineSheetSchedule {
     private(set) var wake: (any DispatchSourceTimer)?
     /// The loop the presenter started.
     weak var loop: NuxieMachineScreenLoop?
-    /// The presenter's observers of UIKit's background and foreground
-    /// notices, which the notification center keeps.
+    /// The presenter's observers of UIKit's notices, which the
+    /// notification center keeps: every one the presenter registered,
+    /// until it lets go of them all at once.
     private var observers: [NSObjectProtocol] = []
 
+    /// Keep `added` with the observers already kept. It never removes one:
+    /// only [`stopObserving()`] and the presenter's release do.
     func observe(_ added: [NSObjectProtocol]) {
-        stopObserving()
-        observers = added
+        observers += added
     }
+
+    /// How many observers are kept.
+    var observing: Int { observers.count }
 
     func stopObserving() {
         observers.forEach(NotificationCenter.default.removeObserver)
