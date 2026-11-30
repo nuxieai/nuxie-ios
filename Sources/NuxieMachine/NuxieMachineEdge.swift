@@ -2001,8 +2001,8 @@ package actor NuxieMachineEdge {
     }
 
     /// The answer to a call that runs on the server, from a client host with
-    /// no connection to one. Its source is the parent's `offline_failure()`
-    /// in `tools/nuxie-editor/crates/nux-machine-harness/src/harness.rs`.
+    /// no connection to one. Its source is `offline_failure()` in the
+    /// parent's machine harness, the value its client host gives.
     private static let offline = NuxieMachineFailure(
         code: .offline, reason: "offline", message: "You're offline. Try again when you're connected.")
 

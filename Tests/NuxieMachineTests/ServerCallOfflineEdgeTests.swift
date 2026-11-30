@@ -11,8 +11,7 @@ import NuxieRuntime
 /// turn. The failure is the parent harness's own, the one its client host
 /// gives.
 final class ServerCallOfflineEdgeTests: XCTestCase {
-    /// The parent's `offline_failure()`, in
-    /// `tools/nuxie-editor/crates/nux-machine-harness/src/harness.rs`.
+    /// The parent machine harness's `offline_failure()`.
     private static let offline = NuxieMachineFailure(
         code: .offline, reason: "offline", message: "You're offline. Try again when you're connected.")
 
