@@ -254,8 +254,9 @@ final class NavigateEdgeTests: XCTestCase {
 
     /// One frame of the edge with no touch, then what the page of `shown`
     /// says, read from its semantic snapshot: laid out and drawn at a
-    /// phone's size, as a Screen's view does.
-    private static func read(_ shown: NuxieMachineShown, on edge: NuxieMachineEdge,
+    /// phone's size, as a Screen's view does. The presenter's tests read a
+    /// page with it too.
+    static func read(_ shown: NuxieMachineShown, on edge: NuxieMachineEdge,
                              now: Int64) async throws -> [NuxieNativeSemanticNode] {
         let screen = await edge.screen(for: shown)
         let player = try XCTUnwrap(screen, "the edge holds no player for \(shown)")
@@ -270,7 +271,7 @@ final class NavigateEdgeTests: XCTestCase {
             .tree.visibleReadingOrder
     }
 
-    private static let tick: Float = 1.0 / 60.0
+    static let tick: Float = 1.0 / 60.0
 
     // MARK: Plans
 
