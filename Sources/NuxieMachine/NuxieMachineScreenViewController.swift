@@ -566,6 +566,24 @@ package final class NuxieMachineScreenViewController: UIViewController {
                     pixelHeight: Self.pixels(surface.bounds.height, scale), scale: Float(scale))
     }
 
+    /// Tell `runtime`, this Screen's player, that its pointers' times are
+    /// real: every pointer it is stepped with comes from this Screen's
+    /// surface, stamped with the gesture's time
+    /// ([`NuxieMachineSurfaceView`]), so a `scroll` times a drag by them and
+    /// not by the step that carries them. The loop asks it before each
+    /// frame that carries this Screen's pointers, and the player hears it
+    /// once, before its first ([`NuxieNativeRuntime.trustPointerTimes`]).
+    /// A presentation whose pointers come from anywhere else is never told,
+    /// and its player times a drag by its steps. A refusal is the frame's
+    /// fault, `engine.pointer-times`.
+    fileprivate func trustPointerTimes(of runtime: NuxieNativeRuntime) async throws {
+        do {
+            try await runtime.trustPointerTimes()
+        } catch {
+            throw NuxieMachineEdgeFault(code: "engine.pointer-times", detail: "\(error)")
+        }
+    }
+
     /// Lay the Screen out at its surface's size and size the renderer to
     /// its pixels ([`measured`]), before the step that lays it out: at its
     /// first frame, and again whenever the surface's size changes.
@@ -1170,7 +1188,11 @@ package struct NuxieMachineSurfaceFacts: Equatable, Sendable {
 /// so the edge hears a frame, an edit, a wake and a close in the order they
 /// were asked for. One frame is
 /// in flight at a time, and a frame's draws wait for the GPU, so a frame
-/// never starts before the last one is on screen.
+/// never starts before the last one is on screen. Before the edge steps a
+/// Screen's player with that Screen's pointers, the Screen has told the
+/// player their times are real
+/// ([`NuxieMachineScreenViewController.trustPointerTimes`]); this loop is
+/// the only path by which a surface's pointers reach the edge.
 ///
 /// The loop rests when nothing asks for a frame. The edge asks for one
 /// whenever it leaves work only a frame consumes (a step owed, a store's
@@ -1372,6 +1394,14 @@ package final class NuxieMachineScreenLoop {
             // step lays it out whenever its view has a size, drawn only when
             // it is on screen.
             var stepped: [(screen: NuxieMachineScreenViewController, runtime: NuxieNativeRuntime)] = []
+            // Only the presentation they touched is stepped with pointers:
+            // its player hears that their times are real before that step,
+            // whether or not its Screen still has a size or a place in the
+            // loop. Nothing opens a player between here and the step, so
+            // the player read here is the one the step carries them to.
+            if let touching, !pointers.isEmpty, let player = await edge.screen(for: touching.shown) {
+                try await touching.trustPointerTimes(of: player)
+            }
             for screen in screens where screen.hasSize {
                 guard let drawing = await edge.drawing(for: screen.shown) else { continue }
                 let runtime = drawing.player
