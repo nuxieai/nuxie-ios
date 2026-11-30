@@ -431,6 +431,19 @@ final class IslandPlacementTests: XCTestCase {
         XCTAssertEqual(surface.pointerID(of: ObjectIdentifier(c), as: .down), 1)
     }
 
+    /// A frame that draws the field nowhere after its tap is recognized
+    /// hides it, and the frame that then carries the tap's lift focuses
+    /// nothing.
+    @MainActor
+    func test_a_field_hidden_before_the_tap_s_lift_is_heard_is_not_focused() throws {
+        let page = try TapPage()
+        defer { page.close() }
+        page.islands.tapped(pointer: 1, at: CGPoint(x: 160, y: 142))
+        page.islands.place([(Hand.box(7), page.field, Hand.frame(visible: false))])
+        page.islands.heard([Self.pointer(.up, 1, y: 142)], taken: [])
+        XCTAssertFalse(page.field.isFirstResponder, "a hidden field was focused")
+    }
+
     /// A pointer's event at `y`, x 160.
     static func pointer(_ kind: NuxieNativePointerKind, _ id: Int32, y: Float) -> NuxieNativePointerEvent {
         NuxieNativePointerEvent(kind: kind, x: 160, y: y, pointerID: id, timestamp: 1)
