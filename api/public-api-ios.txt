@@ -64,6 +64,7 @@ s:5Nuxie0A3SDKC8delegateAA0A8Delegate_pSgvp	Var	delegate
 s:5Nuxie0A3SDKC8featuresAA11FeatureInfoCvg	Accessor	Get()
 s:5Nuxie0A3SDKC8featuresAA11FeatureInfoCvp	Var	features
 s:5Nuxie0A3SDKC8identify_14userProperties0dE7SetOnceySS_SDySSypGSgAHtF	Function	identify(_:userProperties:userPropertiesSetOnce:)
+s:5Nuxie0A3SDKC8navigate2toSb10Foundation3URLV_tF	Function	navigate(to:)
 s:5Nuxie0A3SDKC8shutdownyyYaF	Function	shutdown()
 s:5Nuxie0A5ErrorO	TypeDecl	NuxieError
 s:5Nuxie0A5ErrorO13notConfiguredyA2CmF	Var	notConfigured
