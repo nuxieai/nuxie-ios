@@ -424,9 +424,14 @@ struct FilmClock {
 struct NuxieMachineSlowStore: NuxieMachineStore {
     private let answering = NuxieMachineStandInStore()
 
-    func perform(_ call: NuxieMachineCall) async throws -> NuxieMachineReply {
-        try await Task.sleep(nanoseconds: 4_000_000_000)
-        return try await answering.perform(call)
+    /// The stand-in takes the call as the edge hands it over, so its order
+    /// is the rows' order; only its answer waits.
+    func perform(_ call: NuxieMachineCall) -> Task<NuxieMachineReply, any Error> {
+        let answer = answering.perform(call)
+        return Task {
+            try await Task.sleep(nanoseconds: 4_000_000_000)
+            return try await answer.value
+        }
     }
 }
 

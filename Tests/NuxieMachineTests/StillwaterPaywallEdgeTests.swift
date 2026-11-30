@@ -1863,8 +1863,8 @@ private final class Run {
 /// A store that hands every call to the stand-in, or answers it with the
 /// reply `answering` gives for its extern, or cannot perform it when
 /// `refusing` names its extern, and keeps them. A holding one gives each
-/// answer only when the test releases it: a release that comes before its
-/// call lets that call answer at once.
+/// answer only when the test releases it, oldest call first: a release that
+/// comes before its call lets that call answer at once.
 private final class RecordingStore: NuxieMachineStore, @unchecked Sendable {
     private let lock = NSLock()
     private var received: [NuxieMachineCall] = []
@@ -1872,7 +1872,8 @@ private final class RecordingStore: NuxieMachineStore, @unchecked Sendable {
     private let holds: Bool
     private let answering: [String: NuxieMachineReply]
     private let refusing: Set<String>
-    private var held: [CheckedContinuation<Void, Never>] = []
+    /// The held calls' gates, oldest call first.
+    private var held: [Gate] = []
     private var releasedEarly = 0
 
     init(holds: Bool, answering: [String: NuxieMachineReply], refusing: Set<String>) {
@@ -1885,37 +1886,74 @@ private final class RecordingStore: NuxieMachineStore, @unchecked Sendable {
         lock.withLock { received }
     }
 
-    func perform(_ call: NuxieMachineCall) async throws -> NuxieMachineReply {
-        lock.withLock { received.append(call) }
-        if holds {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                let goes = lock.withLock { () -> Bool in
-                    guard releasedEarly == 0 else {
-                        releasedEarly -= 1
-                        return true
-                    }
-                    held.append(continuation)
-                    return false
-                }
-                if goes { continuation.resume() }
+    /// The call is kept, and a holding store's gate for it takes its place,
+    /// under the lock as the edge hands the call over; a call this store
+    /// leaves to the stand-in is handed to it then too. So all three see
+    /// the calls in row order, whenever their tasks run.
+    func perform(_ call: NuxieMachineCall) -> Task<NuxieMachineReply, any Error> {
+        let gate = lock.withLock { () -> Gate? in
+            received.append(call)
+            guard holds else { return nil }
+            let gate = Gate()
+            if releasedEarly > 0 {
+                releasedEarly -= 1
+                gate.open()
+            } else {
+                held.append(gate)
             }
+            return gate
         }
-        if refusing.contains(call.externName) { throw NuxieMachineStoreFault.unknownExtern(call.externName) }
-        if let reply = answering[call.externName] { return reply }
-        return try await standIn.perform(call)
+        let refused = refusing.contains(call.externName)
+        let answer = answering[call.externName]
+        let standing = refused || answer != nil ? nil : standIn.perform(call)
+        return Task {
+            await gate?.wait()
+            if refused { throw NuxieMachineStoreFault.unknownExtern(call.externName) }
+            if let answer { return answer }
+            guard let standing else { throw NuxieMachineStoreFault.unknownExtern(call.externName) }
+            return try await standing.value
+        }
     }
 
     /// Let the oldest held call answer, or the next call when none is held.
     func release() {
         guard holds else { return }
-        let next = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+        let next = lock.withLock { () -> Gate? in
             guard !held.isEmpty else {
                 releasedEarly += 1
                 return nil
             }
             return held.removeFirst()
         }
-        next?.resume()
+        next?.open()
+    }
+
+    /// One held call's wait: opened once, by a release, before or after its
+    /// task waits on it.
+    private final class Gate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var opened = false
+        private var waiting: CheckedContinuation<Void, Never>?
+
+        func open() {
+            let waiter = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+                opened = true
+                defer { waiting = nil }
+                return waiting
+            }
+            waiter?.resume()
+        }
+
+        func wait() async {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let now = lock.withLock { () -> Bool in
+                    if opened { return true }
+                    waiting = continuation
+                    return false
+                }
+                if now { continuation.resume() }
+            }
+        }
     }
 }
 
