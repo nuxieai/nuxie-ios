@@ -191,6 +191,54 @@ final class IslandFieldTests: XCTestCase {
         XCTAssertEqual(Array(heard.edits.dropFirst(before)), [.change("abか")])
     }
 
+    /// A composition committed past the limit at the start of text it
+    /// repeats: "あい" before "あいあ", with room for one more unit, keeps
+    /// "あ" of what was composed, and "あいあ" after it as it was:
+    /// "ああいあ", the caret after the kept "あ". Found by comparing the
+    /// texts, the run would be the end's "いあ", and "あいあい" kept.
+    @MainActor
+    func test_a_commit_at_the_start_of_text_it_repeats_cuts_only_what_was_composed() async throws {
+        let (field, heard) = Self.field(max: 4, text: "あいあ")
+        let window = Self.window(holding: field)
+        defer { window.isHidden = true }
+        try Typing.focus(field)
+        try Typing.select(0, 0, in: field)
+        try Typing.mark("あい", in: field)
+        XCTAssertEqual(field.text, "あいあいあ")
+        await field.editsDelivered()
+        let before = heard.edits.count
+        Typing.commit(field)
+        XCTAssertEqual(field.text, "ああいあ")
+        XCTAssertEqual(Typing.selection(in: field)?.0, 1)
+        XCTAssertEqual(Typing.selection(in: field)?.1, 1)
+        await field.editsDelivered()
+        XCTAssertEqual(Array(heard.edits.dropFirst(before)), [.change("ああいあ")])
+    }
+
+    /// A composition committed past the limit in the middle of text it
+    /// repeats: "かなと" between "かな" and "かな", with room for one more
+    /// unit, keeps "か" of what was composed, and the text either side as
+    /// it was: "かなかかな", the caret after the kept "か". Found by
+    /// comparing the texts, the run would be "とかな", and "かなかなと" kept.
+    @MainActor
+    func test_a_commit_in_the_middle_of_text_it_repeats_cuts_only_what_was_composed() async throws {
+        let (field, heard) = Self.field(max: 5, text: "かなかな")
+        let window = Self.window(holding: field)
+        defer { window.isHidden = true }
+        try Typing.focus(field)
+        try Typing.select(2, 2, in: field)
+        try Typing.mark("かなと", in: field)
+        XCTAssertEqual(field.text, "かなかなとかな")
+        await field.editsDelivered()
+        let before = heard.edits.count
+        Typing.commit(field)
+        XCTAssertEqual(field.text, "かなかかな")
+        XCTAssertEqual(Typing.selection(in: field)?.0, 3)
+        XCTAssertEqual(Typing.selection(in: field)?.1, 3)
+        await field.editsDelivered()
+        XCTAssertEqual(Array(heard.edits.dropFirst(before)), [.change("かなかかな")])
+    }
+
     // MARK: Edits and writes, through the door
 
     /// "hi" typed, then Return: the text, then the submit, reach the
