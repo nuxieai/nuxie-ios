@@ -50,6 +50,11 @@ package final class NuxieMachineIslandsView: UIView, UIGestureRecognizerDelegate
     private var placed: [NuxieNativeSceneObject: Placed] = [:]
     /// The boxes already reported as unplaceable on this presentation.
     private var reported: Set<NuxieNativeSceneObject> = []
+    /// Whether the Screen these islands are on can be reached now, not
+    /// covered: the Screen's own fact, read here
+    /// ([`NuxieMachineScreenViewController.reachable`]). Its owner sets it
+    /// once; until then the islands are reachable.
+    package var reach: () -> Bool = { true }
     /// The tap that focuses a field, on the surface, once it listens.
     private var tap: NuxieMachineFieldTap?
     /// A tap recognized and not yet heard lifting: its touch's pointer and
@@ -74,9 +79,11 @@ package final class NuxieMachineIslandsView: UIView, UIGestureRecognizerDelegate
         fatalError("init(coder:) has not been implemented")
     }
 
-    /// Only the focused field, or a view inside it, is hit. Any other touch
-    /// goes past the islands, to the surface.
+    /// Only the focused field, or a view inside it, is hit, and only while
+    /// the Screen can be reached ([`reach`]). Any other touch goes past the
+    /// islands, to the surface.
     override package func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard reach() else { return nil }
         let hit = super.hitTest(point, with: event)
         var view = hit
         while let current = view, current !== self {
@@ -91,10 +98,9 @@ package final class NuxieMachineIslandsView: UIView, UIGestureRecognizerDelegate
     /// not transparent, whose bounds hold the point, inside every clip it
     /// draws under, masks included, and inside the islands view, which cuts
     /// every field at the surface's edge. None when the point meets no
-    /// field, or while the islands take no touches, as when their Screen is
-    /// covered ([`NuxieMachineScreenViewController.reachable`]).
+    /// field, or while their Screen cannot be reached, covered ([`reach`]).
     package func focusTarget(at point: CGPoint) -> NuxieMachineIslandField? {
-        guard isUserInteractionEnabled, bounds.contains(point) else { return nil }
+        guard reach(), bounds.contains(point) else { return nil }
         // Each field's outermost view, its first holder or itself, is one
         // of the islands view's own; the last of those is in front.
         for top in subviews.reversed() {

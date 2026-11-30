@@ -63,9 +63,6 @@ package final class NuxieMachineScreenViewController: UIViewController {
     package var reachable = true {
         didSet {
             viewIfLoaded?.accessibilityElementsHidden = !reachable
-            // Covered, the islands take no touches, so a tap held on them
-            // focuses nothing ([`NuxieMachineIslandsView.focusTarget(at:)`]).
-            islands.isUserInteractionEnabled = reachable
             if !reachable { dropScreenReaderRequests() }
             guard reachable != oldValue else { return }
             if !reachable {
@@ -315,6 +312,9 @@ package final class NuxieMachineScreenViewController: UIViewController {
         content.addSubview(surface)
         content.addSubview(islands)
         islands.listen(on: surface)
+        // The islands read the Screen's reach, which stays the Screen's: a
+        // covered Screen's fields are no focus target and take no touch.
+        islands.reach = { [weak self] in self?.reachable ?? false }
         container.addSubview(content)
         view = container
         // The page, and the surface in it, reach every edge of what the
