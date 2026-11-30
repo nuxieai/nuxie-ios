@@ -40,8 +40,13 @@ extension NuxieMachineReply {
 /// nux-machine-capi's `paywall.rs` `PRODUCTS` answers Stillwater's three
 /// reads, with that file's values: the yearly plan, the monthly plan, then
 /// the evening offer, none of them owned (`stand_in.rs` leaves each
-/// `product` read to the store). The fourth ask is answered as the first,
-/// so a plan started again over the same store reads the same three.
+/// `product` read to the store). The fourth ask is answered as the first.
+/// That wrap is what gives a plan started again the right answers: a host
+/// that keeps one store across starts sees each Stillwater start ask for
+/// its three in the same order, so each start reads the same three. A plan
+/// that asks for a different number of products gets its answers by
+/// position only, whatever it asked for, since a call's arguments are not
+/// carried yet ([UNIV-6492](https://universe.basis.dev/issue/UNIV-6492)).
 package final class NuxieMachineStandInStore: NuxieMachineStore, @unchecked Sendable {
     /// A `Product` as this store answers it: each field of nuxie/store's
     /// `Product`, in its order.
