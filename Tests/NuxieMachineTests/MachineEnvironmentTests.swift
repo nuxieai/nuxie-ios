@@ -27,9 +27,47 @@ final class MachineEnvironmentTests: XCTestCase {
     /// `platform_controls` a host that places fields sets true.
     @MainActor
     func test_the_presenter_tells_the_session_it_places_fields() {
-        let environment = NuxieMachineSheetPresenter.environment(dark: false, in: nil)
+        let environment = NuxieMachineSheetPresenter.environment(dark: false, in: nil, reduceMotion: false)
         XCTAssertTrue(environment.platformControls)
         XCTAssertEqual(environment.carried.platform_controls, true)
+    }
+
+    /// Whether the person asked to reduce motion is carried in its own
+    /// field: false unless set, true when set, and the struct is sized as
+    /// the header's, which ends with that field.
+    ///
+    /// Oracle: the header's `NuxMachineEnvironment`, whose last field is
+    /// `reduce_motion`, true when the person has asked the device to reduce
+    /// motion.
+    func test_environment_carries_reduce_motion() {
+        var environment = NuxieMachineEnvironment(dark: false, textSize: 17)
+        XCTAssertFalse(environment.reduceMotion)
+        XCTAssertEqual(environment.carried.reduce_motion, false)
+        environment.reduceMotion = true
+        let carried = environment.carried
+        XCTAssertEqual(carried.reduce_motion, true)
+        XCTAssertEqual(carried.struct_size, UInt32(MemoryLayout<NuxMachineEnvironment>.size))
+        XCTAssertEqual(MemoryLayout<NuxMachineEnvironment>.offset(of: \NuxMachineEnvironment.reduce_motion),
+                       MemoryLayout<NuxMachineEnvironment>.offset(of: \NuxMachineEnvironment.style_weights)!
+                           + 11 * MemoryLayout<Double>.size,
+                       "reduce_motion is not the field after the eleven weights")
+    }
+
+    /// The environment the presenter builds carries the value it is given
+    /// for Reduce Motion, and nothing else in it changes with it.
+    ///
+    /// Oracle: the header's `reduce_motion`, which the host tells and the
+    /// session reads.
+    @MainActor
+    func test_the_presenter_tells_reduce_motion_as_given() {
+        let still = NuxieMachineSheetPresenter.environment(dark: false, in: nil, reduceMotion: false)
+        let reduced = NuxieMachineSheetPresenter.environment(dark: false, in: nil, reduceMotion: true)
+        XCTAssertFalse(still.reduceMotion)
+        XCTAssertTrue(reduced.reduceMotion)
+        XCTAssertEqual(reduced.carried.reduce_motion, true)
+        var same = reduced
+        same.reduceMotion = false
+        XCTAssertEqual(same, still)
     }
 }
 #endif
