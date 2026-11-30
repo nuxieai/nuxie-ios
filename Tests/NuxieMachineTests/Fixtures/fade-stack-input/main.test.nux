@@ -1,0 +1,49 @@
+test "the email typed on the paywall writes the email"
+  event onboarding_completed
+  expect route paywall
+  type "email" "ada@example.com"
+  expect state email == "ada@example.com"
+  expect text "email" == "ada@example.com"
+
+test "the promo code fades in over the paywall, and its own field writes the code"
+  event onboarding_completed
+  type "email" "ada@example.com"
+  tap "promo"
+  expect route promo
+  type "code" "SPRING"
+  expect state code == "SPRING"
+  expect state email == "ada@example.com"
+  tap "apply"
+  expect route paywall
+  expect text "promo" == "Code SPRING applied"
+  expect text "email" == "ada@example.com"
+
+test "cancel takes the promo code away and applies nothing"
+  event onboarding_completed
+  tap "promo"
+  type "code" "SPR"
+  tap "cancel"
+  expect route paywall
+  expect state applied == ""
+  expect text "promo" == "Have a promo code?"
+
+test "return in the promo code applies it"
+  event onboarding_completed
+  tap "promo"
+  type "code" "SPRING"
+  type "code" key "Enter"
+  expect route paywall
+  expect state applied == "SPRING"
+
+test "the gift cuts in over the paywall, and its own field writes who it is for"
+  event onboarding_completed
+  type "email" "ada@example.com"
+  tap "gift"
+  expect route gift
+  type "recipient" "Sam"
+  expect state recipient == "Sam"
+  expect state email == "ada@example.com"
+  tap "done"
+  expect route paywall
+  expect text "gift" == "Gift for Sam"
+  expect text "email" == "ada@example.com"

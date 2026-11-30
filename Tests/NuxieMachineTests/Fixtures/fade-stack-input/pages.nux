@@ -1,0 +1,52 @@
+component Paywall
+  props
+    email: string
+    promo_label: string
+    gift_label: string
+    change_email: action(string)
+    promo: action
+    gift: action
+
+  view
+    column width=100% height=100% padding="120 24 24 24" gap=12 align-items=flex-start background-color=#0d1214
+      column height=64 flex-shrink=0
+        text "Stillwater Premium" color=#eef3f1 font-size=28 id="title"
+      input id="email" type=email value=email change=change_email label="Email" placeholder="you@example.com" width=100% height=44 flex-shrink=0 padding=12 color=#eef3f1 background-color=#232c30
+      text "Seven days free, then $59.99 a year. Your receipt goes to this address." color=#b4c2bd font-size=16
+      button padding=12 background-color=#232c30 press=promo id="promo"
+        text promo_label color=#eef3f1 font-size=16
+      button padding=12 background-color=#232c30 press=gift id="gift"
+        text gift_label color=#eef3f1 font-size=16
+
+component Promo
+  props
+    code: string
+    recode: action(string)
+    apply: action
+    cancel: action
+
+  view
+    column width=100% height=100% padding="120 24 24 24" gap=12 align-items=flex-start background-color=#0d1214
+      column height=96 flex-shrink=0 gap=8
+        text "Redeem a code" color=#eef3f1 font-size=28 id="title"
+        text "Codes take money off your first year." color=#b4c2bd font-size=16
+      input id="code" value=code change=recode submit=apply label="Promo code" placeholder="SPRING" width=100% height=44 flex-shrink=0 padding=12 color=#eef3f1 background-color=#232c30
+      button padding=12 background-color=#2f6f5e press=apply id="apply"
+        text "Apply code" color=#eef3f1 font-size=16
+      button padding=12 background-color=#232c30 press=cancel id="cancel"
+        text "Cancel" color=#eef3f1 font-size=16
+
+component Gift
+  props
+    recipient: string
+    rename: action(string)
+    done: action
+
+  view
+    column width=100% height=100% padding="120 24 24 24" gap=12 align-items=flex-start background-color=#0d1214
+      column height=64 flex-shrink=0
+        text "Send it as a gift" color=#eef3f1 font-size=28 id="title"
+      input id="recipient" value=recipient change=rename submit=done label="Recipient" placeholder="Their first name" width=100% height=44 flex-shrink=0 padding=12 color=#eef3f1 background-color=#232c30
+      text "We email them a link to start their year." color=#b4c2bd font-size=16
+      button padding=12 background-color=#2f6f5e press=done id="done"
+        text "Done" color=#eef3f1 font-size=16
