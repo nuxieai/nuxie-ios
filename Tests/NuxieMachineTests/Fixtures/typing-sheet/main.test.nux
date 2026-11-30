@@ -1,12 +1,12 @@
 test "typing into the name writes the text under it"
-  event "onboarding_completed"
+  event onboarding_completed
   expect route home
   type "name" "ada"
   expect state name == "ada"
   expect text "typed" == "ada"
 
 test "write x sets the name"
-  event "onboarding_completed"
+  event onboarding_completed
   type "name" "ada"
   tap "write"
   expect state name == "x"
@@ -14,7 +14,7 @@ test "write x sets the name"
   expect text "typed" == "x"
 
 test "offer opens the plans sheet, and its two fields share the code"
-  event "onboarding_completed"
+  event onboarding_completed
   tap "offer"
   expect route plans
   type "code" "ab"
@@ -24,7 +24,7 @@ test "offer opens the plans sheet, and its two fields share the code"
   expect route home
 
 test "close goes back from the cover"
-  event "onboarding_completed"
+  event onboarding_completed
   tap "cover"
   expect route over
   tap "close"

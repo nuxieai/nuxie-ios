@@ -5,13 +5,14 @@ routes nav
   plans "/plans"
   over "/over"
 
+event client onboarding_completed()
+
 component Typing
   state name = ""
   state code = ""
 
-  entry covered
-    on event "onboarding_completed"
-    do open
+  on onboarding_completed
+    open
 
   action open
     nav = push(nav, path("home"))
