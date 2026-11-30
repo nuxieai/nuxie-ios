@@ -515,12 +515,18 @@ package struct NuxieMachineFrame: Equatable, Sendable {
     /// tap. A pointer is listed in the frame whose move started the scroll,
     /// and in none after it.
     package let takenPointers: [Int32]
+    /// Whether the frame's touches reached the step of the presentation
+    /// they touched. Not when they were dropped: no presentation held them,
+    /// a step played inside its page, or it ended earlier in the frame.
+    /// Only a tap whose touches reached its page is focus
+    /// ([`NuxieMachineIslandsView.heard(_:taken:placed:forwarded:)`]).
+    package let touchesForwarded: Bool
 
     package init(reported: [String], keepGoing: Bool, scrolled: [NuxieMachineScrolled] = [],
                  settled: Set<NuxieMachineShown> = [],
                  islands: [NuxieMachineShown: [NuxieMachineIslandRead]] = [:],
                  stepping: Set<NuxieMachineShown> = [],
-                 takenPointers: [Int32] = []) {
+                 takenPointers: [Int32] = [], touchesForwarded: Bool = false) {
         self.reported = reported
         self.keepGoing = keepGoing
         self.scrolled = scrolled
@@ -528,6 +534,7 @@ package struct NuxieMachineFrame: Equatable, Sendable {
         self.islands = islands
         self.stepping = stepping
         self.takenPointers = takenPointers
+        self.touchesForwarded = touchesForwarded
     }
 }
 
@@ -1120,7 +1127,8 @@ package actor NuxieMachineEdge {
             return NuxieMachineFrame(reported: stepped.reported, keepGoing: stepped.keepGoing,
                                      scrolled: stepped.scrolled, settled: stepped.settled,
                                      islands: stepped.islands, stepping: closedScreen ? [] : stepping,
-                                     takenPointers: stepped.takenPointers)
+                                     takenPointers: stepped.takenPointers,
+                                     touchesForwarded: stepped.touchesForwarded)
         }
     }
 
@@ -1663,8 +1671,8 @@ package actor NuxieMachineEdge {
 
     /// What a frame's steps did: the events reported, whether the engine
     /// keeps going, what came of the screen reader's moves, which
-    /// presentations settled, and which of the touched presentation's
-    /// pointers a scroll took.
+    /// presentations settled, which of the touched presentation's
+    /// pointers a scroll took, and whether the touches reached its step.
     private struct Stepped {
         var reported: [String]
         var keepGoing: Bool
@@ -1672,6 +1680,7 @@ package actor NuxieMachineEdge {
         var settled: Set<NuxieMachineShown> = []
         var islands: [NuxieMachineShown: [NuxieMachineIslandRead]] = [:]
         var takenPointers: [Int32] = []
+        var touchesForwarded = false
     }
 
     /// A frame's delivery: step the players of the presentations the edge
@@ -1745,6 +1754,8 @@ package actor NuxieMachineEdge {
         var settled: [NuxieMachineShown: Bool] = [:]
         // The pointers the touched presentation's steps listed, each once.
         var taken: [Int32] = []
+        // Whether the touches reached the touched presentation's step.
+        var reached = false
         var waiting = input
         // A presentation held for its files has no player and is not stepped.
         let players = screens.compactMap { screen in
@@ -1763,6 +1774,7 @@ package actor NuxieMachineEdge {
             keepGoing = keepGoing || step.keepGoing
             settled[shown] = step.settled
             if shown == touched {
+                reached = !forwarded.isEmpty
                 for pointer in step.takenPointers where !taken.contains(pointer) { taken.append(pointer) }
             }
             await followRows(of: shown, now: now, &delivery)
@@ -1809,7 +1821,8 @@ package actor NuxieMachineEdge {
             }
         }
         return Stepped(reported: reported, keepGoing: keepGoing, scrolled: scrolled,
-                       settled: Set(settled.filter(\.value).keys), islands: islands, takenPointers: taken)
+                       settled: Set(settled.filter(\.value).keys), islands: islands,
+                       takenPointers: taken, touchesForwarded: reached)
     }
 
     /// The presentations the native page `page` draws: its bottom entry,

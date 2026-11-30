@@ -920,13 +920,15 @@ package final class NuxieMachineScreenViewController: UIViewController {
     }
 
     /// A frame carried `pointers` from this Screen to the engine, a scroll
-    /// took `taken`, and the frame placed this Screen's fields or not
-    /// (`placed`): a tap held on a field focuses it or goes
-    /// ([`NuxieMachineIslandsView.heard(_:taken:placed:)`]), and then the
+    /// took `taken`, the frame placed this Screen's fields or not
+    /// (`placed`), and the pointers reached the page's step or not
+    /// (`forwarded`): a tap held on a field focuses it or goes
+    /// ([`NuxieMachineIslandsView.heard(_:taken:placed:forwarded:)`]), and then the
     /// id of each pointer that lifted is free for the next touch
     /// ([`NuxieMachineSurfaceView.released(_:)`]), placed or not.
-    fileprivate func heard(_ pointers: [NuxieNativePointerEvent], taken: [Int32], placed: Bool) {
-        islands.heard(pointers, taken: taken, placed: placed)
+    fileprivate func heard(_ pointers: [NuxieNativePointerEvent], taken: [Int32], placed: Bool,
+                           forwarded: Bool) {
+        islands.heard(pointers, taken: taken, placed: placed, forwarded: forwarded)
         surface.released(pointers)
     }
 
@@ -1425,10 +1427,12 @@ package final class NuxieMachineScreenLoop {
         // cover the frame opened has already taken the Screen's reach. The
         // lane runs this frame to its end before the next begins
         // ([`NuxieMachineLane`]), so taps are heard in frame order. It
-        // hears whether this frame placed its fields: a tap focuses only
-        // from a frame that did.
+        // hears whether this frame placed its fields and whether the
+        // pointers reached the page's step: a tap focuses only from a frame
+        // that did both.
         if let touching, !stopped, !pointers.isEmpty {
-            touching.heard(pointers, taken: frame.takenPointers, placed: touchingPlaced)
+            touching.heard(pointers, taken: frame.takenPointers, placed: touchingPlaced,
+                           forwarded: frame.touchesForwarded)
         }
         rest(after: frame, drawing: drawing)
     }

@@ -132,13 +132,13 @@ final class IslandKeyboardTests: XCTestCase {
         let middle = CGPoint(x: 160, y: 142)
         page.field.resignFirstResponder()
         islands.tapped(pointer: 1, at: middle)
-        islands.heard([IslandPlacementTests.pointer(.up, 1, y: 142)], taken: [], placed: true)
+        islands.heard([IslandPlacementTests.pointer(.up, 1, y: 142)], taken: [], placed: true, forwarded: true)
         XCTAssertTrue(page.field.isFirstResponder, "uncovered, the tap did not focus the field")
 
         page.controller.reachable = false
         XCTAssertFalse(page.field.isFirstResponder, "covered, the field kept the keyboard")
         islands.tapped(pointer: 2, at: middle)
-        islands.heard([IslandPlacementTests.pointer(.up, 2, y: 142)], taken: [], placed: true)
+        islands.heard([IslandPlacementTests.pointer(.up, 2, y: 142)], taken: [], placed: true, forwarded: true)
         XCTAssertFalse(page.field.isFirstResponder, "covered, a held tap focused the field")
     }
 
