@@ -205,10 +205,11 @@ package final class NuxieMachineScreenViewController: UIViewController {
     /// The page as the person sees it: the surface, and the islands' fields
     /// over it. The keyboard moves it ([`keyboardChanged(_:)`]).
     private let content = UIView()
-    /// The platform's fields over the Screen's input islands, at the
-    /// surface's size. Only a focused field takes its own touches; a tap on
-    /// any other is heard on the surface, which the islands view listens on,
-    /// and a tap on no field ends the focused one's editing.
+    /// The platform's fields over the input islands of every presentation
+    /// the Screen's page draws, its rows' among them, at the surface's size.
+    /// Only a focused field takes its own touches; a tap on any other is
+    /// heard on the surface, which the islands view listens on, and a tap on
+    /// no field ends the focused one's editing.
     private let islands: NuxieMachineIslandsView
     /// The field over each island the last frame read, by its box.
     private var fields: [NuxieNativeSceneObject: NuxieMachineIslandField] = [:]
@@ -262,7 +263,7 @@ package final class NuxieMachineScreenViewController: UIViewController {
         self.assets = assets
         self.recoveryDelay = recoveryDelay
         self.swipeBack = presented.swipeBack
-        self.islands = NuxieMachineIslandsView(shown: presented.shown)
+        self.islands = NuxieMachineIslandsView()
         self.delivery = loop.delivery
         super.init(nibName: nil, bundle: nil)
     }
@@ -616,9 +617,10 @@ package final class NuxieMachineScreenViewController: UIViewController {
     /// The Screen is read again with every frame drawn: the frame's step
     /// settled every write the machine made, its settle passes included, so
     /// the snapshot taken with the frame is what the frame shows ([`show`]).
-    /// The fields over its islands, read after the same step, are placed
-    /// with the frame, before the snapshot is shown, so the snapshot and the
-    /// fields are of one frame.
+    /// The fields over the islands of every presentation the page draws
+    /// (`reads`, bottom first, its rows' after its own), read after the same
+    /// step, are placed with the frame, before the snapshot is shown, so the
+    /// snapshot and the fields are of one frame.
     ///
     /// While a step plays inside the page (`stepping`), the screen reader is
     /// shown nothing, as a step between two Screens of one page shows it
@@ -912,27 +914,32 @@ package final class NuxieMachineScreenViewController: UIViewController {
     // MARK: The islands
 
     /// Place the platform's field over each island `reads` holds, read
-    /// after the step this frame drew: a field for each new island, the
-    /// island's look and the Experience's text taken by each, and each
+    /// after the step this frame drew: those of every presentation the page
+    /// draws, bottom first, each naming its own. A field for each new
+    /// island, whose edits go to the presentation the island belongs to,
+    /// the island's look and the Experience's text taken by each, and each
     /// placed where the engine drew its box ([`NuxieMachineIslandsView.place(_:)`]).
-    /// A field whose island left the frame goes, and the page follows the
-    /// focused field for the keyboard ([`riseInputs`]). The draw
-    /// calls it with the frame's islands.
+    /// One field stands for each box: a box is an object of the page's one
+    /// player, so two presentations never share one. A field whose island
+    /// left the frame goes, and the page follows the focused field for the
+    /// keyboard ([`riseInputs`]). The draw calls it with the frame's islands
+    /// for the page ([`NuxieMachineFrame.islands`]).
     package func placeFields(_ reads: [NuxieMachineIslandRead]) {
         let boxes = Set(reads.map(\.island.box))
         for box in Array(fields.keys) where !boxes.contains(box) { fields[box] = nil }
         islandFrames = [:]
-        var placed: [(box: NuxieNativeSceneObject, field: UIView, frame: NuxieNativeIslandFrame)] = []
+        var placed: [(box: NuxieNativeSceneObject, field: UIView, frame: NuxieNativeIslandFrame,
+                      shown: NuxieMachineShown)] = []
         for read in reads {
             let box = read.island.box
-            let field = fields[box] ?? makeField(for: read.island)
+            let field = fields[box] ?? makeField(for: read.island, of: read.shown)
             fields[box] = field
             field.follow(read.island)
             field.apply(look: read.look, placeholder: read.placeholder, kind: read.island.kind,
                         face: faces[read.look.fontAsset]?.font)
             field.write(read.text)
             islandFrames[box] = read.frame
-            placed.append((box: box, field: field as UIView, frame: read.frame))
+            placed.append((box: box, field: field as UIView, frame: read.frame, shown: read.shown))
         }
         islands.place(placed)
         riseInputs.boxes = fields.mapValues { $0.convert($0.bounds, to: content) }
@@ -957,8 +964,11 @@ package final class NuxieMachineScreenViewController: UIViewController {
         fields[box]
     }
 
-    /// A field for `island`, whose edits go to the Experience in the loop's
-    /// lane, and whose editing raises a sheet that holds the page.
+    /// A field for `island` of the presentation `shown`, the page's bottom
+    /// entry or a row drawn inside it, whose edits go to that presentation
+    /// in the loop's lane, and whose editing raises a sheet that holds the
+    /// page. Once the row is popped, its field's edits are dropped
+    /// ([`NuxieMachineEdge.control`]).
     ///
     /// Each edit is a delivery of the loop's ([`NuxieMachineScreenLoop.delivery`]),
     /// in the place it took in the lane when the person made it, as its own
@@ -967,9 +977,8 @@ package final class NuxieMachineScreenViewController: UIViewController {
     /// delivery itself, not this Screen or the loop: an edit still waiting
     /// when the presenter lets go of them reaches the edge, before the
     /// close posted after it.
-    private func makeField(for island: NuxieMachineIsland) -> NuxieMachineIslandField {
+    private func makeField(for island: NuxieMachineIsland, of shown: NuxieMachineShown) -> NuxieMachineIslandField {
         let edge = loop?.edge
-        let shown = self.shown
         let field = NuxieMachineIslandField(island: island, delivery: delivery) { edit, object, now in
             await edge?.control(edit, field: object, on: shown, now: now)
         }
