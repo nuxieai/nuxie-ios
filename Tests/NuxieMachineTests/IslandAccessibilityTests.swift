@@ -23,8 +23,7 @@ final class IslandAccessibilityTests: XCTestCase {
     @MainActor
     func test_the_reader_s_focus_and_scroll_on_a_field_reach_the_screen() async throws {
         let run = try FieldRun(folder: "inputs-in-and-out-of-scroll")
-        let loop = NuxieMachineScreenLoop(edge: run.edge)
-        loop.clock = { run.advance() }
+        let loop = NuxieMachineScreenLoop(edge: run.edge, clock: { run.advance() })
         var window: UIWindow?
         do {
             let frame = try await run.begin(platformControls: true)

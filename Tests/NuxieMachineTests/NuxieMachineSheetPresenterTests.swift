@@ -545,6 +545,222 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
         return gate
     }
 
+    // MARK: Deliveries: catching up first, taking what they left after
+
+    /// A plan whose start asks for 18:00 and presents nothing, and whose
+    /// 18:00 writes the plan and still presents nothing, so it leaves no
+    /// step owed: no frame follows it. A task waits six hours more, so the
+    /// record stays open.
+    private static let theEveningPlan = """
+        component App
+          state plan = "waiting"
+          state due = false
+          state ready = false
+          entry
+            on event "go"
+            do arm
+          action arm
+            due = true
+          task evening  when due
+            after(next 18:00, evening_came)
+          task lapse  when ready
+            after(6h, give_up)
+          action evening_came
+            due = false
+            ready = true
+            plan = "evening"
+          action give_up
+            ready = false
+            exit
+
+        """
+
+    /// A cover with one input, whose Return runs `submit`, beneath a
+    /// record that asks for 18:00 and then waits six hours more, so it
+    /// stays open with nothing shown. 18:00 makes it `ready`.
+    private static func theEveningForm(submit: String) -> String {
+        """
+        component Form
+          state name = ""
+          state plan = "browsing"
+          state due = false
+          state ready = false
+
+          entry
+            on event "go"
+            do open
+
+          routes
+            home  Home(name=name, rename=rename, send=send_it)  cover
+
+          action open
+            due = true
+            go(home)
+
+          task evening  when due
+            after(next 18:00, evening_came)
+
+          task lapse  when ready
+            after(6h, give_up)
+
+          action evening_came
+            due = false
+            ready = true
+
+          action give_up
+            ready = false
+            exit
+
+          action rename(text: string)
+            name = text
+
+          action send_it
+        \(submit)
+
+        component Home
+          props
+            name: string
+            rename: action(string)
+            send: action
+
+          view
+            column width=100% height=100% padding="120 0 0 20" align-items=flex-start
+              input id="name" value=name change=rename submit=send label="Name" maxlength=20 width=280 height=44 padding=12
+
+        """
+    }
+
+    /// Return chooses the evening's plan once 18:00 has come, the day's
+    /// before it, and dismisses the form; the record stays open.
+    private static let chooses = """
+            if ready
+              plan = "evening"
+            else
+              plan = "day"
+            dismiss("chosen")
+        """
+
+    /// Return dismisses the form and ends the Experience.
+    private static let ends = """
+            dismiss("sent")
+            exit
+        """
+
+    private static func plan(_ main: String) -> NuxieMachinePlanSource {
+        NuxieMachinePlanSource(files: [NuxieMachineSourceFile(path: "main.nux", text: main)],
+                               assets: [], root: "main", app: "app", experience: "evening", version: 1)
+    }
+
+    /// A presenter started at 17:00 today on its clock over `main`'s form,
+    /// in a window, once a frame has placed the field over its input. Its
+    /// frames are then stopped and what waits in its lane has run, so from
+    /// here only the field's own deliveries reach the edge: no frame can
+    /// catch up or take what an edit left. Its edge, the field, the window
+    /// and today's midnight.
+    @MainActor
+    private func startTheFormAtFive(_ main: String) async throws
+        -> (NuxieMachineSheetPresenter, NuxieMachineEdge, NuxieMachineIslandField, UIWindow, Int64) {
+        let (host, window) = AssetWaitPresenterTests.host()
+        let presenter = NuxieMachineSheetPresenter(host: host) { _ in }
+        let midnight = Self.wallNow() / Self.day * Self.day
+        Self.move(presenter, to: midnight + 17 * Self.hour)
+        await presenter.start(plan: Self.plan(main), store: ProbeStore(), bytes: NoFolderFiles(), event: "go")
+        let edge = try XCTUnwrap(presenter.edge, "the record did not stay open")
+        let screen = try await AssetWaitPresenterTests.presented(on: host)
+        func placed() -> NuxieMachineIslandField? { Self.fields(in: screen.view).first }
+        try await waitUntil("a frame places the field") { placed() != nil }
+        let field = try XCTUnwrap(placed())
+        let loop = try XCTUnwrap(presenter.screenLoop, "the presenter holds no loop")
+        loop.stop()
+        await loop.lane.inLane {}
+        XCTAssertEqual(presenter.status, NuxieMachineSheetStatus(plan: "browsing",
+                                                                 record: .open(wakeAt: midnight + 18 * Self.hour)))
+        return (presenter, edge, field, window, midnight)
+    }
+
+    /// The platform's fields in `view`, in its tree's order.
+    @MainActor
+    private static func fields(in view: UIView) -> [NuxieMachineIslandField] {
+        ((view as? NuxieMachineIslandField).map { [$0] } ?? []) + view.subviews.flatMap { fields(in: $0) }
+    }
+
+    /// Return in the field ends the Experience and dismisses the last
+    /// presentation, which leaves no step owed, so no frame follows. The
+    /// edit's own delivery takes the report: the record has ended once the
+    /// edit has run, with no frame. That is all this runner can show of the
+    /// dismissal: it never finishes UIKit's animated present, and the
+    /// presenter dismisses nothing until a transition is over; the edge
+    /// shows nothing.
+    @MainActor
+    func testASubmitThatEndsTheLastPresentationIsTakenWithNoFrame() async throws {
+        let (presenter, edge, field, window, _) = try await startTheFormAtFive(Self.theEveningForm(submit: Self.ends))
+        XCTAssertFalse(field.textFieldShouldReturn(field))
+        await field.editsDelivered()
+        XCTAssertEqual(presenter.status.record, .ended, "the submit's report waits for a frame")
+        let stack = await edge.stack
+        XCTAssertEqual(stack, [], "the Experience still shows the form")
+        window.isHidden = true
+    }
+
+    /// 18:00 is due when Return is pressed at 18:30, before the timer has
+    /// fired: the edit's delivery catches up first, so the machine hears
+    /// 18:00 before the edit, and the form chooses the evening's plan. Heard
+    /// after it, the edit would choose the day's, and 18:00 would come too
+    /// late to be taken.
+    @MainActor
+    func testAWakeDueBeforeAnEditReachesTheMachineBeforeTheEdit() async throws {
+        let (presenter, _, field, window, midnight) =
+            try await startTheFormAtFive(Self.theEveningForm(submit: Self.chooses))
+        let evening = midnight + 18 * Self.hour
+        Self.move(presenter, to: evening + 30 * 60_000)
+        XCTAssertFalse(field.textFieldShouldReturn(field))
+        await field.editsDelivered()
+        XCTAssertEqual(presenter.wakesDelivered, [evening], "18:00 was not delivered before the edit")
+        XCTAssertEqual(presenter.status, NuxieMachineSheetStatus(plan: "evening",
+                                                                 record: .open(wakeAt: evening + 6 * Self.hour)))
+        window.isHidden = true
+    }
+
+    /// Return writes the plan and dismisses the form, so nothing is shown
+    /// and no step is owed, and the record stays open: the edit's own
+    /// delivery reads the plan, with no frame.
+    @MainActor
+    func testAnEditThatWritesThePlanWithNoStepOwedIsRead() async throws {
+        let (presenter, edge, field, window, midnight) =
+            try await startTheFormAtFive(Self.theEveningForm(submit: Self.chooses))
+        XCTAssertFalse(field.textFieldShouldReturn(field))
+        await field.editsDelivered()
+        XCTAssertEqual(presenter.status, NuxieMachineSheetStatus(plan: "day",
+                                                                 record: .open(wakeAt: midnight + 18 * Self.hour)),
+                       "the edit's plan waits for a frame")
+        let stack = await edge.stack
+        XCTAssertEqual(stack, [], "the Experience still shows the form")
+        window.isHidden = true
+    }
+
+    /// 18:00 writes the plan and shows nothing, so no step is owed and no
+    /// frame follows: the timer's delivery reads the plan itself.
+    @MainActor
+    func testAWakeThatWritesThePlanWithNoStepOwedIsRead() async throws {
+        let host = UIViewController()
+        let presenter = NuxieMachineSheetPresenter(host: host) { _ in }
+        let midnight = Self.wallNow() / Self.day * Self.day
+        Self.move(presenter, to: midnight + 17 * Self.hour)
+        await presenter.start(plan: Self.plan(Self.theEveningPlan), store: ProbeStore(), bytes: NoFolderFiles(),
+                              event: "go")
+        XCTAssertEqual(presenter.status.plan, "waiting")
+        let loop = try XCTUnwrap(presenter.screenLoop, "the presenter holds no loop")
+
+        let evening = midnight + 18 * Self.hour
+        Self.move(presenter, to: evening + 60_000)
+        try await waitUntil("the timer delivers 18:00") { presenter.wakesDelivered == [evening] }
+        await loop.lane.inLane {}
+        XCTAssertEqual(presenter.status, NuxieMachineSheetStatus(plan: "evening",
+                                                                 record: .open(wakeAt: evening + 6 * Self.hour)),
+                       "the wake's plan waits for a frame")
+        withExtendedLifetime(host) {}
+    }
+
     // MARK: Each presentation laid out as its own style
 
     /// A sheet and a cover are each a segment of their own, a navigation
