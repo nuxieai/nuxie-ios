@@ -323,19 +323,22 @@ package final class NuxieMachineIslandField: UITextField, UITextFieldDelegate {
     // MARK: Writes from the Experience
 
     /// Take the text the Experience holds for the field, read with a frame.
-    /// Nothing changes when it is the field's text already, or while an
-    /// edit of the person's waits for the lane: frames run in the lane, so
-    /// this frame never saw that edit. While text is marked it is held,
-    /// and applied when the composition ends ([`editingChanged`]).
-    /// Otherwise the field takes it by the smallest edit, its selection
-    /// carried, its undo cleared, and nothing is sent.
+    /// Nothing changes while an edit of the person's waits for the lane:
+    /// frames run in the lane, so this frame never saw that edit. While
+    /// text is marked the newest write is the one held, and applied when
+    /// the composition ends ([`editingChanged`]); a write of the field's
+    /// own text holds nothing, and drops a write held before it. Otherwise
+    /// nothing changes when it is the field's text already, and the field
+    /// takes any other by the smallest edit, its selection carried, its
+    /// undo cleared, and nothing is sent.
     package func write(_ value: String) {
-        guard value != (text ?? "") else { return }
         guard editsWaiting == 0 else { return }
+        let current = text ?? ""
         guard markedTextRange == nil else {
-            held = value
+            held = value == current ? nil : value
             return
         }
+        guard value != current else { return }
         replace(with: value)
     }
 
