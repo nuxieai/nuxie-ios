@@ -33,7 +33,7 @@ final class MoveStackUITests: XCTestCase {
     /// Screen, on a step between the two rows, then moves back out on a
     /// step the other way, each ended by the row and not by the watchdog.
     func testACardFliesIntoTheHeaderAndBack() throws {
-        let app = launch()
+        let app = launch(reduceMotion: "off")
         let next = app.buttons["Continue"]
         XCTAssertTrue(next.waitForExistence(timeout: 30), app.debugDescription)
         let cover = try settled(screen(holding: "Continue", app))
@@ -79,7 +79,7 @@ final class MoveStackUITests: XCTestCase {
     /// still between the two frames is the engine's to prove; this reads
     /// both ends.
     func testTheProgressBarHoldsStill() throws {
-        let app = launch()
+        let app = launch(reduceMotion: "off")
         let next = app.buttons["Continue"]
         XCTAssertTrue(next.waitForExistence(timeout: 30), app.debugDescription)
         _ = try settled(screen(holding: "Continue", app))
@@ -112,7 +112,7 @@ final class MoveStackUITests: XCTestCase {
     /// the environment says to reduce motion; the session is told it, as
     /// `nuxie-machine-environments` shows, and chooses.
     func testWithReduceMotionTheCardPageFades() throws {
-        let app = launch(["--nuxie-machine-reduce-motion", "on"])
+        let app = launch(reduceMotion: "on")
         _ = try environments(app, containing: "reduced")
         let next = app.buttons["Continue"]
         XCTAssertTrue(next.waitForExistence(timeout: 30), app.debugDescription)
@@ -133,9 +133,13 @@ final class MoveStackUITests: XCTestCase {
 
     // MARK: Driving the host
 
-    private func launch(_ more: [String] = []) -> XCUIApplication {
+    /// Launch the host on move-stack with Reduce Motion told `on` or
+    /// `off`, which stands in for the simulator's own setting either way, so
+    /// no test plays what that setting happens to say.
+    private func launch(reduceMotion: String) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["--nuxie-machine-paywall", "--nuxie-machine-move-stack"] + more
+        app.launchArguments = ["--nuxie-machine-paywall", "--nuxie-machine-move-stack",
+                               "--nuxie-machine-reduce-motion", reduceMotion]
         app.launch()
         let finish = app.buttons["nuxie-machine-finish-onboarding"]
         XCTAssertTrue(finish.waitForExistence(timeout: 20), app.debugDescription)
