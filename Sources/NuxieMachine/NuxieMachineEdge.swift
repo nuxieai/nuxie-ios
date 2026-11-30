@@ -509,17 +509,25 @@ package struct NuxieMachineFrame: Equatable, Sendable {
     /// plays when the frame is over. Such a page takes no input, and its
     /// Screen shows the screen reader nothing until the step ends.
     package let stepping: Set<NuxieMachineShown>
+    /// The pointers of the frame's touches that a scroll took in the
+    /// presentation they touched, each once, in the order the engine listed
+    /// them across its steps in this frame: each such press is no longer a
+    /// tap. A pointer is listed in the frame whose move started the scroll,
+    /// and in none after it.
+    package let takenPointers: [Int32]
 
     package init(reported: [String], keepGoing: Bool, scrolled: [NuxieMachineScrolled] = [],
                  settled: Set<NuxieMachineShown> = [],
                  islands: [NuxieMachineShown: [NuxieMachineIslandRead]] = [:],
-                 stepping: Set<NuxieMachineShown> = []) {
+                 stepping: Set<NuxieMachineShown> = [],
+                 takenPointers: [Int32] = []) {
         self.reported = reported
         self.keepGoing = keepGoing
         self.scrolled = scrolled
         self.settled = settled
         self.islands = islands
         self.stepping = stepping
+        self.takenPointers = takenPointers
     }
 }
 
@@ -1111,7 +1119,8 @@ package actor NuxieMachineEdge {
             let stepping = Set(screens.filter { $0.step != nil }.map(\.presented.shown))
             return NuxieMachineFrame(reported: stepped.reported, keepGoing: stepped.keepGoing,
                                      scrolled: stepped.scrolled, settled: stepped.settled,
-                                     islands: stepped.islands, stepping: closedScreen ? [] : stepping)
+                                     islands: stepped.islands, stepping: closedScreen ? [] : stepping,
+                                     takenPointers: stepped.takenPointers)
         }
     }
 
@@ -1653,14 +1662,16 @@ package actor NuxieMachineEdge {
     }
 
     /// What a frame's steps did: the events reported, whether the engine
-    /// keeps going, what came of the screen reader's moves, and which
-    /// presentations settled.
+    /// keeps going, what came of the screen reader's moves, which
+    /// presentations settled, and which of the touched presentation's
+    /// pointers a scroll took.
     private struct Stepped {
         var reported: [String]
         var keepGoing: Bool
         var scrolled: [NuxieMachineScrolled] = []
         var settled: Set<NuxieMachineShown> = []
         var islands: [NuxieMachineShown: [NuxieMachineIslandRead]] = [:]
+        var takenPointers: [Int32] = []
     }
 
     /// A frame's delivery: step the players of the presentations the edge
@@ -1732,6 +1743,8 @@ package actor NuxieMachineEdge {
         var keepGoing = false
         var scrolled: [NuxieMachineScrolled] = []
         var settled: [NuxieMachineShown: Bool] = [:]
+        // The pointers the touched presentation's steps listed, each once.
+        var taken: [Int32] = []
         var waiting = input
         // A presentation held for its files has no player and is not stepped.
         let players = screens.compactMap { screen in
@@ -1749,6 +1762,9 @@ package actor NuxieMachineEdge {
             reported += step.events.map(\.name)
             keepGoing = keepGoing || step.keepGoing
             settled[shown] = step.settled
+            if shown == touched {
+                for pointer in step.takenPointers where !taken.contains(pointer) { taken.append(pointer) }
+            }
             await followRows(of: shown, now: now, &delivery)
         }
         if !waiting.isEmpty, fault == nil {
@@ -1773,6 +1789,9 @@ package actor NuxieMachineEdge {
                 reported += step.events.map(\.name)
                 keepGoing = keepGoing || step.keepGoing
                 settled[shown] = step.settled
+                if shown == touched {
+                    for pointer in step.takenPointers where !taken.contains(pointer) { taken.append(pointer) }
+                }
                 await followRows(of: shown, now: now, &delivery)
             }
         }
@@ -1790,7 +1809,7 @@ package actor NuxieMachineEdge {
             }
         }
         return Stepped(reported: reported, keepGoing: keepGoing, scrolled: scrolled,
-                       settled: Set(settled.filter(\.value).keys), islands: islands)
+                       settled: Set(settled.filter(\.value).keys), islands: islands, takenPointers: taken)
     }
 
     /// The presentations the native page `page` draws: its bottom entry,
