@@ -55,11 +55,11 @@ package final class NuxieMachineIslandField: UITextField, UITextFieldDelegate {
     package private(set) var editsWaiting = 0
     /// The last text sent to the Experience.
     private var lastSent: String?
-    /// The text last left with nothing marked: what a composition starts
-    /// from.
-    private var settled = ""
-    /// The text a composition began from, while one runs.
-    private var composingFrom: String?
+    /// How long the text last left with nothing marked is, in UTF-16 code
+    /// units: what a composition starts from.
+    private var settledLength = 0
+    /// The composition running now, if one is.
+    private var composition: Composition?
     /// A write from the Experience that arrived while text was marked,
     /// applied when the composition ends.
     package private(set) var held: String?
@@ -74,6 +74,17 @@ package final class NuxieMachineIslandField: UITextField, UITextFieldDelegate {
     /// What the field last took from the look, so an unchanged frame
     /// changes nothing.
     private var applied: Style?
+
+    /// A composition while it runs, in UTF-16 code units: how long the text
+    /// was when it began, and how much of the text lies before and after
+    /// the marked text, as the last change with text marked measured it
+    /// from `markedTextRange`. The input method changes only the marked
+    /// text, so at the commit the committed run is what lies between.
+    private struct Composition {
+        let from: Int
+        let before: Int
+        let after: Int
+    }
 
     /// The parts of a look, a placeholder and a kind the field shows.
     private struct Style: Equatable {
@@ -240,8 +251,9 @@ package final class NuxieMachineIslandField: UITextField, UITextFieldDelegate {
     /// A typed or pasted edit is cut here, before UIKit applies it. A
     /// composition's commit never comes here (UIKit commits marked text
     /// through `unmarkText`), so it is cut when its change arrives, the
-    /// first change with nothing marked ([`editingChanged`]): only what the
-    /// commit added is cut.
+    /// first change with nothing marked ([`editingChanged`]): only the run
+    /// it committed is cut, found from the text outside the marked text
+    /// ([`Composition`]), never by comparing the texts.
     package func textField(_ textField: UITextField, shouldChangeCharactersIn range: NSRange,
                            replacementString string: String) -> Bool {
         guard markedTextRange == nil else { return true }
@@ -257,7 +269,7 @@ package final class NuxieMachineIslandField: UITextField, UITextFieldDelegate {
         let edited = current.replacingCharacters(in: range, with: kept)
         text = edited
         moveCaret(to: range.location + (kept as NSString).length)
-        settled = edited
+        settledLength = (edited as NSString).length
         send(.change(edited))
         return false
     }
@@ -269,40 +281,42 @@ package final class NuxieMachineIslandField: UITextField, UITextFieldDelegate {
     /// person went on typing. UIKit calls it for each change; checks with
     /// no app to dispatch UIKit's actions call it themselves.
     @objc package func editingChanged() {
-        let marked = markedTextRange != nil
+        let marked = markedTextRange
         if let value = held {
             held = nil
-            if !marked {
-                composingFrom = nil
+            if marked == nil {
+                composition = nil
                 replace(with: value)
                 return
             }
         }
-        if marked {
-            if composingFrom == nil { composingFrom = settled }
-        } else if let before = composingFrom {
-            composingFrom = nil
-            cutCommit(from: before)
+        if let marked {
+            composition = Composition(from: composition?.from ?? settledLength,
+                                      before: offset(from: beginningOfDocument, to: marked.start),
+                                      after: offset(from: marked.end, to: endOfDocument))
+        } else if let committed = composition {
+            composition = nil
+            cutCommit(committed)
         }
         let now = text ?? ""
-        if !marked { settled = now }
+        if marked == nil { settledLength = (now as NSString).length }
         send(.change(now))
     }
 
-    /// A composition that began from `before` has been committed: what it
-    /// added past the limit is cut where a Unicode scalar ends, and the
-    /// rest of the text is kept as it was.
-    private func cutCommit(from before: String) {
+    /// `committed` has been committed: the run it committed, between the
+    /// text before and after its marked text, is cut past the limit where a
+    /// Unicode scalar ends, and the text outside it is kept as it was. A
+    /// commit that leaves the text no longer than it was when the
+    /// composition began is kept whole, as a typed edit is.
+    private func cutCommit(_ committed: Composition) {
         let max = Int(maxCharacters)
-        let now = text ?? ""
-        let nowLength = (now as NSString).length
-        guard max > 0, nowLength > max, nowLength > (before as NSString).length else { return }
-        let (prefix, suffix) = Self.common(before, now)
-        let addedRange = NSRange(location: prefix, length: nowLength - prefix - suffix)
-        let added = (now as NSString).substring(with: addedRange)
-        let kept = Self.prefix(of: added, fitting: max - (prefix + suffix))
-        text = (now as NSString).replacingCharacters(in: addedRange, with: kept)
-        moveCaret(to: prefix + (kept as NSString).length)
+        let now = (text ?? "") as NSString
+        let outside = committed.before + committed.after
+        guard max > 0, now.length > max, now.length > committed.from, now.length >= outside else { return }
+        let run = NSRange(location: committed.before, length: now.length - outside)
+        let kept = Self.prefix(of: now.substring(with: run), fitting: max - outside)
+        text = now.replacingCharacters(in: run, with: kept)
+        moveCaret(to: committed.before + (kept as NSString).length)
     }
 
     /// Return: while text is marked, the input method commits it. Otherwise
@@ -390,7 +404,10 @@ package final class NuxieMachineIslandField: UITextField, UITextFieldDelegate {
 
     /// The field's text replaced with `value`: only what differs between
     /// them changes, the selection is carried across it, and the undo
-    /// history goes.
+    /// history goes. The two texts are compared here only to carry the
+    /// selection: a write is never cut, so nothing depends on which run
+    /// the comparison finds when the text repeats. A commit is cut by the
+    /// run the input method marked ([`cutCommit(_:)`]), not by this.
     private func replace(with value: String) {
         let current = text ?? ""
         let (prefix, suffix) = Self.common(current, value)
@@ -405,7 +422,7 @@ package final class NuxieMachineIslandField: UITextField, UITextFieldDelegate {
             return newLength - suffix
         }
         text = value
-        settled = value
+        settledLength = newLength
         if let selection,
            let from = position(from: beginningOfDocument, offset: carried(selection.0)),
            let to = position(from: beginningOfDocument, offset: carried(selection.1)) {
