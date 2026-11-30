@@ -244,6 +244,40 @@ final class IslandFieldTests: XCTestCase {
         }
     }
 
+    /// Two fields of one loop, its lane busy: "a" and then "ab" in the first,
+    /// then "x" in the second, reach the Experience in that order, each
+    /// edit after the one before it, whichever field it came from.
+    @MainActor
+    func test_edits_from_two_fields_reach_the_experience_in_the_order_made() async {
+        let outbox = NuxieMachineEditOutbox()
+        let gate = EditGate()
+        let record = OrderRecord()
+        func field(_ localID: Int, _ name: String) -> NuxieMachineIslandField {
+            NuxieMachineIslandField(island: Hand.island(localID), outbox: outbox) { edit, _ in
+                guard case .change(let text) = edit else { return }
+                record.heard.append(name + " " + text)
+                // The lane is busy with the first edit until the gate opens.
+                if record.first {
+                    record.first = false
+                    await gate.wait()
+                }
+            }
+        }
+        let code = field(7, "code")
+        let low = field(17, "low")
+        Typing.type("a", in: code)
+        while !gate.entered { await Task.yield() }
+        Typing.type("b", in: code)
+        Typing.type("x", in: low)
+        XCTAssertEqual(code.editsWaiting, 2)
+        XCTAssertEqual(low.editsWaiting, 1)
+        gate.release()
+        await code.editsDelivered()
+        XCTAssertEqual(record.heard, ["code a", "code ab", "low x"])
+        XCTAssertEqual(code.editsWaiting, 0)
+        XCTAssertEqual(low.editsWaiting, 0)
+    }
+
     /// A write of the text the field holds already changes nothing: not the
     /// selection, not the undo history.
     @MainActor
@@ -374,8 +408,8 @@ final class IslandFieldTests: XCTestCase {
     static func field(kind: NuxieMachineFieldKind = .text, max: UInt32 = 0,
                       text: String = "") -> (NuxieMachineIslandField, EditRecord) {
         let heard = EditRecord()
-        let field = NuxieMachineIslandField(island: Hand.island(kind: kind)) { edit, _ in
-            heard.edits.append(edit)
+        let field = NuxieMachineIslandField(island: Hand.island(kind: kind), outbox: NuxieMachineEditOutbox()) {
+            edit, _ in heard.edits.append(edit)
         }
         field.frame = CGRect(x: 20, y: 120, width: 256, height: 20)
         field.apply(look: Hand.look(maxCharacters: max), placeholder: nil, kind: kind, face: nil)
@@ -412,6 +446,13 @@ final class IslandFieldTests: XCTestCase {
 @MainActor
 final class EditRecord {
     var edits: [NuxieMachineControl] = []
+}
+
+/// What each of two fields sent, in the order it reached the Experience,
+/// and whether the first edit has come yet.
+final class OrderRecord {
+    var heard: [String] = []
+    var first = true
 }
 
 /// Holds the loop's lane until released, so an edit waits behind it.

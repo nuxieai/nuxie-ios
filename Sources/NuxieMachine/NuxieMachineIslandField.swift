@@ -22,13 +22,49 @@ package struct NuxieMachineFace: @unchecked Sendable {
     }
 }
 
+/// The person's edits from every field a Screen loop drives, on their way
+/// to the Experience: one queue, handed on one edit at a time, in the order
+/// the person made them, whichever field each came from ([`post(_:)`]).
+@MainActor
+package final class NuxieMachineEditOutbox {
+    /// The edits not yet handed on, oldest first: each the work that hands
+    /// it on.
+    private var waiting: [@MainActor () async -> Void] = []
+    /// The work that hands them on while there are any.
+    private var draining: Task<Void, Never>?
+
+    package init() {}
+
+    /// Hand `delivery` on after every edit posted before it, from any
+    /// field. The one place the order of edits is kept: a field that
+    /// drained its own edits would let another field's edit in between two
+    /// of its own while the lane was busy.
+    package func post(_ delivery: @escaping @MainActor () async -> Void) {
+        waiting.append(delivery)
+        guard draining == nil else { return }
+        draining = Task { @MainActor in await self.drain() }
+    }
+
+    private func drain() async {
+        while !waiting.isEmpty {
+            await waiting.removeFirst()()
+        }
+        draining = nil
+    }
+
+    /// Returns once every edit posted so far has been handed on. For checks.
+    package func delivered() async {
+        while let work = draining { await work.value }
+    }
+}
+
 /// The platform's text field over one `input` island. It draws its own
 /// text in the input's look: the engine's copy is hidden while the app
 /// places fields.
 ///
 /// What the person types goes to the Experience as the field's whole text,
-/// one edit at a time and in order, through the Screen's loop's lane
-/// ([`deliver`]). What the Experience holds comes back with each frame
+/// one edit at a time and in order with every other field's, through the
+/// loop's outbox ([`NuxieMachineEditOutbox`]) and its lane ([`deliver`]). What the Experience holds comes back with each frame
 /// ([`write(_:)`]).
 @MainActor
 package final class NuxieMachineIslandField: UITextField, UITextFieldDelegate {
@@ -42,13 +78,11 @@ package final class NuxieMachineIslandField: UITextField, UITextFieldDelegate {
     /// How an edit reaches the Experience: the edit and the engine's text
     /// input it is for. The Screen sends it in its loop's lane.
     private let deliver: @MainActor (NuxieMachineControl, NuxieNativeSceneObject) async -> Void
-    /// The edits that wait for the lane, oldest first.
-    private var outbox: [(edit: NuxieMachineControl, field: NuxieNativeSceneObject)] = []
-    /// The work that hands the outbox to the lane, one edit at a time,
-    /// while there is any.
-    private var draining: Task<Void, Never>?
-    /// How many of the person's edits have not reached the Experience yet:
-    /// those in the outbox and the one in the lane.
+    /// The queue every field of the loop posts its edits to, in the order
+    /// they were made.
+    private let outbox: NuxieMachineEditOutbox
+    /// How many of the person's edits in this field have not reached the
+    /// Experience yet: those in the outbox and the one in the lane.
     package private(set) var editsWaiting = 0
     /// The last text sent to the Experience.
     private var lastSent: String?
@@ -84,10 +118,12 @@ package final class NuxieMachineIslandField: UITextField, UITextFieldDelegate {
         let hasFace: Bool
     }
 
-    /// A field over `island`, whose edits go to `deliver`.
-    package init(island: NuxieMachineIsland,
+    /// A field over `island`, whose edits go through `outbox` to
+    /// `deliver`.
+    package init(island: NuxieMachineIsland, outbox: NuxieMachineEditOutbox,
                  deliver: @escaping @MainActor (NuxieMachineControl, NuxieNativeSceneObject) async -> Void) {
         self.island = island
+        self.outbox = outbox
         self.deliver = deliver
         super.init(frame: .zero)
         delegate = self
@@ -370,29 +406,23 @@ package final class NuxieMachineIslandField: UITextField, UITextFieldDelegate {
 
     // MARK: Sending
 
-    /// Send `edit` after every edit before it. Each goes to the lane on its
-    /// own; none is merged with another.
+    /// Send `edit` after every edit before it, this field's and every other
+    /// field's of the loop ([`NuxieMachineEditOutbox.post(_:)`]). Each goes
+    /// to the lane on its own; none is merged with another.
     private func send(_ edit: NuxieMachineControl) {
         if case .change(let value) = edit { lastSent = value }
-        outbox.append((edit, island.field))
         editsWaiting += 1
-        guard draining == nil else { return }
-        draining = Task { @MainActor in await self.drain() }
-    }
-
-    private func drain() async {
-        while !outbox.isEmpty {
-            let next = outbox.removeFirst()
-            await deliver(next.edit, next.field)
-            editsWaiting -= 1
+        let field = island.field
+        outbox.post { [deliver] in
+            await deliver(edit, field)
+            self.editsWaiting -= 1
         }
-        draining = nil
     }
 
-    /// Returns once every edit sent so far has reached the Experience. For
-    /// checks.
+    /// Returns once every edit posted so far, by any field of the loop, has
+    /// reached the Experience. For checks.
     package func editsDelivered() async {
-        while let work = draining { await work.value }
+        await outbox.delivered()
     }
 
     // MARK: Text
