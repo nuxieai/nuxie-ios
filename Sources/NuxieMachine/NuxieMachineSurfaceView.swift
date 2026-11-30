@@ -13,8 +13,9 @@ import UIKit
 //   is laid out at the view's size with its origin at zero, so the transform
 //   is one to one, and a point outside the artboard stays outside.
 // - Each touch takes the lowest free pointer id from 1 to 64 when it goes
-//   down, keeps it while it moves, and gives it back on up or exit. A move
-//   from a touch that never went down is dropped, and so is a touch past 64.
+//   down, keeps it while it moves, and gives it back on up or exit, free
+//   again once the frame carrying the lift has been heard. A move from a
+//   touch that never went down is dropped, and so is a touch past 64.
 // - A cancelled touch is an exit. The timestamp is the touch's own.
 //
 // Left out: hover, which a phone does not have, and the fold environment.
@@ -41,6 +42,12 @@ package final class NuxieMachineSurfaceView: UIView {
     var onGeometryChange: (() -> Void)?
 
     private var pointerIDs: [ObjectIdentifier: Int32] = [:]
+    /// The ids of touches that lifted or were cancelled, until the frame
+    /// that carried the lift has been heard ([`released(_:)`]). No new
+    /// touch takes one before then, so what the islands hold for a pointer
+    /// ([`NuxieMachineIslandsView.heard(_:taken:)`]) is never one touch's
+    /// for another's.
+    private var lifted: Set<Int32> = []
 
     /// The scroll regions of the last frame shown ([`NuxieMachineScreenViewController.show`]),
     /// in artboard points; none before the first.
@@ -186,24 +193,41 @@ package final class NuxieMachineSurfaceView: UIView {
                 if terminal { pointerIDs.removeValue(forKey: source) }
                 continue
             }
-            let pointerID: Int32?
-            if terminal {
-                pointerID = pointerIDs.removeValue(forKey: source)
-            } else if kind == .down {
-                pointerID = pointerIDs[source] ?? allocate(source)
-            } else {
-                pointerID = pointerIDs[source]
-            }
-            guard let pointerID else { continue }
+            guard let pointerID = pointerID(of: source, as: kind) else { continue }
             events.append(NuxieNativePointerEvent(kind: kind, x: x, y: y, pointerID: pointerID,
                                                   timestamp: timestamp))
         }
         if !events.isEmpty { onPointers?(events) }
     }
 
+    /// The pointer id the touch `source` has for an event of `kind`: a
+    /// down takes the lowest free one, a move keeps its own, and an up or
+    /// exit gives it back, kept from new touches until the frame carrying
+    /// it has been heard. None for a touch with no id, or a down past 64.
+    package func pointerID(of source: ObjectIdentifier, as kind: NuxieNativePointerKind) -> Int32? {
+        switch kind {
+        case .up, .exit:
+            guard let pointerID = pointerIDs.removeValue(forKey: source) else { return nil }
+            lifted.insert(pointerID)
+            return pointerID
+        case .down:
+            return pointerIDs[source] ?? allocate(source)
+        case .move:
+            return pointerIDs[source]
+        }
+    }
+
+    /// A frame carrying `pointers` has been heard: the id of each that
+    /// lifted or was cancelled is free for the next touch.
+    package func released(_ pointers: [NuxieNativePointerEvent]) {
+        for event in pointers where event.kind == .up || event.kind == .exit {
+            lifted.remove(event.pointerID)
+        }
+    }
+
     private func allocate(_ source: ObjectIdentifier) -> Int32? {
         guard pointerIDs.count < Self.maximumActivePointers else { return nil }
-        let used = Set(pointerIDs.values)
+        let used = Set(pointerIDs.values).union(lifted)
         for candidate in Int32(1)...Int32(Self.maximumActivePointers) where !used.contains(candidate) {
             pointerIDs[source] = candidate
             return candidate

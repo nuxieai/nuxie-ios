@@ -358,6 +358,79 @@ final class IslandPlacementTests: XCTestCase {
         XCTAssertTrue(page.field.isFirstResponder, "the tap's lift did not focus the field")
     }
 
+    /// A tap whose touch went down and lifted while an earlier frame was
+    /// still running reaches the islands in one frame, its down and its
+    /// lift together; the tap held at its lift focuses the field.
+    @MainActor
+    func test_a_frame_carrying_the_tap_s_down_and_lift_focuses_the_field() throws {
+        let page = try TapPage()
+        defer { page.close() }
+        page.islands.tapped(pointer: 1, at: CGPoint(x: 160, y: 142))
+        page.islands.heard([Self.pointer(.down, 1, y: 142), Self.pointer(.up, 1, y: 142)], taken: [])
+        XCTAssertTrue(page.field.isFirstResponder, "the tap's lift did not focus the field")
+    }
+
+    /// A scroll took pointer 1, and its touch left with no lift heard. A
+    /// new touch that goes down as pointer 1 is not taken: its tap focuses
+    /// the field.
+    @MainActor
+    func test_a_new_touch_on_a_taken_pointer_s_id_is_not_taken() throws {
+        let page = try TapPage()
+        defer { page.close() }
+        page.islands.heard([Self.pointer(.move, 1, y: 130)], taken: [1])
+        page.islands.heard([Self.pointer(.down, 1, y: 142)], taken: [])
+        page.islands.tapped(pointer: 1, at: CGPoint(x: 160, y: 142))
+        page.islands.heard([Self.pointer(.up, 1, y: 142)], taken: [])
+        XCTAssertTrue(page.field.isFirstResponder, "a new touch's tap on a taken id did not focus the field")
+    }
+
+    /// Two fields on the same box, (20, 120) 280 by 44: the one placed
+    /// second is in front, so a touch at (160, 142) meets it; hidden, the
+    /// touch meets the one behind.
+    @MainActor
+    func test_the_focus_target_is_the_frontmost_field() throws {
+        let islands = Hand.islands()
+        let window = IslandFieldTests.window(holding: islands)
+        defer { window.isHidden = true }
+        let (back, _) = IslandFieldTests.field()
+        let (front, _) = IslandFieldTests.field()
+        let frame = Hand.frame(world: CGAffineTransform(translationX: 20, y: 120))
+        islands.place([(Hand.box(7), back, frame), (Hand.box(9), front, frame)])
+        let middle = CGPoint(x: 160, y: 142)
+        XCTAssertTrue(islands.focusTarget(at: middle) === front, "the field behind was the focus target")
+        front.isHidden = true
+        XCTAssertTrue(islands.focusTarget(at: middle) === back, "the field behind was not the focus target")
+    }
+
+    /// A touch's id stays its own until the frame carrying its lift has
+    /// been heard: touch a goes down as 1 and lifts; b, down before that
+    /// frame is heard, takes 2; once it is heard, c takes 1.
+    @MainActor
+    func test_a_lifted_pointer_id_waits_for_its_frame_to_be_heard() {
+        let surface = NuxieMachineSurfaceView(frame: .zero)
+        let (a, b, c) = (NSObject(), NSObject(), NSObject())
+        XCTAssertEqual(surface.pointerID(of: ObjectIdentifier(a), as: .down), 1)
+        XCTAssertEqual(surface.pointerID(of: ObjectIdentifier(a), as: .up), 1)
+        XCTAssertEqual(surface.pointerID(of: ObjectIdentifier(b), as: .down), 2)
+        surface.released([Self.pointer(.up, 1, y: 0)])
+        XCTAssertEqual(surface.pointerID(of: ObjectIdentifier(c), as: .down), 1)
+    }
+
+    /// A cancelled touch, as when a sheet rises mid-press, ends as an
+    /// exit and gives its id back the way a lift does: a goes down as 1 and
+    /// is cancelled; b, down before that frame is heard, takes 2; once it
+    /// is heard, c takes 1.
+    @MainActor
+    func test_a_cancelled_pointer_id_waits_for_its_frame_to_be_heard() {
+        let surface = NuxieMachineSurfaceView(frame: .zero)
+        let (a, b, c) = (NSObject(), NSObject(), NSObject())
+        XCTAssertEqual(surface.pointerID(of: ObjectIdentifier(a), as: .down), 1)
+        XCTAssertEqual(surface.pointerID(of: ObjectIdentifier(a), as: .exit), 1)
+        XCTAssertEqual(surface.pointerID(of: ObjectIdentifier(b), as: .down), 2)
+        surface.released([Self.pointer(.exit, 1, y: 0)])
+        XCTAssertEqual(surface.pointerID(of: ObjectIdentifier(c), as: .down), 1)
+    }
+
     /// A pointer's event at `y`, x 160.
     static func pointer(_ kind: NuxieNativePointerKind, _ id: Int32, y: Float) -> NuxieNativePointerEvent {
         NuxieNativePointerEvent(kind: kind, x: 160, y: y, pointerID: id, timestamp: 1)

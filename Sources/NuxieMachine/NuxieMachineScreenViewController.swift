@@ -917,9 +917,12 @@ package final class NuxieMachineScreenViewController: UIViewController {
 
     /// A frame carried `pointers` from this Screen to the engine, and a
     /// scroll took `taken`: a tap held on a field focuses it or goes
-    /// ([`NuxieMachineIslandsView.heard(_:taken:)`]).
+    /// ([`NuxieMachineIslandsView.heard(_:taken:)`]), and then the id of
+    /// each pointer that lifted is free for the next touch
+    /// ([`NuxieMachineSurfaceView.released(_:)`]).
     fileprivate func heard(_ pointers: [NuxieNativePointerEvent], taken: [Int32]) {
         islands.heard(pointers, taken: taken)
+        surface.released(pointers)
     }
 
     /// The field over the island whose box is `box`, as the last frame

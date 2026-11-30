@@ -84,15 +84,19 @@ package final class NuxieMachineIslandsView: UIView, UIGestureRecognizerDelegate
         return nil
     }
 
-    /// The field a touch at `point` meets, focused or not: one that is
-    /// shown, enabled and not transparent, whose bounds hold the point,
-    /// inside every clip it draws under, masks included, and inside the
-    /// islands view, which cuts every field at the surface's edge. None
-    /// when the point meets no field.
+    /// The field a touch at `point` meets, focused or not: the frontmost
+    /// one, as UIKit stacks the islands' views, that is shown, enabled and
+    /// not transparent, whose bounds hold the point, inside every clip it
+    /// draws under, masks included, and inside the islands view, which cuts
+    /// every field at the surface's edge. None when the point meets no
+    /// field.
     package func focusTarget(at point: CGPoint) -> NuxieMachineIslandField? {
         guard bounds.contains(point) else { return nil }
-        for entry in placed.values {
-            guard let field = entry.field as? NuxieMachineIslandField, field.superview != nil, !field.isHidden,
+        // Each field's outermost view, its first holder or itself, is one
+        // of the islands view's own; the last of those is in front.
+        for top in subviews.reversed() {
+            guard let entry = placed.values.first(where: { ($0.holders.first ?? $0.field) === top }),
+                  let field = entry.field as? NuxieMachineIslandField, field.superview != nil, !field.isHidden,
                   field.alpha >= 0.01, field.isEnabled,
                   field.bounds.contains(convert(point, to: field)),
                   entry.holders.allSatisfy({ $0.point(inside: convert(point, to: $0), with: nil) })
@@ -152,9 +156,23 @@ package final class NuxieMachineIslandsView: UIView, UIGestureRecognizerDelegate
     /// - a held tap whose lift the frame carried focuses its field at the
     ///   tap's point ([`NuxieMachineIslandField.focus(at:)`]), unless a
     ///   scroll took its pointer in this frame or any before it;
-    /// - a pointer that lifted or was cancelled is forgotten, so the id is
-    ///   free for the next touch.
+    /// - a pointer that lifted or was cancelled is forgotten, and the
+    ///   surface frees its id only after this
+    ///   ([`NuxieMachineSurfaceView.released(_:)`]), so a lift heard here
+    ///   is never a later touch's;
+    /// - a pointer that went down is a new touch, so no scroll taken from
+    ///   its id before holds it. This is only for a touch that vanished
+    ///   with no lift sent; every lift or cancel already cleared its id
+    ///   below before the surface freed it. A tap held for its id stays,
+    ///   since the tap is recognized at its lift, and one frame can carry
+    ///   its down and lift together.
     package func heard(_ pointers: [NuxieNativePointerEvent], taken listed: [Int32]) {
+        // Only for a touch the surface dropped with no lift or cancel sent,
+        // so its id was never held back: the surface left its window
+        // ([`NuxieMachineSurfaceView.didMoveToWindow`]), or the touch's
+        // last point was not finite. Every other id comes back through its
+        // lift, which the loop below has already cleared.
+        for event in pointers where event.kind == .down { taken.remove(event.pointerID) }
         for pointer in listed {
             taken.insert(pointer)
             if tap?.pointer == pointer { tap?.takenByScroll() }
