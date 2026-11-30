@@ -19,6 +19,11 @@ component Checkout
   on onboarding_completed
     open
 
+  // This season's code applies itself a moment after it is typed, and
+  // the promo code closes, keyboard and all.
+  task season_code  when code == "SPRING" and applied != code and here
+    after(800ms, apply_code)
+
   action open
     nav = push(nav, path("paywall"))
 
@@ -38,6 +43,10 @@ component Checkout
     applied = code
     nav = back(nav)
 
+  action cancel_promo
+    code = ""
+    nav = back(nav)
+
   action to_gift
     nav = push(nav, path("gift"))
 
@@ -50,6 +59,6 @@ component Checkout
         case paywall
           Paywall(email=email, promo_label=promo_label, gift_label=gift_label, change_email=rewrite_email, promo=to_promo, gift=to_gift)  presentation=cover
         case promo
-          Promo(code=code, recode=recode, apply=apply_code, cancel=back_one)  presentation=fade
+          Promo(code=code, recode=recode, apply=apply_code, cancel=cancel_promo)  presentation=fade
         case gift
           Gift(recipient=recipient, rename=rename, done=back_one)  presentation=none

@@ -124,7 +124,8 @@ import UIKit
 /// `fade-stack-input` in its place: "Finish onboarding" opens its `paywall`
 /// cover, which holds the "Email" field; "Have a promo code?" fades `promo`
 /// in inside the cover's page, with its own "Promo code" field, whose
-/// "Apply code" and "Cancel" fade it out; "Send as a gift" cuts to `gift`
+/// "Apply code" and "Cancel" fade it out, and which fades itself out 800
+/// milliseconds after SPRING is typed in it; "Send as a gift" cuts to `gift`
 /// with no fade, with its own "Recipient" field, whose "Done" cuts it away.
 /// Each field is a platform text field the screen reader finds by its
 /// label, and each row's field sends its edits to its own row.
@@ -776,6 +777,12 @@ enum NuxieMachineScrollSheetFixture {
 /// `nuxie-machine-keyboard` is labeled `hides N`: how many times UIKit has
 /// said the keyboard will hide since launch, so a UI test can tell the
 /// keyboard moving from one field to another from it going down and up.
+/// `nuxie-machine-keyboard-row-steps` is labeled `hide N: ` and then the
+/// row steps the edge had logged as the keyboard last said it will hide,
+/// read from the edge's log at once, as `nuxie-machine-row-steps` lists
+/// them; or `none`. A step's leaving lasts many frames, so a UI test can
+/// tell the keyboard going as a row begins to leave from it going once the
+/// row has left.
 /// `nuxie-machine-marked` is labeled `marked <text>` with the focused
 /// field's marked text, as UIKit's `markedTextRange` holds it, or `marked
 /// none` when no field is focused or nothing in it is marked.
@@ -823,6 +830,7 @@ final class NuxieMachineSafeAreaWindow: UIWindow {
         private let keyboardLabel = UILabel()
         /// How many times UIKit said the keyboard will hide.
         private var keyboardHides = 0
+        private let keyboardStepsLabel = UILabel()
         private let markedLabel = UILabel()
         private let processLabel = UILabel()
         private let sceneLabel = UILabel()
@@ -926,6 +934,13 @@ final class NuxieMachineSafeAreaWindow: UIWindow {
             keyboardLabel.accessibilityIdentifier = "nuxie-machine-keyboard"
             keyboardLabel.accessibilityLabel = "hides 0"
             view.addSubview(keyboardLabel)
+            keyboardStepsLabel.textColor = .clear
+            keyboardStepsLabel.font = .systemFont(ofSize: 1)
+            keyboardStepsLabel.frame = CGRect(x: 13, y: 0, width: 1, height: 1)
+            keyboardStepsLabel.isAccessibilityElement = true
+            keyboardStepsLabel.accessibilityIdentifier = "nuxie-machine-keyboard-row-steps"
+            keyboardStepsLabel.accessibilityLabel = "none"
+            view.addSubview(keyboardStepsLabel)
             markedLabel.textColor = .clear
             markedLabel.font = .systemFont(ofSize: 1)
             markedLabel.frame = CGRect(x: 12, y: 0, width: 1, height: 1)
@@ -967,6 +982,12 @@ final class NuxieMachineSafeAreaWindow: UIWindow {
         @objc private func keyboardWillHide() {
             keyboardHides += 1
             keyboardLabel.accessibilityLabel = "hides \(keyboardHides)"
+            guard let edge = edge() else { return }
+            let hide = keyboardHides
+            Task { @MainActor [weak self] in
+                let log = await edge.log
+                self?.keyboardStepsLabel.accessibilityLabel = "hide \(hide): " + Self.rowSteps(log)
+            }
         }
 
         /// The focused field's marked text, as UIKit holds it, from any of
@@ -1089,30 +1110,36 @@ final class NuxieMachineSafeAreaWindow: UIWindow {
                     return here ? "here" : "away"
                 }
                 self?.presencesLabel.accessibilityLabel = presences.isEmpty ? "none" : presences.joined(separator: "; ")
-                let steps = log.compactMap { entry -> String? in
-                    switch entry {
-                    case .rowPhase(let row, let phase, let held):
-                        return "phase \(row.instance) \(phase) \(held ? "held" : "unheld")"
-                    case .rowStepBegan(let row):
-                        return "began \(row.instance)"
-                    case .rowStepEnded(let row, let watchdog):
-                        return "ended \(row.instance)" + (watchdog ? " watchdog" : "")
-                    case .rowStepBetweenBegan(let from, let to):
-                        return "between \(from.instance) \(to.instance)"
-                    case .rowStepBetweenEnded(let from, let to, let watchdog):
-                        return "ended between \(from.instance) \(to.instance)" + (watchdog ? " watchdog" : "")
-                    case .rowStepRefused(let row):
-                        return "refused \(row.instance)"
-                    case .rowAsleep(let row, let asleep):
-                        return "\(asleep ? "asleep" : "awake") \(row.instance)"
-                    case .rowLeft(let row):
-                        return "left \(row.instance)"
-                    default:
-                        return nil
-                    }
-                }
-                self?.rowStepsLabel.accessibilityLabel = steps.isEmpty ? "none" : steps.joined(separator: "; ")
+                self?.rowStepsLabel.accessibilityLabel = Self.rowSteps(log)
             }
+        }
+
+        /// Every call of a step inside a page in `log`, in order, as
+        /// `nuxie-machine-row-steps` lists them, or `none`.
+        private static func rowSteps(_ log: [NuxieMachineEdgeEntry]) -> String {
+            let steps = log.compactMap { entry -> String? in
+                switch entry {
+                case .rowPhase(let row, let phase, let held):
+                    return "phase \(row.instance) \(phase) \(held ? "held" : "unheld")"
+                case .rowStepBegan(let row):
+                    return "began \(row.instance)"
+                case .rowStepEnded(let row, let watchdog):
+                    return "ended \(row.instance)" + (watchdog ? " watchdog" : "")
+                case .rowStepBetweenBegan(let from, let to):
+                    return "between \(from.instance) \(to.instance)"
+                case .rowStepBetweenEnded(let from, let to, let watchdog):
+                    return "ended between \(from.instance) \(to.instance)" + (watchdog ? " watchdog" : "")
+                case .rowStepRefused(let row):
+                    return "refused \(row.instance)"
+                case .rowAsleep(let row, let asleep):
+                    return "\(asleep ? "asleep" : "awake") \(row.instance)"
+                case .rowLeft(let row):
+                    return "left \(row.instance)"
+                default:
+                    return nil
+                }
+            }
+            return steps.isEmpty ? "none" : steps.joined(separator: "; ")
         }
 
         private static func presentedScreen(in scene: UIWindowScene?) -> NuxieMachineScreenViewController? {
