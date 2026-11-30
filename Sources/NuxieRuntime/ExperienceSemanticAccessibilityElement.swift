@@ -85,27 +85,52 @@ package final class ExperienceSemanticAccessibilityElement: UIAccessibilityEleme
     /// brings a node inside a `scroll` into view.
     override package func accessibilityElementDidBecomeFocused() {
         super.accessibilityElementDidBecomeFocused()
-        guard isAccessibilityElement, let node, let focused,
-              let container = accessibilityContainer as? UIView,
-              Self.allowsAccessibilityAction(in: container) else { return }
-        focused(node.id, true)
+        Self.readerFocus(true, on: node, read: isAccessibilityElement, in: accessibilityContainer as? UIView,
+                         focused: focused)
     }
 
     /// The reader's focus left this element: its screen hears, and stops
     /// bringing it into view.
     override package func accessibilityElementDidLoseFocus() {
         super.accessibilityElementDidLoseFocus()
-        guard let node, let focused else { return }
-        focused(node.id, false)
+        Self.readerFocus(false, on: node, read: isAccessibilityElement, in: accessibilityContainer as? UIView,
+                         focused: focused)
     }
 
     /// A scroll gesture with the reader on this element: its screen moves
     /// the `scroll` around the node one page. False when nothing can move
     /// that way, so the reader sounds the end.
     override package func accessibilityScroll(_ direction: UIAccessibilityScrollDirection) -> Bool {
-        guard isAccessibilityElement, let node, node.scrollRegion != nil, let scroll,
-              let container = accessibilityContainer as? UIView,
-              Self.allowsAccessibilityAction(in: container) else { return false }
+        Self.readerScroll(direction, on: node, read: isAccessibilityElement, in: accessibilityContainer as? UIView,
+                          scroll: scroll)
+    }
+
+    /// What the reader's focus reaching (`gained`) or leaving whatever
+    /// stands for `node` tells its screen, through `focused`: this element,
+    /// or a platform control in the node's place. Focus reaching it is told
+    /// while it is read (`read`) and the screen it is shown in
+    /// (`container`) may take a reader's action
+    /// ([`allowsAccessibilityAction(in:)`]); focus leaving it is always
+    /// told, so the screen stops bringing it into view.
+    package static func readerFocus(_ gained: Bool, on node: NuxieNativeSemanticNode?, read: Bool,
+                                    in container: UIView?, focused: Focused?) {
+        guard let node, let focused else { return }
+        if gained {
+            guard read, let container, allowsAccessibilityAction(in: container) else { return }
+        }
+        focused(node.id, gained)
+    }
+
+    /// What a scroll gesture with the reader on whatever stands for `node`
+    /// asks of its screen, through `scroll`: this element, or a platform
+    /// control in the node's place. It is passed on only for a node inside
+    /// a `scroll`, while it is read (`read`) and the screen it is shown in
+    /// (`container`) may take a reader's action. False otherwise, or when
+    /// nothing can move that way, so the reader sounds the end.
+    package static func readerScroll(_ direction: UIAccessibilityScrollDirection, on node: NuxieNativeSemanticNode?,
+                                     read: Bool, in container: UIView?, scroll: Scroll?) -> Bool {
+        guard read, let node, node.scrollRegion != nil, let scroll, let container,
+              allowsAccessibilityAction(in: container) else { return false }
         return scroll(node.id, direction)
     }
 

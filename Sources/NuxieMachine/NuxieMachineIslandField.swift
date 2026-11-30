@@ -94,6 +94,12 @@ package final class NuxieMachineIslandField: UITextField, UITextFieldDelegate {
     /// A write from the Experience that arrived while text was marked,
     /// applied when the composition ends.
     package private(set) var held: String?
+    /// The semantic node the field stands for in the screen reader's
+    /// reading order, and where the reader's focus and scroll gestures on
+    /// it go: the Screen's, as for any element of its ([`read(as:focused:scroll:)`]).
+    private var readerNode: NuxieNativeSemanticNode?
+    private var readerFocused: ExperienceSemanticAccessibilityElement.Focused?
+    private var readerScrolled: ExperienceSemanticAccessibilityElement.Scroll?
     /// The limit, in UTF-16 code units, or 0 for none.
     private var maxCharacters: UInt32 = 0
     /// What the field last took from the look, so an unchanged frame
@@ -354,6 +360,38 @@ package final class NuxieMachineIslandField: UITextField, UITextFieldDelegate {
 
     package func textFieldDidEndEditing(_ textField: UITextField) {
         onEditing?(false)
+    }
+
+    // MARK: The screen reader
+
+    /// Stand for `node` in the screen reader's reading order: the reader's
+    /// focus on the field and its scroll gestures go to `focused` and
+    /// `scroll`, as they do from any element of the Screen. None, when the
+    /// field stands for no node.
+    package func read(as node: NuxieNativeSemanticNode?,
+                      focused: ExperienceSemanticAccessibilityElement.Focused?,
+                      scroll: ExperienceSemanticAccessibilityElement.Scroll?) {
+        readerNode = node
+        readerFocused = node == nil ? nil : focused
+        readerScrolled = node == nil ? nil : scroll
+        accessibilityLabel = node?.label
+    }
+
+    override package func accessibilityElementDidBecomeFocused() {
+        super.accessibilityElementDidBecomeFocused()
+        ExperienceSemanticAccessibilityElement.readerFocus(true, on: readerNode, read: isAccessibilityElement,
+                                                           in: self, focused: readerFocused)
+    }
+
+    override package func accessibilityElementDidLoseFocus() {
+        super.accessibilityElementDidLoseFocus()
+        ExperienceSemanticAccessibilityElement.readerFocus(false, on: readerNode, read: isAccessibilityElement,
+                                                           in: self, focused: readerFocused)
+    }
+
+    override package func accessibilityScroll(_ direction: UIAccessibilityScrollDirection) -> Bool {
+        ExperienceSemanticAccessibilityElement.readerScroll(direction, on: readerNode, read: isAccessibilityElement,
+                                                            in: self, scroll: readerScrolled)
     }
 
     // MARK: Writes from the Experience
