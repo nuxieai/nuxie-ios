@@ -263,9 +263,15 @@ class Pool:
             if self.identity(record["ownerPid"]) != record["ownerBirth"]:
                 self.remove(path, record)
 
-    def boot(self, identifier):
+    def boot(self, identifier, tests_on_xcode_clones=False):
         with timed("bootstatus"):
             self.control(["bootstatus", identifier, "-b"])
+        # The quiet wait is for the device the tests run on. With Xcode's
+        # parallel testing they run on Xcode's clones, none on this device.
+        if tests_on_xcode_clones:
+            print("Simulator quiet wait skipped: the tests run on Xcode's clones of this device",
+                  file=sys.stderr, flush=True)
+            return
         with timed("quiet wait"):
             self.quiet(identifier)
 
@@ -304,7 +310,7 @@ class Pool:
             self.discard_failed_preparation(path, record)
             raise
 
-    def create(self, version, device_type, owner):
+    def create(self, version, device_type, owner, tests_on_xcode_clones=False):
         if type(owner) is not int or owner <= 1:
             raise ValueError("live Apple test runner identity required")
         birth = self.identity(owner)
@@ -331,7 +337,7 @@ class Pool:
                 with timed("clone"):
                     record["udid"] = self.control(["clone", seed, record["name"]])
                 self.write(path, record)
-                self.boot(record["udid"])
+                self.boot(record["udid"], tests_on_xcode_clones)
                 if self.identity(owner) != birth:
                     raise RuntimeError("Apple test runner ended during simulator preparation")
                 print("Isolated simulator ready from prepared blank device", file=sys.stderr, flush=True)
@@ -355,7 +361,10 @@ def main(operation):
     owner = int(os.environ["SIMULATOR_RUNNER_PID"])
     pool = Pool()
     if operation == "create":
-        print(pool.create(os.environ["SIMULATOR_OS_VERSION"], os.environ["SIMULATOR_DEVICE_TYPE"], owner))
+        # The runner sets 1 when its xcodebuild arguments turn on parallel
+        # testing; anything else, or nothing, waits for the device to settle.
+        clones = os.environ.get("SIMULATOR_TESTS_ON_XCODE_CLONES") == "1"
+        print(pool.create(os.environ["SIMULATOR_OS_VERSION"], os.environ["SIMULATOR_DEVICE_TYPE"], owner, clones))
     else:
         if not pool.cleanup(os.environ["SIMULATOR_UDID"], owner):
             print("Simulator cleanup deferred until its XCTest process ends", file=sys.stderr)
