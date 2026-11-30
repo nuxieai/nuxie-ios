@@ -300,6 +300,17 @@ final class IslandFieldTests: XCTestCase {
         XCTAssertTrue(undo.canUndo)
     }
 
+    /// "\u{e9}" written over "e\u{301}": canonically the same text, but one
+    /// UTF-16 code unit against two, so the field takes the write and holds
+    /// "\u{e9}" as the Experience does.
+    @MainActor
+    func test_a_write_of_equivalent_text_in_other_code_units_is_taken() throws {
+        let (field, _) = Self.field(text: "e\u{301}")
+        XCTAssertEqual(Array((field.text ?? "").utf16), Array("e\u{301}".utf16))
+        field.write("\u{e9}")
+        XCTAssertEqual(Array((field.text ?? "").utf16), Array("\u{e9}".utf16))
+    }
+
     /// "hello world" becomes "hello there" by changing only "world": the
     /// caret at 2, before the change, stays at 2.
     @MainActor
@@ -357,6 +368,27 @@ final class IslandFieldTests: XCTestCase {
         XCTAssertEqual(field.text, "にほ")
         await field.editsDelivered()
         XCTAssertEqual(Array(heard.edits.dropFirst(before)), [.change("にほ")])
+    }
+
+    /// While "e\u{301}" is marked, a write of "\u{e9}" is not the field's
+    /// own text, one UTF-16 code unit against two: it is held, and applied
+    /// when the composition ends, and none is sent for it.
+    @MainActor
+    func test_a_write_of_equivalent_text_while_marked_is_held() async throws {
+        let (field, heard) = Self.field()
+        let window = Self.window(holding: field)
+        defer { window.isHidden = true }
+        try Typing.focus(field)
+        try Typing.mark("e\u{301}", in: field)
+        await field.editsDelivered()
+        field.write("\u{e9}")
+        XCTAssertEqual(field.held.map { Array($0.utf16) }, Array("\u{e9}".utf16))
+        let before = heard.edits.count
+        Typing.commit(field)
+        XCTAssertNil(field.held)
+        XCTAssertEqual(Array((field.text ?? "").utf16), Array("\u{e9}".utf16))
+        await field.editsDelivered()
+        XCTAssertEqual(heard.edits.count, before)
     }
 
     // MARK: The keyboard per kind
