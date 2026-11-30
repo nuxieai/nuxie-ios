@@ -190,6 +190,9 @@ package final class NuxieMachineScreenViewController: UIViewController {
     private weak var loop: NuxieMachineScreenLoop?
     /// The loop's outbox, which this Screen's fields post their edits to.
     private let edits: NuxieMachineEditOutbox
+    /// The keyboard's frame, in the screen's space, as UIKit last told it,
+    /// while it is up.
+    private var keyboardEnd: CGRect?
     private let surface = NuxieMachineSurfaceView()
     private let container = UIView()
     /// The page as the person sees it: the surface, and the islands' fields
@@ -856,8 +859,9 @@ package final class NuxieMachineScreenViewController: UIViewController {
     /// after the step this frame drew: a field for each new island, the
     /// island's look and the Experience's text taken by each, and each
     /// placed where the engine drew its box ([`NuxieMachineIslandsView.place(_:)`]).
-    /// A field whose island left the frame goes. The draw calls it with the
-    /// frame's islands.
+    /// A field whose island left the frame goes, and the page follows the
+    /// focused field for the keyboard ([`followKeyboard()`]). The draw
+    /// calls it with the frame's islands.
     package func placeFields(_ reads: [NuxieMachineIslandRead]) {
         let boxes = Set(reads.map(\.island.box))
         for box in Array(fields.keys) where !boxes.contains(box) { fields[box] = nil }
@@ -875,6 +879,7 @@ package final class NuxieMachineScreenViewController: UIViewController {
             placed.append((box: box, field: field as UIView, frame: read.frame))
         }
         islands.place(placed)
+        followKeyboard()
     }
 
     /// The field over the island whose box is `box`, as the last frame
@@ -984,31 +989,45 @@ package final class NuxieMachineScreenViewController: UIViewController {
     /// page where it rests, plus 12, less the keyboard's top in the
     /// Screen's view, and never down ([`rise(of:in:keyboardTop:)`]). When
     /// the keyboard goes, or leaves the Screen's view, or no field of this
-    /// Screen has it, the page comes back to where it rests.
+    /// Screen has it, the page comes back to where it rests. The keyboard's
+    /// frame is kept while it is up, so a frame that moves the field works
+    /// the rise out again ([`followKeyboard()`]).
     @objc private func keyboardChanged(_ notification: Notification) {
         let info = notification.userInfo ?? [:]
         let duration = (info[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue ?? 0
         let curve = (info[UIResponder.keyboardAnimationCurveUserInfoKey] as? NSNumber)?.uintValue
             ?? UInt(UIView.AnimationCurve.easeInOut.rawValue)
-        var rise: CGFloat = 0
-        if notification.name != UIResponder.keyboardWillHideNotification,
-           let end = (info[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue,
-           let field = focusedField {
-            let keyboard: CGRect
-            if let screen = container.window?.windowScene?.screen {
-                keyboard = container.convert(end, from: screen.coordinateSpace)
-            } else {
-                keyboard = container.convert(end, from: nil as UIView?)
-            }
-            if keyboard.intersects(container.bounds) {
-                rise = Self.rise(of: field, in: content, keyboardTop: keyboard.minY)
-            }
-        }
-        let moved = rise == 0 ? CGAffineTransform.identity : CGAffineTransform(translationX: 0, y: -rise)
+        keyboardEnd = notification.name == UIResponder.keyboardWillHideNotification
+            ? nil : (info[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
+        let moved = keyboardRise()
         guard content.transform != moved else { return }
         UIView.animate(withDuration: duration, delay: 0,
                        options: [UIView.AnimationOptions(rawValue: curve << 16), .beginFromCurrentState],
                        animations: { self.content.transform = moved })
+    }
+
+    /// After a frame placed the fields: the keyboard has not moved, but the
+    /// focused field may have, so the page takes the rise worked out again
+    /// at once.
+    private func followKeyboard() {
+        let moved = keyboardRise()
+        if content.transform != moved { content.transform = moved }
+    }
+
+    /// Where the page stands for the keyboard as last told
+    /// ([`keyboardEnd`]) and the focused field as now placed: risen by
+    /// [`rise(of:in:keyboardTop:)`], or where it rests.
+    private func keyboardRise() -> CGAffineTransform {
+        guard let end = keyboardEnd, let field = focusedField else { return .identity }
+        let keyboard: CGRect
+        if let screen = container.window?.windowScene?.screen {
+            keyboard = container.convert(end, from: screen.coordinateSpace)
+        } else {
+            keyboard = container.convert(end, from: nil as UIView?)
+        }
+        guard keyboard.intersects(container.bounds) else { return .identity }
+        let rise = Self.rise(of: field, in: content, keyboardTop: keyboard.minY)
+        return rise == 0 ? .identity : CGAffineTransform(translationX: 0, y: -rise)
     }
 
     /// How far the page rises for the keyboard with its top at
