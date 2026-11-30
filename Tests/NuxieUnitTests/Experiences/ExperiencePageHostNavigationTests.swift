@@ -1686,8 +1686,15 @@ final class ExperiencePageHostNavigationTests: JourneyTestCase {
     }
 
     func testACloseDuringAMoveLongerThanTheNativeLimitLetsTheMoveLand() async throws {
-        try await withCoordinator { coordinator, controller, probe, _ in
-            coordinator.retirementTimeoutNanoseconds = 100_000_000
+        // The native limit is the move's own authored length. Withheld, the
+        // move runs to its watchdog, which is longer, so the move outlasts
+        // the limit by the plan's own numbers, and the native work around it
+        // has the whole limit to itself.
+        let payload = try await hostedLiveMovePayload()
+        let move = try XCTUnwrap(payload.renderPlan.transitions.first { $0.id == "t1" })
+        let limit = UInt64(move.durationMs) * 1_000_000
+        try await withCoordinator(payload: payload) { coordinator, controller, probe, _ in
+            coordinator.retirementTimeoutNanoseconds = limit
             var withheld = false
             controller.onPageStep = { [weak controller] _ in
                 guard let controller, controller.lifecyclePhase == .exiting, !withheld else { return }
@@ -1711,7 +1718,8 @@ final class ExperiencePageHostNavigationTests: JourneyTestCase {
             let started = Date()
             await coordinator.exitActiveScreenForTeardown(reason: nil)
             await fulfillment(of: [forward], timeout: 5)
-            XCTAssertGreaterThan(Date().timeIntervalSince(started), 0.2, "The step and the close's exit outlast the native limit")
+            XCTAssertGreaterThan(Date().timeIntervalSince(started), Double(limit) / 1_000_000_000,
+                                 "The step and the close's exit outlast the native limit")
             XCTAssertEqual(result, .navigated, "A step under way lands; nothing is undone halfway")
             XCTAssertEqual(probe.lifecycle, ["hidden:A", "active:B", "hidden:B"])
             coordinator.retirementTimeoutNanoseconds = ExperienceRuntimeRetirement.timeoutNanoseconds
