@@ -184,18 +184,21 @@ package final class NuxieMachineIslandsView: UIView, UIGestureRecognizerDelegate
     /// pointer was never taken by a scroll,
     ///
     /// - where [`focusTarget(at:)`] finds a field at its point now, that
-    ///   field is focused there ([`NuxieMachineIslandField.focus(at:)`]):
-    ///   the focus moves to it from another field in one step, so the
-    ///   keyboard stays up;
+    ///   field is focused there ([`NuxieMachineIslandField.focus(at:)`]),
+    ///   if its presentation's fields may take the focus, as the frame read
+    ///   them ([`NuxieMachineIslandField.canBecomeFirstResponder`]): the
+    ///   focus moves to it from another field in one step, so the keyboard
+    ///   stays up;
     /// - where it finds none, the field of these islands that is focused,
     ///   if one is, resigns, and the keyboard goes: a tap on empty page, on
     ///   text, or on a control, which the engine has pressed in this frame.
     ///
     /// That read answers a field hidden, disabled, gone or covered since
-    /// the tap. A frame that placed nothing (not drawn, or not presented),
-    /// or whose touches the page did not take (a step played inside it),
-    /// focuses and blurs nothing, and no tap is kept for a later frame: the
-    /// person taps again. A press a scroll took is no tap, so a drag from
+    /// the tap, and a page whose step began in the frame. A frame that
+    /// placed nothing (not drawn, or not presented), or whose touches the
+    /// page did not take (a step played inside it), focuses and blurs
+    /// nothing, and no tap is kept for a later frame: the person taps
+    /// again. A press a scroll took is no tap, so a drag from
     /// off the field keeps its editing. The engine is told nothing of the
     /// blur: what was typed has reached it edit by edit, marked text
     /// included.

@@ -242,24 +242,49 @@ package enum NuxieMachineControlEvent: Equatable, Sendable {
     case submit
 }
 
+/// Whether a presentation's fields may hold the keyboard's focus, as a
+/// frame leaves it: the edge's one answer ([`NuxieMachineEdge.focus(of:in:)`]),
+/// carried on each island's read. Every way a field takes the focus, and
+/// the one way a frame takes it away, read it
+/// ([`NuxieMachineIslandField.canBecomeFirstResponder`],
+/// [`NuxieMachineIslandField.take(_:)`]).
+package enum NuxieMachineFieldFocus: Equatable, Sendable {
+    /// The fields may take the focus and keep it: the session shows the
+    /// presentation, and its page is at rest.
+    case open
+    /// The fields keep a focus one of them has and take none: the session
+    /// shows the presentation, and a step plays inside its page, so a page
+    /// mid-step focuses nothing.
+    case kept
+    /// The fields hold no focus: the session no longer shows the
+    /// presentation, a row popped from its page, which leaves it. The one
+    /// that has the focus gives it up, and the keyboard goes, on the first
+    /// frame that reads this, the first frame of the row's leaving.
+    case ended
+}
+
 /// One island of a presentation, read after its last step in a frame: the
-/// presentation it belongs to, the `input` it is, where its box sits and the
-/// clips over it, its field's look, and the field's text and its
-/// placeholder's.
+/// presentation it belongs to, whether that presentation's fields may hold
+/// the focus, the `input` it is, where its box sits and the clips over it,
+/// its field's look, and the field's text and its placeholder's.
 package struct NuxieMachineIslandRead: Equatable, Sendable {
     /// The presentation the island belongs to: the native page's bottom
     /// entry, or a row drawn inside the page. Its field's edits go to it
     /// ([`NuxieMachineEdge.control`]).
     package let shown: NuxieMachineShown
+    /// Whether the fields of `shown` may hold the focus after this frame
+    /// ([`NuxieMachineEdge.focus(of:in:)`]).
+    package let focus: NuxieMachineFieldFocus
     package let island: NuxieMachineIsland
     package let frame: NuxieNativeIslandFrame
     package let look: NuxieNativeTextFieldLook
     package let text: String
     package let placeholder: String?
 
-    package init(shown: NuxieMachineShown, island: NuxieMachineIsland, frame: NuxieNativeIslandFrame,
-                 look: NuxieNativeTextFieldLook, text: String, placeholder: String?) {
+    package init(shown: NuxieMachineShown, focus: NuxieMachineFieldFocus, island: NuxieMachineIsland,
+                 frame: NuxieNativeIslandFrame, look: NuxieNativeTextFieldLook, text: String, placeholder: String?) {
         self.shown = shown
+        self.focus = focus
         self.island = island
         self.frame = frame
         self.look = look
@@ -527,8 +552,9 @@ package struct NuxieMachineFrame: Equatable, Sendable {
     /// step in this frame, so they match what is drawn: the islands of
     /// every presentation the page draws, bottom first (its bottom entry,
     /// its rows, then the rows still leaving it), each naming the
-    /// presentation it belongs to, where it sits, the clips over it, its
-    /// look and its text. A password's text is here too, so nothing logs a
+    /// presentation it belongs to and whether that presentation's fields
+    /// may hold the focus, where it sits, the clips over it, its look and
+    /// its text. A password's text is here too, so nothing logs a
     /// frame's islands.
     package let islands: [NuxieMachineShown: [NuxieMachineIslandRead]]
     /// The native pages, by their bottom entries, inside which a step still
@@ -1579,6 +1605,28 @@ package actor NuxieMachineEdge {
         screens.contains { $0.presented.shown == page && $0.step != nil }
     }
 
+    /// Whether the fields of the presentation `shown`, drawn in the native
+    /// page `page`, may hold the keyboard's focus: the one owner of that
+    /// answer, read with every frame's islands ([`NuxieMachineIslandRead.focus`]).
+    ///
+    /// - A presentation the session no longer shows, a row popped from its
+    ///   page, holds none ([`NuxieMachineFieldFocus.ended`]), whatever
+    ///   popped it: a tap, Back, a task, the server. It takes no edit
+    ///   either ([`takesEdits`]), so a field that holds the focus can
+    ///   always deliver its edits.
+    /// - While a step plays inside the page, a row arriving or leaving, its
+    ///   presentations' fields keep a focus they have and take none
+    ///   ([`NuxieMachineFieldFocus.kept`]): a page mid-step focuses nothing.
+    /// - Otherwise they may take it and keep it ([`NuxieMachineFieldFocus.open`]).
+    ///
+    /// Read after the frame's steps and the rows they left, so a row popped
+    /// before the frame, or in it, answers `ended` in the frame whose step
+    /// begins its leaving.
+    private func focus(of shown: NuxieMachineShown, in page: NuxieMachineShown) -> NuxieMachineFieldFocus {
+        guard takesEdits(shown) else { return .ended }
+        return stepping(page) ? .kept : .open
+    }
+
     /// What the session shows now, bottom first: empty once a fault has
     /// stopped the edge, since nothing outlives a fault.
     private func showing() -> [NuxieMachinePresented] {
@@ -1897,7 +1945,9 @@ package actor NuxieMachineEdge {
     /// the session no longer shows has none, and so has a row the session
     /// no longer knows. A row asleep beneath another reads as the session
     /// gives it, not visible, and a leaving row keeps its islands until it
-    /// has left. None, with the edge stopped, when a read fails.
+    /// has left, for drawing only. Each read carries whether the fields of
+    /// `shown` may hold the focus ([`focus(of:in:)`]). None, with the edge
+    /// stopped, when a read fails.
     private func readIslands(of shown: NuxieMachineShown, in page: NuxieMachineShown, on player: NuxieNativeRuntime,
                              now: Int64, _ delivery: inout Delivery) async -> [NuxieMachineIslandRead]? {
         if shown == page {
@@ -1919,6 +1969,7 @@ package actor NuxieMachineEdge {
             let looks = try await player.textFields(held.map {
                 NuxieNativeTextFieldObjects(field: $0.field, placeholder: $0.placeholder)
             })
+            let fieldFocus = focus(of: shown, in: page)
             var read: [NuxieMachineIslandRead] = []
             for (index, island) in held.enumerated() {
                 let text = try await player.sceneText(island.field)
@@ -1928,8 +1979,9 @@ package actor NuxieMachineEdge {
                 } else {
                     placeholder = nil
                 }
-                read.append(NuxieMachineIslandRead(shown: shown, island: island, frame: frames[index],
-                                                   look: looks[index], text: text, placeholder: placeholder))
+                read.append(NuxieMachineIslandRead(shown: shown, focus: fieldFocus, island: island,
+                                                   frame: frames[index], look: looks[index], text: text,
+                                                   placeholder: placeholder))
             }
             return read
         } catch {
