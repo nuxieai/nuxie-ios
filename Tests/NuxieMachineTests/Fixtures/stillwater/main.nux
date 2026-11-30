@@ -1,4 +1,4 @@
-use products, purchase, restore, store, owns, Purchase, PurchaseStatus from "nuxie/store"
+use product, purchase, restore, Purchase, PurchaseStatus from "nuxie/store"
 use customer, access, track from "nuxie/person"
 use assigned, exposed from "nuxie/experiments"
 use goal from "nuxie/goals"
@@ -14,13 +14,17 @@ routes nav
 
 event client onboarding_completed()
 
+shape Customer
+  plan: string?
+
 component Stillwater
   enum Headline calm sleep
 
-  derive catalog = products(Plan,
-    annual       = store(ios="stillwater.pro.yearly",       android="pro:yearly"),
-    monthly      = store(ios="stillwater.pro.monthly",      android="pro:monthly"),
-    annual_offer = store(ios="stillwater.pro.yearly.offer", android="pro:yearly-offer"))
+  resource who: Customer = customer()
+  resource pro = access("pro")
+  resource annual_product = product(ios="stillwater.pro.yearly", android="pro:yearly")
+  resource monthly_product = product(ios="stillwater.pro.monthly", android="pro:monthly")
+  resource offer_product = product(ios="stillwater.pro.yearly.offer", android="pro:yearly-offer")
 
   state plan = annual  persist
   state offer_due = false
@@ -37,18 +41,24 @@ component Stillwater
       calm -> "Ten quiet minutes,\nevery day."
       sleep -> "Fall asleep\nin ten minutes."
 
-  derive yearly = Choice(plan=annual, name="Yearly", product=catalog[annual])
-  derive monthly_choice = Choice(plan=monthly, name="Monthly", product=catalog[monthly])
-  derive offer_choice = Choice(plan=annual_offer, name="Tonight only", product=catalog[annual_offer])
+  derive chosen =
+    match plan
+      annual -> annual_product
+      monthly -> monthly_product
+      annual_offer -> offer_product
+
+  derive yearly = Choice(plan=annual, name="Yearly", product=annual_product)
+  derive monthly_choice = Choice(plan=monthly, name="Monthly", product=monthly_product)
+  derive offer_choice = Choice(plan=annual_offer, name="Tonight only", product=offer_product)
   derive offered = (if offer_live then [offer_choice, yearly, monthly_choice] else [yearly, monthly_choice])
 
   on onboarding_completed
     once(start)
 
   action start
-    if customer.plan == "free" and not (access.pro ?? false)
+    if who.plan == "free" and not pro
       goal("purchased", event="$purchase_completed", within=14d)
-      if owns[annual] or owns[monthly]
+      if annual_product.owned or monthly_product.owned
         nav = push(nav, path("thanks"))
       else
         exposed("headline")
@@ -60,10 +70,10 @@ component Stillwater
 
   action buy
     purchase_failed = false
-    send bought = purchase(catalog[plan])
+    send bought = purchase(chosen)
 
   action buy_offer
-    send bought = purchase(catalog[annual_offer])
+    send bought = purchase(offer_product)
 
   action restore_purchases
     send bought = restore()
@@ -144,7 +154,7 @@ component Stillwater
         case paywall
           Paywall(headline=headline_text, plans=offered, selected=plan, busy=pending(bought), failed=purchase_failed, select=choose, buy=buy, restore=restore_purchases, close=close)  presentation=sheet swipe="close"
         case offer
-          Offer(product=catalog[annual_offer], busy=pending(bought), buy=buy_offer, close=decline)  presentation=sheet swipe="close"
+          Offer(product=offer_product, busy=pending(bought), buy=buy_offer, close=decline)  presentation=sheet swipe="close"
         case thanks
           Thanks(close=finish)  presentation=sheet swipe="close"
         case done
