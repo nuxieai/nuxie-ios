@@ -33,12 +33,14 @@ final class GalleryTodayUITests: XCTestCase {
     /// line under the heart as `note` says.
     ///
     /// The close comes before the day line here, though the page writes the
-    /// day line first: the snapshot appears to order a container's
-    /// elements by position, top edge first, and the close button, 44
-    /// points tall, has its top above the shorter day line's top. The order
-    /// a screen reader walks, the page's source order, is proved by the
-    /// hosted check
-    /// `TodayEdgeTests.testAScreenReaderWalksThePageInItsSourceOrder`.
+    /// day line first. The snapshot and the Screen's own list of elements,
+    /// the one a screen reader walks, agree on this order: the SDK orders
+    /// siblings by the index the engine hands it, and the bar's two come
+    /// with the close first. It is a known fault, tracked by UNIV-7562, not
+    /// what the page says, and when it is fixed these two lines swap back
+    /// to the written order. The hosted check
+    /// `TodayEdgeTests.testAScreenReaderWalksThePageInItsSourceOrder` holds
+    /// the written order as its oracle.
     private static func reading(note: String) -> [String] {
         [
             "button \"Close\"",
