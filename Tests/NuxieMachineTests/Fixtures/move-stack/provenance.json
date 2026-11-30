@@ -1,0 +1,24 @@
+{
+  "note": "Scenarios (b) and (c) of the motion plan for the Nux machine suite's move rows drawn inside a page, a plan picker into checkout. Adapted from nuxie-dev's MOVED_PAGES (nux-scene-driver tests/headless.rs) and moved() (nux-machine-capi tests/driver.rs), restyled as one product. plans, the first page, a cover, holds the progress bar Progress as progress at its top and the Yearly card as card, rounded and low on the page. checkout, a move row inside the cover's page, holds the same Progress and a square header as card, so Continue flies the card into the header while the bar holds still, and its Back flies it home. questions, a move row that names no id plans names, plays the plain fade. Redeem a code shows checkout and code in one tap. code names card, and a promo line discount that checkout names too, whose height is a state that is 0, so the engine refuses the step between checkout and code at take-off, both ways; its Apply goes back and its Cancel goes back to plans, taking code and checkout at once. checkout's Start free trial replaces it with confirmed, which names card, and whose Start listening ends the Experience. The event onboarding_completed opens plans. Written for this suite. Checked with nux check at nuxieDevCommit: the program compiles, and its 6 tests pass. The plan is the two program files; main.test.nux holds the folder's tests and is copied for provenance only, never handed to the session or compiled on the device.",
+  "plan": {
+    "root": "main",
+    "app": "app",
+    "experience": "move-stack",
+    "version": 1
+  },
+  "nuxieDevCommit": "a602b05238a",
+  "files": {
+    "main.nux": {
+      "sha256": "7a04e757ee2c0f03358d352657ae9ff0f5c126b26fc343ef942e1303fb73a8f1",
+      "sizeBytes": 1269
+    },
+    "main.test.nux": {
+      "sha256": "e963c284aa8642a69e195e019f667077519984b85997aea1f34561e2b496ab0b",
+      "sizeBytes": 1093
+    },
+    "pages.nux": {
+      "sha256": "66399a16b87b9c8b84ca0dda7f421e5b2f64b71600661c023b420e8bf51190b4",
+      "sizeBytes": 4092
+    }
+  }
+}

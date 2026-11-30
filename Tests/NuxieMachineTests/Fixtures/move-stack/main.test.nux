@@ -1,0 +1,46 @@
+test "the yearly card flies into checkout, and back takes it home"
+  event onboarding_completed
+  expect route plans
+  tap "continue"
+  expect route checkout
+  tap "back"
+  expect route plans
+
+test "questions arrive over plans and leave by their own button"
+  event onboarding_completed
+  tap "questions"
+  expect route questions
+  tap "leave"
+  expect route plans
+
+test "starting the trial puts the confirmation in checkout's place"
+  event onboarding_completed
+  tap "continue"
+  tap "start"
+  expect route confirmed
+  tap "done"
+  expect route none
+  expect ended
+
+test "redeeming a code shows checkout and the code page in one tap"
+  event onboarding_completed
+  tap "redeem"
+  expect route code
+  tap "apply"
+  expect route checkout
+  tap "back"
+  expect route plans
+
+test "cancel takes the code page and checkout away at once"
+  event onboarding_completed
+  tap "redeem"
+  tap "cancel"
+  expect route plans
+
+test "a promo code added from checkout goes back to checkout"
+  event onboarding_completed
+  tap "continue"
+  tap "code"
+  expect route code
+  tap "apply"
+  expect route checkout
