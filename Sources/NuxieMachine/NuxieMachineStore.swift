@@ -3,13 +3,20 @@ import Foundation
 
 /// Where the edge performs the machine's `call` rows that a store answers.
 package protocol NuxieMachineStore: Sendable {
-    /// Perform `call` and give its reply: the fields of its declaration's
-    /// answer type, or the failure the store met before it could answer,
-    /// with its code, reason and message. A call the store cannot perform
-    /// throws, and the edge faults. The edge runs this in a task of its own
-    /// and never waits for it inside a delivery; the reply is delivered at
-    /// the next frame after it arrives.
-    func perform(_ call: NuxieMachineCall) async throws -> NuxieMachineReply
+    /// Take `call` and give the work that answers it: the fields of its
+    /// declaration's answer type, or the failure the store met before it
+    /// could answer, with its code, reason and message. A call the store
+    /// cannot perform throws from that work, and the edge faults.
+    ///
+    /// This is the lane's rule ([`NuxieMachineLane.post(_:)`]): a call takes
+    /// its place synchronously, here, never from a task the store starts.
+    /// The edge calls this on its actor, one call at a time, in the order of
+    /// a delivery's rows, so inside this synchronous part a store fixes its
+    /// order and records the ask. It must not block or do the work here:
+    /// the work goes in the returned task, which the edge awaits beside the
+    /// others it has taken, never inside a delivery. The reply is delivered
+    /// at the next frame after it arrives.
+    func perform(_ call: NuxieMachineCall) -> Task<NuxieMachineReply, any Error>
 }
 
 /// A call no store here can perform.
@@ -83,19 +90,24 @@ package final class NuxieMachineStandInStore: NuxieMachineStore, @unchecked Send
 
     package init() {}
 
-    package func perform(_ call: NuxieMachineCall) async throws -> NuxieMachineReply {
+    /// The order is fixed here, synchronously: each `product` ask takes the
+    /// next product under the lock as the edge hands it over, before any
+    /// task runs.
+    package func perform(_ call: NuxieMachineCall) -> Task<NuxieMachineReply, any Error> {
+        let reply: Result<NuxieMachineReply, any Error>
         switch call.externName {
         case "purchase", "restore":
-            return .purchase(.failed)
+            reply = .success(.purchase(.failed))
         case "product":
             let ask = lock.withLock { () -> Int in
                 defer { productAsks += 1 }
                 return productAsks
             }
-            return Self.products[ask % Self.products.count].reply
+            reply = .success(Self.products[ask % Self.products.count].reply)
         default:
-            throw NuxieMachineStoreFault.unknownExtern(call.externName)
+            reply = .failure(NuxieMachineStoreFault.unknownExtern(call.externName))
         }
+        return Task { try reply.get() }
     }
 }
 #endif

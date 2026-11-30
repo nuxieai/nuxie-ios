@@ -43,7 +43,7 @@ final class StandInStoreTests: XCTestCase {
         let store = NuxieMachineStandInStore()
         var answers: [NuxieMachineReply] = []
         for counter in 1...4 {
-            answers.append(try await store.perform(Self.call("product", counter: UInt64(counter))))
+            answers.append(try await store.perform(Self.call("product", counter: UInt64(counter))).value)
         }
         XCTAssertEqual(answers, (parent + [parent[0]]).map { .answer($0) })
     }
@@ -52,13 +52,13 @@ final class StandInStoreTests: XCTestCase {
     /// fault, a product ask between them changing neither.
     func testTheStandInStillFailsAPurchaseAndRefusesAnyOtherName() async throws {
         let store = NuxieMachineStandInStore()
-        _ = try await store.perform(Self.call("product", counter: 1))
-        let purchase = try await store.perform(Self.call("purchase", counter: 2))
+        _ = try await store.perform(Self.call("product", counter: 1)).value
+        let purchase = try await store.perform(Self.call("purchase", counter: 2)).value
         XCTAssertEqual(purchase, .purchase(.failed))
-        let restore = try await store.perform(Self.call("restore", counter: 3))
+        let restore = try await store.perform(Self.call("restore", counter: 3)).value
         XCTAssertEqual(restore, .purchase(.failed))
         do {
-            _ = try await store.perform(Self.call("products", counter: 4))
+            _ = try await store.perform(Self.call("products", counter: 4)).value
             XCTFail("the stand-in performed products")
         } catch let fault as NuxieMachineStoreFault {
             XCTAssertEqual(fault, .unknownExtern("products"))

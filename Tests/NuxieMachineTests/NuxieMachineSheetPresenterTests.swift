@@ -1526,8 +1526,8 @@ private final class CancelledBytes: NuxieMachineByteSource, @unchecked Sendable 
 private final class ProbeStore: NuxieMachineStore {
     private let standIn = NuxieMachineStandInStore()
 
-    func perform(_ call: NuxieMachineCall) async throws -> NuxieMachineReply {
-        try await standIn.perform(call)
+    func perform(_ call: NuxieMachineCall) -> Task<NuxieMachineReply, any Error> {
+        standIn.perform(call)
     }
 }
 #endif

@@ -550,8 +550,9 @@ package final class NuxieMachineFrameAsks: @unchecked Sendable {
 ///    turn begins; requests that arrive meanwhile wait in arrival order.
 ///    The session reads and [`close`] take a turn too, so they never see a
 ///    delivery half applied.
-/// 2. A delivery never waits on the store. A `call` row starts the store's
-///    work in a task of its own and the delivery goes on. When the store
+/// 2. A delivery never waits on the store. A `call` row hands the call to
+///    the store at once, in row order, and the store's work runs in a task
+///    of its own while the delivery goes on. When the store
 ///    answers, the answer waits in the edge's mailbox
 ///    ([`arrived`], which applies nothing, tells the owner nothing and asks
 ///    the host for the frame that will deliver it). Each frame's
@@ -1967,9 +1968,9 @@ package actor NuxieMachineEdge {
         if let after { fail(after, &delivery) }
     }
 
-    /// A `call` row: the store's work starts in a task of its own, and the
-    /// delivery goes on. Its answer arrives later ([`arrived`]) and is
-    /// delivered at a frame's turn.
+    /// A `call` row: the store takes the call at once, in row order, its
+    /// work runs in a task of its own, and the delivery goes on. Its answer
+    /// arrives later ([`arrived`]) and is delivered at a frame's turn.
     ///
     /// A call that runs on the server is made at once, and this edge has no
     /// connection to a server, so it is answered at once with the `offline`
@@ -1985,14 +1986,18 @@ package actor NuxieMachineEdge {
             }
             return
         }
-        let store = store
+        // The store takes the call here, on the actor, as the delivery's rows
+        // come, so it sees a delivery's calls in their rows' order; its work
+        // runs in the task it gives back, beside the others' (the store's
+        // `perform`).
+        let work = store.perform(call)
         // The task holds the edge weakly: an edge let go of takes no answer.
         // It is recorded before this method returns, and its answer needs
         // the actor, so the answer cannot arrive before it is recorded.
         working[call.id] = Task { [weak self] in
             let reply: Result<NuxieMachineReply, any Error>
             do {
-                reply = .success(try await store.perform(call))
+                reply = .success(try await work.value)
             } catch {
                 reply = .failure(error)
             }
