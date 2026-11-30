@@ -416,31 +416,31 @@ final class NuxieMachineSheetStateTests: XCTestCase {
         XCTAssertEqual(state.record, .ended)
     }
 
-    /// A row that says `move` is not presented: it is a fault, alone or
-    /// over a sheet, and what is up goes.
-    func testMoveStillFaults() {
+    /// A first entry that says `move` has no page beneath it, so it is its
+    /// own native page and arrives as a cover, as a first `fade` does; the
+    /// record stays open.
+    ///
+    /// Oracle: the header's ROWS INSIDE A PAGE: a first entry that says
+    /// `move` has no page beneath and arrives as a cover.
+    func testAFirstEntryThatSaysMoveIsPresentedAsACover() {
         var state = State()
         _ = state.handle(.started)
         let alone = NuxieMachinePresented(shown: paywall.shown, route: "paywall", presentation: .move)
-        let effects = state.handle(shows([alone]))
-        guard case .faulted(let fault) = state.record else { return XCTFail("\(state.record)") }
-        XCTAssertEqual(fault.code, "edge.unsupported-presentation")
-        XCTAssertEqual(effects, [.schedule(nil), .stop(fault), .release])
-
-        var over = sheetUp()
-        let above = NuxieMachinePresented(shown: offer.shown, route: "offer", presentation: .move)
-        let overEffects = over.handle(shows([paywall, above]))
-        guard case .faulted(let second) = over.record else { return XCTFail("\(over.record)") }
-        XCTAssertEqual(second.code, "edge.unsupported-presentation")
-        XCTAssertEqual(overEffects, [.schedule(nil), .stop(second), .dismiss(paywall.shown)])
+        XCTAssertEqual(state.handle(shows([alone])), [.present([alone], over: nil)])
+        XCTAssertEqual(state.handle(.presented(alone.shown)), [])
+        XCTAssertEqual(state.segments, [State.Segment(pages: [alone], phase: .up)])
+        XCTAssertEqual(state.record, .open(wakeAt: nil))
     }
 
-    /// A `fade` or `none` row drawn inside the page beneath it is that
-    /// page's row, not a native presentation: it starts no segment, adds no
-    /// page to the segment it is drawn in, and opens no view controller.
-    /// Its arrival and its leaving change nothing UIKit holds.
+    /// A `fade`, `none` or `move` row drawn inside the page beneath it is
+    /// that page's row, not a native presentation: it starts no segment,
+    /// adds no page to the segment it is drawn in, and opens no view
+    /// controller. Its arrival and its leaving change nothing UIKit holds.
+    ///
+    /// Oracle: the header's ROWS INSIDE A PAGE: a presentation that says
+    /// `fade`, `none` or `move` is drawn inside the native page beneath it.
     func testARowDrawnInsideAPageIsNoSegmentAndNoPage() {
-        for how in [NuxieMachinePresentation.fade, .none] {
+        for how in [NuxieMachinePresentation.fade, .none, .move] {
             var state = sheetUp()
             let row = NuxieMachinePresented(shown: offer.shown, route: "offer", presentation: how, page: paywall.shown)
             XCTAssertEqual(state.handle(shows([paywall, row])), [], "\(how)")
