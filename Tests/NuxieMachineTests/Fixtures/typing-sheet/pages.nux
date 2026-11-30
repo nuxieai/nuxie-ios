@@ -5,6 +5,7 @@ component Home
     write_x: action
     offer: action
     cover: action
+    long: action
 
   view
     column width=100% height=100% padding="120 0 0 20" gap=12 align-items=flex-start background-color=#0d1214
@@ -16,6 +17,8 @@ component Home
         text "Offer" color=#eef3f1 font-size=16
       button padding=12 background-color=#232c30 press=cover id="cover"
         text "Cover" color=#eef3f1 font-size=16
+      button padding=12 background-color=#232c30 press=long id="long"
+        text "Long" color=#eef3f1 font-size=16
 
 component Plans
   props
@@ -40,3 +43,17 @@ component Over
       text "Over" color=#eef3f1 font-size=24 id="title"
       button padding=12 background-color=#232c30 press=close id="close"
         text "Close" color=#eef3f1 font-size=16
+
+component Long
+  props
+    note: string
+    renote: action(string)
+    close: action
+
+  view
+    scroll width=100% height=100% background-color=#0d1214 id="page"
+      column padding=24 align-items=flex-start
+        input id="note" value=note change=renote label="Note" width=280 height=44 flex-shrink=0 padding=12 color=#eef3f1 background-color=#232c30
+        button flex-shrink=0 padding=12 background-color=#232c30 press=close id="close"
+          text "Close" color=#eef3f1 font-size=16
+        column height=900 flex-shrink=0

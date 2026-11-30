@@ -89,11 +89,13 @@ import UIKit
 /// `--nuxie-machine-typing-sheet` plays the machine suite's `typing-sheet`
 /// in its place ([`NuxieMachineTypingSheetFixture`]): "Finish onboarding"
 /// opens its `home` cover, which holds the "Name" field, the name as text
-/// under it, and "Write x", "Offer" and "Cover". "Offer" opens the `plans`
-/// sheet, resting at 320 points, medium and large, with the "Code" field
-/// at its top and the "Low" field reaching past its edge at 320 points.
-/// "Cover" opens the `over` cover, whose "Close" goes back. Each field is a
-/// platform text field the screen reader finds by its label.
+/// under it, and "Write x", "Offer", "Cover" and "Long". "Offer" opens the
+/// `plans` sheet, resting at 320 points, medium and large, with the "Code"
+/// field at its top and the "Low" field reaching past its edge at 320
+/// points. "Cover" opens the `over` cover, whose "Close" goes back. "Long"
+/// opens the `long` sheet, medium and large, a `scroll` holding the "Note"
+/// field at its top over 900 points of page. Each field is a platform text
+/// field the screen reader finds by its label.
 ///
 /// `--nuxie-machine-fade-stack` plays the machine suite's `fade-stack` in
 /// its place: "Finish onboarding" opens its `welcome` cover; "Continue"

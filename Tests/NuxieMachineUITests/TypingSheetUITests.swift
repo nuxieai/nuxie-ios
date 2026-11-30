@@ -20,7 +20,11 @@ import XCTest
 /// - a write to a field's value while the Japanese keyboard composes in it
 ///   waits for the composition to end, and then wins (Q2);
 /// - the "Low" field reaches past the sheet's edge at 320 points, and is
-///   cut there (A14).
+///   cut there (A14);
+/// - `long` is a sheet at medium and large holding a `scroll`, with the
+///   "Note" field at its top: a drag that starts on the field scrolls the
+///   page and does not focus it, and a press that barely moves focuses it
+///   (UNIV-7490).
 ///
 /// Where the sheet is, and the detent UIKit has it at, come from the
 /// host's `nuxie-machine-segment` line. The detent says which height the
@@ -178,10 +182,9 @@ final class TypingSheetUITests: XCTestCase {
         // round, whose children keep their size (`flex-shrink=0`): they add
         // up to 44 + 244 + 60 + 43.09 = 391.09 points, more than the page
         // has, and the page is as tall as the sheet. Code's box is at (24,
-        // 24), 280 by 44 with 12 of padding all round, so the field, which
-        // fills the box's content, is at (36, 36), 256 by 20. Low's box
-        // follows the 244 of space at y 312, 280 by 60, so its field is at
-        // (36, 324), 256 by 36, and ends at 360, past the page's 354 (320
+        // 24), 280 by 44, and the field is placed on the whole box. Low's
+        // box follows the 244 of space at y 312, 280 by 60, so its field is
+        // at (24, 312), 280 by 60, and ends at 372, past the page's 354 (320
         // and the 34 of the home indicator).
         // The page fills the sheet and is drawn into the sheet's frame from
         // its bounds, so each of those is scaled by the frame's width over
@@ -189,14 +192,14 @@ final class TypingSheetUITests: XCTestCase {
         // sheet at 320 floats: its page is drawn 8 points in at 374/390 =
         // 0.95897, so the sheet's frame is 374 by 354 × 0.95897 = 339.48,
         // at (8, 496.52), ending at 836. In the window Code is then at
-        // (42.52, 531.05), 245.50 by 19.18, and Low at (42.52, 807.23),
-        // 245.50 by 34.52, ending at 841.75. Before iOS 27 the scale is 1
+        // (31.02, 519.54), 268.51 by 42.19, and Low at (31.02, 795.72),
+        // 268.51 by 57.54, ending at 853.26. Before iOS 27 the scale is 1
         // and the origin (0, ...). Where each field is comes from the host,
         // which reads UIKit's frame for the field itself.
         let bounds = try surfaceBounds(app)
         let scale = sheet.width / bounds.width
-        let box = CGRect(x: sheet.minX + 36 * scale, y: sheet.minY + 36 * scale, width: 256 * scale,
-                         height: 20 * scale)
+        let box = CGRect(x: sheet.minX + 24 * scale, y: sheet.minY + 24 * scale, width: 280 * scale,
+                         height: 44 * scale)
         let code = try fieldFrame("Code", app)
         let placed = "Code is at \(code), not on its box at \(box), in the sheet \(sheet) drawn from \(bounds)"
         XCTAssertEqual(code.minX, box.minX, accuracy: 0.5, placed)
@@ -211,15 +214,78 @@ final class TypingSheetUITests: XCTestCase {
         XCTAssertGreaterThan(field.maxY, sheet.maxY, "Low does not reach past the sheet's edge: \(field) in \(sheet)")
         keep("a14-1-cut", app)
 
-        // Two points into the field from its top, which is inside the
-        // sheet: on iOS 27, y 809.2, above the home indicator's band, which
-        // starts at 810 (844 less its 34).
+        // Two points into the field from its top, in its padding, which is
+        // inside the sheet: on iOS 27, y 797.72, above the home indicator's
+        // band, which starts at 810 (844 less its 34). The tap reaches the
+        // surface, whose tap focuses the field.
         let at = CGPoint(x: field.midX, y: field.minY + 2)
         app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: at.x, dy: at.y)).tap()
         waitUntil("a tap at \(at) on Low's part inside the sheet \(sheet) did not focus it") { self.isFocused(low) }
         waitForKeyboard(app)
         XCTAssertFalse(isFocused(app.textFields["Code"]), "the tap focused Code")
         keep("a14-2-focused", app)
+    }
+
+    /// UNIV-7490. A quick drag of 30 points up that starts on "Note", in
+    /// the `long` sheet's `scroll`, scrolls the page and does not focus
+    /// the field. It is well inside UIKit's own tap, which allows 45 points
+    /// and 0.75 seconds, so only the engine's word that its scroll took the
+    /// touch keeps the field from focusing.
+    ///
+    /// By hand: the engine's scroll starts once the press has moved more
+    /// than 10 points of the page, and the page then follows the finger,
+    /// carrying on after the flick. The finger moves 30 window points, which
+    /// is 30 / s page points on a sheet drawn at scale s, so the page moves
+    /// up at least 30 / s - 10 page points, at least 30 - 10 s window
+    /// points. The sheet stays at medium: a drag up over a `scroll` stays
+    /// with the page.
+    func testADragFromAFieldInAScrollScrollsThePageAndDoesNotFocusIt() throws {
+        let app = try launch()
+        let sheet = try openLong(app)
+        let scale = sheet.width / (try surfaceBounds(app).width)
+        let note = app.textFields["Note"]
+        let before = try fieldFrame("Note", app)
+        let from = CGPoint(x: before.midX, y: before.midY)
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        origin.withOffset(CGVector(dx: from.x, dy: from.y))
+            .press(forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: from.x, dy: from.y - 30)),
+                   withVelocity: .fast, thenHoldForDuration: 0)
+        Thread.sleep(forTimeInterval: 1.5)
+        let after = try settledFieldFrame("Note", app)
+        keep("7490-1-dragged", app)
+        XCTAssertLessThanOrEqual(after.minY, before.minY - (30 - 10 * scale) + 0.5,
+                                 "the page did not scroll: Note was at \(before) and is at \(after), scale \(scale)")
+        XCTAssertFalse(isFocused(note), "the drag focused Note")
+        XCTAssertFalse(app.keyboards.firstMatch.exists, "the drag brought the keyboard up")
+        XCTAssertEqual(try detent(app).identifier, Self.medium, "the drag moved the sheet")
+    }
+
+    /// UNIV-7490. A press on "Note" that moves 3 points, less than the
+    /// engine's scroll needs, is a tap: Note takes the focus and the
+    /// keyboard comes up, and the page does not scroll. Focus raises the
+    /// sheet to large, so the page is compared in its own points: Note's
+    /// top less the sheet's top, over the sheet's scale, is the same before
+    /// and after (24, the page's padding, when nothing scrolled).
+    func testAPressThatBarelyMovesOnAFieldInAScrollFocusesIt() throws {
+        let app = try launch()
+        let sheet = try openLong(app)
+        let note = app.textFields["Note"]
+        let before = try fieldFrame("Note", app)
+        let pageBefore = (before.minY - sheet.minY) / (sheet.width / (try surfaceBounds(app).width))
+        let from = CGPoint(x: before.midX, y: before.midY)
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        origin.withOffset(CGVector(dx: from.x, dy: from.y))
+            .press(forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: from.x, dy: from.y - 3)),
+                   withVelocity: .slow, thenHoldForDuration: 0)
+        waitForKeyboard(app)
+        waitUntil("the press did not focus Note") { self.isFocused(note) }
+        let raised = try settledSheet(app)
+        let after = try settledFieldFrame("Note", app)
+        let pageAfter = (after.minY - raised.minY) / (raised.width / (try surfaceBounds(app).width))
+        keep("7490-2-focused", app)
+        XCTAssertEqual(pageAfter, pageBefore, accuracy: 0.5,
+                       "the page scrolled: Note was \(pageBefore) down the page and is \(pageAfter)")
+        XCTAssertEqual(pageBefore, 24, accuracy: 0.5, "Note is not at the page's top: \(pageBefore)")
     }
 
     // MARK: Driving the host
@@ -256,6 +322,31 @@ final class TypingSheetUITests: XCTestCase {
                        "the 320-point detent resolves to \(String(describing: resting.height))")
         keep("1-plans", app)
         return sheet
+    }
+
+    /// Tap "Long" and wait for the `long` sheet to rest at medium: its
+    /// frame.
+    private func openLong(_ app: XCUIApplication) throws -> CGRect {
+        app.buttons["Long"].tap()
+        XCTAssertTrue(app.textFields["Note"].waitForExistence(timeout: 30), app.debugDescription)
+        let sheet = try settledSheet(app)
+        XCTAssertEqual(try detent(app).identifier, Self.medium, "the sheet does not rest at medium: \(sheet)")
+        keep("1-long", app)
+        return sheet
+    }
+
+    /// The island field labeled `label`'s frame, once two readings a moment
+    /// apart agree ([`fieldFrame(_:_:)`]).
+    private func settledFieldFrame(_ label: String, _ app: XCUIApplication) throws -> CGRect {
+        var last: CGRect?
+        let deadline = Date().addingTimeInterval(15)
+        while Date() < deadline {
+            let frame = try fieldFrame(label, app)
+            if frame == last { return frame }
+            last = frame
+            Thread.sleep(forTimeInterval: 0.6)
+        }
+        throw Unread(what: "a settled \(label)", last: last.map { "\($0)" } ?? "")
     }
 
     /// The `plans` sheet's detents as the host names them: the one written
