@@ -67,35 +67,46 @@ final class MoveStackUITests: XCTestCase {
     }
 
     /// Scenario (c): the progress bar Plans and Checkout both hold at their
-    /// top is drawn at the same place on each page at rest. Its rectangle is
-    /// found by its color in a screenshot of each, and is the two lit
-    /// segments of the bar, 225 points wide and 4 high.
+    /// top is drawn at the same place on each page at rest, the screen's top
+    /// inset plus 24 points down. Its rectangle is found by its color in a
+    /// screenshot of each, below the top inset, and is the two lit segments
+    /// of the bar, 225 points wide and 4 high.
     ///
-    /// Oracle: `Fixtures/move-stack/pages.nux`: `Progress` is the first
-    /// thing in each page's column, behind the same padding, and its first
-    /// two segments, #8fb8a8, are 108 points wide with 9 between, 4 high.
-    /// No other thing on either page has that color, and only the edges of
-    /// the cards' light words come near it. That the bar holds
-    /// still between the two frames is the engine's to prove; this reads
-    /// both ends.
+    /// Oracle: `Fixtures/move-stack/pages.nux`: each page's column pads its
+    /// top by `calc(env(safe-area-inset-top) + 24)` and its sides by 24, and
+    /// `Progress` is the first thing in it; its first two segments,
+    /// #8fb8a8, are 108 points wide with 9 between, 4 high. The top inset is
+    /// UIKit's, as the host shows it (`nuxie-machine-safe-area`); the cover
+    /// and the row drawn in its page are told that inset (`nux_machine.h`,
+    /// `nux_machine_place`). No other thing on either page has the bar's
+    /// color, only the edges of the cards' light words come near it, and the
+    /// status bar, which draws over the inset, is not searched. That the bar
+    /// holds still between the two frames is the engine's to prove; this
+    /// reads both ends.
     func testTheProgressBarHoldsStill() throws {
         let app = launch(reduceMotion: "off")
         let next = app.buttons["Continue"]
         XCTAssertTrue(next.waitForExistence(timeout: 30), app.debugDescription)
         _ = try settled(screen(holding: "Continue", app))
+        let top = try safeAreaTop(app)
+        XCTAssertGreaterThan(top, 0, "UIKit gives the screen no top inset")
         let onPlans = app.screenshot()
         keep("bar-1-plans", app)
         // The screenshot's pixels for each point of the app's width.
         let scale = CGFloat(try XCTUnwrap(onPlans.image.cgImage).width) / app.frame.width
-        let plansBar = try XCTUnwrap(Self.bar(in: onPlans.image, scale: scale), "no bar on Plans")
+        let plansBar = try XCTUnwrap(Self.bar(in: onPlans.image, scale: scale, below: top), "no bar on Plans")
 
         next.tap()
         XCTAssertTrue(app.buttons["Back"].waitForExistence(timeout: 10), app.debugDescription)
         _ = try rowSteps(app, containing: ["ended between", "asleep"])
         let onCheckout = app.screenshot()
         keep("bar-2-checkout", app)
-        let checkoutBar = try XCTUnwrap(Self.bar(in: onCheckout.image, scale: scale), "no bar on Checkout")
+        let checkoutBar = try XCTUnwrap(Self.bar(in: onCheckout.image, scale: scale, below: top),
+                                        "no bar on Checkout")
 
+        XCTAssertEqual(plansBar.minY / scale, top + 24, accuracy: 1.5,
+                       "the bar on Plans is not the top inset plus 24 below the top")
+        XCTAssertEqual(plansBar.minX / scale, 24, accuracy: 1.5, "the bar on Plans is not 24 from the left")
         XCTAssertEqual(plansBar.width / scale, 225, accuracy: 1.5, "the bar on Plans is not two segments wide")
         XCTAssertEqual(plansBar.height / scale, 4, accuracy: 1.5, "the bar on Plans is not 4 points high")
         for (got, want) in [(checkoutBar.minX, plansBar.minX), (checkoutBar.minY, plansBar.minY),
@@ -202,11 +213,13 @@ final class MoveStackUITests: XCTestCase {
 
     /// The bounds, in the image's pixels, of every run of pixels of `image`
     /// within a little of the bar's lit color, #8fb8a8, that is at least 90
-    /// points long at `scale` pixels a point; none when no run is. A lit
-    /// segment is 108 points long. The edges of the cards' light words are
-    /// drawn half over the card's green, which comes within the same little
-    /// of that color, but no edge of a word runs 90 points.
-    private static func bar(in image: UIImage, scale: CGFloat) -> CGRect? {
+    /// points long at `scale` pixels a point, in the rows `below` points or
+    /// more from the top; none when no run is. A lit segment is 108 points
+    /// long. The edges of the cards' light words are drawn half over the
+    /// card's green, which comes within the same little of that color, but
+    /// no edge of a word runs 90 points. The status bar draws over the rows
+    /// above the top inset, and its clock can cut a segment there.
+    private static func bar(in image: UIImage, scale: CGFloat, below top: CGFloat) -> CGRect? {
         guard let cgImage = image.cgImage else { return nil }
         let width = cgImage.width
         let height = cgImage.height
@@ -221,8 +234,9 @@ final class MoveStackUITests: XCTestCase {
         guard drawn else { return nil }
         let want: [Int] = [0x8f, 0xb8, 0xa8]
         let shortest = Int((90 * scale).rounded())
+        let first = min(height, Int((top * scale).rounded(.down)))
         var minX = Int.max, minY = Int.max, maxX = -1, maxY = -1
-        for y in 0..<height {
+        for y in first..<height {
             var start = 0
             for x in 0...width {
                 let at = (y * width + x) * 4
@@ -239,6 +253,16 @@ final class MoveStackUITests: XCTestCase {
         }
         guard maxX >= 0 else { return nil }
         return CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
+    }
+
+    /// UIKit's top safe-area inset for the screen, as the host shows it
+    /// (`nuxie-machine-safe-area`, `top right bottom left`).
+    private func safeAreaTop(_ app: XCUIApplication) throws -> CGFloat {
+        let shown = app.descendants(matching: .any)["nuxie-machine-safe-area"]
+        XCTAssertTrue(shown.waitForExistence(timeout: 10), "the host does not show the safe area")
+        let words = shown.label.split(separator: " ").compactMap { Double($0) }
+        XCTAssertEqual(words.count, 4, "the safe area reads \(shown.label)")
+        return CGFloat(try XCTUnwrap(words.first))
     }
 
     /// How many Screens the host shows.
