@@ -15,6 +15,10 @@ def declarations(
     inherited_spi: bool = False,
 ) -> Iterator[tuple[bool, str, str]]:
     if isinstance(value, dict):
+        # The digester marks `package` declarations isInternal: they are
+        # not customer API, and neither is anything inside them.
+        if value.get("isInternal") is True:
+            return
         is_spi = inherited_spi or bool(value.get("spi_group_names"))
         usr = value.get("usr")
         kind = value.get("kind")
@@ -59,7 +63,8 @@ REMOVED = object()
 
 
 def customer_digest(value: Any, spi_usrs: frozenset[str] = frozenset()) -> Any:
-    """Drop SPI-marked subtrees and any declaration whose USR is SPI.
+    """Drop SPI-marked and package (isInternal) subtrees, and any
+    declaration whose USR is SPI.
 
     A USR can appear both unmarked and beneath an SPI node; the inventory
     assigns such duplicates to SPI, so the customer digest must drop the
@@ -67,7 +72,7 @@ def customer_digest(value: Any, spi_usrs: frozenset[str] = frozenset()) -> Any:
     declaration the text inventory rejects.
     """
     if isinstance(value, dict):
-        if value.get("spi_group_names"):
+        if value.get("spi_group_names") or value.get("isInternal") is True:
             return REMOVED
         if isinstance(value.get("usr"), str) and value["usr"] in spi_usrs:
             return REMOVED
