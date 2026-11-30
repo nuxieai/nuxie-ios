@@ -33,13 +33,11 @@ private let islandLogger = Logger(subsystem: "io.nuxie.sdk", category: "NuxieMac
 ///   of its own and never guesses from a field moving.
 @MainActor
 package final class NuxieMachineIslandsView: UIView, UIGestureRecognizerDelegate {
-    /// The presentation whose islands these are, which the report names.
-    package let shown: NuxieMachineShown
-
-    /// Told once for each island of this presentation the engine drew but
-    /// cannot place, with the line to log
-    /// (`machine.island.unplaced <journey>.<instance> <path>`). The log line
-    /// unless a check listens instead. It carries no text from the field.
+    /// Told once for each island of the page the engine drew but cannot
+    /// place, with the line to log, which names the presentation the island
+    /// belongs to (`machine.island.unplaced <journey>.<instance> <path>`).
+    /// The log line unless a check listens instead. It carries no text from
+    /// the field.
     package var report: (String) -> Void = { line in
         islandLogger.warning("\(line, privacy: .public)")
     }
@@ -52,7 +50,7 @@ package final class NuxieMachineIslandsView: UIView, UIGestureRecognizerDelegate
 
     /// Each island's field, by its box.
     private var placed: [NuxieNativeSceneObject: Placed] = [:]
-    /// The boxes already reported as unplaceable on this presentation.
+    /// The boxes already reported as unplaceable on this page.
     private var reported: Set<NuxieNativeSceneObject> = []
     /// Whether the Screen these islands are on can be reached now, not
     /// covered: the Screen's own fact, read here
@@ -69,10 +67,9 @@ package final class NuxieMachineIslandsView: UIView, UIGestureRecognizerDelegate
     /// The pointers a scroll took whose lift no frame has carried yet.
     private var taken: Set<Int32> = []
 
-    /// An empty view for the islands of `shown`. Its owner sizes it to the
+    /// An empty view for a page's islands. Its owner sizes it to the
     /// surface.
-    package init(shown: NuxieMachineShown) {
-        self.shown = shown
+    package init() {
         super.init(frame: .zero)
         backgroundColor = .clear
         isOpaque = false
@@ -246,10 +243,11 @@ package final class NuxieMachineIslandsView: UIView, UIGestureRecognizerDelegate
     /// outermost first, with the box's whole placement. A field the engine
     /// drew nowhere, or one it can't place, is hidden.
     ///
-    /// `islands` is every island of one frame, each its box, its field and
-    /// its frame. A field whose island left the frame resigns, then goes,
-    /// with its holders.
-    package func place(_ islands: [(box: NuxieNativeSceneObject, field: UIView, frame: NuxieNativeIslandFrame)]) {
+    /// `islands` is every island of one frame, bottom first, each its box,
+    /// its field, its frame and the presentation it belongs to. A field
+    /// whose island left the frame resigns, then goes, with its holders.
+    package func place(_ islands: [(box: NuxieNativeSceneObject, field: UIView, frame: NuxieNativeIslandFrame,
+                                    shown: NuxieMachineShown)]) {
         let boxes = Set(islands.map { $0.box })
         for (box, gone) in placed where !boxes.contains(box) {
             if gone.field.isFirstResponder { gone.field.resignFirstResponder() }
@@ -258,7 +256,7 @@ package final class NuxieMachineIslandsView: UIView, UIGestureRecognizerDelegate
             placed[box] = nil
         }
         for island in islands {
-            place(island.field, for: island.box, at: island.frame)
+            place(island.field, for: island.box, of: island.shown, at: island.frame)
         }
     }
 
@@ -268,13 +266,14 @@ package final class NuxieMachineIslandsView: UIView, UIGestureRecognizerDelegate
         placed[box]?.holders ?? []
     }
 
-    /// Place one field over `box` as `frame` says, or hide it. A field shown
-    /// for the first time joins the islands, hidden or not. The field's
-    /// bounds are the box's size, and its top left is the box's, through
-    /// the box's world transform and back through the innermost clip's. A
-    /// platform field keeps its text in the box's content, inset by the
-    /// box's padding and borders.
-    private func place(_ field: UIView, for box: NuxieNativeSceneObject, at frame: NuxieNativeIslandFrame) {
+    /// Place one field over `box`, an island of `shown`, as `frame` says, or
+    /// hide it. A field shown for the first time joins the islands, hidden
+    /// or not. The field's bounds are the box's size, and its top left is
+    /// the box's, through the box's world transform and back through the
+    /// innermost clip's. A platform field keeps its text in the box's
+    /// content, inset by the box's padding and borders.
+    private func place(_ field: UIView, for box: NuxieNativeSceneObject, of shown: NuxieMachineShown,
+                       at frame: NuxieNativeIslandFrame) {
         var entry = placed[box] ?? Placed(field: field, holders: [])
         defer { placed[box] = entry }
         if field.superview == nil { addSubview(field) }
@@ -285,7 +284,7 @@ package final class NuxieMachineIslandsView: UIView, UIGestureRecognizerDelegate
         }
         guard frame.placeable else {
             field.isHidden = true
-            if reported.insert(box).inserted { report(Self.unplaced(box, on: shown)) }
+            if reported.insert(box).inserted { report(Self.unplaced(box, of: shown)) }
             return
         }
         let world = frame.worldTransform
@@ -322,10 +321,10 @@ package final class NuxieMachineIslandsView: UIView, UIGestureRecognizerDelegate
         field.isHidden = false
     }
 
-    /// The report for `box` of `shown`: its path, each nested artboard as
-    /// `<artboardGlobalID>:<localID>`, then the box's own local id, joined
-    /// by `/`.
-    private static func unplaced(_ box: NuxieNativeSceneObject, on shown: NuxieMachineShown) -> String {
+    /// The report for `box`, an island of `shown`: the presentation, then
+    /// the box's path, each nested artboard as `<artboardGlobalID>:<localID>`,
+    /// then the box's own local id, joined by `/`.
+    private static func unplaced(_ box: NuxieNativeSceneObject, of shown: NuxieMachineShown) -> String {
         let path = (box.path.map { "\($0.artboardGlobalID):\($0.localID)" } + ["\(box.localID)"])
             .joined(separator: "/")
         return "machine.island.unplaced \(shown.journey).\(shown.instance) \(path)"

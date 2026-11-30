@@ -409,8 +409,8 @@ final class IslandFieldTests: XCTestCase {
             while !gate.entered { await Task.yield() }
             Typing.type("ab", in: field)
             XCTAssertEqual(field.editsWaiting, 1)
-            door.controller.placeFields([Hand.read(door.read.island, frame: door.read.frame, look: door.read.look,
-                                                   text: "a")])
+            door.controller.placeFields([Hand.read(door.read.island, of: door.read.shown, frame: door.read.frame,
+                                                   look: door.read.look, text: "a")])
             XCTAssertEqual(field.text, "ab")
             gate.release()
             await holding.value

@@ -36,9 +36,9 @@ final class IslandPlacementTests: XCTestCase {
             let frame = try await run.begin()
             let shown = try await run.shown()
             let read = try XCTUnwrap(frame.islands[shown]?.first, "the frame read no islands: \(frame.islands)")
-            let islands = Hand.islands(on: shown)
+            let islands = Hand.islands()
             let (field, _) = IslandFieldTests.field()
-            islands.place([(read.island.box, field, read.frame)])
+            islands.place([(read.island.box, field, read.frame, shown)])
             XCTAssertTrue(field.superview === islands, "a field under no clip is in a holder: \(String(describing: field.superview))")
             XCTAssertEqual(islands.holders(for: read.island.box).count, 0)
             IslandEdgeTests.assertRect(field.bounds, CGRect(x: 0, y: 0, width: 280, height: 44))
@@ -71,10 +71,11 @@ final class IslandPlacementTests: XCTestCase {
             let name = try IslandEdgeTests.island(at: 120, in: reads)
             let mail = try IslandEdgeTests.island(at: 420, in: reads)
             Self.assertClipIsTheScroll(name.frame.clips)
-            let islands = Hand.islands(on: shown)
+            let islands = Hand.islands()
             let nameField = UIView()
             let mailField = UIView()
-            islands.place([(name.island.box, nameField, name.frame), (mail.island.box, mailField, mail.frame)])
+            islands.place([(name.island.box, nameField, name.frame, shown),
+                           (mail.island.box, mailField, mail.frame, shown)])
 
             let holders = islands.holders(for: name.island.box)
             XCTAssertEqual(holders.count, 1)
@@ -108,7 +109,8 @@ final class IslandPlacementTests: XCTestCase {
         let box = Hand.box(7)
         islands.place([(box, field, Hand.frame(world: CGAffineTransform(translationX: 20, y: 380),
                                                clips: [Hand.clip(CGAffineTransform(translationX: 0, y: 100),
-                                                                 CGRect(x: 0, y: 0, width: 390, height: 300))]))])
+                                                                 CGRect(x: 0, y: 0, width: 390, height: 300))]),
+                        Hand.page)])
         XCTAssertEqual(islands.holders(for: box).count, 1)
         guard let holder = islands.holders(for: box).first else { return }
         IslandEdgeTests.assertRect(holder.bounds, CGRect(x: 0, y: 0, width: 390, height: 300))
@@ -127,7 +129,7 @@ final class IslandPlacementTests: XCTestCase {
     func test_a_turned_field_is_placed_with_its_turn() {
         let islands = Hand.islands()
         let field = UIView()
-        islands.place([(Hand.box(7), field, Hand.frame(world: Hand.turned, content: Hand.turnedContent))])
+        islands.place([(Hand.box(7), field, Hand.frame(world: Hand.turned, content: Hand.turnedContent), Hand.page)])
         XCTAssertEqual(field.transform.a, 0.8660254, accuracy: 0.00001)
         XCTAssertEqual(field.transform.b, 0.5, accuracy: 0.00001)
         XCTAssertEqual(field.transform.c, -0.5, accuracy: 0.00001)
@@ -155,7 +157,7 @@ final class IslandPlacementTests: XCTestCase {
         ]
         islands.place([(box, field, Hand.frame(world: CGAffineTransform(translationX: 20, y: 30).concatenating(inner),
                                                content: CGRect(x: 12, y: 12, width: 120, height: 20),
-                                               clips: clips))])
+                                               clips: clips), Hand.page)])
         let holders = islands.holders(for: box)
         XCTAssertEqual(holders.count, 2)
         guard holders.count == 2 else { return }
@@ -187,7 +189,7 @@ final class IslandPlacementTests: XCTestCase {
         let islands = Hand.islands()
         let field = UIView()
         let box = Hand.box(7)
-        islands.place([(box, field, Self.roundFrame)])
+        islands.place([(box, field, Self.roundFrame, Hand.page)])
         let holder = try XCTUnwrap(islands.holders(for: box).first)
         let mask = try XCTUnwrap(holder.layer.mask as? CAShapeLayer, "the round clip has no path mask")
         let path = try XCTUnwrap(mask.path)
@@ -206,7 +208,8 @@ final class IslandPlacementTests: XCTestCase {
         let clip = NuxieNativeIslandClip(transform: .identity, boundedX: false, boundedY: true,
                                          rect: CGRect(x: 0, y: 50, width: 0, height: 200),
                                          radii: Array(repeating: .zero, count: 4))
-        islands.place([(box, field, Hand.frame(world: CGAffineTransform(translationX: 20, y: 100), clips: [clip]))])
+        islands.place([(box, field, Hand.frame(world: CGAffineTransform(translationX: 20, y: 100), clips: [clip]),
+                        Hand.page)])
         let holder = try XCTUnwrap(islands.holders(for: box).first)
         IslandEdgeTests.assertRect(holder.bounds, CGRect(x: 0, y: 50, width: 390, height: 200))
         XCTAssertTrue(holder.clipsToBounds)
@@ -221,7 +224,7 @@ final class IslandPlacementTests: XCTestCase {
         islands.report = { reports.append($0) }
         let field = UIView()
         islands.place([(Hand.box(7), field, Hand.frame(world: CGAffineTransform(a: 0, b: 0, c: 0, d: 0,
-                                                                                 tx: 20, ty: 120)))])
+                                                                                 tx: 20, ty: 120)), Hand.page)])
         XCTAssertTrue(field.isHidden)
         XCTAssertEqual(reports, [])
     }
@@ -234,7 +237,7 @@ final class IslandPlacementTests: XCTestCase {
         var reports: [String] = []
         islands.report = { reports.append($0) }
         let field = UIView()
-        islands.place([(Hand.box(7), field, Hand.frame(visible: false, placeable: false))])
+        islands.place([(Hand.box(7), field, Hand.frame(visible: false, placeable: false), Hand.page)])
         XCTAssertTrue(field.isHidden)
         XCTAssertEqual(reports, [])
     }
@@ -246,7 +249,7 @@ final class IslandPlacementTests: XCTestCase {
     func test_the_islands_are_cut_at_the_surface_s_edge() {
         let islands = Hand.islands()
         let field = UIView()
-        islands.place([(Hand.box(7), field, Hand.frame(world: CGAffineTransform(translationX: 20, y: 830)))])
+        islands.place([(Hand.box(7), field, Hand.frame(world: CGAffineTransform(translationX: 20, y: 830)), Hand.page)])
         XCTAssertTrue(islands.clipsToBounds)
         IslandEdgeTests.assertRect(islands.bounds, CGRect(x: 0, y: 0, width: 390, height: 844))
         Hand.assertPoint(field.layer.position, CGPoint(x: 20, y: 830))
@@ -273,7 +276,7 @@ final class IslandPlacementTests: XCTestCase {
     func test_a_touch_that_meets_no_field_reaches_the_surface() {
         let islands = Hand.islands()
         let (field, _) = IslandFieldTests.field()
-        islands.place([(Hand.box(7), field, Self.roundFrame)])
+        islands.place([(Hand.box(7), field, Self.roundFrame, Hand.page)])
         XCTAssertNil(islands.hitTest(CGPoint(x: 1, y: 1), with: nil))
         XCTAssertNil(islands.hitTest(CGPoint(x: 150, y: 150), with: nil))
         XCTAssertNil(islands.hitTest(CGPoint(x: 160, y: 52), with: nil), "a field that is not focused was hit")
@@ -283,7 +286,7 @@ final class IslandPlacementTests: XCTestCase {
 
         islands.place([(Hand.box(7), field, Hand.frame(world: CGAffineTransform(translationX: 20, y: 0), clips: [
             Hand.clip(.identity, CGRect(x: 0, y: 0, width: 300, height: 200), radius: CGSize(width: 30, height: 20)),
-        ]))])
+        ]), Hand.page)])
         XCTAssertNil(islands.focusTarget(at: CGPoint(x: 295, y: 4)), "the clip's corner did not cut the field")
         XCTAssertTrue(islands.focusTarget(at: CGPoint(x: 280, y: 10)) === field, "the corner cut inside its curve")
     }
@@ -408,7 +411,7 @@ final class IslandPlacementTests: XCTestCase {
         let (back, _) = IslandFieldTests.field()
         let (front, _) = IslandFieldTests.field()
         let frame = Hand.frame(world: CGAffineTransform(translationX: 20, y: 120))
-        islands.place([(Hand.box(7), back, frame), (Hand.box(9), front, frame)])
+        islands.place([(Hand.box(7), back, frame, Hand.page), (Hand.box(9), front, frame, Hand.page)])
         let middle = CGPoint(x: 160, y: 142)
         XCTAssertTrue(islands.focusTarget(at: middle) === front, "the field behind was the focus target")
         front.isHidden = true
@@ -498,7 +501,7 @@ final class IslandPlacementTests: XCTestCase {
         let page = try TapPage()
         defer { page.close() }
         page.islands.tapped(pointer: 1, at: CGPoint(x: 160, y: 142))
-        page.islands.place([(Hand.box(7), page.field, Hand.frame(visible: false))])
+        page.islands.place([(Hand.box(7), page.field, Hand.frame(visible: false), Hand.page)])
         page.islands.heard([Self.pointer(.up, 1, y: 142)], taken: [], placed: true, forwarded: true)
         XCTAssertFalse(page.field.isFirstResponder, "a hidden field was focused")
     }
@@ -596,8 +599,9 @@ final class IslandPlacementTests: XCTestCase {
 
     /// One island whose box the engine draws but cannot place for three
     /// frames, then can: hidden three times, then shown, and reported once,
-    /// naming the presentation and the box. A second presentation's
-    /// islands, given the same frames, report it once more.
+    /// naming the presentation and the box. A second page's islands, the
+    /// same box of another presentation given the same frames, report it
+    /// once more.
     @MainActor
     func test_an_unplaceable_field_is_hidden_and_reported_once() {
         var reports: [String] = []
@@ -608,18 +612,45 @@ final class IslandPlacementTests: XCTestCase {
         ]
         for (index, shown) in [NuxieMachineShown(journey: 1, instance: 2),
                                NuxieMachineShown(journey: 1, instance: 3)].enumerated() {
-            let islands = Hand.islands(on: shown)
+            let islands = Hand.islands()
             islands.report = { reports.append($0) }
             let field = UIView()
             var hidden: [Bool] = []
             for frame in frames {
-                islands.place([(box, field, frame)])
+                islands.place([(box, field, frame, shown)])
                 hidden.append(field.isHidden)
             }
             XCTAssertEqual(hidden, [true, true, true, false])
             XCTAssertEqual(reports.count, index + 1, "\(reports)")
         }
         XCTAssertEqual(reports, ["machine.island.unplaced 1.2 7", "machine.island.unplaced 1.3 7"])
+    }
+
+    /// A page's islands hold its own field and a field of a row drawn
+    /// inside it, presentation 1.4. The row's box the engine cannot place
+    /// is reported once, naming the row, not the page; the page's own field
+    /// is placed and nothing is reported for it.
+    ///
+    /// Oracle: the report's form, `machine.island.unplaced
+    /// <journey>.<instance> <path>`, names the presentation the island
+    /// belongs to; a box with no path is its local id alone.
+    @MainActor
+    func test_an_unplaceable_field_of_a_row_is_reported_with_the_row() {
+        var reports: [String] = []
+        let islands = Hand.islands()
+        islands.report = { reports.append($0) }
+        let row = NuxieMachineShown(journey: 1, instance: 4)
+        let own = UIView()
+        let rows = UIView()
+        for _ in 0..<2 {
+            islands.place([
+                (Hand.box(7), own, Hand.frame(world: CGAffineTransform(translationX: 20, y: 120)), Hand.page),
+                (Hand.box(9), rows, Hand.frame(placeable: false), row),
+            ])
+        }
+        XCTAssertFalse(own.isHidden)
+        XCTAssertTrue(rows.isHidden)
+        XCTAssertEqual(reports, ["machine.island.unplaced 1.4 9"])
     }
 
     // MARK: Helpers
@@ -651,11 +682,14 @@ enum Hand {
         NuxieMachineIsland(box: box(localID), field: box(localID + 1), placeholder: nil, kind: kind)
     }
 
-    /// An islands view at a phone's 390 by 844 points, for `shown`.
+    /// The presentation hand-built islands belong to: a page's bottom
+    /// entry.
+    static let page = NuxieMachineShown(journey: 1, instance: 1)
+
+    /// An islands view at a phone's 390 by 844 points.
     @MainActor
-    static func islands(on shown: NuxieMachineShown = NuxieMachineShown(journey: 1, instance: 1))
-        -> NuxieMachineIslandsView {
-        let view = NuxieMachineIslandsView(shown: shown)
+    static func islands() -> NuxieMachineIslandsView {
+        let view = NuxieMachineIslandsView()
         view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
         return view
     }
@@ -697,11 +731,12 @@ enum Hand {
                                  valueLength: 0, placeholderLength: 0)
     }
 
-    /// One island's read: `island` placed by `frame`, in `look`, holding
-    /// `text`.
-    static func read(_ island: NuxieMachineIsland = Hand.island(), frame: NuxieNativeIslandFrame,
-                     look: NuxieNativeTextFieldLook = Hand.look(), text: String = "") -> NuxieMachineIslandRead {
-        NuxieMachineIslandRead(island: island, frame: frame, look: look, text: text, placeholder: nil)
+    /// One island's read: `island` of `shown`, placed by `frame`, in
+    /// `look`, holding `text`.
+    static func read(_ island: NuxieMachineIsland = Hand.island(), of shown: NuxieMachineShown = Hand.page,
+                     frame: NuxieNativeIslandFrame, look: NuxieNativeTextFieldLook = Hand.look(),
+                     text: String = "") -> NuxieMachineIslandRead {
+        NuxieMachineIslandRead(shown: shown, island: island, frame: frame, look: look, text: text, placeholder: nil)
     }
 
     static func assertPoint(_ actual: CGPoint, _ expected: CGPoint, file: StaticString = #filePath,
@@ -725,12 +760,14 @@ final class TapPage {
         islands = Hand.islands()
         window = IslandFieldTests.window(holding: islands)
         (field, _) = IslandFieldTests.field()
-        var placing: [(box: NuxieNativeSceneObject, field: UIView, frame: NuxieNativeIslandFrame)] = [
-            (Hand.box(7), field, Hand.frame(world: CGAffineTransform(translationX: 20, y: 120))),
+        var placing: [(box: NuxieNativeSceneObject, field: UIView, frame: NuxieNativeIslandFrame,
+                       shown: NuxieMachineShown)] = [
+            (Hand.box(7), field, Hand.frame(world: CGAffineTransform(translationX: 20, y: 120)), Hand.page),
         ]
         if second {
             let (other, _) = IslandFieldTests.field()
-            placing.append((Hand.box(8), other, Hand.frame(world: CGAffineTransform(translationX: 20, y: 220))))
+            placing.append((Hand.box(8), other, Hand.frame(world: CGAffineTransform(translationX: 20, y: 220)),
+                            Hand.page))
             self.other = other
         } else {
             other = nil
