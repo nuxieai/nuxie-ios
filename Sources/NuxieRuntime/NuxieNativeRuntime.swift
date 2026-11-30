@@ -400,6 +400,11 @@ package struct NuxieNativePlayerStepResult: Equatable, Sendable {
     package let hostCommands: [NuxieNativeHostCommand]
     package let viewModelChanges: [NuxieNativeViewModelChange]
     package let textGeometry: NuxieNativeTextGeometryCapture
+    /// The pointer ids a CSS scroll took in this step, each once, in the
+    /// order the engine listed them: each such press is no longer a tap. A
+    /// pointer is listed in the step whose move started the scroll, and not
+    /// again before it lifts. Content made in Rive lists none.
+    package let takenPointers: [Int32]
 
     package init(
         keepGoing: Bool,
@@ -411,7 +416,8 @@ package struct NuxieNativePlayerStepResult: Equatable, Sendable {
         viewModelChanges: [NuxieNativeViewModelChange],
         textGeometry: NuxieNativeTextGeometryCapture = .notRequested,
         focusResults: [Bool] = [],
-        focusState: NuxieNativeFocusState? = nil
+        focusState: NuxieNativeFocusState? = nil,
+        takenPointers: [Int32] = []
     ) {
         self.keepGoing = keepGoing
         self.settled = settled
@@ -423,6 +429,7 @@ package struct NuxieNativePlayerStepResult: Equatable, Sendable {
         self.textGeometry = textGeometry
         self.focusResults = focusResults
         self.focusState = focusState
+        self.takenPointers = takenPointers
     }
 
     package static func == (lhs: Self, rhs: Self) -> Bool {
@@ -440,6 +447,7 @@ package struct NuxieNativePlayerStepResult: Equatable, Sendable {
             && lhs.hostCommands == rhs.hostCommands
             && lhs.viewModelChanges == rhs.viewModelChanges
             && lhs.textGeometry == rhs.textGeometry
+            && lhs.takenPointers == rhs.takenPointers
     }
 }
 
@@ -2146,6 +2154,7 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
         var focusResults: [Bool] = []
         var focusState: NuxieNativeFocusState?
         var pointerHits = Array(repeating: NuxieNativePointerHit.none, count: pointers.count)
+        var takenPointers: [Int32] = []
         var stateChanges: [(layerIndex: Int, coreType: UInt32, globalID: UInt32?)] = []
         var events: [NuxieNativeEvent] = []
         var hostCommands: [NuxieNativeHostCommand] = []
@@ -2189,6 +2198,11 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
                     pointerHits[index] = hit
                 }
             }
+            // Every player hears the same pointers, so a pointer a scroll
+            // took in any of them is taken, and listed once.
+            for pointer in result.takenPointers where !takenPointers.contains(pointer) {
+                takenPointers.append(pointer)
+            }
             stateChanges.append(contentsOf: result.stateChanges)
             events.append(contentsOf: result.events)
             hostCommands.append(contentsOf: result.hostCommands)
@@ -2210,7 +2224,8 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
             viewModelChanges: viewModelChanges,
             textGeometry: textGeometry,
             focusResults: focusResults,
-            focusState: focusState
+            focusState: focusState,
+            takenPointers: takenPointers
         )
     }
 
@@ -3905,6 +3920,12 @@ private final class NuxieNativePlayerStepResultHandle {
             try requireOK(nux_player_step_result_focus_input(result, index, &value), operation: "read focus input result")
             return value == 1
         }
+        let takenPointers = try (0..<info.taken_pointer_count).map { index in
+            var pointer: Int32 = 0
+            try requireOK(nux_player_step_result_taken_pointer(result, index, &pointer),
+                          operation: "read taken pointer")
+            return pointer
+        }
         // Whether nothing in the player needs another step, apart from
         // `keep_going`. A runtime that cannot say is read as not settled.
         var scheduling = NuxPlayerSchedulingInfo()
@@ -3920,7 +3941,8 @@ private final class NuxieNativePlayerStepResultHandle {
             hostCommands: hostCommands,
             viewModelChanges: viewModelChanges,
             textGeometry: copyTextGeometry(player: player, names: textRunNames),
-            focusResults: focusResults
+            focusResults: focusResults,
+            takenPointers: takenPointers
         )
     }
 
