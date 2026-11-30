@@ -50,6 +50,23 @@ final class IslandKeyboardTests: XCTestCase {
         XCTAssertEqual(page.content.transform.d, 1, accuracy: 0.001)
     }
 
+    /// The keyboard stays up with its top at 500 while frames move the
+    /// focused field. Its bottom at 400 is clear: the page stays. A frame
+    /// that moves it to 700 raises the page 700 + 12 - 500 = 212 points at
+    /// once, with no word from the keyboard; one that moves it back to 400
+    /// brings the page back to where it rests.
+    @MainActor
+    func test_the_page_follows_a_field_a_frame_moves_under_the_keyboard() throws {
+        let page = try KeyboardPage(world: CGAffineTransform(translationX: 20, y: 368))
+        defer { page.close() }
+        page.keyboard(top: 500)
+        IslandEdgeTests.assertTransform(page.content.transform, .identity)
+        page.place(world: CGAffineTransform(translationX: 20, y: 668))
+        IslandEdgeTests.assertTransform(page.content.transform, CGAffineTransform(translationX: 0, y: -212))
+        page.place(world: CGAffineTransform(translationX: 20, y: 368))
+        IslandEdgeTests.assertTransform(page.content.transform, .identity)
+    }
+
     /// When the keyboard goes, the page comes back to where it rests.
     @MainActor
     func test_the_page_comes_down_when_the_keyboard_goes() throws {
@@ -172,6 +189,11 @@ private final class KeyboardPage {
         controller.placeFields([read])
         field = try XCTUnwrap(controller.field(for: read.island.box), "no field over the island")
         try Typing.focus(field)
+    }
+
+    /// A frame places the field by `world`, its content box unchanged.
+    func place(world: CGAffineTransform, content: CGRect = CGRect(x: 12, y: 12, width: 256, height: 20)) {
+        controller.placeFields([Hand.read(frame: Hand.frame(world: world, content: content))])
     }
 
     /// UIKit tells the Screen the keyboard will end with its top at `top`,
