@@ -28,7 +28,7 @@ final class StandInStoreTests: XCTestCase {
     /// The SDK carries only the products' ids, in the Stillwater fixture;
     /// every other field is written here as nux-machine-capi's
     /// tests/paywall.rs `PRODUCTS` gives it at nuxie-dev
-    /// baed1b8b099ae22142ac75a3e0b623d39b900460, with `owned` false as that
+    /// d1f70f8c3424397d6d6db8b7cbcc101e8e4f24b0, with `owned` false as that
     /// file answers it ("she owns none"). A fourth ask is answered as the
     /// first.
     func testTheStandInAnswersEachProductAskWithTheParentsProductsInOrder() async throws {
