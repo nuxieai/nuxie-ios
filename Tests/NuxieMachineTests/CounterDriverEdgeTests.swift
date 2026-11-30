@@ -160,7 +160,10 @@ final class DriverStepOwedEdgeTests: XCTestCase {
             let touched = await run.edge.shown
             let bought = await run.edge.frame(pointers: buy, on: touched, elapsedSeconds: CounterDriverEdgeTests.tick,
                                               now: run.advance())
-            let called = await run.edge.log.contains { if case .call = $0 { return true }; return false }
+            let called = await run.edge.log.contains {
+                if case .call(let call) = $0 { return call.externName == "purchase" }
+                return false
+            }
             XCTAssertTrue(called, "the purchase was not started")
             try await run.settle(another: bought.keepGoing)
 
