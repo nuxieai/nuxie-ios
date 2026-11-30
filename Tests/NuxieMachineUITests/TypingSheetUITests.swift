@@ -132,6 +132,7 @@ final class TypingSheetUITests: XCTestCase {
     /// the composition, and the held write wins: the field and the text
     /// under it both read "x".
     func testJapaneseCompositionFollowsTheBoundValueAndAHeldWriteWaits() throws {
+        throw XCTSkip("The Romaji keyboard does not come up on the builder's simulator; tracked by UNIV-7510.")
         let app = try launch(keyboards: Self.japaneseRomaji)
         let name = app.textFields["Name"]
         name.tap()
