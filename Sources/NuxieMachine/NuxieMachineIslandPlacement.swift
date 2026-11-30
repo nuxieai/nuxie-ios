@@ -20,14 +20,17 @@ private let islandLogger = Logger(subsystem: "io.nuxie.sdk", category: "NuxieMac
 ///   not focused included, goes to the surface, so the engine hears it: a
 ///   drag that starts on a field scrolls the page, and the sheet's swipe
 ///   asks the surface, as on any other point.
-/// - A tap on a field that is not focused focuses it, through a tap it
-///   listens with on the surface ([`listen(on:)`]). The tap fails once the
-///   engine says a scroll took its touch's pointer, and the field is
-///   focused only once a frame has carried the touch's lift to the page
-///   without a scroll ever having taken it
-///   ([`heard(_:taken:placed:forwarded:)`]). The engine decides when a
-///   press is no longer a tap; the view holds no threshold of its own and
-///   never guesses from a field moving.
+/// - A tap on a field that is not focused focuses it, and a tap on no
+///   field, while one is focused, ends its editing, as a tap off a
+///   focused input blurs it in Chrome. Both come through one tap it
+///   listens with on the surface ([`listen(on:)`]), which leaves every
+///   touch to the surface as well, so the engine still hears each one and
+///   a control under the tap is pressed. The tap fails once the engine
+///   says a scroll took its touch's pointer, and it is decided only once a
+///   frame has carried the touch's lift to the page without a scroll ever
+///   having taken it ([`heard(_:taken:placed:forwarded:)`]). The engine
+///   decides when a press is no longer a tap; the view holds no threshold
+///   of its own and never guesses from a field moving.
 @MainActor
 package final class NuxieMachineIslandsView: UIView, UIGestureRecognizerDelegate {
     /// The presentation whose islands these are, which the report names.
@@ -118,10 +121,12 @@ package final class NuxieMachineIslandsView: UIView, UIGestureRecognizerDelegate
 
     // MARK: The tap
 
-    /// Listen for taps on fields that are not focused on `surface`, the
-    /// view under the islands, which is the hit view for them. The tap
-    /// leaves the surface's touches as they are, so the engine hears every
-    /// one ([`NuxieMachineFieldTap`]).
+    /// Listen for taps on `surface`, the view under the islands, which is
+    /// the hit view for every touch but the focused field's: on a field
+    /// that is not focused, and anywhere while one is
+    /// ([`takesTap(at:)`]). The tap leaves the surface's touches as they
+    /// are, neither cancelled nor delayed, so the engine hears every one
+    /// ([`NuxieMachineFieldTap`]).
     package func listen(on surface: NuxieMachineSurfaceView) {
         if let tap { tap.view?.removeGestureRecognizer(tap) }
         let tap = NuxieMachineFieldTap(target: self, action: #selector(recognized(_:)))
@@ -133,10 +138,23 @@ package final class NuxieMachineIslandsView: UIView, UIGestureRecognizerDelegate
         self.tap = tap
     }
 
-    /// The tap takes only a touch that meets a field.
+    /// The tap takes a touch only where it can decide something: one that
+    /// meets a field, or any while one of these fields is focused.
     package func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         guard gestureRecognizer === tap else { return true }
-        return focusTarget(at: touch.location(in: self)) != nil
+        return takesTap(at: touch.location(in: self))
+    }
+
+    /// Whether a tap at `point` may focus or blur: it meets a field
+    /// ([`focusTarget(at:)`]), or one of these fields is focused. With
+    /// nothing focused, a touch off every field is no tap of the islands'.
+    package func takesTap(at point: CGPoint) -> Bool {
+        focusTarget(at: point) != nil || focusedField != nil
+    }
+
+    /// The field of these islands that is first responder, if one is.
+    private var focusedField: UIView? {
+        placed.values.first { $0.field.isFirstResponder }?.field
     }
 
     @objc private func recognized(_ tap: NuxieMachineFieldTap) {
@@ -160,19 +178,30 @@ package final class NuxieMachineIslandsView: UIView, UIGestureRecognizerDelegate
     /// `placed` says whether the frame placed these islands' fields, and
     /// `forwarded` whether the pointers reached the page's step
     /// ([`NuxieMachineFrame.touchesForwarded`]). The one place a tap
-    /// becomes focus.
+    /// becomes focus, and the one place a tap ends editing.
     ///
-    /// The invariant: a tap focuses only from a frame whose fields were
-    /// placed and whose touches reached the page, read after that
+    /// The invariant: a tap focuses or blurs only from a frame whose fields
+    /// were placed and whose touches reached the page, read after that
     /// placement. A held tap whose lift this frame carried is decided here
-    /// and only here, from one read: when `placed` and `forwarded`, its
-    /// pointer was never taken by a scroll, and [`focusTarget(at:)`]
-    /// finds a field at its point now, that field is focused there
-    /// ([`NuxieMachineIslandField.focus(at:)`]). That read answers a field
-    /// hidden, disabled, gone or covered since the tap. A frame that placed
-    /// nothing (not drawn, or not presented), or whose touches the page
-    /// did not take (a step played inside it), focuses nothing, and no tap
-    /// is kept for a later frame: the person taps again.
+    /// and only here, from one read: when `placed` and `forwarded`, and its
+    /// pointer was never taken by a scroll,
+    ///
+    /// - where [`focusTarget(at:)`] finds a field at its point now, that
+    ///   field is focused there ([`NuxieMachineIslandField.focus(at:)`]):
+    ///   the focus moves to it from another field in one step, so the
+    ///   keyboard stays up;
+    /// - where it finds none, the field of these islands that is focused,
+    ///   if one is, resigns, and the keyboard goes: a tap on empty page, on
+    ///   text, or on a control, which the engine has pressed in this frame.
+    ///
+    /// That read answers a field hidden, disabled, gone or covered since
+    /// the tap. A frame that placed nothing (not drawn, or not presented),
+    /// or whose touches the page did not take (a step played inside it),
+    /// focuses and blurs nothing, and no tap is kept for a later frame: the
+    /// person taps again. A press a scroll took is no tap, so a drag from
+    /// off the field keeps its editing. The engine is told nothing of the
+    /// blur: what was typed has reached it edit by edit, marked text
+    /// included.
     ///
     /// Besides that decision:
     ///
@@ -200,9 +229,12 @@ package final class NuxieMachineIslandsView: UIView, UIGestureRecognizerDelegate
         for event in pointers where event.kind == .up || event.kind == .exit {
             if let hold = held, hold.pointer == event.pointerID {
                 held = nil
-                if placed, forwarded, event.kind == .up, !taken.contains(event.pointerID),
-                   let field = focusTarget(at: hold.point) {
-                    field.focus(at: convert(hold.point, to: field))
+                if placed, forwarded, event.kind == .up, !taken.contains(event.pointerID) {
+                    if let field = focusTarget(at: hold.point) {
+                        field.focus(at: convert(hold.point, to: field))
+                    } else {
+                        focusedField?.resignFirstResponder()
+                    }
                 }
             }
             taken.remove(event.pointerID)

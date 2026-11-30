@@ -681,6 +681,9 @@ enum NuxieMachineScrollSheetFixture {
 /// and `left <instance>`, `; ` between, or `none`. And
 /// `nuxie-machine-reduce-motion` is labeled `on` or `off`, as the system's
 /// Reduce Motion setting is, which the host reads only to show it here.
+/// `nuxie-machine-keyboard` is labeled `hides N`: how many times UIKit has
+/// said the keyboard will hide since launch, so a UI test can tell the
+/// keyboard moving from one field to another from it going down and up.
 /// All are read four times a second, so a UI test can tell a frame the app drew
 /// wrong from a screenshot taken wrong, and see each place and environment
 /// told.
@@ -716,6 +719,9 @@ final class NuxieMachineSafeAreaWindow: UIWindow {
         private let fieldsLabel = UILabel()
         private let rowStepsLabel = UILabel()
         private let reduceMotionLabel = UILabel()
+        private let keyboardLabel = UILabel()
+        /// How many times UIKit said the keyboard will hide.
+        private var keyboardHides = 0
         private let edge: @MainActor () -> NuxieMachineEdge?
         /// Kept for the app's run, as the window is; it holds this weakly.
         private var timer: Timer?
@@ -795,11 +801,20 @@ final class NuxieMachineSafeAreaWindow: UIWindow {
             reduceMotionLabel.accessibilityIdentifier = "nuxie-machine-reduce-motion"
             reduceMotionLabel.accessibilityLabel = UIAccessibility.isReduceMotionEnabled ? "on" : "off"
             view.addSubview(reduceMotionLabel)
+            keyboardLabel.textColor = .clear
+            keyboardLabel.font = .systemFont(ofSize: 1)
+            keyboardLabel.frame = CGRect(x: 9, y: 0, width: 1, height: 1)
+            keyboardLabel.isAccessibilityElement = true
+            keyboardLabel.accessibilityIdentifier = "nuxie-machine-keyboard"
+            keyboardLabel.accessibilityLabel = "hides 0"
+            view.addSubview(keyboardLabel)
             self.view = view
         }
 
         override func viewDidLoad() {
             super.viewDidLoad()
+            NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillHide),
+                                                   name: UIResponder.keyboardWillHideNotification, object: nil)
             timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated {
                     self?.readSurface()
@@ -808,6 +823,11 @@ final class NuxieMachineSafeAreaWindow: UIWindow {
                     self?.reduceMotionLabel.accessibilityLabel = UIAccessibility.isReduceMotionEnabled ? "on" : "off"
                 }
             }
+        }
+
+        @objc private func keyboardWillHide() {
+            keyboardHides += 1
+            keyboardLabel.accessibilityLabel = "hides \(keyboardHides)"
         }
 
         /// The presented Screen's surface, from the first Screen presented
