@@ -96,9 +96,11 @@ final class FadeStackUITests: XCTestCase {
     /// in for the phone's setting with `--nuxie-machine-reduce-motion on`,
     /// so the device's own setting is never changed or read.
     ///
-    /// Oracle: the header's rule that only a `move` row plays the plain
-    /// fade for Reduce Motion: a `fade` row fades whatever it says. The
-    /// session is told it, as `nuxie-machine-environments` shows.
+    /// Oracle: nuxie-dev `plans/nux-motion-plan.md` line 158 and the
+    /// 2026-11-29 ruling it records, that a `fade` stays a fade under
+    /// Reduce Motion, so no reduced-motion input exists for one. The session
+    /// is told Reduce Motion, as `nuxie-machine-environments` shows. The
+    /// test does not pin how long the fade lasts.
     func testAFadeStillPlaysWithReduceMotionToldOn() throws {
         let app = launch(["--nuxie-machine-reduce-motion", "on"])
         let reduceMotion = app.descendants(matching: .any)["nuxie-machine-reduce-motion"]
