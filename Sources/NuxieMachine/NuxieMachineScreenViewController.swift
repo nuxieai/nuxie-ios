@@ -1403,11 +1403,6 @@ package final class NuxieMachineScreenLoop {
             if let touching, !stopped, !stepped.contains(where: { $0.screen === touching }) {
                 touching.frameEnded(frame.scrolled, settled: false)
             }
-            // The Screen whose pointers the frame carried hears which of them
-            // a scroll took, after its fields are placed for this frame.
-            if let touching, !stopped, !pointers.isEmpty {
-                touching.heard(pointers, taken: frame.takenPointers)
-            }
         } catch {
             frameInFlight = false
             let fault = error as? NuxieMachineEdgeFault
@@ -1418,6 +1413,15 @@ package final class NuxieMachineScreenLoop {
         }
         frameInFlight = false
         await after()
+        // The Screen whose pointers the frame carried hears which of them
+        // a scroll took once the whole frame has landed: its fields placed,
+        // and what its deliveries presented applied by the owner, so a
+        // cover the frame opened has already taken the Screen's reach. The
+        // lane runs this frame to its end before the next begins
+        // ([`NuxieMachineLane`]), so taps are heard in frame order.
+        if let touching, !stopped, !pointers.isEmpty {
+            touching.heard(pointers, taken: frame.takenPointers)
+        }
         rest(after: frame, drawing: drawing)
     }
 

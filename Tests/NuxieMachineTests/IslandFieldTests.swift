@@ -86,8 +86,8 @@ final class IslandFieldTests: XCTestCase {
     // MARK: The box and the focusing tap
 
     /// The field is placed on the input's whole box, 280 by 44, and keeps
-    /// its text, its placeholder and its editing to the content, inset 12
-    /// all round: (12, 12, 256, 20).
+    /// its text and its editing to the content, inset 12 all round:
+    /// (12, 12, 256, 20).
     @MainActor
     func test_the_text_keeps_to_the_content_box() {
         let (field, _) = Self.field()
@@ -96,7 +96,34 @@ final class IslandFieldTests: XCTestCase {
         let content = CGRect(x: 12, y: 12, width: 256, height: 20)
         IslandEdgeTests.assertRect(field.textRect(forBounds: field.bounds), content)
         IslandEdgeTests.assertRect(field.editingRect(forBounds: field.bounds), content)
-        IslandEdgeTests.assertRect(field.placeholderRect(forBounds: field.bounds), content)
+    }
+
+    /// The placeholder sits where the text does, inset once. A 280 by 44
+    /// field with padding 12 on each side, laid out in a window, with a
+    /// placeholder.
+    ///
+    /// Derivation: the field overrides only `textRect(forBounds:)` and
+    /// `editingRect(forBounds:)`, each calling super with the bounds inset
+    /// by `contentInset`: (0, 0, 280, 44) less 12 on each side is
+    /// (12, 12, 256, 20), and super with no border, clear button or side
+    /// views returns that rect unchanged. UIKit's documentation says only
+    /// that `placeholderRect(forBounds:)` returns the placeholder's drawing
+    /// rect and may be overridden; it does not say the default is built
+    /// from `textRect(forBounds:)`. If it is, as the review's reading has
+    /// it, the placeholder reads (12, 12, 256, 20), the text's rect, and an
+    /// override that also inset its bounds would pad it twice. Reading
+    /// does not settle what UIKit does: the simulator turn checks it.
+    @MainActor
+    func test_the_placeholder_keeps_to_the_content_box() {
+        let (field, _) = Self.field()
+        let window = Self.window(holding: field)
+        defer { window.isHidden = true }
+        field.frame = CGRect(x: 20, y: 120, width: 280, height: 44)
+        field.contentInset = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        field.attributedPlaceholder = NSAttributedString(string: "Note")
+        field.layoutIfNeeded()
+        IslandEdgeTests.assertRect(field.placeholderRect(forBounds: field.bounds),
+                                   CGRect(x: 12, y: 12, width: 256, height: 20))
     }
 
     /// M6. A first tap on a platform field puts the caret at the nearer
@@ -491,6 +518,61 @@ final class IslandFieldTests: XCTestCase {
         }
     }
 
+    /// A tap on the field whose lift reaches the engine in a frame that
+    /// also covers the Screen, as a delivery in the frame presenting a
+    /// sheet does through the owner's second half, focuses nothing, and
+    /// when the cover goes nothing takes the keyboard back. First, as a
+    /// control, the same tap in a frame that covers nothing focuses it.
+    @MainActor
+    func test_a_tap_whose_lift_frame_covers_the_screen_focuses_nothing() async throws {
+        let covering = CoverSwitch()
+        let door = try await FieldDoor.open(after: { covering.apply() })
+        do {
+            let field = door.field
+            covering.controller = door.controller
+            door.loop.screens = [door.controller]
+            let islands = try XCTUnwrap(IslandKeyboardTests.islands(in: door.controller.view), "no islands view")
+            let surface = try XCTUnwrap(Self.surface(in: door.controller.view), "no surface")
+            let middle = field.convert(CGPoint(x: field.bounds.midX, y: field.bounds.midY), to: islands)
+
+            func tapAndRunItsFrame(_ pointer: Int32, at moment: CFTimeInterval) async {
+                let x = Float(middle.x), y = Float(middle.y)
+                surface.onPointers?([
+                    NuxieNativePointerEvent(kind: .down, x: x, y: y, pointerID: pointer, timestamp: 1),
+                    NuxieNativePointerEvent(kind: .up, x: x, y: y, pointerID: pointer, timestamp: 1),
+                ])
+                islands.tapped(pointer: pointer, at: middle)
+                door.loop.tick(at: moment)
+                await door.loop.lane.inLane {}
+            }
+
+            await tapAndRunItsFrame(1, at: 1)
+            XCTAssertTrue(field.isFirstResponder, "the control tap did not focus the field")
+            field.resignFirstResponder()
+
+            covering.armed = true
+            await tapAndRunItsFrame(2, at: 2)
+            XCTAssertFalse(field.isFirstResponder, "a tap whose lift frame covered the Screen focused the field")
+            covering.armed = false
+            door.controller.reachable = true
+            XCTAssertFalse(field.isFirstResponder, "the field took the keyboard when the cover went")
+            try await door.close()
+        } catch {
+            try? await door.close()
+            throw error
+        }
+    }
+
+    /// The surface under `view`, if any.
+    @MainActor
+    static func surface(in view: UIView) -> NuxieMachineSurfaceView? {
+        if let surface = view as? NuxieMachineSurfaceView { return surface }
+        for child in view.subviews {
+            if let found = surface(in: child) { return found }
+        }
+        return nil
+    }
+
     /// Edits waiting in the lane when the loop stops, as it does when the
     /// Experience ends, then the edge's close posted after them, as the
     /// presenter posts it: the edits reach the Experience first, and the
@@ -839,6 +921,19 @@ struct TypingFault: Error, CustomStringConvertible {
     init(_ description: String) { self.description = description }
 }
 
+/// The owner's second half for a check: while armed, it covers the
+/// Screen, as the presenter does when a delivery in the frame presents a
+/// sheet over it.
+@MainActor
+final class CoverSwitch {
+    var armed = false
+    weak var controller: NuxieMachineScreenViewController?
+
+    func apply() {
+        if armed { controller?.reachable = false }
+    }
+}
+
 /// `one-input`'s Screen in a window, with the environment saying the app
 /// places its own fields, its first frame run and its field placed. Each
 /// edit goes through the Screen's loop's lane to the edge.
@@ -866,14 +961,15 @@ final class FieldDoor {
     }
 
     /// The door, its loop's first half of every delivery `before`.
-    static func open(before: @escaping @MainActor (Int64) async -> Void = { _ in }) async throws -> FieldDoor {
+    static func open(before: @escaping @MainActor (Int64) async -> Void = { _ in },
+                     after: @escaping @MainActor () async -> Void = {}) async throws -> FieldDoor {
         let run = try FieldRun(folder: "one-input")
         do {
             let frame = try await run.begin(platformControls: true)
             let shown = try await run.shown()
             let presented = try await run.presented()
             let read = try XCTUnwrap(frame.islands[shown]?.first, "the frame read no islands: \(frame.islands)")
-            let loop = NuxieMachineScreenLoop(edge: run.edge, clock: { run.advance() }, before: before)
+            let loop = NuxieMachineScreenLoop(edge: run.edge, clock: { run.advance() }, before: before, after: after)
             let controller = NuxieMachineScreenViewController(presenting: presented, loop: loop)
             let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
             window.rootViewController = controller
