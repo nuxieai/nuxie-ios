@@ -1,0 +1,55 @@
+use Plans, Checkout, Code, Confirmed, Questions from "pages"
+
+event client onboarding_completed()
+
+routes nav
+  plans "/plans"
+  checkout "/checkout"
+  code "/code"
+  confirmed "/confirmed"
+  questions "/questions"
+
+component Onboarding
+  on onboarding_completed
+    open
+
+  action open
+    nav = push(nav, path("plans"))
+
+  action to_checkout
+    nav = push(nav, path("checkout"))
+
+  action to_code
+    nav = push(nav, path("code"))
+
+  action redeem
+    nav = push(push(nav, path("checkout")), path("code"))
+
+  action to_questions
+    nav = push(nav, path("questions"))
+
+  action start_trial
+    nav = replace(nav, path("confirmed"))
+
+  action to_plans
+    nav = go(nav, path("plans"))
+
+  action back_one
+    nav = back(nav)
+
+  action finish
+    exit
+
+  view
+    for e in stack(nav) key=e.id
+      match e.name
+        case plans
+          Plans(next=to_checkout, redeem=redeem, questions=to_questions)  presentation=cover
+        case checkout
+          Checkout(start=start_trial, code=to_code, back=back_one)  presentation=move
+        case code
+          Code(apply=back_one, cancel=to_plans)  presentation=move
+        case confirmed
+          Confirmed(done=finish)  presentation=move
+        case questions
+          Questions(back=back_one)  presentation=move

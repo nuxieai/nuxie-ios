@@ -1,0 +1,94 @@
+component Progress
+  view
+    row gap=9
+      box width=108 height=4 border-radius=2 background-color=#8fb8a8
+      box width=108 height=4 border-radius=2 background-color=#8fb8a8
+      box width=108 height=4 border-radius=2 background-color=#2f3a3e
+
+component Plans
+  props
+    next: action
+    redeem: action
+    questions: action
+
+  view
+    column height=100% padding=24 gap=16 background-color=#0d1214
+      Progress id="progress"
+      text "Choose your plan" color=#eef3f1 font-size=28 id="heading"
+      text "Every plan starts with a free week. Cancel any time in Settings." color=#b4c2bd font-size=16
+      column id="card" margin-top=120 padding=20 gap=6 border-radius=16 background-color=#2f6f5e
+        text "Yearly" color=#eef3f1 font-size=22
+        text "$59.99 a year, about $5 a month" color=#d5e6df font-size=15
+      button padding=14 background-color=#eef3f1 press=next id="continue"
+        text "Continue" color=#0d1214 font-size=16
+      button padding=14 background-color=#232c30 press=redeem id="redeem"
+        text "Redeem a code" color=#eef3f1 font-size=16
+      button padding=14 background-color=#232c30 press=questions id="questions"
+        text "Questions?" color=#eef3f1 font-size=16
+
+component Checkout
+  props
+    start: action
+    code: action
+    back: action
+
+  view
+    column height=100% padding=24 gap=16 background-color=#0d1214
+      Progress id="progress"
+      column id="card" height=150 padding=20 gap=6 background-color=#2f6f5e
+        text "Yearly plan" color=#eef3f1 font-size=28
+        text "$59.99 after your free week" color=#d5e6df font-size=16
+      text "Due today: $0.00" color=#eef3f1 font-size=17
+      text "No promo code added" color=#b4c2bd font-size=15 id="discount"
+      button padding=14 background-color=#eef3f1 press=start id="start"
+        text "Start free trial" color=#0d1214 font-size=16
+      button padding=14 background-color=#232c30 press=code id="code"
+        text "Add a promo code" color=#eef3f1 font-size=16
+      button padding=14 background-color=#232c30 press=back id="back"
+        text "Back" color=#eef3f1 font-size=16
+
+component Code
+  props
+    apply: action
+    cancel: action
+
+  state applied = 0
+
+  view
+    column height=100% padding=24 gap=16 background-color=#0d1214
+      column id="card" padding=16 gap=4 border-radius=12 background-color=#2f6f5e
+        text "Yearly plan" color=#eef3f1 font-size=17
+        text "$59.99 after your free week" color=#d5e6df font-size=14
+      text "Enter your promo code" color=#eef3f1 font-size=28
+      text "Codes come with gift cards and partner offers." color=#b4c2bd font-size=16
+      text "Promo applied" color=#8fb8a8 font-size=15 id="discount" height=applied
+      button padding=14 background-color=#eef3f1 press=apply id="apply"
+        text "Apply" color=#0d1214 font-size=16
+      button padding=14 background-color=#232c30 press=cancel id="cancel"
+        text "Cancel" color=#eef3f1 font-size=16
+
+component Confirmed
+  props
+    done: action
+
+  view
+    column height=100% padding=24 gap=16 background-color=#0d1214
+      column id="card" padding=20 gap=6 border-radius=16 background-color=#2f6f5e
+        text "Yearly" color=#eef3f1 font-size=22
+        text "Your free week ends on the 7th" color=#d5e6df font-size=15
+      text "You're all set" color=#eef3f1 font-size=28
+      text "We will remind you two days before your trial ends." color=#b4c2bd font-size=16
+      button padding=14 background-color=#eef3f1 press=done id="done"
+        text "Start listening" color=#0d1214 font-size=16
+
+component Questions
+  props
+    back: action
+
+  view
+    column height=100% padding=24 gap=16 background-color=#0d1214
+      text "Questions about your plan" color=#eef3f1 font-size=28
+      text "You can switch between yearly and monthly at any time. The change starts with your next bill." color=#b4c2bd font-size=16
+      text "Your plan works on every device signed in to your account." color=#b4c2bd font-size=16
+      button padding=14 background-color=#232c30 press=back id="leave"
+        text "Back to plans" color=#eef3f1 font-size=16
