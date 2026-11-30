@@ -17,8 +17,9 @@ import XCTest
 ///   it rested, unless the person moved it while typing (S9);
 /// - a cover over a page takes its keyboard, and when the cover goes the
 ///   field that had it takes it back (S10);
-/// - a write to a field's value while the Japanese keyboard composes in it
-///   waits for the composition to end, and then wins (Q2);
+/// - the Japanese keyboard composes in a field and the name follows the
+///   marked text; a tap off the field while it composes ends the editing
+///   (Q2);
 /// - the "Low" field reaches past the sheet's edge at 320 points, and is
 ///   cut there (A14);
 /// - `long` is a sheet at medium and large holding a `scroll`, with the
@@ -134,13 +135,16 @@ final class TypingSheetUITests: XCTestCase {
     }
 
     /// Q2. With the Japanese Romaji keyboard, which the machine UI runner
-    /// adds after English to the simulator's keyboards, n, i, h, o compose "にほ", still marked, and the name
-    /// under the field follows it. "Write x" sets the name to "x" while it
-    /// composes: the text under the field reads "x", and the field keeps
-    /// "にほ", marked, holding the write. The keyboard's confirm key ends
-    /// the composition, and the held write wins: the field and the text
-    /// under it both read "x".
-    func testJapaneseCompositionFollowsTheBoundValueAndAHeldWriteWaits() throws {
+    /// adds after English to the simulator's keyboards, n, i, h, o compose
+    /// "にほ", still marked, and the name under the field follows it. A tap
+    /// on "Write x" while it composes is a tap off the field: the press
+    /// lands (the text under the field reads "x"), Name loses the focus and
+    /// the keyboard goes, as with any tap off a focused field (UNIV-7540).
+    /// What the field and the name read once the composition is committed
+    /// is not asserted here: whether the press or the commit comes first is
+    /// UNIV-7579. A write held against a composition, and applied when it
+    /// ends, is covered by the unit tests in `IslandFieldTests`, not here.
+    func testJapaneseCompositionFollowsTheBoundValueAndATapOffTheFieldEndsIt() throws {
         let app = try launch()
         let name = app.textFields["Name"]
         name.tap()
@@ -160,19 +164,10 @@ final class TypingSheetUITests: XCTestCase {
         keep("q2-1-composing", app)
 
         app.buttons["Write x"].tap()
-        waitUntil("the text under the field does not read x") { self.shows("x", app) }
-        XCTAssertEqual(name.value as? String, "にほ", "the write did not wait for the composition")
-        XCTAssertTrue(confirmKey(app).exists, "the write ended the composition")
-        XCTAssertTrue(isFocused(name), "Write x took the focus from Name")
-        keep("q2-2-held", app)
-
-        confirmKey(app).tap()
-        waitUntil("the held write did not win: the field reads \(String(describing: name.value))") {
-            name.value as? String == "x"
-        }
-        XCTAssertTrue(shows("x", app), "the text under the field does not read x")
-        XCTAssertFalse(shows("にほ", app), "the committed にほ reached the name")
-        keep("q2-3-committed", app)
+        waitUntil("Write x was not pressed: the text under the field does not read x") { self.shows("x", app) }
+        waitUntil("the keyboard stayed up after the press") { !app.keyboards.firstMatch.exists }
+        XCTAssertFalse(isFocused(name), "Name kept the focus after the press")
+        keep("q2-2-pressed", app)
     }
 
     /// A14. At 320 points, "Code" sits on its box, wherever and at whatever
