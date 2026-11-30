@@ -758,6 +758,9 @@ enum NuxieMachineScrollSheetFixture {
 /// `nuxie-machine-keyboard` is labeled `hides N`: how many times UIKit has
 /// said the keyboard will hide since launch, so a UI test can tell the
 /// keyboard moving from one field to another from it going down and up.
+/// `nuxie-machine-marked` is labeled `marked <text>` with the focused
+/// field's marked text, as UIKit's `markedTextRange` holds it, or `marked
+/// none` when no field is focused or nothing in it is marked.
 /// `nuxie-machine-process` is labeled with the app's process id and
 /// `nuxie-machine-scene` with this window's scene's session id, so a UI
 /// test can tell that a link opened into the app it already showed, not a
@@ -802,6 +805,7 @@ final class NuxieMachineSafeAreaWindow: UIWindow {
         private let keyboardLabel = UILabel()
         /// How many times UIKit said the keyboard will hide.
         private var keyboardHides = 0
+        private let markedLabel = UILabel()
         private let processLabel = UILabel()
         private let sceneLabel = UILabel()
         private let scene: String
@@ -904,6 +908,13 @@ final class NuxieMachineSafeAreaWindow: UIWindow {
             keyboardLabel.accessibilityIdentifier = "nuxie-machine-keyboard"
             keyboardLabel.accessibilityLabel = "hides 0"
             view.addSubview(keyboardLabel)
+            markedLabel.textColor = .clear
+            markedLabel.font = .systemFont(ofSize: 1)
+            markedLabel.frame = CGRect(x: 12, y: 0, width: 1, height: 1)
+            markedLabel.isAccessibilityElement = true
+            markedLabel.accessibilityIdentifier = "nuxie-machine-marked"
+            markedLabel.accessibilityLabel = "marked none"
+            view.addSubview(markedLabel)
             for (at, probe, identifier, value) in [
                 (10, processLabel, "nuxie-machine-process", String(ProcessInfo.processInfo.processIdentifier)),
                 (11, sceneLabel, "nuxie-machine-scene", scene),
@@ -929,6 +940,7 @@ final class NuxieMachineSafeAreaWindow: UIWindow {
                     self.readSurface()
                     self.readSegment()
                     self.readPlaces()
+                    self.readMarked()
                     self.reduceMotionLabel.accessibilityLabel = self.reduceMotionWord
                 }
             }
@@ -937,6 +949,23 @@ final class NuxieMachineSafeAreaWindow: UIWindow {
         @objc private func keyboardWillHide() {
             keyboardHides += 1
             keyboardLabel.accessibilityLabel = "hides \(keyboardHides)"
+        }
+
+        /// The focused field's marked text, as UIKit holds it, from any of
+        /// the scene's windows.
+        private func readMarked() {
+            let windows = view.window?.windowScene?.windows ?? []
+            let field = windows.lazy.compactMap { Self.focusedField(in: $0) }.first
+            let marked = field.flatMap { field in field.markedTextRange.flatMap { field.text(in: $0) } }
+            markedLabel.accessibilityLabel = "marked " + (marked ?? "none")
+        }
+
+        private static func focusedField(in view: UIView) -> UITextField? {
+            if let field = view as? UITextField, field.isFirstResponder { return field }
+            for subview in view.subviews {
+                if let field = focusedField(in: subview) { return field }
+            }
+            return nil
         }
 
         /// The presented Screen's surface, from the first Screen presented

@@ -136,7 +136,9 @@ final class TypingSheetUITests: XCTestCase {
 
     /// Q2. With the Japanese Romaji keyboard, which the machine UI runner
     /// adds after English to the simulator's keyboards, n, i, h, o compose
-    /// "にほ", still marked, and the name under the field follows it. A tap
+    /// "にほ", still marked (the field's own `markedTextRange`, read from
+    /// the host's `nuxie-machine-marked` line; how the keyboard labels its
+    /// keys is not checked), and the name under the field follows it. A tap
     /// on "Write x" while it composes is a tap off the field: Name loses
     /// the focus and the keyboard goes, as with any tap off a focused field
     /// (UNIV-7540). What the field and the name read after the tap is not
@@ -157,8 +159,9 @@ final class TypingSheetUITests: XCTestCase {
         waitUntil("the field does not read にほ: \(String(describing: name.value))") {
             name.value as? String == "にほ"
         }
-        XCTAssertTrue(confirmKey(app).waitForExistence(timeout: 5),
-                      "the keyboard shows no confirm key, so にほ is not marked: \(app.keyboards.firstMatch.debugDescription)")
+        waitUntil("にほ is not marked in the field: \(marked(app)); \(app.keyboards.firstMatch.debugDescription)") {
+            self.marked(app) == "marked にほ"
+        }
         waitUntil("the text under the field does not read にほ") { self.shows("にほ", app) }
         keep("q2-1-composing", app)
 
@@ -532,10 +535,10 @@ final class TypingSheetUITests: XCTestCase {
             .contains { $0.frame.midY < top }
     }
 
-    /// The Japanese keyboard's confirm key, shown while text is marked.
-    private func confirmKey(_ app: XCUIApplication) -> XCUIElement {
-        app.keyboards.descendants(matching: .any).matching(
-            NSPredicate(format: "label IN %@", ["確定", "confirm", "Confirm"])).firstMatch
+    /// The focused field's marked text, from the host's
+    /// `nuxie-machine-marked` line (`marked <text>` or `marked none`).
+    private func marked(_ app: XCUIApplication) -> String {
+        app.descendants(matching: .any)["nuxie-machine-marked"].label
     }
 
     /// Hold the globe and choose the Japanese keyboard, as
