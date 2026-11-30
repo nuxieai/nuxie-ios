@@ -120,6 +120,15 @@ import UIKit
 /// "Redeem a code" shows `checkout` and `code` in one tap; "Start free
 /// trial" puts `confirmed` in checkout's place.
 ///
+/// `--nuxie-machine-fade-stack-input` plays the machine suite's
+/// `fade-stack-input` in its place: "Finish onboarding" opens its `paywall`
+/// cover, which holds the "Email" field; "Have a promo code?" fades `promo`
+/// in inside the cover's page, with its own "Promo code" field, whose
+/// "Apply code" and "Cancel" fade it out; "Send as a gift" cuts to `gift`
+/// with no fade, with its own "Recipient" field, whose "Done" cuts it away.
+/// Each field is a platform text field the screen reader finds by its
+/// label, and each row's field sends its edits to its own row.
+///
 /// `--nuxie-machine-reduce-motion on` (or `off`) tells the session the
 /// person asked to reduce motion (or did not), standing in for the phone's
 /// setting from the start, and the Darwin notifications
@@ -204,6 +213,11 @@ public final class NuxieMachineHostViewController: UIViewController {
     /// Whether the plan is the machine suite's `move-stack`.
     private static var showsMoveStack: Bool {
         ProcessInfo.processInfo.arguments.contains("--nuxie-machine-move-stack")
+    }
+
+    /// Whether the plan is the machine suite's `fade-stack-input`.
+    private static var showsRowInputs: Bool {
+        ProcessInfo.processInfo.arguments.contains("--nuxie-machine-fade-stack-input")
     }
 
     /// What `--nuxie-machine-reduce-motion` tells the session for Reduce
@@ -423,6 +437,10 @@ public final class NuxieMachineHostViewController: UIViewController {
                     plan = try NuxieMachineRouterSheetFixture.load(from: .main, folder: "move-stack",
                                                                    files: ["main.nux", "pages.nux"])
                     named = "move-stack"
+                } else if Self.showsRowInputs {
+                    plan = try NuxieMachineRouterSheetFixture.load(from: .main, folder: "fade-stack-input",
+                                                                   files: ["main.nux", "pages.nux"])
+                    named = "fade-stack-input"
                 } else if Self.showsPushStack {
                     plan = try NuxieMachineRouterSheetFixture.load(from: .main, folder: "router-push",
                                                                    files: ["main.nux", "pages.nux"])
