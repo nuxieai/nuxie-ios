@@ -62,9 +62,9 @@ import XCTest
 /// ([`testAtTheLargestStandardTextSizeADragUpBringsTheFooterIntoView`]), and
 /// the plans scroll under the header, which a drag down then takes the sheet
 /// by. At the largest accessibility size the header scrolls too.
-final class StillwaterPaywallSheetUITests: XCTestCase {
+class StillwaterPaywallSheetUITestCase: XCTestCase {
     private static let errorLine = "The purchase did not go through. Try again in a moment."
-    private static let termsLine = "Billed through the store after the trial. Cancel any time."
+    fileprivate static let termsLine = "Billed through the store after the trial. Cancel any time."
 
     /// What a screen reader reads on the sheet at each of the story's five
     /// frames, in light and in dark alike.
@@ -85,26 +85,34 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
         var buying = monthly
         buying[4] = "button \"Continue\", not enabled"
         var failed = monthly
-        failed.insert("text \"\(StillwaterPaywallSheetUITests.errorLine)\"", at: 5)
+        failed.insert("text \"\(StillwaterPaywallSheetUITestCase.errorLine)\"", at: 5)
         return [
             "1-open": open,
             "2-monthly-chosen": monthly,
             "3-buying": buying,
             "4-failed": failed,
-            "5-details-open": failed + ["text \"\(StillwaterPaywallSheetUITests.termsLine)\""],
+            "5-details-open": failed + ["text \"\(StillwaterPaywallSheetUITestCase.termsLine)\""],
         ]
     }()
 
     /// The sheet's ground, Stillwater's `night`: #f6f8f7 in light and
     /// #0d1214 in dark.
-    private enum Ground: String {
+    fileprivate enum Ground: String {
         case light, dark
     }
+
+    /// Midnight UTC of the day `launch` started the host on, in seconds
+    /// since 1970. The film clock reads its times on that day, however long
+    /// the test then runs.
+    private var launchDay: TimeInterval = 0
 
     override func setUp() {
         super.setUp()
         continueAfterFailure = false
     }
+}
+
+final class StillwaterPaywallStoryUITests: StillwaterPaywallSheetUITestCase {
 
     func testThePaywallStoryInFiveFrames() throws {
         try playTheStory(in: .light)
@@ -113,6 +121,9 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
     func testThePaywallStoryInFiveFramesInDark() throws {
         try playTheStory(in: .dark)
     }
+}
+
+final class StillwaterPaywallPlansUITests: StillwaterPaywallSheetUITestCase {
 
     /// For a screen reader the plan cards sit inside the "Plan" radio
     /// group: the group is read by its label, then the two cards, Yearly
@@ -248,14 +259,20 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
             above = card.frame.minY
         }
     }
+}
+
+extension StillwaterPaywallSheetUITestCase {
 
     /// Post the Darwin notification that moves the host's film clock to
     /// `time`, one of the times it was launched with.
-    private func moveTheClock(to time: String) {
+    fileprivate func moveTheClock(to time: String) {
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
             CFNotificationName("dev.nuxie.machine.clock.\(time)" as CFString), nil, nil, true)
     }
+}
+
+extension StillwaterPaywallPlansUITests {
 
     /// Keep the sheet as `name`, then hold it about two seconds, so a film
     /// of the run shows each stop.
@@ -289,15 +306,21 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
         waitFor(app, screen, ground: .light, "the open paywall did not turn light again with the phone")
         keep("switch-3-light-again", app, screen, expecting: "1-open")
     }
+}
+
+extension StillwaterPaywallSheetUITestCase {
 
     // MARK: The text size
 
     /// UIKit's size categories, by the raw values the host takes: the
     /// default (body 17), the largest standard size (body 23) and the
     /// largest accessibility size (body 53).
-    private static let defaultSize = "UICTContentSizeCategoryL"
-    private static let largestStandardSize = "UICTContentSizeCategoryXXXL"
-    private static let largestAccessibilitySize = "UICTContentSizeCategoryAccessibilityXXXL"
+    fileprivate static let defaultSize = "UICTContentSizeCategoryL"
+    fileprivate static let largestStandardSize = "UICTContentSizeCategoryXXXL"
+    fileprivate static let largestAccessibilitySize = "UICTContentSizeCategoryAccessibilityXXXL"
+}
+
+final class StillwaterPaywallTextSizeUITests: StillwaterPaywallSheetUITestCase {
 
     /// The paywall at the largest standard text size, body 23, against the
     /// default, body 17: opened at 17 and changed to 23 while it is open,
@@ -479,6 +502,9 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
         keep("footer-17-monthly-chosen", app, screen)
         XCTAssertEqual(screen.frame, sheet, "the tap moved the sheet")
     }
+}
+
+final class StillwaterPaywallTextSizeScrollUITests: StillwaterPaywallSheetUITestCase {
 
     /// At the largest standard text size, body 23 (UIKit's
     /// extra-extra-extra-large), Stillwater's page is taller than the sheet
@@ -718,13 +744,16 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
         waitFor(app.staticTexts["nuxie-machine-record"], labelContaining: "Record: open")
         keep("header-53-after-drag", app, nil)
     }
+}
+
+extension StillwaterPaywallSheetUITestCase {
 
     /// How far [`dragUp(_:over:)`] drags, in points.
-    private static let dragUpDistance: CGFloat = 250
+    fileprivate static let dragUpDistance: CGFloat = 250
 
     /// A slow drag up most of the way across `sheet`, starting in the page's
     /// left padding three quarters of the way down, clear of every button.
-    private func dragUp(_ app: XCUIApplication, over sheet: CGRect) {
+    fileprivate func dragUp(_ app: XCUIApplication, over sheet: CGRect) {
         let origin = app.coordinate(withNormalizedOffset: .zero)
         let from = CGPoint(x: sheet.minX + 12, y: sheet.minY + sheet.height * 0.75)
         let to = CGPoint(x: from.x, y: from.y - Self.dragUpDistance)
@@ -734,7 +763,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
     }
 
     /// `element`'s frame once it has stood still twice running.
-    private func settled(_ element: XCUIElement) throws -> CGRect {
+    fileprivate func settled(_ element: XCUIElement) throws -> CGRect {
         let deadline = Date().addingTimeInterval(10)
         var last = CGRect.null
         while Date() < deadline {
@@ -749,7 +778,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
 
     /// Post the Darwin notification the host changes its window's text size
     /// with, to the size category `raw`.
-    private func changeTextSize(to raw: String) {
+    fileprivate func changeTextSize(to raw: String) {
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
             CFNotificationName("dev.nuxie.machine.text-size.\(raw)" as CFString), nil, nil, true)
@@ -768,7 +797,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
     /// The headline's frame once the last text size the session was told is
     /// `points` and the headline has stood still twice running: the frame
     /// that draws the size is up.
-    private func settledTitle(_ app: XCUIApplication, _ title: XCUIElement, told points: Double) throws -> CGRect {
+    fileprivate func settledTitle(_ app: XCUIApplication, _ title: XCUIElement, told points: Double) throws -> CGRect {
         let deadline = Date().addingTimeInterval(15)
         var last = CGRect.null
         while Date() < deadline {
@@ -784,7 +813,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
 
     /// The text sizes told are `want`, one for one, each within half a
     /// point: each size told once. Kept as the note `text-size-told`.
-    private func expectTold(_ app: XCUIApplication, _ want: [Double], _ what: String) {
+    fileprivate func expectTold(_ app: XCUIApplication, _ want: [Double], _ what: String) {
         let told = toldTextSizes(app)
         note(told.map { "\($0)" }.joined(separator: "\n"), kept: "text-size-told")
         XCTAssertTrue(told.count == want.count && zip(told, want).allSatisfy { abs($0 - $1) < 0.5 },
@@ -793,7 +822,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
 
     /// The headline, the two plans and the buy button, top to bottom, each
     /// below the one before it without running into it.
-    private func expectInOrder(_ app: XCUIApplication, _ title: XCUIElement, _ what: String) {
+    fileprivate func expectInOrder(_ app: XCUIApplication, _ title: XCUIElement, _ what: String) {
         let boxes = [title, button(app, beginningWith: "Yearly"), button(app, beginningWith: "Monthly"),
                      app.buttons["Continue"]]
         for box in boxes {
@@ -806,7 +835,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
     }
 
     /// Post the Darwin notification the host turns its window with.
-    private func turnThePhone(_ appearance: Ground) {
+    fileprivate func turnThePhone(_ appearance: Ground) {
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
             CFNotificationName("dev.nuxie.machine.appearance.\(appearance.rawValue)" as CFString), nil, nil, true)
@@ -815,7 +844,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
     /// The story runs at 19:00, after the evening offer's start: the open
     /// paywall waits for 20:00 today, when tonight's offer is skipped, and
     /// "Not now" leaves a wake for 18:00 tomorrow, the offer it owes.
-    private func playTheStory(in appearance: Ground) throws {
+    fileprivate func playTheStory(in appearance: Ground) throws {
         let app = launch(appearance, clock: "19:00")
         let screen = try openPaywall(app)
         waitFor(screen, valueContaining: "Record: open, " + wake(at: 20))
@@ -903,6 +932,9 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["nuxie-machine-plan"].label, "Selected plan: monthly")
         keep("6-after-not-now", app, nil)
     }
+}
+
+final class StillwaterPaywallPlaceUITests: StillwaterPaywallSheetUITestCase {
 
     /// The paywall as a cover fills the screen, under the status bar and the
     /// home indicator, and its page keeps its content clear of them by the
@@ -1149,6 +1181,9 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
         [one.top - other.top, one.right - other.right, one.bottom - other.bottom, one.left - other.left]
             .allSatisfy { abs($0) < 0.5 }
     }
+}
+
+final class StillwaterPaywallSwipeUITests: StillwaterPaywallSheetUITestCase {
 
     /// A swipe down on the paywall presses its `close`: the row says
     /// `swipe="close"` and "Not now" shows, so UIKit holds the swipe and the
@@ -1363,6 +1398,9 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
         XCTAssertTrue(sheet.exists, "the swipe took the sheet")
         XCTAssertEqual(sheet.frame, resting, "the sheet did not settle back")
     }
+}
+
+final class StillwaterPaywallAwayUITests: StillwaterPaywallSheetUITestCase {
 
     // MARK: Leaving the app and coming back
 
@@ -1471,15 +1509,13 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
             CFNotificationCenterGetDarwinNotifyCenter(),
             CFNotificationName("dev.nuxie.machine.presence.\(which)" as CFString), nil, nil, true)
     }
+}
 
-    /// Midnight UTC of the day `launch` started the host on, in seconds
-    /// since 1970. The film clock reads its times on that day, however long
-    /// the test then runs.
-    private var launchDay: TimeInterval = 0
+extension StillwaterPaywallSheetUITestCase {
 
     /// The host's words for a wake at `hour`:00 UTC, `days` after the day
     /// the app was launched on, as the record line shows it.
-    private func wake(at hour: Int, days: Int = 0) -> String {
+    fileprivate func wake(at hour: Int, days: Int = 0) -> String {
         let day: TimeInterval = 86_400
         let midnight = launchDay
         let moment = Date(timeIntervalSince1970: midnight + Double(days) * day + Double(hour) * 3_600)
@@ -1495,7 +1531,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
     /// session is always on the host's film clock, at `clock`'s times of day
     /// (UTC): 09:00 unless a test names others, so the real clock crossing
     /// the evening offer's 18:00 or 20:00 cannot change a test.
-    private func launch(_ appearance: Ground? = nil, asCover: Bool = false,
+    fileprivate func launch(_ appearance: Ground? = nil, asCover: Bool = false,
                         mediumSheet: Bool = false, textSize: String? = nil,
                         clock: String = "09:00", routerSheet: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
@@ -1522,7 +1558,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
 
     /// Tap "Finish onboarding" and wait for the sheet: its Screen drawn and
     /// its frame settled, at the large detent unless `large` is false.
-    private func openPaywall(_ app: XCUIApplication, large: Bool = true) throws -> XCUIElement {
+    fileprivate func openPaywall(_ app: XCUIApplication, large: Bool = true) throws -> XCUIElement {
         let finish = app.buttons["nuxie-machine-finish-onboarding"]
         XCTAssertTrue(finish.waitForExistence(timeout: 20), app.debugDescription)
         finish.tap()
@@ -1543,27 +1579,27 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
         return screen
     }
 
-    private func button(_ app: XCUIApplication, beginningWith words: String) -> XCUIElement {
+    fileprivate func button(_ app: XCUIApplication, beginningWith words: String) -> XCUIElement {
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", words)).firstMatch
     }
 
-    private func text(_ app: XCUIApplication, beginningWith words: String) -> XCUIElement {
+    fileprivate func text(_ app: XCUIApplication, beginningWith words: String) -> XCUIElement {
         app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", words)).firstMatch
     }
 
-    private func waitFor(_ element: XCUIElement, _ format: String, _ message: String) {
+    fileprivate func waitFor(_ element: XCUIElement, _ format: String, _ message: String) {
         let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: format), object: element)
         XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 10), .completed, message)
     }
 
-    private func waitFor(_ element: XCUIElement, valueContaining text: String) {
+    fileprivate func waitFor(_ element: XCUIElement, valueContaining text: String) {
         let expectation = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "value CONTAINS %@", text), object: element)
         XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 20), .completed,
                        "expected \(text) in \(String(describing: element.value))")
     }
 
-    private func waitFor(_ element: XCUIElement, labelContaining text: String) {
+    fileprivate func waitFor(_ element: XCUIElement, labelContaining text: String) {
         let expectation = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "label CONTAINS %@", text), object: element)
         XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 20), .completed,
@@ -1572,7 +1608,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
 
     /// Wait until the sheet's ground is `expected`: the Screen draws the
     /// frame the new colors land in after the trait change reaches it.
-    private func waitFor(_ app: XCUIApplication, _ screen: XCUIElement, ground expected: Ground,
+    fileprivate func waitFor(_ app: XCUIApplication, _ screen: XCUIElement, ground expected: Ground,
                          _ message: String) {
         let deadline = Date().addingTimeInterval(10)
         var seen = ground(app, screen)
@@ -1604,7 +1640,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
     /// UIKit's safe-area insets for the screen, as the host shows them,
     /// once they satisfy `until` and the cover has settled: its Screen at
     /// the screen's frame and the headline in the same place twice running.
-    private func settledInsets(_ app: XCUIApplication, _ screen: XCUIElement, _ title: XCUIElement,
+    fileprivate func settledInsets(_ app: XCUIApplication, _ screen: XCUIElement, _ title: XCUIElement,
                                until done: (UIEdgeInsets) -> Bool = { _ in true }) throws -> UIEdgeInsets {
         let shown = app.descendants(matching: .any)["nuxie-machine-safe-area"]
         XCTAssertTrue(shown.waitForExistence(timeout: 10),
@@ -1629,11 +1665,11 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
     /// Light or dark, as the cover's ground reads in a screenshot: a point
     /// in the page's top padding, just below the top inset and clear of the
     /// status bar.
-    private func coverGround(_ app: XCUIApplication, below insets: UIEdgeInsets) -> Ground? {
+    fileprivate func coverGround(_ app: XCUIApplication, below insets: UIEdgeInsets) -> Ground? {
         ground(in: app.screenshot(), at: CGPoint(x: insets.left + 12, y: insets.top + 30))
     }
 
-    private func waitFor(ground expected: Ground, _ app: XCUIApplication, below insets: UIEdgeInsets,
+    fileprivate func waitFor(ground expected: Ground, _ app: XCUIApplication, below insets: UIEdgeInsets,
                          _ message: String) {
         let deadline = Date().addingTimeInterval(10)
         var seen = coverGround(app, below: insets)
@@ -1645,7 +1681,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
     }
 
     /// The Screen's count of frames drawn, from its accessibility value.
-    private func framesDrawn(_ screen: XCUIElement) throws -> Int {
+    fileprivate func framesDrawn(_ screen: XCUIElement) throws -> Int {
         let value = String(describing: screen.value ?? "")
         let marker = "Frames drawn: "
         let start = try XCTUnwrap(value.range(of: marker), "no frame count in \(value)").upperBound
@@ -1655,7 +1691,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
 
     /// Wait until the Screen has drawn since `before` and then drawn
     /// nothing more for a moment: the turn is over and its frame is up.
-    private func waitUntilResting(_ screen: XCUIElement, drawnSince before: Int) throws {
+    fileprivate func waitUntilResting(_ screen: XCUIElement, drawnSince before: Int) throws {
         let deadline = Date().addingTimeInterval(15)
         var last = -1
         while Date() < deadline {
@@ -1678,7 +1714,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
 
     /// The presented Screen's surface as the app reads it, from the host's
     /// `nuxie-machine-surface`, kept as the text attachment `name`.
-    private func surface(_ app: XCUIApplication, kept name: String) throws -> SurfaceFacts {
+    fileprivate func surface(_ app: XCUIApplication, kept name: String) throws -> SurfaceFacts {
         let shown = app.descendants(matching: .any)["nuxie-machine-surface"]
         XCTAssertTrue(shown.waitForExistence(timeout: 10), "the host does not show the surface")
         // Read twice, a moment apart, so the label is the latest frame's.
@@ -1691,7 +1727,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
     }
 
     /// `text` kept as the text attachment `name`.
-    private func note(_ text: String, kept name: String) {
+    fileprivate func note(_ text: String, kept name: String) {
         let kept = XCTAttachment(string: text)
         kept.name = name
         kept.lifetime = .keepAlways
@@ -1701,7 +1737,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
     /// A Screen's surface as the app reads it, in points and pixels; the
     /// insets UIKit gives the Screen's view and its size; and the place the session is
     /// told, its insets and size (none before it has one).
-    private struct SurfaceFacts {
+    fileprivate struct SurfaceFacts {
         let bounds: CGSize
         let drawable: CGSize
         let scale: CGFloat
@@ -1736,7 +1772,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
     /// A presentation's place as UIKit gives it: the insets it is told, the
     /// insets UIKit gives its view, the screen's insets, and how far the
     /// screen's safe area reaches into its frame.
-    private struct Place {
+    fileprivate struct Place {
         let told: UIEdgeInsets
         let view: UIEdgeInsets
         let screen: UIEdgeInsets
@@ -1764,7 +1800,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
     /// view; and, with `reaching`, they are how far the screen's safe area
     /// (the host's `nuxie-machine-safe-area`) reaches into `frame`.
     @discardableResult
-    private func expectPlace(_ facts: SurfaceFacts, of frame: CGRect, in app: XCUIApplication,
+    fileprivate func expectPlace(_ facts: SurfaceFacts, of frame: CGRect, in app: XCUIApplication,
                              reaching: Bool = true, filling: Bool = true, _ what: String) throws -> Place {
         expect(facts, coversA: filling ? frame.size : facts.viewSize, what)
         let told = try XCTUnwrap(facts.placeInsets, "\(what): the Screen has no place")
@@ -1800,7 +1836,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
     /// now" 2.82rem 47.94, the links 4 and 2.59rem 44.03, the terms' box 8
     /// and 2.36rem 40.12), and its bottom padding (34). Its insets come on
     /// top. The checks that use it run at the default size.
-    private static let pageHeight: CGFloat = 718.46
+    fileprivate static let pageHeight: CGFloat = 718.46
 
     /// Below the links, at the default text size: the terms' box (8 and
     /// 2.36rem, 40.12) and the page's own bottom padding (34).
@@ -1813,7 +1849,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
     /// it does not (a short screen, a phone on its side, a medium sheet),
     /// its content runs past the bottom edge, which is kept as the note
     /// `name-fit` and not checked.
-    private func expectFooter(_ app: XCUIApplication, in frame: CGRect, told: UIEdgeInsets,
+    fileprivate func expectFooter(_ app: XCUIApplication, in frame: CGRect, told: UIEdgeInsets,
                               kept name: String) -> Bool {
         let needed = told.top + told.bottom + Self.pageHeight
         let restore = app.buttons["Restore purchases"]
@@ -1837,7 +1873,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
     /// a phone with a home button). Its content keeps clear of the home
     /// indicator when the page fits ([`expectFooter`]), and the page's
     /// ground runs to every edge ([`expectGround`]), read in `shot`.
-    private func expectSheetPlace(_ app: XCUIApplication, _ screen: XCUIElement, _ facts: SurfaceFacts,
+    fileprivate func expectSheetPlace(_ app: XCUIApplication, _ screen: XCUIElement, _ facts: SurfaceFacts,
                                   shot: XCUIScreenshot, _ appearance: Ground, kept name: String) throws {
         let sheet = screen.frame
         let place = try expectPlace(facts, of: sheet, in: app, name)
@@ -1894,7 +1930,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
     }
 
     /// UIKit's safe-area insets for the screen, as the host shows them now.
-    private func insets(_ app: XCUIApplication) throws -> UIEdgeInsets {
+    fileprivate func insets(_ app: XCUIApplication) throws -> UIEdgeInsets {
         let shown = app.descendants(matching: .any)["nuxie-machine-safe-area"]
         XCTAssertTrue(shown.waitForExistence(timeout: 10),
                       "the host does not show the safe area: \(app.debugDescription)")
@@ -1911,7 +1947,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
     /// `fillingFrame` false, its view's: a sheet drawn smaller than its view
     /// never has a frame its view's size), with a place, its last frame
     /// drawn at its drawable. Its frame.
-    private func settled(_ app: XCUIApplication, _ screen: XCUIElement, _ what: String, fillingFrame: Bool = true,
+    fileprivate func settled(_ app: XCUIApplication, _ screen: XCUIElement, _ what: String, fillingFrame: Bool = true,
                          until done: () -> Bool = { true }) throws -> CGRect {
         let deadline = Date().addingTimeInterval(20)
         var last = CGRect.null
@@ -1950,7 +1986,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
     /// now (`facts`): no place is told twice running, so each value is told
     /// once. Kept as the note `name-places`.
     @discardableResult
-    private func expectToldOnce(_ app: XCUIApplication, endingWith facts: SurfaceFacts,
+    fileprivate func expectToldOnce(_ app: XCUIApplication, endingWith facts: SurfaceFacts,
                                 kept name: String) throws -> [[Double]] {
         let now = try XCTUnwrap(facts.placeNumbers, "\(name): the Screen has no place")
         let deadline = Date().addingTimeInterval(5)
@@ -2001,7 +2037,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
     /// ground ([`expectFooter`]). The Yearly card sits each side inset plus
     /// 24 in from the sheet's sides.
     @discardableResult
-    private func expectLandscapeSheet(_ app: XCUIApplication, _ screen: XCUIElement, _ sheet: CGRect,
+    fileprivate func expectLandscapeSheet(_ app: XCUIApplication, _ screen: XCUIElement, _ sheet: CGRect,
                                       _ appearance: Ground, kept name: String) throws -> SurfaceFacts {
         XCTAssertGreaterThan(app.frame.width, app.frame.height, "\(name): the app did not turn")
         let facts = try surface(app, kept: name + "-surface")
@@ -2019,7 +2055,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
 
     /// Wait until the page's ground mid-page reads `expected` in the Screen
     /// element's own bitmap with the phone on its side.
-    private func waitForLandscape(ground expected: Ground, _ app: XCUIApplication, _ screen: XCUIElement,
+    fileprivate func waitForLandscape(ground expected: Ground, _ app: XCUIApplication, _ screen: XCUIElement,
                                   _ sheet: CGRect, _ message: String) throws {
         let facts = try surface(app, kept: "waiting-\(expected.rawValue)-surface")
         let told = try XCTUnwrap(facts.placeInsets, "the Screen has no place")
@@ -2038,7 +2074,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
     /// A cover's surface `size` points big, whose drawable is that size at
     /// its scale (rounded up, as the Screen sizes it), and whose last frame
     /// was drawn at the drawable's size.
-    private func expect(_ facts: SurfaceFacts, coversA size: CGSize, _ what: String) {
+    fileprivate func expect(_ facts: SurfaceFacts, coversA size: CGSize, _ what: String) {
         XCTAssertEqual(facts.bounds.width, size.width, accuracy: 0.01,
                        "\(what): the surface is \(facts.bounds), not the \(size) it fills")
         XCTAssertEqual(facts.bounds.height, size.height, accuracy: 0.01,
@@ -2057,7 +2093,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
     /// top inset to the bottom edge, and across the top padding. A frame
     /// drawn small, turned or cut off reads black or the wrong scheme
     /// somewhere on the grid.
-    private func expectPageGround(_ expected: Ground, in shot: XCUIScreenshot, across size: CGSize,
+    fileprivate func expectPageGround(_ expected: Ground, in shot: XCUIScreenshot, across size: CGSize,
                                   below insets: UIEdgeInsets, _ what: String) {
         let taken = shot.image.size
         XCTAssertEqual(taken.width, size.width, accuracy: 1, "\(what): read upright, the screenshot is \(taken)")
@@ -2070,7 +2106,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
 
     /// The same, read from `picture`, a bitmap at `scale` pixels a point
     /// whose rows run the right way up.
-    private func expectPageGround(_ expected: Ground, in picture: CGImage, scale: CGFloat, across size: CGSize,
+    fileprivate func expectPageGround(_ expected: Ground, in picture: CGImage, scale: CGFloat, across size: CGSize,
                                   below insets: UIEdgeInsets, _ what: String) {
         for point in Self.groundPoints(across: size, below: insets) {
             XCTAssertEqual(ground(in: picture, scale: scale, at: point), expected,
@@ -2083,7 +2119,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
     /// page's own 24: the Yearly card, a box as wide as the content, starts
     /// there on the left of `frame`, what the page is presented in, and ends
     /// there on the right.
-    private func expectSides(_ card: XCUIElement, in frame: CGRect, inside insets: UIEdgeInsets,
+    fileprivate func expectSides(_ card: XCUIElement, in frame: CGRect, inside insets: UIEdgeInsets,
                              _ what: String) {
         XCTAssertEqual(card.frame.minX - frame.minX, insets.left + 24, accuracy: 1,
                        "\(what): the Yearly card is not the left inset \(insets.left) plus 24 from the left")
@@ -2111,7 +2147,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
     /// counter-clockwise into the interface's landscape, the right way up:
     /// the pixel at (x, y) of the landscape still is the buffer's pixel at
     /// (raw width - 1 - y, x). Its rows run top first, as the page's points.
-    private func uprightLandscape(_ raw: CGImage) -> CGImage? {
+    fileprivate func uprightLandscape(_ raw: CGImage) -> CGImage? {
         let width = raw.width
         let height = raw.height
         var source = [UInt32](repeating: 0, count: width * height)
@@ -2140,7 +2176,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
 
     /// `image`'s pixels the right way up: drawn through its orientation
     /// when it has one, so a point in the app is the same point in them.
-    private func upright(_ image: UIImage) -> CGImage? {
+    fileprivate func upright(_ image: UIImage) -> CGImage? {
         guard image.imageOrientation != .up else { return image.cgImage }
         let format = UIGraphicsImageRendererFormat()
         format.scale = image.scale
@@ -2169,7 +2205,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
 
     /// The red, green and blue of the pixel at `point` of `picture`, a
     /// bitmap at `scale` pixels a point, or none outside it.
-    private func pixel(in picture: CGImage, scale: CGFloat, at point: CGPoint) -> [Int]? {
+    fileprivate func pixel(in picture: CGImage, scale: CGFloat, at point: CGPoint) -> [Int]? {
         let x = Int(point.x * scale)
         let y = Int(point.y * scale)
         guard x >= 0, y >= 0, x < picture.width, y < picture.height else { return nil }
@@ -2189,7 +2225,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
         return rgba[0..<3].map(Int.init)
     }
 
-    private func waitUntilGone(_ element: XCUIElement, _ message: @autoclosure () -> String = "the sheet is still up") {
+    fileprivate func waitUntilGone(_ element: XCUIElement, _ message: @autoclosure () -> String = "the sheet is still up") {
         let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: element)
         XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 20), .completed, message())
     }
@@ -2199,7 +2235,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
     /// inset. A drag that starts in the status bar's band pulls down the
     /// system's own panel instead, and on a phone with a home button the
     /// large sheet's top sits close to that band.
-    private func swipeStart(_ app: XCUIApplication, _ sheet: CGRect) throws -> CGPoint {
+    fileprivate func swipeStart(_ app: XCUIApplication, _ sheet: CGRect) throws -> CGPoint {
         let top = try insets(app).top
         return CGPoint(x: sheet.midX, y: max(sheet.minY, top) + 24)
     }
@@ -2210,7 +2246,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
     /// what a screen reader reads on it, kept as `name-reading` and printed
     /// to the log one element a line. With `expecting`, the reading is the
     /// story's at that frame, word for word.
-    private func keep(_ name: String, _ app: XCUIApplication, _ screen: XCUIElement?,
+    fileprivate func keep(_ name: String, _ app: XCUIApplication, _ screen: XCUIElement?,
                       expecting frame: String? = nil, shot: XCUIScreenshot? = nil) {
         let attachment = XCTAttachment(screenshot: shot ?? app.screenshot())
         attachment.name = name
@@ -2222,7 +2258,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
 
     /// `picture` kept as `name`, a PNG of its pixels as they are, with no
     /// orientation, and what a screen reader reads on `screen` beside it.
-    private func keep(_ name: String, _ picture: CGImage, _ app: XCUIApplication, _ screen: XCUIElement) {
+    fileprivate func keep(_ name: String, _ picture: CGImage, _ app: XCUIApplication, _ screen: XCUIElement) {
         let png = UIImage(cgImage: picture, scale: 1, orientation: .up).pngData() ?? Data()
         let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
         attachment.name = name
@@ -2250,7 +2286,7 @@ final class StillwaterPaywallSheetUITests: XCTestCase {
     /// element with no trait of its own and no children), with its words
     /// and whether it is selected and enabled. The Screen's own element,
     /// which carries the record for these checks, is left out.
-    private func reading(_ app: XCUIApplication, on sheet: CGRect) -> [String] {
+    fileprivate func reading(_ app: XCUIApplication, on sheet: CGRect) -> [String] {
         guard let root = try? app.snapshot() else { return ["(no snapshot of the app)"] }
         var lines: [String] = []
         func walk(_ element: XCUIElementSnapshot) {
