@@ -21,7 +21,11 @@ import UIKit
 //
 // Added here, which the SDK's Screen view does not do: on a sheet, the view
 // answers the sheet's swipe from the last frame's scroll regions
-// (`gestureRecognizerShouldBegin`), so a `scroll` on a sheet scrolls.
+// (`gestureRecognizerShouldBegin`), so a `scroll` on a sheet scrolls. The
+// view is the hit view under every field that is not focused, so a drag
+// that starts on one reaches the engine and the sheet asks the view, as on
+// any other point; the islands view's tap on it focuses the field
+// ([`NuxieMachineIslandsView.listen(on:)`]).
 
 /// A transparent view whose layer is the Metal layer the engine draws into,
 /// and whose touches become the engine's pointers.
@@ -153,6 +157,15 @@ package final class NuxieMachineSurfaceView: UIView {
     package func touchLifted(_ touch: ObjectIdentifier) {
         guard touchDown?.touch == touch else { return }
         touchDown = nil
+    }
+
+    /// The engine's pointer id `touch` has while it is down here: given
+    /// when the view hears it go down, and gone once the view hears it end
+    /// or be cancelled. A recognizer on the view hears each of its touches
+    /// first, so from a recognizer it has none yet when the touch begins,
+    /// and still has it when the touch ends.
+    package func pointer(of touch: UITouch) -> Int32? {
+        pointerIDs[ObjectIdentifier(touch)]
     }
 
     private func forget(_ touches: Set<UITouch>) {

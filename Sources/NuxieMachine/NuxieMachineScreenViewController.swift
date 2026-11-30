@@ -206,7 +206,8 @@ package final class NuxieMachineScreenViewController: UIViewController {
     /// over it. The keyboard moves it ([`keyboardChanged(_:)`]).
     private let content = UIView()
     /// The platform's fields over the Screen's input islands, at the
-    /// surface's size.
+    /// surface's size. Only a focused field takes its own touches; a tap on
+    /// any other is heard on the surface, which the islands view listens on.
     private let islands: NuxieMachineIslandsView
     /// The field over each island the last frame read, by its box.
     private var fields: [NuxieNativeSceneObject: NuxieMachineIslandField] = [:]
@@ -310,6 +311,7 @@ package final class NuxieMachineScreenViewController: UIViewController {
         content.backgroundColor = .clear
         content.addSubview(surface)
         content.addSubview(islands)
+        islands.listen(on: surface)
         container.addSubview(content)
         view = container
         // The page, and the surface in it, reach every edge of what the
@@ -913,6 +915,13 @@ package final class NuxieMachineScreenViewController: UIViewController {
         riseInputs.boxes = fields.mapValues { $0.convert($0.bounds, to: content) }
     }
 
+    /// A frame carried `pointers` from this Screen to the engine, and a
+    /// scroll took `taken`: a tap held on a field focuses it or goes
+    /// ([`NuxieMachineIslandsView.heard(_:taken:)`]).
+    fileprivate func heard(_ pointers: [NuxieNativePointerEvent], taken: [Int32]) {
+        islands.heard(pointers, taken: taken)
+    }
+
     /// The field over the island whose box is `box`, as the last frame
     /// placed it. For checks.
     package func field(for box: NuxieNativeSceneObject) -> NuxieMachineIslandField? {
@@ -1387,6 +1396,11 @@ package final class NuxieMachineScreenLoop {
             // presentation ended): every request gets its answer.
             if let touching, !stopped, !stepped.contains(where: { $0.screen === touching }) {
                 touching.frameEnded(frame.scrolled, settled: false)
+            }
+            // The Screen whose pointers the frame carried hears which of them
+            // a scroll took, after its fields are placed for this frame.
+            if let touching, !stopped, !pointers.isEmpty {
+                touching.heard(pointers, taken: frame.takenPointers)
             }
         } catch {
             frameInFlight = false

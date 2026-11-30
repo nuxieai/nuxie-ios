@@ -13,30 +13,38 @@ import NuxieRuntime
 /// `Fixtures/inputs-in-and-out-of-scroll`, as `IslandEdgeTests` describes
 /// them) or frames built here by hand.
 ///
-/// Oracle: the placement's rules, worked out by hand. A field's layer has
-/// its anchor at its top left, so its position is where its content box's
-/// top left lands in the space of the holder it is in: the content box's
-/// origin, through the box's world transform, then back through the
-/// innermost clip's transform. A holder's position is its clip's rectangle's
-/// origin through the clip's transform relative to the clip outside it.
+/// Oracle: the placement's rules, worked out by hand. A field sits on its
+/// input's whole box, its text in the box's content. Its layer has its
+/// anchor at its top left, so its position is where the box's top left
+/// lands in the space of the holder it is in: the box's origin, through
+/// the box's world transform, then back through the innermost clip's
+/// transform. A holder's position is its clip's rectangle's origin through
+/// the clip's transform relative to the clip outside it.
+///
+/// Touches: only a focused field is hit, and a tap on one that is not
+/// focused focuses it once a frame carries its lift with no scroll having
+/// taken its pointer, as the build map writes it (BUILD-23, route (b)).
 final class IslandPlacementTests: XCTestCase {
-    /// The one input of `one-input`, at (20, 120) with its content 12 in
-    /// from each side: the field's bounds are the content box at the
-    /// origin, and its top left lands at (32, 132), under no holder.
+    /// The one input of `one-input`, its box at (20, 120), 280 by 44, with
+    /// its content 12 in from each side: the field's bounds are the box at
+    /// the origin, its top left lands at (20, 120), under no holder, and its
+    /// text keeps to the content, (12, 12, 256, 20) in the field.
     @MainActor
-    func test_a_field_sits_on_its_content_box() async throws {
+    func test_a_field_sits_on_its_box_its_text_in_the_content_box() async throws {
         let run = try FieldRun(folder: "one-input")
         do {
             let frame = try await run.begin()
             let shown = try await run.shown()
             let read = try XCTUnwrap(frame.islands[shown]?.first, "the frame read no islands: \(frame.islands)")
             let islands = Hand.islands(on: shown)
-            let field = UIView()
+            let (field, _) = IslandFieldTests.field()
             islands.place([(read.island.box, field, read.frame)])
             XCTAssertTrue(field.superview === islands, "a field under no clip is in a holder: \(String(describing: field.superview))")
             XCTAssertEqual(islands.holders(for: read.island.box).count, 0)
-            IslandEdgeTests.assertRect(field.bounds, CGRect(x: 0, y: 0, width: 256, height: 20))
-            Hand.assertPoint(field.layer.position, CGPoint(x: 32, y: 132))
+            IslandEdgeTests.assertRect(field.bounds, CGRect(x: 0, y: 0, width: 280, height: 44))
+            Hand.assertPoint(field.layer.position, CGPoint(x: 20, y: 120))
+            IslandEdgeTests.assertRect(field.editingRect(forBounds: field.bounds),
+                                       CGRect(x: 12, y: 12, width: 256, height: 20))
             IslandEdgeTests.assertTransform(field.transform, .identity)
             XCTAssertEqual(field.layer.anchorPoint, .zero)
             XCTAssertFalse(field.isHidden)
@@ -50,9 +58,9 @@ final class IslandPlacementTests: XCTestCase {
 
     /// `name`, in the live scroll, draws under the scroll's clip: one
     /// holder, the scroll's box at (0, 100), cutting at its bounds. The
-    /// field's top left is its world (20, 120) plus its content (12, 12),
-    /// less the holder's 100: (32, 32). `mail`, below the scroll, has no
-    /// holder and sits at (32, 432).
+    /// field's top left is its box's world (20, 120), less the holder's
+    /// 100: (20, 20). `mail`, below the scroll, has no holder and sits at
+    /// (20, 420).
     @MainActor
     func test_the_field_in_the_live_scroll_has_one_holder() async throws {
         let run = try FieldRun(folder: "inputs-in-and-out-of-scroll")
@@ -77,11 +85,11 @@ final class IslandPlacementTests: XCTestCase {
             Hand.assertPoint(holder.layer.position, CGPoint(x: 0, y: 100))
             IslandEdgeTests.assertTransform(holder.transform, .identity)
             XCTAssertTrue(holder.clipsToBounds)
-            Hand.assertPoint(nameField.layer.position, CGPoint(x: 32, y: 32))
+            Hand.assertPoint(nameField.layer.position, CGPoint(x: 20, y: 20))
 
             XCTAssertEqual(islands.holders(for: mail.island.box).count, 0)
             XCTAssertTrue(mailField.superview === islands)
-            Hand.assertPoint(mailField.layer.position, CGPoint(x: 32, y: 432))
+            Hand.assertPoint(mailField.layer.position, CGPoint(x: 20, y: 420))
             try await run.close()
         } catch {
             try? await run.close()
@@ -89,10 +97,10 @@ final class IslandPlacementTests: XCTestCase {
         }
     }
 
-    /// A field at world (20, 380) under a scroll's clip at (0, 100), 390
-    /// by 300: its holder spans the clip, and the field's top left is at
-    /// (32, 292) in it, so its bottom 12 points, from 300 to 312, lie past
-    /// the holder's bounds, which cut them.
+    /// A box at world (20, 380), 280 by 44, under a scroll's clip at (0,
+    /// 100), 390 by 300: its holder spans the clip, and the field's top
+    /// left is at (20, 280) in it, so its bottom 24 points, from 300 to
+    /// 324, lie past the holder's bounds, which cut them.
     @MainActor
     func test_a_field_is_cut_by_a_scroll_edge() {
         let islands = Hand.islands()
@@ -107,16 +115,14 @@ final class IslandPlacementTests: XCTestCase {
         Hand.assertPoint(holder.layer.position, CGPoint(x: 0, y: 100))
         XCTAssertTrue(holder.clipsToBounds)
         XCTAssertTrue(field.superview === holder)
-        Hand.assertPoint(field.layer.position, CGPoint(x: 32, y: 292))
-        IslandEdgeTests.assertRect(field.bounds, CGRect(x: 0, y: 0, width: 256, height: 20))
-        XCTAssertEqual(field.layer.position.y + field.bounds.height, 312, accuracy: 0.01)
+        Hand.assertPoint(field.layer.position, CGPoint(x: 20, y: 280))
+        IslandEdgeTests.assertRect(field.bounds, CGRect(x: 0, y: 0, width: 280, height: 44))
+        XCTAssertEqual(field.layer.position.y + field.bounds.height, 324, accuracy: 0.01)
     }
 
     /// A box turned 30 degrees about its origin at (100, 200), its content
     /// at (13, 9), 187 by 35: the field takes the turn whole, and its top
-    /// left lands where the turn takes (13, 9), at
-    /// (0.8660254 x 13 - 0.5 x 9 + 100, 0.5 x 13 + 0.8660254 x 9 + 200)
-    /// = (106.75833, 214.29423).
+    /// left lands where the turn takes the box's origin, at (100, 200).
     @MainActor
     func test_a_turned_field_is_placed_with_its_turn() {
         let islands = Hand.islands()
@@ -126,8 +132,8 @@ final class IslandPlacementTests: XCTestCase {
         XCTAssertEqual(field.transform.b, 0.5, accuracy: 0.00001)
         XCTAssertEqual(field.transform.c, -0.5, accuracy: 0.00001)
         XCTAssertEqual(field.transform.d, 0.8660254, accuracy: 0.00001)
-        XCTAssertEqual(field.layer.position.x, 106.75833, accuracy: 0.0001)
-        XCTAssertEqual(field.layer.position.y, 214.29423, accuracy: 0.0001)
+        XCTAssertEqual(field.layer.position.x, 100, accuracy: 0.0001)
+        XCTAssertEqual(field.layer.position.y, 200, accuracy: 0.0001)
         XCTAssertFalse(field.isHidden)
     }
 
@@ -136,8 +142,7 @@ final class IslandPlacementTests: XCTestCase {
     /// corners. Each gets its holder, the second inside the first, in the
     /// first's space. The box is placed by the inner clip's transform,
     /// then moved (20, 30) in its space, so in the inner holder the field's
-    /// top left is that plus the content's (12, 12), with no turn of its
-    /// own: (32, 42).
+    /// top left is (20, 30), with no turn of its own.
     @MainActor
     func test_two_clips_nest_their_holders() {
         let islands = Hand.islands()
@@ -169,7 +174,7 @@ final class IslandPlacementTests: XCTestCase {
         XCTAssertTrue(holders[1].layer.mask is CAShapeLayer, "the round clip has no path mask")
 
         XCTAssertTrue(field.superview === holders[1])
-        Hand.assertPoint(field.layer.position, CGPoint(x: 32, y: 42))
+        Hand.assertPoint(field.layer.position, CGPoint(x: 20, y: 30))
         IslandEdgeTests.assertTransform(field.transform, .identity)
     }
 
@@ -234,9 +239,9 @@ final class IslandPlacementTests: XCTestCase {
         XCTAssertEqual(reports, [])
     }
 
-    /// A field at world (20, 830) on an 844 point surface reaches past its
-    /// bottom: it is shown, at (32, 842), its bottom at 862, and the
-    /// islands view, the surface's size, cuts it at 844.
+    /// A box at world (20, 830), 44 tall, on an 844 point surface reaches
+    /// past its bottom: the field is shown, at (20, 830), its bottom at 874,
+    /// and the islands view, the surface's size, cuts it at 844.
     @MainActor
     func test_the_islands_are_cut_at_the_surface_s_edge() {
         let islands = Hand.islands()
@@ -244,24 +249,118 @@ final class IslandPlacementTests: XCTestCase {
         islands.place([(Hand.box(7), field, Hand.frame(world: CGAffineTransform(translationX: 20, y: 830)))])
         XCTAssertTrue(islands.clipsToBounds)
         IslandEdgeTests.assertRect(islands.bounds, CGRect(x: 0, y: 0, width: 390, height: 844))
-        Hand.assertPoint(field.layer.position, CGPoint(x: 32, y: 842))
-        XCTAssertEqual(field.layer.position.y + field.bounds.height, 862, accuracy: 0.01)
+        Hand.assertPoint(field.layer.position, CGPoint(x: 20, y: 830))
+        XCTAssertEqual(field.layer.position.y + field.bounds.height, 874, accuracy: 0.01)
         XCTAssertFalse(field.isHidden)
     }
 
-    /// Under the round clip, a touch outside the clip's path, or inside it
-    /// but off the field, meets nothing, so it goes on to the surface; one
-    /// at the field's middle meets the field. The field is at (32, 42),
-    /// 256 by 20, so its middle is (160, 52), and (150, 150) is inside the
-    /// clip and below the field.
+    /// Under the round clip, the field is at (20, 30), 280 by 44, and is not
+    /// focused, so no touch meets it: its middle (160, 52) goes on to the
+    /// surface, as do (1, 1), outside the clip's path, and (150, 150),
+    /// inside it and below the field. The focus target, which ignores
+    /// focus, is the field at its middle and in its padding at (24, 34). At
+    /// (299, 31) it is nothing: inside the field's bounds, but outside the
+    /// clip's top right corner, whose quarter ellipse is centered at (270,
+    /// 20), 30 wide and 20 tall, since ((299 - 270) / 30)² + ((31 - 20) /
+    /// 20)² = 1.24 > 1.
     @MainActor
     func test_a_touch_that_meets_no_field_reaches_the_surface() {
         let islands = Hand.islands()
-        let field = UIView()
+        let (field, _) = IslandFieldTests.field()
         islands.place([(Hand.box(7), field, Self.roundFrame)])
         XCTAssertNil(islands.hitTest(CGPoint(x: 1, y: 1), with: nil))
         XCTAssertNil(islands.hitTest(CGPoint(x: 150, y: 150), with: nil))
-        XCTAssertTrue(islands.hitTest(CGPoint(x: 160, y: 52), with: nil) === field)
+        XCTAssertNil(islands.hitTest(CGPoint(x: 160, y: 52), with: nil), "a field that is not focused was hit")
+        XCTAssertTrue(islands.focusTarget(at: CGPoint(x: 160, y: 52)) === field)
+        XCTAssertTrue(islands.focusTarget(at: CGPoint(x: 24, y: 34)) === field, "the padding is not the field's")
+        XCTAssertNil(islands.focusTarget(at: CGPoint(x: 299, y: 31)), "the clip's corner did not cut the field")
+        XCTAssertNil(islands.focusTarget(at: CGPoint(x: 150, y: 150)))
+    }
+
+    /// A focused field, in a window, is hit in its padding: the box is at
+    /// (20, 120), 280 by 44, and (24, 124) is 4 points in from its top
+    /// left, outside its content (32, 132, 256, 20).
+    @MainActor
+    func test_a_focused_field_is_hit_in_its_padding() throws {
+        let page = try TapPage()
+        defer { page.close() }
+        try Typing.focus(page.field)
+        let hit = page.islands.hitTest(CGPoint(x: 24, y: 124), with: nil)
+        XCTAssertTrue(hit?.isDescendant(of: page.field) ?? false, "the padding of the focused field was not hit: \(String(describing: hit))")
+    }
+
+    /// A hidden field and a disabled field are no focus target, at the
+    /// middle of their box, (160, 142).
+    @MainActor
+    func test_a_hidden_or_disabled_field_is_no_focus_target() throws {
+        let page = try TapPage()
+        defer { page.close() }
+        let middle = CGPoint(x: 160, y: 142)
+        XCTAssertTrue(page.islands.focusTarget(at: middle) === page.field)
+        page.field.isHidden = true
+        XCTAssertNil(page.islands.focusTarget(at: middle), "a hidden field is a focus target")
+        page.field.isHidden = false
+        page.field.apply(look: Hand.look(disabled: true), placeholder: nil, kind: .text, face: nil)
+        XCTAssertNil(page.islands.focusTarget(at: middle), "a disabled field is a focus target")
+    }
+
+    // MARK: The tap and the engine's scroll
+
+    /// A tap recognized on the field, its touch pointer 1, focuses nothing
+    /// yet. A frame that lists pointer 1 as taken by a scroll drops the
+    /// tap, and the frame that then carries its lift focuses nothing.
+    @MainActor
+    func test_a_frame_naming_the_held_tap_s_pointer_fails_it_and_nothing_focuses() throws {
+        let page = try TapPage()
+        defer { page.close() }
+        page.islands.tapped(pointer: 1, at: CGPoint(x: 160, y: 142))
+        XCTAssertFalse(page.field.isFirstResponder, "the field was focused as the tap was recognized")
+        page.islands.heard([Self.pointer(.move, 1, y: 130)], taken: [1])
+        page.islands.heard([Self.pointer(.up, 1, y: 130)], taken: [])
+        XCTAssertFalse(page.field.isFirstResponder, "a press a scroll took focused the field")
+    }
+
+    /// One quick flick can start the scroll and lift in the same step: a
+    /// frame that carries the lift and names the pointer focuses nothing.
+    @MainActor
+    func test_a_lift_in_the_frame_that_names_the_pointer_focuses_nothing() throws {
+        let page = try TapPage()
+        defer { page.close() }
+        page.islands.tapped(pointer: 1, at: CGPoint(x: 160, y: 142))
+        page.islands.heard([Self.pointer(.move, 1, y: 120), Self.pointer(.up, 1, y: 120)], taken: [1])
+        XCTAssertFalse(page.field.isFirstResponder, "a press a scroll took focused the field")
+    }
+
+    /// A pointer a scroll took before the tap is recognized is never held,
+    /// so its lift focuses nothing.
+    @MainActor
+    func test_a_tap_on_a_pointer_already_taken_focuses_nothing() throws {
+        let page = try TapPage()
+        defer { page.close() }
+        page.islands.heard([Self.pointer(.move, 1, y: 130)], taken: [1])
+        page.islands.tapped(pointer: 1, at: CGPoint(x: 160, y: 142))
+        page.islands.heard([Self.pointer(.up, 1, y: 130)], taken: [])
+        XCTAssertFalse(page.field.isFirstResponder, "a press a scroll took focused the field")
+    }
+
+    /// A tap held on the field waits through a frame that does not carry
+    /// its lift. The frame that carries the lift without naming the pointer
+    /// focuses the field.
+    @MainActor
+    func test_a_frame_with_the_lift_and_no_scroll_focuses_the_field() throws {
+        let page = try TapPage()
+        defer { page.close() }
+        page.islands.tapped(pointer: 1, at: CGPoint(x: 160, y: 142))
+        page.islands.heard([], taken: [])
+        page.islands.heard([Self.pointer(.up, 2, y: 400)], taken: [])
+        XCTAssertFalse(page.field.isFirstResponder, "another pointer's lift focused the field")
+        page.islands.heard([Self.pointer(.up, 1, y: 142)], taken: [])
+        XCTAssertTrue(page.field.isFirstResponder, "the tap's lift did not focus the field")
+    }
+
+    /// A pointer's event at `y`, x 160.
+    static func pointer(_ kind: NuxieNativePointerKind, _ id: Int32, y: Float) -> NuxieNativePointerEvent {
+        NuxieNativePointerEvent(kind: kind, x: 160, y: y, pointerID: id, timestamp: 1)
     }
 
     /// One island whose box the engine draws but cannot place for three
@@ -378,6 +477,28 @@ enum Hand {
                             line: UInt = #line) {
         XCTAssertEqual(actual.x, expected.x, accuracy: 0.01, "\(actual) is not \(expected)", file: file, line: line)
         XCTAssertEqual(actual.y, expected.y, accuracy: 0.01, "\(actual) is not \(expected)", file: file, line: line)
+    }
+}
+
+/// An islands view in a window at a phone's size, with one platform field
+/// placed on a box at (20, 120), 280 by 44, its content (12, 12, 256, 20).
+@MainActor
+final class TapPage {
+    let window: UIWindow
+    let islands: NuxieMachineIslandsView
+    let field: NuxieMachineIslandField
+
+    init() throws {
+        islands = Hand.islands()
+        window = IslandFieldTests.window(holding: islands)
+        (field, _) = IslandFieldTests.field()
+        islands.place([(Hand.box(7), field, Hand.frame(world: CGAffineTransform(translationX: 20, y: 120)))])
+        window.layoutIfNeeded()
+    }
+
+    func close() {
+        field.resignFirstResponder()
+        window.isHidden = true
     }
 }
 
