@@ -474,7 +474,8 @@ final class ScreenReaderScrollingTests: XCTestCase {
     /// the link is whole inside its `scroll` and on the surface, where its
     /// element now is, and offers its tap. Activated then, it is pressed
     /// once, and the record calls `restore` (the stand-in store's refusal
-    /// of it is left undelivered).
+    /// of it is left undelivered). The call before it is the start's read
+    /// of the headline, `assigned`, a server call the edge answers offline.
     @MainActor
     func testFocusOnALinkOutOfViewBringsItIntoViewAndItsActivationPressesIt() async throws {
         let reader = try await Reader.open(Fixture.load(), event: "onboarding_completed",
@@ -522,7 +523,8 @@ final class ScreenReaderScrollingTests: XCTestCase {
                 if case .call(let call) = entry { return call.externName }
                 return nil
             }
-            XCTAssertEqual(calls, ["restore"], "the record called restore once")
+            XCTAssertEqual(calls, ["assigned", "restore"],
+                           "the start's server read of the headline, answered offline, then restore once")
             try await reader.close()
         } catch {
             try? await reader.close()
