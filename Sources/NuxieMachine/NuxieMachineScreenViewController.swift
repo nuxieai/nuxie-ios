@@ -904,7 +904,7 @@ package final class NuxieMachineScreenViewController: UIViewController {
     /// lets go of them reaches the edge, before the close posted after it.
     private func makeField(for island: NuxieMachineIsland) -> NuxieMachineIslandField {
         let edge = loop?.edge
-        let clock = loop?.clock ?? { nuxieMachineNow() }
+        let clock: @MainActor () -> Int64 = loop?.clock ?? { nuxieMachineNow() }
         let shown = self.shown
         let field = NuxieMachineIslandField(island: island, lane: lane) { edit, object in
             await edge?.control(edit, field: object, on: shown, now: clock())
