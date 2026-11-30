@@ -188,6 +188,8 @@ package final class NuxieMachineScreenViewController: UIViewController {
     private var palette = ExperienceShellPalette(prefersLightContent: true)
 
     private weak var loop: NuxieMachineScreenLoop?
+    /// The loop's outbox, which this Screen's fields post their edits to.
+    private let edits: NuxieMachineEditOutbox
     private let surface = NuxieMachineSurfaceView()
     private let container = UIView()
     /// The page as the person sees it: the surface, and the islands' fields
@@ -246,6 +248,7 @@ package final class NuxieMachineScreenViewController: UIViewController {
         self.recoveryDelay = recoveryDelay
         self.swipeBack = presented.swipeBack
         self.islands = NuxieMachineIslandsView(shown: presented.shown)
+        self.edits = loop.edits
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -873,10 +876,11 @@ package final class NuxieMachineScreenViewController: UIViewController {
         fields[box]
     }
 
-    /// A field for `island`, whose edits go to the Experience in the loop's
-    /// lane, and whose editing raises a sheet that holds the page.
+    /// A field for `island`, whose edits go to the Experience through the
+    /// loop's outbox, in its lane, and whose editing raises a sheet that
+    /// holds the page.
     private func makeField(for island: NuxieMachineIsland) -> NuxieMachineIslandField {
-        let field = NuxieMachineIslandField(island: island) { [weak self] edit, object in
+        let field = NuxieMachineIslandField(island: island, outbox: edits) { [weak self] edit, object in
             await self?.deliver(edit, field: object)
         }
         field.onEditing = { [weak self] began in self?.editing(began) }
@@ -1083,6 +1087,9 @@ package struct NuxieMachineSurfaceFacts: Equatable, Sendable {
 package final class NuxieMachineScreenLoop {
     /// The edge this loop runs frames for. It owns the session.
     package let edge: NuxieMachineEdge
+    /// Where every field of every Screen this loop drives posts the
+    /// person's edits, so they reach the edge in the order they were made.
+    package let edits = NuxieMachineEditOutbox()
 
     /// Told before each frame with the moment the frame runs at, so the
     /// owner can deliver what is due by then first (a wake the machine asked
