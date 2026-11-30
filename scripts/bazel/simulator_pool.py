@@ -71,8 +71,11 @@ def process_sample():
 
 
 def device_processes(identifier, rows):
+    # A device in Xcode's own set for parallel testing lives under
+    # XCTestDevices/<udid>/ rather than CoreSimulator/Devices/<udid>/.
     owned = {pid for pid, (_, _, command) in rows.items()
-             if command.startswith("launchd_sim ") and "/Devices/" + identifier + "/" in command}
+             if command.startswith("launchd_sim ")
+             and ("/Devices/" + identifier + "/" in command or "/XCTestDevices/" + identifier + "/" in command)}
     while True:
         children = {pid for pid, row in rows.items() if row[0] in owned} - owned
         if not children:
@@ -216,7 +219,36 @@ class Pool:
                 self.control(["delete", device["udid"]])
                 if self.device(record):
                     raise RuntimeError("owned simulator deletion was not verified")
+                print("Simulator deleted %s (%s)" % (device["name"], device["udid"]), file=sys.stderr, flush=True)
+        with timed("delete testing clones"):
+            if not self.remove_testing_clones(record):
+                return False
         path.unlink(missing_ok=True)
+        return True
+
+    def testing_clones(self, record):
+        """Xcode's parallel-testing clones of this record's device, in Xcode's
+        own device set, which names each "Clone <n> of <the device's name>"."""
+        suffix = " of " + record["name"]
+        devices = json.loads(self.control(["--set", "testing", "list", "-j", "devices"]))["devices"]
+        return [device for runtime in devices.values() for device in runtime if device["name"].endswith(suffix)]
+
+    def remove_testing_clones(self, record):
+        busy = False
+        clones = self.testing_clones(record)
+        print("Xcode testing clones of %s: %d found" % (record["name"], len(clones)), file=sys.stderr, flush=True)
+        for clone in clones:
+            if self.in_use(clone["udid"]):
+                busy = True
+                print("Xcode testing clone %s (%s) is still in use; kept" % (clone["name"], clone["udid"]),
+                      file=sys.stderr, flush=True)
+            else:
+                self.control(["--set", "testing", "delete", clone["udid"]])
+                print("Xcode testing clone deleted: %s (%s)" % (clone["name"], clone["udid"]), file=sys.stderr, flush=True)
+        if busy:
+            return False
+        if self.testing_clones(record):
+            raise RuntimeError("Xcode testing clone deletion was not verified")
         return True
 
     def discard_failed_preparation(self, path, record):

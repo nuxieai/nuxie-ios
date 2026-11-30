@@ -91,6 +91,16 @@ Exit and cancellation cleanup removes the action's clone, and subsequent
 preparation reaps controller-owned orphan devices after their runner and
 XCTest have ended. Unowned devices and existing pool jobs remain untouched.
 Each step of preparation and cleanup prints its time to the test log.
+Every suite runs its tests one at a time, except the machine UI suite: there
+Xcode runs three test classes at once, each on a clone it makes of the
+action's simulator in its own testing device set and names
+"Clone <n> of <that simulator's name>". The simulator's name carries a random
+token, so those names belong to this action alone. Removing the simulator also
+removes any of them still there, by that name, and the test log says how many
+it found and what it deleted; one whose XCTest is still running keeps the
+action's record until a later preparation removes it. Nothing is killed.
+In this mode xcodebuild prints no "Executed N tests" line, so the frontend
+counts its per-test "Test case '...' passed on '<clone>'" lines instead.
 Xcode's test agent initializes UIKit and Metal; direct `simctl` process spawning
 does not provide the same context. Bazel still compiles and packages every
 Swift target directly, and the authored tests stay unchanged.

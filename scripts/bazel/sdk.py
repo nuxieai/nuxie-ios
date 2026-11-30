@@ -322,8 +322,13 @@ def verify_test_results(labels: list[str]) -> None:
         log = testlogs / package / name / "test.log"
         if not log.is_file():
             raise ValueError(f"The XCTest test log is missing for {label}: {log}")
-        counts = [int(count) for count in re.findall(r"Executed (\d+) tests?\b", log.read_text())]
-        if not counts or max(counts) == 0:
+        text = log.read_text()
+        counts = [int(count) for count in re.findall(r"Executed (\d+) tests?\b", text)]
+        if not any(counts):
+            # With Xcode's parallel testing xcodebuild prints no count line,
+            # only a line for each test case and the clone it ran on.
+            counts = [len(re.findall(r"^Test case '[^']+' (?:passed|failed) on '", text, re.MULTILINE))]
+        if not any(counts):
             raise ValueError(f"{label} executed no XCTest cases; check the test selector in {log}")
 
 
