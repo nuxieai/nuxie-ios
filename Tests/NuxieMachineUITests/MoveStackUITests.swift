@@ -74,7 +74,8 @@ final class MoveStackUITests: XCTestCase {
     /// Oracle: `Fixtures/move-stack/pages.nux`: `Progress` is the first
     /// thing in each page's column, behind the same padding, and its first
     /// two segments, #8fb8a8, are 108 points wide with 9 between, 4 high.
-    /// No other thing on either page has that color. That the bar holds
+    /// No other thing on either page has that color, and only the edges of
+    /// the cards' light words come near it. That the bar holds
     /// still between the two frames is the engine's to prove; this reads
     /// both ends.
     func testTheProgressBarHoldsStill() throws {
@@ -84,17 +85,17 @@ final class MoveStackUITests: XCTestCase {
         _ = try settled(screen(holding: "Continue", app))
         let onPlans = app.screenshot()
         keep("bar-1-plans", app)
-        let plansBar = try XCTUnwrap(Self.bar(in: onPlans.image), "no bar on Plans")
+        // The screenshot's pixels for each point of the app's width.
+        let scale = CGFloat(try XCTUnwrap(onPlans.image.cgImage).width) / app.frame.width
+        let plansBar = try XCTUnwrap(Self.bar(in: onPlans.image, scale: scale), "no bar on Plans")
 
         next.tap()
         XCTAssertTrue(app.buttons["Back"].waitForExistence(timeout: 10), app.debugDescription)
         _ = try rowSteps(app, containing: ["ended between", "asleep"])
         let onCheckout = app.screenshot()
         keep("bar-2-checkout", app)
-        let checkoutBar = try XCTUnwrap(Self.bar(in: onCheckout.image), "no bar on Checkout")
+        let checkoutBar = try XCTUnwrap(Self.bar(in: onCheckout.image, scale: scale), "no bar on Checkout")
 
-        // The screenshot's pixels for each point of the app's width.
-        let scale = CGFloat(try XCTUnwrap(onPlans.image.cgImage).width) / app.frame.width
         XCTAssertEqual(plansBar.width / scale, 225, accuracy: 1.5, "the bar on Plans is not two segments wide")
         XCTAssertEqual(plansBar.height / scale, 4, accuracy: 1.5, "the bar on Plans is not 4 points high")
         for (got, want) in [(checkoutBar.minX, plansBar.minX), (checkoutBar.minY, plansBar.minY),
@@ -195,9 +196,13 @@ final class MoveStackUITests: XCTestCase {
         let last: String
     }
 
-    /// The bounds, in the image's pixels, of every pixel of `image` within
-    /// a little of the bar's lit color, #8fb8a8; none when no pixel is.
-    private static func bar(in image: UIImage) -> CGRect? {
+    /// The bounds, in the image's pixels, of every run of pixels of `image`
+    /// within a little of the bar's lit color, #8fb8a8, that is at least 90
+    /// points long at `scale` pixels a point; none when no run is. A lit
+    /// segment is 108 points long. The edges of the cards' light words are
+    /// drawn half over the card's green, which comes within the same little
+    /// of that color, but no edge of a word runs 90 points.
+    private static func bar(in image: UIImage, scale: CGFloat) -> CGRect? {
         guard let cgImage = image.cgImage else { return nil }
         let width = cgImage.width
         let height = cgImage.height
@@ -211,15 +216,21 @@ final class MoveStackUITests: XCTestCase {
         }
         guard drawn else { return nil }
         let want: [Int] = [0x8f, 0xb8, 0xa8]
+        let shortest = Int((90 * scale).rounded())
         var minX = Int.max, minY = Int.max, maxX = -1, maxY = -1
         for y in 0..<height {
-            for x in 0..<width {
+            var start = 0
+            for x in 0...width {
                 let at = (y * width + x) * 4
-                guard (0..<3).allSatisfy({ abs(Int(pixels[at + $0]) - want[$0]) <= 16 }) else { continue }
-                minX = min(minX, x)
-                minY = min(minY, y)
-                maxX = max(maxX, x)
-                maxY = max(maxY, y)
+                let lit = x < width && (0..<3).allSatisfy({ abs(Int(pixels[at + $0]) - want[$0]) <= 16 })
+                if lit { continue }
+                if x - start >= shortest {
+                    minX = min(minX, start)
+                    minY = min(minY, y)
+                    maxX = max(maxX, x - 1)
+                    maxY = max(maxY, y)
+                }
+                start = x + 1
             }
         }
         guard maxX >= 0 else { return nil }
