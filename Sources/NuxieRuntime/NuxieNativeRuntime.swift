@@ -1461,6 +1461,31 @@ package actor NuxieNativeRuntime {
         try await executor.call { try state.player.stepEndRow(incomingKey: incomingKey) }
     }
 
+    /// Begin the step named `stepName` between two rows of the page's keyed
+    /// list: the row mounted by `outgoingKey`, which the step leaves, and
+    /// the row mounted by `incomingKey`, which it arrives at. What the two
+    /// components name with the same `id` flies from one to the other. The
+    /// engine refuses a key not yet mounted, one key for both ends, an
+    /// unknown step, a sleeping row, a missing flight record, a box that is
+    /// empty at take-off, and a step while another is running, each as an
+    /// invalid argument. The step holds both rows until
+    /// `stepEndBetween(outgoingKey:incomingKey:stepName:)` ends it.
+    package func stepBeginBetween(outgoingKey: Data, incomingKey: Data, stepName: String) async throws {
+        let state = try requireState()
+        try await executor.call {
+            try state.player.stepBeginBetween(outgoingKey: outgoingKey, incomingKey: incomingKey, stepName: stepName)
+        }
+    }
+
+    /// End the step `stepBeginBetween(outgoingKey:incomingKey:stepName:)`
+    /// began, named by the same two keys and the same name.
+    package func stepEndBetween(outgoingKey: Data, incomingKey: Data, stepName: String) async throws {
+        let state = try requireState()
+        try await executor.call {
+            try state.player.stepEndBetween(outgoingKey: outgoingKey, incomingKey: incomingKey, stepName: stepName)
+        }
+    }
+
     /// Put the row of the page's keyed list `list` mounted by `key` to
     /// sleep, or wake it. A sleeping row keeps its playback, state and
     /// place.
@@ -3553,6 +3578,24 @@ private final class NuxieNativePlayerHandle: @unchecked Sendable {
         let player = try owned.require()
         try requireOK(withByteView(incomingKey) { nux_player_step_end_row(player, $0) },
                       operation: "end row step")
+    }
+
+    func stepBeginBetween(outgoingKey: Data, incomingKey: Data, stepName: String) throws {
+        let player = try owned.require()
+        try requireOK(withByteView(outgoingKey) { outgoing in
+            withByteView(incomingKey) { incoming in
+                withStringView(stepName) { nux_player_step_begin_between(player, outgoing, incoming, $0) }
+            }
+        }, operation: "begin step between rows")
+    }
+
+    func stepEndBetween(outgoingKey: Data, incomingKey: Data, stepName: String) throws {
+        let player = try owned.require()
+        try requireOK(withByteView(outgoingKey) { outgoing in
+            withByteView(incomingKey) { incoming in
+                withStringView(stepName) { nux_player_step_end_between(player, outgoing, incoming, $0) }
+            }
+        }, operation: "end step between rows")
     }
 
     func setKeyedRowCollapsed(list: String, key: Data, collapsed: Bool) throws {
