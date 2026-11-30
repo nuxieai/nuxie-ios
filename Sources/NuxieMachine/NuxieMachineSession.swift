@@ -468,9 +468,11 @@ package final class NuxieMachineSession {
 
     /// Hold `phase` for the row of the presentation `shown`, applied in its
     /// page's next round, and clear the half it last said had ended.
-    /// Allowed for a row that has left. Whether anything was held: false
-    /// for a row that plays no fade and for a page's own bottom entry,
-    /// which is the one answer a host waits on.
+    /// Allowed for a row that has left. An entering or an exiting write
+    /// chooses the step the row plays ([`rowStep(for:)`]), and an idle
+    /// write ends it. Whether anything was held: false for a row that cuts
+    /// and for a page's own bottom entry, which is the one answer a host
+    /// waits on.
     package func rowPhase(_ phase: NuxieMachineRowPhase, for shown: NuxieMachineShown) throws -> Bool {
         var held = false
         try NuxieMachineError.check(
@@ -492,17 +494,29 @@ package final class NuxieMachineSession {
         }
     }
 
-    /// Whether the row of the presentation `shown` plays a fade, and how
-    /// long each half lasts: the longest a host waits on a half before its
-    /// watchdog ends it, with its margin added by the host.
-    package func rowFade(for shown: NuxieMachineShown) throws -> NuxieMachineRowFade {
-        var fades = false
-        var entering: UInt32 = 0
-        var exiting: UInt32 = 0
-        try NuxieMachineError.check(
-            nux_machine_scene_row_fade(handle, shown.journey, shown.instance, &fades, &entering, &exiting))
-        return NuxieMachineRowFade(fades: fades, enteringMilliseconds: Int64(entering),
-                                   exitingMilliseconds: Int64(exiting))
+    /// The step the row of the presentation `shown` plays inside its page,
+    /// shown or left: the one its last entering or exiting phase write
+    /// chose. Read after that write; before it, the step that write would
+    /// choose now. A page's own bottom entry cuts. The session chooses, the
+    /// environment's Reduce Motion among what it reads; the host only plays
+    /// what it is told. A `move` step's other row carries the same `journey`
+    /// as `shown`, and its name is copied at once, since the session lends it
+    /// only until the next call.
+    package func rowStep(for shown: NuxieMachineShown) throws -> NuxieMachineRowStep {
+        var out = NuxMachineRowStep()
+        out.struct_size = UInt32(MemoryLayout<NuxMachineRowStep>.size)
+        try NuxieMachineError.check(nux_machine_scene_row_step(handle, shown.journey, shown.instance, &out))
+        switch out.style {
+        case NuxieMachineStatus.rowStepCut:
+            return .cut
+        case NuxieMachineStatus.rowStepFade:
+            return .fade(enteringMilliseconds: Int64(out.entering_ms), exitingMilliseconds: Int64(out.exiting_ms))
+        case NuxieMachineStatus.rowStepMove:
+            return .move(other: NuxieMachineShown(journey: shown.journey, instance: out.other),
+                         name: NuxieMachineStrings.copy(out.name) ?? "", lengthMilliseconds: Int64(out.length_ms))
+        default:
+            throw NuxieMachineError.unknownAnswer(out.style)
+        }
     }
 
     /// Say the row of the presentation `shown`, popped from a page still
@@ -799,11 +813,20 @@ package enum NuxieMachineRowHalf: Equatable, Sendable {
     case entered, exited
 }
 
-/// Whether a row plays a fade, and how long each of its halves lasts.
-package struct NuxieMachineRowFade: Equatable, Sendable {
-    package let fades: Bool
-    package let enteringMilliseconds: Int64
-    package let exitingMilliseconds: Int64
+/// The step a row plays inside its page, as the session chose it, with
+/// the lengths a host's watchdog waits on.
+package enum NuxieMachineRowStep: Equatable, Sendable {
+    /// Nothing plays: the row's calls are one batch with no wait. A `none`
+    /// row, a page's own bottom entry and a row arriving beneath another
+    /// cut.
+    case cut
+    /// The plain fade, on a row step, each half as long as given.
+    case fade(enteringMilliseconds: Int64, exitingMilliseconds: Int64)
+    /// A named step between the row and `other`, another row of its page:
+    /// the row beneath as it arrives, the row it returns to as it leaves.
+    /// What the two components name with the same `id` flies from one to
+    /// the other while the rest of the row fades.
+    case move(other: NuxieMachineShown, name: String, lengthMilliseconds: Int64)
 }
 
 /// A height a sheet may rest at, as its row of the router's table writes
@@ -924,6 +947,10 @@ package struct NuxieMachineEnvironment: Equatable, Sendable {
     /// Each text style's weight, as CSS numbers it (400 regular, 600
     /// semibold), one for each of [`NuxieMachineTextStyle`] in its order.
     package var styleWeights: [Double]
+    /// Whether the person asked the phone to reduce motion. The session
+    /// reads it to choose a `move` row's step, which then plays the plain
+    /// fade with nothing flying; a host tells it and never chooses by it.
+    package var reduceMotion: Bool = false
 
     /// An iPhone's sizes at the default text size setting, the machine's own
     /// when it is told none.
@@ -957,6 +984,7 @@ package struct NuxieMachineEnvironment: Equatable, Sendable {
         carried.text_size = textSize
         Self.fill(&carried.style_sizes, with: styleSizes)
         Self.fill(&carried.style_weights, with: styleWeights)
+        carried.reduce_motion = reduceMotion
         return carried
     }
 
@@ -1230,6 +1258,8 @@ package enum NuxieMachineError: Error, Equatable, Sendable {
     /// The presentation is a row drawn inside the page beneath it: ask for
     /// its page's bottom entry.
     case inAPage
+    /// The row step's size is smaller than the header's.
+    case rowStepDoesNotFit
 
     /// The header's name for the status, as a fault code reads it.
     package var code: String {
@@ -1264,6 +1294,7 @@ package enum NuxieMachineError: Error, Equatable, Sendable {
         case .unknownStatus(let status): "status_\(status)"
         case .unknownAnswer(let answer): "answer_\(answer)"
         case .inAPage: "in_a_page"
+        case .rowStepDoesNotFit: "row_step_does_not_fit"
         }
     }
 
@@ -1302,6 +1333,7 @@ package enum NuxieMachineError: Error, Equatable, Sendable {
         UInt32(NUX_MACHINE_NOT_AN_ISLAND): .notAnIsland,
         UInt32(NUX_MACHINE_ISLAND_DOES_NOT_FIT): .islandDoesNotFit,
         UInt32(NUX_MACHINE_IN_A_PAGE): .inAPage,
+        UInt32(NUX_MACHINE_ROW_STEP_DOES_NOT_FIT): .rowStepDoesNotFit,
     ]
 }
 
@@ -1335,6 +1367,9 @@ private enum NuxieMachineStatus {
     static let phaseExiting = UInt32(NUX_MACHINE_PHASE_EXITING)
     static let halfEntered = UInt32(NUX_MACHINE_HALF_ENTERED)
     static let halfExited = UInt32(NUX_MACHINE_HALF_EXITED)
+    static let rowStepCut = UInt32(NUX_MACHINE_ROW_STEP_CUT)
+    static let rowStepFade = UInt32(NUX_MACHINE_ROW_STEP_FADE)
+    static let rowStepMove = UInt32(NUX_MACHINE_ROW_STEP_MOVE)
 }
 
 /// Strings across the interface: lent in for the length of one call, copied

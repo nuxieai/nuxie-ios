@@ -20,7 +20,8 @@ import Foundation
 ///   one, and so does the first entry when it says `push` (or nothing),
 ///   which arrives as a cover over the whole screen. Every later push is a
 ///   page inside the segment below it. A row that says `fade`, `none` or
-///   `move` is not presented: it is a fault.
+///   `move` is drawn inside the page beneath it and is no segment or page;
+///   a first entry is a cover whatever it says.
 /// - One sync ([`sync`]) makes the segments follow what is shown, by
 ///   identity, one step at a time: it dismisses the first segment that is
 ///   no longer shown, with every one above it; else it changes the pages
@@ -437,9 +438,9 @@ package struct NuxieMachineSheetState: Equatable, Sendable {
         guard !next.contains(where: { closing.contains($0.shown) }) else { return [] }
         let first = next[0]
         // A native page's bottom entry is a push, a sheet or a cover, or
-        // the first entry whatever it says, which arrives as a cover. This
-        // host refuses a `move`.
-        guard first.presentation != .move, first.presentation != .unknown else {
+        // the first entry whatever it says, `fade`, `none` and `move`
+        // included, which arrives as a cover.
+        guard first.presentation != .unknown else {
             return fail(NuxieMachineEdgeFault(code: "edge.unsupported-presentation",
                 detail: "present \(first.route) as \(first.presentation); a push, a sheet, a cover and the rows "
                     + "drawn inside a page are presented"))

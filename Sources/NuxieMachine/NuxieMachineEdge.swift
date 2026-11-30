@@ -417,7 +417,7 @@ package enum NuxieMachineEdgeEntry: Equatable, Sendable {
     case touchesDuringStep(NuxieMachineShown)
     /// The phase of the row named was written (`nux_machine_scene_row_phase`),
     /// and whether the session held anything for it: false for a row that
-    /// plays no fade, whose step is then one batch with no wait.
+    /// cuts, whose step is then one batch with no wait.
     case rowPhase(NuxieMachineShown, NuxieMachineRowPhase, held: Bool)
     /// A row step began on the row named (`nux_player_step_begin_row`): the
     /// arriving row forward, the row beneath back.
@@ -425,6 +425,20 @@ package enum NuxieMachineEdgeEntry: Equatable, Sendable {
     /// The row step on the row named ended (`nux_player_step_end_row`): its
     /// half was over, or, when `watchdog` is true, its watchdog ran out.
     case rowStepEnded(NuxieMachineShown, watchdog: Bool)
+    /// A step between two rows began (`nux_player_step_begin_between`),
+    /// from the row it leaves to the row it arrives at: the row beneath to
+    /// the arriving row forward, the leaving row to the row it returns to
+    /// back. The step's name is the session's, and is not recorded.
+    case rowStepBetweenBegan(from: NuxieMachineShown, to: NuxieMachineShown)
+    /// The step between the two rows named ended
+    /// (`nux_player_step_end_between`): its half was over, or, when
+    /// `watchdog` is true, its watchdog ran out.
+    case rowStepBetweenEnded(from: NuxieMachineShown, to: NuxieMachineShown, watchdog: Bool)
+    /// The engine refused to begin the step of the row named (a flight
+    /// whose box is empty at take-off, for one), so the step was shown as a
+    /// cut: an arriving row put at rest at once and the row beneath put to
+    /// sleep, or a leaving row told left at once. No end call follows.
+    case rowStepRefused(NuxieMachineShown)
     /// The row named was put to sleep (`asleep` true) or woken
     /// (`nux_player_set_keyed_row_collapsed`).
     case rowAsleep(NuxieMachineShown, Bool)
@@ -2029,37 +2043,66 @@ package actor NuxieMachineEdge {
     /// beneath it, or the top row leaving to the row beneath. Each row's
     /// own state machine plays its half on the phase written to it, and
     /// says when the half is over (`nux_machine_scene_row_half`). An
-    /// arrival's row step begins only once the round its first phase write
-    /// released has mounted it.
+    /// arrival's step begins only once the round its first phase write
+    /// released has mounted it. Which step plays is the session's choice
+    /// ([`NuxieMachineSession.rowStep(for:)`]), read once, right after the
+    /// phase write that starts it.
     private struct RowStep {
+        /// The engine's call a step begins and ends with.
+        enum Engine {
+            /// A row step (`nux_player_step_begin_row`) on the row named,
+            /// mounted by `key`: the arriving row forward, the row beneath
+            /// back. A cut and a fade play on one.
+            case row(NuxieMachineShown, key: Data)
+            /// A step between two rows (`nux_player_step_begin_between`),
+            /// named `name`, from the row `outgoing` to the row `incoming`,
+            /// each mounted by its key. A `move` plays on one.
+            case between(outgoing: NuxieMachineShown, outgoingKey: Data, incoming: NuxieMachineShown,
+                         incomingKey: Data, name: String)
+        }
+
         /// The row whose half the step waits on: the arriving row forward,
         /// the leaving top row back.
         let waitsOn: NuxieMachineShown
         /// The half that ends the step.
         let half: NuxieMachineRowHalf
-        /// The row the engine's row step was begun on, and its key: the
-        /// arriving row forward, the row beneath back.
-        let keyed: NuxieMachineShown
-        let key: Data
+        /// The step the session chose.
+        let played: NuxieMachineRowStep
+        /// The engine's call the step begins and ends with.
+        let engine: Engine
+        /// The rows that arrived beneath the arriving one in the same
+        /// action: put to sleep once the round that mounts them has run, and
+        /// before the step begins, so they are never shown. None back.
+        let beneath: [NuxieMachineShown]
         /// The rows put to sleep once the step ends: the row that was on
-        /// top, and any other row that arrived beneath the arriving one.
-        /// None back.
+        /// top. None back.
         let sleepers: [NuxieMachineShown]
         /// The rows that left the page, top last, told left once the step
         /// ends.
         let leaving: [NuxieMachineShown]
-        /// Whether the phase write held a phase: the step waits on the half
-        /// when it did, and is one batch when it did not.
-        let fades: Bool
-        /// Whether the engine's row step has begun. An arrival waits for the
+        /// Whether the engine's step has begun. An arrival waits for the
         /// round that mounts its row first.
         var begun: Bool
         /// The frame moment at which the watchdog ends the step, once it has
         /// begun.
         var deadline: Int64
+
+        /// Whether the step waits on its row's half: every step but a cut,
+        /// which is one batch.
+        var waits: Bool { played != .cut }
+
+        /// How long the half the step waits on lasts, in milliseconds: a
+        /// fade's half, or a move's whole length.
+        var length: Int64 {
+            switch played {
+            case .cut: 0
+            case .fade(let entering, let exiting): half == .entered ? entering : exiting
+            case .move(_, _, let length): length
+            }
+        }
     }
 
-    /// How long past a half's own length the watchdog waits, in
+    /// How long past a step's own length the watchdog waits, in
     /// milliseconds.
     private static let watchdogMargin: Int64 = 250
 
@@ -2081,12 +2124,11 @@ package actor NuxieMachineEdge {
     ///
     /// Otherwise the session's rows are compared with the ones the edge
     /// followed, by identity, from the bottom up. Rows the session shows
-    /// past those make a forward step in the style of the top one; rows the
-    /// edge followed past those, with none arriving, make a back step in the
-    /// style of the top one. Whether a step waits is the session's answer to
-    /// the arriving or leaving row's phase write
-    /// (`nux_machine_scene_row_phase`): a row that plays a fade waits on its
-    /// half, and one that plays none is one batch.
+    /// past those make a forward step for the top one; rows the edge
+    /// followed past those, with none arriving, make a back step for the top
+    /// one. The step is the session's answer once the arriving or leaving
+    /// row's phase is written ([`NuxieMachineSession.rowStep(for:)`]): a
+    /// fade and a move wait on the row's half, and a cut is one batch.
     private func followRows(of page: NuxieMachineShown, now: Int64, _ delivery: inout Delivery) async {
         guard fault == nil, let index = screens.firstIndex(where: { $0.presented.shown == page }),
               let player = screens[index].player else { return }
@@ -2113,20 +2155,21 @@ package actor NuxieMachineEdge {
                        player: player, now: now, &delivery)
             return
         }
-        let sleepers = [had.last?.shown ?? page] + arriving.dropLast()
-        await forward(top, over: sleepers, arrivingBeneath: Array(arriving.dropLast()), leaving: leaving,
-                      in: page, rows: rows, now: now, &delivery)
+        await forward(top, over: had.last?.shown ?? page, arrivingBeneath: Array(arriving.dropLast()),
+                      leaving: leaving, in: page, rows: rows, now: now, &delivery)
     }
 
     /// A forward step inside the page `page`: the row `top` arrives over
-    /// `sleepers`, which sleep once it has, and `leaving` (a replaced row)
-    /// leaves when it ends. Each row's first phase write releases its
-    /// mount: a row arriving beneath the top one, which sleeps at the end,
-    /// is written idle, and the arriving row entering. The page then holds
-    /// writes and owes a step, whose round mounts the rows, the arriving one
-    /// at the start of its fade; the row step begins once that round has
-    /// run ([`watch`]).
-    private func forward(_ top: NuxieMachineShown, over sleepers: [NuxieMachineShown],
+    /// `beneath`, the row that was on top, which sleeps once it has, and
+    /// `leaving` (a replaced row) leaves when it ends. Each row's first
+    /// phase write releases its mount: a row arriving beneath the top one
+    /// cuts, is written idle and is put to sleep before the step begins, and
+    /// the arriving row is written entering, which chooses its step. A
+    /// `move` names the session's `other` as the row it leaves. The page
+    /// then holds writes and owes a step, whose round mounts the rows, the
+    /// arriving one at the start of its step; the step begins once that
+    /// round has run ([`watch`]).
+    private func forward(_ top: NuxieMachineShown, over beneath: NuxieMachineShown,
                          arrivingBeneath: [NuxieMachineShown], leaving: [NuxieMachineShown],
                          in page: NuxieMachineShown, rows: [NuxieMachinePresented], now: Int64,
                          _ delivery: inout Delivery) async {
@@ -2134,9 +2177,17 @@ package actor NuxieMachineEdge {
             guard await writePhase(.idle, of: row, now: now, &delivery) != nil else { return }
         }
         guard let key = await rowKey(of: top, now: now, &delivery),
-              let fades = await writePhase(.entering, of: top, now: now, &delivery) else { return }
-        let step = RowStep(waitsOn: top, half: .entered, keyed: top, key: key, sleepers: sleepers,
-                           leaving: leaving, fades: fades, begun: false, deadline: now)
+              let held = await writePhase(.entering, of: top, now: now, &delivery),
+              let played = await chosenStep(of: top, held: held, now: now, &delivery) else { return }
+        let engine: RowStep.Engine
+        if case .move(let other, let name, _) = played {
+            guard let otherKey = await rowKey(of: other, now: now, &delivery) else { return }
+            engine = .between(outgoing: other, outgoingKey: otherKey, incoming: top, incomingKey: key, name: name)
+        } else {
+            engine = .row(top, key: key)
+        }
+        let step = RowStep(waitsOn: top, half: .entered, played: played, engine: engine, beneath: arrivingBeneath,
+                           sleepers: [beneath], leaving: leaving, begun: false, deadline: now)
         changeScreen(page) { screen in
             screen.rows = rows
             screen.step = step
@@ -2144,32 +2195,46 @@ package actor NuxieMachineEdge {
         }
     }
 
-    /// Begin the row step of the arrival `step` inside the page `page`,
-    /// once the round its phase write released has run: nothing is held
-    /// for the page. Before that the engine refuses the key, which is not
-    /// mounted yet, so the page's next step runs the round and this is
-    /// asked again after it. A row that plays no fade ends in the same
-    /// batch; one that fades waits on its half from here.
+    /// Begin the arrival `step` inside the page `page`, once the round its
+    /// phase write released has run: nothing is held for the page. Before
+    /// that the engine refuses the key, which is not mounted yet, so the
+    /// page's next step runs the round and this is asked again after it.
+    /// The rows that arrived beneath the arriving one are put to sleep
+    /// first. A cut ends in the same batch; a fade or a move waits on its
+    /// half from here. A begin the engine refuses is shown as a cut.
     private func mounted(_ step: RowStep, in page: NuxieMachineShown, player: NuxieNativeRuntime, now: Int64,
                          _ delivery: inout Delivery) async {
         let mounting: Bool
         do {
             mounting = try holdsWrites(page)
         } catch {
-            await refused(error, doing: "whether row \(step.keyed.instance) is mounted", now: now, &delivery)
+            await refused(error, doing: "whether row \(step.waitsOn.instance) is mounted", now: now, &delivery)
             return
         }
         guard !mounting else { return }
-        guard await beginRow(on: step.keyed, key: step.key, player: player, &delivery) else { return }
-        guard step.fades else {
-            await finish(step, in: page, begun: true, fades: false, watchdog: false, player: player, now: now,
-                         &delivery)
+        if !step.beneath.isEmpty {
+            guard let list = await pageList(now: now, &delivery) else { return }
+            for row in step.beneath {
+                guard let key = await rowKey(of: row, now: now, &delivery),
+                      await sleep(row, true, key: key, list: list, player: player, &delivery) else { return }
+            }
+        }
+        switch await begin(step, player: player, &delivery) {
+        case .failed:
+            return
+        case .refused:
+            await shownAsCut(step, in: page, player: player, now: now, &delivery)
+            return
+        case .began:
+            break
+        }
+        guard step.waits else {
+            await finish(step, in: page, watchdog: false, player: player, now: now, &delivery)
             return
         }
-        guard let fade = await rowFade(of: step.waitsOn, now: now, &delivery) else { return }
         var begun = step
         begun.begun = true
-        begun.deadline = now + fade.enteringMilliseconds + Self.watchdogMargin
+        begun.deadline = now + step.length + Self.watchdogMargin
         changeScreen(page) { screen in
             screen.step = begun
             screen.undrawn = true
@@ -2178,37 +2243,54 @@ package actor NuxieMachineEdge {
 
     /// A back step inside the page `page`: `leaving` leave it, `top` the
     /// one on top, and `destination` is shown again. The destination is
-    /// woken, the top row's phase written to exiting and a row step begun
-    /// on the destination. A top row that plays no fade makes the same
-    /// calls in one batch, its step ended as soon as it has begun.
+    /// woken and the top row's phase written to exiting, which chooses its
+    /// step: a cut or a fade begins a row step on the destination, and a
+    /// `move` a step between the top row and the session's `other`. A cut
+    /// makes the same calls in one batch, its step ended as soon as it has
+    /// begun. A begin the engine refuses is shown as a cut.
     private func back(from top: NuxieMachineShown, to destination: NuxieMachineShown,
                       leaving: [NuxieMachineShown], in page: NuxieMachineShown, rows: [NuxieMachinePresented],
                       player: NuxieNativeRuntime, now: Int64, _ delivery: inout Delivery) async {
         guard let list = await pageList(now: now, &delivery),
               let key = await rowKey(of: destination, now: now, &delivery),
               await sleep(destination, false, key: key, list: list, player: player, &delivery),
-              let fades = await writePhase(.exiting, of: top, now: now, &delivery) else { return }
-        var step = RowStep(waitsOn: top, half: .exited, keyed: destination, key: key, sleepers: [],
-                           leaving: leaving, fades: fades, begun: true, deadline: now)
+              let held = await writePhase(.exiting, of: top, now: now, &delivery),
+              let played = await chosenStep(of: top, held: held, now: now, &delivery) else { return }
+        let engine: RowStep.Engine
+        if case .move(let other, let name, _) = played {
+            guard let topKey = await rowKey(of: top, now: now, &delivery),
+                  let otherKey = await rowKey(of: other, now: now, &delivery) else { return }
+            engine = .between(outgoing: top, outgoingKey: topKey, incoming: other, incomingKey: otherKey, name: name)
+        } else {
+            engine = .row(destination, key: key)
+        }
+        var step = RowStep(waitsOn: top, half: .exited, played: played, engine: engine, beneath: [], sleepers: [],
+                           leaving: leaving, begun: true, deadline: now)
         changeScreen(page) { screen in
             screen.rows = rows
             screen.undrawn = true
         }
-        guard await beginRow(on: destination, key: key, player: player, &delivery) else { return }
-        guard fades else {
-            await finish(step, in: page, begun: true, fades: false, watchdog: false, player: player, now: now,
-                         &delivery)
+        switch await begin(step, player: player, &delivery) {
+        case .failed:
+            return
+        case .refused:
+            await shownAsCut(step, in: page, player: player, now: now, &delivery)
+            return
+        case .began:
+            break
+        }
+        guard step.waits else {
+            await finish(step, in: page, watchdog: false, player: player, now: now, &delivery)
             return
         }
-        guard let fade = await rowFade(of: top, now: now, &delivery) else { return }
-        step.deadline = now + fade.exitingMilliseconds + Self.watchdogMargin
+        step.deadline = now + step.length + Self.watchdogMargin
         changeScreen(page) { $0.step = step }
     }
 
     /// Watch the step playing inside the page `page` at the frame moment
-    /// `now`: an arrival whose row step has not begun begins it once its
-    /// row is mounted; otherwise the step ends once its row says its half is
-    /// over, or at its deadline, whichever comes first.
+    /// `now`: an arrival whose step has not begun begins it once its row is
+    /// mounted; otherwise the step ends once its row says its half is over,
+    /// or at its deadline, whichever comes first.
     private func watch(_ step: RowStep, in page: NuxieMachineShown, player: NuxieNativeRuntime, now: Int64,
                        _ delivery: inout Delivery) async {
         guard step.begun else {
@@ -2224,35 +2306,58 @@ package actor NuxieMachineEdge {
         }
         let over = half == step.half
         guard over || now >= step.deadline else { return }
-        await finish(step, in: page, begun: true, fades: true, watchdog: !over, player: player, now: now,
-                     &delivery)
+        await finish(step, in: page, watchdog: !over, player: player, now: now, &delivery)
     }
 
-    /// End `step` inside the page `page`: an arriving row that fades is
-    /// written idle, the row step ends when one was begun, the rows beneath
-    /// an arrival sleep, and each row that left is told so. The page then
+    /// End `step` inside the page `page`: an arriving row that waited on
+    /// its half is written idle, the engine's step ends, the row beneath an
+    /// arrival sleeps, and each row that left is told so. The page then
     /// owes a step, which applies all of it before the frame is drawn.
-    private func finish(_ step: RowStep, in page: NuxieMachineShown, begun: Bool, fades: Bool, watchdog: Bool,
+    private func finish(_ step: RowStep, in page: NuxieMachineShown, watchdog: Bool,
                         player: NuxieNativeRuntime, now: Int64, _ delivery: inout Delivery) async {
         changeScreen(page) { $0.step = nil }
-        if fades, step.half == .entered {
+        if step.waits, step.half == .entered {
             guard await writePhase(.idle, of: step.waitsOn, now: now, &delivery) != nil else { return }
         }
-        if begun {
-            guard await endRow(on: step.keyed, key: step.key, watchdog: watchdog, player: player, &delivery)
-            else { return }
+        guard await end(step, watchdog: watchdog, player: player, &delivery),
+              await putAway(step, player: player, now: now, &delivery) else { return }
+        changeScreen(page) { $0.undrawn = true }
+    }
+
+    /// Show `step`, whose begin the engine refused, as a cut (`nux_machine.h`,
+    /// ROWS INSIDE A PAGE): after an entering write, the arriving row is
+    /// written idle and the row beneath put to sleep; after an exiting one,
+    /// every row that left is told so. Nothing began, so no end call
+    /// follows. The page then owes a step, which draws the row at rest; a
+    /// page the refusal leaves unable to step fails in that step, as any
+    /// other does.
+    private func shownAsCut(_ step: RowStep, in page: NuxieMachineShown, player: NuxieNativeRuntime, now: Int64,
+                            _ delivery: inout Delivery) async {
+        log.append(.rowStepRefused(step.waitsOn))
+        changeScreen(page) { $0.step = nil }
+        if step.half == .entered {
+            guard await writePhase(.idle, of: step.waitsOn, now: now, &delivery) != nil else { return }
         }
+        guard await putAway(step, player: player, now: now, &delivery) else { return }
+        changeScreen(page) { $0.undrawn = true }
+    }
+
+    /// Once `step` is over, put the row that was on top beneath an arrival
+    /// to sleep, and tell each row that left the page it has. False, with
+    /// the edge stopped, when a call is refused.
+    private func putAway(_ step: RowStep, player: NuxieNativeRuntime, now: Int64,
+                         _ delivery: inout Delivery) async -> Bool {
         if !step.sleepers.isEmpty {
-            guard let list = await pageList(now: now, &delivery) else { return }
+            guard let list = await pageList(now: now, &delivery) else { return false }
             for sleeper in step.sleepers {
                 guard let key = await rowKey(of: sleeper, now: now, &delivery),
-                      await sleep(sleeper, true, key: key, list: list, player: player, &delivery) else { return }
+                      await sleep(sleeper, true, key: key, list: list, player: player, &delivery) else { return false }
             }
         }
         for row in step.leaving {
-            guard await left(row, now: now, &delivery) else { return }
+            guard await left(row, now: now, &delivery) else { return false }
         }
-        changeScreen(page) { $0.undrawn = true }
+        return true
     }
 
     /// Change the Screen of the native page `page`, while the edge holds it.
@@ -2282,20 +2387,32 @@ package actor NuxieMachineEdge {
         }
     }
 
-    /// How long each half of the fade of `row` lasts.
-    private func rowFade(of row: NuxieMachineShown, now: Int64, _ delivery: inout Delivery) async
-        -> NuxieMachineRowFade? {
+    /// The step the session chose for `row` by the phase write that
+    /// answered `held`. None, with the edge stopped, when the session
+    /// refuses, or when what it chose disagrees with what the write held:
+    /// a fade and a move hold a phase, and a cut holds none (`nux_machine.h`,
+    /// ROWS INSIDE A PAGE).
+    private func chosenStep(of row: NuxieMachineShown, held: Bool, now: Int64,
+                            _ delivery: inout Delivery) async -> NuxieMachineRowStep? {
+        let played: NuxieMachineRowStep
         do {
-            return try session.rowFade(for: row)
+            played = try session.rowStep(for: row)
         } catch {
-            await refused(error, doing: "the fade of row \(row.instance)", now: now, &delivery)
+            await refused(error, doing: "the step of row \(row.instance)", now: now, &delivery)
             return nil
         }
+        guard held == (played != .cut) else {
+            fail(NuxieMachineEdgeFault(code: "edge.row-step",
+                detail: "row \(row.instance) plays \(played), and its phase write held "
+                    + (held ? "a phase" : "none")), &delivery)
+            return nil
+        }
+        return played
     }
 
     /// Write `phase` for `row`: whether the session held it, which is
-    /// whether the row plays a fade and its step waits. None, with the edge
-    /// stopped, when the session refuses it.
+    /// whether the row's step waits. None, with the edge stopped, when the
+    /// session refuses it.
     private func writePhase(_ phase: NuxieMachineRowPhase, of row: NuxieMachineShown, now: Int64,
                             _ delivery: inout Delivery) async -> Bool? {
         do {
@@ -2324,33 +2441,66 @@ package actor NuxieMachineEdge {
         return true
     }
 
-    /// Begin a row step on `row`, mounted by `key`. False, with the edge
-    /// stopped, when the engine refuses it.
-    private func beginRow(on row: NuxieMachineShown, key: Data, player: NuxieNativeRuntime,
-                          _ delivery: inout Delivery) async -> Bool {
-        do {
-            try await player.stepBeginRow(incomingKey: key)
-        } catch {
-            fail(NuxieMachineEdgeFault(code: "engine.row-step",
-                detail: "begin the row step on \(row.instance): \(error)"), &delivery)
-            return false
-        }
-        log.append(.rowStepBegan(row))
-        return true
+    /// What a begin of a step came to.
+    private enum Begin {
+        case began
+        /// The engine refused it as an invalid argument (a flight whose box
+        /// is empty at take-off, a step already running, a key it does not
+        /// know): the step is shown as a cut.
+        case refused
+        /// Anything else went wrong, and the edge stopped.
+        case failed
     }
 
-    /// End the row step begun on `row`, mounted by `key`. False, with the
-    /// edge stopped, when the engine refuses it.
-    private func endRow(on row: NuxieMachineShown, key: Data, watchdog: Bool, player: NuxieNativeRuntime,
-                        _ delivery: inout Delivery) async -> Bool {
+    /// Begin the engine's call for `step`: a row step, or a step between
+    /// two rows. Only the engine's invalid-argument status is a refusal; a
+    /// closed player, a missing handle or any other failure stops the edge.
+    private func begin(_ step: RowStep, player: NuxieNativeRuntime, _ delivery: inout Delivery) async -> Begin {
         do {
-            try await player.stepEndRow(incomingKey: key)
+            switch step.engine {
+            case .row(_, let key):
+                try await player.stepBeginRow(incomingKey: key)
+            case .between(_, let outgoingKey, _, let incomingKey, let name):
+                try await player.stepBeginBetween(outgoingKey: outgoingKey, incomingKey: incomingKey, stepName: name)
+            }
+        } catch NuxieNativeRuntimeError.callFailed(let diagnostic) where diagnostic.status == .invalidArgument {
+            return .refused
         } catch {
             fail(NuxieMachineEdgeFault(code: "engine.row-step",
-                detail: "end the row step on \(row.instance): \(error)"), &delivery)
+                detail: "begin the step of row \(step.waitsOn.instance): \(error)"), &delivery)
+            return .failed
+        }
+        switch step.engine {
+        case .row(let row, _):
+            log.append(.rowStepBegan(row))
+        case .between(let outgoing, _, let incoming, _, _):
+            log.append(.rowStepBetweenBegan(from: outgoing, to: incoming))
+        }
+        return .began
+    }
+
+    /// End the engine's call `step` began, with the same keys and name.
+    /// False, with the edge stopped, when the engine refuses it.
+    private func end(_ step: RowStep, watchdog: Bool, player: NuxieNativeRuntime,
+                     _ delivery: inout Delivery) async -> Bool {
+        do {
+            switch step.engine {
+            case .row(_, let key):
+                try await player.stepEndRow(incomingKey: key)
+            case .between(_, let outgoingKey, _, let incomingKey, let name):
+                try await player.stepEndBetween(outgoingKey: outgoingKey, incomingKey: incomingKey, stepName: name)
+            }
+        } catch {
+            fail(NuxieMachineEdgeFault(code: "engine.row-step",
+                detail: "end the step of row \(step.waitsOn.instance): \(error)"), &delivery)
             return false
         }
-        log.append(.rowStepEnded(row, watchdog: watchdog))
+        switch step.engine {
+        case .row(let row, _):
+            log.append(.rowStepEnded(row, watchdog: watchdog))
+        case .between(let outgoing, _, let incoming, _, _):
+            log.append(.rowStepBetweenEnded(from: outgoing, to: incoming, watchdog: watchdog))
+        }
         return true
     }
 

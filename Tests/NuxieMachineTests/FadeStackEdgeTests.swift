@@ -325,15 +325,22 @@ final class FadeStackEdgeTests: XCTestCase {
         }
     }
 
-    /// A row step the engine refuses is the one fault: with a row step
-    /// already running on the page, Goal's begins nothing, the edge stops
-    /// with `engine.row-step`, and the owner hears that fault once, with
-    /// nothing shown.
+    /// A row step the engine refuses to begin is shown as a cut, with no
+    /// fault: with a row step already running on the page, Goal's begin is
+    /// refused, so Goal is written idle at once and Welcome put to sleep
+    /// beneath it, and no end call follows. The owner hears no fault, the
+    /// tap's frame plays no step, and once the check ends its own step Goal
+    /// is read and Welcome is not.
     ///
     /// The running step is begun by this check on Welcome's row, mounted by
     /// the key a second session of the same plan gives Welcome's instance:
     /// the key is the session's, read and never spelled here.
-    func testARefusedRowStepIsTheOneFault() async throws {
+    ///
+    /// Oracle: the header's order for a refused begin (`nux_machine.h`, ROWS
+    /// INSIDE A PAGE): the step is shown as a cut; after an entering write,
+    /// the row's phase is written idle and the row beneath put to sleep. The
+    /// engine refuses a step while another is running.
+    func testARefusedRowStepIsShownAsACut() async throws {
         let run = try Fades()
         do {
             await run.start()
@@ -343,20 +350,34 @@ final class FadeStackEdgeTests: XCTestCase {
             let twin = try Fades.twin()
             let twinWelcome = try XCTUnwrap(try twin.presented().first).shown
             XCTAssertEqual(twinWelcome.instance, welcome.instance, "the second session numbered Welcome apart")
-            try await player.stepBeginRow(incomingKey: try twin.rowKey(for: twinWelcome))
+            let running = try twin.rowKey(for: twinWelcome)
+            try await player.stepBeginRow(incomingKey: running)
 
             let seen = try await run.look(welcome, name: "refused")
             let point = try seen.center(of: "Continue")
-            await run.edge.frame(pointers: run.press(at: point), on: welcome,
-                                 elapsedSeconds: CounterDriverEdgeTests.tick, now: run.advance())
+            let written = await run.edge.log.count
+            let tapped = await run.edge.frame(pointers: run.press(at: point), on: welcome,
+                                              elapsedSeconds: CounterDriverEdgeTests.tick, now: run.advance())
             let fault = await run.edge.fault
-            XCTAssertEqual(fault?.code, "engine.row-step", "\(String(describing: fault))")
+            XCTAssertNil(fault, "a refused begin is a fault")
             let faults = run.owner.reports.filter { if case .fault = $0 { true } else { false } }
-            XCTAssertEqual(faults.count, 1, "\(run.owner.reports)")
+            XCTAssertEqual(faults.count, 0, "\(run.owner.reports)")
+            let goal = try await run.top()
             let stack = await run.edge.stack
-            XCTAssertEqual(stack, [], "something is still shown after the fault")
-            let log = await run.edge.log
-            XCTAssertFalse(log.contains { if case .rowStepBegan = $0 { true } else { false } }, "\(log)")
+            XCTAssertEqual(stack.map(\.route), ["welcome", "goal"])
+            let since = await run.rowCalls(since: written)
+            XCTAssertEqual(since, [
+                .rowPhase(goal, .entering, held: true), .rowStepRefused(goal),
+                .rowPhase(goal, .idle, held: true), .rowAsleep(welcome, true),
+            ])
+            XCTAssertFalse(tapped.stepping.contains(welcome), "a step plays after the refused begin")
+
+            try await player.stepEndRow(incomingKey: running)
+            let shown = try await run.read(welcome, name: "refused-goal")
+            XCTAssertTrue(shown.contains(Self.goalTitle), "Goal is not read: \(shown)")
+            XCTAssertFalse(shown.contains(Self.welcomeTitle), "the row beneath is still read: \(shown)")
+            let after = await run.edge.fault
+            XCTAssertNil(after)
             try await run.close()
         } catch {
             try? await run.close()
@@ -568,11 +589,14 @@ final class FadeStackEdgeTests: XCTestCase {
     }
 }
 
-/// A fresh session of the fade-stack plan on the driver path, its frame
-/// clock, and what its owner heard.
-private final class Fades {
+/// A fresh session of a rows fixture's plan on the driver path, its frame
+/// clock, and what its owner heard: `fade-stack` unless another folder is
+/// named, each started by `onboarding_completed`.
+final class Fades {
     let edge: NuxieMachineEdge
     let owner = FadesOwner()
+    /// The fixture's folder in the test bundle.
+    let folder: String
     private(set) var now: Int64 = 9 * 3_600_000
     /// The pages laid out so far, and the size each was laid out at.
     private var laidOut: [NuxieMachineShown: CGSize] = [:]
@@ -589,9 +613,10 @@ private final class Fades {
     /// fit-content checks take it.
     static let sheet = CGSize(width: 390, height: 751)
 
-    init() throws {
+    init(folder: String = "fade-stack") throws {
         let owner = self.owner
-        edge = try NuxieMachineEdge(plan: Self.plan(), store: NuxieMachineStandInStore(), bytes: NoFolderFiles(),
+        self.folder = folder
+        edge = try NuxieMachineEdge(plan: Self.plan(folder), store: NuxieMachineStandInStore(), bytes: NoFolderFiles(),
                                     onReport: { owner.heard($0) })
     }
 
@@ -754,7 +779,8 @@ private final class Fades {
     static func names(_ entry: NuxieMachineEdgeEntry) -> UInt64? {
         switch entry {
         case .rowPhase(let row, _, _), .rowStepBegan(let row), .rowStepEnded(let row, _),
-             .rowAsleep(let row, _), .rowLeft(let row):
+             .rowAsleep(let row, _), .rowLeft(let row), .rowStepRefused(let row),
+             .rowStepBetweenBegan(_, let row), .rowStepBetweenEnded(_, let row, _):
             return row.instance
         default:
             return nil
@@ -763,7 +789,9 @@ private final class Fades {
 
     static func isRowCall(_ entry: NuxieMachineEdgeEntry) -> Bool {
         switch entry {
-        case .rowPhase, .rowStepBegan, .rowStepEnded, .rowAsleep, .rowLeft: return true
+        case .rowPhase, .rowStepBegan, .rowStepEnded, .rowAsleep, .rowLeft, .rowStepBetweenBegan,
+             .rowStepBetweenEnded, .rowStepRefused:
+            return true
         default: return false
         }
     }
@@ -772,18 +800,18 @@ private final class Fades {
         try await edge.close()
     }
 
-    /// The fade-stack fixture's two program files, as the test bundle
-    /// carries them; the folder's `main.test.nux` is not one of them.
-    static func plan() throws -> NuxieMachinePlanSource {
-        NuxieMachinePlanSource(files: try files().map { NuxieMachineSourceFile(path: $0.path, text: $0.text) },
-                               assets: [], root: "main", app: "app", experience: "fade-stack", version: 1)
+    /// The fixture's two program files, as the test bundle carries them;
+    /// the folder's `main.test.nux` is not one of them.
+    static func plan(_ folder: String = "fade-stack") throws -> NuxieMachinePlanSource {
+        NuxieMachinePlanSource(files: try files(folder).map { NuxieMachineSourceFile(path: $0.path, text: $0.text) },
+                               assets: [], root: "main", app: "app", experience: folder, version: 1)
     }
 
-    private static func files() throws -> [(path: String, text: String)] {
+    private static func files(_ folder: String) throws -> [(path: String, text: String)] {
         try ["main", "pages"].map { name in
             let url = try XCTUnwrap(Bundle(for: Fades.self).url(
-                forResource: name, withExtension: "nux", subdirectory: "fade-stack"),
-                "the test bundle carries fade-stack/\(name).nux")
+                forResource: name, withExtension: "nux", subdirectory: folder),
+                "the test bundle carries \(folder)/\(name).nux")
             return ("\(name).nux", try String(contentsOf: url, encoding: .utf8))
         }
     }
@@ -791,9 +819,9 @@ private final class Fades {
     /// A second session of the same plan, started as the edge's is, with
     /// no player: for a check that needs what the session answers of the
     /// first page.
-    static func twin() throws -> NuxieMachineSession {
-        let session = try NuxieMachineSession(files: try files(), assets: [], root: "main", app: "app",
-                                              experience: "fade-stack", version: 1)
+    static func twin(_ folder: String = "fade-stack") throws -> NuxieMachineSession {
+        let session = try NuxieMachineSession(files: try files(folder), assets: [], root: "main", app: "app",
+                                              experience: folder, version: 1)
         _ = try session.start(event: "onboarding_completed", now: 9 * 3_600_000)
         return session
     }
@@ -801,7 +829,7 @@ private final class Fades {
 
 /// The edge's owner: the reports it was told, one per delivery that did
 /// something for it.
-private final class FadesOwner: @unchecked Sendable {
+final class FadesOwner: @unchecked Sendable {
     private let lock = NSLock()
     private var heardReports: [NuxieMachineEdgeReport] = []
 
