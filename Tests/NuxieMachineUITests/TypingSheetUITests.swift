@@ -133,16 +133,15 @@ final class TypingSheetUITests: XCTestCase {
         keep("s10-3-back", app)
     }
 
-    /// Q2. With the Japanese Romaji keyboard, the host's only keyboard for
-    /// this launch, n, i, h, o compose "にほ", still marked, and the name
+    /// Q2. With the Japanese Romaji keyboard, which the machine UI runner
+    /// adds after English to the simulator's keyboards, n, i, h, o compose "にほ", still marked, and the name
     /// under the field follows it. "Write x" sets the name to "x" while it
     /// composes: the text under the field reads "x", and the field keeps
     /// "にほ", marked, holding the write. The keyboard's confirm key ends
     /// the composition, and the held write wins: the field and the text
     /// under it both read "x".
     func testJapaneseCompositionFollowsTheBoundValueAndAHeldWriteWaits() throws {
-        throw XCTSkip("The Romaji keyboard does not come up on the builder's simulator; tracked by UNIV-7510.")
-        let app = try launch(keyboards: Self.japaneseRomaji)
+        let app = try launch()
         let name = app.textFields["Name"]
         name.tap()
         waitForKeyboard(app)
@@ -393,16 +392,9 @@ final class TypingSheetUITests: XCTestCase {
     // MARK: Driving the host
 
     /// Launch the host, tap "Finish onboarding" and wait for home's "Name".
-    /// `keyboards`, when given, is the host's keyboard list for this launch
-    /// alone, passed as the `AppleKeyboards` default, with the list shown
-    /// (`AppleKeyboardsExpanded`); the simulator's own settings are left
-    /// alone.
-    private func launch(keyboards: String? = nil) throws -> XCUIApplication {
+    private func launch() throws -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["--nuxie-machine-paywall", "--nuxie-machine-typing-sheet"]
-        if let keyboards {
-            app.launchArguments += ["-AppleKeyboards", "(\(keyboards))", "-AppleKeyboardsExpanded", "1"]
-        }
         app.launch()
         let finish = app.buttons["nuxie-machine-finish-onboarding"]
         XCTAssertTrue(finish.waitForExistence(timeout: 20), app.debugDescription)
@@ -456,8 +448,6 @@ final class TypingSheetUITests: XCTestCase {
     private static let at320 = "nuxie.points.320.0"
     private static let medium = UISheetPresentationController.Detent.Identifier.medium.rawValue
     private static let large = UISheetPresentationController.Detent.Identifier.large.rawValue
-    /// The Japanese Romaji keyboard, as the `AppleKeyboards` default names it.
-    private static let japaneseRomaji = "ja_JP-Romaji@sw=QWERTY-Japanese;hw=Automatic"
 
     /// The detent UIKit has the top segment at, and the height it resolves
     /// to (none for medium and large), from the host's
@@ -556,11 +546,12 @@ final class TypingSheetUITests: XCTestCase {
     }
 
     /// Hold the globe and choose the Japanese keyboard, as
-    /// `JapaneseKeyboardTests` does. With Japanese the only keyboard there
-    /// is no globe, and nothing to choose.
+    /// `JapaneseKeyboardTests` does. The runner gives the simulator two
+    /// keyboards, so the globe is there.
     private func switchToJapanese(_ app: XCUIApplication) {
         let globe = app.buttons["Next keyboard"]
-        guard globe.exists else { return }
+        XCTAssertTrue(globe.waitForExistence(timeout: 5),
+                      "no globe, so the simulator has one keyboard: \(app.keyboards.firstMatch.debugDescription)")
         globe.press(forDuration: 1)
         let japanese = app.cells.matching(NSPredicate(format: "label CONTAINS '日本語' OR label CONTAINS 'Japanese'"))
             .firstMatch

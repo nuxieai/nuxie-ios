@@ -19,6 +19,14 @@ py_binary(
 )
 
 py_binary(
+    name = "simulator_create_japanese_keyboard",
+    imports = ["."],
+    testonly = True,
+    srcs = ["simulator-create-japanese-keyboard.py", "simulator_pool.py"],
+    main = "simulator-create-japanese-keyboard.py",
+)
+
+py_binary(
     name = "simulator_cleanup",
     imports = ["."],
     testonly = True,

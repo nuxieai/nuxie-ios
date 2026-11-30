@@ -5,18 +5,26 @@ import io
 import json
 import os
 from pathlib import Path
+import plistlib
+import shutil
 import tempfile
 import subprocess
 import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
 
-from simulator_pool import MAX_SEEDS, Pool, device_in_use, main, process_identity, wait_quiet
+from simulator_pool import ENGLISH_AND_JAPANESE_ROMAJI, MAX_SEEDS, Pool, device_in_use, main, process_identity, wait_quiet
+
+
+def global_preferences(device):
+    return Path(device['dataPath']) / 'Library' / 'Preferences' / '.GlobalPreferences.plist'
 
 
 class CoreSimulator:
-    def __init__(self):
+    def __init__(self, data_root):
         self.runtime = 'com.apple.CoreSimulator.SimRuntime.iOS-27-0'
+        # Each device's data folder, and its global preferences as each boot found them.
+        self.data_root = data_root; self.preferences_at_boot = {}
         self.devices = {'personal': {'udid': 'personal', 'name': 'My iPhone', 'state': 'Booted', 'runtime': self.runtime, 'data': {'personal': True}}}
         self.calls = []; self.count = 0; self.fail_boot = False
         # Xcode's own device set for parallel testing (simctl --set testing).
@@ -41,9 +49,14 @@ class CoreSimulator:
             self.count += 1; identifier = 'device-' + str(self.count)
             name = args[1] if args[0] == 'create' else args[2]
             data = {} if args[0] == 'create' else copy.deepcopy(self.devices[args[1]]['data'])
-            self.devices[identifier] = {'udid': identifier, 'name': name, 'state': 'Shutdown', 'runtime': self.runtime, 'data': data}
+            self.devices[identifier] = {'udid': identifier, 'name': name, 'state': 'Shutdown', 'runtime': self.runtime, 'data': data,
+                                        'dataPath': str(self.data_root / identifier)}
+            if args[0] == 'clone' and Path(self.devices[args[1]]['dataPath']).exists():
+                shutil.copytree(self.devices[args[1]]['dataPath'], self.devices[identifier]['dataPath'])
             return identifier
         if args[0] == 'bootstatus':
+            preferences = global_preferences(self.devices[args[1]])
+            self.preferences_at_boot[args[1]] = plistlib.loads(preferences.read_bytes()) if preferences.exists() else None
             self.devices[args[1]]['state'] = 'Booted'
             if self.fail_boot:
                 raise RuntimeError('simulator boot failed')
@@ -59,7 +72,7 @@ class CoreSimulator:
 class SimulatorPoolTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(); self.addCleanup(self.directory.cleanup)
-        self.root = Path(self.directory.name); self.sim = CoreSimulator()
+        self.root = Path(self.directory.name); self.sim = CoreSimulator(self.root / 'devices')
         self.owners = {101: 'first-birth', 102: 'second-birth'}; self.busy = set(); self.quiet = []
         self.pool = Pool(self.root, control=self.sim, identity=self.owners.get,
                          quiet=self.quiet.append, in_use=lambda d: d in self.busy, developer=lambda: 'xcode-a')
@@ -79,6 +92,28 @@ class SimulatorPoolTests(unittest.TestCase):
         seeds = [d for d in self.sim.devices.values() if d['name'].startswith('NuxieSDKBlank-')]
         self.assertEqual([d['state'] for d in seeds], ['Shutdown'])
         self.assertEqual(len(self.quiet), 3)
+
+    def test_a_clone_boots_with_the_keyboards_asked_for_and_keeps_its_other_preferences(self):
+        first = self.pool.create('27.0', 'iPhone 17 Pro', 101)
+        self.pool.cleanup(first, 101)
+        seed = next(d for d in self.sim.devices.values() if d['name'].startswith('NuxieSDKBlank-'))
+        global_preferences(seed).parent.mkdir(parents=True)
+        global_preferences(seed).write_bytes(plistlib.dumps({'AppleLanguages': ['en']}, fmt=plistlib.FMT_BINARY))
+        typing = self.pool.create('27.0', 'iPhone 17 Pro', 102, keyboards=ENGLISH_AND_JAPANESE_ROMAJI)
+        self.assertEqual(self.sim.preferences_at_boot[typing], {
+            'AppleLanguages': ['en'],
+            'AppleKeyboards': ['en_US@sw=QWERTY;hw=Automatic', 'ja_JP-Romaji@sw=QWERTY-Japanese;hw=Automatic'],
+            'AppleKeyboardsExpanded': 1})
+        plain = self.pool.create('27.0', 'iPhone 17 Pro', 101)
+        self.assertEqual(self.sim.preferences_at_boot[plain], {'AppleLanguages': ['en']})
+        self.assertNotIn('AppleKeyboards', plistlib.loads(global_preferences(seed).read_bytes()))
+
+    def test_keyboards_are_not_written_to_a_device_that_is_not_shut_down(self):
+        booted = self.pool.create('27.0', 'iPhone 17 Pro', 101)
+        record = {'name': self.sim.devices[booted]['name'], 'runtime': self.sim.runtime, 'udid': booted}
+        with self.assertRaisesRegex(RuntimeError, 'shut-down clone'):
+            self.pool.write_keyboards(record, ENGLISH_AND_JAPANESE_ROMAJI)
+        self.assertFalse(global_preferences(self.sim.devices[booted]).exists())
 
     def test_cancelled_owner_is_reclaimed_without_touching_a_live_or_personal_device(self):
         first = self.pool.create('27.0', 'iPhone 17 Pro', 101)

@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
 import pwd
 import re
 import stat
@@ -137,6 +138,10 @@ def wait_quiet(identifier, timeout=180):
         time.sleep(1)
     report()
     raise TimeoutError("simulator first-boot services did not settle within 180s")
+
+
+# English first, then the Japanese Romaji keyboard, as Settings writes them.
+ENGLISH_AND_JAPANESE_ROMAJI = ("en_US@sw=QWERTY;hw=Automatic", "ja_JP-Romaji@sw=QWERTY-Japanese;hw=Automatic")
 
 
 def developer_identity():
@@ -275,6 +280,19 @@ class Pool:
         with timed("quiet wait"):
             self.quiet(identifier)
 
+    def write_keyboards(self, record, keyboards):
+        """The keyboards a person adds in Settings, written to the clone's
+        global preferences while it is shut down, so it boots with them."""
+        device = self.device(record)
+        if device is None or device["state"] != "Shutdown":
+            raise RuntimeError("keyboards are written only to a shut-down clone")
+        path = Path(device["dataPath"]) / "Library" / "Preferences" / ".GlobalPreferences.plist"
+        preferences = plistlib.loads(path.read_bytes()) if path.exists() else {}
+        preferences.update(AppleKeyboards=list(keyboards), AppleKeyboardsExpanded=1)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(plistlib.dumps(preferences, fmt=plistlib.FMT_BINARY))
+        print("Simulator keyboards set: " + ", ".join(keyboards), file=sys.stderr, flush=True)
+
     def seed(self, key, runtime, device_type):
         path = self.root / "seeds" / (key + ".json")
         if path.exists():
@@ -310,7 +328,7 @@ class Pool:
             self.discard_failed_preparation(path, record)
             raise
 
-    def create(self, version, device_type, owner, tests_on_xcode_clones=False):
+    def create(self, version, device_type, owner, tests_on_xcode_clones=False, keyboards=()):
         if type(owner) is not int or owner <= 1:
             raise ValueError("live Apple test runner identity required")
         birth = self.identity(owner)
@@ -337,6 +355,9 @@ class Pool:
                 with timed("clone"):
                     record["udid"] = self.control(["clone", seed, record["name"]])
                 self.write(path, record)
+                if keyboards:
+                    with timed("keyboards"):
+                        self.write_keyboards(record, keyboards)
                 self.boot(record["udid"], tests_on_xcode_clones)
                 if self.identity(owner) != birth:
                     raise RuntimeError("Apple test runner ended during simulator preparation")
@@ -357,14 +378,15 @@ class Pool:
             raise ValueError("simulator is not owned by this controller")
 
 
-def main(operation):
+def main(operation, keyboards=()):
     owner = int(os.environ["SIMULATOR_RUNNER_PID"])
     pool = Pool()
     if operation == "create":
         # The runner sets 1 when its xcodebuild arguments turn on parallel
         # testing; anything else, or nothing, waits for the device to settle.
         clones = os.environ.get("SIMULATOR_TESTS_ON_XCODE_CLONES") == "1"
-        print(pool.create(os.environ["SIMULATOR_OS_VERSION"], os.environ["SIMULATOR_DEVICE_TYPE"], owner, clones))
+        print(pool.create(os.environ["SIMULATOR_OS_VERSION"], os.environ["SIMULATOR_DEVICE_TYPE"], owner, clones,
+                          keyboards=keyboards))
     else:
         if not pool.cleanup(os.environ["SIMULATOR_UDID"], owner):
             print("Simulator cleanup deferred until its XCTest process ends", file=sys.stderr)

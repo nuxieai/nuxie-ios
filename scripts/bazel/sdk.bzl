@@ -16,7 +16,7 @@ def sdk_ios_test_runner(name, **kwargs):
     ios_xctestrun_runner(
         name = name,
         reuse_simulator = False,
-        create_simulator_action = "//scripts/bazel:simulator_create",
+        create_simulator_action = kwargs.pop("create_simulator_action", "//scripts/bazel:simulator_create"),
         clean_up_simulator_action = "//scripts/bazel:simulator_cleanup",
         **kwargs
     )
