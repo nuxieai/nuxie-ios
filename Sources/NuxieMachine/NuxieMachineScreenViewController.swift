@@ -63,6 +63,9 @@ package final class NuxieMachineScreenViewController: UIViewController {
     package var reachable = true {
         didSet {
             viewIfLoaded?.accessibilityElementsHidden = !reachable
+            // Covered, the islands take no touches, so a tap held on them
+            // focuses nothing ([`NuxieMachineIslandsView.focusTarget(at:)`]).
+            islands.isUserInteractionEnabled = reachable
             if !reachable { dropScreenReaderRequests() }
             guard reachable != oldValue else { return }
             if !reachable {
