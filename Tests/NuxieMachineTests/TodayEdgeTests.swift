@@ -80,27 +80,18 @@ final class TodayEdgeTests: XCTestCase {
     /// bar's `text "Today"` and then its close button, then the image, the
     /// title, the credit, and the row of the heart's button and its line.
     /// The list read is the Screen surface's own `accessibilityElements`,
-    /// which is the list a screen reader walks, element by element.
-    ///
-    /// Today the list is known to differ: the screen reads the close before
-    /// the day line, the rest in the written order, tracked by UNIV-7562.
-    /// The equality alone is marked as an expected failure, strictly, so
-    /// the test fails the day the order is fixed and the mark must come
-    /// out; opening the page and reading its list stay outside the mark,
-    /// so a broken setup still fails plainly.
+    /// which is the list a screen reader walks, element by element; where
+    /// each element is drawn plays no part in it. The close button is
+    /// taller than the day line and its top is above the line's, and the
+    /// list was once ordered that way, the close first (UNIV-7562).
     @MainActor
     func testAScreenReaderWalksThePageInItsSourceOrder() async throws {
         let host = try await TodayHost.open()
         do {
-            let labels = host.labels
-            let options = XCTExpectedFailure.Options()
-            options.isStrict = true
-            XCTExpectFailure("UNIV-7562: the screen reads Close before Today today", options: options) {
-                XCTAssertEqual(labels, [
-                    "Today", "Close", "A low sun behind three hills", "Low sun, three hills",
-                    "Drawn for the first week of spring.", "Like", "Tap the heart to keep it",
-                ])
-            }
+            XCTAssertEqual(host.labels, [
+                "Today", "Close", "A low sun behind three hills", "Low sun, three hills",
+                "Drawn for the first week of spring.", "Like", "Tap the heart to keep it",
+            ])
             try await host.close()
         } catch {
             try? await host.close()

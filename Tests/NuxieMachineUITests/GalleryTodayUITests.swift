@@ -30,21 +30,14 @@ final class GalleryTodayUITests: XCTestCase {
     private static let liked = "You like this"
 
     /// What the app's accessibility snapshot reads on the sheet, with the
-    /// line under the heart as `note` says.
-    ///
-    /// The close comes before the day line here, though the page writes the
-    /// day line first. The snapshot and the Screen's own list of elements,
-    /// the one a screen reader walks, agree on this order: the SDK orders
-    /// siblings by the index the engine hands it, and the bar's two come
-    /// with the close first. It is a known fault, tracked by UNIV-7562, not
-    /// what the page says, and when it is fixed these two lines swap back
-    /// to the written order. The hosted check
-    /// `TodayEdgeTests.testAScreenReaderWalksThePageInItsSourceOrder` holds
-    /// the written order as its oracle.
+    /// line under the heart as `note` says: the page in the order
+    /// `today.nux` writes it, the order the hosted check
+    /// `TodayEdgeTests.testAScreenReaderWalksThePageInItsSourceOrder` reads
+    /// from the Screen's own list of elements.
     private static func reading(note: String) -> [String] {
         [
-            "button \"Close\"",
             "text \"Today\"",
+            "button \"Close\"",
             "image \"A low sun behind three hills\"",
             "text \"Low sun, three hills\"",
             "text \"Drawn for the first week of spring.\"",
