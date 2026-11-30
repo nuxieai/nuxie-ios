@@ -733,6 +733,9 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
             NuxieMachineSourceFile(path: "main.nux", text: """
                 use Clock from "clock"
 
+                routes nav
+                  clock "/"
+
                 event client opened()
 
                 component Day
@@ -742,12 +745,9 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
                   on opened
                     start
 
-                  routes
-                    clock  Clock(close=close)  cover
-
                   action start
                     up = true
-                    go(clock)
+                    nav = push(nav, path("clock"))
 
                   task noon  when up
                     after(next 12:00, hide)
@@ -755,7 +755,7 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
                   action hide
                     up = false
                     later = true
-                    dismiss("hidden")
+                    nav = empty(nav)
 
                   task evening  when later
                     after(next 18:00, finish)
@@ -765,8 +765,11 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
                     exit
 
                   action close
-                    dismiss("closed")
                     exit
+
+                  view
+                    for e in stack(nav) key=e.id
+                      Clock(close=close)  presentation=cover
 
                 """),
             NuxieMachineSourceFile(path: "clock.nux", text: """
