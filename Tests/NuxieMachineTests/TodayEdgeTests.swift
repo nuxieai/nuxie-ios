@@ -353,9 +353,13 @@ private final class TodayHost {
 
     var labels: [String] { elements.compactMap(\.accessibilityLabel) }
 
+    /// The loop stopped and the edge closed. The edge is an actor, so it is
+    /// closed directly, as `Reader.close` closes its run's edge: the run,
+    /// which is not `Sendable` and is held here on the main actor, is never
+    /// sent to a method of its own off the main actor.
     func close() async throws {
         loop.stop()
-        try await run.close()
+        try await run.edge.close()
         withExtendedLifetime(window) {}
     }
 }
