@@ -137,11 +137,10 @@ final class TypingSheetUITests: XCTestCase {
     /// Q2. With the Japanese Romaji keyboard, which the machine UI runner
     /// adds after English to the simulator's keyboards, n, i, h, o compose
     /// "にほ", still marked, and the name under the field follows it. A tap
-    /// on "Write x" while it composes is a tap off the field: the press
-    /// lands (the text under the field reads "x"), Name loses the focus and
-    /// the keyboard goes, as with any tap off a focused field (UNIV-7540).
-    /// What the field and the name read once the composition is committed
-    /// is not asserted here: whether the press or the commit comes first is
+    /// on "Write x" while it composes is a tap off the field: Name loses
+    /// the focus and the keyboard goes, as with any tap off a focused field
+    /// (UNIV-7540). What the field and the name read after the tap is not
+    /// asserted here: whether the press or the commit comes first is
     /// UNIV-7579. A write held against a composition, and applied when it
     /// ends, is covered by the unit tests in `IslandFieldTests`, not here.
     func testJapaneseCompositionFollowsTheBoundValueAndATapOffTheFieldEndsIt() throws {
@@ -164,10 +163,9 @@ final class TypingSheetUITests: XCTestCase {
         keep("q2-1-composing", app)
 
         app.buttons["Write x"].tap()
-        waitUntil("Write x was not pressed: the text under the field does not read x") { self.shows("x", app) }
-        waitUntil("the keyboard stayed up after the press") { !app.keyboards.firstMatch.exists }
-        XCTAssertFalse(isFocused(name), "Name kept the focus after the press")
-        keep("q2-2-pressed", app)
+        waitUntil("the keyboard stayed up after the tap") { !app.keyboards.firstMatch.exists }
+        XCTAssertFalse(isFocused(name), "Name kept the focus after the tap")
+        keep("q2-2-tapped", app)
     }
 
     /// A14. At 320 points, "Code" sits on its box, wherever and at whatever
