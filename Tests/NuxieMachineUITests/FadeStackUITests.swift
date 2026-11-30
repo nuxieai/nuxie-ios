@@ -15,8 +15,9 @@ import XCTest
 /// write is held when it fades, its step ends when the row says it has
 /// entered, and the row beneath sleeps; leaving, the row beneath wakes and
 /// the leaving row is told left. The host shows each of those calls
-/// (`nuxie-machine-row-steps`) and what the system's Reduce Motion setting
-/// is (`nuxie-machine-reduce-motion`). Screenshots are kept.
+/// (`nuxie-machine-row-steps`), what the session is told for Reduce Motion
+/// (`nuxie-machine-reduce-motion`), and each environment it took
+/// (`nuxie-machine-environments`). Screenshots are kept.
 final class FadeStackUITests: XCTestCase {
     // Oracle for the words: `Fixtures/fade-stack/pages.nux` as written.
     private static let welcomeTitle = "Ten quiet minutes, every day."
@@ -89,28 +90,28 @@ final class FadeStackUITests: XCTestCase {
         keep("none-3-goal-again", app)
     }
 
-    /// With the system's Reduce Motion on, the fade still plays: Goal's
-    /// phase write is still held and its step still ends by the row. The
-    /// host never reads the setting for a fade, so this check only reads
-    /// that it is on before tapping.
+    /// With Reduce Motion told on from the launch, the fade still plays:
+    /// Goal's phase write is still held, its step is still a row step that
+    /// ends by the row, and no step between two rows plays. The host stands
+    /// in for the phone's setting with `--nuxie-machine-reduce-motion on`,
+    /// so the device's own setting is never changed or read.
     ///
-    /// The simulator's setting is the device's. With it off, the check is
-    /// skipped with how to turn it on.
-    func testAFadeStillPlaysWithReduceMotionOn() throws {
-        let app = launch()
+    /// Oracle: the header's rule that only a `move` row plays the plain
+    /// fade for Reduce Motion: a `fade` row fades whatever it says. The
+    /// session is told it, as `nuxie-machine-environments` shows.
+    func testAFadeStillPlaysWithReduceMotionToldOn() throws {
+        let app = launch(["--nuxie-machine-reduce-motion", "on"])
         let reduceMotion = app.descendants(matching: .any)["nuxie-machine-reduce-motion"]
         XCTAssertTrue(reduceMotion.waitForExistence(timeout: 20), "the host does not show Reduce Motion")
-        guard reduceMotion.label == "on" else {
-            throw XCTSkip("Reduce Motion is off on this simulator. Turn it on with "
-                + "`xcrun simctl spawn <udid> defaults write com.apple.Accessibility ReduceMotionEnabled -bool YES`, "
-                + "then run this check again.")
-        }
+        _ = try label("nuxie-machine-environments", app, containing: ["reduced"])
+        XCTAssertEqual(reduceMotion.label, "on", "the host does not tell the session to reduce motion")
         let next = app.buttons["Continue"]
         XCTAssertTrue(next.waitForExistence(timeout: 30), app.debugDescription)
         next.tap()
         XCTAssertTrue(app.buttons["Back"].waitForExistence(timeout: 10), app.debugDescription)
-        let steps = try rowSteps(app, containing: ["entering held", "asleep"])
+        let steps = try rowSteps(app, containing: ["entering held", "began", "asleep"])
         XCTAssertFalse(steps.contains("entering unheld"), "the fade did not play with Reduce Motion on: \(steps)")
+        XCTAssertFalse(steps.contains("between"), "a step between two rows played for a fade: \(steps)")
         XCTAssertFalse(steps.contains("watchdog"), "the watchdog ended the fade: \(steps)")
         keep("fade-reduce-motion-goal", app)
     }
@@ -162,9 +163,9 @@ final class FadeStackUITests: XCTestCase {
 
     // MARK: Driving the host
 
-    private func launch() -> XCUIApplication {
+    private func launch(_ more: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["--nuxie-machine-paywall", "--nuxie-machine-fade-stack"]
+        app.launchArguments = ["--nuxie-machine-paywall", "--nuxie-machine-fade-stack"] + more
         app.launch()
         let finish = app.buttons["nuxie-machine-finish-onboarding"]
         XCTAssertTrue(finish.waitForExistence(timeout: 20), app.debugDescription)
@@ -175,15 +176,21 @@ final class FadeStackUITests: XCTestCase {
     /// The host's list of row step calls once it holds every one of
     /// `parts` and two readings a moment apart agree.
     private func rowSteps(_ app: XCUIApplication, containing parts: [String]) throws -> String {
-        let shown = app.descendants(matching: .any)["nuxie-machine-row-steps"]
-        XCTAssertTrue(shown.waitForExistence(timeout: 10), "the host does not show the row steps")
+        try label("nuxie-machine-row-steps", app, containing: parts)
+    }
+
+    /// The label of the host's element `identifier` once it holds every one
+    /// of `parts` and two readings a moment apart agree.
+    private func label(_ identifier: String, _ app: XCUIApplication, containing parts: [String]) throws -> String {
+        let shown = app.descendants(matching: .any)[identifier]
+        XCTAssertTrue(shown.waitForExistence(timeout: 10), "the host does not show \(identifier)")
         let deadline = Date().addingTimeInterval(20)
         var last = ""
         while Date() < deadline {
             let text = shown.label
             if text == last, parts.allSatisfy(text.contains) {
                 let note = XCTAttachment(string: text)
-                note.name = "row-steps"
+                note.name = identifier.replacingOccurrences(of: "nuxie-machine-", with: "")
                 note.lifetime = .keepAlways
                 add(note)
                 return text
@@ -191,7 +198,7 @@ final class FadeStackUITests: XCTestCase {
             last = text
             Thread.sleep(forTimeInterval: 0.6)
         }
-        throw Unread(what: "row steps holding \(parts)", last: last)
+        throw Unread(what: "\(identifier) holding \(parts)", last: last)
     }
 
     /// The top segment's frame in its window, as the host reads it

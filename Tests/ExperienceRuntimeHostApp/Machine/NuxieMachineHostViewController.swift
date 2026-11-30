@@ -104,6 +104,21 @@ import UIKit
 /// the `plans` sheet, which rests at its content's height, where "Yearly
 /// details" fades in the taller `details` inside the sheet's page and "Back
 /// to plans" fades it out.
+///
+/// `--nuxie-machine-move-stack` plays the machine suite's `move-stack` in
+/// its place: "Finish onboarding" opens its `plans` cover; "Continue" moves
+/// `checkout` in inside the cover's page, the Yearly card flying into its
+/// header while the progress bar holds still, and its "Back" moves it out;
+/// "Questions?" fades `questions` in, sharing nothing with the plans;
+/// "Redeem a code" shows `checkout` and `code` in one tap; "Start free
+/// trial" puts `confirmed` in checkout's place.
+///
+/// `--nuxie-machine-reduce-motion on` (or `off`) tells the session the
+/// person asked to reduce motion (or did not), standing in for the phone's
+/// setting from the start, and the Darwin notifications
+/// `dev.nuxie.machine.reduce-motion.on` and `.off` change it while the
+/// Experience is shown ([`reduceMotionNotifications`]). Neither touches the
+/// device's own setting.
 @MainActor
 public final class NuxieMachineHostViewController: UIViewController {
     /// The Darwin notifications that turn the window, with the appearance
@@ -123,6 +138,12 @@ public final class NuxieMachineHostViewController: UIViewController {
     public static let presenceNotifications: [String: Bool] = [
         "dev.nuxie.machine.presence.away": false,
         "dev.nuxie.machine.presence.back": true,
+    ]
+    /// The Darwin notifications that stand in for the phone's Reduce Motion
+    /// setting while an Experience is shown, with whether each turns it on.
+    public static let reduceMotionNotifications: [String: Bool] = [
+        "dev.nuxie.machine.reduce-motion.on": true,
+        "dev.nuxie.machine.reduce-motion.off": false,
     ]
     /// The host the notifications turn: the one on screen.
     private static weak var shown: NuxieMachineHostViewController?
@@ -166,6 +187,24 @@ public final class NuxieMachineHostViewController: UIViewController {
     /// Whether the plan is the machine suite's `fade-stack`.
     private static var showsFadeStack: Bool {
         ProcessInfo.processInfo.arguments.contains("--nuxie-machine-fade-stack")
+    }
+
+    /// Whether the plan is the machine suite's `move-stack`.
+    private static var showsMoveStack: Bool {
+        ProcessInfo.processInfo.arguments.contains("--nuxie-machine-move-stack")
+    }
+
+    /// What `--nuxie-machine-reduce-motion` tells the session for Reduce
+    /// Motion, `on` or `off`, if the host was launched with it.
+    private static var launchReduceMotion: Bool? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let at = arguments.firstIndex(of: "--nuxie-machine-reduce-motion"), at + 1 < arguments.count
+        else { return nil }
+        switch arguments[at + 1] {
+        case "on": return true
+        case "off": return false
+        default: return nil
+        }
     }
 
     /// Whether a presented sheet is turned to the medium detent once it is
@@ -249,7 +288,9 @@ public final class NuxieMachineHostViewController: UIViewController {
         }
         Self.listenForAppearance(turning: self)
         if safeArea == nil, let scene = view.window?.windowScene {
-            safeArea = NuxieMachineSafeAreaWindow(windowScene: scene) { [weak self] in self?.presenter?.edge }
+            safeArea = NuxieMachineSafeAreaWindow(windowScene: scene,
+                                                  edge: { [weak self] in self?.presenter?.edge },
+                                                  reducesMotion: { [weak self] in self?.presenter?.motionReduced })
         }
     }
 
@@ -269,8 +310,9 @@ public final class NuxieMachineHostViewController: UIViewController {
 
     /// Turn the window `shown` appeared in when a test posts one of
     /// [`appearanceNotifications`], change its text size when it posts one
-    /// of [`textSizeNotifications`], move the film clock, or tell its
-    /// presenter the person left or came back ([`presenceNotifications`]).
+    /// of [`textSizeNotifications`], move the film clock, tell its
+    /// presenter the person left or came back ([`presenceNotifications`]),
+    /// or stand in for Reduce Motion ([`reduceMotionNotifications`]).
     /// Listens once per app run.
     private static var listening = false
     private static func listenForAppearance(turning host: NuxieMachineHostViewController) {
@@ -281,7 +323,7 @@ public final class NuxieMachineHostViewController: UIViewController {
         let center = CFNotificationCenterGetDarwinNotifyCenter()
         let clockMoves = Array((FilmClock.launched?.moves ?? [:]).keys)
         let names = Array(appearanceNotifications.keys) + Array(textSizeNotifications.keys) + clockMoves
-            + Array(presenceNotifications.keys)
+            + Array(presenceNotifications.keys) + Array(reduceMotionNotifications.keys)
         for name in names {
             CFNotificationCenterAddObserver(center, nil, { _, _, name, _, _ in
                 guard let name else { return }
@@ -298,6 +340,9 @@ public final class NuxieMachineHostViewController: UIViewController {
                     } else if let here = NuxieMachineHostViewController.presenceNotifications[raw],
                               let presenter = NuxieMachineHostViewController.shown?.presenter {
                         await presenter.presence(here: here)
+                    } else if let reduced = NuxieMachineHostViewController.reduceMotionNotifications[raw],
+                              let presenter = NuxieMachineHostViewController.shown?.presenter {
+                        presenter.reducesMotion = reduced
                     }
                 }
             }, name as CFString, nil, .deliverImmediately)
@@ -342,6 +387,10 @@ public final class NuxieMachineHostViewController: UIViewController {
             // Set before the start, so the record starts at the first time.
             presenter.clockAhead = clock.start - FilmClock.wallNow()
         }
+        if let reduced = Self.launchReduceMotion {
+            // Set before the start, so the first environment carries it.
+            presenter.reducesMotion = reduced
+        }
         self.presenter = presenter
         Task { @MainActor [weak self] in
             do {
@@ -354,6 +403,10 @@ public final class NuxieMachineHostViewController: UIViewController {
                     plan = try NuxieMachineRouterSheetFixture.load(from: .main, folder: "fade-stack",
                                                                    files: ["main.nux", "pages.nux"])
                     named = "fade-stack"
+                } else if Self.showsMoveStack {
+                    plan = try NuxieMachineRouterSheetFixture.load(from: .main, folder: "move-stack",
+                                                                   files: ["main.nux", "pages.nux"])
+                    named = "move-stack"
                 } else if Self.showsPushStack {
                     plan = try NuxieMachineRouterSheetFixture.load(from: .main, folder: "router-push",
                                                                    files: ["main.nux", "pages.nux"])
@@ -664,7 +717,8 @@ enum NuxieMachineScrollSheetFixture {
 /// `nuxie-machine-places` is labeled with every place the session took, in
 /// order, from the edge's log (`edge`): `T R B L W H` each, `; ` between, or
 /// `none`. `nuxie-machine-environments` is labeled the same way with every
-/// environment the session took, `light 17.0` or `dark 23.0` each, and
+/// environment the session took, `light 17.0` or `dark 23.0` each, with
+/// ` reduced` after it when it said to reduce motion, and
 /// `nuxie-machine-presences` with every presence, `here` or `away`.
 /// `nuxie-machine-segment` is labeled with the top segment, the native
 /// presentation on top: `segment X Y W H` (its view's frame in its window),
@@ -677,10 +731,14 @@ enum NuxieMachineScrollSheetFixture {
 /// `nuxie-machine-row-steps` is labeled with every call of a step inside a
 /// page, in order, from the edge's log: `phase <instance> <phase> held` or
 /// `phase <instance> <phase> unheld`, `began <instance>`, `ended <instance>`
-/// or `ended <instance> watchdog`, `asleep <instance>`, `awake <instance>`
-/// and `left <instance>`, `; ` between, or `none`. And
-/// `nuxie-machine-reduce-motion` is labeled `on` or `off`, as the system's
-/// Reduce Motion setting is, which the host reads only to show it here.
+/// or `ended <instance> watchdog`, `between <from> <to>` and `ended between
+/// <from> <to>` or `ended between <from> <to> watchdog` for a step between
+/// two rows, `refused <instance>` for a begin the engine refused,
+/// `asleep <instance>`, `awake <instance>` and `left <instance>`, `; `
+/// between, or `none`. And `nuxie-machine-reduce-motion` is labeled `on`
+/// or `off`, as the session is told it: the stand-in a test set, else the
+/// system's Reduce Motion setting, which the host reads only to show it
+/// here.
 /// `nuxie-machine-keyboard` is labeled `hides N`: how many times UIKit has
 /// said the keyboard will hide since launch, so a UI test can tell the
 /// keyboard moving from one field to another from it going down and up.
@@ -689,12 +747,13 @@ enum NuxieMachineScrollSheetFixture {
 /// told.
 @MainActor
 final class NuxieMachineSafeAreaWindow: UIWindow {
-    init(windowScene: UIWindowScene, edge: @escaping @MainActor () -> NuxieMachineEdge? = { nil }) {
+    init(windowScene: UIWindowScene, edge: @escaping @MainActor () -> NuxieMachineEdge? = { nil },
+         reducesMotion: @escaping @MainActor () -> Bool? = { nil }) {
         super.init(windowScene: windowScene)
         windowLevel = UIWindow.Level(rawValue: UIWindow.Level.normal.rawValue + 1)
         backgroundColor = .clear
         isUserInteractionEnabled = false
-        rootViewController = Reader(edge: edge)
+        rootViewController = Reader(edge: edge, reducesMotion: reducesMotion)
         isHidden = false
     }
 
@@ -723,12 +782,23 @@ final class NuxieMachineSafeAreaWindow: UIWindow {
         /// How many times UIKit said the keyboard will hide.
         private var keyboardHides = 0
         private let edge: @MainActor () -> NuxieMachineEdge?
+        /// Whether the session is told to reduce motion, as the presenter
+        /// tells it; none with no presenter, when the system's setting is
+        /// shown.
+        private let reducesMotion: @MainActor () -> Bool?
         /// Kept for the app's run, as the window is; it holds this weakly.
         private var timer: Timer?
 
-        init(edge: @escaping @MainActor () -> NuxieMachineEdge?) {
+        init(edge: @escaping @MainActor () -> NuxieMachineEdge?, reducesMotion: @escaping @MainActor () -> Bool?) {
             self.edge = edge
+            self.reducesMotion = reducesMotion
             super.init(nibName: nil, bundle: nil)
+        }
+
+        /// `on` or `off`, as the session is told Reduce Motion, else as the
+        /// system's setting is.
+        private var reduceMotionWord: String {
+            (reducesMotion() ?? UIAccessibility.isReduceMotionEnabled) ? "on" : "off"
         }
 
         required init?(coder: NSCoder) {
@@ -799,7 +869,7 @@ final class NuxieMachineSafeAreaWindow: UIWindow {
             reduceMotionLabel.frame = CGRect(x: 8, y: 0, width: 1, height: 1)
             reduceMotionLabel.isAccessibilityElement = true
             reduceMotionLabel.accessibilityIdentifier = "nuxie-machine-reduce-motion"
-            reduceMotionLabel.accessibilityLabel = UIAccessibility.isReduceMotionEnabled ? "on" : "off"
+            reduceMotionLabel.accessibilityLabel = reduceMotionWord
             view.addSubview(reduceMotionLabel)
             keyboardLabel.textColor = .clear
             keyboardLabel.font = .systemFont(ofSize: 1)
@@ -817,10 +887,11 @@ final class NuxieMachineSafeAreaWindow: UIWindow {
                                                    name: UIResponder.keyboardWillHideNotification, object: nil)
             timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    self?.readSurface()
-                    self?.readSegment()
-                    self?.readPlaces()
-                    self?.reduceMotionLabel.accessibilityLabel = UIAccessibility.isReduceMotionEnabled ? "on" : "off"
+                    guard let self else { return }
+                    self.readSurface()
+                    self.readSegment()
+                    self.readPlaces()
+                    self.reduceMotionLabel.accessibilityLabel = self.reduceMotionWord
                 }
             }
         }
@@ -924,6 +995,7 @@ final class NuxieMachineSafeAreaWindow: UIWindow {
                 let environments = log.compactMap { entry -> String? in
                     guard case .environment(let environment) = entry else { return nil }
                     return "\(environment.dark ? "dark" : "light") \(environment.textSize)"
+                        + (environment.reduceMotion ? " reduced" : "")
                 }
                 self?.environmentsLabel.accessibilityLabel = environments.isEmpty
                     ? "none" : environments.joined(separator: "; ")
@@ -940,6 +1012,12 @@ final class NuxieMachineSafeAreaWindow: UIWindow {
                         return "began \(row.instance)"
                     case .rowStepEnded(let row, let watchdog):
                         return "ended \(row.instance)" + (watchdog ? " watchdog" : "")
+                    case .rowStepBetweenBegan(let from, let to):
+                        return "between \(from.instance) \(to.instance)"
+                    case .rowStepBetweenEnded(let from, let to, let watchdog):
+                        return "ended between \(from.instance) \(to.instance)" + (watchdog ? " watchdog" : "")
+                    case .rowStepRefused(let row):
+                        return "refused \(row.instance)"
                     case .rowAsleep(let row, let asleep):
                         return "\(asleep ? "asleep" : "awake") \(row.instance)"
                     case .rowLeft(let row):
