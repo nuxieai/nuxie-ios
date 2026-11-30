@@ -53,7 +53,26 @@ diff --git a/apple/testing/default_runner/ios_xctestrun_runner.template.sh b/app
 -
 +
  test_exit_code=0
-@@ -657,7 +670,6 @@
+@@ -518,8 +531,10 @@
+     args+=("${custom_xcodebuild_args[@]}")
+   fi
+ 
++  echo "Runner step xcodebuild started at $(date -u +%H:%M:%S)" >&2
+   xcodebuild test-without-building "${args[@]}" \
+     2>&1 | tee -i "$testlog" || test_exit_code=$?
++  echo "Runner step xcodebuild ended at $(date -u +%H:%M:%S)" >&2
+ else
+   developer_dir=$(xcode-select -p)
+   platform_developer_dir="$developer_dir/Platforms/$test_execution_platform/Developer"
+@@ -640,6 +655,7 @@
+     SIMULATOR_UDID="$simulator_id" \
+     "$post_action_binary" || post_action_exit_code=$?
+ fi
++echo "Runner step post action (result bundle) ended at $(date -u +%H:%M:%S)" >&2
+ 
+ if [[ "$post_action_determines_exit_code" == true ]]; then
+   if [[ "$post_action_exit_code" -ne 0 ]]; then
+@@ -657,7 +673,6 @@
    rm -r "$result_bundle_path"
  fi
 -

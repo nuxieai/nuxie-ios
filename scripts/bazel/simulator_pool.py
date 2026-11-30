@@ -18,6 +18,16 @@ import uuid
 MAX_SEEDS = 4
 
 
+@contextmanager
+def timed(step):
+    """Print how long `step` took to stderr; stdout carries only the udid."""
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        print("Simulator step %s took %.1fs" % (step, time.monotonic() - started), file=sys.stderr, flush=True)
+
+
 def pool_directory():
     return Path(pwd.getpwuid(os.getuid()).pw_dir) / "Library/Application Support/NuxieBuild/Simulators"
 
@@ -91,6 +101,15 @@ def cpu_sample(identifier):
 
 def wait_quiet(identifier, timeout=180):
     started = time.monotonic(); previous = None; sampled_at = None; quiet = 0
+    # Measured only, for the log: rates taken, rates at or over the limit,
+    # when the last of those was, and the highest, in cores busy per second.
+    samples = busy = 0; last_busy = None; highest = 0.0
+
+    def report():
+        print("Simulator quiet wait: %d samples, %d busy, last busy %s, highest %.2f cores"
+              % (samples, busy, "never" if last_busy is None else "%.1fs in" % last_busy, highest),
+              file=sys.stderr, flush=True)
+
     while time.monotonic() - started < timeout:
         try:
             current = cpu_sample(identifier)
@@ -103,11 +122,17 @@ def wait_quiet(identifier, timeout=180):
         observed = time.monotonic()
         if previous is not None:
             used = sum(max(0, value - previous.get(pid, 0)) for pid, value in current.items())
-            quiet = quiet + 1 if used / max(observed - sampled_at, .001) < .75 else 0
+            rate = used / max(observed - sampled_at, .001)
+            samples += 1; highest = max(highest, rate)
+            if rate >= .75:
+                busy += 1; last_busy = observed - started
+            quiet = quiet + 1 if rate < .75 else 0
             if quiet >= 5:
+                report()
                 return
         previous = current; sampled_at = observed
         time.sleep(1)
+    report()
     raise TimeoutError("simulator first-boot services did not settle within 180s")
 
 
@@ -138,17 +163,18 @@ class Pool:
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o077:
                 raise ValueError("private owned simulator boot lock required")
             started = time.monotonic(); announced = -1
-            while True:
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); break
-                except BlockingIOError:
-                    elapsed = time.monotonic() - started
-                    if elapsed > 600:
-                        raise TimeoutError("simulator preparation queue exceeded 600s")
-                    if int(elapsed // 5) != announced:
-                        print("Simulator preparation queued %.1fs; another device is booting" % elapsed, file=sys.stderr, flush=True)
-                        announced = int(elapsed // 5)
-                    time.sleep(.2)
+            with timed("lock wait"):
+                while True:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); break
+                    except BlockingIOError:
+                        elapsed = time.monotonic() - started
+                        if elapsed > 600:
+                            raise TimeoutError("simulator preparation queue exceeded 600s")
+                        if int(elapsed // 5) != announced:
+                            print("Simulator preparation queued %.1fs; another device is booting" % elapsed, file=sys.stderr, flush=True)
+                            announced = int(elapsed // 5)
+                        time.sleep(.2)
             yield
         finally:
             os.close(fd)
@@ -179,15 +205,17 @@ class Pool:
         return matches[0] if matches else None
 
     def remove(self, path, record):
-        if self.in_use(record.get("udid") or record["name"]):
-            return False
-        device = self.device(record)
-        if device:
-            if self.in_use(device["udid"]):
+        with timed("in-use check"):
+            if self.in_use(record.get("udid") or record["name"]):
                 return False
-            self.control(["delete", device["udid"]])
-            if self.device(record):
-                raise RuntimeError("owned simulator deletion was not verified")
+            device = self.device(record)
+            if device and self.in_use(device["udid"]):
+                return False
+        if device:
+            with timed("delete"):
+                self.control(["delete", device["udid"]])
+                if self.device(record):
+                    raise RuntimeError("owned simulator deletion was not verified")
         path.unlink(missing_ok=True)
         return True
 
@@ -204,8 +232,10 @@ class Pool:
                 self.remove(path, record)
 
     def boot(self, identifier):
-        self.control(["bootstatus", identifier, "-b"])
-        self.quiet(identifier)
+        with timed("bootstatus"):
+            self.control(["bootstatus", identifier, "-b"])
+        with timed("quiet wait"):
+            self.quiet(identifier)
 
     def seed(self, key, runtime, device_type):
         path = self.root / "seeds" / (key + ".json")
@@ -251,20 +281,24 @@ class Pool:
         with self.lock():
             if self.identity(owner) != birth:
                 raise RuntimeError("Apple test runner ended while queued for simulator preparation")
-            self.reap()
+            with timed("reap"):
+                self.reap()
             runtime = next((r for r in self.inventory()["runtimes"]
                             if r.get("isAvailable") and r["version"] == version and ".iOS-" in r["identifier"]), None)
             if runtime is None:
                 raise ValueError("requested iOS runtime is unavailable")
             key = hashlib.sha256(json.dumps([self.developer(), runtime["identifier"], runtime["buildversion"],
                                             device_type], separators=(",", ":")).encode()).hexdigest()
-            seed = self.seed(key, runtime["identifier"], device_type)
+            with timed("seed"):
+                seed = self.seed(key, runtime["identifier"], device_type)
             token = uuid.uuid4().hex; path = self.root / "leases" / (token + ".json")
             record = {"name": "NuxieSDKTest-" + token, "runtime": runtime["identifier"],
                       "ownerPid": owner, "ownerBirth": birth}
             self.write(path, record)
             try:
-                record["udid"] = self.control(["clone", seed, record["name"]]); self.write(path, record)
+                with timed("clone"):
+                    record["udid"] = self.control(["clone", seed, record["name"]])
+                self.write(path, record)
                 self.boot(record["udid"])
                 if self.identity(owner) != birth:
                     raise RuntimeError("Apple test runner ended during simulator preparation")
