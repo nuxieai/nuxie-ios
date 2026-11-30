@@ -45,8 +45,8 @@ package final class NuxieMachineSurfaceView: UIView {
     /// The ids of touches that lifted or were cancelled, until the frame
     /// that carried the lift has been heard ([`released(_:)`]). No new
     /// touch takes one before then, so what the islands hold for a pointer
-    /// ([`NuxieMachineIslandsView.heard(_:taken:)`]) is never one touch's
-    /// for another's.
+    /// ([`NuxieMachineIslandsView.heard(_:taken:placed:forwarded:)`]) is
+    /// never one touch's for another's.
     private var lifted: Set<Int32> = []
 
     /// The scroll regions of the last frame shown ([`NuxieMachineScreenViewController.show`]),

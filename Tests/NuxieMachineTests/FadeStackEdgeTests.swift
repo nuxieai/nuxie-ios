@@ -364,6 +364,42 @@ final class FadeStackEdgeTests: XCTestCase {
         }
     }
 
+    /// A tap on a page while a step plays inside it does not reach the
+    /// page's step, and the frame says so; the same tap once the step has
+    /// ended does reach it. The islands focus a field only from a frame
+    /// whose touches reached the page
+    /// ([`NuxieMachineFrame.touchesForwarded`]).
+    ///
+    /// Oracle: (195, 200) is inside the sheet's 390 by 751 point page, half
+    /// way across and 200 points down; the rule is the edge's, a page
+    /// takes no input while a step plays inside it.
+    func testATapDuringAStepDoesNotReachThePageAndTheSameTapAfterItDoes() async throws {
+        let run = try Fades()
+        do {
+            await run.start()
+            let welcome = try await run.page()
+            _ = try await run.tap("See plans", on: welcome)
+            let plans = try await run.page()
+            _ = try await run.player(plans, size: Fades.sheet)
+            _ = try await run.tap("Yearly details", on: plans)
+            let point = CGPoint(x: 195, y: 200)
+
+            let during = await run.frame(pointers: run.press(at: point), on: plans)
+            XCTAssertTrue(during.stepping.contains(plans), "no step played as the tap landed")
+            XCTAssertFalse(during.touchesForwarded, "a tap during the step reached the page")
+
+            _ = try await run.untilStill(plans)
+            let after = await run.frame(pointers: run.press(at: point), on: plans)
+            XCTAssertTrue(after.touchesForwarded, "the same tap after the step did not reach the page")
+            let fault = await run.edge.fault
+            XCTAssertNil(fault)
+            try await run.close()
+        } catch {
+            try? await run.close()
+            throw error
+        }
+    }
+
     /// While a step plays inside a page, a change to its rows waits: a
     /// swipe down on the sheet presses Details' close as Details fades in,
     /// and Details stays shown until its arrival ends, then leaves by its

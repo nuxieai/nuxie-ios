@@ -23,10 +23,11 @@ private let islandLogger = Logger(subsystem: "io.nuxie.sdk", category: "NuxieMac
 /// - A tap on a field that is not focused focuses it, through a tap it
 ///   listens with on the surface ([`listen(on:)`]). The tap fails once the
 ///   engine says a scroll took its touch's pointer, and the field is
-///   focused only once a frame has carried the touch's lift without a
-///   scroll ever having taken it ([`heard(_:taken:)`]). The engine decides
-///   when a press is no longer a tap; the view holds no threshold of its
-///   own and never guesses from a field moving.
+///   focused only once a frame has carried the touch's lift to the page
+///   without a scroll ever having taken it
+///   ([`heard(_:taken:placed:forwarded:)`]). The engine decides when a
+///   press is no longer a tap; the view holds no threshold of its own and
+///   never guesses from a field moving.
 @MainActor
 package final class NuxieMachineIslandsView: UIView, UIGestureRecognizerDelegate {
     /// The presentation whose islands these are, which the report names.
@@ -60,7 +61,7 @@ package final class NuxieMachineIslandsView: UIView, UIGestureRecognizerDelegate
     /// A tap recognized and not yet heard lifting: its touch's pointer and
     /// its point in the islands view, nothing else. Whether it focuses, and
     /// which field, is decided at the frame that carries its lift
-    /// ([`heard(_:taken:)`]).
+    /// ([`heard(_:taken:placed:forwarded:)`]).
     private var held: (pointer: Int32, point: CGPoint)?
     /// The pointers a scroll took whose lift no frame has carried yet.
     private var taken: Set<Int32> = []
@@ -147,26 +148,30 @@ package final class NuxieMachineIslandsView: UIView, UIGestureRecognizerDelegate
     /// held, with nothing decided yet. UIKit recognizes a tap as the finger
     /// lifts, before the engine has stepped the lift, and one quick flick
     /// can start a scroll and lift in the same step; so the frame that
-    /// carries the lift decides ([`heard(_:taken:)`]). The action UIKit
-    /// sends for the tap runs as it hears the lift, before the surface's
-    /// next frame, so no frame has carried the lift yet.
+    /// carries the lift decides ([`heard(_:taken:placed:forwarded:)`]).
+    /// The action UIKit sends for the tap runs as it hears the lift, before
+    /// the surface's next frame, so no frame has carried the lift yet.
     package func tapped(pointer: Int32, at point: CGPoint) {
         held = (pointer, point)
     }
 
     /// A frame carried `pointers` to the engine, and a scroll took
     /// `taken`, the frame's list ([`NuxieMachineFrame.takenPointers`]);
-    /// `placed` says whether the frame placed these islands' fields. The
-    /// one place a tap becomes focus.
+    /// `placed` says whether the frame placed these islands' fields, and
+    /// `forwarded` whether the pointers reached the page's step
+    /// ([`NuxieMachineFrame.touchesForwarded`]). The one place a tap
+    /// becomes focus.
     ///
     /// The invariant: a tap focuses only from a frame whose fields were
-    /// placed, read after that placement. A held tap whose lift this frame
-    /// carried is decided here and only here, from one read: when `placed`,
-    /// its pointer was never taken by a scroll, and [`focusTarget(at:)`]
+    /// placed and whose touches reached the page, read after that
+    /// placement. A held tap whose lift this frame carried is decided here
+    /// and only here, from one read: when `placed` and `forwarded`, its
+    /// pointer was never taken by a scroll, and [`focusTarget(at:)`]
     /// finds a field at its point now, that field is focused there
     /// ([`NuxieMachineIslandField.focus(at:)`]). That read answers a field
     /// hidden, disabled, gone or covered since the tap. A frame that placed
-    /// nothing (not drawn, or not presented) focuses nothing, and no tap
+    /// nothing (not drawn, or not presented), or whose touches the page
+    /// did not take (a step played inside it), focuses nothing, and no tap
     /// is kept for a later frame: the person taps again.
     ///
     /// Besides that decision:
@@ -178,7 +183,8 @@ package final class NuxieMachineIslandsView: UIView, UIGestureRecognizerDelegate
     ///   is never a later touch's;
     /// - a pointer that went down is a new touch, so no scroll taken from
     ///   its id before holds it (below).
-    package func heard(_ pointers: [NuxieNativePointerEvent], taken listed: [Int32], placed: Bool) {
+    package func heard(_ pointers: [NuxieNativePointerEvent], taken listed: [Int32], placed: Bool,
+                       forwarded: Bool) {
         // Only for a touch the surface dropped with no lift or cancel sent,
         // so its id was never held back: the surface left its window
         // ([`NuxieMachineSurfaceView.didMoveToWindow`]), or the touch's
@@ -194,7 +200,7 @@ package final class NuxieMachineIslandsView: UIView, UIGestureRecognizerDelegate
         for event in pointers where event.kind == .up || event.kind == .exit {
             if let hold = held, hold.pointer == event.pointerID {
                 held = nil
-                if placed, event.kind == .up, !taken.contains(event.pointerID),
+                if placed, forwarded, event.kind == .up, !taken.contains(event.pointerID),
                    let field = focusTarget(at: hold.point) {
                     field.focus(at: convert(hold.point, to: field))
                 }
