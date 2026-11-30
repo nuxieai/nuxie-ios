@@ -530,7 +530,7 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
     private func holdTheLane(of presenter: NuxieMachineSheetPresenter) async throws -> Gate {
         let loop = try XCTUnwrap(presenter.screenLoop, "the presenter holds no loop")
         let gate = Gate()
-        Task { @MainActor in await loop.inLane { await gate.wait() } }
+        Task { @MainActor in await loop.lane.inLane { await gate.wait() } }
         try await waitUntil("the lane is held") { gate.holding }
         return gate
     }
@@ -1055,7 +1055,7 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
         let loop = try Self.loop(plan: Self.presentsTwice)
         let edge = loop.edge
         let hour: Int64 = 3_600_000
-        await loop.inLane { await edge.start(event: "opened", now: 9 * hour) }
+        await loop.lane.inLane { await edge.start(event: "opened", now: 9 * hour) }
         let firstStack = await edge.stack
         let firstShown = try XCTUnwrap(firstStack.last)
         let (_, controller, window) = Self.screen(presenting: .cover, loop: loop, shown: firstShown.shown,
@@ -1068,11 +1068,11 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
         let first = try await Self.laidOut(edge, at: expected, "the first presentation", first: nil)
 
         // The noon wake dismisses the Screen; the evening's presents it again.
-        await loop.inLane { await edge.wake(now: 12 * hour) }
+        await loop.lane.inLane { await edge.wake(now: 12 * hour) }
         let between = await edge.screen()
         XCTAssertNil(between, "the dismiss freed the first player")
         loop.screens = []
-        await loop.inLane { await edge.wake(now: 18 * hour) }
+        await loop.lane.inLane { await edge.wake(now: 18 * hour) }
         let secondStack = await edge.stack
         let secondShown = try XCTUnwrap(secondStack.last)
         XCTAssertNotEqual(secondShown.shown, firstShown.shown, "presented again is a new presentation")
