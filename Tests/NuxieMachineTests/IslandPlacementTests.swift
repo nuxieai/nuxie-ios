@@ -731,12 +731,14 @@ enum Hand {
                                  valueLength: 0, placeholderLength: 0)
     }
 
-    /// One island's read: `island` of `shown`, placed by `frame`, in
-    /// `look`, holding `text`.
+    /// One island's read: `island` of `shown`, whose fields may hold the
+    /// focus as `focus` says (a page at rest unless given), placed by
+    /// `frame`, in `look`, holding `text`.
     static func read(_ island: NuxieMachineIsland = Hand.island(), of shown: NuxieMachineShown = Hand.page,
-                     frame: NuxieNativeIslandFrame, look: NuxieNativeTextFieldLook = Hand.look(),
-                     text: String = "") -> NuxieMachineIslandRead {
-        NuxieMachineIslandRead(shown: shown, island: island, frame: frame, look: look, text: text, placeholder: nil)
+                     focus: NuxieMachineFieldFocus = .open, frame: NuxieNativeIslandFrame,
+                     look: NuxieNativeTextFieldLook = Hand.look(), text: String = "") -> NuxieMachineIslandRead {
+        NuxieMachineIslandRead(shown: shown, focus: focus, island: island, frame: frame, look: look, text: text,
+                               placeholder: nil)
     }
 
     static func assertPoint(_ actual: CGPoint, _ expected: CGPoint, file: StaticString = #filePath,

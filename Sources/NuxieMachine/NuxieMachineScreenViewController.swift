@@ -917,10 +917,14 @@ package final class NuxieMachineScreenViewController: UIViewController {
     /// after the step this frame drew: those of every presentation the page
     /// draws, bottom first, each naming its own. A field for each new
     /// island, whose edits go to the presentation the island belongs to,
-    /// the island's look and the Experience's text taken by each, and each
-    /// placed where the engine drew its box ([`NuxieMachineIslandsView.place(_:)`]).
+    /// the island's look, whether its presentation's fields may hold the
+    /// focus and the Experience's text taken by each, and each placed where
+    /// the engine drew its box ([`NuxieMachineIslandsView.place(_:)`]).
     /// One field stands for each box: a box is an object of the page's one
-    /// player, so two presentations never share one. A field whose island
+    /// player, so two presentations never share one. A field whose row has
+    /// begun to leave gives up the focus on this frame
+    /// ([`NuxieMachineIslandField.take(_:)`]), so the keyboard goes as the
+    /// fade or cut begins, whatever popped the row. A field whose island
     /// left the frame goes, and the page follows the focused field for the
     /// keyboard ([`riseInputs`]). The draw calls it with the frame's islands
     /// for the page ([`NuxieMachineFrame.islands`]).
@@ -937,6 +941,10 @@ package final class NuxieMachineScreenViewController: UIViewController {
             field.follow(read.island)
             field.apply(look: read.look, placeholder: read.placeholder, kind: read.island.kind,
                         face: faces[read.look.fontAsset]?.font)
+            // Before the write: the editing a leaving row ends commits its
+            // marked text as an edit, which the edge drops, and the field
+            // then takes the Experience's text.
+            field.take(read.focus)
             field.write(read.text)
             islandFrames[box] = read.frame
             placed.append((box: box, field: field as UIView, frame: read.frame, shown: read.shown))
@@ -1044,8 +1052,9 @@ package final class NuxieMachineScreenViewController: UIViewController {
     }
 
     /// The cover went: `field` takes the keyboard back, if its island is
-    /// still in the last frame, drawn and placeable, and nothing in the
-    /// window has the focus.
+    /// still in the last frame, drawn and placeable, nothing in the window
+    /// has the focus, and its presentation's fields may take it
+    /// ([`NuxieMachineIslandField.canBecomeFirstResponder`]).
     private func refocus(_ field: NuxieMachineIslandField) {
         let box = field.island.box
         guard fields[box] === field, let frame = islandFrames[box], frame.visible, frame.placeable,
