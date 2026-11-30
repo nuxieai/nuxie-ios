@@ -15,6 +15,10 @@ import NuxieRuntime
 /// of the gesture's first touch, to a tenth of a millisecond. The times are
 /// given at 600000 seconds since boot, about a week of uptime, where the
 /// raw time in a `Float` cannot tell 4 milliseconds apart.
+///
+/// A player is told its pointers' times are real only by a Screen whose
+/// surface sent them ([`NuxieNativeRuntime.trustsPointerTimes`]); an edge
+/// driven with pointers of its own leaves its player as it opened.
 final class PointerTimeTests: XCTestCase {
     /// About a week after boot, in seconds.
     private static let boot: TimeInterval = 600_000
@@ -101,6 +105,83 @@ final class PointerTimeTests: XCTestCase {
         Self.expect(controller.takePointers(), [(.move, 1, 1.5), (.up, 1, 1.504)])
         XCTAssertTrue(controller.takePointers().isEmpty)
         withExtendedLifetime((finger, loop)) {}
+    }
+
+    // MARK: Who is told
+
+    /// The loop tells a Screen's player that its pointers' times are real
+    /// before the frame that carries the first of them, and not before: a
+    /// frame with no pointer tells it nothing. The same page driven on its
+    /// edge alone, pointers and all, leaves its player timing drags by its
+    /// steps.
+    @MainActor
+    func testOnlyAScreensPointersMakeItsPlayerTrustTheirTimes() async throws {
+        let alone = try Counter(plan: SheetPanTests.viewsScroll())
+        do {
+            await alone.edge.start(event: "onboarding_completed", now: alone.now)
+            try await alone.layOut()
+            let touched = await alone.edge.shown
+            let press = [NuxieNativePointerKind.down, .up].map {
+                NuxieNativePointerEvent(kind: $0, x: 195, y: 600, pointerID: 1, timestamp: 1)
+            }
+            await alone.edge.frame(pointers: press, on: touched, elapsedSeconds: CounterDriverEdgeTests.tick,
+                                   now: alone.advance())
+            let fault = await alone.edge.fault
+            XCTAssertNil(fault)
+            let screen = await alone.edge.screen()
+            let player = try XCTUnwrap(screen, "nothing is presented")
+            let trusts = await player.trustsPointerTimes
+            XCTAssertFalse(trusts, "an edge driven alone leaves its player as it opened")
+            try await alone.close()
+        } catch {
+            try? await alone.close()
+            throw error
+        }
+
+        let run = try Counter(plan: SheetPanTests.viewsScroll())
+        await run.edge.start(event: "onboarding_completed", now: run.now)
+        let stack = await run.edge.stack
+        let presented = try XCTUnwrap(stack.last, "the start presents a Screen")
+        let loop = NuxieMachineScreenLoop(edge: run.edge)
+        let controller = NuxieMachineScreenViewController(presenting: presented, loop: loop)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: CounterDriverEdgeTests.width,
+                                            height: CounterDriverEdgeTests.height))
+        window.rootViewController = controller
+        window.isHidden = false
+        window.layoutIfNeeded()
+        loop.screens = [controller]
+        do {
+            let screen = await run.edge.screen(for: presented.shown)
+            let player = try XCTUnwrap(screen, "the presentation has a player")
+            loop.tick(at: 1)
+            await loop.lane.inLane {}
+            var trusts = await player.trustsPointerTimes
+            XCTAssertFalse(trusts, "a frame with no pointer tells the player nothing")
+
+            let surface = try XCTUnwrap(Self.surface(in: controller.view), "the Screen's surface")
+            let finger = NSObject()
+            surface.deliver([Self.touch(finger, y: 600, at: Self.boot)], as: .down)
+            XCTAssertTrue(controller.hasInput, "the down waits for the next frame")
+            loop.tick(at: 2)
+            await loop.lane.inLane {}
+            trusts = await player.trustsPointerTimes
+            XCTAssertTrue(trusts, "the frame that carried the Screen's first pointer told its player")
+            surface.deliver([Self.touch(finger, y: 600, at: Self.boot + 0.1)], as: .up)
+            loop.tick(at: 3)
+            await loop.lane.inLane {}
+            // A fault in a frame, the ask's included, stops the loop.
+            XCTAssertFalse(loop.stopped, "a frame faulted")
+            let fault = await run.edge.fault
+            XCTAssertNil(fault)
+            withExtendedLifetime(finger) {}
+            loop.stop()
+            try await run.close()
+        } catch {
+            loop.stop()
+            try? await run.close()
+            throw error
+        }
+        withExtendedLifetime(window) {}
     }
 
     // MARK: Helpers
