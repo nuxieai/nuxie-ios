@@ -379,18 +379,21 @@ package final class NuxieMachineIslandField: UITextField, UITextFieldDelegate {
 
     override package func accessibilityElementDidBecomeFocused() {
         super.accessibilityElementDidBecomeFocused()
-        ExperienceSemanticAccessibilityElement.readerFocus(true, on: readerNode, read: isAccessibilityElement,
+        ExperienceSemanticAccessibilityElement.readerFocus(true, on: readerNode,
+                                                           read: ExperienceSemanticAccessibilityElement.isRead(readerNode),
                                                            in: self, focused: readerFocused)
     }
 
     override package func accessibilityElementDidLoseFocus() {
         super.accessibilityElementDidLoseFocus()
-        ExperienceSemanticAccessibilityElement.readerFocus(false, on: readerNode, read: isAccessibilityElement,
+        ExperienceSemanticAccessibilityElement.readerFocus(false, on: readerNode,
+                                                           read: ExperienceSemanticAccessibilityElement.isRead(readerNode),
                                                            in: self, focused: readerFocused)
     }
 
     override package func accessibilityScroll(_ direction: UIAccessibilityScrollDirection) -> Bool {
-        ExperienceSemanticAccessibilityElement.readerScroll(direction, on: readerNode, read: isAccessibilityElement,
+        ExperienceSemanticAccessibilityElement.readerScroll(direction, on: readerNode,
+                                                            read: ExperienceSemanticAccessibilityElement.isRead(readerNode),
                                                             in: self, scroll: readerScrolled)
     }
 

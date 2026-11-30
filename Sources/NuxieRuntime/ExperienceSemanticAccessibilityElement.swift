@@ -59,7 +59,7 @@ package final class ExperienceSemanticAccessibilityElement: UIAccessibilityEleme
         if node.stateFlags & NuxieNativeSemanticNode.disabled != 0 {
             accessibilityTraits.insert(.notEnabled)
         }
-        isAccessibilityElement = node.stateFlags & NuxieNativeSemanticNode.hidden == 0
+        isAccessibilityElement = Self.isRead(node)
     }
 
     package func retire() {
@@ -132,6 +132,14 @@ package final class ExperienceSemanticAccessibilityElement: UIAccessibilityEleme
         guard read, let node, node.scrollRegion != nil, let scroll, let container,
               allowsAccessibilityAction(in: container) else { return false }
         return scroll(node.id, direction)
+    }
+
+    /// Whether the screen reader reads whatever stands for `node`: this
+    /// element, or a platform control in the node's place. It reads a node
+    /// the Experience does not hide, and nothing when there is no node.
+    package static func isRead(_ node: NuxieNativeSemanticNode?) -> Bool {
+        guard let node else { return false }
+        return node.stateFlags & NuxieNativeSemanticNode.hidden == 0
     }
 
     package static func allowsInteraction(in view: UIView) -> Bool {
