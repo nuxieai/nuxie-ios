@@ -16,20 +16,40 @@ import UIKit
 //   down, keeps it while it moves, and gives it back on up or exit, free
 //   again once the frame carrying the lift has been heard. A move from a
 //   touch that never went down is dropped, and so is a touch past 64.
-// - A cancelled touch is an exit. The timestamp is the touch's own.
+// - A cancelled touch is an exit.
 //
 // Left out: hover, which a phone does not have, and the fold environment.
 //
-// Added here, which the SDK's Screen view does not do: on a sheet, the view
-// answers the sheet's swipe from the last frame's scroll regions
-// (`gestureRecognizerShouldBegin`), so a `scroll` on a sheet scrolls. The
-// view is the hit view under every field that is not focused, so a drag
-// that starts on one reaches the engine and the sheet asks the view, as on
-// any other point; the islands view's tap on it focuses the field
-// ([`NuxieMachineIslandsView.listen(on:)`]).
+// Added here, which the SDK's Screen view does not do:
+//
+// - On a sheet, the view answers the sheet's swipe from the last frame's
+//   scroll regions (`gestureRecognizerShouldBegin`), so a `scroll` on a
+//   sheet scrolls. The view is the hit view under every field that is not
+//   focused, so a drag that starts on one reaches the engine and the sheet
+//   asks the view, as on any other point; the islands view's tap on it
+//   focuses the field ([`NuxieMachineIslandsView.listen(on:)`]).
+// - A pointer's timestamp is the gesture's time, not the touch's own
+//   (`gestureZero`), and the Screen tells its player to time a drag by it
+//   (`NuxieNativeRuntime.trustPointerTimes`).
 
 /// A transparent view whose layer is the Metal layer the engine draws into,
 /// and whose touches become the engine's pointers.
+///
+/// Each pointer carries the time its touch was seen, in seconds since the
+/// gesture began: since the first touch that went down while no touch was
+/// down. That moment, the gesture's zero ([`gestureZero`]), is this view's
+/// alone, and it holds until no touch is down, not merely until that first
+/// touch lifts. So a second finger is on the first finger's clock, and so
+/// is a finger that stays after the first lifts; the next touch after all
+/// have lifted starts a new zero. The zero belongs to the gesture, not to a
+/// frame: a touch that outlives any number of frames keeps it, however its
+/// pointers are taken. A cancelled touch counts as lifted, and leaving the
+/// window clears the zero with every touch.
+///
+/// The time is worked out in seconds since boot, as UIKit gives it, and
+/// only the difference is made a `Float`. Two moves a few milliseconds
+/// apart keep that spacing at any uptime, where seconds since boot in a
+/// `Float` would round them together after a day.
 @MainActor
 package final class NuxieMachineSurfaceView: UIView {
     static let maximumActivePointers = 64
@@ -41,6 +61,8 @@ package final class NuxieMachineSurfaceView: UIView {
     /// The view's size, scale or window changed.
     var onGeometryChange: (() -> Void)?
 
+    /// The pointer id of each touch the engine has been sent down and not
+    /// yet up or exit: the touches down, as the engine knows them.
     private var pointerIDs: [ObjectIdentifier: Int32] = [:]
     /// The ids of touches that lifted or were cancelled, until the frame
     /// that carried the lift has been heard ([`released(_:)`]). No new
@@ -48,6 +70,11 @@ package final class NuxieMachineSurfaceView: UIView {
     /// ([`NuxieMachineIslandsView.heard(_:taken:placed:forwarded:)`]) is
     /// never one touch's for another's.
     private var lifted: Set<Int32> = []
+    /// When the gesture under way began, in seconds since boot: the time of
+    /// the first touch that went down while none was down. Set exactly
+    /// while a touch is down ([`pointerIDs`] not empty); an id kept in
+    /// [`lifted`] is no touch down.
+    private var gestureZero: TimeInterval?
 
     /// The scroll regions of the last frame shown ([`NuxieMachineScreenViewController.show`]),
     /// in artboard points; none before the first.
@@ -97,6 +124,7 @@ package final class NuxieMachineSurfaceView: UIView {
         super.didMoveToWindow()
         if window == nil {
             pointerIDs.removeAll()
+            gestureZero = nil
             touchDown = nil
         }
         onGeometryChange?()
@@ -106,24 +134,24 @@ package final class NuxieMachineSurfaceView: UIView {
         if let touch = touches.first {
             touchWentDown(ObjectIdentifier(touch), at: touch.location(in: self))
         }
-        deliver(touches, as: .down)
+        deliver(read(touches), as: .down)
         super.touchesBegan(touches, with: event)
     }
 
     override package func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        deliver(touches, as: .move)
+        deliver(read(touches), as: .move)
         super.touchesMoved(touches, with: event)
     }
 
     override package func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         forget(touches)
-        deliver(touches, as: .up)
+        deliver(read(touches), as: .up)
         super.touchesEnded(touches, with: event)
     }
 
     override package func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         forget(touches)
-        deliver(touches, as: .exit)
+        deliver(read(touches), as: .exit)
         super.touchesCancelled(touches, with: event)
     }
 
@@ -179,17 +207,30 @@ package final class NuxieMachineSurfaceView: UIView {
         for touch in touches { touchLifted(ObjectIdentifier(touch)) }
     }
 
-    private func deliver(_ touches: Set<UITouch>, as kind: NuxieNativePointerKind) {
+    private func read(_ touches: Set<UITouch>) -> [NuxieMachineTouch] {
+        touches.map { NuxieMachineTouch(ObjectIdentifier($0), at: $0.location(in: self), time: $0.timestamp) }
+    }
+
+    /// `touches` went down, moved, lifted (`up`) or were cancelled (`exit`):
+    /// each becomes a pointer, stamped with the gesture's time, and the
+    /// pointers go out together ([`onPointers`]). A touch whose point or
+    /// time is not a finite number, or whose time is before boot, sends
+    /// nothing; lifted, it is let go all the same.
+    package func deliver(_ touches: [NuxieMachineTouch], as kind: NuxieNativePointerKind) {
+        let terminal = kind == .up || kind == .exit
+        if kind == .down, pointerIDs.isEmpty {
+            // The earliest of the touches that go down together, so none
+            // of them is stamped before the gesture began.
+            gestureZero = touches.lazy.filter(\.readable).map(\.time).min()
+        }
         var events: [NuxieNativePointerEvent] = []
         for touch in touches {
-            let source = ObjectIdentifier(touch)
-            let terminal = kind == .up || kind == .exit
-            let point = touch.location(in: self)
-            let x = Float(point.x)
-            let y = Float(point.y)
-            let timestamp = Float(touch.timestamp)
-            guard x.isFinite, y.isFinite, touch.timestamp.isFinite, touch.timestamp >= 0,
-                  timestamp.isFinite else {
+            let source = touch.source
+            let x = Float(touch.point.x)
+            let y = Float(touch.point.y)
+            // The difference in seconds since boot, then a `Float`.
+            let timestamp = gestureZero.map { Float(touch.time - $0) }
+            guard touch.readable, let timestamp, timestamp.isFinite else {
                 if terminal { pointerIDs.removeValue(forKey: source) }
                 continue
             }
@@ -197,6 +238,8 @@ package final class NuxieMachineSurfaceView: UIView {
             events.append(NuxieNativePointerEvent(kind: kind, x: x, y: y, pointerID: pointerID,
                                                   timestamp: timestamp))
         }
+        // The gesture ends when no touch is down, and so does its zero.
+        if pointerIDs.isEmpty { gestureZero = nil }
         if !events.isEmpty { onPointers?(events) }
     }
 
@@ -233,6 +276,27 @@ package final class NuxieMachineSurfaceView: UIView {
             return candidate
         }
         return nil
+    }
+}
+
+/// One touch as the surface reads it from UIKit: which touch, its point in
+/// the view (the artboard's points), and when it was seen, in seconds since
+/// boot (`UITouch.timestamp`).
+package struct NuxieMachineTouch {
+    package let source: ObjectIdentifier
+    package let point: CGPoint
+    package let time: TimeInterval
+
+    package init(_ source: ObjectIdentifier, at point: CGPoint, time: TimeInterval) {
+        self.source = source
+        self.point = point
+        self.time = time
+    }
+
+    /// Whether its point is finite as the engine's `Float`s and its time
+    /// is finite and not before boot.
+    var readable: Bool {
+        Float(point.x).isFinite && Float(point.y).isFinite && time.isFinite && time >= 0
     }
 }
 
