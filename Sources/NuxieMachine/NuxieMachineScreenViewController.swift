@@ -591,7 +591,8 @@ package final class NuxieMachineScreenViewController: UIViewController {
     }
 
     /// Draw the Screen as the last step left it, and wait for the GPU.
-    /// Whether it reached the screen: false when it needs another frame.
+    /// What came of it ([`NuxieMachineDrawn`]): placed when it reached the
+    /// screen with its fields, again when it needs another frame.
     ///
     /// The Screen is read again with every frame drawn: the frame's step
     /// settled every write the machine made, its settle passes included, so
@@ -608,9 +609,9 @@ package final class NuxieMachineScreenViewController: UIViewController {
     /// measures the content again, forward and back. The fields are placed
     /// from every frame, a step's included.
     fileprivate func draw(_ runtime: NuxieNativeRuntime, islands reads: [NuxieMachineIslandRead],
-                          stepping: Bool) async throws -> Bool {
-        guard let size = sized else { return true }
-        guard let drawable = surface.metalLayer.nextDrawable() else { return false }
+                          stepping: Bool) async throws -> NuxieMachineDrawn {
+        guard let size = sized else { return .unsized }
+        guard let drawable = surface.metalLayer.nextDrawable() else { return .again }
         let completion = NuxieMachineFrameCompletion()
         let frame = try await runtime.renderFrame(
             layoutScaleFactor: size.scale, drawable: .available(NuxieNativeDrawable(drawable)),
@@ -618,7 +619,7 @@ package final class NuxieMachineScreenViewController: UIViewController {
             completion: { completion.fire() })
         await completion.wait()
         try Self.requireHealthy(frame.outcome, doing: "render")
-        guard frame.outcome.disposition == .presented else { return false }
+        guard frame.outcome.disposition == .presented else { return .again }
         framesDrawn += 1
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -632,7 +633,7 @@ package final class NuxieMachineScreenViewController: UIViewController {
                 steppingInPage = true
                 semantics.clear()
             }
-            return true
+            return .placed
         }
         if steppingInPage {
             steppingInPage = false
@@ -646,7 +647,7 @@ package final class NuxieMachineScreenViewController: UIViewController {
            segment.topViewController === self {
             segment.measured(contentHeight: try? await runtime.contentHeight())
         }
-        return true
+        return .placed
     }
 
     /// Show `capture`, the semantic snapshot of a frame this Screen drew,
@@ -918,13 +919,14 @@ package final class NuxieMachineScreenViewController: UIViewController {
         riseInputs.boxes = fields.mapValues { $0.convert($0.bounds, to: content) }
     }
 
-    /// A frame carried `pointers` from this Screen to the engine, and a
-    /// scroll took `taken`: a tap held on a field focuses it or goes
-    /// ([`NuxieMachineIslandsView.heard(_:taken:)`]), and then the id of
-    /// each pointer that lifted is free for the next touch
-    /// ([`NuxieMachineSurfaceView.released(_:)`]).
-    fileprivate func heard(_ pointers: [NuxieNativePointerEvent], taken: [Int32]) {
-        islands.heard(pointers, taken: taken)
+    /// A frame carried `pointers` from this Screen to the engine, a scroll
+    /// took `taken`, and the frame placed this Screen's fields or not
+    /// (`placed`): a tap held on a field focuses it or goes
+    /// ([`NuxieMachineIslandsView.heard(_:taken:placed:)`]), and then the
+    /// id of each pointer that lifted is free for the next touch
+    /// ([`NuxieMachineSurfaceView.released(_:)`]), placed or not.
+    fileprivate func heard(_ pointers: [NuxieNativePointerEvent], taken: [Int32], placed: Bool) {
+        islands.heard(pointers, taken: taken, placed: placed)
         surface.released(pointers)
     }
 
@@ -1360,6 +1362,9 @@ package final class NuxieMachineScreenLoop {
             return
         }
         var drawing = false
+        // Whether this frame placed the fields of the Screen whose pointers
+        // it carries.
+        var touchingPlaced = false
         do {
             // Each presentation's Screen this frame steps, sized before the
             // step lays it out whenever its view has a size, drawn only when
@@ -1384,7 +1389,8 @@ package final class NuxieMachineScreenLoop {
                 if let after, after === runtime {
                     let drawn = try await screen.draw(after, islands: frame.islands[screen.shown] ?? [],
                                                       stepping: frame.stepping.contains(screen.shown))
-                    if !drawn { frameRequested = true }
+                    if drawn == .again { frameRequested = true }
+                    if drawn == .placed, screen === touching { touchingPlaced = true }
                 } else if after != nil {
                     frameRequested = true
                 }
@@ -1418,9 +1424,11 @@ package final class NuxieMachineScreenLoop {
         // and what its deliveries presented applied by the owner, so a
         // cover the frame opened has already taken the Screen's reach. The
         // lane runs this frame to its end before the next begins
-        // ([`NuxieMachineLane`]), so taps are heard in frame order.
+        // ([`NuxieMachineLane`]), so taps are heard in frame order. It
+        // hears whether this frame placed its fields: a tap focuses only
+        // from a frame that did.
         if let touching, !stopped, !pointers.isEmpty {
-            touching.heard(pointers, taken: frame.takenPointers)
+            touching.heard(pointers, taken: frame.takenPointers, placed: touchingPlaced)
         }
         rest(after: frame, drawing: drawing)
     }
@@ -1503,6 +1511,17 @@ package struct NuxieMachineDelivery {
         await after()
         return value
     }
+}
+
+/// What came of drawing a Screen in a frame.
+enum NuxieMachineDrawn: Equatable {
+    /// It reached the screen, and its fields were placed with it.
+    case placed
+    /// It has no size yet, so there was nothing to draw.
+    case unsized
+    /// It did not reach the screen (no drawable, or not presented), so its
+    /// fields were not placed and it needs another frame.
+    case again
 }
 
 /// One queue of work to an edge: the loop's frames, the person's edits and

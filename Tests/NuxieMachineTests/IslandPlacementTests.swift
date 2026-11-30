@@ -315,8 +315,8 @@ final class IslandPlacementTests: XCTestCase {
         defer { page.close() }
         page.islands.tapped(pointer: 1, at: CGPoint(x: 160, y: 142))
         XCTAssertFalse(page.field.isFirstResponder, "the field was focused as the tap was recognized")
-        page.islands.heard([Self.pointer(.move, 1, y: 130)], taken: [1])
-        page.islands.heard([Self.pointer(.up, 1, y: 130)], taken: [])
+        page.islands.heard([Self.pointer(.move, 1, y: 130)], taken: [1], placed: true)
+        page.islands.heard([Self.pointer(.up, 1, y: 130)], taken: [], placed: true)
         XCTAssertFalse(page.field.isFirstResponder, "a press a scroll took focused the field")
     }
 
@@ -327,7 +327,7 @@ final class IslandPlacementTests: XCTestCase {
         let page = try TapPage()
         defer { page.close() }
         page.islands.tapped(pointer: 1, at: CGPoint(x: 160, y: 142))
-        page.islands.heard([Self.pointer(.move, 1, y: 120), Self.pointer(.up, 1, y: 120)], taken: [1])
+        page.islands.heard([Self.pointer(.move, 1, y: 120), Self.pointer(.up, 1, y: 120)], taken: [1], placed: true)
         XCTAssertFalse(page.field.isFirstResponder, "a press a scroll took focused the field")
     }
 
@@ -337,9 +337,9 @@ final class IslandPlacementTests: XCTestCase {
     func test_a_tap_on_a_pointer_already_taken_focuses_nothing() throws {
         let page = try TapPage()
         defer { page.close() }
-        page.islands.heard([Self.pointer(.move, 1, y: 130)], taken: [1])
+        page.islands.heard([Self.pointer(.move, 1, y: 130)], taken: [1], placed: true)
         page.islands.tapped(pointer: 1, at: CGPoint(x: 160, y: 142))
-        page.islands.heard([Self.pointer(.up, 1, y: 130)], taken: [])
+        page.islands.heard([Self.pointer(.up, 1, y: 130)], taken: [], placed: true)
         XCTAssertFalse(page.field.isFirstResponder, "a press a scroll took focused the field")
     }
 
@@ -351,10 +351,10 @@ final class IslandPlacementTests: XCTestCase {
         let page = try TapPage()
         defer { page.close() }
         page.islands.tapped(pointer: 1, at: CGPoint(x: 160, y: 142))
-        page.islands.heard([], taken: [])
-        page.islands.heard([Self.pointer(.up, 2, y: 400)], taken: [])
+        page.islands.heard([], taken: [], placed: true)
+        page.islands.heard([Self.pointer(.up, 2, y: 400)], taken: [], placed: true)
         XCTAssertFalse(page.field.isFirstResponder, "another pointer's lift focused the field")
-        page.islands.heard([Self.pointer(.up, 1, y: 142)], taken: [])
+        page.islands.heard([Self.pointer(.up, 1, y: 142)], taken: [], placed: true)
         XCTAssertTrue(page.field.isFirstResponder, "the tap's lift did not focus the field")
     }
 
@@ -366,7 +366,7 @@ final class IslandPlacementTests: XCTestCase {
         let page = try TapPage()
         defer { page.close() }
         page.islands.tapped(pointer: 1, at: CGPoint(x: 160, y: 142))
-        page.islands.heard([Self.pointer(.down, 1, y: 142), Self.pointer(.up, 1, y: 142)], taken: [])
+        page.islands.heard([Self.pointer(.down, 1, y: 142), Self.pointer(.up, 1, y: 142)], taken: [], placed: true)
         XCTAssertTrue(page.field.isFirstResponder, "the tap's lift did not focus the field")
     }
 
@@ -377,10 +377,10 @@ final class IslandPlacementTests: XCTestCase {
     func test_a_new_touch_on_a_taken_pointer_s_id_is_not_taken() throws {
         let page = try TapPage()
         defer { page.close() }
-        page.islands.heard([Self.pointer(.move, 1, y: 130)], taken: [1])
-        page.islands.heard([Self.pointer(.down, 1, y: 142)], taken: [])
+        page.islands.heard([Self.pointer(.move, 1, y: 130)], taken: [1], placed: true)
+        page.islands.heard([Self.pointer(.down, 1, y: 142)], taken: [], placed: true)
         page.islands.tapped(pointer: 1, at: CGPoint(x: 160, y: 142))
-        page.islands.heard([Self.pointer(.up, 1, y: 142)], taken: [])
+        page.islands.heard([Self.pointer(.up, 1, y: 142)], taken: [], placed: true)
         XCTAssertTrue(page.field.isFirstResponder, "a new touch's tap on a taken id did not focus the field")
     }
 
@@ -431,6 +431,26 @@ final class IslandPlacementTests: XCTestCase {
         XCTAssertEqual(surface.pointerID(of: ObjectIdentifier(c), as: .down), 1)
     }
 
+    /// A tap whose lift lands in a frame that placed no fields (no
+    /// drawable, or not presented) focuses nothing, and nothing of it is
+    /// kept: its pointer is forgotten as any lift's is. The next tap, its
+    /// touch given the same id once the surface has freed it, lands in a
+    /// frame that placed the fields and focuses the field.
+    @MainActor
+    func test_a_lift_in_a_frame_that_placed_nothing_focuses_nothing_and_the_next_tap_does() throws {
+        let page = try TapPage()
+        defer { page.close() }
+        let middle = CGPoint(x: 160, y: 142)
+        page.islands.tapped(pointer: 1, at: middle)
+        page.islands.heard([Self.pointer(.down, 1, y: 142), Self.pointer(.up, 1, y: 142)], taken: [], placed: false)
+        XCTAssertFalse(page.field.isFirstResponder, "a frame that placed nothing focused the field")
+        page.islands.heard([], taken: [], placed: true)
+        XCTAssertFalse(page.field.isFirstResponder, "the tap was kept for a later frame")
+        page.islands.tapped(pointer: 1, at: middle)
+        page.islands.heard([Self.pointer(.down, 1, y: 142), Self.pointer(.up, 1, y: 142)], taken: [], placed: true)
+        XCTAssertTrue(page.field.isFirstResponder, "the next tap did not focus the field")
+    }
+
     /// A frame that draws the field nowhere after its tap is recognized
     /// hides it, and the frame that then carries the tap's lift focuses
     /// nothing.
@@ -440,7 +460,7 @@ final class IslandPlacementTests: XCTestCase {
         defer { page.close() }
         page.islands.tapped(pointer: 1, at: CGPoint(x: 160, y: 142))
         page.islands.place([(Hand.box(7), page.field, Hand.frame(visible: false))])
-        page.islands.heard([Self.pointer(.up, 1, y: 142)], taken: [])
+        page.islands.heard([Self.pointer(.up, 1, y: 142)], taken: [], placed: true)
         XCTAssertFalse(page.field.isFirstResponder, "a hidden field was focused")
     }
 
