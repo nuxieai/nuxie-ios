@@ -190,9 +190,15 @@ package final class NuxieMachineScreenViewController: UIViewController {
     private weak var loop: NuxieMachineScreenLoop?
     /// The loop's outbox, which this Screen's fields post their edits to.
     private let edits: NuxieMachineEditOutbox
-    /// The keyboard's frame, in the screen's space, as UIKit last told it,
-    /// while it is up.
-    private var keyboardEnd: CGRect?
+    /// What the page's rise for the keyboard is worked out from
+    /// ([`keyboardRise()`]). Each of its three inputs has one writer: the
+    /// keyboard ([`keyboardChanged(_:)`]), the fields' boxes
+    /// ([`placeFields(_:)`]) and the focus ([`editing(_:in:)`]). Assigning
+    /// it is the only thing that moves the page ([`followKeyboard(from:)`]),
+    /// so no input can change without the rise being worked out again.
+    private var riseInputs = RiseInputs() {
+        didSet { followKeyboard(from: oldValue) }
+    }
     private let surface = NuxieMachineSurfaceView()
     private let container = UIView()
     /// The page as the person sees it: the surface, and the islands' fields
@@ -860,7 +866,7 @@ package final class NuxieMachineScreenViewController: UIViewController {
     /// island's look and the Experience's text taken by each, and each
     /// placed where the engine drew its box ([`NuxieMachineIslandsView.place(_:)`]).
     /// A field whose island left the frame goes, and the page follows the
-    /// focused field for the keyboard ([`followKeyboard()`]). The draw
+    /// focused field for the keyboard ([`riseInputs`]). The draw
     /// calls it with the frame's islands.
     package func placeFields(_ reads: [NuxieMachineIslandRead]) {
         let boxes = Set(reads.map(\.island.box))
@@ -879,7 +885,7 @@ package final class NuxieMachineScreenViewController: UIViewController {
             placed.append((box: box, field: field as UIView, frame: read.frame))
         }
         islands.place(placed)
-        followKeyboard()
+        riseInputs.boxes = fields.mapValues { $0.convert($0.bounds, to: content) }
     }
 
     /// The field over the island whose box is `box`, as the last frame
@@ -895,7 +901,8 @@ package final class NuxieMachineScreenViewController: UIViewController {
         let field = NuxieMachineIslandField(island: island, outbox: edits) { [weak self] edit, object in
             await self?.deliver(edit, field: object)
         }
-        field.onEditing = { [weak self] began in self?.editing(began) }
+        let box = island.box
+        field.onEditing = { [weak self] began in self?.editing(began, in: box) }
         return field
     }
 
@@ -912,17 +919,24 @@ package final class NuxieMachineScreenViewController: UIViewController {
         }
     }
 
-    /// The person began (`began`) or ended editing in a field of this page:
-    /// the sheet that holds it rises to its tallest height, and goes back
-    /// once typing ends ([`NuxieMachineSegmentController.raiseForTyping()`]).
-    private func editing(_ began: Bool) {
+    /// The person began (`began`) or ended editing in the field over `box`:
+    /// it has the focus the page rises for, or no longer has it
+    /// ([`riseInputs`]), and the sheet that holds the page rises to its
+    /// tallest height, and goes back once typing ends
+    /// ([`NuxieMachineSegmentController.raiseForTyping()`]).
+    private func editing(_ began: Bool, in box: NuxieNativeSceneObject) {
+        if began {
+            riseInputs.focus = box
+        } else if riseInputs.focus == box {
+            riseInputs.focus = nil
+        }
         guard let segment = navigationController as? NuxieMachineSegmentController else { return }
         if began { segment.raiseForTyping() } else { segment.typingEnded() }
     }
 
     /// The field of this Screen that has the keyboard, if one has.
     private var focusedField: NuxieMachineIslandField? {
-        fields.values.first(where: { $0.isFirstResponder })
+        riseInputs.focus.flatMap { fields[$0] }
     }
 
     /// The cover went: `field` takes the keyboard back when the cover's
@@ -987,38 +1001,42 @@ package final class NuxieMachineScreenViewController: UIViewController {
     ///
     /// The page moves up by the focused field's lowest point, with the
     /// page where it rests, plus 12, less the keyboard's top in the
-    /// Screen's view, and never down ([`rise(of:in:keyboardTop:)`]). When
-    /// the keyboard goes, or leaves the Screen's view, or no field of this
-    /// Screen has it, the page comes back to where it rests. The keyboard's
-    /// frame is kept while it is up, so a frame that moves the field works
-    /// the rise out again ([`followKeyboard()`]).
+    /// Screen's view, and never down ([`rise(of:keyboardTop:)`]). When the
+    /// keyboard goes, or leaves the Screen's view, or no field of this
+    /// Screen has it, the page comes back to where it rests.
     @objc private func keyboardChanged(_ notification: Notification) {
         let info = notification.userInfo ?? [:]
         let duration = (info[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue ?? 0
         let curve = (info[UIResponder.keyboardAnimationCurveUserInfoKey] as? NSNumber)?.uintValue
             ?? UInt(UIView.AnimationCurve.easeInOut.rawValue)
-        keyboardEnd = notification.name == UIResponder.keyboardWillHideNotification
+        let end = notification.name == UIResponder.keyboardWillHideNotification
             ? nil : (info[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
+        riseInputs.keyboard = RiseInputs.Keyboard(end: end, duration: duration, curve: curve)
+    }
+
+    /// The page takes the rise worked out from the inputs now, which were
+    /// `old`: in time with the keyboard, its duration and curve as UIKit
+    /// last told them, when the keyboard or the focus changed; at once
+    /// when only the fields' boxes did, since a frame placed them.
+    private func followKeyboard(from old: RiseInputs) {
         let moved = keyboardRise()
         guard content.transform != moved else { return }
-        UIView.animate(withDuration: duration, delay: 0,
-                       options: [UIView.AnimationOptions(rawValue: curve << 16), .beginFromCurrentState],
+        guard riseInputs.keyboard != old.keyboard || riseInputs.focus != old.focus else {
+            content.transform = moved
+            return
+        }
+        let keyboard = riseInputs.keyboard
+        UIView.animate(withDuration: keyboard.duration, delay: 0,
+                       options: [UIView.AnimationOptions(rawValue: keyboard.curve << 16), .beginFromCurrentState],
                        animations: { self.content.transform = moved })
     }
 
-    /// After a frame placed the fields: the keyboard has not moved, but the
-    /// focused field may have, so the page takes the rise worked out again
-    /// at once.
-    private func followKeyboard() {
-        let moved = keyboardRise()
-        if content.transform != moved { content.transform = moved }
-    }
-
-    /// Where the page stands for the keyboard as last told
-    /// ([`keyboardEnd`]) and the focused field as now placed: risen by
-    /// [`rise(of:in:keyboardTop:)`], or where it rests.
+    /// Where the page stands for the inputs ([`riseInputs`]): risen by
+    /// [`rise(of:keyboardTop:)`] for the focused field's box, or where it
+    /// rests.
     private func keyboardRise() -> CGAffineTransform {
-        guard let end = keyboardEnd, let field = focusedField else { return .identity }
+        guard let end = riseInputs.keyboard.end, let focus = riseInputs.focus,
+              let box = riseInputs.boxes[focus] else { return .identity }
         let keyboard: CGRect
         if let screen = container.window?.windowScene?.screen {
             keyboard = container.convert(end, from: screen.coordinateSpace)
@@ -1026,22 +1044,16 @@ package final class NuxieMachineScreenViewController: UIViewController {
             keyboard = container.convert(end, from: nil as UIView?)
         }
         guard keyboard.intersects(container.bounds) else { return .identity }
-        let rise = Self.rise(of: field, in: content, keyboardTop: keyboard.minY)
+        let rise = Self.rise(of: box, keyboardTop: keyboard.minY)
         return rise == 0 ? .identity : CGAffineTransform(translationX: 0, y: -rise)
     }
 
     /// How far the page rises for the keyboard with its top at
-    /// `keyboardTop`: `max(0, bottom + 12 - keyboardTop)`, where `bottom` is
-    /// the greatest y of `field`'s four corners in `content`, the page, with
-    /// no rise applied.
-    package static func rise(of field: UIView, in content: UIView, keyboardTop: CGFloat) -> CGFloat {
-        let box = field.bounds
-        let corners = [
-            CGPoint(x: box.minX, y: box.minY), CGPoint(x: box.maxX, y: box.minY),
-            CGPoint(x: box.maxX, y: box.maxY), CGPoint(x: box.minX, y: box.maxY),
-        ]
-        let bottom = corners.map { field.convert($0, to: content).y }.max() ?? 0
-        return max(0, bottom + 12 - keyboardTop)
+    /// `keyboardTop`: `max(0, box.maxY + 12 - keyboardTop)`, where `box`
+    /// bounds a field's four corners in the page with no rise applied, so
+    /// its greatest y is the field's lowest corner.
+    package static func rise(of box: CGRect, keyboardTop: CGFloat) -> CGFloat {
+        max(0, box.maxY + 12 - keyboardTop)
     }
 
     private func updateAccessibility() {
@@ -1059,6 +1071,26 @@ package final class NuxieMachineScreenViewController: UIViewController {
         let value = ceil(Double(points * scale))
         return value < Double(UInt32.max) ? UInt32(value) : UInt32.max
     }
+}
+
+/// What a Screen's rise for the keyboard is worked out from: the keyboard
+/// as UIKit last told it, each field's box in the page, and the field that
+/// has the focus.
+private struct RiseInputs {
+    /// The keyboard's frame, in the screen's space, while it is up (none
+    /// once it goes), and the duration and curve of its last move.
+    struct Keyboard: Equatable {
+        var end: CGRect?
+        var duration: TimeInterval
+        var curve: UInt
+    }
+
+    var keyboard = Keyboard(end: nil, duration: 0, curve: UInt(UIView.AnimationCurve.easeInOut.rawValue))
+    /// Each field's box in the page as the last frame placed it, with no
+    /// rise applied, by its island's box.
+    var boxes: [NuxieNativeSceneObject: CGRect] = [:]
+    /// The island's box whose field has the focus, if one has.
+    var focus: NuxieNativeSceneObject?
 }
 
 /// Why a segment does not let the person swipe it away now
