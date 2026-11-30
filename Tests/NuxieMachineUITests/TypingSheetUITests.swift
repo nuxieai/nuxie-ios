@@ -353,10 +353,11 @@ final class TypingSheetUITests: XCTestCase {
     }
 
     /// With "Note" focused, a drag up the page from 100 points below it,
-    /// where the `scroll`'s 900 points of page lie, scrolls the page: Note
-    /// moves up by more than 50 of the 200 points dragged (the engine's
-    /// scroll starts past 10 page points). A press a scroll takes is no
-    /// tap, so Note keeps the keyboard.
+    /// where the `scroll`'s 900 points of page lie, is taken by the scroll:
+    /// Note moves up past the engine's scroll start, 10 page points. How
+    /// far the page then goes depends on how fast the drag is, so nothing
+    /// here bounds it. A press a scroll takes is no tap, so Note keeps the
+    /// keyboard and its focus, which is what this checks.
     func testADragOffTheFocusedFieldKeepsTyping() throws {
         let app = try launch()
         _ = try openLong(app)
@@ -373,8 +374,8 @@ final class TypingSheetUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 1.5)
         keep("7540-4-dragged", app)
         let after = try settledFieldFrame("Note", app)
-        XCTAssertLessThan(after.minY, frame.minY - 50,
-                          "the page did not scroll: Note was at \(frame) and is at \(after)")
+        XCTAssertLessThan(after.minY, frame.minY - 10,
+                          "no scroll took the drag: Note was at \(frame) and is at \(after)")
         XCTAssertTrue(app.keyboards.firstMatch.exists, "the drag lowered the keyboard")
         XCTAssertTrue(isFocused(note), "the drag ended Note's editing")
     }
