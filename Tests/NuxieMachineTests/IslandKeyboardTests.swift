@@ -142,6 +142,28 @@ final class IslandKeyboardTests: XCTestCase {
         XCTAssertFalse(page.field.isFirstResponder, "covered, a held tap focused the field")
     }
 
+    /// A direct touch on a covered Screen's field reaches no field. The
+    /// field's box is at (20, 120), 280 by 44, so its middle is
+    /// (20 + 280 / 2, 120 + 44 / 2) = (160, 142). Uncovered and focused,
+    /// UIKit's hit test there lands in the field. Covered, and the field
+    /// even focused again under the cover, the hit test there finds
+    /// nothing and the point is no focus target, since both read the
+    /// Screen's reach.
+    @MainActor
+    func test_a_direct_touch_on_a_covered_screen_s_field_reaches_nothing() throws {
+        let page = try KeyboardPage(world: CGAffineTransform(translationX: 20, y: 120))
+        defer { page.close() }
+        let islands = try XCTUnwrap(Self.islands(in: page.controller.view), "no islands view")
+        let middle = CGPoint(x: 160, y: 142)
+        let uncovered = islands.hitTest(middle, with: nil)
+        XCTAssertTrue(uncovered?.isDescendant(of: page.field) ?? false, "uncovered, the focused field was not hit")
+
+        page.controller.reachable = false
+        try Typing.focus(page.field)
+        XCTAssertNil(islands.hitTest(middle, with: nil), "covered, a touch reached the field")
+        XCTAssertNil(islands.focusTarget(at: middle), "covered, the field was a focus target")
+    }
+
     /// The islands view under `view`, if any.
     @MainActor
     static func islands(in view: UIView) -> NuxieMachineIslandsView? {
