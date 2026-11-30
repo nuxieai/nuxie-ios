@@ -684,6 +684,56 @@ final class IslandFieldTests: XCTestCase {
         }
     }
 
+    /// A press on the page while "にほ" is marked reaches an Experience
+    /// that already holds "にほ", as the field last reported it: the
+    /// change sent while text is marked, not the commit, is what it reads.
+    /// The press ends the field's editing after the engine has stepped it,
+    /// and the commit that comes with that sends the same text, so nothing
+    /// typed is lost.
+    ///
+    /// Oracle: one-input's field is 280 by 44 points at (20, 120), y 120
+    /// to 164, in a 390 by 844 window; (160, 400) is page below it.
+    @MainActor
+    func test_a_press_while_text_is_marked_reads_the_composed_text_as_last_reported() async throws {
+        let probe = SlotProbe()
+        let door = try await FieldDoor.open(after: { await probe.read() })
+        do {
+            let field = door.field
+            probe.edge = door.run.edge
+            door.loop.screens = [door.controller]
+            let islands = try XCTUnwrap(IslandKeyboardTests.islands(in: door.controller.view), "no islands view")
+            let surface = try XCTUnwrap(Self.surface(in: door.controller.view), "no surface")
+            let off = CGPoint(x: 160, y: 400)
+            XCTAssertNil(islands.focusTarget(at: off), "(160, 400) meets a field")
+
+            try Typing.focus(field)
+            try Typing.mark("にほ", in: field)
+            await field.editsDelivered()
+
+            probe.armed = true
+            surface.onPointers?([
+                NuxieNativePointerEvent(kind: .down, x: 160, y: 400, pointerID: 1, timestamp: 1),
+                NuxieNativePointerEvent(kind: .up, x: 160, y: 400, pointerID: 1, timestamp: 1),
+            ])
+            islands.tapped(pointer: 1, at: off)
+            door.loop.tick(at: 1)
+            await door.loop.lane.inLane {}
+            probe.armed = false
+
+            XCTAssertEqual(probe.atPress, .text("にほ"),
+                           "the Experience held less than the field showed at the press")
+            XCTAssertFalse(field.isFirstResponder, "the press did not end the field's editing")
+            await field.editsDelivered()
+            XCTAssertEqual(field.text, "にほ")
+            let name = try await door.run.edge.slot("name")
+            XCTAssertEqual(name, .text("にほ"), "the commit lost what was typed")
+            try await door.close()
+        } catch {
+            try? await door.close()
+            throw error
+        }
+    }
+
     /// While "にほ" is marked, a write of "x" is held; a newer write of
     /// "にほ", the field's own text, drops it. The commit then keeps the
     /// composition's text and sends it, as any commit does, and the
@@ -932,6 +982,20 @@ final class CoverSwitch {
 
     func apply() {
         if armed { controller?.reachable = false }
+    }
+}
+
+/// The Experience's `name` as a frame's step left it, read in the loop's
+/// second half while armed: before the islands hear the frame.
+@MainActor
+final class SlotProbe {
+    var armed = false
+    var edge: NuxieMachineEdge?
+    private(set) var atPress: NuxieMachineValue?
+
+    func read() async {
+        guard armed, let edge else { return }
+        atPress = try? await edge.slot("name")
     }
 }
 

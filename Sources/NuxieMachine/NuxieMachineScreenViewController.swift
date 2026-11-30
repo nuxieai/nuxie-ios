@@ -207,7 +207,8 @@ package final class NuxieMachineScreenViewController: UIViewController {
     private let content = UIView()
     /// The platform's fields over the Screen's input islands, at the
     /// surface's size. Only a focused field takes its own touches; a tap on
-    /// any other is heard on the surface, which the islands view listens on.
+    /// any other is heard on the surface, which the islands view listens on,
+    /// and a tap on no field ends the focused one's editing.
     private let islands: NuxieMachineIslandsView
     /// The field over each island the last frame read, by its box.
     private var fields: [NuxieNativeSceneObject: NuxieMachineIslandField] = [:]

@@ -503,6 +503,92 @@ final class IslandPlacementTests: XCTestCase {
         XCTAssertFalse(page.field.isFirstResponder, "a hidden field was focused")
     }
 
+    // MARK: A tap off the focused field
+
+    // The field's box is 280 by 44 points (content 12 + 256 + 12 by 12 +
+    // 20 + 12) at (20, 120): x 20 to 300, y 120 to 164. The second field's
+    // is the same box at (20, 220): y 220 to 264, its center (160, 242).
+    // (160, 400) is inside the 390 by 844 islands view and 136 points
+    // below the second box, so it meets no field.
+
+    /// A tap on no field ends the focused field's editing.
+    @MainActor
+    func test_a_tap_off_the_focused_field_ends_its_editing() throws {
+        let page = try TapPage()
+        defer { page.close() }
+        try Typing.focus(page.field)
+        page.islands.tapped(pointer: 1, at: CGPoint(x: 160, y: 400))
+        page.islands.heard([Self.pointer(.down, 1, y: 400), Self.pointer(.up, 1, y: 400)],
+                           taken: [], placed: true, forwarded: true)
+        XCTAssertFalse(page.field.isFirstResponder, "a tap on no field left the field focused")
+    }
+
+    /// A press off the field that a scroll took is no tap: the field keeps
+    /// its editing.
+    @MainActor
+    func test_a_press_off_the_focused_field_a_scroll_took_keeps_its_editing() throws {
+        let page = try TapPage()
+        defer { page.close() }
+        try Typing.focus(page.field)
+        page.islands.tapped(pointer: 1, at: CGPoint(x: 160, y: 400))
+        page.islands.heard([Self.pointer(.move, 1, y: 380)], taken: [1], placed: true, forwarded: true)
+        page.islands.heard([Self.pointer(.up, 1, y: 380)], taken: [], placed: true, forwarded: true)
+        XCTAssertTrue(page.field.isFirstResponder, "a press a scroll took ended the editing")
+    }
+
+    /// A tap on another field moves the focus to it, and the first field
+    /// is not resigned on its own.
+    @MainActor
+    func test_a_tap_on_another_field_moves_the_focus_to_it() throws {
+        let page = try TapPage(second: true)
+        defer { page.close() }
+        let other = try XCTUnwrap(page.other)
+        try Typing.focus(page.field)
+        page.islands.tapped(pointer: 1, at: CGPoint(x: 160, y: 242))
+        page.islands.heard([Self.pointer(.down, 1, y: 242), Self.pointer(.up, 1, y: 242)],
+                           taken: [], placed: true, forwarded: true)
+        XCTAssertTrue(other.isFirstResponder, "the tapped field did not take the focus")
+        XCTAssertFalse(page.field.isFirstResponder, "the first field kept the focus")
+    }
+
+    /// A tap off the field whose touches the page did not take, because a
+    /// step played inside it, ends nothing.
+    @MainActor
+    func test_a_tap_off_the_field_the_page_did_not_take_keeps_its_editing() throws {
+        let page = try TapPage()
+        defer { page.close() }
+        try Typing.focus(page.field)
+        page.islands.tapped(pointer: 1, at: CGPoint(x: 160, y: 400))
+        page.islands.heard([Self.pointer(.down, 1, y: 400), Self.pointer(.up, 1, y: 400)],
+                           taken: [], placed: true, forwarded: false)
+        XCTAssertTrue(page.field.isFirstResponder, "a tap the page did not take ended the editing")
+    }
+
+    /// A tap off the field from a frame that placed no fields ends nothing.
+    @MainActor
+    func test_a_tap_off_the_field_in_a_frame_that_placed_nothing_keeps_its_editing() throws {
+        let page = try TapPage()
+        defer { page.close() }
+        try Typing.focus(page.field)
+        page.islands.tapped(pointer: 1, at: CGPoint(x: 160, y: 400))
+        page.islands.heard([Self.pointer(.down, 1, y: 400), Self.pointer(.up, 1, y: 400)],
+                           taken: [], placed: false, forwarded: true)
+        XCTAssertTrue(page.field.isFirstResponder, "a frame that placed nothing ended the editing")
+    }
+
+    /// The tap takes a touch off every field only while one is focused: on
+    /// a page with nothing focused, such a touch is no tap of the islands'.
+    @MainActor
+    func test_a_touch_off_every_field_is_a_tap_only_while_one_is_focused() throws {
+        let page = try TapPage()
+        defer { page.close() }
+        let off = CGPoint(x: 160, y: 400)
+        XCTAssertTrue(page.islands.takesTap(at: CGPoint(x: 160, y: 142)), "a touch on the field is no tap")
+        XCTAssertFalse(page.islands.takesTap(at: off), "a touch off every field is a tap with nothing focused")
+        try Typing.focus(page.field)
+        XCTAssertTrue(page.islands.takesTap(at: off), "a touch off the focused field is no tap")
+    }
+
     /// A pointer's event at `y`, x 160.
     static func pointer(_ kind: NuxieNativePointerKind, _ id: Int32, y: Float) -> NuxieNativePointerEvent {
         NuxieNativePointerEvent(kind: kind, x: 160, y: y, pointerID: id, timestamp: 1)
@@ -632,17 +718,30 @@ final class TapPage {
     let window: UIWindow
     let islands: NuxieMachineIslandsView
     let field: NuxieMachineIslandField
+    /// With `second`, another field, box 8, on the same box at (20, 220).
+    let other: NuxieMachineIslandField?
 
-    init() throws {
+    init(second: Bool = false) throws {
         islands = Hand.islands()
         window = IslandFieldTests.window(holding: islands)
         (field, _) = IslandFieldTests.field()
-        islands.place([(Hand.box(7), field, Hand.frame(world: CGAffineTransform(translationX: 20, y: 120)))])
+        var placing: [(box: NuxieNativeSceneObject, field: UIView, frame: NuxieNativeIslandFrame)] = [
+            (Hand.box(7), field, Hand.frame(world: CGAffineTransform(translationX: 20, y: 120))),
+        ]
+        if second {
+            let (other, _) = IslandFieldTests.field()
+            placing.append((Hand.box(8), other, Hand.frame(world: CGAffineTransform(translationX: 20, y: 220))))
+            self.other = other
+        } else {
+            other = nil
+        }
+        islands.place(placing)
         window.layoutIfNeeded()
     }
 
     func close() {
         field.resignFirstResponder()
+        other?.resignFirstResponder()
         window.isHidden = true
     }
 }

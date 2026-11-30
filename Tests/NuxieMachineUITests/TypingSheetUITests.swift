@@ -24,7 +24,12 @@ import XCTest
 /// - `long` is a sheet at medium and large holding a `scroll`, with the
 ///   "Note" field at its top: a drag that starts on the field scrolls the
 ///   page and does not focus it, and a press that barely moves focuses it
-///   (UNIV-7490).
+///   (UNIV-7490);
+/// - a tap off the focused field ends its editing and the keyboard goes,
+///   as a tap off a focused input blurs it in Chrome; a tap on a button
+///   still presses it; a tap on another field moves the keyboard to it
+///   without lowering it; and a drag a scroll takes keeps the editing
+///   (UNIV-7540).
 ///
 /// Where the sheet is, and the detent UIKit has it at, come from the
 /// host's `nuxie-machine-segment` line. The detent says which height the
@@ -286,6 +291,102 @@ final class TypingSheetUITests: XCTestCase {
         XCTAssertEqual(pageAfter, pageBefore, accuracy: 0.5,
                        "the page scrolled: Note was \(pageBefore) down the page and is \(pageAfter)")
         XCTAssertEqual(pageBefore, 24, accuracy: 0.5, "Note is not at the page's top: \(pageBefore)")
+    }
+
+    // MARK: A tap off the focused field (UNIV-7540)
+
+    /// A tap on empty page ends Name's editing and lowers the keyboard.
+    /// Home's column holds one child to a row, Name 280 points wide at 20
+    /// points in, so 45 points right of Name, on its middle, is empty
+    /// page, inside the phone's 390-point width.
+    func testATapOnEmptyPageEndsTypingAndLowersTheKeyboard() throws {
+        let app = try launch()
+        let name = app.textFields["Name"]
+        name.tap()
+        waitForKeyboard(app)
+        let frame = try fieldFrame("Name", app)
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.maxX + 45, dy: frame.midY)).tap()
+        waitUntil("the keyboard stayed up after a tap on empty page") { !app.keyboards.firstMatch.exists }
+        XCTAssertFalse(isFocused(name), "Name kept the focus after a tap on empty page")
+        keep("7540-1-blurred", app)
+    }
+
+    /// A tap on "Write x" while Name has the keyboard presses it, as
+    /// Chrome presses a button and blurs the input: the name under the
+    /// field reads "x", and the keyboard goes. The tap leaves the page
+    /// every touch, so the press lands.
+    func testATapOnAButtonPressesItAndEndsTyping() throws {
+        let app = try launch()
+        let name = app.textFields["Name"]
+        name.tap()
+        waitForKeyboard(app)
+        name.typeText("ab")
+        waitUntil("the text under the field does not read ab") { self.shows("ab", app) }
+        app.buttons["Write x"].tap()
+        waitUntil("Write x was not pressed: the text under the field does not read x") { self.shows("x", app) }
+        waitUntil("the keyboard stayed up after the press") { !app.keyboards.firstMatch.exists }
+        XCTAssertFalse(isFocused(name), "Name kept the focus after the press")
+        keep("7540-2-pressed", app)
+    }
+
+    /// With "Code" focused, a tap on "Low" moves the focus to Low, and the
+    /// keyboard stays up throughout: UIKit says the keyboard will hide only
+    /// when it goes down, and the host's count of those does not move.
+    /// Focus raises the sheet to large, so all of Low is on the sheet.
+    func testATapOnAnotherFieldMovesTheKeyboardWithoutLoweringIt() throws {
+        let app = try launch()
+        _ = try openOffer(app)
+        let code = app.textFields["Code"]
+        let low = app.textFields["Low"]
+        code.tap()
+        waitForKeyboard(app)
+        _ = try settledSheet(app)
+        let hides = try keyboardHides(app)
+        let target = try settledFieldFrame("Low", app)
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: target.midX, dy: target.midY)).tap()
+        waitUntil("the tap did not focus Low") { self.isFocused(low) }
+        XCTAssertFalse(isFocused(code), "Code kept the focus")
+        XCTAssertTrue(app.keyboards.firstMatch.exists, "the keyboard went down")
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertEqual(try keyboardHides(app), hides, "the keyboard went down on the way from Code to Low")
+        keep("7540-3-moved", app)
+    }
+
+    /// With "Note" focused, a drag up the page from 100 points below it,
+    /// where the `scroll`'s 900 points of page lie, scrolls the page: Note
+    /// moves up by more than 50 of the 200 points dragged (the engine's
+    /// scroll starts past 10 page points). A press a scroll takes is no
+    /// tap, so Note keeps the keyboard.
+    func testADragOffTheFocusedFieldKeepsTyping() throws {
+        let app = try launch()
+        _ = try openLong(app)
+        let note = app.textFields["Note"]
+        note.tap()
+        waitForKeyboard(app)
+        _ = try settledSheet(app)
+        let frame = try settledFieldFrame("Note", app)
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let from = CGPoint(x: frame.midX, y: frame.maxY + 100)
+        origin.withOffset(CGVector(dx: from.x, dy: from.y))
+            .press(forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: from.x, dy: from.y - 200)),
+                   withVelocity: .fast, thenHoldForDuration: 0)
+        Thread.sleep(forTimeInterval: 1.5)
+        keep("7540-4-dragged", app)
+        let after = try settledFieldFrame("Note", app)
+        XCTAssertLessThan(after.minY, frame.minY - 50,
+                          "the page did not scroll: Note was at \(frame) and is at \(after)")
+        XCTAssertTrue(app.keyboards.firstMatch.exists, "the drag lowered the keyboard")
+        XCTAssertTrue(isFocused(note), "the drag ended Note's editing")
+    }
+
+    /// How many times UIKit has said the keyboard will hide, from the
+    /// host's `nuxie-machine-keyboard` line (`hides N`).
+    private func keyboardHides(_ app: XCUIApplication) throws -> Int {
+        let label = app.descendants(matching: .any)["nuxie-machine-keyboard"].label
+        let words = label.split(separator: " ")
+        guard words.count == 2, words[0] == "hides", let count = Int(words[1])
+        else { throw Unread(what: "the keyboard's hides", last: label) }
+        return count
     }
 
     // MARK: Driving the host
