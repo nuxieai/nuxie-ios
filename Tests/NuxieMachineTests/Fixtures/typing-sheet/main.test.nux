@@ -29,3 +29,13 @@ test "close goes back from the cover"
   expect route over
   tap "close"
   expect route home
+
+test "long opens a sheet whose note writes the note, and close goes back"
+  event onboarding_completed
+  tap "long"
+  expect route long
+  type "note" "hi"
+  expect state note == "hi"
+  expect text "note" == "hi"
+  tap "close"
+  expect route home

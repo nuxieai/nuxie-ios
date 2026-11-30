@@ -1,24 +1,24 @@
 {
-  "note": "A router for the Nux machine suite's typing checks, each `input` a platform field on a native island: a cover, home, with the Name field, the name as text under it (`typed`), and Write x, Offer and Cover; a sheet, plans, that rests at 320 points, medium and large, whose swipe presses its close, with its children kept at their size, the Code field at its top and the Low field, bound to the same code, from 312 to 372 points down the sheet, so at 320 points it reaches past the sheet's edge; and a cover, over, whose Close goes back. The event onboarding_completed opens home. Written for this suite and checked with nux check at nuxieDevCommit, where the program compiled and its four tests passed. The plan is the two program files; main.test.nux holds the folder's tests and is copied for provenance only, never handed to the session or compiled on the device.",
+  "note": "A router for the Nux machine suite's typing checks, each `input` a platform field on a native island: a cover, home, with the Name field, the name as text under it (`typed`), and Write x, Offer, Cover and Long; a sheet, plans, that rests at 320 points, medium and large, whose swipe presses its close, with its children kept at their size, the Code field at its top and the Low field, bound to the same code, from 312 to 372 points down the sheet, so at 320 points it reaches past the sheet's edge; a cover, over, whose Close goes back; and a sheet, long, at medium and large, a scroll holding the Note field at its top, its Close under it, and 900 points of page, whose swipe presses its close. The event onboarding_completed opens home. Written for this suite and checked with nux check at nuxieDevCommit, where the program compiled and its five tests passed. The plan is the two program files; main.test.nux holds the folder's tests and is copied for provenance only, never handed to the session or compiled on the device.",
   "plan": {
     "root": "main",
     "app": "app",
     "experience": "typing-sheet",
     "version": 1
   },
-  "nuxieDevCommit": "b53868ccf535",
+  "nuxieDevCommit": "f49c8e82d86",
   "files": {
     "main.nux": {
-      "sha256": "441a14d8a78536ec87190c9bcb7650d43ddb644b1707a481c9ac141a908ee008",
-      "sizeBytes": 916
+      "sha256": "c648e53573a6f6cc731a04ac75de9285792f664ab67de97a59b61c0ed8954e37",
+      "sizeBytes": 1190
     },
     "main.test.nux": {
-      "sha256": "56a57fe8df7b3a56ecb4fd95872fee565eaf998999b84f62c1cfc6942e28c08c",
-      "sizeBytes": 733
+      "sha256": "8da2979ce2e6a9e1062c6ce76414ac1bd797d70d02c1d46a46f56e3bc5758d82",
+      "sizeBytes": 980
     },
     "pages.nux": {
-      "sha256": "52728b8eda6e18ecffd5afcece218020f71bae01922cbc42c0c3078f8783f841",
-      "sizeBytes": 1750
+      "sha256": "fca6916d6e71f55d9ef3aaf3b2c13d3cf542f7fe6a50726c7d7c833d6a8b2615",
+      "sizeBytes": 2418
     }
   }
 }
