@@ -120,6 +120,38 @@ final class IslandKeyboardTests: XCTestCase {
         XCTAssertNil(Self.firstResponder(in: page.window))
     }
 
+    /// A tap held on the field of a Screen that is covered before the
+    /// frame carrying its lift focuses nothing. The field's box is at
+    /// (20, 120), 280 by 44; its middle is (160, 142). Uncovered, the same
+    /// tap focuses it.
+    @MainActor
+    func test_a_tap_held_on_a_screen_covered_before_its_lift_focuses_nothing() throws {
+        let page = try KeyboardPage(world: CGAffineTransform(translationX: 20, y: 120))
+        defer { page.close() }
+        let islands = try XCTUnwrap(Self.islands(in: page.controller.view), "no islands view")
+        let middle = CGPoint(x: 160, y: 142)
+        page.field.resignFirstResponder()
+        islands.tapped(pointer: 1, at: middle)
+        islands.heard([IslandPlacementTests.pointer(.up, 1, y: 142)], taken: [])
+        XCTAssertTrue(page.field.isFirstResponder, "uncovered, the tap did not focus the field")
+
+        page.controller.reachable = false
+        XCTAssertFalse(page.field.isFirstResponder, "covered, the field kept the keyboard")
+        islands.tapped(pointer: 2, at: middle)
+        islands.heard([IslandPlacementTests.pointer(.up, 2, y: 142)], taken: [])
+        XCTAssertFalse(page.field.isFirstResponder, "covered, a held tap focused the field")
+    }
+
+    /// The islands view under `view`, if any.
+    @MainActor
+    static func islands(in view: UIView) -> NuxieMachineIslandsView? {
+        if let islands = view as? NuxieMachineIslandsView { return islands }
+        for child in view.subviews {
+            if let found = islands(in: child) { return found }
+        }
+        return nil
+    }
+
     /// S10. A cover over the whole screen takes the Screen out of its
     /// window, and the Screen is reachable again the moment the cover
     /// starts to leave, before UIKit has put it back. The field takes the
