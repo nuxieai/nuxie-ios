@@ -6,7 +6,8 @@
     "experience": "move-stack",
     "version": 1
   },
-  "nuxieDevCommit": "a602b05238a",
+  "nuxieDevCommit": "d1f70f8c3424397d6d6db8b7cbcc101e8e4f24b0",
+  "runtimeSourceCommit": "3e8dd532f3d5922cbae5dd5b143ec1d551c5e544",
   "files": {
     "main.nux": {
       "sha256": "7a04e757ee2c0f03358d352657ae9ff0f5c126b26fc343ef942e1303fb73a8f1",
