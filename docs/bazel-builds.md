@@ -101,6 +101,9 @@ it found and what it deleted; one whose XCTest is still running keeps the
 action's record until a later preparation removes it. Nothing is killed.
 In this mode xcodebuild prints no "Executed N tests" line, so the frontend
 counts its per-test "Test case '...' passed on '<clone>'" lines instead.
+When the runner's xcodebuild arguments turn parallel testing on, the action's
+simulator is booted without waiting for it to go quiet; the blank device and
+every serial suite's simulator still wait.
 Xcode's test agent initializes UIKit and Metal; direct `simctl` process spawning
 does not provide the same context. Bazel still compiles and packages every
 Swift target directly, and the authored tests stay unchanged.

@@ -28,7 +28,7 @@ diff --git a/apple/testing/default_runner/simulator_creator.py b/apple/testing/d
 diff --git a/apple/testing/default_runner/ios_xctestrun_runner.template.sh b/apple/testing/default_runner/ios_xctestrun_runner.template.sh
 --- a/apple/testing/default_runner/ios_xctestrun_runner.template.sh
 +++ b/apple/testing/default_runner/ios_xctestrun_runner.template.sh
-@@ -398,8 +398,21 @@
+@@ -398,8 +398,28 @@
  fi
 -
 +
@@ -46,14 +46,21 @@ diff --git a/apple/testing/default_runner/ios_xctestrun_runner.template.sh b/app
 +trap 'exit 129' HUP
 +trap 'exit 130' INT
 +trap 'exit 143' TERM
++# With parallel testing on, the tests run on Xcode's clones of this device.
++tests_on_xcode_clones=0
++for (( argument = 0; argument + 1 < ${#custom_xcodebuild_args[@]}; argument++ )); do
++  if [[ "${custom_xcodebuild_args[argument]}" == -parallel-testing-enabled && "${custom_xcodebuild_args[argument + 1]}" == YES ]]; then
++    tests_on_xcode_clones=1
++  fi
++done
  if [[ "$build_for_device" == false ]]; then
 -  simulator_id="$(SIMULATOR_DEVICE_TYPE="%(device_type)s" SIMULATOR_OS_VERSION="%(os_version)s" SIMULATOR_REUSE_SIMULATOR="${reuse_simulator:-}" "%(create_simulator_action_binary)s")"
-+  simulator_id="$(SIMULATOR_DEVICE_TYPE="%(device_type)s" SIMULATOR_OS_VERSION="%(os_version)s" SIMULATOR_REUSE_SIMULATOR="${reuse_simulator:-}" SIMULATOR_RUNNER_PID="$$" "%(create_simulator_action_binary)s")"
++  simulator_id="$(SIMULATOR_DEVICE_TYPE="%(device_type)s" SIMULATOR_OS_VERSION="%(os_version)s" SIMULATOR_REUSE_SIMULATOR="${reuse_simulator:-}" SIMULATOR_RUNNER_PID="$$" SIMULATOR_TESTS_ON_XCODE_CLONES="$tests_on_xcode_clones" "%(create_simulator_action_binary)s")"
  fi
 -
 +
  test_exit_code=0
-@@ -518,8 +531,10 @@
+@@ -518,8 +538,10 @@
      args+=("${custom_xcodebuild_args[@]}")
    fi
  
@@ -64,7 +71,7 @@ diff --git a/apple/testing/default_runner/ios_xctestrun_runner.template.sh b/app
  else
    developer_dir=$(xcode-select -p)
    platform_developer_dir="$developer_dir/Platforms/$test_execution_platform/Developer"
-@@ -640,6 +655,7 @@
+@@ -640,6 +662,7 @@
      SIMULATOR_UDID="$simulator_id" \
      "$post_action_binary" || post_action_exit_code=$?
  fi
@@ -72,7 +79,7 @@ diff --git a/apple/testing/default_runner/ios_xctestrun_runner.template.sh b/app
  
  if [[ "$post_action_determines_exit_code" == true ]]; then
    if [[ "$post_action_exit_code" -ne 0 ]]; then
-@@ -657,7 +673,6 @@
+@@ -657,7 +680,6 @@
    rm -r "$result_bundle_path"
  fi
 -

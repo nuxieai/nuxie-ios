@@ -313,6 +313,46 @@ class SimulatorPoolTests(unittest.TestCase):
             self.assertRegex(err, r'Simulator step %s took \d+\.\ds' % step)
         self.assertLess(err.index('Simulator step bootstatus'), err.index('Simulator step quiet wait'))
 
+    def prepare(self, **clones):
+        return self.run_main('create', SIMULATOR_RUNNER_PID='101', SIMULATOR_OS_VERSION='27.0',
+                             SIMULATOR_DEVICE_TYPE='iPhone 17 Pro', **clones)
+
+    def test_a_device_whose_tests_run_on_xcode_clones_is_not_waited_quiet(self):
+        out, err = self.prepare(SIMULATOR_TESTS_ON_XCODE_CLONES='1')
+        udid = out.strip()
+        seed = next(d['udid'] for d in self.sim.devices.values() if d['name'].startswith('NuxieSDKBlank-'))
+        # The blank seed still settles once; the device the run prepares does not.
+        self.assertEqual(self.quiet, [seed])
+        self.assertIn(['bootstatus', udid, '-b'], self.sim.calls)
+        self.assertEqual(self.sim.devices[udid]['state'], 'Booted')
+        self.assertIn("Simulator quiet wait skipped: the tests run on Xcode's clones of this device", err)
+
+    def test_a_device_the_tests_run_on_is_waited_quiet(self):
+        for clones in ({'SIMULATOR_TESTS_ON_XCODE_CLONES': '0'}, {}):
+            with self.subTest(clones=clones):
+                self.quiet.clear()
+                with patch.dict(os.environ):
+                    os.environ.pop('SIMULATOR_TESTS_ON_XCODE_CLONES', None)
+                    out, err = self.prepare(**clones)
+                self.assertEqual(self.quiet[-1], out.strip())
+                self.assertNotIn('quiet wait skipped', err)
+                self.assertRegex(err, r'Simulator step quiet wait took \d+\.\ds')
+
+    def test_a_device_the_tests_run_on_still_reports_a_settle_failure(self):
+        self.prepare(SIMULATOR_TESTS_ON_XCODE_CLONES='0')
+        def never_quiet(_):
+            raise TimeoutError('simulator first-boot services did not settle within 180s')
+        self.pool.quiet = never_quiet
+        stderr = io.StringIO()
+        with patch('simulator_pool.Pool', return_value=self.pool), \
+                patch.dict(os.environ, {'SIMULATOR_RUNNER_PID': '101', 'SIMULATOR_OS_VERSION': '27.0',
+                                        'SIMULATOR_DEVICE_TYPE': 'iPhone 17 Pro', 'SIMULATOR_TESTS_ON_XCODE_CLONES': '0'}), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr), \
+                self.assertRaisesRegex(TimeoutError, 'did not settle'):
+            main('create')
+        for step in ('lock wait', 'clone', 'bootstatus', 'quiet wait'):
+            self.assertRegex(stderr.getvalue(), r'Simulator step %s took \d+\.\ds' % step)
+
     def test_lock_wait_is_printed_when_the_queue_limit_is_passed(self):
         holder = os.open(self.root / 'boot.lock', os.O_RDWR | os.O_CREAT, 0o600)
         self.addCleanup(os.close, holder)
