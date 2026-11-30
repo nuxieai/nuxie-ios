@@ -474,8 +474,14 @@ final class ScreenReaderScrollingTests: XCTestCase {
     /// the link is whole inside its `scroll` and on the surface, where its
     /// element now is, and offers its tap. Activated then, it is pressed
     /// once, and the record calls `restore` (the stand-in store's refusal
-    /// of it is left undelivered). The call before it is the start's read
-    /// of the headline, `assigned`, a server call the edge answers offline.
+    /// of it is left undelivered). The calls before it are the start's
+    /// reads, asked in the order of their rows: the headline's `assigned`,
+    /// a server call the edge answers offline, then the three products'
+    /// `product`, yearly, monthly and the offer, asked of the store. The
+    /// rows' order is the compiler's: each read's row takes its place among
+    /// the derives, after what it reads and before what reads it, and
+    /// `headline_text`, the first derive, reads the headline before
+    /// `chosen` reads the three products.
     @MainActor
     func testFocusOnALinkOutOfViewBringsItIntoViewAndItsActivationPressesIt() async throws {
         let reader = try await Reader.open(Fixture.load(), event: "onboarding_completed",
@@ -523,8 +529,9 @@ final class ScreenReaderScrollingTests: XCTestCase {
                 if case .call(let call) = entry { return call.externName }
                 return nil
             }
-            XCTAssertEqual(calls, ["assigned", "restore"],
-                           "the start's server read of the headline, answered offline, then restore once")
+            XCTAssertEqual(calls, ["assigned", "product", "product", "product", "restore"],
+                           "the start's server read of the headline, answered offline, its three product reads, "
+                           + "asked of the store, then restore once")
             try await reader.close()
         } catch {
             try? await reader.close()
