@@ -2,6 +2,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import UIKit
 import XCTest
 import NuxieMachine
 import NuxieRuntime
@@ -67,6 +68,33 @@ final class TodayEdgeTests: XCTestCase {
             try await run.close()
         } catch {
             try? await run.close()
+            throw error
+        }
+    }
+
+    /// The page, presented as a Screen really is, is read by a screen
+    /// reader in the order its source writes it: the day line, the close,
+    /// the picture, the title, the credit, the heart and the line under it.
+    ///
+    /// Oracle: the page's own source order in `today.nux`, depth first: the
+    /// bar's `text "Today"` and then its close button, then the image, the
+    /// title, the credit, and the row of the heart's button and its line.
+    /// The list read is the Screen surface's own `accessibilityElements`,
+    /// which is the list a screen reader walks, element by element; where
+    /// the elements are drawn plays no part in it. The close button is 44
+    /// points tall and the day line shorter, so the button's top is above
+    /// the line's, and an order by position would put the close first.
+    @MainActor
+    func testAScreenReaderWalksThePageInItsSourceOrder() async throws {
+        let host = try await TodayHost.open()
+        do {
+            XCTAssertEqual(host.labels, [
+                "Today", "Close", "A low sun behind three hills", "Low sun, three hills",
+                "Drawn for the first week of spring.", "Like", "Tap the heart to keep it",
+            ])
+            try await host.close()
+        } catch {
+            try? await host.close()
             throw error
         }
     }
@@ -243,6 +271,92 @@ final class TodayRun {
     private func top() async throws -> NuxieNativeRuntime {
         let screen = await edge.screen()
         return try XCTUnwrap(screen, "nothing is presented")
+    }
+}
+
+// MARK: - Presented as a Screen
+
+/// The page's top presentation shown by a Screen controller in a window,
+/// as `Reader.open` in `CounterAccessibilityTests.swift` shows a page, with
+/// the folder as its byte source: the picture's and the font's bytes are
+/// waited for, and one frame opens the page with them, before the
+/// controller is made.
+@MainActor
+private final class TodayHost {
+    let run: TodayRun
+    let loop: NuxieMachineScreenLoop
+    let controller: NuxieMachineScreenViewController
+    let window: UIWindow
+    let surface: UIView
+
+    private init(run: TodayRun, loop: NuxieMachineScreenLoop, controller: NuxieMachineScreenViewController,
+                 window: UIWindow, surface: UIView) {
+        self.run = run
+        self.loop = loop
+        self.controller = controller
+        self.window = window
+        self.surface = surface
+    }
+
+    /// The page started with `opened`, presented by its controller in a
+    /// window at a phone's size, laid out at its surface's size, two frames
+    /// stepped, and drawn with its semantic snapshot, which the controller
+    /// shows.
+    static func open() async throws -> TodayHost {
+        let run = try TodayRun()
+        await run.edge.start(event: "opened", now: run.now)
+        await run.edge.assetsAnswered()
+        await run.edge.frame(elapsedSeconds: 0, now: run.now)
+        let stack = await run.edge.stack
+        let presented = try XCTUnwrap(stack.last, "the start presents a Screen")
+        let loop = NuxieMachineScreenLoop(edge: run.edge)
+        let controller = NuxieMachineScreenViewController(presenting: presented, loop: loop)
+        controller.additionalSafeAreaInsets = UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: CounterDriverEdgeTests.width,
+                                            height: CounterDriverEdgeTests.height))
+        window.rootViewController = controller
+        window.isHidden = false
+        window.layoutIfNeeded()
+        let surface = try XCTUnwrap(controller.view.subviews.first, "the Screen's surface")
+        let host = TodayHost(run: run, loop: loop, controller: controller, window: window, surface: surface)
+        do {
+            try await host.show()
+        } catch {
+            try? await host.close()
+            throw error
+        }
+        return host
+    }
+
+    private func show() async throws {
+        let screen = await run.edge.screen()
+        let runtime = try XCTUnwrap(screen, "nothing is presented")
+        let size = surface.bounds.size
+        try await runtime.setLayoutSize(width: Float(size.width), height: Float(size.height))
+        _ = try await runtime.resize(pixelWidth: UInt32(2 * size.width), pixelHeight: UInt32(2 * size.height))
+        for _ in 0..<2 {
+            await run.edge.frame(elapsedSeconds: PictureEdgeTests.tick, now: run.now)
+        }
+        let fault = await run.edge.fault
+        XCTAssertNil(fault, "a frame faulted")
+        let frame = try await DrawnFrame.read(runtime, reported: [], name: "today-hosted", size: size,
+                                              capturesSemantics: true)
+        controller.show(try XCTUnwrap(frame.semantics, "the frame has no semantic snapshot"))
+    }
+
+    /// The elements of the surface's own `accessibilityElements`, in their
+    /// order: the list a screen reader walks.
+    var elements: [UIAccessibilityElement] {
+        (surface.accessibilityElements ?? []).compactMap { $0 as? UIAccessibilityElement }
+            .filter(\.isAccessibilityElement)
+    }
+
+    var labels: [String] { elements.compactMap(\.accessibilityLabel) }
+
+    func close() async throws {
+        loop.stop()
+        try await run.close()
+        withExtendedLifetime(window) {}
     }
 }
 #endif
