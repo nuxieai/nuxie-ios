@@ -128,6 +128,23 @@ class ExtractPublicAPITests(unittest.TestCase):
         )
 
 
+    def test_package_declarations_and_their_members_are_not_api(self):
+        member = declaration("package-member", "PackageMember", kind="Function")
+        package = declaration(
+            "package-type", "PackageType", isInternal=True, children=[member]
+        )
+        public = declaration("public-type", "PublicType")
+        digest = {"ABIRoot": {"children": [package, public]}}
+
+        customer, spi = extract_public_api.inventories(digest)
+        listed = {row.split("\t", 1)[0] for row in customer + spi}
+        filtered = extract_public_api.customer_digest(digest)
+
+        self.assertEqual(listed, {"public-type"})
+        self.assertEqual(spi, [])
+        self.assertEqual(filtered, {"ABIRoot": {"children": [public]}})
+
+
 class CheckPublicAPISPILeaksTests(unittest.TestCase):
     def test_main_rejects_same_usr_even_when_inventory_rows_differ(self):
         with tempfile.TemporaryDirectory() as directory:
