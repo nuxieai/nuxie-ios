@@ -444,33 +444,48 @@ final class MoveStackEdgeTests: XCTestCase {
         }
     }
 
-    /// A native page closed while a move plays inside it takes its rows
-    /// with it: the cover goes, the step with it, nothing more is called for
-    /// its rows, and nothing is a fault.
+    /// A close the session does not take leaves a move playing. Plans is
+    /// the first entry, a cover, which no swipe closes, so a `closed` for it
+    /// while Checkout flies in changes nothing: the stack, the cover's
+    /// Screen and its step stay, no row is called for at the close, and the
+    /// move then ends as it would have, with no fault.
     ///
-    /// Oracle: the header's rule that a native page that closes takes its
-    /// rows with no step, a row in the middle of one among them.
-    func testAPageClosedMidMoveTakesItsRowsWithNoFault() async throws {
+    /// Oracle: the machine's router (`nux-machine` `router::closes`, and
+    /// the `closed` case of its step): a cover has no swipe that closes it,
+    /// and a `closed` for an entry whose row has none is refused, so the
+    /// stack stays as it was; and the header's WHAT IS SHOWN, that the next
+    /// comparison shows what the machine then says. The header's rule that
+    /// a native page that closes takes its rows with no step is the fade
+    /// suite's, on a sheet a swipe closes
+    /// (`FadeStackEdgeTests.testAPageClosedMidStepTakesItsRowsWithNoFault`).
+    func testAClosedCoverMidMoveChangesNothingAndTheMoveEnds() async throws {
         let run = try Fades(folder: "move-stack")
         do {
             await run.start()
             let plans = try await run.page()
             let tapped = try await run.tap("Continue", on: plans)
             XCTAssertTrue(tapped.stepping.contains(plans), "no step plays inside the cover's page")
+            let checkout = try await run.top()
 
             let written = await run.edge.log.count
             await run.edge.closed(plans, now: run.advance())
             let stack = await run.edge.stack
-            XCTAssertEqual(stack.map(\.route), [])
-            let gone = await run.edge.screen(for: plans)
-            XCTAssertNil(gone, "the closed page's Screen, and the step it held, are still kept")
-            let after = await run.frame()
-            XCTAssertTrue(after.stepping.isEmpty, "a step plays on with its page gone")
-            let since = await Array(run.edge.log.dropFirst(written))
-            XCTAssertTrue(since.contains(.gone(plans)), "\(since)")
-            XCTAssertEqual(since.filter(Fades.isRowCall), [], "a row of the closed page was called for")
+            XCTAssertEqual(stack.map(\.route), ["plans", "checkout"], "the session took a close of its cover")
+            let kept = await run.edge.screen(for: plans)
+            XCTAssertNotNil(kept, "the cover's Screen went with a close the session did not take")
+            let atClose = await Array(run.edge.log.dropFirst(written))
+            XCTAssertFalse(atClose.contains(.gone(plans)), "\(atClose)")
+            XCTAssertEqual(atClose.filter(Fades.isRowCall), [], "a row was called for at the close")
+
+            _ = try await run.untilStill(plans)
+            let since = await run.rowCalls(since: written)
+            XCTAssertEqual(since, [
+                .rowPhase(checkout, .idle, held: true),
+                .rowStepBetweenEnded(from: plans, to: checkout, watchdog: false),
+                .rowAsleep(plans, true),
+            ])
             let fault = await run.edge.fault
-            XCTAssertNil(fault, "a page closed mid-step is a fault")
+            XCTAssertNil(fault, "a close the session did not take is a fault")
             try await run.close()
         } catch {
             try? await run.close()
