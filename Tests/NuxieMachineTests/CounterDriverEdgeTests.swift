@@ -391,10 +391,8 @@ final class Counter {
     /// and the failure shows a line under `if`.
     static func answeredPlan() -> NuxieMachinePlanSource {
         let main = """
-        use products, purchase, store, Purchase, PurchaseStatus from "nuxie/store"
+        use product, purchase, Purchase, PurchaseStatus from "nuxie/store"
         use Paywall from "paywall"
-
-        enum Plan annual
 
         routes nav
           paywall "/"
@@ -402,8 +400,7 @@ final class Counter {
         event client opened()
 
         component Upgrade
-          derive catalog = products(Plan,
-            annual = store(ios="app.pro.yearly", android="pro:yearly"))
+          resource annual_product = product(ios="app.pro.yearly", android="pro:yearly")
 
           state purchase_failed = false
 
@@ -417,7 +414,7 @@ final class Counter {
 
           action buy
             purchase_failed = false
-            send bought = purchase(catalog[annual])
+            send bought = purchase(annual_product)
 
           action purchased
             if bought != none
@@ -515,10 +512,8 @@ final class Counter {
     /// waits with nothing presented and the failure presents it.
     static func wakePurchasePlan(presentsFirst: Bool) -> NuxieMachinePlanSource {
         let main = """
-        use products, purchase, store, Purchase, PurchaseStatus from "nuxie/store"
+        use product, purchase, Purchase, PurchaseStatus from "nuxie/store"
         use Clock from "clock"
-
-        enum Plan annual
 
         routes nav
           clock "/"
@@ -526,8 +521,7 @@ final class Counter {
         event client opened()
 
         component Evening
-          derive catalog = products(Plan,
-            annual = store(ios="app.pro.yearly", android="pro:yearly"))
+          resource annual_product = product(ios="app.pro.yearly", android="pro:yearly")
 
           state armed = false
           state ready = false
@@ -554,7 +548,7 @@ final class Counter {
 
           action ring
             ready = false
-            send bought = purchase(catalog[annual])
+            send bought = purchase(annual_product)
 
           action purchased
             if bought != none

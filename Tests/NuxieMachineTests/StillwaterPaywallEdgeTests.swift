@@ -1951,7 +1951,7 @@ enum Fixture {
         let plan = try load()
         let presents = "  action show_offer\n    ready = false\n    nav = push(nav, path(\"offer\"))\n"
         let purchases = "  action show_offer\n    ready = false\n"
-            + "    send bought = purchase(catalog[annual_offer])\n"
+            + "    send bought = purchase(offer_product)\n"
         let files = try plan.files.map { file -> NuxieMachineSourceFile in
             guard file.path == "main.nux" else { return file }
             _ = try XCTUnwrap(file.text.range(of: presents), "main.nux presents the offer in the evening")
