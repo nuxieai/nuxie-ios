@@ -106,6 +106,9 @@ def nuxie_machine_ui_tests(name):
         create_xcresult_bundle = True,
         reuse_simulator = False,
         xcodebuild_args = ["-parallel-testing-enabled", "YES", "-parallel-testing-worker-count", "3"],
+        # Its simulator boots with English and the Japanese Romaji keyboard, as a
+        # person adds them in Settings, for the Japanese composition test (Q2).
+        create_simulator_action = "//scripts/bazel:simulator_create_japanese_keyboard",
     )
     ios_ui_test(
         name = name,
