@@ -1,0 +1,41 @@
+use navigate from "nuxie/app"
+use Page from "pages"
+
+routes nav
+  home "/"
+  plans "/plans"
+  detail "/detail/:id"
+  notfound "/notfound"
+
+event client onboarding_completed()
+
+component Links
+  state follows = 0
+
+  on onboarding_completed
+    open
+
+  on navigate
+    follow
+
+  action open
+    nav = push(nav, path("home"))
+
+  action follow(to: Location)
+    follows = follows + 1
+    nav = push(nav, to)
+
+  action close
+    exit
+
+  view
+    for e in stack(nav) key=e.id
+      match e.name
+        case home
+          Page(title="Home", code=query(e, "code"), close=close)  presentation=cover
+        case plans
+          Page(title="Plans", code=query(e, "code"), close=close)
+        case detail
+          Page(title=`Detail ${e.params.id}`, code=query(e, "code"), close=close)
+        case notfound
+          Page(title="Not found", code=query(e, "code"), close=close)

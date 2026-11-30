@@ -1,0 +1,24 @@
+{
+  "note": "A router for the Nux machine suite's address checks: home \"/\", the first page, a push that arrives as a cover; plans \"/plans\"; detail \"/detail/:id\", a route with a parameter; and a notfound row, which takes an address no route matches. The root hears navigate: its follow takes the Location the address matched, counts it in follows and pushes it, and each page shows the code the address's query carries, read with query(e, \"code\"). The event onboarding_completed opens home, and Close ends the Experience. Written for this suite against nuxieDevCommit; check it with nux check there before an SDK run. The plan is the two program files; main.test.nux holds the folder's tests and is copied for provenance only, never handed to the session or compiled on the device.",
+  "plan": {
+    "root": "main",
+    "app": "app",
+    "experience": "router-navigate",
+    "version": 1
+  },
+  "nuxieDevCommit": "d1f70f8c3424",
+  "files": {
+    "main.nux": {
+      "sha256": "4c052c46afeb67e92afe755b2d0ce95f6751b396e9bd5c751952609261cabf5f",
+      "sizeBytes": 871
+    },
+    "main.test.nux": {
+      "sha256": "ea05d797ef52526ab2331539d573a005821c972565deef25c8b8cc47690bbf34",
+      "sizeBytes": 1141
+    },
+    "pages.nux": {
+      "sha256": "fef6e47e9633fd32c70493e3a6444218dfa16adddffb7b4b0a9d9e2c386cbdb1",
+      "sizeBytes": 377
+    }
+  }
+}
