@@ -29,12 +29,20 @@ final class GalleryTodayUITests: XCTestCase {
     private static let unliked = "Tap the heart to keep it"
     private static let liked = "You like this"
 
-    /// What a screen reader reads on the sheet, top to bottom, with the
+    /// What the app's accessibility snapshot reads on the sheet, with the
     /// line under the heart as `note` says.
+    ///
+    /// The close comes before the day line here, though the page writes the
+    /// day line first: the snapshot appears to order a container's
+    /// elements by position, top edge first, and the close button, 44
+    /// points tall, has its top above the shorter day line's top. The order
+    /// a screen reader walks, the page's source order, is proved by the
+    /// hosted check
+    /// `TodayEdgeTests.testAScreenReaderWalksThePageInItsSourceOrder`.
     private static func reading(note: String) -> [String] {
         [
-            "text \"Today\"",
             "button \"Close\"",
+            "text \"Today\"",
             "image \"A low sun behind three hills\"",
             "text \"Low sun, three hills\"",
             "text \"Drawn for the first week of spring.\"",
@@ -138,8 +146,9 @@ final class GalleryTodayUITests: XCTestCase {
 
     /// A screenshot of the app, kept as `name`, and, while the sheet is up,
     /// what a screen reader reads on it, kept as `name-reading` and printed
-    /// to the log one element a line. With `expecting`, the reading is that,
-    /// word for word.
+    /// to the log one element a line, then each element again with its
+    /// frame on screen, from the same snapshot. With `expecting`, the
+    /// reading is that, word for word.
     private func keep(_ name: String, _ app: XCUIApplication, _ screen: XCUIElement?,
                       expecting: [String]? = nil) {
         let attachment = XCTAttachment(screenshot: app.screenshot())
@@ -147,24 +156,45 @@ final class GalleryTodayUITests: XCTestCase {
         attachment.lifetime = .keepAlways
         add(attachment)
         guard let screen else { return }
-        let reading = self.reading(app, on: screen.frame)
+        let found = read(app, on: screen.frame)
+        let reading = Self.reading(found)
         let kept = XCTAttachment(string: reading.joined(separator: "\n"))
         kept.name = name + "-reading"
         kept.lifetime = .keepAlways
         add(kept)
         for line in reading { print("READING \(name): \(line)") }
+        for line in Self.frames(found) { print("READING-FRAME \(name): \(line)") }
         if let expecting {
             XCTAssertEqual(reading, expecting, "what a screen reader reads at \(name) is not the page's")
         }
     }
 
-    /// The elements on the sheet a screen reader reads, in its order: each
-    /// line of text, each button and each image, with its words, and
-    /// whether it is enabled. The Screen's own element and the host's are
-    /// left out.
-    private func reading(_ app: XCUIApplication, on sheet: CGRect) -> [String] {
-        guard let root = try? app.snapshot() else { return ["(no snapshot of the app)"] }
-        var lines: [String] = []
+    /// Each element as a line: its kind, its words, and whether it is
+    /// enabled.
+    private static func reading(_ found: [Found]) -> [String] {
+        found.map { element in
+            "\(element.kind) \"\(element.label)\"" + (element.enabled ? "" : ", not enabled")
+        }
+    }
+
+    /// The same elements, in the same order, each with its frame on
+    /// screen: its left, its top, its width and its height, in points.
+    private static func frames(_ found: [Found]) -> [String] {
+        found.map { element in
+            let frame = element.frame
+            return "\(element.kind) \"\(element.label)\" \(frame.minX) \(frame.minY) \(frame.width) \(frame.height)"
+        }
+    }
+
+    /// One element the app's snapshot reads on the sheet.
+    private typealias Found = (kind: String, label: String, enabled: Bool, frame: CGRect)
+
+    /// The elements on the sheet the app's snapshot reads, in its order:
+    /// each line of text, each button and each image. The Screen's own
+    /// element and the host's are left out.
+    private func read(_ app: XCUIApplication, on sheet: CGRect) -> [Found] {
+        guard let root = try? app.snapshot() else { return [("(no snapshot of the app)", "", true, .zero)] }
+        var found: [Found] = []
         func walk(_ element: XCUIElementSnapshot) {
             let kind: String? = switch element.elementType {
             case .button: "button"
@@ -174,11 +204,11 @@ final class GalleryTodayUITests: XCTestCase {
             }
             if let kind, sheet.contains(CGPoint(x: element.frame.midX, y: element.frame.midY)),
                !element.identifier.hasPrefix("nuxie-machine-") {
-                lines.append("\(kind) \"\(element.label)\"" + (element.isEnabled ? "" : ", not enabled"))
+                found.append((kind, element.label, element.isEnabled, element.frame))
             }
             for child in element.children { walk(child) }
         }
         walk(root)
-        return lines
+        return found
     }
 }
