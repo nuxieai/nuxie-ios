@@ -420,14 +420,17 @@ struct FilmClock {
 /// A purchase that takes a moment, as a store's own sheet does: the
 /// stand-in store's answer (a `Purchase` whose status is `failed`), given
 /// four seconds after the call, so a person sees the paywall while it buys
-/// and a check has time to keep a still and a reading of it.
+/// and a check has time to keep a still and a reading of it. Every other
+/// call, each `product` read among them, is answered at once, as the
+/// stand-in answers it.
 struct NuxieMachineSlowStore: NuxieMachineStore {
     private let answering = NuxieMachineStandInStore()
 
     /// The stand-in takes the call as the edge hands it over, so its order
-    /// is the rows' order; only its answer waits.
+    /// is the rows' order; only a purchase's or a restore's answer waits.
     func perform(_ call: NuxieMachineCall) -> Task<NuxieMachineReply, any Error> {
         let answer = answering.perform(call)
+        guard call.externName == "purchase" || call.externName == "restore" else { return answer }
         return Task {
             try await Task.sleep(nanoseconds: 4_000_000_000)
             return try await answer.value
