@@ -8,12 +8,17 @@ import XCTest
 /// `paywall`, a cover holding the "Email" field. "Have a promo code?"
 /// fades `promo` in inside the cover's page, with its own "Promo code"
 /// field, and its "Apply code" applies what was typed and fades it out.
+/// SPRING, this season's code, applies itself 800 milliseconds after it is
+/// typed, and a task of the Experience fades the row out.
 ///
 /// Each Nux `input` is a platform text field found by its label. The
 /// oracle is the fixture as written (`Fixtures/fade-stack-input/`): the
-/// paywall's button reads "Code SPRING applied" only once the row's own
-/// `code` holds SPRING, and the paywall's Email is written by its own field
-/// alone. Where the row's field sits is its box in the fixture's layout:
+/// paywall's button reads "Code FRIEND applied" only once the row's own
+/// `code` holds FRIEND, and the paywall's Email is written by its own field
+/// alone. For the keyboard, the coordinator's ruling on UNIV-7550: a row
+/// that begins to leave ends typing in its fields on the first frame of
+/// its leaving, whatever popped it, so the keyboard goes as the fade
+/// begins, not once the row has left. Where the row's field sits is its box in the fixture's layout:
 /// padding 120 at the top and 24 at the sides, a header 96 points tall and
 /// a gap of 12, so the box is at (24, 228), as wide as the page less 48, and
 /// 44 tall, in the page's points. Where the Screen is drawn, and at what
@@ -26,7 +31,7 @@ final class FadeStackInputUITests: XCTestCase {
     }
 
     /// Email is typed on the paywall; the promo code fades in, its field on
-    /// its own box, and SPRING typed there; Apply code fades it out. The
+    /// its own box, and FRIEND typed there; Apply code fades it out. The
     /// paywall's button shows the code the row's field wrote, and Email
     /// still reads what was typed in it. The tap on Apply code ends the
     /// typing, as a tap on a control does.
@@ -66,14 +71,14 @@ final class FadeStackInputUITests: XCTestCase {
         code.tap()
         waitForKeyboard(app)
         waitUntil("Promo code did not take the focus") { self.isFocused(code) }
-        code.typeText("SPRING")
-        waitUntil("Promo code does not read SPRING: \(String(describing: code.value))") {
-            code.value as? String == "SPRING"
+        code.typeText("FRIEND")
+        waitUntil("Promo code does not read FRIEND: \(String(describing: code.value))") {
+            code.value as? String == "FRIEND"
         }
         keep("2-promo-code", app)
 
         app.buttons["Apply code"].tap()
-        let applied = app.buttons["Code SPRING applied"]
+        let applied = app.buttons["Code FRIEND applied"]
         XCTAssertTrue(applied.waitForExistence(timeout: 10),
                       "the paywall does not show the code the row's field wrote: \(app.debugDescription)")
         waitUntilGone(code, "Apply code did not take the promo code away")
@@ -84,6 +89,58 @@ final class FadeStackInputUITests: XCTestCase {
             email.value as? String == "ada@example.com"
         }
         keep("3-applied", app)
+    }
+
+    /// SPRING typed in the Promo code field, with the keyboard up: the
+    /// Experience's task applies it 800 milliseconds later and pops the
+    /// row, with no tap and no Return. The keyboard goes down once, as the
+    /// row begins to fade out: the edge's log, read as UIKit said it will
+    /// hide, holds the row's leaving begun (`exiting held`) and not yet the
+    /// row told it left (`left`), which comes only at the fade's end, many
+    /// frames later. No row leaves before this one in the story, so any
+    /// `left` would be its. The frame-exact check is `RowFieldEdgeTests`.
+    /// Email then still reads what was typed in it.
+    ///
+    /// Ending the editing commits any marked text, and that commit is an
+    /// edit for the leaving row, which the edge drops like any other edit
+    /// for it. `RowFieldEdgeTests` asserts that, since typing here composes
+    /// nothing.
+    func testATaskClosingTheRowTakesTheKeyboardDownAsItsFadeBegins() throws {
+        let app = try launch()
+        let email = app.textFields["Email"]
+        email.tap()
+        waitForKeyboard(app)
+        email.typeText("ada@example.com")
+        waitUntil("Email does not read ada@example.com: \(String(describing: email.value))") {
+            email.value as? String == "ada@example.com"
+        }
+
+        app.buttons["Have a promo code?"].tap()
+        let code = app.textFields["Promo code"]
+        XCTAssertTrue(code.waitForExistence(timeout: 10), app.debugDescription)
+        _ = try rowSteps(app, containing: ["entering held", "asleep"])
+        code.tap()
+        waitForKeyboard(app)
+        waitUntil("Promo code did not take the focus") { self.isFocused(code) }
+        let hides = try keyboardHides(app)
+
+        code.typeText("SPRING")
+        let applied = app.buttons["Code SPRING applied"]
+        XCTAssertTrue(applied.waitForExistence(timeout: 10),
+                      "the season's code did not apply itself: \(app.debugDescription)")
+        waitUntilGone(code, "the task did not take the promo code away")
+        waitUntil("the keyboard stayed up after the task closed the row") { !app.keyboards.firstMatch.exists }
+        _ = try rowSteps(app, containing: ["exiting held", "awake", "left"])
+        XCTAssertEqual(try keyboardHides(app), hides + 1, "the keyboard did not go down exactly once")
+        let atHide = try keyboardRowSteps(app, hide: hides + 1)
+        XCTAssertTrue(atHide.contains("exiting held"),
+                      "the keyboard went down before the row began to leave: \(atHide)")
+        XCTAssertFalse(atHide.contains("left "), "the keyboard went down only once the row had left: \(atHide)")
+        XCTAssertTrue(email.waitForExistence(timeout: 10), app.debugDescription)
+        waitUntil("Email no longer reads ada@example.com: \(String(describing: email.value))") {
+            email.value as? String == "ada@example.com"
+        }
+        keep("4-season-code", app)
     }
 
     // MARK: Driving the host
@@ -122,6 +179,39 @@ final class FadeStackInputUITests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.6)
         }
         throw Unread(what: "row steps holding \(parts)", last: last)
+    }
+
+    /// How many times UIKit has said the keyboard will hide, from the
+    /// host's `nuxie-machine-keyboard` line (`hides N`).
+    private func keyboardHides(_ app: XCUIApplication) throws -> Int {
+        let label = app.descendants(matching: .any)["nuxie-machine-keyboard"].label
+        let words = label.split(separator: " ")
+        guard words.count == 2, words[0] == "hides", let count = Int(words[1])
+        else { throw Unread(what: "the keyboard's hides", last: label) }
+        return count
+    }
+
+    /// The row steps the edge had logged as the keyboard said it will hide
+    /// for the `hide`th time, from the host's
+    /// `nuxie-machine-keyboard-row-steps` line (`hide N: ...`), once it
+    /// names that hide.
+    private func keyboardRowSteps(_ app: XCUIApplication, hide: Int) throws -> String {
+        let shown = app.descendants(matching: .any)["nuxie-machine-keyboard-row-steps"]
+        let prefix = "hide \(hide): "
+        let deadline = Date().addingTimeInterval(10)
+        var last = ""
+        while Date() < deadline {
+            last = shown.label
+            if last.hasPrefix(prefix) {
+                let note = XCTAttachment(string: last)
+                note.name = "keyboard-row-steps"
+                note.lifetime = .keepAlways
+                add(note)
+                return String(last.dropFirst(prefix.count))
+            }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        throw Unread(what: "the row steps at hide \(hide)", last: last)
     }
 
     /// The island field labeled `label` on the top segment, its frame in
