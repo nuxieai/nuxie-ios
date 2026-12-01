@@ -120,6 +120,16 @@ import UIKit
 /// "Redeem a code" shows `checkout` and `code` in one tap; "Start free
 /// trial" puts `confirmed` in checkout's place.
 ///
+/// `--nuxie-machine-carry-stack` plays the machine suite's `carry-stack` in
+/// its place: "Finish onboarding" opens its `welcome` cover, whose "See
+/// family plans" fades `plans` in inside the cover's page. Plans, `checkout`
+/// and `confirmed` are `move` rows that each use the `transferable` Progress
+/// and Family: "Continue" moves checkout in, carrying the one Family (its
+/// count of people, and the family's name once "Name your family" shows its
+/// field) while the Progress bar's fill grows; checkout's "Back" carries
+/// them home, and its "Start free trial" puts `confirmed` in its place,
+/// carrying them again.
+///
 /// `--nuxie-machine-fade-stack-input` plays the machine suite's
 /// `fade-stack-input` in its place: "Finish onboarding" opens its `paywall`
 /// cover, which holds the "Email" field; "Have a promo code?" fades `promo`
@@ -214,6 +224,11 @@ public final class NuxieMachineHostViewController: UIViewController {
     /// Whether the plan is the machine suite's `move-stack`.
     private static var showsMoveStack: Bool {
         ProcessInfo.processInfo.arguments.contains("--nuxie-machine-move-stack")
+    }
+
+    /// Whether the plan is the machine suite's `carry-stack`.
+    private static var showsCarryStack: Bool {
+        ProcessInfo.processInfo.arguments.contains("--nuxie-machine-carry-stack")
     }
 
     /// Whether the plan is the machine suite's `fade-stack-input`.
@@ -438,6 +453,10 @@ public final class NuxieMachineHostViewController: UIViewController {
                     plan = try NuxieMachineRouterSheetFixture.load(from: .main, folder: "move-stack",
                                                                    files: ["main.nux", "pages.nux"])
                     named = "move-stack"
+                } else if Self.showsCarryStack {
+                    plan = try NuxieMachineRouterSheetFixture.load(from: .main, folder: "carry-stack",
+                                                                   files: ["main.nux", "pages.nux"])
+                    named = "carry-stack"
                 } else if Self.showsRowInputs {
                     plan = try NuxieMachineRouterSheetFixture.load(from: .main, folder: "fade-stack-input",
                                                                    files: ["main.nux", "pages.nux"])
@@ -768,7 +787,8 @@ enum NuxieMachineScrollSheetFixture {
 /// `phase <instance> <phase> unheld`, `began <instance>`, `ended <instance>`
 /// or `ended <instance> watchdog`, `between <from> <to>` and `ended between
 /// <from> <to>` or `ended between <from> <to> watchdog` for a step between
-/// two rows, `refused <instance>` for a begin the engine refused,
+/// two rows, `begun <instance>` once the session is told that step began
+/// for that row, `refused <instance>` for a begin the engine refused,
 /// `asleep <instance>`, `awake <instance>` and `left <instance>`, `; `
 /// between, or `none`. And `nuxie-machine-reduce-motion` is labeled `on`
 /// or `off`, as the session is told it: the stand-in a test set, else the
@@ -1127,6 +1147,8 @@ final class NuxieMachineSafeAreaWindow: UIWindow {
                     return "ended \(row.instance)" + (watchdog ? " watchdog" : "")
                 case .rowStepBetweenBegan(let from, let to):
                     return "between \(from.instance) \(to.instance)"
+                case .rowBegun(let row):
+                    return "begun \(row.instance)"
                 case .rowStepBetweenEnded(let from, let to, let watchdog):
                     return "ended between \(from.instance) \(to.instance)" + (watchdog ? " watchdog" : "")
                 case .rowStepRefused(let row):
