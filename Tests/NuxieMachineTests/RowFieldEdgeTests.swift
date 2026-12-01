@@ -487,6 +487,75 @@ final class RowFieldEdgeTests: XCTestCase {
         }
     }
 
+    /// Each frame says which presentations of the page a row is drawn
+    /// over, as its islands are read. The team's offer arriving by its
+    /// task: nothing is covered until the frame whose round mounts the
+    /// offer, then the paywall is, at rest and while the offer leaves, and
+    /// nothing again in the frame that removes it. A team invite then pushes
+    /// the promo code and the offer in one step: both the paywall and the
+    /// promo code are covered from the tap's frame, and once the offer has
+    /// left, the paywall alone, beneath the promo code. In every frame a
+    /// covered presentation has no island read.
+    ///
+    /// Oracle: the header's ISLANDS (only the top of a page has islands; the
+    /// top is the bottom entry with no row over it, otherwise the row
+    /// mounted last while it is not leaving; the round that mounts a row
+    /// takes the islands of the row beneath, which gets them back in the
+    /// round that removes the row that left) and the fixture's story.
+    func testEachFrameSaysWhichPresentationsOfThePageARowIsOver() async throws {
+        let run = try Fades(folder: "fade-stack-input")
+        do {
+            await run.start()
+            let paywall = try await run.page()
+            _ = try await run.player(paywall)
+            let first = await run.frame()
+            XCTAssertNil(first.covered[paywall], "a presentation is covered with no row over the paywall")
+            let email = try XCTUnwrap(first.islands[paywall]?.first, "the frame read no islands: \(first.islands)")
+            let sent = await run.edge.control(.change(Self.workAddress), field: email.island.field, on: paywall,
+                                              now: run.advance())
+            XCTAssertEqual(sent, .delivered)
+
+            var mounting: NuxieMachineFrame?
+            for _ in 0..<90 {
+                let frame = await run.frame()
+                if frame.stepping.contains(paywall) {
+                    mounting = frame
+                    break
+                }
+                XCTAssertNil(frame.covered[paywall], "the paywall is covered before the round that mounts the offer")
+            }
+            let arriving = try XCTUnwrap(mounting, "the team's offer did not arrive within a second and a half")
+            let team = try await run.top()
+            XCTAssertEqual(arriving.covered[paywall], [paywall], "the frame that mounts the offer")
+            _ = try await run.untilStill(paywall)
+            let rest = await run.frame()
+            XCTAssertEqual(rest.covered[paywall], [paywall], "the offer at rest")
+            let leaving = try await run.tap("Not now", on: paywall)
+            XCTAssertEqual(leaving.covered[paywall], [paywall], "the offer's leaving begun")
+            let back = try await run.untilLeft(team, in: paywall)
+            XCTAssertNil(back.covered[paywall], "the frame that removes the offer")
+            XCTAssertEqual(back.islands[paywall]?.map(\.shown), [paywall])
+
+            let tapped = try await run.tap("Join with a team invite", on: paywall)
+            let stack = await run.edge.stack
+            XCTAssertEqual(stack.map(\.route), ["paywall", "promo", "team"])
+            let (promo, invited) = (stack[1].shown, stack[2].shown)
+            XCTAssertEqual(tapped.covered[paywall], [paywall, promo], "the frame that mounts the two rows")
+            XCTAssertNil(tapped.islands[paywall])
+            _ = try await run.untilStill(paywall)
+            _ = try await run.tap("Not now", on: paywall)
+            let promoTop = try await run.untilLeft(invited, in: paywall)
+            XCTAssertEqual(promoTop.covered[paywall], [paywall], "the promo code on top once the offer has left")
+            XCTAssertEqual(promoTop.islands[paywall]?.map(\.shown), [promo])
+            let fault = await run.edge.fault
+            XCTAssertNil(fault)
+            try await run.close()
+        } catch {
+            try? await run.close()
+            throw error
+        }
+    }
+
     /// The team's story on a Screen in a window, with the Email field
     /// focused and the address's last letter still being composed in it.
     /// The field keeps the keyboard until the frame whose round mounts the

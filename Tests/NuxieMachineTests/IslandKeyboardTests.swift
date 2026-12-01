@@ -232,7 +232,7 @@ final class IslandKeyboardTests: XCTestCase {
     func test_a_field_a_row_covered_takes_the_keyboard_back_once_the_row_has_left() throws {
         let page = try KeyboardPage(world: CGAffineTransform(translationX: 20, y: 120))
         defer { page.close() }
-        page.controller.placeFields([])
+        page.controller.placeFields([], covered: [Hand.page])
         XCTAssertNil(Self.firstResponder(in: page.window), "a field kept the keyboard under the row")
         page.place(world: CGAffineTransform(translationX: 20, y: 120))
         let returned = try XCTUnwrap(page.controller.field(for: page.field.island.box), "no field once the row left")
@@ -251,7 +251,7 @@ final class IslandKeyboardTests: XCTestCase {
         let world = CGAffineTransform(translationX: 20, y: 120)
         let page = try KeyboardPage(world: world, holder: holder)
         defer { page.close() }
-        page.controller.placeFields([])
+        page.controller.placeFields([], covered: [Hand.page])
         page.controller.reachable = false
         page.place(world: world)
         let returned = try XCTUnwrap(page.controller.field(for: page.field.island.box), "no field once the row left")
@@ -278,7 +278,7 @@ final class IslandKeyboardTests: XCTestCase {
         let world = CGAffineTransform(translationX: 20, y: 120)
         let page = try KeyboardPage(world: world, holder: holder)
         defer { page.close() }
-        page.controller.placeFields([])
+        page.controller.placeFields([], covered: [Hand.page])
         page.controller.reachable = false
 
         let leaving = FakeTransition()
@@ -304,7 +304,7 @@ final class IslandKeyboardTests: XCTestCase {
         let world = CGAffineTransform(translationX: 20, y: 120)
         let page = try KeyboardPage(world: world, holder: holder)
         defer { page.close() }
-        page.controller.placeFields([])
+        page.controller.placeFields([], covered: [Hand.page])
         page.controller.reachable = false
 
         let leaving = FakeTransition()
@@ -331,7 +331,7 @@ final class IslandKeyboardTests: XCTestCase {
         let page = try KeyboardPage(world: world, holder: holder)
         defer { page.close() }
         page.controller.reachable = false
-        page.controller.placeFields([Self.rowRead])
+        page.controller.placeFields([Self.rowRead], covered: [Hand.page])
         XCTAssertNil(page.controller.field(for: page.field.island.box), "the field stayed under the row")
         page.place(world: world)
         let returned = try XCTUnwrap(page.controller.field(for: page.field.island.box), "no field once the row left")
@@ -360,15 +360,15 @@ final class IslandKeyboardTests: XCTestCase {
         let page = try KeyboardPage(world: world, holder: holder)
         defer { page.close() }
         page.controller.reachable = false
-        page.controller.placeFields([Self.rowRead])
+        page.controller.placeFields([Self.rowRead], covered: [Hand.page])
 
         let leaving = FakeTransition()
         holder.running = leaving
         page.controller.reachable = true
-        page.controller.placeFields([Self.rowRead])
+        page.controller.placeFields([Self.rowRead], covered: [Hand.page])
         leaving.end(cancelled: false)
         holder.running = nil
-        page.controller.placeFields([Self.rowRead])
+        page.controller.placeFields([Self.rowRead], covered: [Hand.page])
         XCTAssertNil(Self.firstResponder(in: page.window), "something took the keyboard while the row was there")
         page.place(world: world)
         let returned = try XCTUnwrap(page.controller.field(for: page.field.island.box), "no field once the row left")
@@ -389,7 +389,7 @@ final class IslandKeyboardTests: XCTestCase {
         let page = try KeyboardPage(world: world, holder: holder)
         defer { page.close() }
         page.controller.reachable = false
-        page.controller.placeFields([Self.rowRead])
+        page.controller.placeFields([Self.rowRead], covered: [Hand.page])
 
         let swipe = FakeTransition()
         holder.running = swipe
@@ -403,6 +403,42 @@ final class IslandKeyboardTests: XCTestCase {
         page.controller.reachable = false
         page.controller.reachable = true
         XCTAssertTrue(returned.isFirstResponder, "the field did not take the keyboard back once the sheet went")
+    }
+
+    /// The presentation's last input is removed while its field has the
+    /// keyboard, a keyed list's item deleted, with no row over it: the frame
+    /// reads no island and the edge says nothing covers the presentation.
+    /// The field goes and nothing is owed, so when an item with the same
+    /// key comes back, its new field takes no keyboard.
+    @MainActor
+    func test_a_field_whose_input_was_removed_takes_no_keyboard_when_the_same_key_comes_back() throws {
+        let world = CGAffineTransform(translationX: 20, y: 120)
+        let page = try KeyboardPage(world: world)
+        defer { page.close() }
+        page.controller.placeFields([])
+        XCTAssertNil(page.controller.field(for: page.field.island.box), "the removed input's field stayed")
+        page.place(world: world)
+        let returned = try XCTUnwrap(page.controller.field(for: page.field.island.box), "no field once the key came back")
+        XCTAssertFalse(returned.isFirstResponder, "the field for the key that came back took the keyboard")
+        XCTAssertNil(Self.firstResponder(in: page.window))
+    }
+
+    /// The same under a sheet: the Screen is covered while its field has
+    /// the keyboard, the presentation's last input is removed under the
+    /// sheet with no row over it, the same key comes back, and the sheet
+    /// goes. Nothing takes the keyboard, as a field that left while covered.
+    @MainActor
+    func test_a_field_whose_input_was_removed_under_a_sheet_takes_no_keyboard_when_the_sheet_goes() throws {
+        let world = CGAffineTransform(translationX: 20, y: 120)
+        let page = try KeyboardPage(world: world)
+        defer { page.close() }
+        page.controller.reachable = false
+        page.controller.placeFields([])
+        page.place(world: world)
+        page.controller.reachable = true
+        let returned = try XCTUnwrap(page.controller.field(for: page.field.island.box), "no field once the key came back")
+        XCTAssertFalse(returned.isFirstResponder, "the field for the key that came back took the keyboard")
+        XCTAssertNil(Self.firstResponder(in: page.window))
     }
 
     /// The island of a row arriving over the page's presentation, a field
