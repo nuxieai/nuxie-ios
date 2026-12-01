@@ -137,8 +137,13 @@ import UIKit
 /// "Apply code" and "Cancel" fade it out, and which fades itself out 800
 /// milliseconds after SPRING is typed in it; "Send as a gift" cuts to `gift`
 /// with no fade, with its own "Recipient" field, whose "Done" cuts it away.
-/// Each field is a platform text field the screen reader finds by its
-/// label, and each row's field sends its edits to its own row.
+/// 800 milliseconds after ada@mossbank.com is typed in Email, `team`, a
+/// see-through offer (a dim scrim and a card), fades in over the paywall,
+/// once; its "Join" and "Not now" fade it out. "Join with a team invite"
+/// pushes `promo` and then `team` in one tap. Each field is a platform
+/// text field the screen reader finds by its label, placed only over the
+/// page's top presentation, and each row's field sends its edits to its
+/// own row.
 ///
 /// `--nuxie-machine-reduce-motion on` (or `off`) tells the session the
 /// person asked to reduce motion (or did not), standing in for the phone's

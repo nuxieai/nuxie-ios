@@ -3,9 +3,11 @@ component Paywall
     email: string
     promo_label: string
     gift_label: string
+    invite_label: string
     change_email: action(string)
     promo: action
     gift: action
+    invite: action
 
   view
     column width=100% height=100% padding="120 24 24 24" gap=12 align-items=flex-start background-color=#0d1214
@@ -17,6 +19,8 @@ component Paywall
         text promo_label color=#eef3f1 font-size=16
       button padding=12 background-color=#232c30 press=gift id="gift"
         text gift_label color=#eef3f1 font-size=16
+      button padding=12 background-color=#232c30 press=invite id="invite"
+        text invite_label color=#eef3f1 font-size=16
 
 component Promo
   props
@@ -51,3 +55,19 @@ component Gift
       text "We email them a link to start their year." color=#b4c2bd font-size=16
       button padding=12 background-color=#2f6f5e press=done id="done"
         text "Done" color=#eef3f1 font-size=16
+
+// A see-through row: a dim scrim over the page beneath, and a card.
+component Team
+  props
+    join: action
+    not_now: action
+
+  view
+    column width=100% height=100% padding=24 justify-content=center background-color=#0d121499
+      column padding=20 gap=12 border-radius=16 background-color=#232c30
+        text "Your team is on Stillwater" color=#eef3f1 font-size=22 id="title"
+        text "Join them, and Mossbank pays for your year." color=#b4c2bd font-size=16
+        button padding=12 background-color=#2f6f5e press=join id="join"
+          text "Join" color=#eef3f1 font-size=16
+        button padding=12 background-color=#232c30 press=not_now id="not_now"
+          text "Not now" color=#eef3f1 font-size=16
