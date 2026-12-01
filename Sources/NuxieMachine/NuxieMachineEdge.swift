@@ -464,6 +464,11 @@ package enum NuxieMachineEdgeEntry: Equatable, Sendable {
     /// the arriving row forward, the leaving row to the row it returns to
     /// back. The step's name is the session's, and is not recorded.
     case rowStepBetweenBegan(from: NuxieMachineShown, to: NuxieMachineShown)
+    /// The session was told the step between two rows of the row named
+    /// began (`nux_machine_scene_row_begun`): the arriving row forward, the
+    /// leaving row back. What the step carries moved with it, and the rows
+    /// the call gave were applied after this entry.
+    case rowBegun(NuxieMachineShown)
     /// The step between the two rows named ended
     /// (`nux_player_step_end_between`): its half was over, or, when
     /// `watchdog` is true, its watchdog ran out.
@@ -2151,7 +2156,8 @@ package actor NuxieMachineEdge {
             case row(NuxieMachineShown, key: Data)
             /// A step between two rows (`nux_player_step_begin_between`),
             /// named `name`, from the row `outgoing` to the row `incoming`,
-            /// each mounted by its key. A `move` plays on one.
+            /// each mounted by its key. A `move` plays on one, and a fade
+            /// that carries plays one at once before its row step.
             case between(outgoing: NuxieMachineShown, outgoingKey: Data, incoming: NuxieMachineShown,
                          incomingKey: Data, name: String)
         }
@@ -2165,6 +2171,12 @@ package actor NuxieMachineEdge {
         let played: NuxieMachineRowStep
         /// The engine's call the step begins and ends with.
         let engine: Engine
+        /// For a fade that carries (`fadeCarrying`), the step between the
+        /// two rows that is begun, said to have begun and ended at once,
+        /// right before the fade's own begin, so what it carries lands with
+        /// no motion. Always a step between two rows; none for every other
+        /// step.
+        let carriesAtOnce: Engine?
         /// The rows that arrived beneath the arriving one in the same
         /// action: put to sleep once the round that mounts them has run, and
         /// before the step begins, so they are never shown. None back.
@@ -2191,7 +2203,8 @@ package actor NuxieMachineEdge {
         var length: Int64 {
             switch played {
             case .cut: 0
-            case .fade(let entering, let exiting): half == .entered ? entering : exiting
+            case .fade(let entering, let exiting), .fadeCarrying(_, _, let entering, let exiting):
+                half == .entered ? entering : exiting
             case .move(_, _, let length): length
             }
         }
@@ -2260,7 +2273,8 @@ package actor NuxieMachineEdge {
     /// phase write releases its mount: a row arriving beneath the top one
     /// cuts, is written idle and is put to sleep before the step begins, and
     /// the arriving row is written entering, which chooses its step. A
-    /// `move` names the session's `other` as the row it leaves. The page
+    /// `move` names the session's `other` as the row it leaves, and so does
+    /// the step a fade that carries plays at once before it. The page
     /// then holds writes and owes a step, whose round mounts the rows, the
     /// arriving one at the start of its step; the step begins once that
     /// round has run ([`watch`]).
@@ -2275,14 +2289,20 @@ package actor NuxieMachineEdge {
               let held = await writePhase(.entering, of: top, now: now, &delivery),
               let played = await chosenStep(of: top, held: held, now: now, &delivery) else { return }
         let engine: RowStep.Engine
-        if case .move(let other, let name, _) = played {
+        var carriesAtOnce: RowStep.Engine?
+        switch played {
+        case .move(let other, let name, _):
             guard let otherKey = await rowKey(of: other, now: now, &delivery) else { return }
             engine = .between(outgoing: other, outgoingKey: otherKey, incoming: top, incomingKey: key, name: name)
-        } else {
+        case .fadeCarrying(let other, let name, _, _):
+            guard let otherKey = await rowKey(of: other, now: now, &delivery) else { return }
+            engine = .row(top, key: key)
+            carriesAtOnce = .between(outgoing: other, outgoingKey: otherKey, incoming: top, incomingKey: key, name: name)
+        case .cut, .fade:
             engine = .row(top, key: key)
         }
-        let step = RowStep(waitsOn: top, half: .entered, played: played, engine: engine, beneath: arrivingBeneath,
-                           sleepers: [beneath], leaving: leaving, begun: false, deadline: now)
+        let step = RowStep(waitsOn: top, half: .entered, played: played, engine: engine, carriesAtOnce: carriesAtOnce,
+                           beneath: arrivingBeneath, sleepers: [beneath], leaving: leaving, begun: false, deadline: now)
         changeScreen(page) { screen in
             screen.rows = rows
             screen.step = step
@@ -2295,8 +2315,11 @@ package actor NuxieMachineEdge {
     /// that the engine refuses the key, which is not mounted yet, so the
     /// page's next step runs the round and this is asked again after it.
     /// The rows that arrived beneath the arriving one are put to sleep
-    /// first. A cut ends in the same batch; a fade or a move waits on its
-    /// half from here. A begin the engine refuses is shown as a cut.
+    /// first. A fade that carries first carries at once ([`carryAtOnce`]).
+    /// A move the engine accepts is said to have begun for the arriving row
+    /// ([`said(began:now:_:)`]) before anything else. A cut ends in the same
+    /// batch; a fade or a move waits on its half from here. A begin the
+    /// engine refuses is shown as a cut, and nothing is said to have begun.
     private func mounted(_ step: RowStep, in page: NuxieMachineShown, player: NuxieNativeRuntime, now: Int64,
                          _ delivery: inout Delivery) async {
         let mounting: Bool
@@ -2314,14 +2337,19 @@ package actor NuxieMachineEdge {
                       await sleep(row, true, key: key, list: list, player: player, &delivery) else { return }
             }
         }
-        switch await begin(step, player: player, &delivery) {
+        if let carry = step.carriesAtOnce {
+            guard await carryAtOnce(carry, of: step.waitsOn, player: player, now: now, &delivery) else { return }
+        }
+        switch await begin(step.engine, of: step.waitsOn, player: player, &delivery) {
         case .failed:
             return
         case .refused:
             await shownAsCut(step, in: page, player: player, now: now, &delivery)
             return
         case .began:
-            break
+            if case .between = step.engine {
+                guard await said(began: step.waitsOn, now: now, &delivery) else { return }
+            }
         }
         guard step.waits else {
             await finish(step, in: page, watchdog: false, player: player, now: now, &delivery)
@@ -2340,9 +2368,12 @@ package actor NuxieMachineEdge {
     /// one on top, and `destination` is shown again. The destination is
     /// woken and the top row's phase written to exiting, which chooses its
     /// step: a cut or a fade begins a row step on the destination, and a
-    /// `move` a step between the top row and the session's `other`. A cut
-    /// makes the same calls in one batch, its step ended as soon as it has
-    /// begun. A begin the engine refuses is shown as a cut.
+    /// `move` a step between the top row and the session's `other`, said to
+    /// have begun for the top row once the engine accepts it. A fade that
+    /// carries first carries at once ([`carryAtOnce`]), then fades on the
+    /// destination. A cut makes the same calls in one batch, its step ended
+    /// as soon as it has begun. A begin the engine refuses is shown as a
+    /// cut, and nothing is said to have begun.
     private func back(from top: NuxieMachineShown, to destination: NuxieMachineShown,
                       leaving: [NuxieMachineShown], in page: NuxieMachineShown, rows: [NuxieMachinePresented],
                       player: NuxieNativeRuntime, now: Int64, _ delivery: inout Delivery) async {
@@ -2352,27 +2383,40 @@ package actor NuxieMachineEdge {
               let held = await writePhase(.exiting, of: top, now: now, &delivery),
               let played = await chosenStep(of: top, held: held, now: now, &delivery) else { return }
         let engine: RowStep.Engine
-        if case .move(let other, let name, _) = played {
+        var carriesAtOnce: RowStep.Engine?
+        switch played {
+        case .move(let other, let name, _):
             guard let topKey = await rowKey(of: top, now: now, &delivery),
                   let otherKey = await rowKey(of: other, now: now, &delivery) else { return }
             engine = .between(outgoing: top, outgoingKey: topKey, incoming: other, incomingKey: otherKey, name: name)
-        } else {
+        case .fadeCarrying(let other, let name, _, _):
+            guard let topKey = await rowKey(of: top, now: now, &delivery),
+                  let otherKey = await rowKey(of: other, now: now, &delivery) else { return }
+            engine = .row(destination, key: key)
+            carriesAtOnce = .between(outgoing: top, outgoingKey: topKey, incoming: other, incomingKey: otherKey,
+                                     name: name)
+        case .cut, .fade:
             engine = .row(destination, key: key)
         }
-        var step = RowStep(waitsOn: top, half: .exited, played: played, engine: engine, beneath: [], sleepers: [],
-                           leaving: leaving, begun: true, deadline: now)
+        var step = RowStep(waitsOn: top, half: .exited, played: played, engine: engine, carriesAtOnce: carriesAtOnce,
+                           beneath: [], sleepers: [], leaving: leaving, begun: true, deadline: now)
         changeScreen(page) { screen in
             screen.rows = rows
             screen.undrawn = true
         }
-        switch await begin(step, player: player, &delivery) {
+        if let carry = step.carriesAtOnce {
+            guard await carryAtOnce(carry, of: top, player: player, now: now, &delivery) else { return }
+        }
+        switch await begin(step.engine, of: top, player: player, &delivery) {
         case .failed:
             return
         case .refused:
             await shownAsCut(step, in: page, player: player, now: now, &delivery)
             return
         case .began:
-            break
+            if case .between = step.engine {
+                guard await said(began: top, now: now, &delivery) else { return }
+            }
         }
         guard step.waits else {
             await finish(step, in: page, watchdog: false, player: player, now: now, &delivery)
@@ -2414,7 +2458,7 @@ package actor NuxieMachineEdge {
         if step.waits, step.half == .entered {
             guard await writePhase(.idle, of: step.waitsOn, now: now, &delivery) != nil else { return }
         }
-        guard await end(step, watchdog: watchdog, player: player, &delivery),
+        guard await end(step.engine, of: step.waitsOn, watchdog: watchdog, player: player, &delivery),
               await putAway(step, player: player, now: now, &delivery) else { return }
         changeScreen(page) { $0.undrawn = true }
     }
@@ -2547,12 +2591,14 @@ package actor NuxieMachineEdge {
         case failed
     }
 
-    /// Begin the engine's call for `step`: a row step, or a step between
-    /// two rows. Only the engine's invalid-argument status is a refusal; a
-    /// closed player, a missing handle or any other failure stops the edge.
-    private func begin(_ step: RowStep, player: NuxieNativeRuntime, _ delivery: inout Delivery) async -> Begin {
+    /// Begin the engine's call `engine` of the step of `row`: a row step, or
+    /// a step between two rows. Only the engine's invalid-argument status is
+    /// a refusal; a closed player, a missing handle or any other failure
+    /// stops the edge.
+    private func begin(_ engine: RowStep.Engine, of row: NuxieMachineShown, player: NuxieNativeRuntime,
+                       _ delivery: inout Delivery) async -> Begin {
         do {
-            switch step.engine {
+            switch engine {
             case .row(_, let key):
                 try await player.stepBeginRow(incomingKey: key)
             case .between(_, let outgoingKey, _, let incomingKey, let name):
@@ -2562,10 +2608,10 @@ package actor NuxieMachineEdge {
             return .refused
         } catch {
             fail(NuxieMachineEdgeFault(code: "engine.row-step",
-                detail: "begin the step of row \(step.waitsOn.instance): \(error)"), &delivery)
+                detail: "begin the step of row \(row.instance): \(error)"), &delivery)
             return .failed
         }
-        switch step.engine {
+        switch engine {
         case .row(let row, _):
             log.append(.rowStepBegan(row))
         case .between(let outgoing, _, let incoming, _, _):
@@ -2574,12 +2620,13 @@ package actor NuxieMachineEdge {
         return .began
     }
 
-    /// End the engine's call `step` began, with the same keys and name.
-    /// False, with the edge stopped, when the engine refuses it.
-    private func end(_ step: RowStep, watchdog: Bool, player: NuxieNativeRuntime,
-                     _ delivery: inout Delivery) async -> Bool {
+    /// End the engine's call `engine` of the step of `row`, with the keys
+    /// and name it began with. False, with the edge stopped, when the engine
+    /// refuses it.
+    private func end(_ engine: RowStep.Engine, of row: NuxieMachineShown, watchdog: Bool,
+                     player: NuxieNativeRuntime, _ delivery: inout Delivery) async -> Bool {
         do {
-            switch step.engine {
+            switch engine {
             case .row(_, let key):
                 try await player.stepEndRow(incomingKey: key)
             case .between(_, let outgoingKey, _, let incomingKey, let name):
@@ -2587,16 +2634,57 @@ package actor NuxieMachineEdge {
             }
         } catch {
             fail(NuxieMachineEdgeFault(code: "engine.row-step",
-                detail: "end the step of row \(step.waitsOn.instance): \(error)"), &delivery)
+                detail: "end the step of row \(row.instance): \(error)"), &delivery)
             return false
         }
-        switch step.engine {
+        switch engine {
         case .row(let row, _):
             log.append(.rowStepEnded(row, watchdog: watchdog))
         case .between(let outgoing, _, let incoming, _, _):
             log.append(.rowStepBetweenEnded(from: outgoing, to: incoming, watchdog: watchdog))
         }
         return true
+    }
+
+    /// Tell the session the step between two rows of `row` began, right
+    /// after the engine accepted its begin (`nux_machine.h`, ROWS INSIDE A
+    /// PAGE): the arriving row forward, the leaving row back. The call
+    /// delivers, so its rows are applied after it is logged; the rows of
+    /// the player's step before it were applied when that step ran. False,
+    /// with the edge stopped, when the session refuses it or its rows end in
+    /// a fault.
+    private func said(began row: NuxieMachineShown, now: Int64, _ delivery: inout Delivery) async -> Bool {
+        let rows: [NuxieMachineRow]
+        do {
+            rows = try session.rowBegun(row, now: now)
+        } catch {
+            await refused(error, doing: "that the step of row \(row.instance) began", now: now, &delivery)
+            return false
+        }
+        log.append(.rowBegun(row))
+        await apply(rows, now: now, &delivery)
+        return fault == nil
+    }
+
+    /// The step between two rows, `between`, of a fade that carries
+    /// (`fadeCarrying`), played in one go before the fade's own begin, with
+    /// no round of the page between: begun, said to have begun for `row`
+    /// and ended, so what it carries lands with no motion (`nux_machine.h`,
+    /// ROWS INSIDE A PAGE). A begin the engine refuses carries nothing and is
+    /// not said to have begun: the fade plays as it would have. False, with
+    /// the edge stopped, when a call fails.
+    private func carryAtOnce(_ between: RowStep.Engine, of row: NuxieMachineShown, player: NuxieNativeRuntime,
+                             now: Int64, _ delivery: inout Delivery) async -> Bool {
+        switch await begin(between, of: row, player: player, &delivery) {
+        case .failed:
+            return false
+        case .refused:
+            return true
+        case .began:
+            break
+        }
+        guard await said(began: row, now: now, &delivery) else { return false }
+        return await end(between, of: row, watchdog: false, player: player, &delivery)
     }
 
     /// Put `row`, mounted by `key` in the page's list `list`, to sleep, or
