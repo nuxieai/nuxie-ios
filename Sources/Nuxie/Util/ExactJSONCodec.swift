@@ -6,9 +6,15 @@ import CoreFoundation
 /// NSDictionary retains NSString's ordinal identity; our Codable containers
 /// keep that identity until an ExactJSONObject takes ownership of the fields.
 enum ExactJSONCodec {
-    static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
-        try StrictJSONDuplicateKeyValidator.validate(data, ordinalKeys: true)
-        return try JSONReader(value: JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])).decode(type)
+    /// With `isolating`, decoders see the positions of that root key's array
+    /// elements that repeat a key (see `StrictJSONDuplicateKeyValidator`)
+    /// under this user-info key, as a `Set<Int>`.
+    static let isolatedDuplicateElements = CodingUserInfoKey(rawValue: "nuxie.exactJSON.isolatedDuplicateElements")!
+
+    static func decode<T: Decodable>(_ type: T.Type, from data: Data, isolating rootKey: String? = nil) throws -> T {
+        let isolated = try StrictJSONDuplicateKeyValidator.validate(data, ordinalKeys: true, isolating: rootKey)
+        return try JSONReader(value: JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]),
+                              userInfo: rootKey == nil ? [:] : [isolatedDuplicateElements: isolated]).decode(type)
     }
     static func encode<T: Encodable>(_ value: T) throws -> Data {
         let node = JSONNode()
@@ -54,7 +60,7 @@ enum ExactJSONCodec {
 private struct JSONReader: Decoder, SingleValueDecodingContainer {
     let value: Any
     var codingPath: [CodingKey] = []
-    var userInfo: [CodingUserInfoKey: Any] { [:] }
+    var userInfo: [CodingUserInfoKey: Any] = [:]
     func container<Key: CodingKey>(keyedBy: Key.Type) throws -> KeyedDecodingContainer<Key> {
         guard let object = value as? NSDictionary else { throw mismatch([String: Any].self) }
         return KeyedDecodingContainer(JSONKeyedReader<Key>(reader: self, object: object))
@@ -123,7 +129,7 @@ private struct JSONReader: Decoder, SingleValueDecodingContainer {
         return result
     }
     func decode<T: Decodable>(_ type: T.Type) throws -> T { try T(from: self) }
-    func child(_ value: Any, key: CodingKey) -> Self { .init(value: value, codingPath: codingPath + [key]) }
+    func child(_ value: Any, key: CodingKey) -> Self { .init(value: value, codingPath: codingPath + [key], userInfo: userInfo) }
 }
 
 private struct JSONKeyedReader<Key: CodingKey>: KeyedDecodingContainerProtocol {

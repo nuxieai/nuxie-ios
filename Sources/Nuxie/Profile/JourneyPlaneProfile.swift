@@ -79,13 +79,15 @@ struct JourneyPlaneProfile {
 
     static func decode(_ data: Data) throws -> Self {
         guard data.count <= JourneyReleaseLimits.profileBytes else { throw invalid }
-        try StrictJSONDuplicateKeyValidator.validate(data, ordinalKeys: true)
+        // A repeated key inside the `nuxExperiences` value drops only the
+        // entry that holds it; repeated keys anywhere else refuse the profile.
+        try StrictJSONDuplicateKeyValidator.validate(data, ordinalKeys: true, isolating: nuxExperiencesKey)
         // `nuxExperiences` is the one optional root key. Its value is read
         // leniently by `NuxPublication.decodeEach`, so the Experience path
         // never depends on Nux being well formed. Any other key is refused.
         let rootValue = try record(JSONSerialization.jsonObject(with: data))
         let root = try exact(rootValue, Set(["schemaVersion", "status", "delivery", "features", "facts", "armedLegs", "releases"])
-            .union(rootValue["nuxExperiences"] == nil ? [] : ["nuxExperiences"]))
+            .union(rootValue[nuxExperiencesKey] == nil ? [] : [nuxExperiencesKey]))
         guard root["schemaVersion"] as? String == "nuxie.journey-plane-profile.v2", root["status"] as? String == "ok" else { throw invalid }
         let facts = try exact(root["facts"], ["properties", "memberships", "assignments"])
         for (key, value) in try entries(facts["properties"]) {
@@ -134,7 +136,7 @@ struct JourneyPlaneProfile {
             _ = try exact(envelope["signature"], ["version", "algorithm", "keyId", "signatureBase64"])
             guard envelope["mediaType"] as? String == JourneyReleaseDescriptor.mediaType else { throw invalid }
         }
-        let profile = try ExactJSONCodec.decode(Self.self, from: data)
+        let profile = try ExactJSONCodec.decode(Self.self, from: data, isolating: nuxExperiencesKey)
         guard profile.armedLegs.count <= 1024, profile.releases.count <= 1024 else { throw invalid }
         for base in [profile.delivery.renderBaseUrl, profile.delivery.assetBaseUrl] {
             guard let url = URLComponents(string: base), url.url != nil,
@@ -164,6 +166,7 @@ struct JourneyPlaneProfile {
     }
 
     private static var invalid: JourneyReleaseAuthenticationError { .invalidDescriptor }
+    private static var nuxExperiencesKey: String { CodingKeys.nuxExperiences.stringValue }
     private static func validateConversion(_ value: Any) throws {
         let object = try record(value)
         _ = try exact(object, Set(["startedAt", "revision"])
@@ -234,7 +237,10 @@ extension JourneyPlaneProfile: Codable, Sendable {
         facts = try container.decode(JourneyFactTable.self, forKey: .facts)
         armedLegs = try container.decode([ArmedJourney].self, forKey: .armedLegs)
         releases = try container.decode([JourneyReleaseProfileEntry].self, forKey: .releases)
-        nuxExperiences = NuxPublication.decodeEach(container, forKey: .nuxExperiences)
+        nuxExperiences = NuxPublication.decodeEach(
+            container, forKey: .nuxExperiences,
+            repeatingKeys: decoder.userInfo[ExactJSONCodec.isolatedDuplicateElements] as? Set<Int> ?? []
+        )
     }
 
     /// The disk cache and the catalog's re-check both re-encode the profile,
