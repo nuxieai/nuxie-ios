@@ -18,12 +18,17 @@ import NuxieRuntime
 /// The oracle for the order of the calls is the header's (`nux_machine.h`,
 /// ROWS INSIDE A PAGE): a move forward writes the arriving row's phase to
 /// entering, steps the page until it holds no writes, begins a step between
-/// `other`, the row beneath, and the arriving row, waits until the row says
+/// `other`, the row beneath, and the arriving row, says right after the begin
+/// is accepted that the arriving row's step began, waits until the row says
 /// it has entered or its watchdog runs out at the step's length and 250
 /// milliseconds, writes it idle, ends the step and puts the row beneath to
 /// sleep; a move back wakes the row beneath, writes the leaving row's phase
-/// to exiting, begins a step between the leaving row and `other`, waits for
-/// the row to say it has exited, ends the step and says the row has left.
+/// to exiting, begins a step between the leaving row and `other`, says the
+/// leaving row's step began, waits for the row to say it has exited, ends
+/// the step and says the row has left. A begin the engine refuses is said
+/// to have begun for no row (`nux_machine_scene_row_begun`). Nothing in
+/// move-stack is `transferable`, so saying a step began carries nothing and
+/// gives no rows; the edge logs it all the same.
 /// The step's name and `other` are the session's: the log names `other` as
 /// the step's first row, and the name is never spelled here.
 ///
@@ -38,15 +43,16 @@ final class MoveStackEdgeTests: XCTestCase {
     private static let confirmedHeading = "You're all set"
 
     /// A move forward and back, call by call. The tap's own frame writes
-    /// Checkout's phase and begins the step between Plans and Checkout, so
-    /// the frame drawn after it is the start of the step; it plays across
-    /// frames and ends when Checkout says it has entered, and only
-    /// Checkout is then read. Back wakes Plans, writes Checkout's phase to
-    /// exiting and begins the step from Checkout to Plans; once Checkout has
-    /// exited the step ends and Checkout is told left, and Plans is read
-    /// again.
+    /// Checkout's phase, begins the step between Plans and Checkout and says
+    /// Checkout's step began, so the frame drawn after it is the start of
+    /// the step; it plays across frames and ends when Checkout says it has
+    /// entered, and only Checkout is then read. Back wakes Plans, writes
+    /// Checkout's phase to exiting, begins the step from Checkout to Plans
+    /// and says Checkout's step began; once Checkout has exited the step
+    /// ends and Checkout is told left, and Plans is read again.
     ///
-    /// Oracle: the header's move forward and move back.
+    /// Oracle: the header's move forward and move back, which say the step
+    /// began right after each accepted begin.
     func testAMoveArrivesAndLeavesInTheHeadersOrder() async throws {
         let run = try Fades(folder: "move-stack")
         do {
@@ -61,7 +67,7 @@ final class MoveStackEdgeTests: XCTestCase {
             XCTAssertEqual(stack.last?.page, plans, "the move row is not drawn in the cover's page")
             var since = await run.rowCalls(since: written)
             XCTAssertEqual(since, [.rowPhase(checkout, .entering, held: true),
-                                   .rowStepBetweenBegan(from: plans, to: checkout)],
+                                   .rowStepBetweenBegan(from: plans, to: checkout), .rowBegun(checkout)],
                            "the tap's frame did not begin the move")
             XCTAssertTrue(tapped.stepping.contains(plans))
             let forward = try await run.untilStill(plans)
@@ -69,7 +75,7 @@ final class MoveStackEdgeTests: XCTestCase {
             since = await run.rowCalls(since: written)
             XCTAssertEqual(since, [
                 .rowPhase(checkout, .entering, held: true), .rowStepBetweenBegan(from: plans, to: checkout),
-                .rowPhase(checkout, .idle, held: true),
+                .rowBegun(checkout), .rowPhase(checkout, .idle, held: true),
                 .rowStepBetweenEnded(from: plans, to: checkout, watchdog: false),
                 .rowAsleep(plans, true),
             ])
@@ -83,14 +89,14 @@ final class MoveStackEdgeTests: XCTestCase {
             XCTAssertEqual(after.map(\.route), ["plans"], "a leaving row is still shown")
             since = await run.rowCalls(since: written)
             XCTAssertEqual(since, [.rowAsleep(plans, false), .rowPhase(checkout, .exiting, held: true),
-                                   .rowStepBetweenBegan(from: checkout, to: plans)],
+                                   .rowStepBetweenBegan(from: checkout, to: plans), .rowBegun(checkout)],
                            "the tap's frame did not begin the way back")
             let back = try await run.untilStill(plans)
             XCTAssertGreaterThan(back, 2, "the move did not play across frames")
             since = await run.rowCalls(since: written)
             XCTAssertEqual(since, [
                 .rowAsleep(plans, false), .rowPhase(checkout, .exiting, held: true),
-                .rowStepBetweenBegan(from: checkout, to: plans),
+                .rowStepBetweenBegan(from: checkout, to: plans), .rowBegun(checkout),
                 .rowStepBetweenEnded(from: checkout, to: plans, watchdog: false), .rowLeft(checkout),
             ])
             let returned = try await run.read(plans, name: "move-plans-again")
@@ -197,10 +203,11 @@ final class MoveStackEdgeTests: XCTestCase {
                 let forward: [NuxieMachineEdgeEntry] = reducedFirst
                     ? [.rowStepBegan(checkout), .rowPhase(checkout, .idle, held: true),
                        .rowStepEnded(checkout, watchdog: false)]
-                    : [.rowStepBetweenBegan(from: plans, to: checkout), .rowPhase(checkout, .idle, held: true),
+                    : [.rowStepBetweenBegan(from: plans, to: checkout), .rowBegun(checkout),
+                       .rowPhase(checkout, .idle, held: true),
                        .rowStepBetweenEnded(from: plans, to: checkout, watchdog: false)]
                 let back: [NuxieMachineEdgeEntry] = reducedFirst
-                    ? [.rowStepBetweenBegan(from: checkout, to: plans),
+                    ? [.rowStepBetweenBegan(from: checkout, to: plans), .rowBegun(checkout),
                        .rowStepBetweenEnded(from: checkout, to: plans, watchdog: false)]
                     : [.rowStepBegan(plans), .rowStepEnded(plans, watchdog: false)]
                 XCTAssertEqual(since, [.rowPhase(checkout, .entering, held: true)] + forward
@@ -261,11 +268,13 @@ final class MoveStackEdgeTests: XCTestCase {
     /// idle at once and Checkout put to sleep, with no end call, and Code is
     /// read whole; back, Checkout is woken, Code written exiting and told
     /// left at once, and Checkout is read again. No frame plays a step, and
-    /// nothing is a fault.
+    /// nothing is a fault. Neither way is said to have begun.
     ///
-    /// Oracle: the header's order for a refused begin; the engine refuses a
-    /// flight whose box is empty at take-off, which Code's promo line,
-    /// `height=applied` with `applied` 0, is (`pages.nux`).
+    /// Oracle: the header's order for a refused begin, and
+    /// `nux_machine_scene_row_begun`, which a refused begin does not call;
+    /// the engine refuses a flight whose box is empty at take-off, which
+    /// Code's promo line, `height=applied` with `applied` 0, is
+    /// (`pages.nux`).
     func testARefusedBeginIsShownAsACutAndThePageGoesOn() async throws {
         let run = try Fades(folder: "move-stack")
         do {
@@ -281,6 +290,7 @@ final class MoveStackEdgeTests: XCTestCase {
             var since = await run.rowCalls(since: written)
             XCTAssertEqual(since, [.rowPhase(code, .entering, held: true), .rowStepRefused(code),
                                    .rowPhase(code, .idle, held: true), .rowAsleep(checkout, true)])
+            XCTAssertFalse(since.contains(.rowBegun(code)), "a refused begin was said to have begun: \(since)")
             XCTAssertFalse(forward.stepping.contains(plans), "a step plays after the refused begin")
             let shown = try await run.read(plans, name: "refused-code")
             XCTAssertTrue(shown.contains(Self.codeHeading), "Code is not read whole at once: \(shown)")
@@ -291,6 +301,7 @@ final class MoveStackEdgeTests: XCTestCase {
             since = await run.rowCalls(since: written)
             XCTAssertEqual(since, [.rowAsleep(checkout, false), .rowPhase(code, .exiting, held: true),
                                    .rowStepRefused(code), .rowLeft(code)])
+            XCTAssertFalse(since.contains(.rowBegun(code)), "a refused begin was said to have begun: \(since)")
             XCTAssertFalse(back.stepping.contains(plans), "a step plays after the refused begin")
             let stack = await run.edge.stack
             XCTAssertEqual(stack.map(\.route), ["plans", "checkout"])
@@ -330,12 +341,12 @@ final class MoveStackEdgeTests: XCTestCase {
             let confirmed = try await run.top()
             var since = await run.rowCalls(since: written)
             XCTAssertEqual(since, [.rowPhase(confirmed, .entering, held: true),
-                                   .rowStepBetweenBegan(from: checkout, to: confirmed)])
+                                   .rowStepBetweenBegan(from: checkout, to: confirmed), .rowBegun(confirmed)])
             _ = try await run.untilStill(plans)
             since = await run.rowCalls(since: written)
             XCTAssertEqual(since, [
                 .rowPhase(confirmed, .entering, held: true), .rowStepBetweenBegan(from: checkout, to: confirmed),
-                .rowPhase(confirmed, .idle, held: true),
+                .rowBegun(confirmed), .rowPhase(confirmed, .idle, held: true),
                 .rowStepBetweenEnded(from: checkout, to: confirmed, watchdog: false),
                 .rowAsleep(checkout, true), .rowLeft(checkout),
             ])
@@ -417,7 +428,7 @@ final class MoveStackEdgeTests: XCTestCase {
             var since = await run.rowCalls(since: written)
             XCTAssertEqual(since, [
                 .rowPhase(checkout, .idle, held: false), .rowPhase(code, .entering, held: true),
-                .rowAsleep(checkout, true), .rowStepBetweenBegan(from: plans, to: code),
+                .rowAsleep(checkout, true), .rowStepBetweenBegan(from: plans, to: code), .rowBegun(code),
             ], "the middle row was not asleep before the step began")
             XCTAssertTrue(tapped.stepping.contains(plans))
             let during = try await run.look(plans, name: "two-arriving", framed: false)
@@ -427,7 +438,7 @@ final class MoveStackEdgeTests: XCTestCase {
             since = await run.rowCalls(since: written)
             XCTAssertEqual(since, [
                 .rowPhase(checkout, .idle, held: false), .rowPhase(code, .entering, held: true),
-                .rowAsleep(checkout, true), .rowStepBetweenBegan(from: plans, to: code),
+                .rowAsleep(checkout, true), .rowStepBetweenBegan(from: plans, to: code), .rowBegun(code),
                 .rowPhase(code, .idle, held: true), .rowStepBetweenEnded(from: plans, to: code, watchdog: false),
                 .rowAsleep(plans, true),
             ])

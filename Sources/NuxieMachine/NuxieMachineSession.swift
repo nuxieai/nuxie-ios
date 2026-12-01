@@ -531,7 +531,9 @@ package final class NuxieMachineSession {
     /// environment's Reduce Motion among what it reads; the host only plays
     /// what it is told. A `move` step's other row carries the same `journey`
     /// as `shown`, and its name is copied at once, since the session lends it
-    /// only until the next call.
+    /// only until the next call. A fade that fills `other` and `name`
+    /// carries (`fadeCarrying`); one that leaves `other` 0 and `name` empty
+    /// is the plain fade.
     package func rowStep(for shown: NuxieMachineShown) throws -> NuxieMachineRowStep {
         var out = NuxMachineRowStep()
         out.struct_size = UInt32(MemoryLayout<NuxMachineRowStep>.size)
@@ -539,6 +541,10 @@ package final class NuxieMachineSession {
         switch out.style {
         case NuxieMachineStatus.rowStepCut:
             return .cut
+        case NuxieMachineStatus.rowStepFade where out.other != 0 || out.name.ptr != nil:
+            return .fadeCarrying(other: NuxieMachineShown(journey: shown.journey, instance: out.other),
+                                 name: NuxieMachineStrings.copy(out.name) ?? "",
+                                 enteringMilliseconds: Int64(out.entering_ms), exitingMilliseconds: Int64(out.exiting_ms))
         case NuxieMachineStatus.rowStepFade:
             return .fade(enteringMilliseconds: Int64(out.entering_ms), exitingMilliseconds: Int64(out.exiting_ms))
         case NuxieMachineStatus.rowStepMove:
@@ -547,6 +553,19 @@ package final class NuxieMachineSession {
         default:
             throw NuxieMachineError.unknownAnswer(out.style)
         }
+    }
+
+    /// Say the step of the row of the presentation `shown` has begun, at
+    /// `now`: called right after the engine accepted the begin of a step
+    /// between two rows, naming the arriving row going forward and the
+    /// leaving row on Back, and never after a refused begin. Each living
+    /// instance the step carries takes its state and its fields' text to the
+    /// use it went into. It delivers: the rows it gives replace the
+    /// session's, none when the step carries nothing, so the rows of the
+    /// call before it are read first. A carry that ends the session throws
+    /// `faulted` with its rows (`nux_machine.h`, `nux_machine_scene_row_begun`).
+    package func rowBegun(_ shown: NuxieMachineShown, now: Int64) throws -> [NuxieMachineRow] {
+        try delivered(nux_machine_scene_row_begun(handle, shown.journey, shown.instance, now))
     }
 
     /// Say the row of the presentation `shown`, popped from a page still
@@ -852,6 +871,13 @@ package enum NuxieMachineRowStep: Equatable, Sendable {
     case cut
     /// The plain fade, on a row step, each half as long as given.
     case fade(enteringMilliseconds: Int64, exitingMilliseconds: Int64)
+    /// The plain fade of a step that carries, chosen with Reduce Motion on:
+    /// first the step `name` between the row and `other`, begun, said to
+    /// have begun ([`NuxieMachineSession.rowBegun(_:now:)`]) and ended at
+    /// once, so what it carries lands with no motion; then the fade, each
+    /// half as long as given. `other` is the row a `move` step would name.
+    case fadeCarrying(other: NuxieMachineShown, name: String, enteringMilliseconds: Int64,
+                      exitingMilliseconds: Int64)
     /// A named step between the row and `other`, another row of its page:
     /// the row beneath as it arrives, the row it returns to as it leaves.
     /// What the two components name with the same `id` flies from one to

@@ -779,7 +779,7 @@ final class Fades {
     static func names(_ entry: NuxieMachineEdgeEntry) -> UInt64? {
         switch entry {
         case .rowPhase(let row, _, _), .rowStepBegan(let row), .rowStepEnded(let row, _),
-             .rowAsleep(let row, _), .rowLeft(let row), .rowStepRefused(let row),
+             .rowAsleep(let row, _), .rowLeft(let row), .rowStepRefused(let row), .rowBegun(let row),
              .rowStepBetweenBegan(_, let row), .rowStepBetweenEnded(_, let row, _):
             return row.instance
         default:
@@ -789,7 +789,7 @@ final class Fades {
 
     static func isRowCall(_ entry: NuxieMachineEdgeEntry) -> Bool {
         switch entry {
-        case .rowPhase, .rowStepBegan, .rowStepEnded, .rowAsleep, .rowLeft, .rowStepBetweenBegan,
+        case .rowPhase, .rowStepBegan, .rowStepEnded, .rowAsleep, .rowLeft, .rowStepBetweenBegan, .rowBegun,
              .rowStepBetweenEnded, .rowStepRefused:
             return true
         default: return false
