@@ -72,11 +72,18 @@ struct NuxPublication: Codable, Equatable, Sendable {
     /// this never throws. An absent key gives no entries. A value that is not
     /// a list gives no entries and is logged. Each entry this SDK cannot read
     /// (an unknown schema, a missing, mistyped or unknown field, an
-    /// environment other than `test` or `live`, a malformed hash or size) is
-    /// dropped alone and logged; the entries around it are kept in order.
+    /// environment other than `test` or `live`, a malformed hash or size, or
+    /// a repeated key) is dropped alone and logged; the entries around it are
+    /// kept in order.
+    ///
+    /// `repeatingKeys` holds the positions of entries in which some object
+    /// repeats a key, as `StrictJSONDuplicateKeyValidator` found them in the
+    /// received bytes. A parsed object keeps only one of the repeated values,
+    /// so these entries are dropped whatever they parse to.
     static func decodeEach<Key: CodingKey>(
         _ container: KeyedDecodingContainer<Key>,
-        forKey key: Key
+        forKey key: Key,
+        repeatingKeys: Set<Int> = []
     ) -> [NuxPublication] {
         guard container.contains(key) else { return [] }
         let entries: [Entry]
@@ -87,6 +94,10 @@ struct NuxPublication: Codable, Equatable, Sendable {
             return []
         }
         return entries.enumerated().compactMap { index, entry in
+            if repeatingKeys.contains(index) {
+                LogWarning("Profile nuxExperiences[\(index)] dropped: an object in it repeats a key")
+                return nil
+            }
             switch entry.result {
             case .success(let publication):
                 return publication

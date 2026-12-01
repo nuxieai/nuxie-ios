@@ -28,6 +28,29 @@ final class ExactJSONCodecTests: XCTestCase {
         XCTAssertEqual(result.second, "second")
     }
 
+    func testIsolatedRootKeyRecordsRepeatedKeysPerElementAndNothingElse() throws {
+        func check(_ text: String, ordinalKeys: Bool = true) throws -> Set<Int> {
+            try StrictJSONDuplicateKeyValidator.validate(Data(text.utf8), ordinalKeys: ordinalKeys, isolating: "list")
+        }
+        for ordinalKeys in [true, false] {
+            XCTAssertEqual(try check(#"{"list":[{"a":1},{"a":1,"a":2},{"b":{"c":1,"c":1}},{"a":2}],"x":1}"#, ordinalKeys: ordinalKeys), [1, 2])
+            XCTAssertEqual(try check(#"{"list":[],"x":{"list":1}}"#, ordinalKeys: ordinalKeys), [])
+            // A repeated key in a value that is not a list cannot be pinned to an element.
+            XCTAssertEqual(try check(#"{"list":{"a":1,"a":2}}"#, ordinalKeys: ordinalKeys), [])
+            for refused in [
+                #"{"list":[],"list":[]}"#,
+                #"{"list":[],"x":1,"x":1}"#,
+                #"{"list":[],"x":{"a":1,"a":1}}"#,
+                #"{"x":{"list":[{"a":1,"a":1}]}}"#,
+                #"[{"list":[{"a":1,"a":1}]}]"#,
+                #"{"list":[{"a":1,"a":1}"#,
+            ] {
+                XCTAssertThrowsError(try check(refused, ordinalKeys: ordinalKeys), refused)
+            }
+        }
+        XCTAssertThrowsError(try StrictJSONDuplicateKeyValidator.validate(Data(#"{"list":[{"a":1,"a":2}]}"#.utf8)))
+    }
+
     func testExactNamesSurviveNestedValuesAndCanonicalOrder() throws {
         let left = Data(#"{"é":false,"e\u0301":true,"array":[{"é":1,"e\u0301":2}],"null":null}"#.utf8)
         let right = Data(#"{"null":null,"array":[{"e\u0301":2,"é":1}],"e\u0301":true,"é":false}"#.utf8)

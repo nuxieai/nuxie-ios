@@ -1,15 +1,33 @@
 import Foundation
 
 enum StrictJSONDuplicateKeyValidator {
-    static func validate(_ data: Data, ordinalKeys: Bool = false) throws {
-        var parser = Parser(bytes: Array(data), ordinalKeys: ordinalKeys)
+    /// Fails unless `data` is one JSON document in which no object repeats a key.
+    ///
+    /// `isolating` names one key of the root object whose value is checked
+    /// leniently: a repeated key anywhere inside that value does not fail the
+    /// document. When the value is an array, the positions of the elements
+    /// that hold a repeated key are returned, so the caller can drop each one
+    /// alone. Everything outside that value is checked as strictly as without
+    /// it, the root object's own keys included, so a repeated isolated key
+    /// still fails the document.
+    @discardableResult
+    static func validate(_ data: Data, ordinalKeys: Bool = false, isolating rootKey: String? = nil) throws -> Set<Int> {
+        var parser = Parser(bytes: Array(data), ordinalKeys: ordinalKeys,
+                            isolatedRootKey: rootKey.map { Array($0.utf16) })
         try parser.parseDocument()
+        return parser.isolatedDuplicates
     }
 
     private struct Parser {
         let bytes: [UInt8]
         let ordinalKeys: Bool
+        let isolatedRootKey: [UInt16]?
         var index = 0
+        /// True while parsing the isolated root key's value.
+        var lenient = false
+        /// The isolated array element being parsed, if any.
+        var isolatedElement: Int?
+        var isolatedDuplicates = Set<Int>()
 
         mutating func parseDocument() throws {
             skipWhitespace()
@@ -42,11 +60,18 @@ enum StrictJSONDuplicateKeyValidator {
                 // Legacy JSONDecoder clients cannot retain canonical variants;
                 // allow them only for consumers using the ordinal-key codec.
                 let inserted = ordinalKeys ? keys.insert(Array(key.utf16)).inserted : legacyKeys.insert(key).inserted
-                guard inserted else { throw Failure.duplicate }
+                if !inserted {
+                    guard lenient else { throw Failure.duplicate }
+                    if let isolatedElement { isolatedDuplicates.insert(isolatedElement) }
+                }
                 skipWhitespace()
                 guard consumeIf(0x3a) else { throw Failure.invalid }
                 skipWhitespace()
-                try parseValue(depth: depth + 1)
+                if depth == 0, let isolatedRootKey, Array(key.utf16) == isolatedRootKey {
+                    try parseIsolatedValue(depth: depth + 1)
+                } else {
+                    try parseValue(depth: depth + 1)
+                }
                 skipWhitespace()
                 if consumeIf(0x7d) { return }
                 guard consumeIf(0x2c) else { throw Failure.invalid }
@@ -64,6 +89,29 @@ enum StrictJSONDuplicateKeyValidator {
                 if consumeIf(0x5d) { return }
                 guard consumeIf(0x2c) else { throw Failure.invalid }
                 skipWhitespace()
+            }
+        }
+
+        /// Parses the isolated root key's value with repeated keys recorded
+        /// per array element instead of failing the document. Syntax errors
+        /// still fail it.
+        mutating func parseIsolatedValue(depth: Int) throws {
+            lenient = true
+            defer { lenient = false; isolatedElement = nil }
+            guard depth <= 128, index < bytes.count else { throw Failure.invalid }
+            guard bytes[index] == 0x5b else { return try parseValue(depth: depth) }
+            index += 1
+            skipWhitespace()
+            if consumeIf(0x5d) { return }
+            var position = 0
+            while true {
+                isolatedElement = position
+                try parseValue(depth: depth + 1)
+                skipWhitespace()
+                if consumeIf(0x5d) { return }
+                guard consumeIf(0x2c) else { throw Failure.invalid }
+                skipWhitespace()
+                position += 1
             }
         }
 

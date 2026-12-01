@@ -256,6 +256,58 @@ final class JourneyPlaneProfileTests: XCTestCase {
         }
     }
 
+    func testRepeatedKeyInsideANuxEntryDropsThatEntryAlone() throws {
+        let vectors = try nuxVectors()
+        let valid = try XCTUnwrap(vectors["valid"] as? [[String: Any]])
+        let expectedOther = try otherContent(decode(fixture()))
+        let good = try valid.map { try XCTUnwrap(String(data: JSONSerialization.data(withJSONObject: $0), encoding: .utf8)) }
+        for vector in try XCTUnwrap(vectors["repeatedKeys"] as? [[String: Any]]) {
+            let name = try XCTUnwrap(vector["name"] as? String)
+            let entry = try XCTUnwrap(vector["entry"] as? String)
+            let profile = try JourneyPlaneProfile.decode(profileBytes(nux: "[\(good[0]),\(entry),\(good[1])]"))
+            XCTAssertEqual(profile.nuxExperiences.count, 2, name)
+            for (publication, json) in zip(profile.nuxExperiences, valid) {
+                try assertPublication(publication, matches: json, name)
+            }
+            XCTAssertEqual(try otherContent(profile), expectedOther, name)
+            // Once dropped, the entry cannot come back through the cache or
+            // the catalog's re-check: both re-encode the decoded profile.
+            let cached = try JSONDecoder().decode(
+                ProfileResponse.self, from: JSONEncoder().encode(ProfileResponse(planeProfile: profile))
+            ).planeProfile
+            XCTAssertEqual(cached.nuxExperiences, profile.nuxExperiences, name)
+            XCTAssertEqual(try JourneyPlaneProfile.decode(JSONEncoder().encode(cached)).nuxExperiences,
+                           profile.nuxExperiences, name)
+        }
+    }
+
+    func testRepeatedKeyOutsideTheNuxEntriesStillRefusesTheProfile() throws {
+        let valid = try XCTUnwrap(nuxVectors()["valid"] as? [[String: Any]])
+        let list = try XCTUnwrap(String(data: JSONSerialization.data(withJSONObject: valid), encoding: .utf8))
+        let bytes = try XCTUnwrap(String(data: profileBytes(nux: list), encoding: .utf8))
+        XCTAssertNoThrow(try JourneyPlaneProfile.decode(Data(bytes.utf8)))
+        for (pair, name) in [(#""status":"ok""#, "root"), (#""opaque":false"#, "facts")] {
+            XCTAssertEqual(bytes.components(separatedBy: pair).count, 2, name)
+            let repeated = bytes.replacingOccurrences(of: pair, with: pair + "," + pair)
+            XCTAssertThrowsError(try JourneyPlaneProfile.decode(Data(repeated.utf8)), name)
+        }
+        // The root object's own keys stay strict: a second `nuxExperiences`
+        // is a repeated root key, so the profile is refused.
+        let first = try XCTUnwrap(String(data: JSONSerialization.data(withJSONObject: [valid[0]]), encoding: .utf8))
+        let second = try XCTUnwrap(String(data: JSONSerialization.data(withJSONObject: [valid[1]]), encoding: .utf8))
+        XCTAssertThrowsError(try JourneyPlaneProfile.decode(profileBytes(nux: #"\#(first),"nuxExperiences":\#(second)"#)))
+    }
+
+    /// The fixture profile's bytes with `nux` spliced in as the raw JSON text
+    /// of its `nuxExperiences` value.
+    private func profileBytes(nux: String) throws -> Data {
+        var root = try fixture()
+        root["nuxExperiences"] = "NUX-PLACEHOLDER"
+        let text = try XCTUnwrap(String(data: JSONSerialization.data(withJSONObject: root), encoding: .utf8))
+        XCTAssertEqual(text.components(separatedBy: #""NUX-PLACEHOLDER""#).count, 2)
+        return Data(text.replacingOccurrences(of: #""NUX-PLACEHOLDER""#, with: nux).utf8)
+    }
+
     private func decode(_ root: [String: Any]) throws -> JourneyPlaneProfile {
         try JourneyPlaneProfile.decode(JSONSerialization.data(withJSONObject: root))
     }
