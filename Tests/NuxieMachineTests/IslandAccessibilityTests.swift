@@ -38,7 +38,7 @@ final class IslandAccessibilityTests: XCTestCase {
             shownWindow.isHidden = false
             controller.view.setNeedsLayout()
             shownWindow.layoutIfNeeded()
-            controller.placeFields(reads)
+            controller.placeFields(reads, covered: frame.covered[shown] ?? [])
             let nameField = try XCTUnwrap(controller.field(for: name.island.box), "no field over Name")
             let mailField = try XCTUnwrap(controller.field(for: mail.island.box), "no field over Email")
 

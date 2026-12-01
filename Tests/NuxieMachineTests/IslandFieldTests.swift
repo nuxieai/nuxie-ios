@@ -410,7 +410,7 @@ final class IslandFieldTests: XCTestCase {
             Typing.type("ab", in: field)
             XCTAssertEqual(field.editsWaiting, 1)
             door.controller.placeFields([Hand.read(door.read.island, of: door.read.shown, frame: door.read.frame,
-                                                   look: door.read.look, text: "a")])
+                                                   look: door.read.look, text: "a")], covered: [])
             XCTAssertEqual(field.text, "ab")
             gate.release()
             await holding.value
@@ -1041,7 +1041,7 @@ final class FieldDoor {
             window.isHidden = false
             controller.view.setNeedsLayout()
             window.layoutIfNeeded()
-            controller.placeFields([read])
+            controller.placeFields([read], covered: frame.covered[shown] ?? [])
             let field = try XCTUnwrap(controller.field(for: read.island.box), "no field over the island")
             return FieldDoor(run: run, loop: loop, controller: controller, window: window, shown: shown,
                              read: read, field: field)
