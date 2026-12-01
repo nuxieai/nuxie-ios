@@ -27,7 +27,7 @@ struct ProfileDeliveryAuthority: Codable, Equatable, Sendable {
     var isValid: Bool {
         Self.valid(appId, maximumBytes: 256)
             && Self.valid(environment, maximumBytes: 16)
-            && (environment == "live" || environment == "test")
+            && JourneyReleaseIdentity.environments.contains(environment)
     }
 
     private static func valid(_ value: String, maximumBytes: Int) -> Bool {

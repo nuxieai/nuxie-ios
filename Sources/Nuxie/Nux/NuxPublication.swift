@@ -71,9 +71,9 @@ struct NuxPublication: Codable, Equatable, Sendable {
     /// The Experience path must never depend on Nux being well formed, so
     /// this never throws. An absent key gives no entries. A value that is not
     /// a list gives no entries and is logged. Each entry this SDK cannot read
-    /// (an unknown schema, a missing, mistyped or unknown field, a malformed
-    /// hash or size) is dropped alone and logged; the entries around it are
-    /// kept in order.
+    /// (an unknown schema, a missing, mistyped or unknown field, an
+    /// environment other than `test` or `live`, a malformed hash or size) is
+    /// dropped alone and logged; the entries around it are kept in order.
     static func decodeEach<Key: CodingKey>(
         _ container: KeyedDecodingContainer<Key>,
         forKey key: Key
@@ -120,7 +120,10 @@ struct NuxPublication: Codable, Equatable, Sendable {
         experienceVersionId = try container.decodeNonEmpty(forKey: .experienceVersionId)
         versionNumber = try container.decode(Int.self, forKey: .versionNumber)
         guard versionNumber > 0 else { throw decoder.malformed("versionNumber must be positive") }
-        environment = try container.decodeNonEmpty(forKey: .environment)
+        environment = try container.decode(String.self, forKey: .environment)
+        guard JourneyReleaseIdentity.environments.contains(environment) else {
+            throw decoder.malformed("environment must be one of \(JourneyReleaseIdentity.environments.sorted())")
+        }
         appPlatformId = try container.decodeNonEmpty(forKey: .appPlatformId)
         buildId = try container.decodeNonEmpty(forKey: .buildId)
         plan = try container.decode(File.self, forKey: .plan)
