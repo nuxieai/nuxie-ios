@@ -154,6 +154,10 @@ enum JourneyReleaseJSONValue: Codable, Equatable, Sendable {
 }
 
 struct JourneyReleaseIdentity: Codable, Equatable, Hashable, Sendable {
+    /// The delivery environments a release, a profile's delivery authority
+    /// and a Nux publication may name.
+    static let environments: Set<String> = ["test", "live"]
+
     let appId: String
     let environment: String
     let experienceId: String

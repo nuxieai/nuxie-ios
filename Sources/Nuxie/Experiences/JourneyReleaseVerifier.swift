@@ -72,7 +72,7 @@ struct JourneyReleaseVerifier: Sendable {
                   identity.publishedAtSeq >= 0,
                   identity.publishedAtSeq <= 9_007_199_254_740_991,
                   isZodOffsetDateTime(identity.publishedAt),
-                  ["test", "live"].contains(identity.environment),
+                  JourneyReleaseIdentity.environments.contains(identity.environment),
                   [
                     identity.appId,
                     identity.experienceId,
