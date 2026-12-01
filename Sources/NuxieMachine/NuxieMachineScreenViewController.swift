@@ -960,7 +960,7 @@ package final class NuxieMachineScreenViewController: UIViewController {
     /// input gone or its own row popped, and nothing is owed. The draw
     /// calls it with the frame's islands for the page
     /// ([`NuxieMachineFrame.islands`]).
-    package func placeFields(_ reads: [NuxieMachineIslandRead], covered: Set<NuxieMachineShown> = []) {
+    package func placeFields(_ reads: [NuxieMachineIslandRead], covered: Set<NuxieMachineShown>) {
         let boxes = Set(reads.map(\.island.box))
         if let focused = focusedField, focused.isFirstResponder, !boxes.contains(focused.island.box),
            let owner = fieldOwners[focused.island.box], covered.contains(owner) {

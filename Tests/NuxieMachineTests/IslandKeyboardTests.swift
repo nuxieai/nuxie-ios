@@ -82,7 +82,7 @@ final class IslandKeyboardTests: XCTestCase {
         defer { page.close() }
         let lower = Hand.read(Hand.island(9), frame: Hand.frame(world: CGAffineTransform(translationX: 20, y: 668)))
         page.controller.placeFields([Hand.read(frame: Hand.frame(world: CGAffineTransform(translationX: 20, y: 368))),
-                                     lower])
+                                     lower], covered: [])
         let second = try XCTUnwrap(page.controller.field(for: lower.island.box), "no field over island 9")
         page.keyboard(top: 500, duration: 0.25)
         IslandEdgeTests.assertTransform(page.content.transform, .identity)
@@ -114,7 +114,7 @@ final class IslandKeyboardTests: XCTestCase {
         defer { page.close() }
         page.controller.reachable = false
         XCTAssertFalse(page.field.isFirstResponder, "covered, the field kept the keyboard")
-        page.controller.placeFields([])
+        page.controller.placeFields([], covered: [])
         page.controller.reachable = true
         XCTAssertFalse(page.field.isFirstResponder)
         XCTAssertNil(Self.firstResponder(in: page.window))
@@ -415,7 +415,7 @@ final class IslandKeyboardTests: XCTestCase {
         let world = CGAffineTransform(translationX: 20, y: 120)
         let page = try KeyboardPage(world: world)
         defer { page.close() }
-        page.controller.placeFields([])
+        page.controller.placeFields([], covered: [])
         XCTAssertNil(page.controller.field(for: page.field.island.box), "the removed input's field stayed")
         page.place(world: world)
         let returned = try XCTUnwrap(page.controller.field(for: page.field.island.box), "no field once the key came back")
@@ -433,7 +433,7 @@ final class IslandKeyboardTests: XCTestCase {
         let page = try KeyboardPage(world: world)
         defer { page.close() }
         page.controller.reachable = false
-        page.controller.placeFields([])
+        page.controller.placeFields([], covered: [])
         page.place(world: world)
         page.controller.reachable = true
         let returned = try XCTUnwrap(page.controller.field(for: page.field.island.box), "no field once the key came back")
@@ -494,14 +494,14 @@ private final class KeyboardPage {
         controller.view.setNeedsLayout()
         window.layoutIfNeeded()
         let read = Hand.read(frame: Hand.frame(world: world, content: content))
-        controller.placeFields([read])
+        controller.placeFields([read], covered: [])
         field = try XCTUnwrap(controller.field(for: read.island.box), "no field over the island")
         try Typing.focus(field)
     }
 
     /// A frame places the field by `world`, its content box unchanged.
     func place(world: CGAffineTransform, content: CGRect = CGRect(x: 12, y: 12, width: 256, height: 20)) {
-        controller.placeFields([Hand.read(frame: Hand.frame(world: world, content: content))])
+        controller.placeFields([Hand.read(frame: Hand.frame(world: world, content: content))], covered: [])
     }
 
     /// UIKit tells the Screen the keyboard will end with its top at `top`,

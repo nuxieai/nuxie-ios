@@ -297,7 +297,7 @@ final class RowFieldEdgeTests: XCTestCase {
             controller.view.setNeedsLayout()
             window.layoutIfNeeded()
             let reads = try XCTUnwrap(arrived.islands[paywall], "the frame read no islands: \(arrived.islands)")
-            controller.placeFields(reads)
+            controller.placeFields(reads, covered: arrived.covered[paywall] ?? [])
             let code = try XCTUnwrap(reads.last)
             XCTAssertEqual(code.shown, promo)
             let typing = try XCTUnwrap(controller.field(for: code.island.box), "no field over the promo code")
@@ -312,7 +312,7 @@ final class RowFieldEdgeTests: XCTestCase {
             var leaving: NuxieMachineFrame?
             for _ in 0..<60 {
                 let frame = await run.frame()
-                controller.placeFields(frame.islands[paywall] ?? [])
+                controller.placeFields(frame.islands[paywall] ?? [], covered: frame.covered[paywall] ?? [])
                 if frame.islands[paywall] == nil {
                     leaving = frame
                     break
@@ -591,7 +591,7 @@ final class RowFieldEdgeTests: XCTestCase {
             controller.view.setNeedsLayout()
             window.layoutIfNeeded()
             let reads = try XCTUnwrap(opened.islands[paywall], "the frame read no islands: \(opened.islands)")
-            controller.placeFields(reads)
+            controller.placeFields(reads, covered: opened.covered[paywall] ?? [])
             let email = try XCTUnwrap(reads.first)
             let typing = try XCTUnwrap(controller.field(for: email.island.box), "no field over Email")
             focused = typing
@@ -606,7 +606,7 @@ final class RowFieldEdgeTests: XCTestCase {
             var mounting: NuxieMachineFrame?
             for _ in 0..<90 {
                 let frame = await run.frame()
-                controller.placeFields(frame.islands[paywall] ?? [])
+                controller.placeFields(frame.islands[paywall] ?? [], covered: frame.covered[paywall] ?? [])
                 if frame.stepping.contains(paywall) {
                     mounting = frame
                     break
@@ -628,7 +628,7 @@ final class RowFieldEdgeTests: XCTestCase {
             _ = try await run.untilStill(paywall)
             _ = try await run.tap("Not now", on: paywall)
             let back = try await run.untilLeft(team, in: paywall)
-            controller.placeFields(back.islands[paywall] ?? [])
+            controller.placeFields(back.islands[paywall] ?? [], covered: back.covered[paywall] ?? [])
             let returned = try XCTUnwrap(controller.field(for: email.island.box), "Email is not placed again")
             focused = returned
             XCTAssertEqual(returned.text, Self.workAddress)

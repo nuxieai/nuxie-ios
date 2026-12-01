@@ -1106,7 +1106,7 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
                                     now: Self.wallNow() + presenter.clockAhead)
         }
         let read = try XCTUnwrap(frame.islands[shown]?.first, "the frame read no islands: \(frame.islands)")
-        screen.placeFields([read])
+        screen.placeFields([read], covered: frame.covered[shown] ?? [])
         let field = try XCTUnwrap(screen.field(for: read.island.box), "no field over the input")
         XCTAssertEqual(presenter.status, NuxieMachineSheetStatus(plan: "browsing",
                                                                  record: .open(wakeAt: midnight + 18 * Self.hour)))

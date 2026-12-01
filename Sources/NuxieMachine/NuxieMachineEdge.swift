@@ -586,7 +586,7 @@ package struct NuxieMachineFrame: Equatable, Sendable {
     package init(reported: [String], keepGoing: Bool, scrolled: [NuxieMachineScrolled] = [],
                  settled: Set<NuxieMachineShown> = [],
                  islands: [NuxieMachineShown: [NuxieMachineIslandRead]] = [:],
-                 covered: [NuxieMachineShown: Set<NuxieMachineShown>] = [:],
+                 covered: [NuxieMachineShown: Set<NuxieMachineShown>],
                  stepping: Set<NuxieMachineShown> = [],
                  takenPointers: [Int32] = [], touchesForwarded: Bool = false) {
         self.reported = reported
@@ -1159,7 +1159,7 @@ package actor NuxieMachineEdge {
             let news = assetNews
             assetNews = false
             let stopped = Stepped(reported: [], keepGoing: false,
-                                  scrolled: scrolls.map { NuxieMachineScrolled($0, .refused) })
+                                  scrolled: scrolls.map { NuxieMachineScrolled($0, .refused) }, covered: [:])
             let stepped = await deliver(turn, stopped: stopped) { delivery in
                 var forwarded = Input(pointers: pointers, semanticTaps: semanticTaps, scrolls: scrolls)
                 var dropped: [NuxieMachineScrolled] = []
@@ -1792,7 +1792,7 @@ package actor NuxieMachineEdge {
         var scrolled: [NuxieMachineScrolled] = []
         var settled: Set<NuxieMachineShown> = []
         var islands: [NuxieMachineShown: [NuxieMachineIslandRead]] = [:]
-        var covered: [NuxieMachineShown: Set<NuxieMachineShown>] = [:]
+        var covered: [NuxieMachineShown: Set<NuxieMachineShown>]
         var takenPointers: [Int32] = []
         var touchesForwarded = false
     }
@@ -1808,7 +1808,7 @@ package actor NuxieMachineEdge {
     ) async -> Stepped {
         guard !screens.isEmpty else {
             return Stepped(reported: [], keepGoing: false,
-                           scrolled: input.scrolls.map { NuxieMachineScrolled($0, .refused) })
+                           scrolled: input.scrolls.map { NuxieMachineScrolled($0, .refused) }, covered: [:])
         }
         return await stepPlayers(input, on: touched, elapsedSeconds: elapsedSeconds, now: now, &delivery)
     }
@@ -1860,7 +1860,7 @@ package actor NuxieMachineEdge {
             try session.setNow(now)
         } catch {
             await refused(error, doing: "the moment \(now)", now: now, &delivery)
-            return Stepped(reported: [], keepGoing: false, scrolled: unsent)
+            return Stepped(reported: [], keepGoing: false, scrolled: unsent, covered: [:])
         }
         var reported: [String] = []
         var keepGoing = false
@@ -1921,7 +1921,7 @@ package actor NuxieMachineEdge {
                 await followRows(of: shown, now: now, &delivery)
             }
         }
-        guard fault == nil else { return Stepped(reported: [], keepGoing: false, scrolled: scrolled) }
+        guard fault == nil else { return Stepped(reported: [], keepGoing: false, scrolled: scrolled, covered: [:]) }
         var islands: [NuxieMachineShown: [NuxieMachineIslandRead]] = [:]
         var covered: [NuxieMachineShown: Set<NuxieMachineShown>] = [:]
         for (shown, player) in players where settled[shown] != nil {
@@ -1931,13 +1931,13 @@ package actor NuxieMachineEdge {
             var read: [NuxieMachineIslandRead] = []
             for member in drawn(in: shown) {
                 guard let own = await readIslands(of: member, in: shown, on: player, now: now, &delivery) else {
-                    return Stepped(reported: [], keepGoing: false, scrolled: scrolled)
+                    return Stepped(reported: [], keepGoing: false, scrolled: scrolled, covered: [:])
                 }
                 read += own
             }
             if !read.isEmpty { islands[shown] = read }
             guard let over = await coveredPresentations(in: shown, now: now, &delivery) else {
-                return Stepped(reported: [], keepGoing: false, scrolled: scrolled)
+                return Stepped(reported: [], keepGoing: false, scrolled: scrolled, covered: [:])
             }
             if !over.isEmpty { covered[shown] = over }
         }
