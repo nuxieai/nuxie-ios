@@ -56,8 +56,9 @@ package final class NuxieMachineScreenViewController: UIViewController {
     /// what covers it, and a held tap must not press a node under a sheet.
     ///
     /// Covered, the Screen's field gives up the keyboard. When the cover
-    /// goes, the field that had it takes it back, unless something else
-    /// took the focus: once the cover's transition has ended, when one is
+    /// goes, the field that had it takes it back, or the field a row inside
+    /// the page took it from, when that row left under the cover, unless
+    /// something else took the focus: once the cover's transition has ended, when one is
     /// running, since a cover over the whole screen has the Screen out of
     /// its window until then; at once otherwise.
     package var reachable = true {
@@ -218,14 +219,16 @@ package final class NuxieMachineScreenViewController: UIViewController {
     /// The faces the presentation's fields draw with, by their place in the
     /// records' assets. The loop sets them from the edge with the canvas.
     fileprivate var faces: [UInt32: NuxieMachineFace] = [:]
-    /// The field that had the keyboard when the Screen was covered, until
-    /// the cover goes ([`reachable`]).
+    /// The field that had the keyboard when the Screen was covered, or the
+    /// field a row inside the page covered whose row left while the Screen
+    /// was covered, until the cover goes ([`reachable`]).
     private weak var coveredFocus: NuxieMachineIslandField?
     /// The box of the field that had the keyboard when a row arrived over
     /// its presentation inside the page, which took every island of that
     /// presentation away, and the presentation, until a frame reads that
     /// box for that presentation again with its fields free to take the
-    /// focus ([`placeFields(_:)`]). A field whose own row left is kept here
+    /// focus, which hands the field there to the cover's way back
+    /// ([`placeFields(_:)`]). A field whose own row left is kept here
     /// too and never read again: a later push of the same route is another
     /// presentation.
     private var coveredInPage: (box: NuxieNativeSceneObject, shown: NuxieMachineShown)?
@@ -945,8 +948,12 @@ package final class NuxieMachineScreenViewController: UIViewController {
     /// of the focused field's presentation left the frame, a row came over
     /// it or it is leaving: its box is kept, and when a frame reads that box
     /// again with its fields free to take the focus, once the row over it
-    /// has left, the field there takes the keyboard back
-    /// ([`refocus(_:)`]). The draw calls it with the frame's islands for
+    /// has left, the field there takes the keyboard back as a field does
+    /// when a native cover goes ([`refocusOnceUncovered(_:)`]): at once on
+    /// a Screen in reach with no transition running, once a cover's
+    /// leaving transition has ended, and, while a cover is over the
+    /// Screen, when that cover goes ([`reachable`]). The draw calls it with
+    /// the frame's islands for
     /// the page ([`NuxieMachineFrame.islands`]).
     package func placeFields(_ reads: [NuxieMachineIslandRead]) {
         let boxes = Set(reads.map(\.island.box))
@@ -980,9 +987,13 @@ package final class NuxieMachineScreenViewController: UIViewController {
         }
         islands.place(placed)
         riseInputs.boxes = fields.mapValues { $0.convert($0.bounds, to: content) }
-        if let uncovered, reachable {
+        if let uncovered {
             coveredInPage = nil
-            refocus(uncovered)
+            if reachable {
+                refocusOnceUncovered(uncovered)
+            } else if coveredFocus == nil {
+                coveredFocus = uncovered
+            }
         }
     }
 
@@ -1049,8 +1060,11 @@ package final class NuxieMachineScreenViewController: UIViewController {
         riseInputs.focus.flatMap { fields[$0] }
     }
 
-    /// The cover went: `field` takes the keyboard back when the cover's
-    /// transition ends, if one is running, or at once. When the transition
+    /// The cover went, or the row over `field`'s presentation inside the
+    /// page has left with the Screen in reach: `field` takes the keyboard
+    /// back when the cover's transition ends, if one is running, or at
+    /// once. The one owner of when a field that lost the keyboard to
+    /// something over it takes it back. When the transition
     /// is cancelled (a swipe down let go, the sheet staying), or the Screen
     /// is covered again by then, the field waits for the cover to go.
     private func refocusOnceUncovered(_ field: NuxieMachineIslandField) {

@@ -223,6 +223,74 @@ final class IslandKeyboardTests: XCTestCase {
         XCTAssertTrue(page.field.isFirstResponder, "the field did not take the keyboard back once the sheet went")
     }
 
+    /// A row inside the page covers the field that has the keyboard: a
+    /// frame reads no island of its presentation, so the field goes and
+    /// the keyboard with it. With nothing over the Screen, the frame that
+    /// reads the box again once the row has left gives the field there the
+    /// keyboard at once.
+    @MainActor
+    func test_a_field_a_row_covered_takes_the_keyboard_back_once_the_row_has_left() throws {
+        let page = try KeyboardPage(world: CGAffineTransform(translationX: 20, y: 120))
+        defer { page.close() }
+        page.controller.placeFields([])
+        XCTAssertNil(Self.firstResponder(in: page.window), "a field kept the keyboard under the row")
+        page.place(world: CGAffineTransform(translationX: 20, y: 120))
+        let returned = try XCTUnwrap(page.controller.field(for: page.field.island.box), "no field once the row left")
+        XCTAssertTrue(returned.isFirstResponder, "the field did not take the keyboard back once the row left")
+    }
+
+    /// A row inside the page covers the field that has the keyboard, a
+    /// sheet then comes over the Screen, and the row leaves under the
+    /// sheet. The field is back in the frame, but takes no keyboard under
+    /// the sheet, nor while the sheet's leaving transition runs, even when
+    /// a frame is drawn then; it takes the keyboard when that transition
+    /// ends, as a field does whose own Screen was covered.
+    @MainActor
+    func test_a_field_whose_row_left_under_a_sheet_takes_the_keyboard_once_the_sheet_has_gone() throws {
+        let holder = TransitionHolder()
+        let world = CGAffineTransform(translationX: 20, y: 120)
+        let page = try KeyboardPage(world: world, holder: holder)
+        defer { page.close() }
+        page.controller.placeFields([])
+        page.controller.reachable = false
+        page.place(world: world)
+        let returned = try XCTUnwrap(page.controller.field(for: page.field.island.box), "no field once the row left")
+        XCTAssertFalse(returned.isFirstResponder, "the field took the keyboard under the sheet")
+
+        let leaving = FakeTransition()
+        holder.running = leaving
+        page.controller.reachable = true
+        page.place(world: world)
+        XCTAssertFalse(returned.isFirstResponder, "the field took the keyboard while the sheet was leaving")
+        leaving.end(cancelled: false)
+        holder.running = nil
+        XCTAssertTrue(returned.isFirstResponder, "the field did not take the keyboard back once the sheet went")
+    }
+
+    /// A row inside the page covers the field that has the keyboard, a
+    /// sheet comes over the Screen, and the row leaves while the sheet's
+    /// leaving transition runs: the field waits for that transition to
+    /// end before it takes the keyboard.
+    @MainActor
+    func test_a_field_whose_row_left_while_a_sheet_was_leaving_waits_for_the_sheet() throws {
+        let holder = TransitionHolder()
+        let world = CGAffineTransform(translationX: 20, y: 120)
+        let page = try KeyboardPage(world: world, holder: holder)
+        defer { page.close() }
+        page.controller.placeFields([])
+        page.controller.reachable = false
+
+        let leaving = FakeTransition()
+        holder.running = leaving
+        page.controller.reachable = true
+        page.place(world: world)
+        let returned = try XCTUnwrap(page.controller.field(for: page.field.island.box), "no field once the row left")
+        XCTAssertFalse(returned.isFirstResponder, "the field took the keyboard while the sheet was leaving")
+        leaving.end(cancelled: false)
+        holder.running = nil
+        XCTAssertTrue(returned.isFirstResponder, "the field did not take the keyboard back once the sheet went")
+    }
+
     @MainActor
     private static func firstResponder(in view: UIView) -> UIView? {
         if view.isFirstResponder { return view }
