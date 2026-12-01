@@ -1,0 +1,177 @@
+import Foundation
+
+/// One published Nux Experience as the profile lists it under
+/// `nuxExperiences`: which Experience version it is, and the stored files
+/// it runs from (the plan, the views and each asset), each named by its key
+/// under the profile's asset base URL and checked by the SHA-256 and length
+/// of its exact bytes.
+///
+/// The profile only carries these as data for now; nothing reads them yet.
+struct NuxPublication: Codable, Equatable, Sendable {
+    /// A stored file: its key under the asset base URL, and the SHA-256
+    /// (lowercase hex) and length of its exact bytes.
+    struct File: Codable, Equatable, Sendable {
+        let key: String
+        let sha256: String
+        let sizeBytes: Int
+
+        private enum CodingKeys: String, CodingKey, CaseIterable {
+            case key, sha256, sizeBytes
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.exactContainer(keyedBy: CodingKeys.self)
+            key = try container.decodeNonEmpty(forKey: .key)
+            sha256 = try container.decodeSHA256(forKey: .sha256)
+            sizeBytes = try container.decodeSize(forKey: .sizeBytes)
+        }
+    }
+
+    /// An asset the views name by `path`. `path` is the one join between
+    /// this list and the views blob's own asset list.
+    struct Asset: Codable, Equatable, Sendable {
+        let path: String
+        let kind: String
+        let key: String
+        let sha256: String
+        let sizeBytes: Int
+        let contentType: String
+
+        private enum CodingKeys: String, CodingKey, CaseIterable {
+            case path, kind, key, sha256, sizeBytes, contentType
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.exactContainer(keyedBy: CodingKeys.self)
+            path = try container.decodeNonEmpty(forKey: .path)
+            kind = try container.decodeNonEmpty(forKey: .kind)
+            key = try container.decodeNonEmpty(forKey: .key)
+            sha256 = try container.decodeSHA256(forKey: .sha256)
+            sizeBytes = try container.decodeSize(forKey: .sizeBytes)
+            contentType = try container.decodeNonEmpty(forKey: .contentType)
+        }
+    }
+
+    /// The only manifest shape this SDK reads.
+    static let supportedSchema = "nuxie.nux-publication.v1"
+
+    let schema: String
+    let experienceId: String
+    let experienceVersionId: String
+    let versionNumber: Int
+    let environment: String
+    let appPlatformId: String
+    let buildId: String
+    let plan: File
+    let views: File
+    let assets: [Asset]
+
+    /// Reads the profile's `nuxExperiences` value under `key`.
+    ///
+    /// The Experience path must never depend on Nux being well formed, so
+    /// this never throws. An absent key gives no entries. A value that is not
+    /// a list gives no entries and is logged. Each entry this SDK cannot read
+    /// (an unknown schema, a missing, mistyped or unknown field, a malformed
+    /// hash or size) is dropped alone and logged; the entries around it are
+    /// kept in order.
+    static func decodeEach<Key: CodingKey>(
+        _ container: KeyedDecodingContainer<Key>,
+        forKey key: Key
+    ) -> [NuxPublication] {
+        guard container.contains(key) else { return [] }
+        let entries: [Entry]
+        do {
+            entries = try container.decode([Entry].self, forKey: key)
+        } catch {
+            LogWarning("Profile nuxExperiences is not a list; no Nux Experience is read from this profile: \(error)")
+            return []
+        }
+        return entries.enumerated().compactMap { index, entry in
+            switch entry.result {
+            case .success(let publication):
+                return publication
+            case .failure(let error):
+                LogWarning("Profile nuxExperiences[\(index)] dropped: \(error)")
+                return nil
+            }
+        }
+    }
+
+    /// Holds one list element's outcome so a bad element never fails the list.
+    private struct Entry: Decodable {
+        let result: Result<NuxPublication, Error>
+        init(from decoder: Decoder) {
+            result = Result { try NuxPublication(from: decoder) }
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey, CaseIterable {
+        case schema, experienceId, experienceVersionId, versionNumber, environment
+        case appPlatformId, buildId, plan, views, assets
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.exactContainer(keyedBy: CodingKeys.self)
+        schema = try container.decode(String.self, forKey: .schema)
+        guard schema == Self.supportedSchema else {
+            throw decoder.malformed("Unknown Nux publication schema")
+        }
+        experienceId = try container.decodeNonEmpty(forKey: .experienceId)
+        experienceVersionId = try container.decodeNonEmpty(forKey: .experienceVersionId)
+        versionNumber = try container.decode(Int.self, forKey: .versionNumber)
+        guard versionNumber > 0 else { throw decoder.malformed("versionNumber must be positive") }
+        environment = try container.decodeNonEmpty(forKey: .environment)
+        appPlatformId = try container.decodeNonEmpty(forKey: .appPlatformId)
+        buildId = try container.decodeNonEmpty(forKey: .buildId)
+        plan = try container.decode(File.self, forKey: .plan)
+        views = try container.decode(File.self, forKey: .views)
+        assets = try container.decode([Asset].self, forKey: .assets)
+    }
+}
+
+private extension Decoder {
+    /// A keyed container over an object whose keys are exactly `Key`'s cases.
+    func exactContainer<Key: CodingKey & CaseIterable>(
+        keyedBy type: Key.Type
+    ) throws -> KeyedDecodingContainer<Key> {
+        let present = try container(keyedBy: ExactJSONCodingKey.self).allKeys.map(\.stringValue)
+        let expected = Key.allCases.map(\.stringValue)
+        guard present.count == expected.count, Set(present) == Set(expected) else {
+            throw malformed("Expected exactly the keys \(expected.sorted())")
+        }
+        return try container(keyedBy: type)
+    }
+
+    func malformed(_ description: String) -> DecodingError {
+        .dataCorrupted(.init(codingPath: codingPath, debugDescription: description))
+    }
+}
+
+private extension KeyedDecodingContainer {
+    func decodeNonEmpty(forKey key: Key) throws -> String {
+        let value = try decode(String.self, forKey: key)
+        guard !value.isEmpty else { throw malformed(key, "must not be empty") }
+        return value
+    }
+
+    func decodeSHA256(forKey key: Key) throws -> String {
+        let value = try decode(String.self, forKey: key)
+        guard value.utf8.count == 64,
+              value.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+            throw malformed(key, "must be 64 lowercase hex digits")
+        }
+        return value
+    }
+
+    func decodeSize(forKey key: Key) throws -> Int {
+        let value = try decode(Int.self, forKey: key)
+        guard (0...9_007_199_254_740_991).contains(value) else {
+            throw malformed(key, "must be a whole number of bytes")
+        }
+        return value
+    }
+
+    private func malformed(_ key: Key, _ description: String) -> DecodingError {
+        .dataCorruptedError(forKey: key, in: self, debugDescription: description)
+    }
+}

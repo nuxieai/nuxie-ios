@@ -78,6 +78,13 @@ admits the snapshot atomically for one app, environment, and identity. A
 previously authenticated snapshot remains the offline execution authority
 without an age cutoff while refresh is unavailable.
 
+The profile may also carry an optional `nuxExperiences` list of published Nux
+Experience manifests (`nuxie.nux-publication.v1`). The SDK keeps them as data
+and does not run them yet. They are never part of the whole-profile check: an
+entry the SDK cannot read is dropped alone and logged, and a value that is not
+a list reads as an empty list. Any other unknown root key still refuses the
+profile.
+
 Committed events may start eligible Journeys from their authored entry
 conditions. Each run pins its authenticated release and durable journal. A
 Journey executes local conditions, timers, controls, effects, presentation,
