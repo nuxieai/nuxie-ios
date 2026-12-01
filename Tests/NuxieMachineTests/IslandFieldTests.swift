@@ -218,7 +218,7 @@ final class IslandFieldTests: XCTestCase {
     ///
     /// The rows are nuxie-dev's shared vectors, the nux-plan crate's
     /// tests/vectors/lengths.tsv at
-    /// fc5c55667331968716d382752bc840ed6589e3b7 (blob
+    /// be66f27b5b32ed9eb56c55431f5b062b3b6971f8 (blob
     /// 929a68676576e5fac177e7db21d56bef011e1e44), copied as written: a text,
     /// a field's limit, what the field keeps of the text typed into it, and
     /// the text's length in UTF-16 code units.

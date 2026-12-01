@@ -6,7 +6,7 @@
     "experience": "tally",
     "version": 1
   },
-  "parentCommit": "fc5c55667331968716d382752bc840ed6589e3b7",
+  "parentCommit": "be66f27b5b32ed9eb56c55431f5b062b3b6971f8",
   "files": {
     "counter.nux": {
       "sha256": "4102769fdc71aaf0a71d9b1bfac55ec79c4281aedfb568320f6f9a1624eafdf4",
