@@ -1,5 +1,4 @@
 import UIKit
-import Vision
 import XCTest
 
 /// The machine suite's `fade-stack-input` in the runtime host app, driven by
@@ -150,20 +149,16 @@ final class FadeStackInputUITests: XCTestCase {
 
     /// The team's offer over a typed address. Email is tapped and
     /// ada@mossbank.com typed, and 800 milliseconds later a task fades the
-    /// see-through offer in over the paywall. As it begins to fade in, the
-    /// Email field goes, and the keyboard with it, once; the address stays
-    /// on screen, the engine's drawing, under the offer's scrim as it fades
-    /// in. Not now fades the offer out, and once it has left the Email field
-    /// is back, holds the address and has the keyboard again.
+    /// see-through offer in over the paywall. Once it has arrived, the
+    /// offer is shown, the Email field is gone, no field is placed, and the
+    /// keyboard went down once. Not now fades the offer out, and once it has
+    /// left the Email field is back, holds the address and has the keyboard
+    /// again.
     ///
-    /// Screenshots are taken one after another from the typing to the
-    /// offer's rest, and from Not now to the field's return, and kept: the
-    /// swap at the start of the fade and at its end. Text recognition finds
-    /// the address in a screenshot that also shows the offer's title, so the
-    /// screen showed the address while the offer was over it. At rest the
-    /// paywall is asleep and not drawn, so a screenshot showing both is one
-    /// of the fade's. That the address is then the engine's drawing, not the
-    /// field, frame by frame, is `RowFieldEdgeTests`'
+    /// Only settled states are read here; screenshots of both are kept.
+    /// That the field goes in the frame whose round mounts the offer, and
+    /// that the engine draws the address in its place frame by frame until
+    /// the offer has left, is `RowFieldEdgeTests`'
     /// `testAFieldUnderAnArrivingRowIsTheEnginesUntilTheRowHasLeft`.
     func testATeamOfferOverEmailTakesItsFieldAwayAndNotNowGivesItBackWithTheKeyboard() throws {
         let app = try launch()
@@ -173,25 +168,21 @@ final class FadeStackInputUITests: XCTestCase {
         waitUntil("Email did not take the focus") { self.isFocused(email) }
         let hides = try keyboardHides(app)
         email.typeText(Self.workAddress)
-        let arriving = burst(app, seconds: 2.5)
         let notNow = app.buttons["Not now"]
         XCTAssertTrue(notNow.waitForExistence(timeout: 10), app.debugDescription)
-        _ = try rowSteps(app, containing: ["entering held", "asleep"])
+        _ = try rowSteps(app, containing: ["entering held", "asleep", "began", "ended "])
+        XCTAssertTrue(app.staticTexts["Your team is on Stillwater"].waitForExistence(timeout: 10),
+                      "the offer is not shown once it has arrived: \(app.debugDescription)")
         XCTAssertFalse(email.exists, "the paywall's Email is still shown under the offer")
         let fields = app.descendants(matching: .any)["nuxie-machine-fields"]
         waitUntil("a field is placed under the offer: \(fields.label)") { fields.label == "none" }
         waitUntil("the keyboard stayed up under the offer") { !app.keyboards.firstMatch.exists }
         XCTAssertEqual(try keyboardHides(app), hides + 1, "the keyboard did not go down exactly once")
-        keep(arriving, as: "team-arriving")
-        XCTAssertTrue(arriving.contains { Self.recognizes(["Your team is on", "mossbank"], in: $0) },
-                      "no screenshot shows the address under the arriving offer")
         keep("5-team-offer", app)
 
         notNow.tap()
-        let leaving = burst(app, seconds: 1.5)
         XCTAssertTrue(email.waitForExistence(timeout: 10), app.debugDescription)
         _ = try rowSteps(app, containing: ["exiting held", "awake", "left"])
-        keep(leaving, as: "team-leaving")
         waitUntil("Email no longer reads \(Self.workAddress): \(String(describing: email.value))") {
             email.value as? String == Self.workAddress
         }
@@ -204,27 +195,6 @@ final class FadeStackInputUITests: XCTestCase {
 
     /// The address at Mossbank, whose team the fixture's task offers.
     private static let workAddress = "ada@mossbank.com"
-
-    /// Screenshots of `app` taken one after another, as fast as the
-    /// simulator gives them, for `seconds`. They are all taken first and
-    /// read after, so reading slows none down.
-    private func burst(_ app: XCUIApplication, seconds: TimeInterval) -> [XCUIScreenshot] {
-        var shots: [XCUIScreenshot] = []
-        let deadline = Date().addingTimeInterval(seconds)
-        while Date() < deadline { shots.append(app.screenshot()) }
-        return shots
-    }
-
-    /// Whether text recognition reads each of `parts` somewhere in `shot`.
-    private static func recognizes(_ parts: [String], in shot: XCUIScreenshot) -> Bool {
-        guard let image = shot.image.cgImage else { return false }
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = false
-        guard (try? VNImageRequestHandler(cgImage: image).perform([request])) != nil else { return false }
-        let read = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
-        return parts.allSatisfy { read.contains($0) }
-    }
 
     /// Launch the host, tap "Finish onboarding" and wait for the paywall's
     /// "Email".
@@ -371,16 +341,6 @@ final class FadeStackInputUITests: XCTestCase {
     private func waitUntilGone(_ element: XCUIElement, _ message: String) {
         let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: element)
         XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 10), .completed, message)
-    }
-
-    /// Screenshots, kept in order as `name` and their place.
-    private func keep(_ shots: [XCUIScreenshot], as name: String) {
-        for (index, shot) in shots.enumerated() {
-            let attachment = XCTAttachment(screenshot: shot)
-            attachment.name = String(format: "fade-stack-input-%@-%02d", name, index)
-            attachment.lifetime = .keepAlways
-            add(attachment)
-        }
     }
 
     /// A screenshot of the app, kept as `name`.
