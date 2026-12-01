@@ -1,0 +1,34 @@
+test "the plans arrive over the welcome, checkout over the plans, and back returns to the plans"
+  event onboarding_completed
+  expect route welcome
+  tap "start"
+  expect route plans
+  expect has "progress"
+  expect has "family"
+  tap "continue"
+  expect route checkout
+  expect has "progress"
+  expect has "family"
+  tap "back"
+  expect route plans
+
+test "starting the trial puts the confirmation in checkout's place, with the family on it"
+  event onboarding_completed
+  tap "start"
+  tap "continue"
+  tap "trial"
+  expect route confirmed
+  expect has "family"
+  tap "done"
+  expect route none
+  expect ended
+
+test "a promo code page over checkout goes back to checkout"
+  event onboarding_completed
+  tap "start"
+  tap "continue"
+  tap "promo"
+  expect route code
+  expect has "family"
+  tap "apply"
+  expect route checkout
