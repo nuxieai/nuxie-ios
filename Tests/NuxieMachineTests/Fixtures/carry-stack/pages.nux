@@ -1,0 +1,112 @@
+// The bar's track is 327 points wide, and each page fills a third more
+// of it: 109 on plans, 218 on checkout, 327 once confirmed.
+component Progress transferable
+  props
+    fill: number
+
+  view
+    column width=327 height=6 border-radius=3 background-color=#2f3a3e
+      box id="fill" width=fill height=6 border-radius=3 background-color=#e0b45c
+
+// The family on the plan: who is on it, and its name once the person
+// chooses to give one.
+component Family transferable
+  state people = 2
+  state naming = false
+  state family_name = ""
+
+  action add
+    people = people + 1
+
+  action start_naming
+    naming = true
+
+  action rename(text: string)
+    family_name = text
+
+  view
+    column padding=20 gap=10 border-radius=16 background-color=#2f6f5e
+      text "Family plan" color=#eef3f1 font-size=22
+      text `${people} people` color=#d5e6df font-size=17 id="people"
+      if naming
+        input id="name" value=family_name change=rename label="Family name" placeholder="The Smiths" width=100% height=44 padding=12 color=#eef3f1 background-color=#232c30
+      else
+        button padding=12 background-color=#232c30 press=start_naming id="naming"
+          text "Name your family" color=#eef3f1 font-size=16
+      button padding=12 background-color=#eef3f1 press=add id="add"
+        text "Add a person" color=#0d1214 font-size=16
+
+component Welcome
+  props
+    next: action
+
+  view
+    column height=100% padding="calc(env(safe-area-inset-top) + 24) 24 24" gap=16 background-color=#0d1214
+      text "Stillwater for families" color=#eef3f1 font-size=34 id="title"
+      text "One subscription for everyone at home, each with their own sessions." color=#b4c2bd font-size=16
+      button padding=14 background-color=#eef3f1 press=next id="start"
+        text "See family plans" color=#0d1214 font-size=16
+
+component Plans
+  props
+    next: action
+
+  view
+    column height=100% padding="calc(env(safe-area-inset-top) + 24) 24 24" gap=16 background-color=#0d1214
+      Progress(fill=109) id="progress"
+      text "Choose your family plan" color=#eef3f1 font-size=28
+      Family id="family"
+      text "Up to six people share one subscription." color=#b4c2bd font-size=16
+      button padding=14 background-color=#eef3f1 press=next id="continue"
+        text "Continue" color=#0d1214 font-size=16
+
+component Checkout
+  props
+    start: action
+    code: action
+    back: action
+
+  view
+    column height=100% padding="calc(env(safe-area-inset-top) + 24) 24 24" gap=16 background-color=#0d1214
+      Progress(fill=218) id="progress"
+      text "Review your plan" color=#eef3f1 font-size=28
+      text "$99.99 a year after your free week. Due today: $0.00" color=#d5e6df font-size=16
+      text "No promo code added" color=#b4c2bd font-size=15 id="discount"
+      Family id="family"
+      button padding=14 background-color=#eef3f1 press=start id="trial"
+        text "Start free trial" color=#0d1214 font-size=16
+      button padding=14 background-color=#232c30 press=code id="promo"
+        text "Add a promo code" color=#eef3f1 font-size=16
+      button padding=14 background-color=#232c30 press=back id="back"
+        text "Back" color=#eef3f1 font-size=16
+
+// The promo line Checkout and Code both name is collapsed to no height
+// here while `applied` is 0, so the engine refuses to begin the step
+// between the two at take-off, both ways, and the step carries nothing.
+component Code
+  props
+    apply: action
+
+  state applied = 0
+
+  view
+    column height=100% padding="calc(env(safe-area-inset-top) + 24) 24 24" gap=16 background-color=#0d1214
+      text "A code for your family plan" color=#eef3f1 font-size=28
+      text "Codes come with gift cards and partner offers." color=#b4c2bd font-size=16
+      text "Promo applied" color=#8fb8a8 font-size=15 id="discount" height=applied
+      Family id="family"
+      button padding=14 background-color=#eef3f1 press=apply id="apply"
+        text "Apply" color=#0d1214 font-size=16
+
+component Confirmed
+  props
+    done: action
+
+  view
+    column height=100% padding="calc(env(safe-area-inset-top) + 24) 24 24" gap=16 background-color=#0d1214
+      Progress(fill=327) id="progress"
+      text "You're all set" color=#eef3f1 font-size=28
+      text "Everyone you add gets an invite to join." color=#b4c2bd font-size=16
+      Family id="family"
+      button padding=14 background-color=#eef3f1 press=done id="done"
+        text "Start listening" color=#0d1214 font-size=16
