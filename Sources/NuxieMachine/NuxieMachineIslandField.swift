@@ -168,23 +168,19 @@ package final class NuxieMachineIslandField: UITextField, UITextFieldDelegate {
     package private(set) var presentationFocus: NuxieMachineFieldFocus = .open
 
     /// The field takes the focus only while its presentation's fields may
-    /// ([`presentationFocus`]): never while a step plays inside its page,
-    /// nor once its row is leaving. Every way it takes the focus reads
-    /// this: a focusing tap ([`focus(at:)`]), the keyboard coming back once
-    /// a cover goes, the screen reader's activation.
+    /// ([`presentationFocus`]): never while a step plays inside its page.
+    /// Every way it takes the focus reads this: a focusing tap
+    /// ([`focus(at:)`]), the keyboard coming back once a cover goes or a
+    /// row over its page has left, the screen reader's activation. Once a
+    /// row covers its presentation or its row leaves, the field is gone.
     override package var canBecomeFirstResponder: Bool {
         presentationFocus == .open && super.canBecomeFirstResponder
     }
 
     /// Take what a frame read of whether the field's presentation's fields
-    /// may hold the focus. When they may hold none, the row leaving, the
-    /// field gives the focus up if it has it, and the keyboard goes, on
-    /// this frame: the first of the leaving. Ending the editing commits any
-    /// marked text, and that commit is an edit like any other, for a row
-    /// that takes none, so the edge drops it ([`NuxieMachineEdge.control`]).
+    /// may hold the focus.
     package func take(_ focus: NuxieMachineFieldFocus) {
         presentationFocus = focus
-        if focus == .ended, isFirstResponder { resignFirstResponder() }
     }
 
     /// A focusing tap at `point`, in the field's space: the field takes the

@@ -36,6 +36,8 @@ final class CarryStackEdgeTests: XCTestCase {
     private static let checkoutHeading = "Review your plan"
     private static let codeHeading = "A code for your family plan"
     private static let confirmedHeading = "You're all set"
+    /// The family's name the checks type.
+    private static let typedName = "The Okafors"
 
     /// The words Family shows for `count` people.
     private static func people(_ count: Int) -> String {
@@ -156,21 +158,36 @@ final class CarryStackEdgeTests: XCTestCase {
     /// Plans back. Checkout arrives showing the count added on Plans, and
     /// Plans the one added on Checkout.
     ///
-    /// No field is typed in here: under Reduce Motion the field of the fresh
-    /// Family on the row beneath would show above the arriving page
-    /// (UNIV-7573). The fresh Family the row beneath shows during the fade
-    /// is the accepted behavior of UNIV-7593 and is not read.
+    /// The family's name is typed on Plans first. From the tap's frame, the
+    /// one whose round mounts Checkout, the field the carry brought is
+    /// Checkout's, the top of the page, and every frame of the fade reads it
+    /// alone: Plans, beneath, has no field. On Back, Checkout has no field
+    /// from the tap's frame, and Plans none while Checkout is drawn over
+    /// it, until the frame that tells Checkout it left, which reads Plans'
+    /// field with the name. The fresh Family the row beneath shows during
+    /// the fade is the accepted behavior of UNIV-7593 and is not read.
     ///
     /// Oracle: the header's Reduce Motion order for a step that carries (in
     /// one round: begin the step between the two rows as a move does, call
     /// `nux_machine_scene_row_begun`, end the step, then play the fade on a
-    /// row step); the taps counted by hand.
+    /// row step); ISLANDS and `nux_machine_scene_row_begun` (a carried
+    /// field's island is read through the use it went into while that
+    /// use's presentation is the top of its page); the taps counted by
+    /// hand, and the name typed.
     func testWithReduceMotionTheCarryLandsInOneFrameThenTheFadePlays() async throws {
         let run = try Fades(folder: "carry-stack")
         do {
             await run.edge.environment(Self.environment(reduced: true), now: run.now)
             let (page, plans) = try await toPlans(run)
             _ = try await run.tap("Add a person", on: page)
+            _ = try await run.tap("Name your family", on: page)
+            let shownField = await run.frame()
+            let field = try XCTUnwrap(shownField.islands[page]?.last { $0.shown == plans && $0.frame.visible },
+                                      "Name your family did not show the field: \(shownField.islands)")
+            let sent = await run.edge.control(.change(Self.typedName), field: field.island.field, on: plans,
+                                              now: run.advance())
+            XCTAssertEqual(sent, .delivered)
+            _ = await run.frame()
 
             var written = await run.edge.log.count
             let forward = try await run.tap("Continue", on: page)
@@ -182,7 +199,17 @@ final class CarryStackEdgeTests: XCTestCase {
                 .rowStepBegan(checkout),
             ], "the tap's frame did not carry at once and then begin the fade")
             XCTAssertTrue(forward.stepping.contains(page), "the fade did not begin in the tap's frame")
-            _ = try await run.untilStill(page)
+            XCTAssertEqual(forward.islands[page]?.map(\.shown), [checkout],
+                           "the frame that mounts Checkout does not read the carried field alone")
+            for _ in 0..<240 {
+                let frame = await run.frame()
+                XCTAssertEqual(frame.islands[page]?.map(\.shown), [checkout],
+                               "a frame of the fade does not read the carried field alone")
+                if !frame.stepping.contains(page) { break }
+            }
+            let arrived = await run.frame()
+            XCTAssertEqual(arrived.islands[page]?.map(\.text), [Self.typedName],
+                           "the name did not go with Family to Checkout")
             since = await run.rowCalls(since: written)
             XCTAssertEqual(Array(since.dropFirst(5)), [
                 .rowPhase(checkout, .idle, held: true), .rowStepEnded(checkout, watchdog: false),
@@ -193,16 +220,21 @@ final class CarryStackEdgeTests: XCTestCase {
             _ = try await run.tap("Add a person", on: page)
 
             written = await run.edge.log.count
-            _ = try await run.tap("Back", on: page)
+            let backward = try await run.tap("Back", on: page)
             since = await run.rowCalls(since: written)
             XCTAssertEqual(since, [
                 .rowAsleep(plans, false), .rowPhase(checkout, .exiting, held: true),
                 .rowStepBetweenBegan(from: checkout, to: plans), .rowBegun(checkout),
                 .rowStepBetweenEnded(from: checkout, to: plans, watchdog: false), .rowStepBegan(plans),
             ], "the tap's frame did not carry back at once and then begin the fade")
-            _ = try await run.untilStill(page)
+            XCTAssertNil(backward.islands[page], "a field is read as Checkout begins to leave")
+            let left = try await run.untilLeft(checkout, in: page)
             since = await run.rowCalls(since: written)
             XCTAssertEqual(Array(since.dropFirst(6)), [.rowStepEnded(plans, watchdog: false), .rowLeft(checkout)])
+            XCTAssertEqual(left.islands[page]?.map(\.shown), [plans],
+                           "Plans' field is not read in the frame that removes Checkout")
+            XCTAssertEqual(left.islands[page]?.map(\.text), [Self.typedName],
+                           "the name did not come back with Family to Plans")
             shown = try await run.read(page, name: "reduced-plans")
             XCTAssertTrue(shown.contains(Self.people(4)), "Plans did not get the count back: \(shown)")
             let fault = await run.edge.fault

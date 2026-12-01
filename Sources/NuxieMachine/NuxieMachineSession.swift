@@ -579,7 +579,9 @@ package final class NuxieMachineSession {
     // MARK: Islands
 
     /// How many islands the presentation `shown` has, as the session holds
-    /// them (`nux_machine.h`, ISLANDS): one per `input` it shows.
+    /// them (`nux_machine.h`, ISLANDS): one per `input` it shows while it
+    /// is the top of its native page, and none for a row not yet mounted,
+    /// a presentation beneath the top, or a row leaving.
     package func islandCount(for shown: NuxieMachineShown) throws -> Int {
         var count = 0
         try NuxieMachineError.check(nux_machine_scene_island_count(handle, shown.journey, shown.instance, &count))

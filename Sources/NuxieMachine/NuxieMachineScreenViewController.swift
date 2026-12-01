@@ -221,6 +221,17 @@ package final class NuxieMachineScreenViewController: UIViewController {
     /// The field that had the keyboard when the Screen was covered, until
     /// the cover goes ([`reachable`]).
     private weak var coveredFocus: NuxieMachineIslandField?
+    /// The box of the field that had the keyboard when a row arrived over
+    /// its presentation inside the page, which took every island of that
+    /// presentation away, and the presentation, until a frame reads that
+    /// box for that presentation again with its fields free to take the
+    /// focus ([`placeFields(_:)`]). A field whose own row left is kept here
+    /// too and never read again: a later push of the same route is another
+    /// presentation.
+    private var coveredInPage: (box: NuxieNativeSceneObject, shown: NuxieMachineShown)?
+    /// The presentation each field's island belongs to, by its box, as the
+    /// last frame read it.
+    private var fieldOwners: [NuxieNativeSceneObject: NuxieMachineShown] = [:]
     /// The Screen's lines and buttons, and its fields in their nodes'
     /// places, as the page's accessibility elements: the engine's semantic
     /// snapshot of each frame drawn, shown the way every Screen the engine
@@ -914,43 +925,65 @@ package final class NuxieMachineScreenViewController: UIViewController {
     // MARK: The islands
 
     /// Place the platform's field over each island `reads` holds, read
-    /// after the step this frame drew: those of every presentation the page
-    /// draws, bottom first, each naming its own. A field for each new
-    /// island, whose edits go to the presentation the island belongs to,
-    /// the island's look, whether its presentation's fields may hold the
-    /// focus and the Experience's text taken by each, and each placed where
-    /// the engine drew its box ([`NuxieMachineIslandsView.place(_:)`]).
-    /// One field stands for each box: a box is an object of the page's one
-    /// player, so two presentations never share one. A field whose row has
-    /// begun to leave gives up the focus on this frame
-    /// ([`NuxieMachineIslandField.take(_:)`]), so the keyboard goes as the
-    /// fade or cut begins, whatever popped the row. A field whose island
-    /// left the frame goes, and the page follows the focused field for the
-    /// keyboard ([`riseInputs`]). The draw calls it with the frame's islands
-    /// for the page ([`NuxieMachineFrame.islands`]).
+    /// after the step this frame drew: those of the page's top
+    /// presentation, the only one with islands (`nux_machine.h`, ISLANDS).
+    /// A field for each new island, whose edits go to the presentation the
+    /// island belongs to, the island's look, whether its presentation's
+    /// fields may hold the focus and the Experience's text taken by each,
+    /// and each placed where the engine drew its box
+    /// ([`NuxieMachineIslandsView.place(_:)`]). One field stands for each
+    /// box: a box is an object of the page's one player, so two
+    /// presentations never share one.
+    ///
+    /// A field whose island left the frame goes, and the page follows the
+    /// focused field for the keyboard ([`riseInputs`]). So the keyboard goes
+    /// as a row arrives over the field's presentation, in the frame whose
+    /// round mounts the row, and as the field's own row begins to leave,
+    /// whatever popped it; ending the editing commits any marked text as an
+    /// edit, which the edge hears for a presentation still shown and drops
+    /// for a row leaving ([`NuxieMachineEdge.control`]). When every island
+    /// of the focused field's presentation left the frame, a row came over
+    /// it or it is leaving: its box is kept, and when a frame reads that box
+    /// again with its fields free to take the focus, once the row over it
+    /// has left, the field there takes the keyboard back
+    /// ([`refocus(_:)`]). The draw calls it with the frame's islands for
+    /// the page ([`NuxieMachineFrame.islands`]).
     package func placeFields(_ reads: [NuxieMachineIslandRead]) {
         let boxes = Set(reads.map(\.island.box))
-        for box in Array(fields.keys) where !boxes.contains(box) { fields[box] = nil }
+        if let focused = focusedField, focused.isFirstResponder, !boxes.contains(focused.island.box),
+           let owner = fieldOwners[focused.island.box], !reads.contains(where: { $0.shown == owner }) {
+            coveredInPage = (box: focused.island.box, shown: owner)
+        }
+        for box in Array(fields.keys) where !boxes.contains(box) {
+            fields[box] = nil
+            fieldOwners[box] = nil
+        }
         islandFrames = [:]
         var placed: [(box: NuxieNativeSceneObject, field: UIView, frame: NuxieNativeIslandFrame,
                       shown: NuxieMachineShown)] = []
+        var uncovered: NuxieMachineIslandField?
         for read in reads {
             let box = read.island.box
             let field = fields[box] ?? makeField(for: read.island, of: read.shown)
             fields[box] = field
+            fieldOwners[box] = read.shown
             field.follow(read.island)
             field.apply(look: read.look, placeholder: read.placeholder, kind: read.island.kind,
                         face: faces[read.look.fontAsset]?.font)
-            // Before the write: the editing a leaving row ends commits its
-            // marked text as an edit, which the edge drops, and the field
-            // then takes the Experience's text.
             field.take(read.focus)
             field.write(read.text)
             islandFrames[box] = read.frame
             placed.append((box: box, field: field as UIView, frame: read.frame, shown: read.shown))
+            if let covered = coveredInPage, covered.box == box, covered.shown == read.shown, read.focus == .open {
+                uncovered = field
+            }
         }
         islands.place(placed)
         riseInputs.boxes = fields.mapValues { $0.convert($0.bounds, to: content) }
+        if let uncovered, reachable {
+            coveredInPage = nil
+            refocus(uncovered)
+        }
     }
 
     /// A frame carried `pointers` from this Screen to the engine, a scroll
@@ -1003,6 +1036,7 @@ package final class NuxieMachineScreenViewController: UIViewController {
     private func editing(_ began: Bool, in box: NuxieNativeSceneObject) {
         if began {
             riseInputs.focus = box
+            coveredInPage = nil
         } else if riseInputs.focus == box {
             riseInputs.focus = nil
         }
@@ -1051,8 +1085,9 @@ package final class NuxieMachineScreenViewController: UIViewController {
         return nil
     }
 
-    /// The cover went: `field` takes the keyboard back, if its island is
-    /// still in the last frame, drawn and placeable, nothing in the window
+    /// The cover went, or the row over its presentation inside the page
+    /// has left: `field` takes the keyboard back, if its island is still in
+    /// the last frame, drawn and placeable, nothing in the window
     /// has the focus, and its presentation's fields may take it
     /// ([`NuxieMachineIslandField.canBecomeFirstResponder`]).
     private func refocus(_ field: NuxieMachineIslandField) {
