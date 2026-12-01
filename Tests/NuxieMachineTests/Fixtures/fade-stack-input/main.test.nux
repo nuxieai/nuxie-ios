@@ -88,3 +88,50 @@ test "the gift cuts in over the paywall, and its own field writes who it is for"
   expect route paywall
   expect text "gift" == "Gift for Sam"
   expect text "email" == "ada@example.com"
+
+test "a moment after her work address is typed, the team's offer fades in over the paywall"
+  event onboarding_completed
+  type "email" "ada@mossbank.com"
+  expect route paywall
+  clock +800ms
+  expect route team
+  expect text "title" == "Your team is on Stillwater"
+  tap "not_now"
+  expect route paywall
+  expect text "email" == "ada@mossbank.com"
+
+test "another address brings no team offer"
+  event onboarding_completed
+  type "email" "ada@example.com"
+  clock +800ms
+  expect route paywall
+
+test "the team's offer comes once"
+  event onboarding_completed
+  type "email" "ada@mossbank.com"
+  clock +800ms
+  tap "not_now"
+  type "email" "ada@mossbank.co"
+  type "email" "ada@mossbank.com"
+  clock +800ms
+  expect route paywall
+
+test "joining the team closes its offer"
+  event onboarding_completed
+  type "email" "ada@mossbank.com"
+  clock +800ms
+  tap "join"
+  expect route paywall
+  expect state joined == true
+  expect text "invite" == "Joined your team"
+
+test "a team invite shows the promo code with the team's offer over it, in one step"
+  event onboarding_completed
+  tap "invite"
+  expect route team
+  tap "not_now"
+  expect route promo
+  type "code" "FRIEND"
+  tap "apply"
+  expect route paywall
+  expect text "promo" == "Code FRIEND applied"

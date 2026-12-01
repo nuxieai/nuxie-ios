@@ -1,4 +1,4 @@
-use Paywall, Promo, Gift from "pages"
+use Paywall, Promo, Gift, Team from "pages"
 
 event client onboarding_completed()
 
@@ -6,15 +6,19 @@ routes nav
   paywall "/paywall"
   promo "/promo"
   gift "/gift"
+  team "/team"
 
 component Checkout
   state email = ""
   state code = ""
   state applied = ""
   state recipient = ""
+  state offered = false
+  state joined = false
 
   derive promo_label = (if applied == "" then "Have a promo code?" else `Code ${applied} applied`)
   derive gift_label = (if recipient == "" then "Send as a gift" else `Gift for ${recipient}`)
+  derive invite_label = (if joined then "Joined your team" else "Join with a team invite")
 
   on onboarding_completed
     open
@@ -23,6 +27,11 @@ component Checkout
   // the promo code closes, keyboard and all.
   task season_code  when code == "SPRING" and applied != code and here
     after(800ms, apply_code)
+
+  // Ada's team at Mossbank is on Stillwater: a moment after her work
+  // address is typed, the team's offer fades in over the paywall.
+  task team_offer  when email == "ada@mossbank.com" and not offered and here
+    after(800ms, offer_team)
 
   action open
     nav = push(nav, path("paywall"))
@@ -50,6 +59,20 @@ component Checkout
   action to_gift
     nav = push(nav, path("gift"))
 
+  action offer_team
+    offered = true
+    nav = push(nav, path("team"))
+
+  // A team invite opens the promo code with the team's offer over it, in
+  // one step.
+  action to_invite
+    offered = true
+    nav = push(push(nav, path("promo")), path("team"))
+
+  action join_team
+    joined = true
+    nav = back(nav)
+
   action back_one
     nav = back(nav)
 
@@ -57,8 +80,10 @@ component Checkout
     for e in stack(nav) key=e.id
       match e.name
         case paywall
-          Paywall(email=email, promo_label=promo_label, gift_label=gift_label, change_email=rewrite_email, promo=to_promo, gift=to_gift)  presentation=cover
+          Paywall(email=email, promo_label=promo_label, gift_label=gift_label, invite_label=invite_label, change_email=rewrite_email, promo=to_promo, gift=to_gift, invite=to_invite)  presentation=cover
         case promo
           Promo(code=code, recode=recode, apply=apply_code, cancel=cancel_promo)  presentation=fade
         case gift
           Gift(recipient=recipient, rename=rename, done=back_one)  presentation=none
+        case team
+          Team(join=join_team, not_now=back_one)  presentation=fade
