@@ -557,6 +557,15 @@ package struct NuxieMachineFrame: Equatable, Sendable {
     /// clips over it, its look and its text. A password's text is here too,
     /// so nothing logs a frame's islands.
     package let islands: [NuxieMachineShown: [NuxieMachineIslandRead]]
+    /// Each native page's presentations that a row is drawn over, by the
+    /// page's bottom entry, as the frame's islands were read: every
+    /// presentation of the page beneath its top, and the top too while a
+    /// row leaving is drawn over it or a round the session holds for the
+    /// page has not yet given it its islands back (`nux_machine.h`,
+    /// ISLANDS). A covered presentation has no islands for that reason
+    /// alone; one not here that has none has no input placed. A page with
+    /// none covered is not here.
+    package let covered: [NuxieMachineShown: Set<NuxieMachineShown>]
     /// The native pages, by their bottom entries, inside which a step still
     /// plays when the frame is over. Such a page takes no input, and its
     /// Screen shows the screen reader nothing until the step ends.
@@ -577,6 +586,7 @@ package struct NuxieMachineFrame: Equatable, Sendable {
     package init(reported: [String], keepGoing: Bool, scrolled: [NuxieMachineScrolled] = [],
                  settled: Set<NuxieMachineShown> = [],
                  islands: [NuxieMachineShown: [NuxieMachineIslandRead]] = [:],
+                 covered: [NuxieMachineShown: Set<NuxieMachineShown>] = [:],
                  stepping: Set<NuxieMachineShown> = [],
                  takenPointers: [Int32] = [], touchesForwarded: Bool = false) {
         self.reported = reported
@@ -584,6 +594,7 @@ package struct NuxieMachineFrame: Equatable, Sendable {
         self.scrolled = scrolled
         self.settled = settled
         self.islands = islands
+        self.covered = covered
         self.stepping = stepping
         self.takenPointers = takenPointers
         self.touchesForwarded = touchesForwarded
@@ -1178,7 +1189,8 @@ package actor NuxieMachineEdge {
             let stepping = Set(screens.filter { $0.step != nil }.map(\.presented.shown))
             return NuxieMachineFrame(reported: stepped.reported, keepGoing: stepped.keepGoing,
                                      scrolled: stepped.scrolled, settled: stepped.settled,
-                                     islands: stepped.islands, stepping: closedScreen ? [] : stepping,
+                                     islands: stepped.islands, covered: stepped.covered,
+                                     stepping: closedScreen ? [] : stepping,
                                      takenPointers: stepped.takenPointers,
                                      touchesForwarded: stepped.touchesForwarded)
         }
@@ -1780,6 +1792,7 @@ package actor NuxieMachineEdge {
         var scrolled: [NuxieMachineScrolled] = []
         var settled: Set<NuxieMachineShown> = []
         var islands: [NuxieMachineShown: [NuxieMachineIslandRead]] = [:]
+        var covered: [NuxieMachineShown: Set<NuxieMachineShown>] = [:]
         var takenPointers: [Int32] = []
         var touchesForwarded = false
     }
@@ -1910,6 +1923,7 @@ package actor NuxieMachineEdge {
         }
         guard fault == nil else { return Stepped(reported: [], keepGoing: false, scrolled: scrolled) }
         var islands: [NuxieMachineShown: [NuxieMachineIslandRead]] = [:]
+        var covered: [NuxieMachineShown: Set<NuxieMachineShown>] = [:]
         for (shown, player) in players where settled[shown] != nil {
             // The page's islands are its top presentation's: the session
             // answers none for every other presentation the page shows, so
@@ -1922,9 +1936,13 @@ package actor NuxieMachineEdge {
                 read += own
             }
             if !read.isEmpty { islands[shown] = read }
+            guard let over = await coveredPresentations(in: shown, now: now, &delivery) else {
+                return Stepped(reported: [], keepGoing: false, scrolled: scrolled)
+            }
+            if !over.isEmpty { covered[shown] = over }
         }
         return Stepped(reported: reported, keepGoing: keepGoing, scrolled: scrolled,
-                       settled: Set(settled.filter(\.value).keys), islands: islands,
+                       settled: Set(settled.filter(\.value).keys), islands: islands, covered: covered,
                        takenPointers: taken, touchesForwarded: reached)
     }
 
@@ -1934,6 +1952,34 @@ package actor NuxieMachineEdge {
     private func drawn(in page: NuxieMachineShown) -> [NuxieMachineShown] {
         guard let screen = screens.first(where: { $0.presented.shown == page }) else { return [] }
         return [page] + screen.rows.map(\.shown)
+    }
+
+    /// The presentations of the native page `page` that a row is drawn
+    /// over, as its islands are read after the frame's rounds: the one fact
+    /// of whether a presentation has no islands because something is over
+    /// it ([`NuxieMachineFrame.covered`]). Every presentation beneath the
+    /// top, the row mounted last or the bottom entry, is covered; so is the
+    /// top while a row leaves over it, from the delivery that pops the row
+    /// until the round that removes it, and while the page still owes a
+    /// round, whose writes the session holds and whose islands it has not
+    /// yet given (`nux_machine.h`, ISLANDS). A row is in the page's rows
+    /// from its first phase write, which the frame's settling rounds mount
+    /// before the islands are read. None, with the edge stopped, when the
+    /// session cannot say whether the page holds writes.
+    private func coveredPresentations(in page: NuxieMachineShown, now: Int64,
+                                      _ delivery: inout Delivery) async -> Set<NuxieMachineShown>? {
+        guard let screen = screens.first(where: { $0.presented.shown == page }) else { return [] }
+        let members = drawn(in: page)
+        var over = Set(members.dropLast())
+        let owes: Bool
+        do {
+            owes = try screen.undrawn || holdsWrites(page)
+        } catch {
+            await refused(error, doing: "whether page \(page.instance) holds writes", now: now, &delivery)
+            return nil
+        }
+        if let top = members.last, owes || !(screen.step?.leaving.isEmpty ?? true) { over.insert(top) }
+        return over
     }
 
     /// The islands of the presentation `shown`, drawn in the native page

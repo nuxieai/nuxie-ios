@@ -195,7 +195,7 @@ package final class NuxieMachineScreenViewController: UIViewController {
     /// What the page's rise for the keyboard is worked out from
     /// ([`keyboardRise()`]). Each of its three inputs has one writer: the
     /// keyboard ([`keyboardChanged(_:)`]), the fields' boxes
-    /// ([`placeFields(_:)`]) and the focus ([`editing(_:in:)`]). Assigning
+    /// ([`placeFields(_:covered:)`]) and the focus ([`editing(_:in:)`]). Assigning
     /// it is the only thing that moves the page ([`followKeyboard(from:)`]),
     /// so no input can change without the rise being worked out again.
     private var riseInputs = RiseInputs() {
@@ -222,15 +222,15 @@ package final class NuxieMachineScreenViewController: UIViewController {
     /// The field owed the keyboard, by its box and the presentation it
     /// belongs to: the one that had it when something came over it, a
     /// native cover over the Screen ([`reachable`]) or a row inside the page
-    /// over its presentation, which takes every island of that presentation
-    /// away ([`placeFields(_:)`]). Held by identity, not by the field, since
-    /// a row over the presentation removes the field and the frame that
-    /// reads the box again makes a new one. Both covers may come and go in
-    /// any order; the claim is paid once, by one rule
-    /// ([`payOwed(transitionEnded:)`]). It lapses when a field begins
-    /// editing, and when the box leaves the frame while its presentation is
-    /// still read. A field whose own row left is owed it too and never read
-    /// again: a later push of the same route is another presentation.
+    /// over its presentation, as the edge says with the frame, which takes
+    /// every island of that presentation away ([`placeFields(_:covered:)`]).
+    /// Held by identity, not by the field, since a row over the
+    /// presentation removes the field and the frame that reads the box
+    /// again makes a new one. Both covers may come and go in any order; the
+    /// claim is paid once, by one rule ([`payOwed(transitionEnded:)`]). It
+    /// lapses when a field begins editing, and when a frame reads no island
+    /// on its box while no row is over its presentation: the input is gone,
+    /// or its own row was popped.
     private var owed: (box: NuxieNativeSceneObject, shown: NuxieMachineShown)?
     /// A cover's leaving was cancelled (a swipe down let go, the sheet
     /// staying): the claim waits for the cover to come and go again.
@@ -650,7 +650,7 @@ package final class NuxieMachineScreenViewController: UIViewController {
     /// measures the content again, forward and back. The fields are placed
     /// from every frame, a step's included.
     fileprivate func draw(_ runtime: NuxieNativeRuntime, islands reads: [NuxieMachineIslandRead],
-                          stepping: Bool) async throws -> NuxieMachineDrawn {
+                          covered: Set<NuxieMachineShown>, stepping: Bool) async throws -> NuxieMachineDrawn {
         guard let size = sized else { return .unsized }
         guard let drawable = surface.metalLayer.nextDrawable() else { return .again }
         let completion = NuxieMachineFrameCompletion()
@@ -664,7 +664,7 @@ package final class NuxieMachineScreenViewController: UIViewController {
         framesDrawn += 1
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        placeFields(reads)
+        placeFields(reads, covered: covered)
         CATransaction.commit()
         drawnAt = size
         if shell != .none, assets == .ready { reveal() }
@@ -950,19 +950,23 @@ package final class NuxieMachineScreenViewController: UIViewController {
     /// round mounts the row, and as the field's own row begins to leave,
     /// whatever popped it; ending the editing commits any marked text as an
     /// edit, which the edge hears for a presentation still shown and drops
-    /// for a row leaving ([`NuxieMachineEdge.control`]). When every island
-    /// of the focused field's presentation left the frame, a row came over
-    /// it or it is leaving, and the field is owed the keyboard ([`owed`]),
-    /// paid in the frame that reads its box again, once the row over it has
-    /// left ([`payOwed(transitionEnded:)`]). The draw calls it with the
-    /// frame's islands for the page ([`NuxieMachineFrame.islands`]).
-    package func placeFields(_ reads: [NuxieMachineIslandRead]) {
+    /// for a row leaving ([`NuxieMachineEdge.control`]). `covered` holds
+    /// the page's presentations a row is drawn over, as the edge says with
+    /// the frame ([`NuxieMachineFrame.covered`]). A focused field whose
+    /// presentation is covered is owed the keyboard ([`owed`]), paid in the
+    /// frame that reads its box again, once the row over it has left
+    /// ([`payOwed(transitionEnded:)`]). A field owed it whose box is not
+    /// read while its presentation is not covered was taken away, its
+    /// input gone or its own row popped, and nothing is owed. The draw
+    /// calls it with the frame's islands for the page
+    /// ([`NuxieMachineFrame.islands`]).
+    package func placeFields(_ reads: [NuxieMachineIslandRead], covered: Set<NuxieMachineShown> = []) {
         let boxes = Set(reads.map(\.island.box))
         if let focused = focusedField, focused.isFirstResponder, !boxes.contains(focused.island.box),
-           let owner = fieldOwners[focused.island.box], !reads.contains(where: { $0.shown == owner }) {
+           let owner = fieldOwners[focused.island.box], covered.contains(owner) {
             owed = (box: focused.island.box, shown: owner)
         }
-        if let claim = owed, !boxes.contains(claim.box), reads.contains(where: { $0.shown == claim.shown }) {
+        if let claim = owed, !boxes.contains(claim.box), !covered.contains(claim.shown) {
             owed = nil
         }
         for box in Array(fields.keys) where !boxes.contains(box) {
@@ -1061,7 +1065,7 @@ package final class NuxieMachineScreenViewController: UIViewController {
     /// again for its presentation. Called as the Screen comes back in reach
     /// ([`reachable`]), as a transition it waited for ends
     /// (`transitionEnded`), and after each frame places the fields
-    /// ([`placeFields(_:)`]).
+    /// ([`placeFields(_:covered:)`]).
     ///
     /// While a transition runs, the claim waits for it to end, a cover
     /// over the whole screen having the Screen out of its window until
@@ -1509,6 +1513,7 @@ package final class NuxieMachineScreenLoop {
                 let after = await edge.screen(for: screen.shown)
                 if let after, after === runtime {
                     let drawn = try await screen.draw(after, islands: frame.islands[screen.shown] ?? [],
+                                                      covered: frame.covered[screen.shown] ?? [],
                                                       stepping: frame.stepping.contains(screen.shown))
                     if drawn == .again { frameRequested = true }
                     if drawn == .placed, screen === touching { touchingPlaced = true }
