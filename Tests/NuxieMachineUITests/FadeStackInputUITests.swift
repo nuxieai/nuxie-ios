@@ -1,4 +1,5 @@
 import UIKit
+import Vision
 import XCTest
 
 /// The machine suite's `fade-stack-input` in the runtime host app, driven by
@@ -9,16 +10,20 @@ import XCTest
 /// fades `promo` in inside the cover's page, with its own "Promo code"
 /// field, and its "Apply code" applies what was typed and fades it out.
 /// SPRING, this season's code, applies itself 800 milliseconds after it is
-/// typed, and a task of the Experience fades the row out.
+/// typed, and a task of the Experience fades the row out. Another task
+/// fades `team`, a see-through offer, in over the paywall 800 milliseconds
+/// after ada@mossbank.com is typed in Email, and its "Not now" fades it out.
 ///
 /// Each Nux `input` is a platform text field found by its label. The
 /// oracle is the fixture as written (`Fixtures/fade-stack-input/`): the
 /// paywall's button reads "Code FRIEND applied" only once the row's own
 /// `code` holds FRIEND, and the paywall's Email is written by its own field
-/// alone. For the keyboard, the coordinator's ruling on UNIV-7550: a row
-/// that begins to leave ends typing in its fields on the first frame of
-/// its leaving, whatever popped it, so the keyboard goes as the fade
-/// begins, not once the row has left. Where the row's field sits is its box in the fixture's layout:
+/// alone. For the fields, the machine's header (`nux_machine.h`, ISLANDS):
+/// only the top presentation of a native page has platform fields, so a
+/// page's field goes as a row begins to fade in over it, and a row's field
+/// as the row begins to leave, whatever popped it; the keyboard goes with
+/// it. And the coordinator's ruling on UNIV-7573: a field whose page a row
+/// covered takes the keyboard back once the row has left. Where the row's field sits is its box in the fixture's layout:
 /// padding 120 at the top and 24 at the sides, a header 96 points tall and
 /// a gap of 12, so the box is at (24, 228), as wide as the page less 48, and
 /// 44 tall, in the page's points. Where the Screen is drawn, and at what
@@ -36,9 +41,9 @@ final class FadeStackInputUITests: XCTestCase {
     /// still reads what was typed in it. The tap on Apply code ends the
     /// typing, as a tap on a control does.
     ///
-    /// While the row fades in, the paywall's Email field stays above it
-    /// until the fade ends; what it shows then is UNIV-7573, so nothing here
-    /// reads the screen during the fade.
+    /// The paywall's Email field goes as the promo code begins to fade in,
+    /// and the engine draws what was typed in it under the row; it is back
+    /// once the row has left.
     func testARowsFieldTypesIntoItsRowAndThePagesFieldKeepsItsText() throws {
         let app = try launch()
         let email = app.textFields["Email"]
@@ -143,7 +148,83 @@ final class FadeStackInputUITests: XCTestCase {
         keep("4-season-code", app)
     }
 
+    /// The team's offer over a typed address. Email is tapped and
+    /// ada@mossbank.com typed, and 800 milliseconds later a task fades the
+    /// see-through offer in over the paywall. As it begins to fade in, the
+    /// Email field goes, and the keyboard with it, once; the address stays
+    /// on screen, the engine's drawing, under the offer's scrim as it fades
+    /// in. Not now fades the offer out, and once it has left the Email field
+    /// is back, holds the address and has the keyboard again.
+    ///
+    /// Screenshots are taken one after another from the typing to the
+    /// offer's rest, and from Not now to the field's return, and kept: the
+    /// swap at the start of the fade and at its end. Text recognition finds
+    /// the address in a screenshot that also shows the offer's title, so the
+    /// screen showed the address while the offer was over it. At rest the
+    /// paywall is asleep and not drawn, so a screenshot showing both is one
+    /// of the fade's. That the address is then the engine's drawing, not the
+    /// field, frame by frame, is `RowFieldEdgeTests`'
+    /// `testAFieldUnderAnArrivingRowIsTheEnginesUntilTheRowHasLeft`.
+    func testATeamOfferOverEmailTakesItsFieldAwayAndNotNowGivesItBackWithTheKeyboard() throws {
+        let app = try launch()
+        let email = app.textFields["Email"]
+        email.tap()
+        waitForKeyboard(app)
+        waitUntil("Email did not take the focus") { self.isFocused(email) }
+        let hides = try keyboardHides(app)
+        email.typeText(Self.workAddress)
+        let arriving = burst(app, seconds: 2.5)
+        let notNow = app.buttons["Not now"]
+        XCTAssertTrue(notNow.waitForExistence(timeout: 10), app.debugDescription)
+        _ = try rowSteps(app, containing: ["entering held", "asleep"])
+        XCTAssertFalse(email.exists, "the paywall's Email is still shown under the offer")
+        let fields = app.descendants(matching: .any)["nuxie-machine-fields"]
+        waitUntil("a field is placed under the offer: \(fields.label)") { fields.label == "none" }
+        waitUntil("the keyboard stayed up under the offer") { !app.keyboards.firstMatch.exists }
+        XCTAssertEqual(try keyboardHides(app), hides + 1, "the keyboard did not go down exactly once")
+        keep(arriving, as: "team-arriving")
+        XCTAssertTrue(arriving.contains { Self.recognizes(["Your team is on", "mossbank"], in: $0) },
+                      "no screenshot shows the address under the arriving offer")
+        keep("5-team-offer", app)
+
+        notNow.tap()
+        let leaving = burst(app, seconds: 1.5)
+        XCTAssertTrue(email.waitForExistence(timeout: 10), app.debugDescription)
+        _ = try rowSteps(app, containing: ["exiting held", "awake", "left"])
+        keep(leaving, as: "team-leaving")
+        waitUntil("Email no longer reads \(Self.workAddress): \(String(describing: email.value))") {
+            email.value as? String == Self.workAddress
+        }
+        waitUntil("Email did not take the keyboard back once the offer had left") { self.isFocused(email) }
+        XCTAssertTrue(app.keyboards.firstMatch.exists, "the keyboard did not come back")
+        keep("6-team-not-now", app)
+    }
+
     // MARK: Driving the host
+
+    /// The address at Mossbank, whose team the fixture's task offers.
+    private static let workAddress = "ada@mossbank.com"
+
+    /// Screenshots of `app` taken one after another, as fast as the
+    /// simulator gives them, for `seconds`. They are all taken first and
+    /// read after, so reading slows none down.
+    private func burst(_ app: XCUIApplication, seconds: TimeInterval) -> [XCUIScreenshot] {
+        var shots: [XCUIScreenshot] = []
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline { shots.append(app.screenshot()) }
+        return shots
+    }
+
+    /// Whether text recognition reads each of `parts` somewhere in `shot`.
+    private static func recognizes(_ parts: [String], in shot: XCUIScreenshot) -> Bool {
+        guard let image = shot.image.cgImage else { return false }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        guard (try? VNImageRequestHandler(cgImage: image).perform([request])) != nil else { return false }
+        let read = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+        return parts.allSatisfy { read.contains($0) }
+    }
 
     /// Launch the host, tap "Finish onboarding" and wait for the paywall's
     /// "Email".
@@ -290,6 +371,16 @@ final class FadeStackInputUITests: XCTestCase {
     private func waitUntilGone(_ element: XCUIElement, _ message: String) {
         let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: element)
         XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 10), .completed, message)
+    }
+
+    /// Screenshots, kept in order as `name` and their place.
+    private func keep(_ shots: [XCUIScreenshot], as name: String) {
+        for (index, shot) in shots.enumerated() {
+            let attachment = XCTAttachment(screenshot: shot)
+            attachment.name = String(format: "fade-stack-input-%@-%02d", name, index)
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
     }
 
     /// A screenshot of the app, kept as `name`.
