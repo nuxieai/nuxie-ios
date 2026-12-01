@@ -6,7 +6,7 @@
     "experience": "quietly",
     "version": 1
   },
-  "parentCommit": "fc5c55667331968716d382752bc840ed6589e3b7",
+  "parentCommit": "be66f27b5b32ed9eb56c55431f5b062b3b6971f8",
   "files": {
     "main.nux": {
       "sha256": "631060e976d53007fcbd98d21eb412184445a3bd868f3ea8d41aff8a783c0d33",
