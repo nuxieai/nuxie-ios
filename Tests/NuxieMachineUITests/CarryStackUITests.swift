@@ -138,15 +138,14 @@ final class CarryStackUITests: XCTestCase {
     /// "Family name" field. Back does the same the other way, and Plans
     /// shows the person added on Checkout and the name again.
     ///
-    /// While each fade plays, the host's list of placed fields never holds
-    /// two "Family name" fields: the row beneath, or the row leaving, has
-    /// none over the page on top. During the fade forward the row beneath
-    /// shows its fresh Family, at 2 people, which is accepted (UNIV-7593)
-    /// and not read here.
+    /// Only settled states are read here. That no frame of either fade
+    /// places a field of the row beneath, or of the row leaving, is
+    /// `CarryStackEdgeTests`' per-frame check. During the fade forward the
+    /// row beneath shows its fresh Family, at 2 people, which is accepted
+    /// (UNIV-7593) and not read here.
     ///
     /// Oracle: the header's Reduce Motion order for a step that carries;
-    /// ISLANDS (only the top presentation of a native page has platform
-    /// fields); the taps counted by hand, and the name typed.
+    /// the taps counted by hand, and the name typed.
     func testWithReduceMotionTheFamilyArrivesShowingItsCount() throws {
         let app = launch(reduceMotion: "on")
         _ = try settledLabel("nuxie-machine-environments", app, containing: ["reduced"], kept: "environments")
@@ -166,7 +165,6 @@ final class CarryStackUITests: XCTestCase {
         keep("reduce-motion-0-name", app)
 
         next.tap()
-        let forwardFields = placedFields(app, seconds: 1.5)
         let back = app.buttons["Back"]
         XCTAssertTrue(back.waitForExistence(timeout: 10), app.debugDescription)
         let steps = try rowSteps(app, containing: ["between", "begun", "ended between", "began", "asleep"])
@@ -176,7 +174,6 @@ final class CarryStackUITests: XCTestCase {
         XCTAssertFalse(steps.contains("watchdog"), "the watchdog ended a step: \(steps)")
         XCTAssertTrue(app.staticTexts["3 people"].exists, "Checkout did not arrive showing the count: \(app.debugDescription)")
         XCTAssertFalse(app.staticTexts["2 people"].exists, "a fresh Family is read: \(app.debugDescription)")
-        Self.assertOneFamilyName(forwardFields, way: "forward")
         waitUntil("Checkout's Family name does not read \(Self.typedName): \(String(describing: field.value))") {
             field.exists && field.value as? String == Self.typedName
         }
@@ -185,14 +182,12 @@ final class CarryStackUITests: XCTestCase {
         app.buttons["Add a person"].tap()
         XCTAssertTrue(app.staticTexts["4 people"].waitForExistence(timeout: 10), app.debugDescription)
         back.tap()
-        let backFields = placedFields(app, seconds: 1.5)
         XCTAssertTrue(next.waitForExistence(timeout: 10), app.debugDescription)
         let after = try rowSteps(app, containing: ["awake", "exiting held", "left"])
         let home = Way(from: way.to, to: way.from)
         XCTAssertTrue(after.contains(Self.atOnce(home, begun: way.to, fading: way.from)),
                       "the carry back did not land at once before the fade: \(after)")
         XCTAssertTrue(app.staticTexts["4 people"].exists, "Plans did not get the count back: \(app.debugDescription)")
-        Self.assertOneFamilyName(backFields, way: "back")
         waitUntil("Plans' Family name does not read \(Self.typedName): \(String(describing: field.value))") {
             field.exists && field.value as? String == Self.typedName
         }
@@ -365,30 +360,6 @@ final class CarryStackUITests: XCTestCase {
         let words = shown.label.split(separator: " ").compactMap { Double($0) }
         XCTAssertEqual(words.count, 4, "the safe area reads \(shown.label)")
         return CGFloat(try XCTUnwrap(words.first))
-    }
-
-    /// The host's list of the top segment's placed fields
-    /// (`nuxie-machine-fields`, `LABEL X Y W H` each, `; ` between, or
-    /// `none`), read as often as it can be for `seconds`, each reading
-    /// kept.
-    private func placedFields(_ app: XCUIApplication, seconds: TimeInterval) -> [String] {
-        let shown = app.descendants(matching: .any)["nuxie-machine-fields"]
-        var readings: [String] = []
-        let deadline = Date().addingTimeInterval(seconds)
-        while Date() < deadline { readings.append(shown.label) }
-        let note = XCTAttachment(string: readings.joined(separator: "\n"))
-        note.name = "placed-fields"
-        note.lifetime = .keepAlways
-        add(note)
-        return readings
-    }
-
-    /// No reading of the placed fields holds two "Family name" fields.
-    private static func assertOneFamilyName(_ readings: [String], way: String) {
-        for reading in readings {
-            let named = reading.components(separatedBy: "; ").filter { $0.hasPrefix(familyName + " ") }
-            XCTAssertLessThanOrEqual(named.count, 1, "\(way): two Family name fields were placed at once: \(reading)")
-        }
     }
 
     /// The host's list of row step calls once it holds every one of
