@@ -55,25 +55,25 @@ package final class NuxieMachineScreenViewController: UIViewController {
     /// been sent ([`dropScreenReaderRequests`]): the reader's focus is on
     /// what covers it, and a held tap must not press a node under a sheet.
     ///
-    /// Covered, the Screen's field gives up the keyboard. When the cover
-    /// goes, the field that had it takes it back, or the field a row inside
-    /// the page took it from, when that row left under the cover, unless
-    /// something else took the focus: once the cover's transition has ended, when one is
-    /// running, since a cover over the whole screen has the Screen out of
-    /// its window until then; at once otherwise.
+    /// Covered, the Screen's field gives up the keyboard and is owed it
+    /// ([`owed`]). When the cover goes, the field takes it back, unless
+    /// something else took the focus: once the cover's transition has
+    /// ended, when one is running, since a cover over the whole screen has
+    /// the Screen out of its window until then; at once otherwise
+    /// ([`payOwed(transitionEnded:)`]).
     package var reachable = true {
         didSet {
             viewIfLoaded?.accessibilityElementsHidden = !reachable
             if !reachable { dropScreenReaderRequests() }
             guard reachable != oldValue else { return }
             if !reachable {
-                if let field = focusedField {
-                    coveredFocus = field
+                owedWaitsForCover = false
+                if let field = focusedField, let shown = fieldOwners[field.island.box] {
+                    owed = (box: field.island.box, shown: shown)
                     field.resignFirstResponder()
                 }
-            } else if let field = coveredFocus {
-                coveredFocus = nil
-                refocusOnceUncovered(field)
+            } else {
+                payOwed()
             }
         }
     }
@@ -219,19 +219,25 @@ package final class NuxieMachineScreenViewController: UIViewController {
     /// The faces the presentation's fields draw with, by their place in the
     /// records' assets. The loop sets them from the edge with the canvas.
     fileprivate var faces: [UInt32: NuxieMachineFace] = [:]
-    /// The field that had the keyboard when the Screen was covered, or the
-    /// field a row inside the page covered whose row left while the Screen
-    /// was covered, until the cover goes ([`reachable`]).
-    private weak var coveredFocus: NuxieMachineIslandField?
-    /// The box of the field that had the keyboard when a row arrived over
-    /// its presentation inside the page, which took every island of that
-    /// presentation away, and the presentation, until a frame reads that
-    /// box for that presentation again with its fields free to take the
-    /// focus, which hands the field there to the cover's way back
-    /// ([`placeFields(_:)`]). A field whose own row left is kept here
-    /// too and never read again: a later push of the same route is another
-    /// presentation.
-    private var coveredInPage: (box: NuxieNativeSceneObject, shown: NuxieMachineShown)?
+    /// The field owed the keyboard, by its box and the presentation it
+    /// belongs to: the one that had it when something came over it, a
+    /// native cover over the Screen ([`reachable`]) or a row inside the page
+    /// over its presentation, which takes every island of that presentation
+    /// away ([`placeFields(_:)`]). Held by identity, not by the field, since
+    /// a row over the presentation removes the field and the frame that
+    /// reads the box again makes a new one. Both covers may come and go in
+    /// any order; the claim is paid once, by one rule
+    /// ([`payOwed(transitionEnded:)`]). It lapses when a field begins
+    /// editing, and when the box leaves the frame while its presentation is
+    /// still read. A field whose own row left is owed it too and never read
+    /// again: a later push of the same route is another presentation.
+    private var owed: (box: NuxieNativeSceneObject, shown: NuxieMachineShown)?
+    /// A cover's leaving was cancelled (a swipe down let go, the sheet
+    /// staying): the claim waits for the cover to come and go again.
+    private var owedWaitsForCover = false
+    /// The transition the claim waits for, so that one completion is asked
+    /// of it however many frames are drawn while it runs.
+    private weak var owedTransition: AnyObject?
     /// The presentation each field's island belongs to, by its box, as the
     /// last frame read it.
     private var fieldOwners: [NuxieNativeSceneObject: NuxieMachineShown] = [:]
@@ -946,20 +952,18 @@ package final class NuxieMachineScreenViewController: UIViewController {
     /// edit, which the edge hears for a presentation still shown and drops
     /// for a row leaving ([`NuxieMachineEdge.control`]). When every island
     /// of the focused field's presentation left the frame, a row came over
-    /// it or it is leaving: its box is kept, and when a frame reads that box
-    /// again with its fields free to take the focus, once the row over it
-    /// has left, the field there takes the keyboard back as a field does
-    /// when a native cover goes ([`refocusOnceUncovered(_:)`]): at once on
-    /// a Screen in reach with no transition running, once a cover's
-    /// leaving transition has ended, and, while a cover is over the
-    /// Screen, when that cover goes ([`reachable`]). The draw calls it with
-    /// the frame's islands for
-    /// the page ([`NuxieMachineFrame.islands`]).
+    /// it or it is leaving, and the field is owed the keyboard ([`owed`]),
+    /// paid in the frame that reads its box again, once the row over it has
+    /// left ([`payOwed(transitionEnded:)`]). The draw calls it with the
+    /// frame's islands for the page ([`NuxieMachineFrame.islands`]).
     package func placeFields(_ reads: [NuxieMachineIslandRead]) {
         let boxes = Set(reads.map(\.island.box))
         if let focused = focusedField, focused.isFirstResponder, !boxes.contains(focused.island.box),
            let owner = fieldOwners[focused.island.box], !reads.contains(where: { $0.shown == owner }) {
-            coveredInPage = (box: focused.island.box, shown: owner)
+            owed = (box: focused.island.box, shown: owner)
+        }
+        if let claim = owed, !boxes.contains(claim.box), reads.contains(where: { $0.shown == claim.shown }) {
+            owed = nil
         }
         for box in Array(fields.keys) where !boxes.contains(box) {
             fields[box] = nil
@@ -968,7 +972,6 @@ package final class NuxieMachineScreenViewController: UIViewController {
         islandFrames = [:]
         var placed: [(box: NuxieNativeSceneObject, field: UIView, frame: NuxieNativeIslandFrame,
                       shown: NuxieMachineShown)] = []
-        var uncovered: NuxieMachineIslandField?
         for read in reads {
             let box = read.island.box
             let field = fields[box] ?? makeField(for: read.island, of: read.shown)
@@ -981,20 +984,10 @@ package final class NuxieMachineScreenViewController: UIViewController {
             field.write(read.text)
             islandFrames[box] = read.frame
             placed.append((box: box, field: field as UIView, frame: read.frame, shown: read.shown))
-            if let covered = coveredInPage, covered.box == box, covered.shown == read.shown, read.focus == .open {
-                uncovered = field
-            }
         }
         islands.place(placed)
         riseInputs.boxes = fields.mapValues { $0.convert($0.bounds, to: content) }
-        if let uncovered {
-            coveredInPage = nil
-            if reachable {
-                refocusOnceUncovered(uncovered)
-            } else if coveredFocus == nil {
-                coveredFocus = uncovered
-            }
-        }
+        payOwed()
     }
 
     /// A frame carried `pointers` from this Screen to the engine, a scroll
@@ -1047,7 +1040,8 @@ package final class NuxieMachineScreenViewController: UIViewController {
     private func editing(_ began: Bool, in box: NuxieNativeSceneObject) {
         if began {
             riseInputs.focus = box
-            coveredInPage = nil
+            owed = nil
+            owedWaitsForCover = false
         } else if riseInputs.focus == box {
             riseInputs.focus = nil
         }
@@ -1060,29 +1054,57 @@ package final class NuxieMachineScreenViewController: UIViewController {
         riseInputs.focus.flatMap { fields[$0] }
     }
 
-    /// The cover went, or the row over `field`'s presentation inside the
-    /// page has left with the Screen in reach: `field` takes the keyboard
-    /// back when the cover's transition ends, if one is running, or at
-    /// once. The one owner of when a field that lost the keyboard to
-    /// something over it takes it back. When the transition
-    /// is cancelled (a swipe down let go, the sheet staying), or the Screen
-    /// is covered again by then, the field waits for the cover to go.
-    private func refocusOnceUncovered(_ field: NuxieMachineIslandField) {
-        guard let transition = runningTransition,
-              transition.animate(alongsideTransition: nil, completion: { [weak self, weak field] context in
-                  let cancelled = context.isCancelled
-                  MainActor.assumeIsolated {
-                      guard let self, let field else { return }
-                      if self.reachable, !cancelled {
-                          self.refocus(field)
-                      } else if self.coveredFocus == nil {
-                          self.coveredFocus = field
-                      }
-                  }
-              })
-        else {
-            refocus(field)
+    /// Pay the keyboard to the field owed it ([`owed`]), the one rule for
+    /// every order in which a native cover and a row inside the page come
+    /// over it and go: when the Screen is in reach, no transition runs for
+    /// it, what presents it or what covers it, and the field is placed
+    /// again for its presentation. Called as the Screen comes back in reach
+    /// ([`reachable`]), as a transition it waited for ends
+    /// (`transitionEnded`), and after each frame places the fields
+    /// ([`placeFields(_:)`]).
+    ///
+    /// While a transition runs, the claim waits for it to end, a cover
+    /// over the whole screen having the Screen out of its window until
+    /// then. A transition cancelled (a swipe down let go, the sheet
+    /// staying) leaves the claim waiting for the cover to come and go
+    /// again. While the field's presentation has no island, a row over it,
+    /// the claim waits for a frame that reads it. Once all that holds, the
+    /// claim is spent whether or not the field can take the keyboard then
+    /// ([`refocus(_:)`]).
+    private func payOwed(transitionEnded: Bool = false) {
+        guard let claim = owed, reachable, !owedWaitsForCover else { return }
+        if !transitionEnded, let transition = runningTransition {
+            wait(for: transition)
             return
+        }
+        guard let field = fields[claim.box], fieldOwners[claim.box] == claim.shown else { return }
+        owed = nil
+        refocus(field)
+    }
+
+    /// Ask `transition` to pay the claim when it ends, once for each
+    /// transition, or to leave it waiting for the cover when it is
+    /// cancelled ([`payOwed(transitionEnded:)`]). A transition that takes
+    /// no completion has ended.
+    private func wait(for transition: UIViewControllerTransitionCoordinator) {
+        guard owedTransition !== transition as AnyObject else { return }
+        owedTransition = transition as AnyObject
+        let waiting = transition.animate(alongsideTransition: nil, completion: { [weak self] context in
+            let cancelled = context.isCancelled
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.owedTransition = nil
+                if cancelled {
+                    // Covered again by then, the claim is paid as the cover goes.
+                    if self.owed != nil, self.reachable { self.owedWaitsForCover = true }
+                } else {
+                    self.payOwed(transitionEnded: true)
+                }
+            }
+        })
+        if !waiting {
+            owedTransition = nil
+            payOwed(transitionEnded: true)
         }
     }
 
@@ -1099,10 +1121,9 @@ package final class NuxieMachineScreenViewController: UIViewController {
         return nil
     }
 
-    /// The cover went, or the row over its presentation inside the page
-    /// has left: `field` takes the keyboard back, if its island is still in
-    /// the last frame, drawn and placeable, nothing in the window
-    /// has the focus, and its presentation's fields may take it
+    /// The field owed the keyboard takes it back, if its island is still
+    /// in the last frame, drawn and placeable, nothing in the window has
+    /// the focus, and its presentation's fields may take it
     /// ([`NuxieMachineIslandField.canBecomeFirstResponder`]).
     private func refocus(_ field: NuxieMachineIslandField) {
         let box = field.island.box

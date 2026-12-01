@@ -239,9 +239,9 @@ final class IslandKeyboardTests: XCTestCase {
         XCTAssertTrue(returned.isFirstResponder, "the field did not take the keyboard back once the row left")
     }
 
-    /// A row inside the page covers the field that has the keyboard, a
-    /// sheet then comes over the Screen, and the row leaves under the
-    /// sheet. The field is back in the frame, but takes no keyboard under
+    /// Row, sheet, row leaves, sheet leaves. A row inside the page covers
+    /// the field that has the keyboard, a sheet then comes over the
+    /// Screen, and the row leaves under the sheet. The field is back in the frame, but takes no keyboard under
     /// the sheet, nor while the sheet's leaving transition runs, even when
     /// a frame is drawn then; it takes the keyboard when that transition
     /// ends, as a field does whose own Screen was covered.
@@ -267,9 +267,10 @@ final class IslandKeyboardTests: XCTestCase {
         XCTAssertTrue(returned.isFirstResponder, "the field did not take the keyboard back once the sheet went")
     }
 
-    /// A row inside the page covers the field that has the keyboard, a
-    /// sheet comes over the Screen, and the row leaves while the sheet's
-    /// leaving transition runs: the field waits for that transition to
+    /// Row, sheet, row leaves as the sheet leaves. A row inside the page
+    /// covers the field that has the keyboard, a sheet comes over the
+    /// Screen, and the row leaves while the sheet's leaving transition
+    /// runs: the field waits for that transition to
     /// end before it takes the keyboard.
     @MainActor
     func test_a_field_whose_row_left_while_a_sheet_was_leaving_waits_for_the_sheet() throws {
@@ -289,6 +290,127 @@ final class IslandKeyboardTests: XCTestCase {
         leaving.end(cancelled: false)
         holder.running = nil
         XCTAssertTrue(returned.isFirstResponder, "the field did not take the keyboard back once the sheet went")
+    }
+
+    /// Row, sheet, sheet leaves, row leaves. A row inside the page covers
+    /// the field that has the keyboard, a sheet comes over the Screen, and
+    /// the sheet goes while the row is still there: nothing takes the
+    /// keyboard, the field's presentation having no island. The frame that
+    /// reads its box again once the row has left gives the field the
+    /// keyboard.
+    @MainActor
+    func test_a_field_a_row_covered_under_a_sheet_that_went_takes_the_keyboard_once_the_row_has_left() throws {
+        let holder = TransitionHolder()
+        let world = CGAffineTransform(translationX: 20, y: 120)
+        let page = try KeyboardPage(world: world, holder: holder)
+        defer { page.close() }
+        page.controller.placeFields([])
+        page.controller.reachable = false
+
+        let leaving = FakeTransition()
+        holder.running = leaving
+        page.controller.reachable = true
+        leaving.end(cancelled: false)
+        holder.running = nil
+        XCTAssertNil(Self.firstResponder(in: page.window), "something took the keyboard while the row was there")
+        page.place(world: world)
+        let returned = try XCTUnwrap(page.controller.field(for: page.field.island.box), "no field once the row left")
+        XCTAssertTrue(returned.isFirstResponder, "the field did not take the keyboard back once the row left")
+    }
+
+    /// Sheet, row, row leaves, sheet leaves. A sheet covers the Screen
+    /// while its field has the keyboard, then a row with a field of its own
+    /// arrives over the field's presentation under the sheet, which takes
+    /// the field away, and leaves again under the sheet. The field there
+    /// takes no keyboard under the sheet, nor while the sheet's leaving
+    /// transition runs; it takes it when that transition ends.
+    @MainActor
+    func test_a_field_a_sheet_covered_then_a_row_covered_takes_the_keyboard_once_both_have_gone() throws {
+        let holder = TransitionHolder()
+        let world = CGAffineTransform(translationX: 20, y: 120)
+        let page = try KeyboardPage(world: world, holder: holder)
+        defer { page.close() }
+        page.controller.reachable = false
+        page.controller.placeFields([Self.rowRead])
+        XCTAssertNil(page.controller.field(for: page.field.island.box), "the field stayed under the row")
+        page.place(world: world)
+        let returned = try XCTUnwrap(page.controller.field(for: page.field.island.box), "no field once the row left")
+        XCTAssertFalse(returned.isFirstResponder, "the field took the keyboard under the sheet")
+
+        let leaving = FakeTransition()
+        holder.running = leaving
+        page.controller.reachable = true
+        page.place(world: world)
+        XCTAssertFalse(returned.isFirstResponder, "the field took the keyboard while the sheet was leaving")
+        leaving.end(cancelled: false)
+        holder.running = nil
+        XCTAssertTrue(returned.isFirstResponder, "the field did not take the keyboard back once the sheet went")
+    }
+
+    /// Sheet, row, sheet leaves, row leaves. A sheet covers the Screen
+    /// while its field has the keyboard, a row with a field of its own
+    /// arrives over the field's presentation, and the sheet goes while the
+    /// row is still there: neither the row's field nor any other takes the
+    /// keyboard. The frame that reads the field's box again once the row
+    /// has left gives it the keyboard.
+    @MainActor
+    func test_a_field_a_sheet_covered_then_a_row_covered_takes_the_keyboard_once_the_row_has_left() throws {
+        let holder = TransitionHolder()
+        let world = CGAffineTransform(translationX: 20, y: 120)
+        let page = try KeyboardPage(world: world, holder: holder)
+        defer { page.close() }
+        page.controller.reachable = false
+        page.controller.placeFields([Self.rowRead])
+
+        let leaving = FakeTransition()
+        holder.running = leaving
+        page.controller.reachable = true
+        page.controller.placeFields([Self.rowRead])
+        leaving.end(cancelled: false)
+        holder.running = nil
+        page.controller.placeFields([Self.rowRead])
+        XCTAssertNil(Self.firstResponder(in: page.window), "something took the keyboard while the row was there")
+        page.place(world: world)
+        let returned = try XCTUnwrap(page.controller.field(for: page.field.island.box), "no field once the row left")
+        XCTAssertTrue(returned.isFirstResponder, "the field did not take the keyboard back once the row left")
+    }
+
+    /// Sheet, row, the sheet's leaving let go, row leaves, sheet leaves. A
+    /// sheet covers the Screen while its field has the keyboard and a row
+    /// arrives over the field's presentation; the person starts swiping
+    /// the sheet down and lets go, the sheet staying, and the row leaves
+    /// while the Screen is still in reach after the swipe. The field does
+    /// not take the keyboard under the sheet that stayed; it takes it once
+    /// the sheet goes.
+    @MainActor
+    func test_a_swipe_let_go_leaves_a_field_a_row_covered_without_the_keyboard_until_the_sheet_goes() throws {
+        let holder = TransitionHolder()
+        let world = CGAffineTransform(translationX: 20, y: 120)
+        let page = try KeyboardPage(world: world, holder: holder)
+        defer { page.close() }
+        page.controller.reachable = false
+        page.controller.placeFields([Self.rowRead])
+
+        let swipe = FakeTransition()
+        holder.running = swipe
+        page.controller.reachable = true
+        swipe.end(cancelled: true)
+        holder.running = nil
+        page.place(world: world)
+        let returned = try XCTUnwrap(page.controller.field(for: page.field.island.box), "no field once the row left")
+        XCTAssertFalse(returned.isFirstResponder, "the field under the sheet took the keyboard")
+
+        page.controller.reachable = false
+        page.controller.reachable = true
+        XCTAssertTrue(returned.isFirstResponder, "the field did not take the keyboard back once the sheet went")
+    }
+
+    /// The island of a row arriving over the page's presentation, a field
+    /// of its own on another box, lower on the page.
+    @MainActor
+    private static var rowRead: NuxieMachineIslandRead {
+        Hand.read(Hand.island(20), of: NuxieMachineShown(journey: 1, instance: 2),
+                  frame: Hand.frame(world: CGAffineTransform(translationX: 20, y: 300)))
     }
 
     @MainActor
