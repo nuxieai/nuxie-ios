@@ -1,0 +1,608 @@
+{
+  "description": "Profile nuxExperiences decoding. Each `valid` entry decodes to exactly its JSON fields. Each `dropped` entry is skipped alone and never fails the profile; entries around it are kept in order. A `nuxExperiences` value from `notLists` gives an empty list and keeps the profile.",
+  "valid": [
+    {
+      "schema": "nuxie.nux-publication.v1",
+      "experienceId": "exp_stillwater_1",
+      "experienceVersionId": "ver_stillwater_1",
+      "versionNumber": 7,
+      "environment": "production",
+      "appPlatformId": "app_platform_ios",
+      "buildId": "build_1",
+      "plan": {
+        "key": "nux/plan/sha256/d4b6f8f490075f4f83a7d7aed5b55b9bf9f32ce5443b65baa74971cce0ff1c69.bin",
+        "sha256": "d4b6f8f490075f4f83a7d7aed5b55b9bf9f32ce5443b65baa74971cce0ff1c69",
+        "sizeBytes": 18234
+      },
+      "views": {
+        "key": "nux/views/sha256/97c6413f43996e3e7d9ced44510324f77c6af9445d5d2b1a7f97a264740b4fdc.bin",
+        "sha256": "97c6413f43996e3e7d9ced44510324f77c6af9445d5d2b1a7f97a264740b4fdc",
+        "sizeBytes": 402113
+      },
+      "assets": [
+        {
+          "path": "pictures/hero.png",
+          "kind": "picture",
+          "key": "nux/assets/sha256/ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+          "sha256": "ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+          "sizeBytes": 90311,
+          "contentType": "image/png"
+        },
+        {
+          "path": "pictures/badge.webp",
+          "kind": "picture",
+          "key": "nux/assets/sha256/8805cdea2b197df5fd555dc359a7f5beed2e6d65de498ce3df3de94d78e1e262",
+          "sha256": "8805cdea2b197df5fd555dc359a7f5beed2e6d65de498ce3df3de94d78e1e262",
+          "sizeBytes": 0,
+          "contentType": "image/webp"
+        }
+      ]
+    },
+    {
+      "schema": "nuxie.nux-publication.v1",
+      "experienceId": "exp_stillwater_2",
+      "experienceVersionId": "ver_stillwater_2",
+      "versionNumber": 8,
+      "environment": "production",
+      "appPlatformId": "app_platform_ios",
+      "buildId": "build_2",
+      "plan": {
+        "key": "nux/plan/sha256/f64e033e8e95b74ac794e7af80da30a0ff1bd2315a38993c4ece2220096e155b.bin",
+        "sha256": "f64e033e8e95b74ac794e7af80da30a0ff1bd2315a38993c4ece2220096e155b",
+        "sizeBytes": 18235
+      },
+      "views": {
+        "key": "nux/views/sha256/35d58e599fb4a24e3050dccffd2d6c8b12bbbd38af0976b22caafd382d364921.bin",
+        "sha256": "35d58e599fb4a24e3050dccffd2d6c8b12bbbd38af0976b22caafd382d364921",
+        "sizeBytes": 402114
+      },
+      "assets": []
+    }
+  ],
+  "dropped": [
+    {
+      "name": "schema-unknown",
+      "entry": {
+        "schema": "nuxie.nux-publication.v2",
+        "experienceId": "exp_stillwater_3",
+        "experienceVersionId": "ver_stillwater_3",
+        "versionNumber": 9,
+        "environment": "production",
+        "appPlatformId": "app_platform_ios",
+        "buildId": "build_3",
+        "plan": {
+          "key": "nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin",
+          "sha256": "086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750",
+          "sizeBytes": 18236
+        },
+        "views": {
+          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
+          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
+          "sizeBytes": 402115
+        },
+        "assets": [
+          {
+            "path": "pictures/hero.png",
+            "kind": "picture",
+            "key": "nux/assets/sha256/ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+            "sha256": "ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+            "sizeBytes": 90311,
+            "contentType": "image/png"
+          }
+        ]
+      }
+    },
+    {
+      "name": "schema-missing",
+      "entry": {
+        "experienceId": "exp_stillwater_3",
+        "experienceVersionId": "ver_stillwater_3",
+        "versionNumber": 9,
+        "environment": "production",
+        "appPlatformId": "app_platform_ios",
+        "buildId": "build_3",
+        "plan": {
+          "key": "nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin",
+          "sha256": "086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750",
+          "sizeBytes": 18236
+        },
+        "views": {
+          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
+          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
+          "sizeBytes": 402115
+        },
+        "assets": [
+          {
+            "path": "pictures/hero.png",
+            "kind": "picture",
+            "key": "nux/assets/sha256/ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+            "sha256": "ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+            "sizeBytes": 90311,
+            "contentType": "image/png"
+          }
+        ]
+      }
+    },
+    {
+      "name": "field-missing",
+      "entry": {
+        "schema": "nuxie.nux-publication.v1",
+        "experienceId": "exp_stillwater_3",
+        "experienceVersionId": "ver_stillwater_3",
+        "versionNumber": 9,
+        "environment": "production",
+        "appPlatformId": "app_platform_ios",
+        "plan": {
+          "key": "nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin",
+          "sha256": "086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750",
+          "sizeBytes": 18236
+        },
+        "views": {
+          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
+          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
+          "sizeBytes": 402115
+        },
+        "assets": [
+          {
+            "path": "pictures/hero.png",
+            "kind": "picture",
+            "key": "nux/assets/sha256/ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+            "sha256": "ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+            "sizeBytes": 90311,
+            "contentType": "image/png"
+          }
+        ]
+      }
+    },
+    {
+      "name": "field-unknown",
+      "entry": {
+        "schema": "nuxie.nux-publication.v1",
+        "experienceId": "exp_stillwater_3",
+        "experienceVersionId": "ver_stillwater_3",
+        "versionNumber": 9,
+        "environment": "production",
+        "appPlatformId": "app_platform_ios",
+        "buildId": "build_3",
+        "plan": {
+          "key": "nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin",
+          "sha256": "086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750",
+          "sizeBytes": 18236
+        },
+        "views": {
+          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
+          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
+          "sizeBytes": 402115
+        },
+        "assets": [
+          {
+            "path": "pictures/hero.png",
+            "kind": "picture",
+            "key": "nux/assets/sha256/ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+            "sha256": "ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+            "sizeBytes": 90311,
+            "contentType": "image/png"
+          }
+        ],
+        "signature": "unexpected"
+      }
+    },
+    {
+      "name": "version-mistyped",
+      "entry": {
+        "schema": "nuxie.nux-publication.v1",
+        "experienceId": "exp_stillwater_3",
+        "experienceVersionId": "ver_stillwater_3",
+        "versionNumber": "7",
+        "environment": "production",
+        "appPlatformId": "app_platform_ios",
+        "buildId": "build_3",
+        "plan": {
+          "key": "nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin",
+          "sha256": "086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750",
+          "sizeBytes": 18236
+        },
+        "views": {
+          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
+          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
+          "sizeBytes": 402115
+        },
+        "assets": [
+          {
+            "path": "pictures/hero.png",
+            "kind": "picture",
+            "key": "nux/assets/sha256/ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+            "sha256": "ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+            "sizeBytes": 90311,
+            "contentType": "image/png"
+          }
+        ]
+      }
+    },
+    {
+      "name": "version-zero",
+      "entry": {
+        "schema": "nuxie.nux-publication.v1",
+        "experienceId": "exp_stillwater_3",
+        "experienceVersionId": "ver_stillwater_3",
+        "versionNumber": 0,
+        "environment": "production",
+        "appPlatformId": "app_platform_ios",
+        "buildId": "build_3",
+        "plan": {
+          "key": "nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin",
+          "sha256": "086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750",
+          "sizeBytes": 18236
+        },
+        "views": {
+          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
+          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
+          "sizeBytes": 402115
+        },
+        "assets": [
+          {
+            "path": "pictures/hero.png",
+            "kind": "picture",
+            "key": "nux/assets/sha256/ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+            "sha256": "ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+            "sizeBytes": 90311,
+            "contentType": "image/png"
+          }
+        ]
+      }
+    },
+    {
+      "name": "id-empty",
+      "entry": {
+        "schema": "nuxie.nux-publication.v1",
+        "experienceId": "",
+        "experienceVersionId": "ver_stillwater_3",
+        "versionNumber": 9,
+        "environment": "production",
+        "appPlatformId": "app_platform_ios",
+        "buildId": "build_3",
+        "plan": {
+          "key": "nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin",
+          "sha256": "086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750",
+          "sizeBytes": 18236
+        },
+        "views": {
+          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
+          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
+          "sizeBytes": 402115
+        },
+        "assets": [
+          {
+            "path": "pictures/hero.png",
+            "kind": "picture",
+            "key": "nux/assets/sha256/ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+            "sha256": "ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+            "sizeBytes": 90311,
+            "contentType": "image/png"
+          }
+        ]
+      }
+    },
+    {
+      "name": "plan-missing",
+      "entry": {
+        "schema": "nuxie.nux-publication.v1",
+        "experienceId": "exp_stillwater_3",
+        "experienceVersionId": "ver_stillwater_3",
+        "versionNumber": 9,
+        "environment": "production",
+        "appPlatformId": "app_platform_ios",
+        "buildId": "build_3",
+        "views": {
+          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
+          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
+          "sizeBytes": 402115
+        },
+        "assets": [
+          {
+            "path": "pictures/hero.png",
+            "kind": "picture",
+            "key": "nux/assets/sha256/ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+            "sha256": "ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+            "sizeBytes": 90311,
+            "contentType": "image/png"
+          }
+        ]
+      }
+    },
+    {
+      "name": "plan-hash-uppercase",
+      "entry": {
+        "schema": "nuxie.nux-publication.v1",
+        "experienceId": "exp_stillwater_3",
+        "experienceVersionId": "ver_stillwater_3",
+        "versionNumber": 9,
+        "environment": "production",
+        "appPlatformId": "app_platform_ios",
+        "buildId": "build_3",
+        "plan": {
+          "key": "nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin",
+          "sha256": "086CD9081C8CA8D97CB1A2734BD40F6CA82AC49D29E41AC6BC604F09C9544750",
+          "sizeBytes": 18236
+        },
+        "views": {
+          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
+          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
+          "sizeBytes": 402115
+        },
+        "assets": [
+          {
+            "path": "pictures/hero.png",
+            "kind": "picture",
+            "key": "nux/assets/sha256/ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+            "sha256": "ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+            "sizeBytes": 90311,
+            "contentType": "image/png"
+          }
+        ]
+      }
+    },
+    {
+      "name": "views-hash-short",
+      "entry": {
+        "schema": "nuxie.nux-publication.v1",
+        "experienceId": "exp_stillwater_3",
+        "experienceVersionId": "ver_stillwater_3",
+        "versionNumber": 9,
+        "environment": "production",
+        "appPlatformId": "app_platform_ios",
+        "buildId": "build_3",
+        "plan": {
+          "key": "nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin",
+          "sha256": "086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750",
+          "sizeBytes": 18236
+        },
+        "views": {
+          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
+          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98d",
+          "sizeBytes": 402115
+        },
+        "assets": [
+          {
+            "path": "pictures/hero.png",
+            "kind": "picture",
+            "key": "nux/assets/sha256/ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+            "sha256": "ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+            "sizeBytes": 90311,
+            "contentType": "image/png"
+          }
+        ]
+      }
+    },
+    {
+      "name": "views-field-unknown",
+      "entry": {
+        "schema": "nuxie.nux-publication.v1",
+        "experienceId": "exp_stillwater_3",
+        "experienceVersionId": "ver_stillwater_3",
+        "versionNumber": 9,
+        "environment": "production",
+        "appPlatformId": "app_platform_ios",
+        "buildId": "build_3",
+        "plan": {
+          "key": "nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin",
+          "sha256": "086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750",
+          "sizeBytes": 18236
+        },
+        "views": {
+          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
+          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
+          "sizeBytes": 402115,
+          "url": "https://example.com/views.bin"
+        },
+        "assets": [
+          {
+            "path": "pictures/hero.png",
+            "kind": "picture",
+            "key": "nux/assets/sha256/ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+            "sha256": "ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+            "sizeBytes": 90311,
+            "contentType": "image/png"
+          }
+        ]
+      }
+    },
+    {
+      "name": "size-negative",
+      "entry": {
+        "schema": "nuxie.nux-publication.v1",
+        "experienceId": "exp_stillwater_3",
+        "experienceVersionId": "ver_stillwater_3",
+        "versionNumber": 9,
+        "environment": "production",
+        "appPlatformId": "app_platform_ios",
+        "buildId": "build_3",
+        "plan": {
+          "key": "nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin",
+          "sha256": "086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750",
+          "sizeBytes": -1
+        },
+        "views": {
+          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
+          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
+          "sizeBytes": 402115
+        },
+        "assets": [
+          {
+            "path": "pictures/hero.png",
+            "kind": "picture",
+            "key": "nux/assets/sha256/ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+            "sha256": "ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+            "sizeBytes": 90311,
+            "contentType": "image/png"
+          }
+        ]
+      }
+    },
+    {
+      "name": "size-fraction",
+      "entry": {
+        "schema": "nuxie.nux-publication.v1",
+        "experienceId": "exp_stillwater_3",
+        "experienceVersionId": "ver_stillwater_3",
+        "versionNumber": 9,
+        "environment": "production",
+        "appPlatformId": "app_platform_ios",
+        "buildId": "build_3",
+        "plan": {
+          "key": "nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin",
+          "sha256": "086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750",
+          "sizeBytes": 18236
+        },
+        "views": {
+          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
+          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
+          "sizeBytes": 1.5
+        },
+        "assets": [
+          {
+            "path": "pictures/hero.png",
+            "kind": "picture",
+            "key": "nux/assets/sha256/ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+            "sha256": "ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+            "sizeBytes": 90311,
+            "contentType": "image/png"
+          }
+        ]
+      }
+    },
+    {
+      "name": "size-boolean",
+      "entry": {
+        "schema": "nuxie.nux-publication.v1",
+        "experienceId": "exp_stillwater_3",
+        "experienceVersionId": "ver_stillwater_3",
+        "versionNumber": 9,
+        "environment": "production",
+        "appPlatformId": "app_platform_ios",
+        "buildId": "build_3",
+        "plan": {
+          "key": "nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin",
+          "sha256": "086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750",
+          "sizeBytes": true
+        },
+        "views": {
+          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
+          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
+          "sizeBytes": 402115
+        },
+        "assets": [
+          {
+            "path": "pictures/hero.png",
+            "kind": "picture",
+            "key": "nux/assets/sha256/ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+            "sha256": "ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+            "sizeBytes": 90311,
+            "contentType": "image/png"
+          }
+        ]
+      }
+    },
+    {
+      "name": "assets-not-a-list",
+      "entry": {
+        "schema": "nuxie.nux-publication.v1",
+        "experienceId": "exp_stillwater_3",
+        "experienceVersionId": "ver_stillwater_3",
+        "versionNumber": 9,
+        "environment": "production",
+        "appPlatformId": "app_platform_ios",
+        "buildId": "build_3",
+        "plan": {
+          "key": "nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin",
+          "sha256": "086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750",
+          "sizeBytes": 18236
+        },
+        "views": {
+          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
+          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
+          "sizeBytes": 402115
+        },
+        "assets": {}
+      }
+    },
+    {
+      "name": "asset-field-missing",
+      "entry": {
+        "schema": "nuxie.nux-publication.v1",
+        "experienceId": "exp_stillwater_3",
+        "experienceVersionId": "ver_stillwater_3",
+        "versionNumber": 9,
+        "environment": "production",
+        "appPlatformId": "app_platform_ios",
+        "buildId": "build_3",
+        "plan": {
+          "key": "nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin",
+          "sha256": "086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750",
+          "sizeBytes": 18236
+        },
+        "views": {
+          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
+          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
+          "sizeBytes": 402115
+        },
+        "assets": [
+          {
+            "path": "pictures/hero.png",
+            "kind": "picture",
+            "key": "nux/assets/sha256/ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+            "sha256": "ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+            "sizeBytes": 90311
+          }
+        ]
+      }
+    },
+    {
+      "name": "asset-field-mistyped",
+      "entry": {
+        "schema": "nuxie.nux-publication.v1",
+        "experienceId": "exp_stillwater_3",
+        "experienceVersionId": "ver_stillwater_3",
+        "versionNumber": 9,
+        "environment": "production",
+        "appPlatformId": "app_platform_ios",
+        "buildId": "build_3",
+        "plan": {
+          "key": "nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin",
+          "sha256": "086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750",
+          "sizeBytes": 18236
+        },
+        "views": {
+          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
+          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
+          "sizeBytes": 402115
+        },
+        "assets": [
+          {
+            "path": 7,
+            "kind": "picture",
+            "key": "nux/assets/sha256/ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+            "sha256": "ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+            "sizeBytes": 90311,
+            "contentType": "image/png"
+          }
+        ]
+      }
+    },
+    {
+      "name": "entry-not-an-object",
+      "entry": "nux"
+    },
+    {
+      "name": "entry-null",
+      "entry": null
+    }
+  ],
+  "notLists": [
+    {},
+    "nux",
+    7,
+    true,
+    null
+  ]
+}

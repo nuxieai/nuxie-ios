@@ -159,6 +159,150 @@ final class JourneyPlaneProfileTests: XCTestCase {
         XCTAssertTrue(profile.armedLegs.isEmpty)
     }
 
+    // MARK: - nuxExperiences (fixtures/journeys/planes/nux-experiences.json)
+
+    func testProfileWithoutNuxExperiencesHasNoneAndEncodesAsBefore() throws {
+        let profile = try decode(fixture())
+        XCTAssertEqual(profile.nuxExperiences, [])
+        let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(profile)) as? [String: Any])
+        XCTAssertEqual(Set(encoded.keys), ["schemaVersion", "status", "delivery", "features", "facts", "armedLegs", "releases"])
+    }
+
+    func testEmptyNuxExperiencesGivesNoneAndLeavesTheProfileUnchanged() throws {
+        var root = try fixture()
+        root["nuxExperiences"] = [Any]()
+        let profile = try decode(root)
+        XCTAssertEqual(profile.nuxExperiences, [])
+        XCTAssertEqual(try otherContent(profile), try otherContent(decode(fixture())))
+    }
+
+    func testValidNuxExperienceReadsBackEveryField() throws {
+        for entry in try XCTUnwrap(nuxVectors()["valid"] as? [[String: Any]]) {
+            var root = try fixture()
+            root["nuxExperiences"] = [entry]
+            let profile = try decode(root)
+            XCTAssertEqual(profile.nuxExperiences.count, 1)
+            try assertPublication(XCTUnwrap(profile.nuxExperiences.first), matches: entry)
+        }
+    }
+
+    func testMalformedNuxEntryIsDroppedAloneAndTheRestKeptInOrder() throws {
+        let vectors = try nuxVectors()
+        let valid = try XCTUnwrap(vectors["valid"] as? [[String: Any]])
+        let dropped = try XCTUnwrap(vectors["dropped"] as? [[String: Any]])
+        let expectedOther = try otherContent(decode(fixture()))
+        for vector in dropped {
+            let name = try XCTUnwrap(vector["name"] as? String)
+            var root = try fixture()
+            root["nuxExperiences"] = [valid[0], vector["entry"] ?? NSNull(), valid[1]]
+            let profile = try decode(root)
+            XCTAssertEqual(profile.nuxExperiences.count, 2, name)
+            for (publication, entry) in zip(profile.nuxExperiences, valid) {
+                try assertPublication(publication, matches: entry, name)
+            }
+            XCTAssertEqual(try otherContent(profile), expectedOther, name)
+        }
+        // Every malformed entry at once, interleaved with the valid ones.
+        var root = try fixture()
+        root["nuxExperiences"] = dropped.map { $0["entry"] ?? NSNull() } + [valid[0]]
+            + dropped.map { $0["entry"] ?? NSNull() } + [valid[1]]
+        let profile = try decode(root)
+        XCTAssertEqual(profile.nuxExperiences.count, 2)
+        for (publication, entry) in zip(profile.nuxExperiences, valid) {
+            try assertPublication(publication, matches: entry)
+        }
+    }
+
+    func testNuxExperiencesThatIsNotAListGivesNoneAndKeepsTheProfile() throws {
+        let expectedOther = try otherContent(decode(fixture()))
+        for value in try XCTUnwrap(nuxVectors()["notLists"] as? [Any]) {
+            var root = try fixture()
+            root["nuxExperiences"] = value
+            let profile = try decode(root)
+            XCTAssertEqual(profile.nuxExperiences, [], String(describing: value))
+            XCTAssertEqual(try otherContent(profile), expectedOther, String(describing: value))
+        }
+    }
+
+    func testStillUnknownRootKeyIsRefusedBesideNuxExperiences() throws {
+        let valid = try XCTUnwrap(nuxVectors()["valid"] as? [[String: Any]])
+        var root = try fixture()
+        root["nuxExperiences"] = valid
+        root["unexpected"] = []
+        XCTAssertThrowsError(try decode(root))
+        for nearMiss in ["nuxExperience", "NuxExperiences", "nux_experiences"] {
+            var root = try fixture()
+            root[nearMiss] = valid
+            XCTAssertThrowsError(try decode(root), nearMiss)
+        }
+    }
+
+    func testNuxExperiencesSurviveTheCacheAndTheCatalogRecheck() throws {
+        let valid = try XCTUnwrap(nuxVectors()["valid"] as? [[String: Any]])
+        var root = try fixture()
+        root["nuxExperiences"] = valid
+        let profile = try decode(root)
+        // The disk cache stores ProfileResponse through JSONEncoder/JSONDecoder.
+        let cached = try JSONDecoder().decode(
+            ProfileResponse.self, from: JSONEncoder().encode(ProfileResponse(planeProfile: profile))
+        ).planeProfile
+        // JourneyProfileCatalog.prepare re-encodes and re-runs the exact decoder.
+        let rechecked = try JourneyPlaneProfile.decode(JSONEncoder().encode(cached))
+        for reloaded in [cached, rechecked] {
+            XCTAssertEqual(reloaded.nuxExperiences.count, valid.count)
+            for (publication, entry) in zip(reloaded.nuxExperiences, valid) {
+                try assertPublication(publication, matches: entry)
+            }
+        }
+    }
+
+    private func decode(_ root: [String: Any]) throws -> JourneyPlaneProfile {
+        try JourneyPlaneProfile.decode(JSONSerialization.data(withJSONObject: root))
+    }
+
+    /// Everything in the profile except its Nux list, in canonical bytes.
+    private func otherContent(_ profile: JourneyPlaneProfile) throws -> Data {
+        var profile = profile
+        profile.nuxExperiences = []
+        return try ExactJSONCodec.encode(profile)
+    }
+
+    private func nuxVectors() throws -> [String: Any] {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("fixtures/journeys/planes/nux-experiences.json")
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+    }
+
+    private func assertPublication(
+        _ publication: NuxPublication, matches json: [String: Any], _ message: String = "",
+        file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        XCTAssertEqual(publication.schema, json["schema"] as? String, message, file: file, line: line)
+        XCTAssertEqual(publication.experienceId, json["experienceId"] as? String, message, file: file, line: line)
+        XCTAssertEqual(publication.experienceVersionId, json["experienceVersionId"] as? String, message, file: file, line: line)
+        XCTAssertEqual(publication.versionNumber, json["versionNumber"] as? Int, message, file: file, line: line)
+        XCTAssertEqual(publication.environment, json["environment"] as? String, message, file: file, line: line)
+        XCTAssertEqual(publication.appPlatformId, json["appPlatformId"] as? String, message, file: file, line: line)
+        XCTAssertEqual(publication.buildId, json["buildId"] as? String, message, file: file, line: line)
+        for (name, stored) in [("plan", publication.plan), ("views", publication.views)] {
+            let expected = try XCTUnwrap(json[name] as? [String: Any], file: file, line: line)
+            XCTAssertEqual(stored.key, expected["key"] as? String, message, file: file, line: line)
+            XCTAssertEqual(stored.sha256, expected["sha256"] as? String, message, file: file, line: line)
+            XCTAssertEqual(stored.sizeBytes, expected["sizeBytes"] as? Int, message, file: file, line: line)
+        }
+        let assets = try XCTUnwrap(json["assets"] as? [[String: Any]], file: file, line: line)
+        XCTAssertEqual(publication.assets.count, assets.count, message, file: file, line: line)
+        for (asset, expected) in zip(publication.assets, assets) {
+            XCTAssertEqual(asset.path, expected["path"] as? String, message, file: file, line: line)
+            XCTAssertEqual(asset.kind, expected["kind"] as? String, message, file: file, line: line)
+            XCTAssertEqual(asset.key, expected["key"] as? String, message, file: file, line: line)
+            XCTAssertEqual(asset.sha256, expected["sha256"] as? String, message, file: file, line: line)
+            XCTAssertEqual(asset.sizeBytes, expected["sizeBytes"] as? Int, message, file: file, line: line)
+            XCTAssertEqual(asset.contentType, expected["contentType"] as? String, message, file: file, line: line)
+        }
+    }
+
     private func fixture() throws -> [String: Any] {
         let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("fixtures/journeys/planes/release.json")
