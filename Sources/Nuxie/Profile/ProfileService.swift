@@ -550,12 +550,8 @@ internal actor ProfileService: ProfileServiceProtocol {
             return
         }
         let publications = profile.nuxExperiences
-        let distinctId = item.distinctId
         let generation = admission.generation
-        await tellNux {
-            await $0.profile(publications, assetBase: base, distinctId: distinctId, person: person,
-                             admission: generation)
-        }
+        await tellNux { await $0.profile(publications, assetBase: base, person: person, admission: generation) }
     }
 
     /// Hand the Nux runner `call` once the call handed it before has

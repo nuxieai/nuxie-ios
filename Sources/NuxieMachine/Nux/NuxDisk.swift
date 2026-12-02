@@ -12,21 +12,21 @@ package struct NuxDisk: Sendable {
     /// One file: the person (the device's key for her), the Experience and
     /// the plan's SHA-256.
     package struct Kept: Hashable, Sendable {
-        package let person: String
+        package let person: UInt64
         package let experience: String
         package let plan: String
 
-        package init(person: String, experience: String, plan: String) {
+        package init(person: UInt64, experience: String, plan: String) {
             self.person = person
             self.experience = experience
             self.plan = plan
         }
 
-        /// The file's name: the SHA-256 of the person's key and of the
-        /// Experience's id, then the plan's, so any key and id make a name
-        /// of fixed length and safe characters.
+        /// The file's name: the person's key, the SHA-256 of the
+        /// Experience's id, then the plan's, so any id makes a name of
+        /// safe characters.
         var name: String {
-            "\(NuxDisk.hex(person))-\(NuxDisk.hex(experience))-\(plan)"
+            "\(NuxDisk.prefix(person))\(NuxDisk.hex(experience))-\(plan)"
         }
     }
 
@@ -58,12 +58,17 @@ package struct NuxDisk: Sendable {
     }
 
     /// Remove every file kept for anyone but `person`.
-    package func keep(person: String) {
-        let prefix = "\(NuxDisk.hex(person))-"
+    package func keep(person: UInt64) {
+        let prefix = NuxDisk.prefix(person)
         guard let stored = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
         for name in stored where !name.hasPrefix(prefix) {
             try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
         }
+    }
+
+    /// How every file kept for `person` begins.
+    static func prefix(_ person: UInt64) -> String {
+        "\(person)-"
     }
 
     static func hex(_ text: String) -> String {

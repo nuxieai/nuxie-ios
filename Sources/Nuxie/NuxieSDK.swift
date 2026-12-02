@@ -146,6 +146,15 @@ private func runningOperation() -> SerializedSDKLifecycle<NuxieSDKRun>.Operation
         [weak journeyService] in
         journeyService?.eventAdmissionGeneration()
       }
+      // Each event the Nux runner hears carries the person it was captured
+      // for, read as it is captured, from the first capture on; one captured
+      // while identity was changing carries none and starts nothing.
+      let nuxIdentity = core.identity
+      let nuxAdmission = setupConfiguration.nuxExperiences.map { _ in
+        eventLog.reserveCommittedAdmission {
+          nuxIdentity.person(ifCurrent: nuxIdentity.getDistinctId())
+        }
+      }
 
       // Start the lifecycle coordinator over the built graph. It always owns
       // automatic lifecycle events; customers can filter them with beforeSend.
@@ -182,15 +191,16 @@ private func runningOperation() -> SerializedSDKLifecycle<NuxieSDKRun>.Operation
         ) { [weak self] durable in
           await self?.deliverForwardedActivity(durable)
         }
-        if let nuxExperiences = setupConfiguration.nuxExperiences {
+        if let nuxExperiences = setupConfiguration.nuxExperiences, let nuxAdmission {
           await nuxExperiences.begin(core.nuxExperienceServices())
           // Who is here now, read where identity changes, so no change
           // falls between the read and the telling.
           await MainActor.run {
             NuxieSDK.tellNuxWhoIsHere(core, distinctId: core.identity.getDistinctId())
           }
-          await eventLog.subscribeCommitted(where: nil) { event in
-            await nuxExperiences.offer(NuxEvent(event))
+          await eventLog.subscribeCommitted(where: nil, reservation: nuxAdmission) { event, person in
+            guard let person else { return }
+            await nuxExperiences.offer(NuxEvent(event, person: person))
           }
         }
         // Prepare the journal before buffered captures can route, then open

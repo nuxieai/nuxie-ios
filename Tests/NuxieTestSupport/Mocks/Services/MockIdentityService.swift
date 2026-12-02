@@ -189,9 +189,15 @@ public final class MockIdentityService: IdentityServiceProtocol, @unchecked Send
         // No-op for tests
     }
 
-    /// The person of the current distinct ID: `person-` and the ID.
-    public func person(ifCurrent distinctId: String) -> String? {
-        lock.withLock { _distinctId == distinctId ? "person-\(distinctId)" : nil }
+    /// The person of the current distinct ID: [`personKey(of:)`].
+    public func person(ifCurrent distinctId: String) -> UInt64? {
+        lock.withLock { _distinctId == distinctId ? Self.personKey(of: distinctId) : nil }
+    }
+
+    /// The mock's person key for `distinctId`: its FNV-1a hash, so each
+    /// distinct ID is its own person.
+    public static func personKey(of distinctId: String) -> UInt64 {
+        distinctId.utf8.reduce(0xcbf2_9ce4_8422_2325 as UInt64) { ($0 ^ UInt64($1)) &* 0x0000_0100_0000_01b3 }
     }
 
     public func getUserProperties() -> [String: Any] {

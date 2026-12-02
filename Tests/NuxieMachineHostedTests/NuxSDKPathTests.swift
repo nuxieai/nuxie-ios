@@ -86,6 +86,8 @@ final class NuxSDKPathTests: XCTestCase {
         XCTAssertNotNil(presenting.presentedViewController, "no page after triggering opened")
         guard case .person(let her)? = host.heard.first(where: { if case .person = $0 { true } else { false } })
         else { return XCTFail("the host was not told who is here at setup: \(host.heard)") }
+        XCTAssertFalse(host.offers.isEmpty)
+        XCTAssertTrue(host.offers.allSatisfy { $0.person == her }, "an event carried another person than hers")
 
         let before = host.heard.count
         NuxieSDK.shared.reset()
@@ -95,6 +97,13 @@ final class NuxSDKPathTests: XCTestCase {
         }
         XCTAssertNotEqual(arriving, her)
         try await waitUntil("her page is gone") { presenting.presentedViewController == nil }
+
+        // An event the app triggers now is committed for the arriving person.
+        let since = Date()
+        NuxieSDK.shared.trigger("opened")
+        let arrivingOpened = { host.offers.last { $0.name == "opened" && $0.at >= since } }
+        try await waitUntil("the host hears the arriving person's event") { arrivingOpened() != nil }
+        XCTAssertEqual(arrivingOpened()?.person, arriving)
         window.isHidden = true
     }
 }
@@ -108,7 +117,7 @@ private final class Hearing: NuxExperienceRunner {
     private(set) var offers: [NuxEvent] = []
     /// Who it was told is here, and each withdrawal, in the order heard.
     enum Heard: Equatable {
-        case person(String)
+        case person(UInt64)
         case withdraw(NuxWithdrawal)
     }
     private(set) var heard: [Heard] = []
@@ -120,16 +129,14 @@ private final class Hearing: NuxExperienceRunner {
         await host.begin(services)
     }
 
-    func personIs(_ person: String) {
+    func personIs(_ person: UInt64) {
         heard.append(.person(person))
         host.personIs(person)
     }
 
-    func profile(_ publications: [NuxPublication], assetBase: URL, distinctId: String, person: String,
-                 admission: UInt64) async {
+    func profile(_ publications: [NuxPublication], assetBase: URL, person: UInt64, admission: UInt64) async {
         profiles.append(publications.map { String($0.plan.key.prefix { $0 != "/" }) })
-        await host.profile(publications, assetBase: assetBase, distinctId: distinctId, person: person,
-                           admission: admission)
+        await host.profile(publications, assetBase: assetBase, person: person, admission: admission)
     }
 
     func withdraw(admission: UInt64, reason: NuxWithdrawal) async {

@@ -64,10 +64,10 @@ protocol IdentityServiceProtocol: Sendable {
   func clearUserCache(distinctId: String?)
 
   /// The person on this device while `distinctId` is the current distinct
-  /// ID, or nil once another is: an opaque key kept on the device, the same
-  /// through an anonymous person's sign-in and new on identify to another
-  /// person and on reset. It never leaves the device.
-  func person(ifCurrent distinctId: String) -> String?
+  /// ID, or nil once another is: an opaque random key kept on the device,
+  /// the same through an anonymous person's sign-in and new on identify to
+  /// another person and on reset. It never leaves the device.
+  func person(ifCurrent distinctId: String) -> UInt64?
 
   // MARK: - User Properties
 
@@ -133,7 +133,7 @@ final class IdentityService: IdentityServiceProtocol, @unchecked Sendable {
   private var distinctId: String?
   private var anonymousId: String?
   /// The person on this device ([`person(ifCurrent:)`]).
-  private var person: String?
+  private var person: UInt64?
   private var userPropertiesById: [String: [String: Any]] = [:]  // Properties per user ID
   private var identityFenceGeneration: UInt64 = 0
 
@@ -186,14 +186,21 @@ final class IdentityService: IdentityServiceProtocol, @unchecked Sendable {
         persistLocked()
       }
       if person == nil {
-        person = UUID().uuidString
+        person = IdentityService.newPerson(after: nil)
         persistLocked()
       }
     }
   }
 
-  public func person(ifCurrent distinctId: String) -> String? {
+  public func person(ifCurrent distinctId: String) -> UInt64? {
     queue.sync { getDistinctIdLocked() == distinctId ? person : nil }
+  }
+
+  /// A new person key, never the one before.
+  private static func newPerson(after previous: UInt64?) -> UInt64 {
+    var next = UInt64.random(in: .min ... .max)
+    while next == previous { next = UInt64.random(in: .min ... .max) }
+    return next
   }
 
   // MARK: - Public API (synchronous)
@@ -451,7 +458,7 @@ final class IdentityService: IdentityServiceProtocol, @unchecked Sendable {
       // An anonymous person who signs in stays the same person; identify
       // to another person makes a new one.
       if wasIdentified, previous.distinctId != newDistinctId {
-        person = UUID().uuidString
+        person = IdentityService.newPerson(after: person)
       }
 
       // Migrate properties only for anonymous -> identified.
@@ -483,7 +490,7 @@ final class IdentityService: IdentityServiceProtocol, @unchecked Sendable {
         identityFenceGeneration &+= 1
       }
       // The device lets go of her: whoever is here now is a new person.
-      person = UUID().uuidString
+      person = IdentityService.newPerson(after: person)
 
       persistLocked()
       LogInfo(
@@ -507,7 +514,7 @@ final class IdentityService: IdentityServiceProtocol, @unchecked Sendable {
       let model = try decoder.decode(IdentityDiskModel.self, from: data)
       self.distinctId = model.distinctId
       self.anonymousId = model.anonymousId
-      self.person = model.person
+      self.person = model.person.flatMap { UInt64($0) }
       // Convert from AnyCodable to regular dictionary
       var propsById: [String: [String: Any]] = [:]
       for userId in model.userPropertiesById.keys {
@@ -546,7 +553,7 @@ final class IdentityService: IdentityServiceProtocol, @unchecked Sendable {
     let model = IdentityDiskModel(
       distinctId: distinctId,
       anonymousId: anonymousId,
-      person: person,
+      person: person.map { String($0) },
       userPropertiesById: propsById
     )
     do {
@@ -585,6 +592,7 @@ final class IdentityService: IdentityServiceProtocol, @unchecked Sendable {
 private struct IdentityDiskModel: Codable {
   let distinctId: String?
   let anonymousId: String?
+  /// The person key in decimal, so every bit survives JSON.
   let person: String?
   let userPropertiesById: [String: [String: AnyCodable]]  // Properties keyed by user ID
 
