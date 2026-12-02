@@ -3,8 +3,8 @@ import Foundation
 import NuxieMachine
 import XCTest
 
-/// What each Experience's device kept: one file for each Experience and
-/// plan. The oracle is the bytes each test writes.
+/// What each Experience's device kept for a person: one file for each
+/// person, Experience and plan. The oracle is the bytes each test writes.
 final class NuxDiskTests: XCTestCase {
     private var directory: URL!
 
@@ -16,33 +16,40 @@ final class NuxDiskTests: XCTestCase {
         try? FileManager.default.removeItem(at: directory)
     }
 
-    func testWhatIsWrittenIsReadBackForThatExperienceAndPlanOnly() throws {
+    private func kept(_ experience: String, _ plan: String, of person: String = "her") -> NuxDisk.Kept {
+        NuxDisk.Kept(person: person, experience: experience, plan: plan)
+    }
+
+    func testWhatIsWrittenIsReadBackForThatPersonExperienceAndPlanOnly() throws {
         let disk = NuxDisk(directory: directory)
-        XCTAssertNil(disk.read(experience: "exp_1", plan: "aa"))
-        try disk.write(Data([1, 2, 3]), experience: "exp_1", plan: "aa")
-        XCTAssertEqual(disk.read(experience: "exp_1", plan: "aa"), Data([1, 2, 3]))
-        XCTAssertNil(disk.read(experience: "exp_1", plan: "bb"), "another plan of the same Experience")
-        XCTAssertNil(disk.read(experience: "exp_2", plan: "aa"), "another Experience on the same plan")
-        try disk.write(Data([4]), experience: "exp_1", plan: "aa")
-        XCTAssertEqual(disk.read(experience: "exp_1", plan: "aa"), Data([4]), "a write replaces what was kept")
+        XCTAssertNil(disk.read(kept("exp_1", "aa")))
+        try disk.write(Data([1, 2, 3]), as: kept("exp_1", "aa"))
+        XCTAssertEqual(disk.read(kept("exp_1", "aa")), Data([1, 2, 3]))
+        XCTAssertNil(disk.read(kept("exp_1", "bb")), "another plan of the same Experience")
+        XCTAssertNil(disk.read(kept("exp_2", "aa")), "another Experience on the same plan")
+        XCTAssertNil(disk.read(kept("exp_1", "aa", of: "him")), "another person on the same Experience and plan")
+        try disk.write(Data([4]), as: kept("exp_1", "aa"))
+        XCTAssertEqual(disk.read(kept("exp_1", "aa")), Data([4]), "a write replaces what was kept")
     }
 
     func testAnyIdMakesAFileUnderTheFolder() throws {
         let disk = NuxDisk(directory: directory)
-        try disk.write(Data([9]), experience: "../../outside/exp", plan: "aa")
-        XCTAssertEqual(disk.read(experience: "../../outside/exp", plan: "aa"), Data([9]))
+        try disk.write(Data([9]), as: kept("../../outside/exp", "aa", of: "../her"))
+        XCTAssertEqual(disk.read(kept("../../outside/exp", "aa", of: "../her")), Data([9]))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path).count, 1)
     }
 
-    func testKeepRemovesWhatNoListedExperienceAndPlanNames() throws {
+    func testKeepRemovesWhatNothingKeptNamesAnotherPersonsIncluded() throws {
         let disk = NuxDisk(directory: directory)
-        try disk.write(Data([1]), experience: "exp_1", plan: "aa")
-        try disk.write(Data([2]), experience: "exp_1", plan: "bb")
-        try disk.write(Data([3]), experience: "exp_2", plan: "aa")
-        disk.keep([("exp_1", "bb"), ("exp_2", "aa")])
-        XCTAssertNil(disk.read(experience: "exp_1", plan: "aa"))
-        XCTAssertEqual(disk.read(experience: "exp_1", plan: "bb"), Data([2]))
-        XCTAssertEqual(disk.read(experience: "exp_2", plan: "aa"), Data([3]))
+        try disk.write(Data([1]), as: kept("exp_1", "aa"))
+        try disk.write(Data([2]), as: kept("exp_1", "bb"))
+        try disk.write(Data([3]), as: kept("exp_2", "aa"))
+        try disk.write(Data([4]), as: kept("exp_2", "aa", of: "him"))
+        disk.keep([kept("exp_1", "bb"), kept("exp_2", "aa")])
+        XCTAssertNil(disk.read(kept("exp_1", "aa")))
+        XCTAssertEqual(disk.read(kept("exp_1", "bb")), Data([2]))
+        XCTAssertEqual(disk.read(kept("exp_2", "aa")), Data([3]))
+        XCTAssertNil(disk.read(kept("exp_2", "aa", of: "him")), "another person's disk stayed")
     }
 }
 #endif

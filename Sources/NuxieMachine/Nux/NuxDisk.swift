@@ -2,12 +2,34 @@
 import CryptoKit
 import Foundation
 
-/// What each Nux Experience's device kept where a kill does not reach it
-/// (`nux_machine_disk`): one file for each Experience and plan, written
-/// whole by an atomic rename. The copy of the record is never among it, so
-/// after a kill a session opened on the same plan takes it back
-/// (`nux_machine_restore`) and has no copy.
+/// What each Nux Experience's device kept for a person where a kill does
+/// not reach it (`nux_machine_disk`): one file for each person, Experience
+/// and plan, written whole by an atomic rename. The copy of the record is
+/// never among it, so after a kill a session opened on the same plan for the
+/// same person takes it back (`nux_machine_restore`) and has no copy. What
+/// was kept for one person is never read for another.
 package struct NuxDisk: Sendable {
+    /// One file: the person (the device's key for her), the Experience and
+    /// the plan's SHA-256.
+    package struct Kept: Hashable, Sendable {
+        package let person: String
+        package let experience: String
+        package let plan: String
+
+        package init(person: String, experience: String, plan: String) {
+            self.person = person
+            self.experience = experience
+            self.plan = plan
+        }
+
+        /// The file's name: the SHA-256 of the person's key and of the
+        /// Experience's id, then the plan's, so any key and id make a name
+        /// of fixed length and safe characters.
+        var name: String {
+            "\(NuxDisk.hex(person))-\(NuxDisk.hex(experience))-\(plan)"
+        }
+    }
+
     private let directory: URL
 
     /// The files under `directory`.
@@ -15,36 +37,28 @@ package struct NuxDisk: Sendable {
         self.directory = directory
     }
 
-    /// What the device of `experience` on the plan whose SHA-256 is `plan`
-    /// kept, or none when it kept nothing.
-    package func read(experience: String, plan: String) -> Data? {
-        try? Data(contentsOf: place(experience: experience, plan: plan))
+    /// What the device kept as `kept` names, or none when it kept nothing.
+    package func read(_ kept: Kept) -> Data? {
+        try? Data(contentsOf: directory.appendingPathComponent(kept.name))
     }
 
-    /// Keep `bytes` for `experience` on `plan`, in place of what was kept.
-    package func write(_ bytes: Data, experience: String, plan: String) throws {
+    /// Keep `bytes` as `kept` names, in place of what was kept.
+    package func write(_ bytes: Data, as kept: Kept) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try bytes.write(to: place(experience: experience, plan: plan), options: .atomic)
+        try bytes.write(to: directory.appendingPathComponent(kept.name), options: .atomic)
     }
 
-    /// Remove what was kept for every Experience and plan not among `kept`.
-    package func keep(_ kept: [(experience: String, plan: String)]) {
-        let names = Set(kept.map { Self.name(experience: $0.experience, plan: $0.plan) })
+    /// Remove every file not among `kept`, another person's included.
+    package func keep(_ kept: [Kept]) {
+        let names = Set(kept.map(\.name))
         guard let stored = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
         for name in stored where !names.contains(name) {
             try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
         }
     }
 
-    private func place(experience: String, plan: String) -> URL {
-        directory.appendingPathComponent(Self.name(experience: experience, plan: plan))
-    }
-
-    /// The file's name: the SHA-256 of the Experience's id, then the plan's,
-    /// so any id makes a name of fixed length and safe characters.
-    static func name(experience: String, plan: String) -> String {
-        let id = SHA256.hash(data: Data(experience.utf8)).map { String(format: "%02x", $0) }.joined()
-        return "\(id)-\(plan)"
+    static func hex(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 }
 #endif

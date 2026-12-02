@@ -134,11 +134,21 @@ private actor RecordingNuxRunner: NuxExperienceRunner {
         case withdraw(admission: UInt64, reason: NuxWithdrawal)
     }
 
+    /// Whose profile each `profile` call was: the distinct ID and the
+    /// person key it came with.
+    struct Whose: Equatable {
+        let distinctId: String
+        let person: String
+    }
+
     private(set) var calls: [Call] = []
+    private(set) var whose: [Whose] = []
 
     func begin(_ services: NuxExperienceServices) async {}
-    func profile(_ publications: [NuxPublication], assetBase: URL, person: String, admission: UInt64) async {
+    func profile(_ publications: [NuxPublication], assetBase: URL, distinctId: String, person: String,
+                 admission: UInt64) async {
         calls.append(.profile(admission: admission))
+        whose.append(Whose(distinctId: distinctId, person: person))
     }
     func withdraw(admission: UInt64, reason: NuxWithdrawal) async {
         calls.append(.withdraw(admission: admission, reason: reason))
@@ -155,7 +165,8 @@ private actor HeldNuxRunner: NuxExperienceRunner {
     private var waiting: CheckedContinuation<Void, Never>?
 
     func begin(_ services: NuxExperienceServices) async {}
-    func profile(_ publications: [NuxPublication], assetBase: URL, person: String, admission: UInt64) async {
+    func profile(_ publications: [NuxPublication], assetBase: URL, distinctId: String, person: String,
+                 admission: UInt64) async {
         calls.append(.profile(admission: admission))
     }
     func withdraw(admission: UInt64, reason: NuxWithdrawal) async {
@@ -962,6 +973,37 @@ final class JourneyProfileServiceTests: JourneyTestCase {
         guard calls.count == 2, case .profile = calls[0], case .profile = calls[1] else {
             return XCTFail("the runner heard \(calls)")
         }
+    }
+
+    /// Each profile reaches the Nux runner with who it belongs to on the
+    /// device, read from identity as it is handed in: when another person's
+    /// profile is admitted before the change of person is heard, the runner
+    /// still knows it is someone else's.
+    func testEachProfileReachesTheNuxRunnerWithThePersonItBelongsTo() async throws {
+        let fixture = try JourneyPlaneProfileTestFixture.load()
+        let identity = MockIdentityService()
+        identity.setDistinctId("customer-a")
+        let runner = RecordingNuxRunner()
+        let response = ProfileResponse(planeProfile: fixture.profile)
+        let service = makeService(
+            cache: InMemoryCachedProfileStore(ttl: nil),
+            identity: identity,
+            api: JourneyProfileSequenceAPI([.response(response), .response(response)],
+                                           authority: fixture.deliveryAuthority),
+            experiences: MockExperienceService(),
+            catalog: try makeCatalog(fixture, store: InMemoryJourneyReleaseHighWaterStore()),
+            nuxExperiences: runner
+        )
+
+        _ = try await service.refetchProfile(distinctId: "customer-a")
+        identity.setDistinctId("customer-b")
+        _ = try await service.refetchProfile(distinctId: "customer-b")
+
+        let whose = await runner.whose
+        XCTAssertEqual(whose, [
+            RecordingNuxRunner.Whose(distinctId: "customer-a", person: "person-customer-a"),
+            RecordingNuxRunner.Whose(distinctId: "customer-b", person: "person-customer-b"),
+        ])
     }
 
     /// The Nux runner hears a change of person before the arriving person's
