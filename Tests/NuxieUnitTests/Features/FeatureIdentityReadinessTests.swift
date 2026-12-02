@@ -38,9 +38,9 @@ private final class OrderedProfileProbe: ProfileServiceProtocol, @unchecked Send
     func refetchProfile(distinctId: String?) async throws -> ProfileResponse {
         try await base.refetchProfile(distinctId: distinctId)
     }
-    func handleUserChange(from oldDistinctId: String, to newDistinctId: String) async {
+    func handleUserChange(from oldDistinctId: String, to newDistinctId: String, samePerson: Bool) async {
         log.append("profile.handleUserChange")
-        await base.handleUserChange(from: oldDistinctId, to: newDistinctId)
+        await base.handleUserChange(from: oldDistinctId, to: newDistinctId, samePerson: samePerson)
     }
     func onAppBecameActive() async {}
 }
@@ -109,8 +109,8 @@ private final class SupersededProfileProbe: ProfileServiceProtocol, @unchecked S
         guard attempt > superseded else { throw ProfileRefreshCancellationError() }
         return try await base.refetchProfile(distinctId: distinctId)
     }
-    func handleUserChange(from oldDistinctId: String, to newDistinctId: String) async {
-        await base.handleUserChange(from: oldDistinctId, to: newDistinctId)
+    func handleUserChange(from oldDistinctId: String, to newDistinctId: String, samePerson: Bool) async {
+        await base.handleUserChange(from: oldDistinctId, to: newDistinctId, samePerson: samePerson)
     }
     func onAppBecameActive() async {}
 }

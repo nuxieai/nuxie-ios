@@ -17,7 +17,10 @@ protocol ProfileServiceProtocol: AnyObject, Sendable {
     @discardableResult func cleanupExpired() async -> Int
     @discardableResult
     func refetchProfile(distinctId: String?) async throws -> ProfileResponse
-    func handleUserChange(from oldDistinctId: String, to newDistinctId: String) async
+    /// The person changed from `oldDistinctId` to `newDistinctId`.
+    /// `samePerson` when identify only named the person already there: an
+    /// anonymous person signed in.
+    func handleUserChange(from oldDistinctId: String, to newDistinctId: String, samePerson: Bool) async
     func onAppBecameActive() async
 }
 
@@ -553,7 +556,7 @@ internal actor ProfileService: ProfileServiceProtocol {
             admissionGeneration: admission.generation,
             distinctId: item.distinctId
         )
-        await nuxExperiences?.withdraw(admission: admission.generation)
+        await nuxExperiences?.withdraw(admission: admission.generation, reason: .refused)
         await clearPreparedArtifacts(admission: admission)
     }
 
@@ -584,7 +587,7 @@ internal actor ProfileService: ProfileServiceProtocol {
             ownerDistinctId: distinctId,
             generation: generation
         )
-        await nuxExperiences?.withdraw(admission: generation)
+        await nuxExperiences?.withdraw(admission: generation, reason: .locale)
     }
 
     func clearCache(distinctId: String) async {
@@ -601,7 +604,7 @@ internal actor ProfileService: ProfileServiceProtocol {
             ownerDistinctId: distinctId,
             generation: generation
         )
-        await nuxExperiences?.withdraw(admission: generation)
+        await nuxExperiences?.withdraw(admission: generation, reason: .personChanged)
         await diskCache.remove(forKey: distinctId)
     }
 
@@ -612,7 +615,7 @@ internal actor ProfileService: ProfileServiceProtocol {
         await journeyProfiles.clearAll()
         await journeys?.profileDidClearAll(admissionGeneration: generation)
         await experiences.discardPreparedReleases(departingDistinctId: nil)
-        await nuxExperiences?.withdraw(admission: generation)
+        await nuxExperiences?.withdraw(admission: generation, reason: .cleared)
         await diskCache.clearAll()
     }
 
@@ -635,12 +638,14 @@ internal actor ProfileService: ProfileServiceProtocol {
 
     func handleUserChange(
         from oldDistinctId: String,
-        to newDistinctId: String
+        to newDistinctId: String,
+        samePerson: Bool
     ) async {
         let admission = beginAdmission(distinctId: newDistinctId)
         cachedProfile = nil
         _ = await journeyProfiles.clear(distinctId: oldDistinctId)
-        await nuxExperiences?.withdraw(admission: admission.generation)
+        await nuxExperiences?.withdraw(admission: admission.generation,
+                                       reason: samePerson ? .signedIn : .personChanged)
         await diskCache.remove(forKey: oldDistinctId)
         guard isCurrent(admission) else { return }
 

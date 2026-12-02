@@ -44,8 +44,7 @@ enum PreparedReleaseUserSwitchPolicy {
     static func discardsPreparedReleases(
         on transition: UserTransitionCoordinator.Transition
     ) -> Bool {
-        let isFirstSignIn = transition.kind == .identify && transition.migrateEvents
-        return !isFirstSignIn || firstSignInSwitchesUsers
+        !transition.namesTheSamePerson || firstSignInSwitchesUsers
     }
 
     /// Whether a profile commit for a different user keeps the releases

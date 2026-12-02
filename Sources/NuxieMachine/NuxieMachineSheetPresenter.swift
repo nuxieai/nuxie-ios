@@ -400,6 +400,10 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     /// What the presenter last told [`onScreenClaim`].
     private var claimed = NuxieMachineScreenClaim(wants: false, showing: false)
 
+    /// Whether the record wants a native page and whether one is up, as
+    /// [`onScreenClaim`] last heard.
+    package var screenClaim: NuxieMachineScreenClaim { claimed }
+
     /// What the session was last told of the screen and the connection, so
     /// the same is told once.
     private var toldWorld: [NuxieMachineWorldWord] = []
@@ -484,6 +488,8 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
             let now = max(machineNow(), received.last?.at ?? .min)
             await tellEnvironment(at: now)
             await tellPresences(by: now)
+            // Ended while the environment was told: the record never starts.
+            guard !ended else { return }
             await edge.start(event: event, values: values, now: now)
             takeStartReports()
             await readPlan()

@@ -124,7 +124,7 @@ private actor RecordingJourneyProfileConsumer: JourneyProfileConsuming {
 private actor RecordingNuxRunner: NuxExperienceRunner {
     enum Call: Equatable {
         case profile(admission: UInt64)
-        case withdraw(admission: UInt64)
+        case withdraw(admission: UInt64, reason: NuxWithdrawal)
     }
 
     private(set) var calls: [Call] = []
@@ -133,8 +133,8 @@ private actor RecordingNuxRunner: NuxExperienceRunner {
     func profile(_ publications: [NuxPublication], assetBase: URL, admission: UInt64) async {
         calls.append(.profile(admission: admission))
     }
-    func withdraw(admission: UInt64) async {
-        calls.append(.withdraw(admission: admission))
+    func withdraw(admission: UInt64, reason: NuxWithdrawal) async {
+        calls.append(.withdraw(admission: admission, reason: reason))
     }
     func offer(_ event: NuxEvent) async {}
     func end() async {}
@@ -413,7 +413,8 @@ final class JourneyProfileServiceTests: JourneyTestCase {
         identity.setDistinctId("customer-b")
         await service.handleUserChange(
             from: "customer-a",
-            to: "customer-b"
+            to: "customer-b",
+            samePerson: false
         )
 
         let identityChangeFetchCount = await api.fetchCount
@@ -886,10 +887,41 @@ final class JourneyProfileServiceTests: JourneyTestCase {
         await service.localeDidChange()
 
         let calls = await runner.calls
-        guard calls.count == 2, case .profile(let admitted) = calls[0], case .withdraw(let withdrawn) = calls[1] else {
+        guard calls.count == 2, case .profile(let admitted) = calls[0],
+              case .withdraw(let withdrawn, .locale) = calls[1] else {
             return XCTFail("the runner heard \(calls)")
         }
         XCTAssertGreaterThan(withdrawn, admitted)
+    }
+
+    /// A change of person withdraws the Nux runner's publications as a
+    /// change of person; an identify that only names the person already
+    /// there withdraws them as a sign-in.
+    func testAChangeOfPersonAndASignInWithdrawForTheirOwnReasons() async throws {
+        let fixture = try JourneyPlaneProfileTestFixture.load()
+        let identity = MockIdentityService()
+        identity.setDistinctId("anonymous")
+        let runner = RecordingNuxRunner()
+        let service = makeService(
+            cache: InMemoryCachedProfileStore(ttl: nil),
+            identity: identity,
+            api: JourneyProfileSequenceAPI([], authority: fixture.deliveryAuthority),
+            experiences: MockExperienceService(),
+            catalog: try makeCatalog(fixture, store: InMemoryJourneyReleaseHighWaterStore()),
+            nuxExperiences: runner
+        )
+
+        identity.setDistinctId("customer-a")
+        await service.handleUserChange(from: "anonymous", to: "customer-a", samePerson: true)
+        identity.setDistinctId("customer-b")
+        await service.handleUserChange(from: "customer-a", to: "customer-b", samePerson: false)
+
+        let calls = await runner.calls
+        guard calls.count == 2, case .withdraw(let signedIn, .signedIn) = calls[0],
+              case .withdraw(let changed, .personChanged) = calls[1] else {
+            return XCTFail("the runner heard \(calls)")
+        }
+        XCTAssertGreaterThan(changed, signedIn)
     }
 
     /// An admission superseded while its commit was in flight hands the Nux
