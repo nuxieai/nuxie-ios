@@ -14,6 +14,10 @@ package protocol NuxExperienceRunner: AnyObject, Sendable {
     /// The Nux Experiences an admitted profile lists, in the profile's
     /// order, and the base their files' keys are under.
     func profile(_ publications: [NuxPublication], assetBase: URL) async
+    /// The profile that listed them is gone: the person changed, or the
+    /// SDK's profiles were cleared. No publication is listed until a
+    /// profile is admitted again.
+    func withdraw() async
     /// An event the SDK committed.
     func offer(_ event: NuxEvent) async
 }
