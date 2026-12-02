@@ -78,7 +78,7 @@ component Paywall
               for choice in plans key=choice.plan
                 PlanCard(name=choice.name, price=choice.product.price, on=(selected == choice.plan), press=select(choice.plan))
             button class=Buy disabled=busy press=buy id="buy"
-              text (if selected == annual_offer then "Claim the offer" else "Continue") class=BuyLabel
+              text (selected == annual_offer ? "Claim the offer" : "Continue") class=BuyLabel
             box height=calc(2.36rem + 12) padding-top=12
               if failed
                 text "The purchase did not go through. Try again in a moment." class=Note color=alarm id="error"
