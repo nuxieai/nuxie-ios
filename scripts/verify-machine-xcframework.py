@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Check a NuxMachine.xcframework before it is staged.
 
-The Nux machine's library is for tests only: it carries the .nux compiler and
-a fixed stand-in world. Its builder writes NuxMachine.metadata.json beside the
-bundle; this check requires that file to say so, and the bundle to hold one
-static library and the NuxMachineC module for the device and the simulator.
+The Nux machine's library comes in two purposes. The product library opens
+the plan and views a server compiled and carries no compiler. The tests-only
+library also carries the .nux compiler and a fixed stand-in world, with its
+header nux_machine_compile.h. Its builder writes NuxMachine.metadata.json
+beside the bundle; this check requires that file to name one of the two, the
+bundle's headers to match it, and the bundle to hold one static library and
+the NuxMachineC module for the device and the simulator.
 """
 
 import json
@@ -13,6 +16,8 @@ import sys
 from pathlib import Path
 
 SLICES = {("ios", ""): "device", ("ios", "simulator"): "simulator"}
+PURPOSES = ("product", "tests-only")
+COMPILER_HEADER = "nux_machine_compile.h"
 
 
 def fail(message: str) -> None:
@@ -29,8 +34,9 @@ def main() -> None:
     if not metadata_path.is_file():
         fail(f"its metadata file is missing: {metadata_path}")
     metadata = json.loads(metadata_path.read_text())
-    if metadata.get("purpose") != "tests-only":
-        fail(f"its metadata says purpose {metadata.get('purpose')!r}, not 'tests-only'")
+    purpose = metadata.get("purpose")
+    if purpose not in PURPOSES:
+        fail(f"its metadata says purpose {purpose!r}, not one of {PURPOSES}")
     if metadata.get("module") != "NuxMachineC":
         fail(f"its metadata names module {metadata.get('module')!r}, not 'NuxMachineC'")
 
@@ -51,10 +57,14 @@ def main() -> None:
         modulemap = headers / "module.modulemap"
         if not modulemap.is_file() or "module NuxMachineC" not in modulemap.read_text():
             fail(f"{library['LibraryIdentifier']} has no module map declaring NuxMachineC")
+        carries_compiler = (headers / COMPILER_HEADER).is_file()
+        if carries_compiler != (purpose == "tests-only"):
+            said = "carries" if carries_compiler else "lacks"
+            fail(f"{library['LibraryIdentifier']} {said} {COMPILER_HEADER}, but its metadata says {purpose!r}")
         found[key] = library["LibraryIdentifier"]
     if set(found) != set(SLICES):
         fail("it needs exactly an iOS device slice and an iOS simulator slice")
-    print("NuxMachine.xcframework: tests-only, device and simulator slices, NuxMachineC module")
+    print(f"NuxMachine.xcframework: {purpose}, device and simulator slices, NuxMachineC module")
 
 
 if __name__ == "__main__":

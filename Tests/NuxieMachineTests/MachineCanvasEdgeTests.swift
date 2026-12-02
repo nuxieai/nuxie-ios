@@ -3,6 +3,7 @@ import CoreGraphics
 import Foundation
 import XCTest
 import NuxieMachine
+import NuxieMachineTestSupport
 import NuxieRuntime
 
 /// What a presented surface shows where its page paints nothing: the
@@ -120,7 +121,6 @@ final class MachineCanvasEdgeTests: XCTestCase {
             ?? ""
         let cover = "\(component)\(props)  presentation=cover"
         let stack = rows.isEmpty ? "      \(cover)" : """
-                  match e.name
                     case \(route)
                       \(cover)
             \(rows)

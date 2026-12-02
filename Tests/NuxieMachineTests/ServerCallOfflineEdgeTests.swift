@@ -1,6 +1,7 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import XCTest
 import NuxieMachine
+import NuxieMachineTestSupport
 import NuxieRuntime
 
 /// A call that runs on the server, made by an edge that has no connection
@@ -184,10 +185,7 @@ final class ServerCallOfflineEdgeTests: XCTestCase {
               enum Headline calm sleep
 
               resource headline: Headline = assigned("headline")
-              derive line =
-                match headline
-                  calm -> "Ten quiet minutes."
-                  sleep -> "Fall asleep."
+              derive line = headline == calm ? "Ten quiet minutes." : "Fall asleep."
 
               on opened
                 open

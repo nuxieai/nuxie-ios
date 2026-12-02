@@ -167,6 +167,9 @@ package struct NuxieMachineSheetState: Equatable, Sendable {
         case refreshTapped
         /// The person tapped the close on the loading or recovery screen.
         case exitTapped
+        /// The host blocked the presenter from opening a native page, or let
+        /// it open them again ([`NuxieMachineSheetPresenter.blocked`]).
+        case blocked(Bool)
     }
 
     package enum Effect: Equatable, Sendable {
@@ -215,6 +218,16 @@ package struct NuxieMachineSheetState: Equatable, Sendable {
     /// Where the files the shown pages draw stand, as the edge last
     /// reported it.
     package private(set) var assets: NuxieMachineAssets = .ready
+    /// Whether the host blocks opening a native page where none is up: the
+    /// sync presents no first segment while it does, and keeps what the
+    /// record shows for when it does not.
+    package private(set) var blocked = false
+
+    /// Whether the record is open and shows a native page, up or not.
+    package var wantsPage: Bool {
+        guard case .open = record else { return false }
+        return !Self.cut(wanted).isEmpty
+    }
 
     /// The page a screen reader reaches: the top page of the top segment
     /// that is not leaving. Every page under it is covered, from the moment
@@ -363,6 +376,9 @@ package struct NuxieMachineSheetState: Equatable, Sendable {
             // already asked for.
             guard case .open = record, case .failed = assets else { return [] }
             return [.refresh]
+        case .blocked(let blocked):
+            self.blocked = blocked
+            return []
         case .exitTapped:
             // The close shows only while a page waits for its files. Its
             // answer is a fault the edge reports, which takes the one fault
@@ -432,6 +448,8 @@ package struct NuxieMachineSheetState: Equatable, Sendable {
             return [.setPages(segments[index].id, pages)]
         }
         guard keep < cut.count else { return [] }
+        // A blocked presenter opens no first page; one already up goes on.
+        guard keep > 0 || !blocked else { return [] }
         let next = cut[keep]
         // A swiped presentation stays in what is shown until the edge
         // answers its close; nothing opens in its place meanwhile.

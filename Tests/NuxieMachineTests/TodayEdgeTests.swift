@@ -5,6 +5,7 @@ import ImageIO
 import UIKit
 import XCTest
 import NuxieMachine
+import NuxieMachineTestSupport
 import NuxieRuntime
 
 /// `Fixtures/views-today` on a simulator, with no window: today's picture,

@@ -50,7 +50,7 @@ load("@rules_apple//apple:apple.bzl", "apple_static_xcframework_import")
 package(default_visibility = ["//visibility:public"])
 apple_static_xcframework_import(
     name = "machine",
-    testonly = True,
+    testonly = {testonly},
     xcframework_imports = glob(["NuxMachine.xcframework/**"]),
 )
 """
@@ -60,13 +60,19 @@ def _machine_repository_impl(ctx):
     # Watched whether or not it exists, so staging or removing the library
     # changes the graph on the next command.
     ctx.watch(staged)
+    purpose = None
     if staged.exists:
         ctx.watch_tree(staged)
         ctx.symlink(staged, "NuxMachine.xcframework")
-        ctx.file("BUILD.bazel", _MACHINE_BUILD)
+        # The library says what it is by its headers: only the tests-only
+        # library carries the compiler's header.
+        compiler = staged.get_child("ios-arm64-simulator/Headers/nux_machine_compile.h")
+        purpose = "tests-only" if compiler.exists else "product"
+        ctx.file("BUILD.bazel", _MACHINE_BUILD.format(testonly = repr(purpose == "tests-only")))
     else:
         ctx.file("BUILD.bazel", "")
-    ctx.file("staged.bzl", "MACHINE_STAGED = " + repr(staged.exists) + "\n")
+    ctx.file("staged.bzl", "MACHINE_STAGED = " + repr(staged.exists) + "\n" +
+             "MACHINE_PURPOSE = " + repr(purpose) + "\n")
 
 _machine_repository = repository_rule(
     implementation = _machine_repository_impl,

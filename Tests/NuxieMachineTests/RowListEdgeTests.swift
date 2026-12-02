@@ -3,6 +3,7 @@ import CoreGraphics
 import Foundation
 import XCTest
 import NuxieMachine
+import NuxieMachineTestSupport
 import NuxieRuntime
 
 /// A `for`'s rows on a simulator, with no window: an inline program whose
@@ -160,7 +161,7 @@ final class RowListEdgeTests: XCTestCase {
 
           state stage = 0
 
-          derive plans = (if stage == 0 then ["Yearly", "Monthly"] else (if stage == 1 then ["Lifetime", "Yearly", "Monthly"] else (if stage == 2 then ["Lifetime", "Monthly"] else ["Monthly", "Lifetime"])))
+          derive plans = (stage == 0 ? ["Yearly", "Monthly"] : (stage == 1 ? ["Lifetime", "Yearly", "Monthly"] : (stage == 2 ? ["Lifetime", "Monthly"] : ["Monthly", "Lifetime"])))
 
           action next
             stage = stage + 1
@@ -190,7 +191,7 @@ final class RowListEdgeTests: XCTestCase {
               button press=choose height=40 id="pick"
                 text `Pick ${name}` color=#9fcdb9 font-size=16 id="pick_label"
               button press=more height=40 id="more"
-                text (if open then "Less" else "More") color=#8a9794 font-size=16 id="detail"
+                text (open ? "Less" : "More") color=#8a9794 font-size=16 id="detail"
         """
         return NuxieMachinePlanSource(
             files: [NuxieMachineSourceFile(path: "main.nux", text: main + "\n"),

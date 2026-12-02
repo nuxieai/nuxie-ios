@@ -1,5 +1,6 @@
 import Foundation
 import NuxieMachine
+import NuxieMachineTestSupport
 import UIKit
 
 // FOR TESTS ONLY. This module exists only while the Nux machine's library is

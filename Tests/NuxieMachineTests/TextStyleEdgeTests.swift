@@ -5,6 +5,7 @@ import Foundation
 import UIKit
 import XCTest
 import NuxieMachine
+import NuxieMachineTestSupport
 import NuxieRuntime
 
 /// `Fixtures/views-text-styles` on a simulator, with no window: a page of

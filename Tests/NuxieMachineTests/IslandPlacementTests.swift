@@ -5,6 +5,7 @@ import QuartzCore
 import UIKit
 import XCTest
 import NuxieMachine
+import NuxieMachineTestSupport
 import NuxieRuntime
 
 /// Where the platform's field over an island is placed, on a simulator with

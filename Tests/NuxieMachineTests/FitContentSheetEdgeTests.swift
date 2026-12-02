@@ -4,6 +4,7 @@ import Foundation
 import UIKit
 import XCTest
 import NuxieMachine
+import NuxieMachineTestSupport
 import NuxieRuntime
 
 /// A sheet whose row says `detent=fit-content` rests at its content's
@@ -150,9 +151,8 @@ final class FitContentSheetEdgeTests: XCTestCase {
 
               view
                 for e in stack(nav) key=e.id
-                  match e.name
-                    case plans
-                      Sheet(close=close)  presentation=sheet detent=fit-content swipe="close"
+                  if e.name == "plans"
+                    Sheet(close=close)  presentation=sheet detent=fit-content swipe="close"
 
             component Sheet
               props

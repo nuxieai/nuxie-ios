@@ -1,6 +1,7 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import Foundation
 import NuxieMachine
+import NuxieMachineTestSupport
 import XCTest
 
 /// The byte source of a folder that holds its sources and nothing else:

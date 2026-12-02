@@ -7,6 +7,18 @@ import NuxieRuntime
 import os
 import UIKit
 
+/// Whether a presenter's record wants a native page (it is open and shows
+/// one) and whether one is up, for a host that runs more than one.
+package struct NuxieMachineScreenClaim: Equatable, Sendable {
+    package let wants: Bool
+    package let showing: Bool
+
+    package init(wants: Bool, showing: Bool) {
+        self.wants = wants
+        self.showing = showing
+    }
+}
+
 /// What a host can show about the record a presenter runs.
 package struct NuxieMachineSheetStatus: Equatable, Sendable {
     package enum Record: Equatable, Sendable {
@@ -363,6 +375,29 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     /// its lane.
     package var screenLoop: NuxieMachineScreenLoop? { loop }
 
+    /// Whether the presenter may open a native page: while it is blocked,
+    /// what the record shows is kept and nothing new is presented, and
+    /// once it is not, what the record shows then is presented. Nothing is
+    /// queued. A page already up stays. The host that runs more than one
+    /// presenter sets it, so one page shows at a time.
+    package var blocked = false {
+        didSet {
+            guard blocked != oldValue else { return }
+            send(.blocked(blocked))
+        }
+    }
+
+    /// Hears whether the record wants a native page and whether one is up,
+    /// each time either changes.
+    package var onScreenClaim: (@MainActor (NuxieMachineScreenClaim) -> Void)?
+
+    /// What the presenter last told [`onScreenClaim`].
+    private var claimed = NuxieMachineScreenClaim(wants: false, showing: false)
+
+    /// What the session was last told of the screen and the connection, so
+    /// the same is told once.
+    private var toldWorld: [NuxieMachineWorldWord] = []
+
     /// A presenter that presents from `host` and tells `onStatus` what the
     /// host can show.
     package init(host: UIViewController, onStatus: @escaping @MainActor (NuxieMachineSheetStatus) -> Void) {
@@ -371,10 +406,13 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
         super.init()
     }
 
-    /// Compile the plan and start a record on `event`; each presentation
-    /// the machine shows is drawn from the plan's own views, with the bytes
-    /// of the folder's files it shows from `bytes`, and presented natively.
-    /// A presenter starts once.
+    /// Start a record on `event`, with its `values` by name, in the edge
+    /// `open` makes (handed the inbox the presenter takes its reports
+    /// from), beside a session of the same plan with no record that
+    /// answers whether an address would be taken; each presentation the
+    /// machine shows is drawn from the plan's own views and presented
+    /// natively. A presenter starts once. An edge that would not open is a
+    /// host fault.
     ///
     /// The start runs in the loop's lane but is no delivery of the loop's
     /// ([`NuxieMachineDelivery`]): it runs before the loop does, and no
@@ -382,19 +420,22 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     /// Screen has a place to tell. It tells the environment and the
     /// notices received before it itself, and takes its reports in its own
     /// way, the start first unless it did not happen ([`takeStartReports()`]).
-    package func start(plan: NuxieMachinePlanSource, store: any NuxieMachineStore,
-                       bytes: any NuxieMachineByteSource, event: String) async {
+    package func start(
+        event: String,
+        values: [NuxieMachineNamedValue] = [],
+        open: (_ onReport: @escaping @Sendable (NuxieMachineEdgeReport) -> Void) throws
+            -> (edge: NuxieMachineEdge, addresses: NuxieMachineSession)
+    ) async {
         guard !started else { return }
         started = true
         let edge: NuxieMachineEdge
         do {
             let inbox = reports
-            edge = try NuxieMachineEdge(plan: plan, store: store, bytes: bytes, onReport: { inbox.post($0) })
-            // Compiled where the edge's own session is, so an opened link
-            // is answered without compiling anything.
-            addressSession = try NuxieMachineSession(
-                files: plan.files.map { ($0.path, $0.text) }, assets: plan.assets, drawings: plan.drawings,
-                root: plan.root, app: plan.app, experience: plan.experience, version: plan.version)
+            // Made where the edge's own session is, so an opened link is
+            // answered without opening anything.
+            let opened = try open { inbox.post($0) }
+            edge = opened.edge
+            addressSession = opened.addresses
         } catch {
             send(.hostFault(error as? NuxieMachineEdgeFault
                 ?? NuxieMachineEdgeFault(code: "edge.open", detail: "\(error)")))
@@ -437,13 +478,41 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
             let now = max(machineNow(), received.last?.at ?? .min)
             await tellEnvironment(at: now)
             await tellPresences(by: now)
-            await edge.start(event: event, now: now)
+            await edge.start(event: event, values: values, now: now)
             takeStartReports()
             await readPlan()
         }
         guard case .open = state.record else { return }
         scheduled.loop = loop
         loop.start()
+    }
+
+    /// Tell the record what its host says of the world now: whether the
+    /// screen is clear, the connection, or the person's clock. A delivery
+    /// in the loop's lane. Before the start, and once the presenter has let
+    /// go of its edge, it is dropped: the host tells the session the world
+    /// as it opens it. The same clear or connection again is not told.
+    package func world(_ word: NuxieMachineWorldWord) {
+        guard let loop else { return }
+        switch word {
+        case .clear, .online:
+            guard !toldWorld.contains(word) else { return }
+            toldWorld.removeAll { Self.sameKind($0, word) }
+            toldWorld.append(word)
+        case .clock:
+            break
+        }
+        loop.delivery.post { [weak self] now in
+            guard let edge = self?.loop?.edge else { return }
+            await edge.world(word, now: now)
+        }
+    }
+
+    private static func sameKind(_ one: NuxieMachineWorldWord, _ other: NuxieMachineWorldWord) -> Bool {
+        switch (one, other) {
+        case (.clear, .clear), (.online, .online), (.clock, .clock): true
+        default: false
+        }
     }
 
     // MARK: Events
@@ -489,6 +558,11 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
         loop?.screens = held.compactMap { controllers[$0] }
         let reached = state.reachable
         for (shown, controller) in controllers { controller.reachable = shown == reached }
+        let claim = NuxieMachineScreenClaim(wants: state.wantsPage, showing: !state.segments.isEmpty)
+        if claim != claimed {
+            claimed = claim
+            onScreenClaim?(claim)
+        }
         // The slot follows whether the presenter takes addresses: filled
         // when it starts to, and cleared when it stops, unless another
         // presenter has filled it since.
@@ -508,7 +582,7 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     /// edge's last report shows a page. An open record showing nothing (it
     /// waits for a wake or an answer) takes none.
     private var takesAddresses: Bool {
-        guard case .open = state.record else { return false }
+        guard case .open = state.record, !state.blocked else { return false }
         return !state.wanted.isEmpty
     }
 
@@ -1161,6 +1235,7 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
         case .bool(let yes): yes ? "true" : "false"
         case .number(let number): "\(number)"
         case .text(let text), .enumeration(let text): text
+        case .nothing: "none"
         }
     }
 

@@ -1,5 +1,5 @@
 """Native Apple build targets and the existing source-based test fixture seam."""
-load("@nuxie_machine//:staged.bzl", "MACHINE_STAGED")
+load("@nuxie_machine//:staged.bzl", "MACHINE_PURPOSE")
 load("@nuxie_runtime_release//:source-root.bzl", "SDK_SOURCE_ROOT")
 load("@rules_apple//apple:providers.bzl", "AppleBundleInfo")
 load("@rules_apple//apple/testing/default_runner:ios_xctestrun_runner.bzl", "ios_xctestrun_runner")
@@ -165,13 +165,13 @@ _MACHINE_HOST = "//Tests/ExperienceRuntimeHostApp/Machine:NuxieMachineHost"
 _MACHINE_FIXTURES = "//Tests/NuxieMachineTests:NuxieMachineTests_fixtures"
 
 def sdk_machine_host_deps(deps):
-    """The runtime host app's module deps, with the machine's host screen when staged."""
-    return deps + [_MACHINE_HOST] if MACHINE_STAGED else deps
+    """The runtime host app's module deps, with the machine's host screen when the tests-only library is staged."""
+    return deps + [_MACHINE_HOST] if MACHINE_PURPOSE == "tests-only" else deps
 
 def sdk_machine_host_resources(resources):
-    """The runtime host app's resources, with Stillwater's fixture when staged."""
-    return resources + [_MACHINE_FIXTURES] if MACHINE_STAGED else resources
+    """The runtime host app's resources, with the machine's fixtures when the tests-only library is staged."""
+    return resources + [_MACHINE_FIXTURES] if MACHINE_PURPOSE == "tests-only" else resources
 
 def sdk_machine_host_testonly():
-    """True when staged, otherwise unset."""
-    return True if MACHINE_STAGED else None
+    """True when the tests-only library is staged, otherwise unset."""
+    return True if MACHINE_PURPOSE == "tests-only" else None

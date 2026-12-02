@@ -1,6 +1,7 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import XCTest
 import NuxieMachine
+import NuxieMachineTestSupport
 import NuxieRuntime
 
 /// The address of a link the person opened, read and delivered through the
@@ -322,11 +323,10 @@ final class NavigateEdgeTests: XCTestCase {
 
               view
                 for e in stack(nav) key=e.id
-                  match e.name
-                    case home
-                      Page(close=close)
-                    case plans
-                      Page(close=close)
+                  if e.name == "home"
+                    Page(close=close)
+                  if e.name == "plans"
+                    Page(close=close)
 
             component Page
               props

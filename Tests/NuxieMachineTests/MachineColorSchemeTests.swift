@@ -4,6 +4,7 @@ import Foundation
 import UIKit
 import XCTest
 import NuxieMachine
+import NuxieMachineTestSupport
 import NuxieRuntime
 
 /// Light and dark on the machine path, on a simulator with no window of the

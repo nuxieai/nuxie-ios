@@ -1,5 +1,6 @@
 import Foundation
 import NuxieMachine
+import NuxieMachineTestSupport
 
 /// An Experience's folder as the host app bundles it: the rows of the
 /// files in it that are not `.nux` sources, the drawings its `symbols`
