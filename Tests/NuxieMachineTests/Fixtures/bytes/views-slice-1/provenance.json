@@ -1,8 +1,8 @@
 {
   "note": "A counter with no picture: the client starts on `opened` and presents `counter`. Built by `nux build` from the source folder at nuxieDevCommit: plan.bin, views.bin, each drawn file under sha256/, and manifest.json, which names them. The identity fields are what a server adds when it publishes the build; the tests read the manifest with them as a profile's publication, the folder as the asset base.",
   "nuxieDevCommit": "a8dea192cc820c3b468488a08521b612aa9e0bba",
-  "source": "tools/nuxie-editor/crates/nux-compile/fixtures/views-slice-1",
-  "command": "bash tools/nuxie-editor/scripts/bazel.sh run -p nux-cli --bin nux -- build tools/nuxie-editor/crates/nux-compile/fixtures/views-slice-1 output/nux-bytes/views-slice-1",
+  "source": "the views-slice-1 fixture folder of the parent's .nux compiler crate",
+  "command": "nux build <source> <output>, with nux built from the parent at nuxieDevCommit",
   "identity": {
     "experienceId": "exp_tally",
     "experienceVersionId": "expv_tally_1",
