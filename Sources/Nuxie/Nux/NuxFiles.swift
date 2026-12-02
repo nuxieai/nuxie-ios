@@ -36,8 +36,10 @@ package actor NuxFiles {
     }
 
     /// Where the file with these bytes is on this device, fetched from `key`
-    /// under `base` and checked first if it is not there yet. Once the files
-    /// are closed, a file not yet there is not fetched: `CancellationError`.
+    /// under `base` and checked first if it is not there yet. A fetch that
+    /// could not reach the server throws the transport's own error (a
+    /// `URLError` when the device has no connection). Once the files are
+    /// closed, a file not yet there is not fetched: `CancellationError`.
     package func ensure(key: String, sha256: String, sizeBytes: Int, base: URL) async throws -> URL {
         let destination = place(sha256)
         if FileManager.default.fileExists(atPath: destination.path) { return destination }
@@ -54,8 +56,15 @@ package actor NuxFiles {
             } else {
                 let incoming = directory.appendingPathComponent("incoming", isDirectory: true)
                 try FileManager.default.createDirectory(at: incoming, withIntermediateDirectories: true)
-                let download = try await BoundedHTTPAcquisition.download(
-                    from: source, using: session, maximumBytes: sizeBytes, temporaryDirectory: incoming)
+                let download: BoundedHTTPDownload
+                do {
+                    download = try await BoundedHTTPAcquisition.download(
+                        from: source, using: session, maximumBytes: sizeBytes, temporaryDirectory: incoming)
+                } catch let failed as BoundedHTTPTransportError {
+                    // The transport's own error, so a page's recovery can
+                    // tell no connection from anything else.
+                    throw failed.underlyingError
+                }
                 defer { try? FileManager.default.removeItem(at: download.temporaryURL) }
                 _ = try BoundedFileIO.promoteVerified(
                     from: download.temporaryURL, to: destination, expectedSize: sizeBytes,

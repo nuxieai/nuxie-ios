@@ -147,6 +147,39 @@ private actor RecordingNuxRunner: NuxExperienceRunner {
     func end() async {}
 }
 
+/// A Nux runner that holds each withdrawal until it is let go, and records
+/// each call as it returns.
+private actor HeldNuxRunner: NuxExperienceRunner {
+    private(set) var calls: [RecordingNuxRunner.Call] = []
+    private var held: CheckedContinuation<Void, Never>?
+    private var waiting: CheckedContinuation<Void, Never>?
+
+    func begin(_ services: NuxExperienceServices) async {}
+    func profile(_ publications: [NuxPublication], assetBase: URL, person: String, admission: UInt64) async {
+        calls.append(.profile(admission: admission))
+    }
+    func withdraw(admission: UInt64, reason: NuxWithdrawal) async {
+        await withCheckedContinuation { continuation in
+            held = continuation
+            waiting?.resume()
+            waiting = nil
+        }
+        calls.append(.withdraw(admission: admission, reason: reason))
+    }
+    func offer(_ event: NuxEvent) async {}
+    func end() async {}
+
+    func untilHeld() async {
+        if held != nil { return }
+        await withCheckedContinuation { waiting = $0 }
+    }
+
+    func letGo() {
+        held?.resume()
+        held = nil
+    }
+}
+
 /// A Journey consumer that holds each commit until it is let go.
 private actor HeldJourneyProfileConsumer: JourneyProfileConsuming {
     private var held: CheckedContinuation<Void, Never>?
@@ -929,6 +962,43 @@ final class JourneyProfileServiceTests: JourneyTestCase {
         guard calls.count == 2, case .profile = calls[0], case .profile = calls[1] else {
             return XCTFail("the runner heard \(calls)")
         }
+    }
+
+    /// The Nux runner hears a change of person before the arriving person's
+    /// profile, even when that profile's fetch settles first: no call
+    /// reaches the runner while the one before it is still being heard.
+    func testTheNuxRunnerHearsAChangeOfPersonBeforeTheArrivingPersonsProfile() async throws {
+        let fixture = try JourneyPlaneProfileTestFixture.load()
+        let identity = MockIdentityService()
+        identity.setDistinctId("customer-a")
+        let runner = HeldNuxRunner()
+        let service = makeService(
+            cache: InMemoryCachedProfileStore(ttl: nil),
+            identity: identity,
+            api: JourneyProfileSequenceAPI([.response(ProfileResponse(planeProfile: fixture.profile))],
+                                           authority: fixture.deliveryAuthority),
+            experiences: MockExperienceService(),
+            catalog: try makeCatalog(fixture, store: InMemoryJourneyReleaseHighWaterStore()),
+            nuxExperiences: runner
+        )
+
+        identity.setDistinctId("customer-b")
+        let changing = Task { await service.handleUserChange(from: "customer-a", to: "customer-b", samePerson: false) }
+        await runner.untilHeld()
+        let fetching = Task { try await service.refetchProfile(distinctId: "customer-b") }
+        // Long enough for the fetch to settle and hand its profile on, were
+        // nothing to hold it behind the withdrawal.
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        await runner.letGo()
+        await changing.value
+        _ = try await fetching.value
+
+        let calls = await runner.calls
+        guard calls.count == 2, case .withdraw(let withdrawn, .personChanged) = calls[0],
+              case .profile(let admitted) = calls[1] else {
+            return XCTFail("the runner heard \(calls)")
+        }
+        XCTAssertGreaterThan(admitted, withdrawn)
     }
 
     /// A change of person withdraws the Nux runner's publications as a

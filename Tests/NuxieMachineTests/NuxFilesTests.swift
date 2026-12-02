@@ -140,6 +140,35 @@ final class NuxFilesTests: XCTestCase {
             XCTAssertTrue(error is CancellationError, "\(error)")
         }
     }
+
+    /// A fetch the device could not make for want of a connection throws
+    /// the transport's `URLError` itself, which a page's recovery reads as
+    /// no connection.
+    func testAFetchWithNoConnectionThrowsTheTransportsError() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [NoConnection.self]
+        let store = NuxFiles(directory: folder.appendingPathComponent("device", isDirectory: true),
+                             session: URLSession(configuration: configuration))
+        let base = try XCTUnwrap(URL(string: "https://\(NoConnection.host)/"))
+        do {
+            _ = try await store.ensure(key: "plan.bin", sha256: String(repeating: "0", count: 64), sizeBytes: 8,
+                                       base: base)
+            XCTFail("a fetch with no connection was kept")
+        } catch {
+            XCTAssertEqual((error as? URLError)?.code, .notConnectedToInternet, "\(error)")
+        }
+    }
+}
+
+/// A server the device cannot reach: each request fails as with no
+/// connection.
+private final class NoConnection: URLProtocol {
+    static let host = "no-connection.nux-files.test"
+
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == host }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() { client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet)) }
+    override func stopLoading() {}
 }
 
 /// A server that takes each request and never answers it, and says when a
