@@ -76,6 +76,8 @@ package final class NuxHost: NuxExperienceRunner {
     private var leaving: [Listed] = []
     /// The Experience that has the screen.
     private var onScreen: ObjectIdentifier?
+    /// The start of the record launched last, which the next one waits for.
+    private var starting: Task<Void, Never>?
     private var monitor: NWPathMonitor?
     private var online: Bool?
     private var timeZoneObserver: NSObjectProtocol?
@@ -124,6 +126,7 @@ package final class NuxHost: NuxExperienceRunner {
         listed = []
         leaving = []
         onScreen = nil
+        starting = nil
         latest = nil
         admission = 0
         monitor?.cancel()
@@ -226,11 +229,16 @@ package final class NuxHost: NuxExperienceRunner {
                 guard !Task.isCancelled, let self, let experience else { return }
                 self.open(experience, plan: planBytes, views: viewsBytes)
             } catch {
+                // Both fetches have settled here; one of them may have
+                // written its file before the other failed.
+                if Task.isCancelled {
+                    self?.fetchedAfterUnlisted()
+                    return
+                }
                 self?.logger.error("""
                     nux.files \(publication.experienceId, privacy: .public): plan and views not on the device: \
                     \(String(describing: error), privacy: .public)
                     """)
-                guard !Task.isCancelled else { return }
                 experience?.unfetched = true
                 self?.watchConnection()
             }
@@ -242,6 +250,10 @@ package final class NuxHost: NuxExperienceRunner {
                                                base: base)
                     if Task.isCancelled { self?.fetchedAfterUnlisted() }
                 } catch {
+                    if Task.isCancelled {
+                        self?.fetchedAfterUnlisted()
+                        return
+                    }
                     self?.logger.error("""
                         nux.files \(publication.experienceId, privacy: .public) \(asset.path, privacy: .public): \
                         \(String(describing: error), privacy: .public)
@@ -306,7 +318,13 @@ package final class NuxHost: NuxExperienceRunner {
         let clear = clear(for: experience)
         let online = currentlyOnline
         let logger = logger
-        Task {
+        // Records start one after another, in the order they were launched:
+        // the profile's order for one event. So each record's first claim
+        // on the screen is heard before a later one's, however long its
+        // start takes.
+        let previous = starting
+        starting = Task {
+            await previous?.value
             await presenter.start(event: event, values: values) { onReport in
                 let now = nuxieMachineNow()
                 let session = try NuxieMachineSession(plan: opened.plan, views: opened.views)

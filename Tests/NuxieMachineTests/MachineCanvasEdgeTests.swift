@@ -53,8 +53,8 @@ final class MachineCanvasEdgeTests: XCTestCase {
         let run = try Counter(plan: Self.plan(named: "page", props: "(more=more)", also: """
               card "/card"
             """, rows: """
-                    case card
-                      Card  presentation=sheet swipe=none
+                  if e.name == "card"
+                    Card  presentation=sheet swipe=none
             """, actions: """
 
               action more
@@ -121,8 +121,8 @@ final class MachineCanvasEdgeTests: XCTestCase {
             ?? ""
         let cover = "\(component)\(props)  presentation=cover"
         let stack = rows.isEmpty ? "      \(cover)" : """
-                    case \(route)
-                      \(cover)
+                  if e.name == "\(route)"
+                    \(cover)
             \(rows)
             """
         let main = """
