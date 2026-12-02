@@ -130,7 +130,7 @@ private actor RecordingNuxRunner: NuxExperienceRunner {
     private(set) var calls: [Call] = []
 
     func begin(_ services: NuxExperienceServices) async {}
-    func profile(_ publications: [NuxPublication], assetBase: URL, admission: UInt64) async {
+    func profile(_ publications: [NuxPublication], assetBase: URL, person: String, admission: UInt64) async {
         calls.append(.profile(admission: admission))
     }
     func withdraw(admission: UInt64, reason: NuxWithdrawal) async {

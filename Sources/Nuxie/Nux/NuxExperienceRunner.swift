@@ -11,19 +11,22 @@ package protocol NuxExperienceRunner: AnyObject, Sendable {
     /// up. A profile can arrive before it; the runner keeps the latest and
     /// acts on it here.
     func begin(_ services: NuxExperienceServices) async
-    /// The Nux Experiences an admitted profile lists, in the profile's
-    /// order, and the base their files' keys are under.
+    /// The Nux Experiences the admitted profile of `person` (a distinct ID)
+    /// lists, in the profile's order, and the base their files' keys are
+    /// under. Until the first such call after `begin`, the runner keeps
+    /// every file and disk it stored.
     ///
     /// `admission` orders what the profile channel hands the runner: each
     /// admission the SDK begins or withdraws is numbered above the one
     /// before. A call numbered below one the runner already heard comes
     /// from an admission since superseded, and changes nothing.
-    func profile(_ publications: [NuxPublication], assetBase: URL, admission: UInt64) async
+    func profile(_ publications: [NuxPublication], assetBase: URL, person: String, admission: UInt64) async
     /// The profile that listed them is gone, for `reason`. No publication is
     /// listed until a profile is admitted again. `admission` orders it as
-    /// for [`profile(_:assetBase:admission:)`].
+    /// for [`profile(_:assetBase:person:admission:)`].
     func withdraw(admission: UInt64, reason: NuxWithdrawal) async
-    /// An event the SDK committed.
+    /// An event the SDK committed. Only an event of the person whose
+    /// profile is listed starts anything.
     func offer(_ event: NuxEvent) async
     /// The SDK shut down: every record ends and its pages go, nothing more
     /// is fetched or watched, and the runner lets go of the services it was
@@ -62,17 +65,19 @@ package struct NuxExperienceServices: Sendable {
 }
 
 /// A committed event as a Nux Experience hears it: its name, the moment it
-/// happened, and each of its properties that is a boolean, a number or a
-/// text, by name.
+/// happened, each of its properties that is a boolean, a number or a text,
+/// by name, and the person (distinct ID) it was captured for.
 package struct NuxEvent: Equatable, Sendable {
     package let name: String
     package let at: Date
     package let values: [String: NuxEventValue]
+    package let person: String
 
-    package init(name: String, at: Date, values: [String: NuxEventValue]) {
+    package init(name: String, at: Date, values: [String: NuxEventValue], person: String) {
         self.name = name
         self.at = at
         self.values = values
+        self.person = person
     }
 
     /// The event `event`, its properties read as values. A property that is
@@ -87,7 +92,7 @@ package struct NuxEvent: Equatable, Sendable {
                 LogDebug("Nux: \(event.name) property \(name) is not a boolean, a number or a text; not handed in")
             }
         }
-        self.init(name: event.name, at: event.timestamp, values: values)
+        self.init(name: event.name, at: event.timestamp, values: values, person: event.distinctId)
     }
 }
 
