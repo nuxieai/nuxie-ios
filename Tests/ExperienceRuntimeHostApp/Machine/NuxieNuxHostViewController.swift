@@ -1,5 +1,5 @@
 import Foundation
-import Nuxie
+@_spi(Testing) import Nuxie
 import NuxieMachine
 import NuxieMachineTestSupport
 import UIKit
