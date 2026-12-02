@@ -293,6 +293,7 @@ internal actor ProfileService: ProfileServiceProtocol {
         experiences: ExperienceServiceProtocol,
         journeyProfiles: JourneyProfileCatalog,
         journeyRuntime: (any JourneyProfileConsuming)? = nil,
+        nuxExperiences: (any NuxExperienceRunner)? = nil,
         dateProvider: DateProviderProtocol,
         localeProvider: LocaleIdentifierProviding
     ) {
@@ -303,7 +304,7 @@ internal actor ProfileService: ProfileServiceProtocol {
         self.experiences = experiences
         self.journeyProfiles = journeyProfiles
         self.journeys = journeyRuntime
-        self.nuxExperiences = nil
+        self.nuxExperiences = nuxExperiences
         self.dateProvider = dateProvider
         self.localeProvider = localeProvider
         initialDiskLoadNeeded = true
@@ -523,10 +524,11 @@ internal actor ProfileService: ProfileServiceProtocol {
             admissionGeneration: admission.generation,
             distinctId: item.distinctId
         )
-        if let nuxExperiences {
+        if let nuxExperiences, isCurrent(admission) {
             let profile = item.response.planeProfile
             if let base = URL(string: profile.delivery.assetBaseUrl) {
-                await nuxExperiences.profile(profile.nuxExperiences, assetBase: base)
+                await nuxExperiences.profile(profile.nuxExperiences, assetBase: base,
+                                             admission: admission.generation)
             } else {
                 LogWarning("Nux: the profile's asset base is not an address; its Nux Experiences are not run")
             }
@@ -551,6 +553,7 @@ internal actor ProfileService: ProfileServiceProtocol {
             admissionGeneration: admission.generation,
             distinctId: item.distinctId
         )
+        await nuxExperiences?.withdraw(admission: admission.generation)
         await clearPreparedArtifacts(admission: admission)
     }
 
@@ -581,6 +584,7 @@ internal actor ProfileService: ProfileServiceProtocol {
             ownerDistinctId: distinctId,
             generation: generation
         )
+        await nuxExperiences?.withdraw(admission: generation)
     }
 
     func clearCache(distinctId: String) async {
@@ -597,7 +601,7 @@ internal actor ProfileService: ProfileServiceProtocol {
             ownerDistinctId: distinctId,
             generation: generation
         )
-        await nuxExperiences?.withdraw()
+        await nuxExperiences?.withdraw(admission: generation)
         await diskCache.remove(forKey: distinctId)
     }
 
@@ -608,7 +612,7 @@ internal actor ProfileService: ProfileServiceProtocol {
         await journeyProfiles.clearAll()
         await journeys?.profileDidClearAll(admissionGeneration: generation)
         await experiences.discardPreparedReleases(departingDistinctId: nil)
-        await nuxExperiences?.withdraw()
+        await nuxExperiences?.withdraw(admission: generation)
         await diskCache.clearAll()
     }
 
@@ -636,7 +640,7 @@ internal actor ProfileService: ProfileServiceProtocol {
         let admission = beginAdmission(distinctId: newDistinctId)
         cachedProfile = nil
         _ = await journeyProfiles.clear(distinctId: oldDistinctId)
-        await nuxExperiences?.withdraw()
+        await nuxExperiences?.withdraw(admission: admission.generation)
         await diskCache.remove(forKey: oldDistinctId)
         guard isCurrent(admission) else { return }
 

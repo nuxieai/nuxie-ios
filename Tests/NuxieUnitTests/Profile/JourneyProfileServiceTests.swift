@@ -120,6 +120,62 @@ private actor RecordingJourneyProfileConsumer: JourneyProfileConsuming {
     }
 }
 
+/// A Nux runner that records what the profile channel hands it, in order.
+private actor RecordingNuxRunner: NuxExperienceRunner {
+    enum Call: Equatable {
+        case profile(admission: UInt64)
+        case withdraw(admission: UInt64)
+    }
+
+    private(set) var calls: [Call] = []
+
+    func begin(_ services: NuxExperienceServices) async {}
+    func profile(_ publications: [NuxPublication], assetBase: URL, admission: UInt64) async {
+        calls.append(.profile(admission: admission))
+    }
+    func withdraw(admission: UInt64) async {
+        calls.append(.withdraw(admission: admission))
+    }
+    func offer(_ event: NuxEvent) async {}
+    func end() async {}
+}
+
+/// A Journey consumer that holds each commit until it is let go.
+private actor HeldJourneyProfileConsumer: JourneyProfileConsuming {
+    private var held: CheckedContinuation<Void, Never>?
+    private var waiting: CheckedContinuation<Void, Never>?
+
+    func profileDidCommit(
+        _ snapshot: JourneyProfileCatalog.Snapshot,
+        artifacts: PreparedJourneyArtifacts?,
+        authority: ProfileDeliveryAuthority,
+        admissionGeneration: UInt64,
+        distinctId: String
+    ) async {
+        await withCheckedContinuation { continuation in
+            held = continuation
+            waiting?.resume()
+            waiting = nil
+        }
+    }
+
+    /// Return once a commit is held.
+    func untilHeld() async {
+        guard held == nil else { return }
+        await withCheckedContinuation { waiting = $0 }
+    }
+
+    func letGo() {
+        held?.resume()
+        held = nil
+    }
+
+    func profileDidWithdraw(authority: ProfileDeliveryAuthority?, admissionGeneration: UInt64,
+                            distinctId: String) async {}
+    func profileDidClear(distinctId: String, admissionGeneration: UInt64) async {}
+    func profileDidClearAll(admissionGeneration: UInt64) async {}
+}
+
 private actor RejectingHighWaterCommitStore {
     func admitActiveBatch(
         _ candidates: [JourneyReleaseHighWaterKey: JourneyReleaseHighWaterMark]
@@ -809,6 +865,64 @@ final class JourneyProfileServiceTests: JourneyTestCase {
             trigger == .supersede ? [1] : [])
     }
 
+    /// An admitted profile reaches the Nux runner; a locale change withdraws
+    /// it, numbered after it.
+    func testALocaleChangeWithdrawsTheProfileTheNuxRunnerWasHanded() async throws {
+        let fixture = try JourneyPlaneProfileTestFixture.load()
+        let identity = MockIdentityService()
+        identity.setDistinctId("customer")
+        let runner = RecordingNuxRunner()
+        let service = makeService(
+            cache: InMemoryCachedProfileStore(ttl: nil),
+            identity: identity,
+            api: JourneyProfileSequenceAPI([.response(ProfileResponse(planeProfile: fixture.profile))],
+                                           authority: fixture.deliveryAuthority),
+            experiences: MockExperienceService(),
+            catalog: try makeCatalog(fixture, store: InMemoryJourneyReleaseHighWaterStore()),
+            nuxExperiences: runner
+        )
+
+        _ = try await service.refetchProfile(distinctId: "customer")
+        await service.localeDidChange()
+
+        let calls = await runner.calls
+        guard calls.count == 2, case .profile(let admitted) = calls[0], case .withdraw(let withdrawn) = calls[1] else {
+            return XCTFail("the runner heard \(calls)")
+        }
+        XCTAssertGreaterThan(withdrawn, admitted)
+    }
+
+    /// An admission superseded while its commit was in flight hands the Nux
+    /// runner nothing: the runner hears only the withdrawal that superseded it.
+    func testAnAdmissionSupersededDuringItsCommitHandsTheNuxRunnerNothing() async throws {
+        let fixture = try JourneyPlaneProfileTestFixture.load()
+        let identity = MockIdentityService()
+        identity.setDistinctId("customer")
+        let consumer = HeldJourneyProfileConsumer()
+        let runner = RecordingNuxRunner()
+        let service = makeService(
+            cache: InMemoryCachedProfileStore(ttl: nil),
+            identity: identity,
+            api: JourneyProfileSequenceAPI([.response(ProfileResponse(planeProfile: fixture.profile))],
+                                           authority: fixture.deliveryAuthority),
+            experiences: MockExperienceService(),
+            catalog: try makeCatalog(fixture, store: InMemoryJourneyReleaseHighWaterStore()),
+            runtime: consumer,
+            nuxExperiences: runner
+        )
+
+        let admitting = Task { try await service.refetchProfile(distinctId: "customer") }
+        await consumer.untilHeld()
+        await service.localeDidChange()
+        await consumer.letGo()
+        _ = try? await admitting.value
+
+        let calls = await runner.calls
+        guard calls.count == 1, case .withdraw = calls[0] else {
+            return XCTFail("the runner heard \(calls)")
+        }
+    }
+
     private func makeService(
         cache: any CachedProfileStore,
         identity: MockIdentityService,
@@ -816,6 +930,7 @@ final class JourneyProfileServiceTests: JourneyTestCase {
         experiences: MockExperienceService,
         catalog: JourneyProfileCatalog,
         runtime: (any JourneyProfileConsuming)? = nil,
+        nuxExperiences: (any NuxExperienceRunner)? = nil,
         dateProvider: MockDateProvider = MockDateProvider(),
         authorityStore: any ProfileAuthorityBindingStore =
             InMemoryProfileAuthorityBindingStore()
@@ -828,6 +943,7 @@ final class JourneyProfileServiceTests: JourneyTestCase {
             experiences: experiences,
             journeyProfiles: catalog,
             journeyRuntime: runtime,
+            nuxExperiences: nuxExperiences,
             dateProvider: dateProvider,
             localeProvider: ConfigurationLocaleIdentifierProvider(
                 configuredLocale: { "en_US" }

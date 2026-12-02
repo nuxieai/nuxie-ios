@@ -7,19 +7,30 @@ import Foundation
 /// imports the machine. With none set, nothing is subscribed and no Nux file
 /// is fetched.
 package protocol NuxExperienceRunner: AnyObject, Sendable {
-    /// The services the runner works through, once, as the SDK sets up. A
-    /// profile can arrive before it; the runner keeps the latest and acts on
-    /// it here.
+    /// The services the runner works through, once each time the SDK sets
+    /// up. A profile can arrive before it; the runner keeps the latest and
+    /// acts on it here.
     func begin(_ services: NuxExperienceServices) async
     /// The Nux Experiences an admitted profile lists, in the profile's
     /// order, and the base their files' keys are under.
-    func profile(_ publications: [NuxPublication], assetBase: URL) async
-    /// The profile that listed them is gone: the person changed, or the
-    /// SDK's profiles were cleared. No publication is listed until a
-    /// profile is admitted again.
-    func withdraw() async
+    ///
+    /// `admission` orders what the profile channel hands the runner: each
+    /// admission the SDK begins or withdraws is numbered above the one
+    /// before. A call numbered below one the runner already heard comes
+    /// from an admission since superseded, and changes nothing.
+    func profile(_ publications: [NuxPublication], assetBase: URL, admission: UInt64) async
+    /// The profile that listed them is gone: the person changed, the locale
+    /// changed, or the SDK's profiles were cleared. No publication is listed
+    /// until a profile is admitted again. `admission` orders it as for
+    /// [`profile(_:assetBase:admission:)`].
+    func withdraw(admission: UInt64) async
     /// An event the SDK committed.
     func offer(_ event: NuxEvent) async
+    /// The SDK shut down: every record ends and its pages go, nothing more
+    /// is fetched or watched, and the runner lets go of the services it was
+    /// given, so a later setup begins it afresh. The files it stored stay.
+    /// Called once nothing else calls the runner.
+    func end() async
 }
 
 /// What the runner works through: where it keeps what outlives the process,

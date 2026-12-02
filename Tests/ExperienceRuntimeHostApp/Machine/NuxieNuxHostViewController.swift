@@ -54,7 +54,10 @@ public final class NuxieNuxHostViewController: UIViewController {
             let base = manifest.deletingLastPathComponent().deletingLastPathComponent()
             let publications = try NuxFixture.publications(folders, under: base)
             let host = host
-            Task { await host.profile(publications, assetBase: base) }
+            // The folders stand in for the profile: numbered above any
+            // admission the SDK's own profile channel makes, so nothing it
+            // hands the host replaces them.
+            Task { await host.profile(publications, assetBase: base, admission: .max) }
         } catch {
             preconditionFailure("the folders \(folders) are not publications: \(error)")
         }

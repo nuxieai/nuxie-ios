@@ -58,10 +58,10 @@ final class NuxHostTests: XCTestCase {
     /// List the folders `names` as the profile's publications, and wait
     /// until each Experience is open: its plan and views on the device, and
     /// read.
-    private func list(_ names: [String], on host: NuxHost) async throws -> [NuxPublication] {
+    private func list(_ names: [String], on host: NuxHost, admission: UInt64 = 1) async throws -> [NuxPublication] {
         let bytes = try NuxieMachineSessionBytesTests.folder(names[0]).deletingLastPathComponent()
         let publications = try NuxFixture.publications(names, under: bytes)
-        await host.profile(publications, assetBase: bytes)
+        await host.profile(publications, assetBase: bytes, admission: admission)
         let files = files
         for publication in publications {
             for file in [publication.plan, publication.views] {
@@ -137,7 +137,7 @@ final class NuxHostTests: XCTestCase {
     func testAWithdrawnProfileStartsNothingAndItsFilesGo() async throws {
         let (host, presenting, publications) = try await begun(["two-starts-first"])
         let plan = await files.place(try XCTUnwrap(publications.first).plan.sha256)
-        await host.withdraw()
+        await host.withdraw(admission: 2)
         await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
         try await waitUntil("the plan is gone") { !FileManager.default.fileExists(atPath: plan.path) }
         XCTAssertNil(presenting.presentedViewController)
@@ -158,16 +158,64 @@ final class NuxHostTests: XCTestCase {
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         let built = try NuxieMachineSessionBytesTests.folder("two-starts-first")
         let publications = try NuxFixture.publications(["two-starts-first"], under: built.deletingLastPathComponent())
-        await host.profile(publications, assetBase: base)
+        await host.profile(publications, assetBase: base, admission: 1)
         try await Task.sleep(nanoseconds: 500_000_000)
 
         try FileManager.default.copyItem(at: built, to: base.appendingPathComponent("two-starts-first"))
-        await host.profile(publications, assetBase: base)
+        await host.profile(publications, assetBase: base, admission: 1)
         let plan = await files.place(try XCTUnwrap(publications.first).plan.sha256)
         try await waitUntil("the plan is on the device") { FileManager.default.fileExists(atPath: plan.path) }
         try await Task.sleep(nanoseconds: 200_000_000)
         await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
         try await waitUntil("a page is presented") { presenting.presentedViewController != nil }
+    }
+
+    /// A call from an admission older than one the host heard changes
+    /// nothing: a profile listed after a newer withdrawal starts nothing and
+    /// fetches nothing. One from the same admission is heard.
+    func testACallFromASupersededAdmissionChangesNothing() async throws {
+        let presenting = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = presenting
+        window.isHidden = false
+        self.window = window
+        let host = NuxHost(presentingFrom: { presenting })
+        await host.begin(NuxExperienceServices(directory: directory, files: files, store: NoStore()))
+        let bytes = try NuxieMachineSessionBytesTests.folder("two-starts-first").deletingLastPathComponent()
+        let publications = try NuxFixture.publications(["two-starts-first"], under: bytes)
+        let plan = await files.place(try XCTUnwrap(publications.first).plan.sha256)
+
+        await host.withdraw(admission: 2)
+        await host.profile(publications, assetBase: bytes, admission: 1)
+        try await Task.sleep(nanoseconds: 500_000_000)
+        await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertNil(presenting.presentedViewController)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: plan.path), "a superseded profile's plan was fetched")
+
+        _ = try await list(["two-starts-first"], on: host, admission: 2)
+        await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
+        try await waitUntil("a page is presented") { presenting.presentedViewController != nil }
+    }
+
+    /// Once the SDK shuts down, a running record's page goes and no event
+    /// starts anything; a later setup begins the host afresh and its
+    /// Experiences start again.
+    func testEndTakesARecordsPageAwayAndALaterBeginRunsAfresh() async throws {
+        let (host, presenting, _) = try await begun(["two-starts-first"])
+        await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
+        try await waitUntil("a page is presented") { presenting.presentedViewController != nil }
+
+        await host.end()
+        try await waitUntil("the page is gone") { presenting.presentedViewController == nil }
+        await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertNil(presenting.presentedViewController, "an event started a record after the end")
+
+        await host.begin(NuxExperienceServices(directory: directory, files: files, store: NoStore()))
+        _ = try await list(["two-starts-first"], on: host)
+        await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
+        try await waitUntil("a page is presented again") { presenting.presentedViewController != nil }
     }
 
     /// After a record starts, what its device keeps is written for that

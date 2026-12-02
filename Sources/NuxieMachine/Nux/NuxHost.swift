@@ -68,6 +68,8 @@ package final class NuxHost: NuxExperienceRunner {
     private let presentingFrom: @MainActor () -> UIViewController?
     private var services: NuxExperienceServices?
     private var latest: (publications: [NuxPublication], base: URL)?
+    /// The latest admission the profile channel handed in.
+    private var admission: UInt64 = 0
     /// The listed Experiences, in the profile's order.
     private var listed: [Listed] = []
     /// Experiences no longer listed whose record still runs, until it ends.
@@ -99,16 +101,45 @@ package final class NuxHost: NuxExperienceRunner {
         if let latest { list(latest.publications, base: latest.base) }
     }
 
-    package func profile(_ publications: [NuxPublication], assetBase: URL) async {
+    package func profile(_ publications: [NuxPublication], assetBase: URL, admission: UInt64) async {
+        guard heard(admission) else { return }
         latest = (publications, assetBase)
         guard services != nil else { return }
         list(publications, base: assetBase)
     }
 
-    package func withdraw() async {
+    package func withdraw(admission: UInt64) async {
+        guard heard(admission) else { return }
         latest = nil
         guard services != nil else { return }
         list([], base: nil)
+    }
+
+    package func end() async {
+        for experience in listed + leaving {
+            experience.fetching.forEach { $0.cancel() }
+            experience.presenter?.end()
+            experience.presenter = nil
+        }
+        listed = []
+        leaving = []
+        onScreen = nil
+        latest = nil
+        admission = 0
+        monitor?.cancel()
+        monitor = nil
+        online = nil
+        if let timeZoneObserver { NotificationCenter.default.removeObserver(timeZoneObserver) }
+        timeZoneObserver = nil
+        services = nil
+    }
+
+    /// Whether a call of `admission` is the latest admission's: one numbered
+    /// below the latest heard is from an admission since superseded.
+    private func heard(_ admission: UInt64) -> Bool {
+        guard admission >= self.admission else { return false }
+        self.admission = admission
+        return true
     }
 
     package func offer(_ event: NuxEvent) async {
