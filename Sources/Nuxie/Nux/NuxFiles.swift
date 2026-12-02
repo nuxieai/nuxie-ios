@@ -11,25 +11,30 @@ package enum NuxFileFault: Error, Equatable, Sendable {
 }
 
 /// The SHA-256 of every stored file the runner still names, as it last
-/// said ([`NuxFiles.keep(_:)`] reads it when a prune runs).
+/// said ([`NuxFiles.keep(_:)`] asks it of each file as the prune reaches
+/// it).
 package final class NuxKeptFiles: @unchecked Sendable {
     private let lock = NSLock()
     private var named: Set<String> = []
 
     package init() {}
 
-    /// What the runner names now.
-    package var hashes: Set<String> {
-        lock.lock()
-        defer { lock.unlock() }
-        return named
-    }
-
-    /// The runner names `hashes`, and no other.
+    /// The runner names `hashes`, and no other. Once this returns, no
+    /// prune removes a file it names.
     package func name(_ hashes: Set<String>) {
         lock.lock()
         named = hashes
         lock.unlock()
+    }
+
+    /// Remove the file at `place` unless the runner names `sha256` now:
+    /// the check and the removal are one step, so a file named while a
+    /// prune runs stays.
+    fileprivate func removeUnlessNamed(_ sha256: String, at place: URL) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !named.contains(sha256) else { return }
+        try? FileManager.default.removeItem(at: place)
     }
 }
 
@@ -109,16 +114,16 @@ package actor NuxFiles {
         for fetch in running { _ = await fetch.result }
     }
 
-    /// Remove every stored file whose SHA-256 `kept` does not name as it
-    /// stands when this runs, not when it was asked for: a file named since
-    /// stays. A file still being fetched is left: the one that asked for it
-    /// keeps again once it is in, if what named it is no longer listed.
+    /// Remove every stored file whose SHA-256 `kept` does not name as the
+    /// prune reaches that file, not when the prune was asked for or began:
+    /// a file named since stays. A file still being fetched is left: the
+    /// one that asked for it keeps again once it is in, if what named it is
+    /// no longer listed.
     package func keep(_ kept: NuxKeptFiles) {
         let stored = directory.appendingPathComponent("sha256", isDirectory: true)
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: stored.path) else { return }
-        let named = kept.hashes
-        for name in names where !named.contains(name) && fetching[name] == nil {
-            try? FileManager.default.removeItem(at: stored.appendingPathComponent(name))
+        for name in names where fetching[name] == nil {
+            kept.removeUnlessNamed(name, at: stored.appendingPathComponent(name))
         }
     }
 
