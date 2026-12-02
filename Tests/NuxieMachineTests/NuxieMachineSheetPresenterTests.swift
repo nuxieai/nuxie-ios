@@ -5,6 +5,7 @@ import XCTest
 @_spi(Testing) import Nuxie
 import enum Nuxie.ExperienceAddresses
 import NuxieMachine
+import NuxieMachineTestSupport
 import NuxieRuntime
 
 /// What a sheet presenter owns really goes, on a simulator with no window:

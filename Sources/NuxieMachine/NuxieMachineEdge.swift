@@ -3,146 +3,6 @@ import Foundation
 import NuxieRuntime
 import os
 
-/// One `.nux` source file of a plan.
-package struct NuxieMachineSourceFile: Equatable, Sendable {
-    /// The path a `use` names, with `.nux`.
-    package let path: String
-    package let text: String
-
-    package init(path: String, text: String) {
-        self.path = path
-        self.text = text
-    }
-}
-
-/// One file of the Experience's folder that is not a source file, as the
-/// host found it: facts about it, never its bytes. A view lays a picture
-/// out from its size in pixels before any bytes exist; the bytes of a
-/// picture or a face come from a byte source when a presentation that
-/// shows the file opens ([`NuxieMachineByteSource`]).
-package struct NuxieMachineAsset: Equatable, Sendable {
-    package enum Kind: Equatable, Sendable {
-        /// A PNG, JPEG or WebP file whose header gives its size in pixels.
-        case picture(width: UInt32, height: UInt32)
-        /// A TTF file: a face a `font` line names.
-        case font
-        /// Any other file, a file named as a picture whose header gives no
-        /// size among them.
-        case other
-    }
-
-    /// Its path from the folder, `/` between its parts, as an `image`
-    /// names it (`assets/hero.png`).
-    package let path: String
-    package let kind: Kind
-    /// How many bytes it holds.
-    package let byteCount: UInt64
-
-    package init(path: String, kind: Kind, byteCount: UInt64) {
-        self.path = path
-        self.kind = kind
-        self.byteCount = byteCount
-    }
-}
-
-/// One icon's drawing, which a page's `symbol` may name, handed to the
-/// compiler as the folder's files are: a value beside the sources, never
-/// bytes a byte source fills. The compiler draws it as vectors in the
-/// scene, so nothing is fetched for a symbol and the scene lists no asset
-/// for one. A `symbol` that names an icon whose drawing is not handed in is
-/// refused (`symbol.unknown`).
-package struct NuxieMachineDrawing: Equatable, Sendable {
-    /// The icon set it is of: `heroicons`, `lucide`, `material-symbols`,
-    /// `ph`, `solar` or `tabler`. A bare name (`close`) draws an icon of
-    /// `lucide`.
-    package let set: String
-    /// Its name in that set (`x`).
-    package let name: String
-    /// The size of its view box, which starts at 0, 0.
-    package let width: Double
-    package let height: Double
-    /// Its SVG body: the shapes inside the `<svg>` element, with no element
-    /// around them.
-    package let body: String
-
-    package init(set: String, name: String, width: Double, height: Double, body: String) {
-        self.set = set
-        self.name = name
-        self.width = width
-        self.height = height
-        self.body = body
-    }
-
-    struct Unreadable: Error, CustomStringConvertible {
-        let set: String
-        let line: Int
-        var description: String {
-            "line \(line) of \(set).tsv is not a name, a width, a height and a body between tabs"
-        }
-    }
-
-    /// The drawings of one set's plain file, as the `nux` tool's own
-    /// `symbols/<set>.tsv` files write them: one icon a line, its name, its
-    /// view box's width and height, and its body, between tabs. An empty
-    /// line is passed over; any other line that is not those four is an
-    /// error naming it.
-    package static func read(set: String, tsv: String) throws -> [NuxieMachineDrawing] {
-        var drawings: [NuxieMachineDrawing] = []
-        for (at, line) in tsv.split(separator: "\n", omittingEmptySubsequences: false).enumerated()
-        where !line.isEmpty {
-            let fields = line.split(separator: "\t", maxSplits: 3, omittingEmptySubsequences: false)
-            guard fields.count == 4, !fields[0].isEmpty, let width = Double(fields[1]), let height = Double(fields[2])
-            else { throw Unreadable(set: set, line: at + 1) }
-            drawings.append(NuxieMachineDrawing(set: set, name: String(fields[0]), width: width, height: height,
-                                                body: String(fields[3])))
-        }
-        return drawings
-    }
-
-    /// The drawings a folder carries: every `symbols/<set>.tsv` file in it,
-    /// each read as its set's ([`read(set:tsv:)`]), in the order of the
-    /// sets' names. None when the folder has no `symbols` folder.
-    package static func drawings(inFolder folder: URL) throws -> [NuxieMachineDrawing] {
-        let symbols = folder.appendingPathComponent(symbolsFolder, isDirectory: true)
-        guard FileManager.default.fileExists(atPath: symbols.path) else { return [] }
-        let files = try FileManager.default.contentsOfDirectory(at: symbols, includingPropertiesForKeys: nil)
-            .filter { $0.pathExtension == "tsv" }
-            .sorted { $0.lastPathComponent < $1.lastPathComponent }
-        return try files.flatMap { file in
-            try read(set: file.deletingPathExtension().lastPathComponent,
-                     tsv: String(contentsOf: file, encoding: .utf8))
-        }
-    }
-
-    /// The folder a fixture keeps its drawings in.
-    package static let symbolsFolder = "symbols"
-}
-
-/// What a session compiles: the files, the folder's other files and the
-/// drawings a `symbol` may name beside them, the root file's path without
-/// `.nux`, and the header's app, Experience and version.
-package struct NuxieMachinePlanSource: Equatable, Sendable {
-    package let files: [NuxieMachineSourceFile]
-    package let assets: [NuxieMachineAsset]
-    /// The icons a `symbol` may name. None for a plan with no `symbol`.
-    package let drawings: [NuxieMachineDrawing]
-    package let root: String
-    package let app: String
-    package let experience: String
-    package let version: UInt32
-
-    package init(files: [NuxieMachineSourceFile], assets: [NuxieMachineAsset], drawings: [NuxieMachineDrawing] = [],
-                 root: String, app: String, experience: String, version: UInt32) {
-        self.files = files
-        self.assets = assets
-        self.drawings = drawings
-        self.root = root
-        self.app = app
-        self.experience = experience
-        self.version = version
-    }
-}
-
 /// Why the edge tells its owner a dismissal.
 package enum NuxieMachineEdgeDismissal: Equatable, Sendable {
     /// The machine's `dismiss` row, with its reason or none.
@@ -516,6 +376,24 @@ package enum NuxieMachineEdgeEntry: Equatable, Sendable {
     /// open with its wake. The server's part arrives with the SDK's server
     /// work.
     case handOver
+    /// The machine's `save` row: the slots the step changed that the record
+    /// saves, by name. The device says them to the server; this host keeps
+    /// nothing of its own from them.
+    case save([NuxieMachineField])
+    /// The session took what the host said of the world ([`world`]).
+    case world(NuxieMachineWorldWord)
+}
+
+/// What a host says of the world (`nux_machine.h`, THE WORLD), besides
+/// whether the person is in the app and the client's environment.
+package enum NuxieMachineWorldWord: Equatable, Sendable {
+    /// Whether nothing else is in the way: false while another Experience's
+    /// page is showing.
+    case clear(Bool)
+    /// Whether the device has a connection.
+    case online(Bool)
+    /// The person's clock.
+    case clock(NuxClock)
 }
 
 /// A screen reader's tap on one node of a presentation's semantic snapshot:
@@ -744,6 +622,9 @@ package actor NuxieMachineEdge {
     private let bytes: any NuxieMachineByteSource
     /// The owner, told only by [`deliver`].
     private let owner: @Sendable (NuxieMachineEdgeReport) -> Void
+    /// Where the device's disk is kept, handed its bytes after every
+    /// delivery ([`deliver`]); none for an edge whose host keeps nothing.
+    private let keepDisk: (@Sendable (Data) -> Void)?
 
     /// Where this edge asks its host for a frame ([`waitsForFrame`]).
     package nonisolated let frameAsks = NuxieMachineFrameAsks()
@@ -992,28 +873,27 @@ package actor NuxieMachineEdge {
         }
     }
 
-    /// Compile the plan, with the rows of its folder's other files, into a
-    /// session that draws its own views: each presentation is drawn from
-    /// the compiled records by a player the session drives, with the bytes
-    /// of each file it shows from `bytes`, asked for at the start. A program
-    /// that shows a file no row names is refused (`asset.missing`), as any
-    /// refusal is: this throws the compiler's text. `onReport`
-    /// hears one report per delivery that did something for it: the fault
-    /// when the delivery ended in one, otherwise what is shown and the rows
-    /// it performs, in order. It is called inside the edge's turn, so it
-    /// must not wait on the edge.
+    /// An edge over `session`, opened and told the world by its host and
+    /// handed over whole: nothing else calls it from here. Each
+    /// presentation is drawn from the session's records by a player the
+    /// session drives, with the bytes of each file it shows from `bytes`,
+    /// asked for at the start. `keepDisk` is handed what the device keeps
+    /// (`nux_machine_disk`) after every delivery. `onReport` hears one
+    /// report per delivery that did something for it: the fault when the
+    /// delivery ended in one, otherwise what is shown and the rows it
+    /// performs, in order. It is called inside the edge's turn, so it must
+    /// not wait on the edge.
     package init(
-        plan: NuxieMachinePlanSource,
+        session: NuxieMachineSession,
         store: any NuxieMachineStore,
         bytes: any NuxieMachineByteSource,
+        keepDisk: (@Sendable (Data) -> Void)? = nil,
         onReport: @escaping @Sendable (NuxieMachineEdgeReport) -> Void
-    ) throws {
-        let session = try NuxieMachineSession(
-            files: plan.files.map { ($0.path, $0.text) }, assets: plan.assets, drawings: plan.drawings,
-            root: plan.root, app: plan.app, experience: plan.experience, version: plan.version)
+    ) {
         self.session = session
         self.store = store
         self.bytes = bytes
+        self.keepDisk = keepDisk
         self.owner = onReport
     }
 
@@ -1052,8 +932,10 @@ package actor NuxieMachineEdge {
         }
     }
 
-    /// The host saw the event `event` at `now` (milliseconds since the Unix
-    /// epoch), and the machine's rows for it are applied. The byte source is
+    /// The host saw the event `event`, with its `values` by name, at `now`
+    /// (milliseconds since the Unix epoch), and the machine's rows for it
+    /// are applied. What the machine did not deliver of the values is
+    /// logged, a line for each. The byte source is
     /// asked first for each file the views draw that it has not given yet,
     /// and the start does not wait for its answers.
     ///
@@ -1066,7 +948,7 @@ package actor NuxieMachineEdge {
     /// stopped, so a later start is delivered. A start declined for a
     /// reason that says something is wrong is a fault, `machine.declined`,
     /// whose detail names the reason.
-    package func start(event: String, now: Int64) async {
+    package func start(event: String, values: [NuxieMachineNamedValue] = [], now: Int64) async {
         await inTurn { turn in
             await deliver(turn, stopped: ()) { delivery in
                 do {
@@ -1085,19 +967,30 @@ package actor NuxieMachineEdge {
                 }
                 let rows: [NuxieMachineRow]
                 do {
-                    rows = try session.start(event: event, now: now)
+                    rows = try session.start(event: event, values: values, now: now)
+                    logDropped(event)
                 } catch NuxieMachineError.notStarted(let reason) {
+                    logDropped(event)
                     didNotStart(event, reason: reason, said: reason ?? "no reason given", &delivery)
                     return
                 } catch NuxieMachineError.unknownEvent {
                     didNotStart(event, reason: nil, said: "no entry starts on it", &delivery)
                     return
                 } catch {
+                    logDropped(event)
                     await refused(error, doing: "start on \(event)", now: now, &delivery)
                     return
                 }
                 await apply(rows, now: now, &delivery)
             }
+        }
+    }
+
+    /// What the last start on `event` did not deliver of its values, one
+    /// line each, for the log.
+    private func logDropped(_ event: String) {
+        for line in session.dropped.split(separator: "\n") {
+            Self.logger.info("start on \(event, privacy: .public): value \(line, privacy: .public)")
         }
     }
 
@@ -1242,6 +1135,32 @@ package actor NuxieMachineEdge {
                     return
                 }
                 log.append(.presence(here: here))
+                await apply(rows, now: now, &delivery)
+            }
+        }
+    }
+
+    /// What the host says of the world changed, at `now` (`nux_machine.h`,
+    /// THE WORLD): whether the screen is clear of another Experience's page,
+    /// whether the device has a connection, or the person's clock. A
+    /// delivery like a wake: with a record open it is told, and its rows are
+    /// applied; before the first start the session keeps it. The same value
+    /// again does nothing.
+    package func world(_ word: NuxieMachineWorldWord, now: Int64) async {
+        await inTurn { turn in
+            await deliver(turn, stopped: ()) { delivery in
+                let rows: [NuxieMachineRow]
+                do {
+                    switch word {
+                    case .clear(let clear): rows = try session.clear(clear, now: now)
+                    case .online(let online): rows = try session.online(online, now: now)
+                    case .clock(let clock): rows = try session.clock(clock, now: now)
+                    }
+                } catch {
+                    await refused(error, doing: "the world", now: now, &delivery)
+                    return
+                }
+                log.append(.world(word))
                 await apply(rows, now: now, &delivery)
             }
         }
@@ -1581,6 +1500,13 @@ package actor NuxieMachineEdge {
         guard fault == nil, !closedScreen else { return stopped }
         var delivery = Delivery(turn, before: stack)
         let result = await body(&delivery)
+        if let keepDisk {
+            do {
+                keepDisk(try session.disk())
+            } catch {
+                Self.logger.error("disk not read: \(String(describing: error), privacy: .public)")
+            }
+        }
         await sync(&delivery)
         if let report = delivery.report(showing: stack) {
             owner(report)
@@ -2838,6 +2764,10 @@ package actor NuxieMachineEdge {
                 // This host keeps the record (see the entry): nothing is
                 // faulted and nothing new is told to the owner.
                 log.append(.handOver)
+            case .save(let fields):
+                // The device says the saved slots to the server as well;
+                // this host keeps nothing of its own from them.
+                log.append(.save(fields))
             case .unknown:
                 fail(NuxieMachineEdgeFault(code: "edge.unhandled-row", detail: "\(row)"), &delivery)
                 return

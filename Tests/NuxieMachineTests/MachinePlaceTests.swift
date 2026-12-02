@@ -4,6 +4,7 @@ import Foundation
 import UIKit
 import XCTest
 import NuxieMachine
+import NuxieMachineTestSupport
 import NuxieRuntime
 
 /// Where each presentation is shown, on a simulator with no window of the

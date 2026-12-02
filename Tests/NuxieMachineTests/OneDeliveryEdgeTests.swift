@@ -1,6 +1,7 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import XCTest
 import NuxieMachine
+import NuxieMachineTestSupport
 import NuxieRuntime
 
 /// One delivery whose rows begin a presentation and end it, or end one and
@@ -325,11 +326,10 @@ final class OneDeliveryEdgeTests: XCTestCase {
     /// cover (and a second route to it, `other`, with `twoRoutes`).
     private static func compiled(_ lines: [String], twoRoutes: Bool = false) -> NuxieMachinePlanSource {
         let rows = twoRoutes ? """
-                  match e.name
-                    case clock
-                      Clock(close=close)  presentation=cover
-                    case other
-                      Clock(close=close)  presentation=cover
+                  if e.name == "clock"
+                    Clock(close=close)  presentation=cover
+                  if e.name == "other"
+                    Clock(close=close)  presentation=cover
             """ : "      Clock(close=close)  presentation=cover"
         return compiledPlan(main: """
             use Clock from "clock"

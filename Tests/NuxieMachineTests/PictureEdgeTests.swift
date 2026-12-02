@@ -3,6 +3,7 @@ import CoreGraphics
 import Foundation
 import XCTest
 import NuxieMachine
+import NuxieMachineTestSupport
 import NuxieRuntime
 
 /// `Fixtures/views-picture` on a simulator, with no window: a page that

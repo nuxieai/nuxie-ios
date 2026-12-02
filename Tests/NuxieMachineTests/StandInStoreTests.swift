@@ -2,6 +2,7 @@
 import Foundation
 import XCTest
 import NuxieMachine
+import NuxieMachineTestSupport
 
 /// The stand-in store answers each ask of `product` with the products the
 /// parent's own stand-in answers, in the same order.

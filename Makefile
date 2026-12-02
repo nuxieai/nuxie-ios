@@ -1,4 +1,4 @@
-.PHONY: test-runtime-executor test-macos-runtime-executor test-video test-experience-input generate test test-ios test-xcode test-unit test-storekit test-native-runtime test-runtime-reference-ui test-macos-unit test-macos-unit-runner test-integration test-e2e test-experience-runtime-ui test-flow-runtime-ui test-all build-ios-device build-macos build-reference-app verify-customer-framework verify-runtime-reference-app verify-runtime-native-archive verify-runtime-artifact install-reference-app clean help coverage coverage-html coverage-json coverage-summary install-deps check-xcodegen check-storekit-test-toolchain check-privacy-manifest check-public-api check-event-catalog check-product-neutrality test-product-neutrality check-runtime-module-boundary test-runtime-module-boundary test-runtime-consumer-boundary check-runtime-package-pin check-sdk-guidance check-provider-adapters stage-runtime-xcframework fetch-runtime-xcframework fetch-runtime-xcframework-clean check-staged-runtime-xcframework check-local-runtime-xcframework check-concurrency-warnings stage-machine-xcframework test-machine
+.PHONY: test-runtime-executor test-macos-runtime-executor test-video test-experience-input generate test test-ios test-xcode test-unit test-storekit test-native-runtime test-runtime-reference-ui test-macos-unit test-macos-unit-runner test-integration test-e2e test-experience-runtime-ui test-flow-runtime-ui test-all build-ios-device build-macos build-reference-app verify-customer-framework verify-runtime-reference-app verify-runtime-native-archive verify-runtime-artifact install-reference-app clean help coverage coverage-html coverage-json coverage-summary install-deps check-xcodegen check-storekit-test-toolchain check-privacy-manifest check-public-api check-event-catalog check-product-neutrality test-product-neutrality check-runtime-module-boundary test-runtime-module-boundary test-runtime-consumer-boundary check-runtime-package-pin check-sdk-guidance check-provider-adapters stage-runtime-xcframework fetch-runtime-xcframework fetch-runtime-xcframework-clean check-staged-runtime-xcframework check-local-runtime-xcframework check-concurrency-warnings stage-machine-xcframework build-machine test-machine
 
 XCODEGEN_STAMP := .xcodegen.stamp
 .DEFAULT_GOAL := help
@@ -87,8 +87,9 @@ help:
 	@echo "  fetch-runtime-xcframework - Download, checksum, verify, and stage the released runtime"
 	@echo "  fetch-runtime-xcframework-clean - Re-download and qualify without reusing a cached archive"
 	@echo "  stage-runtime-xcframework - Verify and stage NUXIE_RUNTIME_XCFRAMEWORK for local development"
-	@echo "  stage-machine-xcframework - Verify and stage the Nux machine's tests-only NUX_MACHINE_XCFRAMEWORK"
-	@echo "  test-machine     - Run the Nux machine suite and its sheet UI test on a simulator (needs the machine's library staged)"
+	@echo "  stage-machine-xcframework - Verify and stage the Nux machine's NUX_MACHINE_XCFRAMEWORK (product or tests-only)"
+	@echo "  build-machine    - Build the NuxieMachine module for the simulator (needs a machine library staged)"
+	@echo "  test-machine     - Run the Nux machine suite and its sheet UI test on a simulator (needs the tests-only library staged)"
 	@echo "  check-staged-runtime-xcframework - Validate the stage (NUXIE_RUNTIME_USE_LOCAL=0 checks the release pin)"
 	@echo "  check-local-runtime-xcframework - Structurally validate the staged local runtime"
 	@echo "  check-privacy-manifest - Validate the SDK-wide privacy inventory"
@@ -190,9 +191,11 @@ stage-runtime-xcframework:
 	mv "$$candidate" "$(STAGED_RUNTIME_XCFRAMEWORK)"; \
 	echo "Staged $(STAGED_RUNTIME_XCFRAMEWORK)"
 
-# The Nux machine's library is for tests only (the .nux compiler and a fixed
-# stand-in world). Staging it adds the NuxieMachine module and its simulator
-# suite; without .artifacts/NuxMachine.xcframework neither exists.
+# The Nux machine's library is the product one (no compiler) or the tests-only
+# one (the .nux compiler and a fixed stand-in world). Staging either adds the
+# NuxieMachine module; the tests-only one also adds its test support, its
+# simulator suite and the host app's machine screen. Without
+# .artifacts/NuxMachine.xcframework none of them exists.
 stage-machine-xcframework:
 	@set -eu; \
 	source="$(NUX_MACHINE_XCFRAMEWORK)"; \
@@ -212,6 +215,9 @@ stage-machine-xcframework:
 	mv -f "$$temporary/NuxMachine.metadata.json" "$(RUNTIME_ARTIFACTS_DIR)/NuxMachine.metadata.json"; \
 	mv "$$temporary/NuxMachine.xcframework" "$(STAGED_MACHINE_XCFRAMEWORK)"; \
 	echo "Staged $(STAGED_MACHINE_XCFRAMEWORK)"
+
+build-machine:
+	@scripts/bazel/sdk.sh build //Sources/NuxieMachine
 
 test-machine:
 	@scripts/bazel/sdk.sh test --suite machine \
@@ -360,7 +366,11 @@ _test-sdk-gate: check-presentation-schema bazel-contract-test check-sdk-guidance
 	@$(MAKE) test-integration
 	@$(MAKE) test-macos-unit
 	@$(MAKE) test-macos-runtime-executor
-	@if [ -d "$(STAGED_MACHINE_XCFRAMEWORK)" ]; then $(MAKE) test-machine; fi
+	@if [ -f "$(STAGED_MACHINE_XCFRAMEWORK)/ios-arm64-simulator/Headers/nux_machine_compile.h" ]; then \
+		$(MAKE) test-machine; \
+	elif [ -d "$(STAGED_MACHINE_XCFRAMEWORK)" ]; then \
+		$(MAKE) build-machine; \
+	fi
 
 # `make test` IS the holistic gate — running less locally is opt-in
 # (test-unit / test-integration / test-macos-unit directly).

@@ -50,6 +50,8 @@ SUITES = {
     "machine": ["//Tests/NuxieMachineTests:NuxieMachineTests", "//Tests/NuxieMachineUITests:NuxieMachineUITests"],
 }
 STAGED_MACHINE = ".artifacts/NuxMachine.xcframework"
+# Only the tests-only library carries the compiler's header.
+MACHINE_COMPILER_HEADER = "ios-arm64-simulator/Headers/nux_machine_compile.h"
 SCHEMES = {
     "NuxieRuntimeExecutorTests": "runtime-executor",
     "NuxieRuntimeExecutorMacTests": "macos-runtime-executor",
@@ -621,9 +623,11 @@ def main() -> None:
                 raise ValueError(UNSTAGED_RUNTIME_MESSAGE)
             if args.command == "test" and args.scheme:
                 args.suite = SCHEMES[args.scheme]
-            if args.command == "test" and args.suite == "machine" and not (ROOT / STAGED_MACHINE).is_dir():
-                raise ValueError("The machine suite needs the Nux machine's library staged at " + STAGED_MACHINE
-                                 + "; stage one with `make stage-machine-xcframework NUX_MACHINE_XCFRAMEWORK=<path>`.")
+            if args.command == "test" and args.suite == "machine" \
+                    and not (ROOT / STAGED_MACHINE / MACHINE_COMPILER_HEADER).is_file():
+                raise ValueError("The machine suite needs the Nux machine's tests-only library staged at "
+                                 + STAGED_MACHINE + "; stage one with "
+                                 + "`make stage-machine-xcframework NUX_MACHINE_XCFRAMEWORK=<path>`.")
             if args.command == "test" and args.suite == "all":
                 if args.platform:
                     parser.error("Use an explicit test suite when selecting one platform")

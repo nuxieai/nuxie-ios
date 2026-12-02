@@ -3,6 +3,7 @@ import CoreGraphics
 import Foundation
 import XCTest
 import NuxieMachine
+import NuxieMachineTestSupport
 import NuxieRuntime
 
 /// Rows drawn inside a native page, on a simulator with no window, over

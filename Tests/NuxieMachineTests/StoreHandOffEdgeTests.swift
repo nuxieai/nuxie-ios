@@ -2,6 +2,7 @@
 import Foundation
 import XCTest
 import NuxieMachine
+import NuxieMachineTestSupport
 
 /// The edge hands a delivery's calls to the store in the order of their
 /// rows. A call carries no arguments yet (UNIV-6492), so a store that

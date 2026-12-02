@@ -2,17 +2,20 @@
 import Foundation
 import NuxieRuntime
 @_implementationOnly import NuxMachineC
-
-// FOR TESTS ONLY. The Nux machine's library carries the `.nux` compiler and a
-// fixed stand-in world, so this module exists only when that library is
-// staged at `.artifacts/NuxMachine.xcframework`, and nothing in the `Nuxie`
-// product depends on it.
+import os
 
 /// One session of the Nux machine, over the C interface in `nux_machine.h`:
-/// a plan compiled from `.nux` source, the record of one Journey through it,
-/// and the effects of the last call as rows. Every session is driven: its
-/// scene writes are never rows, and each presented instance's are held for
-/// that instance's driver (`nux_machine.h`, THE DRIVER PATH).
+/// a plan and its views as the server compiled them, the record of one
+/// Journey through it, what the device keeps for the server, and the
+/// effects of the last call as rows. Every session is driven: its scene
+/// writes are never rows, and each presented instance's are held for that
+/// instance's driver (`nux_machine.h`, THE DRIVER PATH).
+///
+/// This module exists only while a Nux machine library is staged at
+/// `.artifacts/NuxMachine.xcframework`, and nothing in the `Nuxie` product
+/// depends on it. It is written against `nux_machine.h` alone, so it builds
+/// on the product library; the tests-only library adds the compiler, which
+/// only `NuxieMachineTestSupport` calls.
 ///
 /// Confined, not an actor: the header lets one thread at a time use a
 /// session, and this class is not `Sendable`, so the compiler keeps each
@@ -23,69 +26,92 @@ package final class NuxieMachineSession {
     private let handle: OpaquePointer
     /// The plan's name, as the compiler gave it.
     package let planName: UInt64
+    /// The person's clock, held while the session may ask it
+    /// (`nux_machine_clock`): the header keeps its context until another is
+    /// handed in or the session is freed.
+    private var heldClock: NuxieMachineClockBox?
+    /// What the last start did not deliver of the event's values, a line for
+    /// each, for the log; empty when it delivered them all.
+    package private(set) var dropped = ""
 
-    /// Compile `files` with `root` (the root file's path without `.nux`) under
-    /// the app, Experience and version given, with `assets`, the rows of
-    /// the folder's other files, and `drawings`, the icons a `symbol` may
-    /// name, beside them; admit the plan, and hold it with no record yet. A
-    /// file a view shows that no row names is refused (`asset.missing`), and
-    /// an icon a `symbol` names that is not among `drawings`
-    /// (`symbol.unknown`).
-    package init(
-        files: [(path: String, text: String)],
-        assets: [NuxieMachineAsset],
-        drawings: [NuxieMachineDrawing] = [],
-        root: String,
-        app: String,
-        experience: String,
-        version: UInt32
-    ) throws {
+    /// A session the caller opened through the C interface, which this one
+    /// owns from now on and frees once.
+    package init(adopting session: OpaquePointer, planName: UInt64) {
+        handle = session
+        self.planName = planName
+    }
+
+    /// Open `plan` and `views`, as the server compiled them, with no record
+    /// yet (`nux_machine_session_open`). Bytes that are not a plan and its
+    /// views are refused, and this throws the refusal's text.
+    package convenience init(plan: Data, views: Data) throws {
         var session: OpaquePointer?
         var name: UInt64 = 0
+        var refusals = [UInt8](repeating: 0, count: 64 * 1024)
+        let capacity = refusals.count
         var refusalsLength = 0
-        let borrowed = files.flatMap { [$0.path, $0.text] } + assets.map(\.path)
-            + drawings.flatMap { [$0.set, $0.name, $0.body] } + [root, app, experience]
-        let status: UInt32 = try NuxieMachineStrings.lend(borrowed) { views in
-            var given: [NuxMachineFile] = []
-            for at in files.indices {
-                given.append(NuxMachineFile(path: views[2 * at], text: views[2 * at + 1]))
-            }
-            let rows = assets.enumerated().map { at, asset in asset.carried(path: views[2 * files.count + at]) }
-            let drawn = 2 * files.count + assets.count
-            let icons = drawings.enumerated().map { at, drawing in
-                drawing.carried(set: views[drawn + 3 * at], name: views[drawn + 3 * at + 1],
-                                body: views[drawn + 3 * at + 2])
-            }
-            let tail = views.count - 3
-            var refusals = [UInt8](repeating: 0, count: 64 * 1024)
-            let capacity = refusals.count
-            let status = given.withUnsafeBufferPointer { files in
-                rows.withUnsafeBufferPointer { assets in
-                    icons.withUnsafeBufferPointer { drawings in
-                        refusals.withUnsafeMutableBufferPointer { buffer in
-                            nux_machine_session_new(
-                                files.baseAddress, files.count, assets.baseAddress, assets.count,
-                                drawings.baseAddress, drawings.count,
-                                views[tail], views[tail + 1], views[tail + 2], version,
-                                &session, &name, buffer.baseAddress, capacity, &refusalsLength)
-                        }
-                    }
+        let status = plan.withUnsafeBytes { plan in
+            views.withUnsafeBytes { views in
+                refusals.withUnsafeMutableBufferPointer { buffer in
+                    nux_machine_session_open(
+                        plan.bindMemory(to: UInt8.self).baseAddress, plan.count,
+                        views.bindMemory(to: UInt8.self).baseAddress, views.count,
+                        &session, &name, buffer.baseAddress, capacity, &refusalsLength)
                 }
             }
-            if status == NuxieMachineStatus.refused {
-                let length = min(refusalsLength, capacity)
-                throw NuxieMachineError.refused(String(decoding: refusals[0..<length], as: UTF8.self))
-            }
-            return status
+        }
+        if status == NuxieMachineStatus.refused {
+            let length = min(refusalsLength, capacity)
+            throw NuxieMachineError.refused(String(decoding: refusals[0..<length], as: UTF8.self))
         }
         try NuxieMachineError.check(status)
         guard let session else { throw NuxieMachineError.nullArgument }
-        handle = session
-        planName = name
+        self.init(adopting: session, planName: name)
     }
 
     deinit {
         _ = nux_machine_session_free(handle)
+    }
+
+    // MARK: The plan
+
+    /// The entries of the plan that start on an event a host sees, in the
+    /// plan's order: the event's name and the side that starts it
+    /// (`nux_machine_start_count`, `nux_machine_start_event`). A phone's host
+    /// offers the events of the entries its client starts.
+    package func starts() throws -> [NuxieMachineStart] {
+        var count = 0
+        try NuxieMachineError.check(nux_machine_start_count(handle, &count))
+        return try (0..<count).map { index in
+            var event = NuxMachineStr(ptr: nil, len: 0)
+            var place: UInt32 = 0
+            try NuxieMachineError.check(nux_machine_start_event(handle, index, &event, &place))
+            return NuxieMachineStart(event: NuxieMachineStrings.copy(event) ?? "",
+                                     place: NuxieMachinePlace(rawValue: place) ?? .unknown)
+        }
+    }
+
+    // MARK: The device
+
+    /// What the device keeps where a kill does not reach it, as bytes
+    /// (`nux_machine_disk`). The copy of the record is not among it.
+    package func disk() throws -> Data {
+        var bytes: UnsafePointer<UInt8>?
+        var length = 0
+        try NuxieMachineError.check(nux_machine_disk(handle, &bytes, &length))
+        guard let bytes else { return Data() }
+        return Data(bytes: bytes, count: length)
+    }
+
+    /// Take back what the device kept (`nux_machine_restore`), right after
+    /// opening: `notNew` once the session has done anything but this
+    /// launch's own words, and `diskRefused` for bytes that are not what a
+    /// device of this plan keeps. Neither changes anything.
+    package func restore(_ kept: Data) throws {
+        let status = kept.withUnsafeBytes { kept in
+            nux_machine_restore(handle, kept.bindMemory(to: UInt8.self).baseAddress, kept.count)
+        }
+        try NuxieMachineError.check(status)
     }
 
     // MARK: Calls that deliver something
@@ -97,11 +123,27 @@ package final class NuxieMachineSession {
     /// happen and nothing is wrong (`notStarted`); one at or above it, or a
     /// reason that cannot be read, means something is wrong (`declined`).
     /// Either carries the reason's text.
-    package func start(event: String, now: Int64) throws -> [NuxieMachineRow] {
+    ///
+    /// `values` are the event's values by name (`nux_machine_start_with`). A
+    /// value the event does not declare, one named twice, or one that does
+    /// not fit its declared type is not delivered, and [`dropped`] says so;
+    /// a declared optional value not delivered is none, and a required one
+    /// declines the start (`fields`).
+    package func start(event: String, values: [NuxieMachineNamedValue] = [], now: Int64) throws
+        -> [NuxieMachineRow] {
         var declined = NuxMachineStr(ptr: nil, len: 0)
-        let status = NuxieMachineStrings.lend([event]) { views in
-            nux_machine_start(handle, views[0], now, &declined)
+        var droppedLines = NuxMachineStr(ptr: nil, len: 0)
+        let lent = [event] + values.flatMap { [$0.name, $0.value.lentText] }
+        let status = NuxieMachineStrings.lend(lent) { views in
+            let carried = values.enumerated().map { at, value in
+                NuxMachineNamedValue(name: views[1 + 2 * at], value: value.value.carried(views[2 + 2 * at]))
+            }
+            return carried.withUnsafeBufferPointer { carried in
+                nux_machine_start_with(handle, views[0], carried.baseAddress, carried.count, now,
+                                       &declined, &droppedLines)
+            }
         }
+        dropped = NuxieMachineStrings.copy(droppedLines) ?? ""
         if status == NuxieMachineStatus.declined {
             // The reason is a static string: it does not expire.
             let text = NuxieMachineStrings.copy(declined)
@@ -198,6 +240,43 @@ package final class NuxieMachineSession {
     /// value for the next start.
     package func presence(here: Bool, now: Int64) throws -> [NuxieMachineRow] {
         try delivered(nux_machine_presence(handle, here, now))
+    }
+
+    /// Whether nothing else is in the way on the device, at `now`
+    /// (`nux_machine_clear`): false while another Experience's page is
+    /// showing. With no record open the session keeps it for the next start.
+    package func clear(_ clear: Bool, now: Int64) throws -> [NuxieMachineRow] {
+        try delivered(nux_machine_clear(handle, clear, now))
+    }
+
+    /// Whether the device has a connection, at `now` (`nux_machine_online`).
+    /// Say it before the first start and whenever it changes.
+    package func online(_ online: Bool, now: Int64) throws -> [NuxieMachineRow] {
+        try delivered(nux_machine_online(handle, online, now))
+    }
+
+    /// The person's clock is now `clock`, at `now` (`nux_machine_clock`):
+    /// each `next HH:MM` is read on it. Hand one in before the first start,
+    /// and again when her time zone changes. The session holds `clock` until
+    /// another is handed in.
+    package func clock(_ clock: NuxClock, now: Int64) throws -> [NuxieMachineRow] {
+        let box = NuxieMachineClockBox(clock)
+        var carried = NuxMachineClock(
+            struct_size: UInt32(MemoryLayout<NuxMachineClock>.size),
+            context: Unmanaged.passUnretained(box).toOpaque(),
+            next_time_of_day: { context, after, hour, minute, at in
+                guard let context, let at else { return false }
+                let box = Unmanaged<NuxieMachineClockBox>.fromOpaque(context).takeUnretainedValue()
+                guard let moment = box.clock.next(after: after, hour: hour, minute: minute) else { return false }
+                at.pointee = moment
+                return true
+            })
+        let status = nux_machine_clock(handle, &carried, now)
+        // The session holds this clock from here whatever the call returned
+        // after taking it; one it refused is never asked, so holding it
+        // too is harmless.
+        if status != UInt32(NUX_MACHINE_CLOCK_DOES_NOT_FIT) { heldClock = box }
+        return try delivered(status)
     }
 
     /// The client's environment is now `environment`. Told once before the
@@ -636,8 +715,57 @@ package final class NuxieMachineSession {
         if status == NuxieMachineStatus.faulted {
             throw NuxieMachineError.faulted(rows: try rows())
         }
+        if status == NuxieMachineStatus.tooMuchUnsaid {
+            // The call delivered what it was handed and its rows are the
+            // call's; the device keeps every word it has still to say.
+            Self.logger.warning("machine.too-much-unsaid: the device has more than 64 things still to say")
+            return try rows()
+        }
         try NuxieMachineError.check(status)
         return try rows()
+    }
+
+    private static let logger = Logger(subsystem: "io.nuxie.sdk", category: "NuxieMachine")
+
+    /// The arguments of the call row `index`, or the values of the save row
+    /// `index`: `count` nodes in pre-order, each read by `node`, made into
+    /// the named values they are, a shape's and a list's holding theirs.
+    private func fields(count: (inout Int) -> UInt32,
+                        node: (Int, inout NuxMachineArgument) -> UInt32) throws -> [NuxieMachineField] {
+        var total = 0
+        try NuxieMachineError.check(count(&total))
+        var nodes: [(name: String, value: NuxieMachineArgumentNode)] = []
+        for at in 0..<total {
+            var read = NuxMachineArgument(name: NuxMachineStr(ptr: nil, len: 0), kind: 0, boolean: false, number: 0,
+                                          milliseconds: 0, text: NuxMachineStr(ptr: nil, len: 0), children: 0)
+            try NuxieMachineError.check(node(at, &read))
+            nodes.append((NuxieMachineStrings.copy(read.name) ?? "", try NuxieMachineArgumentNode(read)))
+        }
+        var next = 0
+        var fields: [NuxieMachineField] = []
+        while next < nodes.count { fields.append(try Self.field(nodes, at: &next)) }
+        return fields
+    }
+
+    /// The field whose node is at `next`, with every node it holds; `next`
+    /// moves past them.
+    private static func field(_ nodes: [(name: String, value: NuxieMachineArgumentNode)], at next: inout Int) throws
+        -> NuxieMachineField {
+        guard next < nodes.count else { throw NuxieMachineError.outOfRange }
+        let (name, node) = nodes[next]
+        next += 1
+        switch node {
+        case .leaf(let value):
+            return NuxieMachineField(name: name, value: value)
+        case .shape(let children):
+            var held: [NuxieMachineField] = []
+            for _ in 0..<children { held.append(try field(nodes, at: &next)) }
+            return NuxieMachineField(name: name, value: .shape(held))
+        case .list(let children):
+            var held: [NuxieMachineArgumentValue] = []
+            for _ in 0..<children { held.append(try field(nodes, at: &next).value) }
+            return NuxieMachineField(name: name, value: .list(held))
+        }
     }
 
     private func row(_ index: Int) throws -> NuxieMachineRow {
@@ -666,10 +794,18 @@ package final class NuxieMachineSession {
             var awaited = false
             var place: UInt32 = 0
             try NuxieMachineError.check(nux_machine_effect_call(handle, index, &id, &name, &awaited, &place))
+            let externName = NuxieMachineStrings.copy(name) ?? ""
+            let arguments = try fields(
+                count: { nux_machine_effect_call_argument_count(handle, index, &$0) },
+                node: { nux_machine_effect_call_argument(handle, index, $0, &$1) })
             return .call(NuxieMachineCall(
                 id: NuxieMachineCallID(record: id.record, generation: id.generation, counter: id.counter),
-                externName: NuxieMachineStrings.copy(name) ?? "", awaited: awaited,
-                place: NuxieMachinePlace(rawValue: place) ?? .unknown))
+                externName: externName, awaited: awaited,
+                place: NuxieMachinePlace(rawValue: place) ?? .unknown, arguments: arguments))
+        case NuxieMachineStatus.rowSave:
+            return .save(try fields(
+                count: { nux_machine_effect_save_value_count(handle, index, &$0) },
+                node: { nux_machine_effect_save_value(handle, index, $0, &$1) }))
         case NuxieMachineStatus.rowWakeAt:
             var has = false
             var moment: Int64 = 0
@@ -715,8 +851,95 @@ package enum NuxieMachineRow: Equatable, Sendable {
     case note(NuxieMachineNote)
     /// This host cannot carry the record further.
     case handOver
+    /// The step changed slots the record saves as she goes: their values
+    /// now, each by its slot's name.
+    case save([NuxieMachineField])
     /// A row kind this module does not know: the header grew.
     case unknown(kind: UInt32)
+}
+
+/// An entry of the plan that starts on an event a host sees: the event's
+/// name, and the side that starts it.
+package struct NuxieMachineStart: Equatable, Sendable {
+    package let event: String
+    package let place: NuxieMachinePlace
+
+    package init(event: String, place: NuxieMachinePlace) {
+        self.event = event
+        self.place = place
+    }
+}
+
+/// One value of an event, by the name its `event` line gives it, as
+/// [`NuxieMachineSession.start`] hands it in.
+package struct NuxieMachineNamedValue: Equatable, Sendable {
+    package let name: String
+    package let value: NuxieMachineValue
+
+    package init(name: String, value: NuxieMachineValue) {
+        self.name = name
+        self.value = value
+    }
+}
+
+/// A named value a row carries: a call's argument, by its parameter's name,
+/// or a slot a save row saves, by the slot's name. A shape's fields and a
+/// map's keys are named the same way; a list's items are not named.
+package struct NuxieMachineField: Equatable, Sendable {
+    package let name: String
+    package let value: NuxieMachineArgumentValue
+
+    package init(name: String, value: NuxieMachineArgumentValue) {
+        self.name = name
+        self.value = value
+    }
+}
+
+/// A value a row carries (`NuxMachineArgument`).
+package indirect enum NuxieMachineArgumentValue: Equatable, Sendable {
+    case bool(Bool)
+    case number(Double)
+    case text(String)
+    /// An enum value, by its name.
+    case enumeration(String)
+    /// An optional that holds nothing.
+    case nothing
+    /// A duration, in whole milliseconds.
+    case duration(Int64)
+    /// A moment, in whole milliseconds since the Unix epoch.
+    case moment(Int64)
+    /// A shape's fields, or a map's keys, in order.
+    case shape([NuxieMachineField])
+    case list([NuxieMachineArgumentValue])
+}
+
+/// One node of a row's values as read, before the nodes it holds are
+/// gathered into it.
+private enum NuxieMachineArgumentNode {
+    case leaf(NuxieMachineArgumentValue)
+    case shape(children: Int)
+    case list(children: Int)
+
+    init(_ node: NuxMachineArgument) throws {
+        switch node.kind {
+        case NuxieMachineStatus.valueBoolean: self = .leaf(.bool(node.boolean))
+        case NuxieMachineStatus.valueNumber: self = .leaf(.number(node.number))
+        case NuxieMachineStatus.valueText: self = .leaf(.text(NuxieMachineStrings.copy(node.text) ?? ""))
+        case NuxieMachineStatus.valueEnum: self = .leaf(.enumeration(NuxieMachineStrings.copy(node.text) ?? ""))
+        case NuxieMachineStatus.valueNone: self = .leaf(.nothing)
+        case NuxieMachineStatus.valueDuration: self = .leaf(.duration(node.milliseconds))
+        case NuxieMachineStatus.valueMoment: self = .leaf(.moment(node.milliseconds))
+        case NuxieMachineStatus.valueShape: self = .shape(children: node.children)
+        case NuxieMachineStatus.valueList: self = .list(children: node.children)
+        default: throw NuxieMachineError.valueNotCarried
+        }
+    }
+}
+
+/// The person's clock as the session holds it, for the C callback to reach.
+private final class NuxieMachineClockBox {
+    let clock: NuxClock
+    init(_ clock: NuxClock) { self.clock = clock }
 }
 
 /// An extern call's id: the record's number, its generation, and a number
@@ -734,19 +957,22 @@ package struct NuxieMachineCallID: Hashable, Sendable {
 }
 
 /// A `call` row: perform the extern named `externName` under `id`, where it
-/// runs; an awaited call waits for its reply. Its arguments are not carried
-/// yet.
+/// runs, with its arguments, each by its parameter's name in the
+/// declaration's order; an awaited call waits for its reply.
 package struct NuxieMachineCall: Equatable, Sendable {
     package let id: NuxieMachineCallID
     package let externName: String
     package let awaited: Bool
     package let place: NuxieMachinePlace
+    package let arguments: [NuxieMachineField]
 
-    package init(id: NuxieMachineCallID, externName: String, awaited: Bool, place: NuxieMachinePlace) {
+    package init(id: NuxieMachineCallID, externName: String, awaited: Bool, place: NuxieMachinePlace,
+                 arguments: [NuxieMachineField] = []) {
         self.id = id
         self.externName = externName
         self.awaited = awaited
         self.place = place
+        self.arguments = arguments
     }
 }
 
@@ -757,6 +983,8 @@ package enum NuxieMachineValue: Equatable, Sendable {
     case text(String)
     /// An enum value, by its name.
     case enumeration(String)
+    /// An optional that holds nothing.
+    case nothing
 
     fileprivate init(_ value: NuxMachineValue) throws {
         switch value.kind {
@@ -764,6 +992,7 @@ package enum NuxieMachineValue: Equatable, Sendable {
         case NuxieMachineStatus.valueNumber: self = .number(value.number)
         case NuxieMachineStatus.valueText: self = .text(NuxieMachineStrings.copy(value.text) ?? "")
         case NuxieMachineStatus.valueEnum: self = .enumeration(NuxieMachineStrings.copy(value.text) ?? "")
+        case NuxieMachineStatus.valueNone: self = .nothing
         default: throw NuxieMachineError.valueNotCarried
         }
     }
@@ -773,7 +1002,7 @@ package enum NuxieMachineValue: Equatable, Sendable {
     fileprivate var lentText: String {
         switch self {
         case .text(let text), .enumeration(let text): text
-        case .bool, .number: ""
+        case .bool, .number, .nothing: ""
         }
     }
 
@@ -789,6 +1018,8 @@ package enum NuxieMachineValue: Equatable, Sendable {
             NuxMachineValue(kind: NuxieMachineStatus.valueText, boolean: false, number: 0, text: text)
         case .enumeration:
             NuxMachineValue(kind: NuxieMachineStatus.valueEnum, boolean: false, number: 0, text: text)
+        case .nothing:
+            NuxMachineValue(kind: NuxieMachineStatus.valueNone, boolean: false, number: 0, text: none)
         }
     }
 }
@@ -1128,22 +1359,6 @@ package enum NuxieMachineFontStyle: String, Equatable, Sendable {
     case italic
 }
 
-extension NuxieMachineAsset {
-    /// The row as the header lays it out, its path lent for the call: the
-    /// one place the struct is made.
-    fileprivate func carried(path lent: NuxMachineStr) -> NuxMachineAsset {
-        switch kind {
-        case .picture(let width, let height):
-            NuxMachineAsset(path: lent, kind: NuxieMachineStatus.assetPicture, bytes: byteCount,
-                            width: width, height: height)
-        case .font:
-            NuxMachineAsset(path: lent, kind: NuxieMachineStatus.assetFont, bytes: byteCount, width: 0, height: 0)
-        case .other:
-            NuxMachineAsset(path: lent, kind: NuxieMachineStatus.assetOther, bytes: byteCount, width: 0, height: 0)
-        }
-    }
-}
-
 /// One `input` a phone host may draw as the platform's own field
 /// (`NuxMachineIsland`), its addresses copied out of the session: `box` is
 /// the object to place the field over, `field` the engine's text input
@@ -1233,14 +1448,6 @@ private enum NuxieMachineSceneObjects {
     }
 }
 
-extension NuxieMachineDrawing {
-    /// The drawing as the header lays it out, its strings lent for the call:
-    /// the one place the struct is made.
-    fileprivate func carried(set: NuxMachineStr, name: NuxMachineStr, body: NuxMachineStr) -> NuxMachineDrawing {
-        NuxMachineDrawing(set: set, name: name, width: width, height: height, body: body)
-    }
-}
-
 /// Every status but `NUX_MACHINE_OK`, with the header's meaning.
 package enum NuxieMachineError: Error, Equatable, Sendable {
     /// A pointer the interface needed was NULL.
@@ -1318,6 +1525,16 @@ package enum NuxieMachineError: Error, Equatable, Sendable {
     case inAPage
     /// The row step's size is smaller than the header's.
     case rowStepDoesNotFit
+    /// The clock's size is smaller than the header's, or it has no function.
+    case clockDoesNotFit
+    /// The device holds more than 64 things still to say.
+    case tooMuchUnsaid
+    /// A restore on a session that has done more than this launch's own
+    /// words: restore right after opening.
+    case notNew
+    /// The bytes handed in to restore are not what a device of this plan
+    /// keeps, or the device holds something it cannot write.
+    case diskRefused
 
     /// The header's name for the status, as a fault code reads it.
     package var code: String {
@@ -1353,10 +1570,16 @@ package enum NuxieMachineError: Error, Equatable, Sendable {
         case .unknownAnswer(let answer): "answer_\(answer)"
         case .inAPage: "in_a_page"
         case .rowStepDoesNotFit: "row_step_does_not_fit"
+        case .clockDoesNotFit: "clock_does_not_fit"
+        case .tooMuchUnsaid: "too_much_unsaid"
+        case .notNew: "not_new"
+        case .diskRefused: "disk_refused"
         }
     }
 
-    fileprivate static func check(_ status: UInt32) throws {
+    /// Throws the error for `status`, unless it is `NUX_MACHINE_OK`. For
+    /// test support, whose calls return the statuses this header names.
+    package static func check(_ status: UInt32) throws {
         guard status != NuxieMachineStatus.ok else { return }
         throw byStatus[status] ?? .unknownStatus(status)
     }
@@ -1385,13 +1608,16 @@ package enum NuxieMachineError: Error, Equatable, Sendable {
         UInt32(NUX_MACHINE_REPLY_DOES_NOT_FIT): .replyDoesNotFit,
         UInt32(NUX_MACHINE_ENVIRONMENT_DOES_NOT_FIT): .environmentDoesNotFit,
         UInt32(NUX_MACHINE_PLACE_DOES_NOT_FIT): .placeDoesNotFit,
-        UInt32(NUX_MACHINE_ASSET_DOES_NOT_FIT): .assetDoesNotFit,
         UInt32(NUX_MACHINE_HOST_FAULT_DOES_NOT_FIT): .hostFaultDoesNotFit,
         UInt32(NUX_MACHINE_CONTROL_DOES_NOT_FIT): .controlDoesNotFit,
         UInt32(NUX_MACHINE_NOT_AN_ISLAND): .notAnIsland,
         UInt32(NUX_MACHINE_ISLAND_DOES_NOT_FIT): .islandDoesNotFit,
         UInt32(NUX_MACHINE_IN_A_PAGE): .inAPage,
         UInt32(NUX_MACHINE_ROW_STEP_DOES_NOT_FIT): .rowStepDoesNotFit,
+        UInt32(NUX_MACHINE_CLOCK_DOES_NOT_FIT): .clockDoesNotFit,
+        UInt32(NUX_MACHINE_TOO_MUCH_UNSAID): .tooMuchUnsaid,
+        UInt32(NUX_MACHINE_NOT_NEW): .notNew,
+        UInt32(NUX_MACHINE_DISK_REFUSED): .diskRefused,
     ]
 }
 
@@ -1410,13 +1636,19 @@ private enum NuxieMachineStatus {
     static let rowEnd = UInt32(NUX_MACHINE_ROW_END)
     static let rowNote = UInt32(NUX_MACHINE_ROW_NOTE)
     static let rowHandOver = UInt32(NUX_MACHINE_ROW_HAND_OVER)
+    static let rowSave = UInt32(NUX_MACHINE_ROW_SAVE)
+    static let tooMuchUnsaid = UInt32(NUX_MACHINE_TOO_MUCH_UNSAID)
     static let valueBoolean = UInt32(NUX_MACHINE_VALUE_BOOLEAN)
     static let valueNumber = UInt32(NUX_MACHINE_VALUE_NUMBER)
     static let valueText = UInt32(NUX_MACHINE_VALUE_TEXT)
     static let valueEnum = UInt32(NUX_MACHINE_VALUE_ENUM)
+    static let valueNone = UInt32(NUX_MACHINE_VALUE_NONE)
+    static let valueDuration = UInt32(NUX_MACHINE_VALUE_DURATION)
+    static let valueMoment = UInt32(NUX_MACHINE_VALUE_MOMENT)
+    static let valueShape = UInt32(NUX_MACHINE_VALUE_SHAPE)
+    static let valueList = UInt32(NUX_MACHINE_VALUE_LIST)
     static let assetPicture = UInt32(NUX_MACHINE_ASSET_PICTURE)
     static let assetFont = UInt32(NUX_MACHINE_ASSET_FONT)
-    static let assetOther = UInt32(NUX_MACHINE_ASSET_OTHER)
     static let assetPlatformFont = UInt32(NUX_MACHINE_ASSET_PLATFORM_FONT)
     static let assetPlatformFontItalic = UInt32(NUX_MACHINE_ASSET_PLATFORM_FONT_ITALIC)
     static let outOfRange = UInt32(NUX_MACHINE_OUT_OF_RANGE)

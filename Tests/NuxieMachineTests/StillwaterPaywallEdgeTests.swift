@@ -6,6 +6,7 @@ import Metal
 import QuartzCore
 import XCTest
 import NuxieMachine
+import NuxieMachineTestSupport
 import NuxieRuntime
 
 /// Stillwater's paywall on a simulator, with no window: the machine compiled

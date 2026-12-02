@@ -39,14 +39,24 @@ func makeNuxieRuntimeBinaryTarget() -> Target {
 
 let nuxieRuntimeBinaryTarget = makeNuxieRuntimeBinaryTarget()
 
-// The Nux machine's library is for tests only: it carries the .nux compiler
-// and a fixed stand-in world. Its module exists only while the library is
-// staged, is not a product, and nothing in Nuxie depends on it. It depends
-// on Nuxie only for the slot of the Experience that takes addresses.
+// The Nux machine's module runs an Experience from the plan and views a
+// server compiled. It exists only while a machine library is staged: the
+// product library, or the tests-only one that also carries the .nux
+// compiler and a fixed stand-in world, which adds the test support module.
+// Neither is a product yet (UNIV-7665), and nothing in Nuxie depends on
+// them. The machine depends on Nuxie for the profile's publications, the
+// store and the slot of the Experience that takes addresses.
 let localMachinePath = ".artifacts/NuxMachine.xcframework"
-let machineTargets: [Target] = FileManager.default.fileExists(
+let machineStaged = FileManager.default.fileExists(
     atPath: packageRoot.appendingPathComponent(localMachinePath).path
-) ? [
+)
+// The library says what it is by its headers: only the tests-only library
+// carries the compiler's header.
+let machineTestsOnly = FileManager.default.fileExists(
+    atPath: packageRoot.appendingPathComponent(localMachinePath)
+        .appendingPathComponent("ios-arm64-simulator/Headers/nux_machine_compile.h").path
+)
+let machineTargets: [Target] = machineStaged ? [
     .binaryTarget(name: "NuxMachineBinary", path: localMachinePath),
     .target(
         name: "NuxieMachine",
@@ -61,7 +71,21 @@ let machineTargets: [Target] = FileManager.default.fileExists(
             .enableExperimentalFeature("StrictConcurrency")
         ]
     ),
-] : []
+] + (machineTestsOnly ? [
+    .target(
+        name: "NuxieMachineTestSupport",
+        dependencies: [
+            "Nuxie",
+            "NuxieMachine",
+            .target(name: "NuxMachineBinary", condition: .when(platforms: [.iOS])),
+        ],
+        path: "Sources/NuxieMachineTestSupport",
+        exclude: ["BUILD.bazel"],
+        swiftSettings: [
+            .enableExperimentalFeature("StrictConcurrency")
+        ]
+    ),
+] : []) : []
 
 let package = Package(
     name: "Nuxie",

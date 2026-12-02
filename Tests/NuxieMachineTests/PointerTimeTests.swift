@@ -4,6 +4,7 @@ import Foundation
 import UIKit
 import XCTest
 import NuxieMachine
+import NuxieMachineTestSupport
 import NuxieRuntime
 
 /// The times a machine Screen's pointers carry, and who is told they are

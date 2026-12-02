@@ -3,6 +3,7 @@ import CoreGraphics
 import Foundation
 import XCTest
 import NuxieMachine
+import NuxieMachineTestSupport
 import NuxieRuntime
 
 /// When a sheet's swipe may take a drag on a machine component

@@ -4,6 +4,7 @@ import Foundation
 import Vision
 import XCTest
 import NuxieMachine
+import NuxieMachineTestSupport
 import NuxieRuntime
 
 /// The counter of `Fixtures/views-slice-1` on a simulator, with no window:

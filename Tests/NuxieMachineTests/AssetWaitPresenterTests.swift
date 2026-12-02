@@ -2,6 +2,7 @@
 import UIKit
 import XCTest
 import NuxieMachine
+import NuxieMachineTestSupport
 import NuxieRuntime
 
 /// A presenter whose page waits for its picture, on a simulator: a real

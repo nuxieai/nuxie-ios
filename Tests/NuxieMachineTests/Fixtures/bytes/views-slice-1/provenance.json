@@ -1,0 +1,28 @@
+{
+  "note": "A counter with no picture: the client starts on `opened` and presents `counter`. Built by `nux build` from the source folder at nuxieDevCommit: plan.bin, views.bin, each drawn file under sha256/, and manifest.json, which names them. The identity fields are what a server adds when it publishes the build; the tests read the manifest with them as a profile's publication, the folder as the asset base.",
+  "nuxieDevCommit": "a8dea192cc820c3b468488a08521b612aa9e0bba",
+  "source": "tools/nuxie-editor/crates/nux-compile/fixtures/views-slice-1",
+  "command": "bash tools/nuxie-editor/scripts/bazel.sh run -p nux-cli --bin nux -- build tools/nuxie-editor/crates/nux-compile/fixtures/views-slice-1 output/nux-bytes/views-slice-1",
+  "identity": {
+    "experienceId": "exp_tally",
+    "experienceVersionId": "expv_tally_1",
+    "versionNumber": 1,
+    "environment": "test",
+    "appPlatformId": "app_ios",
+    "buildId": "build_tally_1"
+  },
+  "files": {
+    "manifest.json": {
+      "sha256": "9c2ffd0efca80192e28fcf2f4df695df334f4f6d51a36029c82e423a1edbbca8",
+      "sizeBytes": 290
+    },
+    "plan.bin": {
+      "sha256": "79abcb53c943115bf222891983cebf3af6e7e2db7bf9ca8c59ec5711284b403b",
+      "sizeBytes": 2774
+    },
+    "views.bin": {
+      "sha256": "bcdb8bce0538ca254d5e767ce3c3bba450a5c9e4047e6511c344ccbe2ace2f68",
+      "sizeBytes": 4967
+    }
+  }
+}

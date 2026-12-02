@@ -444,7 +444,9 @@ class NativeCommandSelectionTests(unittest.TestCase):
                 " Path(" + repr(str(receipt)) + ").write_text(json.dumps({k: str(v) for k, v in kwargs.get('input_files', {}).items()}))\n"
                 " return 0\n")
             staged = home / "checkout"
-            (staged / ".artifacts/NuxMachine.xcframework").mkdir(parents=True)
+            headers = staged / ".artifacts/NuxMachine.xcframework/ios-arm64-simulator/Headers"
+            headers.mkdir(parents=True)
+            (headers / "nux_machine_compile.h").write_text("")
             for arguments in (["--suite", "machine"], ["--gate"]):
                 with self.subTest(arguments=arguments), patch.object(Path, "home", return_value=home), \
                         patch("sys.argv", ["sdk.py", "test", *arguments]), \

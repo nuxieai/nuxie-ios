@@ -1,4 +1,4 @@
 load("//scripts/bazel:machine.bzl", "nuxie_machine_module")
 
-# Declares the module only when .artifacts/NuxMachine.xcframework is staged.
+# Declares the module only when a machine library is staged at .artifacts/NuxMachine.xcframework.
 nuxie_machine_module(name = "NuxieMachine")

@@ -2,6 +2,7 @@
 import UIKit
 import XCTest
 import NuxieMachine
+import NuxieMachineTestSupport
 import NuxieRuntime
 
 /// A machine Screen as a screen reader meets it, on a simulator with no
