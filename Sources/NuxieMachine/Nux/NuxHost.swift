@@ -145,6 +145,9 @@ package final class NuxHost: NuxExperienceRunner {
     private var endingAll = false
     /// The record that has the screen.
     private var onScreen: ObjectIdentifier?
+    /// The latest prune of the stored files. Each waits for the one before,
+    /// so the latest listing has the last word, and the end waits for it.
+    private var pruning: Task<Void, Never>?
     private var settling = false
     private var settleAgain = false
     private var monitor: NWPathMonitor?
@@ -227,6 +230,10 @@ package final class NuxHost: NuxExperienceRunner {
         await files.close()
         for fetch in fetches { await fetch.value }
         for start in starts { await start.value }
+        // None of them keeps the files again once the services are gone,
+        // so this prune is the last.
+        await pruning?.value
+        pruning = nil
     }
 
     /// Whether a call of `admission` is the latest admission's: one numbered
@@ -465,7 +472,9 @@ package final class NuxHost: NuxExperienceRunner {
 
     /// Keep the stored files and the disk of every listed publication and
     /// every record's publication, and no other; or, until a profile has
-    /// been heard since the host began, every one.
+    /// been heard since the host began, every one. The files are pruned
+    /// after the prune before ([`pruning`]); a disk no record names has had
+    /// its fence closed, so no write of it lands after it goes.
     private func keepStored(_ services: NuxExperienceServices) {
         if case .unheard = wanted { return }
         let named = listed + records.map(\.experience)
@@ -476,7 +485,11 @@ package final class NuxHost: NuxExperienceRunner {
             experience.publication.assets.forEach { stored.insert($0.sha256) }
         }
         let files = services.files
-        Task { await files.keep(stored) }
+        let before = pruning
+        pruning = Task {
+            await before?.value
+            await files.keep(stored)
+        }
         disk(services).keep(named.map { ($0.id, $0.publication.plan.sha256) })
     }
 
