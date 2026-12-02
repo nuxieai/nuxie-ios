@@ -18,7 +18,7 @@ import UIKit
 ///   been heard since the host began, and not while the same person's
 ///   profile is away.
 /// - **Records.** Each committed event of the distinct ID whose profile is
-///   listed queues a record, for the person that profile is, of every open
+///   listed queues a record, for the person on the device, of every open
 ///   Experience whose client starts on it, in the profile's order, with the
 ///   event's values by name. An
 ///   event that happened before the Experience opened queues nothing. An
@@ -33,15 +33,17 @@ import UIKit
 ///   disk is written again, until the record ends or is let go. A record is
 ///   over once its session has ended and it shows nothing, or, still
 ///   queued, once its publication is no longer listed.
+/// - **Whose it is.** Identity tells the host who is on the device as it
+///   changes, before anything else hears of it ([`personIs(_:)`]). Every
+///   record of anyone else ends at once, as after a kill: its pages go, its
+///   session is let go with no ending reported, and its disk goes. A disk
+///   kept for anyone else is never read and goes, at launch too. A profile
+///   of anyone else lists nothing.
 /// - **When the profile goes.** When the person changes or the profiles are
-///   cleared, or a profile of another person is listed, every record of
-///   anyone but the listed person ends at once, as after a kill: its pages
-///   go, its session is let go with no ending reported, and its disk goes.
-///   A disk kept for anyone but the listed person is never read, and goes
-///   once a profile is heard, after a launch too. When the same
-///   person's profile goes (her locale changed, she signed in, or her
-///   cached profile was refused), or a profile lists a new publication of
-///   an Experience, a record already started runs on until it is over.
+///   cleared, every record ends at once. When the same person's profile
+///   goes (her locale changed, she signed in, or her cached profile was
+///   refused), or a profile lists a new publication of an Experience, a
+///   record already started runs on until it is over.
 /// - **One page at a time.** The screen goes to the first record, in the
 ///   profile's order, that wants to show a page, and stays with it while it
 ///   wants one or shows one. Every other record is told the screen is not
@@ -144,14 +146,17 @@ package final class NuxHost: NuxExperienceRunner {
         case held
         /// The profile went with the person: nothing is listed.
         case withdrawn
-        /// The profile of `distinctId`, who is `person` on this device,
-        /// lists `publications`, their files under `base`.
-        case listed(publications: [NuxPublication], base: URL, distinctId: String, person: String)
+        /// The profile of `distinctId`, the person on the device, lists
+        /// `publications`, their files under `base`.
+        case listed(publications: [NuxPublication], base: URL, distinctId: String)
     }
 
     private let presentingFrom: @MainActor () -> UIViewController?
     private var services: NuxExperienceServices?
     private var wanted = Wanted.unheard
+    /// Who is on the device, as identity last said, or as the first
+    /// profile says until identity has.
+    private var here: String?
     /// The latest admission the profile channel handed in.
     private var admission: UInt64 = 0
     /// The listed publications, in the profile's order.
@@ -197,10 +202,20 @@ package final class NuxHost: NuxExperienceRunner {
         settle()
     }
 
+    package func personIs(_ person: String) {
+        guard here != person else { return }
+        here = person
+        // Her records end at the settle, and her disks go with this prune.
+        settle()
+        if let services { keepStored(services) }
+    }
+
     package func profile(_ publications: [NuxPublication], assetBase: URL, distinctId: String, person: String,
                          admission: UInt64) async {
-        guard heard(admission) else { return }
-        wanted = .listed(publications: publications, base: assetBase, distinctId: distinctId, person: person)
+        if here == nil { here = person }
+        // A profile handed in before identity moved on to someone else.
+        guard person == here, heard(admission) else { return }
+        wanted = .listed(publications: publications, base: assetBase, distinctId: distinctId)
         list()
         settle()
     }
@@ -240,6 +255,7 @@ package final class NuxHost: NuxExperienceRunner {
         fetches.forEach { $0.cancel() }
         listed = []
         wanted = .unheard
+        here = nil
         admission = 0
         offers = []
         monitor?.cancel()
@@ -299,11 +315,11 @@ package final class NuxHost: NuxExperienceRunner {
             onScreen = nil
             keepStored(services)
         }
-        // A record of anyone but the listed person ends at once, as after a
-        // kill: its pages go, its session is let go with nothing reported,
-        // and its disk goes with the prune.
-        if case .listed(_, _, _, let person) = wanted, records.contains(where: { $0.person != person }) {
-            let departing = records.filter { $0.person != person }
+        // A record of anyone but the person on the device ends at once, as
+        // after a kill: its pages go, its session is let go with nothing
+        // reported, and its disk goes with the prune.
+        if let here, records.contains(where: { $0.person != here }) {
+            let departing = records.filter { $0.person != here }
             for record in departing {
                 record.disk.close()
                 record.presenter?.end()
@@ -313,10 +329,10 @@ package final class NuxHost: NuxExperienceRunner {
             keepStored(services)
         }
         // queued: each offered event of the distinct ID whose profile is
-        // listed queues a record, for the person it is, of every open
-        // Experience whose client starts on it, in the profile's order,
-        // unless that Experience has a record already.
-        if case .listed(_, _, let distinctId, let person) = wanted {
+        // listed queues a record, for the person on the device, of every
+        // open Experience whose client starts on it, in the profile's
+        // order, unless that Experience has a record already.
+        if case .listed(_, _, let distinctId) = wanted, let person = here {
             for offer in offers where offer.distinctId == distinctId {
                 for experience in listed {
                     guard let opened = experience.opened, offer.at >= opened.at,
@@ -395,7 +411,7 @@ package final class NuxHost: NuxExperienceRunner {
         let place = record.kept
         let store = NuxStore(service: services.store)
         let bytes = NuxByteSource(publication: record.experience.publication, base: record.experience.base,
-                                  files: services.files)
+                                  files: services.files) { [weak self] sha256 in self?.fetchedForAPage(sha256) }
         let logger = logger
         let fence = record.disk
         record.start = Task { [weak self] in
@@ -490,7 +506,7 @@ package final class NuxHost: NuxExperienceRunner {
     private func list() {
         guard let services else { return }
         var next: [Listed] = []
-        if case .listed(let publications, let base, _, _) = wanted {
+        if case .listed(let publications, let base, _) = wanted {
             for publication in publications where !next.contains(where: { $0.id == publication.experienceId }) {
                 if let kept = listed.first(where: { $0.publication == publication && $0.base == base }) {
                     if kept.unfetched { refetch(kept, services: services) }
@@ -510,16 +526,20 @@ package final class NuxHost: NuxExperienceRunner {
     }
 
     /// Keep the stored files of every listed publication and every record's
-    /// publication, the listed person's disk of each listed publication and
-    /// each record's own disk, and no other; or, until a profile has
-    /// been heard since the host began, every one. What is named is said
-    /// now, before any fetch it starts can finish, and a prune reads it as
-    /// it runs, so a prune asked for earlier never removes a file named
-    /// since. A disk no record names has had its fence closed, so no write
-    /// of it lands after it goes.
+    /// publication, the disk of the person on the device for each listed
+    /// publication and each record's own disk, and no other. Until a
+    /// profile has been heard since the host began, and while the same
+    /// person's profile is away, every file and every disk of the person on
+    /// the device stays. What is named is said now, before any fetch it
+    /// starts can finish, and a prune reads it as it runs, so a prune asked
+    /// for earlier never removes a file named since. A disk no record names
+    /// has had its fence closed, so no write of it lands after it goes.
     private func keepStored(_ services: NuxExperienceServices) {
+        let disk = disk(services)
         switch wanted {
-        case .unheard, .held: return
+        case .unheard, .held:
+            if let here { disk.keep(person: here) }
+            return
         case .withdrawn, .listed: break
         }
         let named = listed + records.map(\.experience)
@@ -537,21 +557,29 @@ package final class NuxHost: NuxExperienceRunner {
             await before?.value
             await files.keep(kept)
         }
-        // The listed person's disk of each listed publication, and each
-        // record's own: another person's goes.
+        // Her disk of each listed publication, and each record's own:
+        // another person's goes.
         var disks = records.map(\.kept)
-        if case .listed(_, _, _, let person) = wanted {
+        if case .listed = wanted, let here {
             disks += listed.map {
-                NuxDisk.Kept(person: person, experience: $0.id, plan: $0.publication.plan.sha256)
+                NuxDisk.Kept(person: here, experience: $0.id, plan: $0.publication.plan.sha256)
             }
         }
-        disk(services).keep(disks)
+        disk.keep(disks)
     }
 
     /// A fetch of a publication no longer listed settled after the files
     /// were last kept: keep them again, so what it wrote goes.
     private func fetchedAfterUnlisted() {
         guard let services else { return }
+        keepStored(services)
+    }
+
+    /// A page's session fetched the file with `sha256`, which the
+    /// background fetch could not: keep the files again if nothing names it
+    /// now, so a file whose publication went while it was fetched goes.
+    private func fetchedForAPage(_ sha256: String) {
+        guard let services, !kept.names(sha256) else { return }
         keepStored(services)
     }
 

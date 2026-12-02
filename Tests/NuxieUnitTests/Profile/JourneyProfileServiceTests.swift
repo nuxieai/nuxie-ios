@@ -145,6 +145,7 @@ private actor RecordingNuxRunner: NuxExperienceRunner {
     private(set) var whose: [Whose] = []
 
     func begin(_ services: NuxExperienceServices) async {}
+    nonisolated func personIs(_ person: String) {}
     func profile(_ publications: [NuxPublication], assetBase: URL, distinctId: String, person: String,
                  admission: UInt64) async {
         calls.append(.profile(admission: admission))
@@ -165,6 +166,7 @@ private actor HeldNuxRunner: NuxExperienceRunner {
     private var waiting: CheckedContinuation<Void, Never>?
 
     func begin(_ services: NuxExperienceServices) async {}
+    nonisolated func personIs(_ person: String) {}
     func profile(_ publications: [NuxPublication], assetBase: URL, distinctId: String, person: String,
                  admission: UInt64) async {
         calls.append(.profile(admission: admission))

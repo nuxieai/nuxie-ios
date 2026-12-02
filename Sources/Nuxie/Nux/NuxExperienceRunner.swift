@@ -11,14 +11,21 @@ package protocol NuxExperienceRunner: AnyObject, Sendable {
     /// up. A profile can arrive before it; the runner keeps the latest and
     /// acts on it here.
     func begin(_ services: NuxExperienceServices) async
+    /// Who is on this device: an opaque key, the same through an anonymous
+    /// person's sign-in and new for another person or after a reset. Said
+    /// after `begin`, and on the main actor as identity changes, before
+    /// anything else hears of the change and before any profile of the
+    /// arriving person. What a record and a disk hold belongs to the person
+    /// they were made for, and never reaches another: everything of anyone
+    /// else's ends and goes at once, with no ending reported. The key never
+    /// leaves the device.
+    @MainActor func personIs(_ person: String)
     /// The Nux Experiences the admitted profile of `distinctId` lists, in
     /// the profile's order, and the base their files' keys are under.
-    /// `person` is who that is on this device: an opaque key, the same
-    /// through an anonymous person's sign-in and new for another person or
-    /// after a reset. What a record and a disk hold belongs to the person
-    /// they were made for, and never reaches another. The key never leaves
-    /// the device. Until the first such call after `begin`, the runner keeps
-    /// every file and disk it stored.
+    /// `person` is who that is on this device ([`personIs(_:)`]), read while
+    /// `distinctId` was current: a profile of anyone but the person on the
+    /// device lists nothing. Until the first such call after `begin`, the
+    /// runner keeps every file it stored.
     ///
     /// `admission` orders what the profile channel hands the runner: each
     /// admission the SDK begins or withdraws is numbered above the one

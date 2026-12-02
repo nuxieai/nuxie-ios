@@ -2,6 +2,7 @@
 import CryptoKit
 import Foundation
 import Nuxie
+import NuxieMachine
 import XCTest
 
 /// The stored files of Nux Experiences: each fetched once from its key under
@@ -113,6 +114,33 @@ final class NuxFilesTests: XCTestCase {
         await store.keep(named)
         XCTAssertTrue(FileManager.default.fileExists(atPath: keptPlace.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: droppedPlace.path))
+    }
+
+    /// A picture a page's session fetches is heard by the files' owner once
+    /// it is on the device, by its SHA-256, so the owner can let it go if
+    /// its publication went while it was fetched.
+    @MainActor
+    func testAFilePagesFetchIsHeardOnceItIsIn() async throws {
+        let picture = Data("a picture".utf8)
+        try put(picture, at: "pictures/a.png")
+        let publication = try JSONDecoder().decode(NuxPublication.self, from: Data("""
+            {"schema": "nuxie.nux-publication.v1", "experienceId": "exp_1", "experienceVersionId": "ver_1",
+             "versionNumber": 1, "environment": "test", "appPlatformId": "app_1", "buildId": "build_1",
+             "plan": {"key": "plan.bin", "sha256": "\(String(repeating: "a", count: 64))", "sizeBytes": 1},
+             "views": {"key": "views.bin", "sha256": "\(String(repeating: "b", count: 64))", "sizeBytes": 1},
+             "assets": [{"path": "a.png", "kind": "image", "key": "pictures/a.png", "sha256": "\(hex(picture))",
+                         "sizeBytes": \(picture.count), "contentType": "image/png"}]}
+            """.utf8))
+        let heard = Heard()
+        let pictures = NuxByteSource(publication: publication, base: source, files: files()) { heard.shas.append($0) }
+        let bytes = try await pictures.bytes(for: "a.png")
+        XCTAssertEqual(bytes, picture)
+        XCTAssertEqual(heard.shas, [hex(picture)])
+    }
+
+    @MainActor
+    private final class Heard {
+        var shas: [String] = []
     }
 
     /// A prune asked for before a file was named, and run after, leaves it:

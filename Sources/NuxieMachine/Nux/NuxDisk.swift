@@ -57,6 +57,15 @@ package struct NuxDisk: Sendable {
         }
     }
 
+    /// Remove every file kept for anyone but `person`.
+    package func keep(person: String) {
+        let prefix = "\(NuxDisk.hex(person))-"
+        guard let stored = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
+        for name in stored where !name.hasPrefix(prefix) {
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+        }
+    }
+
     static func hex(_ text: String) -> String {
         SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
