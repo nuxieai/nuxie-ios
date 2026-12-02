@@ -18,7 +18,9 @@ import UIKit
 ///   whose client starts on it, in the profile's order, with the event's
 ///   values by name. An event that happened before the Experience opened
 ///   starts nothing and is never offered again. An Experience runs one
-///   record at a time: while one runs, its events are not offered.
+///   record at a time: while one runs, its events are not offered, and that
+///   holds for a record of an earlier publication of it, still running after
+///   the profile listed a new one.
 /// - **One record.** Each start opens a session from the plan and views,
 ///   hands it what the device kept on disk ([`NuxDisk`]), tells it the
 ///   person's clock, the connection and whether the screen is clear, and
@@ -107,7 +109,8 @@ package final class NuxHost: NuxExperienceRunner {
         }
         for experience in listed {
             guard let opened = experience.opened, event.at >= opened.at, opened.starts.contains(event.name),
-                  experience.presenter == nil else { continue }
+                  experience.presenter == nil,
+                  !leaving.contains(where: { $0.id == experience.id && $0.presenter != nil }) else { continue }
             launch(experience, opened: opened, event: event.name, values: values, services: services)
         }
     }
@@ -136,6 +139,14 @@ package final class NuxHost: NuxExperienceRunner {
             if gone.presenter != nil { leaving.append(gone) }
         }
         listed = next
+        keepFiles(services)
+        disk(services).keep(listed.map { ($0.id, $0.publication.plan.sha256) })
+        watchConnection()
+        screenChanged()
+    }
+
+    /// Keep the stored files every listed publication names, and no other.
+    private func keepFiles(_ services: NuxExperienceServices) {
         var stored = Set<String>()
         for experience in listed {
             stored.insert(experience.publication.plan.sha256)
@@ -144,9 +155,13 @@ package final class NuxHost: NuxExperienceRunner {
         }
         let files = services.files
         Task { await files.keep(stored) }
-        disk(services).keep(listed.map { ($0.id, $0.publication.plan.sha256) })
-        watchConnection()
-        screenChanged()
+    }
+
+    /// A fetch of a publication no longer listed came in after the files
+    /// were last kept: keep them again, so what it wrote goes.
+    private func fetchedAfterUnlisted() {
+        guard let services else { return }
+        keepFiles(services)
     }
 
     /// Fetch the plan and views of `experience`, then open it; and fetch
@@ -162,6 +177,10 @@ package final class NuxHost: NuxExperienceRunner {
                 async let views = files.ensure(key: publication.views.key, sha256: publication.views.sha256,
                                                sizeBytes: publication.views.sizeBytes, base: base)
                 let (planFile, viewsFile) = try await (plan, views)
+                if Task.isCancelled {
+                    self?.fetchedAfterUnlisted()
+                    return
+                }
                 let planBytes = try Data(contentsOf: planFile)
                 let viewsBytes = try Data(contentsOf: viewsFile)
                 guard !Task.isCancelled, let self, let experience else { return }
@@ -178,6 +197,7 @@ package final class NuxHost: NuxExperienceRunner {
                 do {
                     _ = try await files.ensure(key: asset.key, sha256: asset.sha256, sizeBytes: asset.sizeBytes,
                                                base: base)
+                    if Task.isCancelled { self?.fetchedAfterUnlisted() }
                 } catch {
                     self?.logger.error("""
                         nux.files \(publication.experienceId, privacy: .public) \(asset.path, privacy: .public): \
@@ -286,7 +306,11 @@ package final class NuxHost: NuxExperienceRunner {
                 experience.claim = NuxieMachineScreenClaim(wants: false, showing: false)
                 continue
             }
-            presenter.blocked = ObjectIdentifier(experience) != onScreen
+            let mayShow = ObjectIdentifier(experience) == onScreen
+            if mayShow, presenter.blocked, !experience.claim.showing, let top = presentingFrom() {
+                presenter.host = top
+            }
+            presenter.blocked = !mayShow
             presenter.world(.clear(clear(for: experience)))
         }
         leaving.removeAll { $0.presenter == nil }

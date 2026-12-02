@@ -32,21 +32,37 @@ final class NuxHostTests: XCTestCase {
         func restore() async -> NuxPurchaseStatus { .failed }
     }
 
-    /// A host over the two folders in the profile's order `names`, begun,
-    /// with both Experiences open; and the view controller it presents from.
-    private func begun(_ names: [String]) async throws -> (NuxHost, UIViewController, [NuxPublication]) {
-        let bytes = try NuxieMachineSessionBytesTests.folder(names[0]).deletingLastPathComponent()
-        let publications = try NuxFixture.publications(names, under: bytes)
+    /// A host over the folders in the profile's order `names`, begun, with
+    /// each Experience open; and the app's view controller. The host
+    /// presents from that controller, or with `fromTop` from what is on top
+    /// of it, as the SDK's default does from the key window's.
+    private func begun(_ names: [String], fromTop: Bool = false) async throws
+        -> (NuxHost, UIViewController, [NuxPublication]) {
         let presenting = UIViewController()
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = presenting
         window.isHidden = false
         self.window = window
-        let host = NuxHost(presentingFrom: { presenting })
-        let files = NuxFiles(directory: directory.appendingPathComponent("files"), session: .shared)
+        let host = NuxHost(presentingFrom: {
+            var top = presenting
+            while fromTop, let above = top.presentedViewController, !above.isBeingDismissed { top = above }
+            return top
+        })
         await host.begin(NuxExperienceServices(directory: directory, files: files, store: NoStore()))
+        let publications = try await list(names, on: host)
+        return (host, presenting, publications)
+    }
+
+    private var files: NuxFiles { NuxFiles(directory: directory.appendingPathComponent("files"), session: .shared) }
+
+    /// List the folders `names` as the profile's publications, and wait
+    /// until each Experience is open: its plan and views on the device, and
+    /// read.
+    private func list(_ names: [String], on host: NuxHost) async throws -> [NuxPublication] {
+        let bytes = try NuxieMachineSessionBytesTests.folder(names[0]).deletingLastPathComponent()
+        let publications = try NuxFixture.publications(names, under: bytes)
         await host.profile(publications, assetBase: bytes)
-        // Open once each plan and views is on the device and read.
+        let files = files
         for publication in publications {
             for file in [publication.plan, publication.views] {
                 let place = await files.place(file.sha256)
@@ -56,7 +72,7 @@ final class NuxHostTests: XCTestCase {
             }
         }
         try await Task.sleep(nanoseconds: 200_000_000)
-        return (host, presenting, publications)
+        return publications
     }
 
     func testAnEventFromBeforeTheExperienceOpenedStartsNothing() async throws {
@@ -87,6 +103,32 @@ final class NuxHostTests: XCTestCase {
                          "the second Experience presented over the first: \(order)")
             window?.isHidden = true
             window = nil
+        }
+    }
+
+    /// A record that starts while another Experience's page shows opens its
+    /// own once that page goes, from what is on top then: the app's own
+    /// controller, not the page that was on top when it started.
+    func testARecordThatStartedUnderAnotherPageShowsOnceThatPageGoes() async throws {
+        let (host, presenting, _) = try await begun(["two-starts-first"], fromTop: true)
+        await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
+        try await waitUntil("the first page is presented") { presenting.presentedViewController != nil }
+        let first = try XCTUnwrap(presenting.presentedViewController)
+        XCTAssertEqual(first.modalPresentationStyle, .pageSheet)
+
+        // The profile lists the second too, which starts on the next
+        // `opened` while the first's sheet is on top, and opens no page.
+        _ = try await list(["two-starts-first", "two-starts-second"], on: host)
+        await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertNil(first.presentedViewController, "the second presented over the first")
+
+        // The person swipes the sheet down; its swipe presses Close, which
+        // ends the first Experience and takes its sheet away.
+        let sheet = try XCTUnwrap(first.presentationController)
+        sheet.delegate?.presentationControllerDidAttemptToDismiss?(sheet)
+        try await waitUntil("the second's cover is presented from the app's controller") {
+            presenting.presentedViewController?.modalPresentationStyle == .fullScreen
         }
     }
 

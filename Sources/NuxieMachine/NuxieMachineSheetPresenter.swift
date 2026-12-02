@@ -232,7 +232,11 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
         NuxieMachineSheetStatus(plan: plan, record: Self.record(state.record))
     }
 
-    private weak var host: UIViewController?
+    /// What the bottom page is presented from. A host that runs more than
+    /// one presenter moves it to what is on top when it unblocks one that
+    /// shows no page, since what was on top when the record started may be
+    /// another record's page, gone by then.
+    package weak var host: UIViewController?
     private let onStatus: @MainActor (NuxieMachineSheetStatus) -> Void
     private var state = NuxieMachineSheetState()
     /// The root slot `plan` as last read from the edge, for the host to show.

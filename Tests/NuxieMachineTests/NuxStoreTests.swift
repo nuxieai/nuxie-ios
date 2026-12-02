@@ -94,10 +94,13 @@ final class NuxStoreTests: XCTestCase {
         XCTAssertEqual(asked, [])
     }
 
-    func testNoConnectionIsOfflineAndRunningOutOfTimeIsTimeout() async throws {
-        for (code, expected) in [(URLError.Code.notConnectedToInternet, NuxieMachineFailureCode.offline),
-                                 (.timedOut, .timeout)] {
-            let store = FakeStore(productError: URLError(code))
+    func testNoConnectionIsOfflineRunningOutOfTimeIsTimeoutAndAnythingElseIsError() async throws {
+        let cases: [(any Error, NuxieMachineFailureCode)] = [
+            (NuxStoreFailure.offline, .offline), (NuxStoreFailure.timeout, .timeout),
+            (NuxStoreFailure.other("the store is closed"), .error), (CocoaError(.fileReadUnknown), .error),
+        ]
+        for (thrown, expected) in cases {
+            let store = FakeStore(productError: thrown)
             let reply = try await NuxStore(service: store).perform(Self.call("product", [
                 NuxieMachineField(name: "ios", value: .text("com.example.pro.yearly")),
             ])).value

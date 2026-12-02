@@ -18,13 +18,27 @@ struct NuxieStoreService: NuxStoreService {
         self.transactions = transactions
     }
 
+    /// The product `id`, with the trial checkout would offer: its terms
+    /// come from the same eligibility decision a purchase takes
+    /// ([`StoreProductResolver`]).
     func product(id: String) async throws -> NuxStoreProduct? {
-        guard let found = try await products.fetchProducts(for: [id]).first(where: { $0.id == id }) else {
-            return nil
+        let fetched: (any AppStoreProduct)?
+        let resolved: StoreProduct?
+        do {
+            fetched = try await products.fetchProducts(for: [id]).first(where: { $0.id == id })
+            if let fetched {
+                resolved = try await resolver.resolve(
+                    experienceVersionId: "", authorization: nil, productId: id, placementId: Self.placement,
+                    productType: fetched.productType, appStoreProduct: fetched, options: .default)
+            } else {
+                resolved = nil
+            }
+        } catch {
+            throw NuxStoreFailure(storeError: error)
         }
+        guard let found = fetched, let resolved else { return nil }
         let renews = found.productType == .autoRenewable
-        let terms = await found.isEligibleForIntroOffer() ? found.introductoryTerms(for: .default) : nil
-        let trialDays = terms.flatMap { terms -> Double? in
+        let trialDays = resolved.introductoryTerms.flatMap { terms -> Double? in
             guard terms.paymentMode == .freeTrial else { return nil }
             return Self.days(in: terms.period, count: terms.periodCount * max(terms.cycles, 1))
         }
@@ -59,10 +73,20 @@ struct NuxieStoreService: NuxStoreService {
         }
     }
 
+    /// Completed only when the restore found a purchase: one that found
+    /// none, like one that failed, is `failed`.
     func restore() async -> NuxPurchaseStatus {
         do {
-            try await transactions.restore()
-            return .completed
+            switch try await transactions.restore() {
+            case .restored:
+                return .completed
+            case .noPurchases:
+                LogInfo("Nux: restore found no purchases")
+                return .failed
+            case .failed(let error):
+                LogWarning("Nux: restore failed: \(error)")
+                return .failed
+            }
         } catch StoreKitError.purchaseCancelled {
             return .cancelled
         } catch {
@@ -110,5 +134,45 @@ struct NuxieStoreService: NuxStoreService {
             if case .verified(let transaction) = result, transaction.productID == id { return true }
         }
         return false
+    }
+}
+
+extension NuxStoreFailure {
+    /// A product request's error as Nux names it: no connection is
+    /// `offline` and a request that ran out of time `timeout`, whether the
+    /// SDK's product service, StoreKit or the URL system says so, the cause
+    /// a wrapping error carries included; anything else is `other`.
+    init(storeError error: Error) {
+        switch error {
+        case let failure as NuxStoreFailure:
+            self = failure
+            return
+        case StoreKitError.networkUnavailable:
+            self = .offline
+            return
+        case StoreKitError.timeout:
+            self = .timeout
+            return
+        case StoreKitError.unknown(underlying: let underlying?), StoreKitError.productsRequestFailed(let underlying?):
+            let cause = NuxStoreFailure(storeError: underlying)
+            if case .other = cause { break }
+            self = cause
+            return
+        case StoreKit.StoreKitError.networkError(let underlying):
+            self = NuxStoreFailure(storeError: underlying)
+            return
+        default:
+            break
+        }
+        let described = error as NSError
+        switch (described.domain, described.code) {
+        case (NSURLErrorDomain, NSURLErrorNotConnectedToInternet), (NSURLErrorDomain, NSURLErrorNetworkConnectionLost),
+             (NSURLErrorDomain, NSURLErrorDataNotAllowed):
+            self = .offline
+        case (NSURLErrorDomain, NSURLErrorTimedOut):
+            self = .timeout
+        default:
+            self = .other("\(error)")
+        }
     }
 }

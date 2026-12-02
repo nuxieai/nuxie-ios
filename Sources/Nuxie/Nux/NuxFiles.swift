@@ -64,7 +64,9 @@ package actor NuxFiles {
         return try await work.value
     }
 
-    /// Remove every stored file whose SHA-256 is not in `kept`.
+    /// Remove every stored file whose SHA-256 is not in `kept`. A file still
+    /// being fetched is left: the one that asked for it keeps again once it
+    /// is in, if what named it is no longer listed.
     package func keep(_ kept: Set<String>) {
         let stored = directory.appendingPathComponent("sha256", isDirectory: true)
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: stored.path) else { return }
