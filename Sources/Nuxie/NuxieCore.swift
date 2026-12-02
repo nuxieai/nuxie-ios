@@ -268,6 +268,7 @@ final class NuxieCore: @unchecked Sendable {
       experiences: experiences,
       journeyProfiles: journeyProfiles,
       journeyRuntime: journeys,
+      nuxExperiences: configuration.nuxExperiences,
       dateProvider: dateProvider,
       localeProvider: localeProvider,
       storageScope: profileStorageScope,

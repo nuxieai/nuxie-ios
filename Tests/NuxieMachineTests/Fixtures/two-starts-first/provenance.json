@@ -1,0 +1,24 @@
+{
+  "note": "The first of two Experiences for the host's two-starts check: the client starts on opened and presents note as a sheet, whose swipe presses its close, showing \"The first Experience\"; Close ends the Experience. Written for this suite and checked with nux check at nuxieDevCommit, where the program compiled and its two tests passed. bytes/two-starts-first is this folder's nux build output. main.test.nux holds the folder's tests and is copied for provenance only.",
+  "plan": {
+    "root": "main",
+    "app": "app",
+    "experience": "two-starts-first",
+    "version": 1
+  },
+  "nuxieDevCommit": "a8dea192cc82",
+  "files": {
+    "main.nux": {
+      "sha256": "a1f71d8c67500642f23cf57984a6b601f389ae722377c0fde69882b6c05792ca",
+      "sizeBytes": 278
+    },
+    "main.test.nux": {
+      "sha256": "2c97cdcae5a664e53af4768c89beab44f85cd4b596a929ed35d60b41b1dae361",
+      "sizeBytes": 221
+    },
+    "note.nux": {
+      "sha256": "fc42ae217f41189a73b0d78bded32fc7fc4d548fbd6fbaa81847263a75cdd14a",
+      "sizeBytes": 297
+    }
+  }
+}

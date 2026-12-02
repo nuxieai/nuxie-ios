@@ -1,0 +1,9 @@
+component Note
+  props
+    close: action
+
+  view
+    column height=100% padding=24 gap=12 background-color=#0d1214
+      text "The first Experience" color=#eef3f1 font-size=1.41rem id="title"
+      button padding=0.71rem press=close id="close"
+        text "Close" color=#8a9794 font-size=0.94rem

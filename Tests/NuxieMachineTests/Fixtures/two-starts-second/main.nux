@@ -1,0 +1,20 @@
+use Note from "note"
+
+routes nav
+  note "/"
+
+event client opened()
+
+component Second
+  on opened
+    open
+
+  action open
+    nav = push(nav, path("note"))
+
+  action close
+    exit
+
+  view
+    for e in stack(nav) key=e.id
+      Note(close=close)  presentation=cover

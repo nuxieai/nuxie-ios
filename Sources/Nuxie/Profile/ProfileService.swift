@@ -199,6 +199,8 @@ internal actor ProfileService: ProfileServiceProtocol {
     private let journeys: (any JourneyProfileConsuming)?
     private let dateProvider: DateProviderProtocol
     private let localeProvider: LocaleIdentifierProviding
+    /// The app's Nux Experience runner, when it set one.
+    private let nuxExperiences: (any NuxExperienceRunner)?
 
     init(
         identity: IdentityServiceProtocol,
@@ -206,6 +208,7 @@ internal actor ProfileService: ProfileServiceProtocol {
         experiences: ExperienceServiceProtocol,
         journeyProfiles: JourneyProfileCatalog,
         journeyRuntime: (any JourneyProfileConsuming)? = nil,
+        nuxExperiences: (any NuxExperienceRunner)? = nil,
         dateProvider: DateProviderProtocol,
         localeProvider: LocaleIdentifierProviding,
         storageScope: ProfileStorageScope,
@@ -216,6 +219,7 @@ internal actor ProfileService: ProfileServiceProtocol {
         self.experiences = experiences
         self.journeyProfiles = journeyProfiles
         self.journeys = journeyRuntime
+        self.nuxExperiences = nuxExperiences
         self.dateProvider = dateProvider
         self.localeProvider = localeProvider
 
@@ -299,6 +303,7 @@ internal actor ProfileService: ProfileServiceProtocol {
         self.experiences = experiences
         self.journeyProfiles = journeyProfiles
         self.journeys = journeyRuntime
+        self.nuxExperiences = nil
         self.dateProvider = dateProvider
         self.localeProvider = localeProvider
         initialDiskLoadNeeded = true
@@ -518,6 +523,14 @@ internal actor ProfileService: ProfileServiceProtocol {
             admissionGeneration: admission.generation,
             distinctId: item.distinctId
         )
+        if let nuxExperiences {
+            let profile = item.response.planeProfile
+            if let base = URL(string: profile.delivery.assetBaseUrl) {
+                await nuxExperiences.profile(profile.nuxExperiences, assetBase: base)
+            } else {
+                LogWarning("Nux: the profile's asset base is not an address; its Nux Experiences are not run")
+            }
+        }
         return true
     }
 
