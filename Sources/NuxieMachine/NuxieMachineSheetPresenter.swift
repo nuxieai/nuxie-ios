@@ -257,6 +257,8 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     /// presenter's.
     private let scheduled = NuxieMachineSheetSchedule()
     private var started = false
+    /// Its host ended it ([`end()`]): it moves no more.
+    private var ended = false
     private let logger = Logger(subsystem: "io.nuxie.sdk", category: "NuxieMachine")
     /// A session of the same plan with no record, which answers only
     /// whether an address would be taken, on the main actor. The edge's own
@@ -497,7 +499,7 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     /// go of its edge, it is dropped: the host tells the session the world
     /// as it opens it. The same clear or connection again is not told.
     package func world(_ word: NuxieMachineWorldWord) {
-        guard let loop else { return }
+        guard !ended, let loop else { return }
         switch word {
         case .clear, .online:
             guard !toldWorld.contains(word) else { return }
@@ -519,6 +521,28 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
         }
     }
 
+    /// End the record now, wherever it is, for a host that is shutting
+    /// down: its pages go at once, without animation; the loop stops and the
+    /// edge closes after the delivery in progress; and the presenter keeps
+    /// nothing, moves no more and tells its host nothing more. A presenter
+    /// not yet started never starts.
+    package func end() {
+        guard !ended else { return }
+        ended = true
+        started = true
+        events = []
+        let presented = Set(segments.values.map(ObjectIdentifier.init))
+        for segment in segments.values {
+            guard let below = segment.presentingViewController,
+                  !presented.contains(ObjectIdentifier(below)) else { continue }
+            below.dismiss(animated: false)
+        }
+        perform(.stop(nil))
+        perform(.release)
+        if ExperienceAddresses.onScreen === self { ExperienceAddresses.onScreen = nil }
+        logger.info("machine.end")
+    }
+
     // MARK: Events
 
     /// Move the state for `event` and perform its effects, then for every
@@ -527,6 +551,7 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     /// controller for each segment the state holds and a Screen controller
     /// for each of their pages, and no other, and the loop draws those.
     private func send(_ event: NuxieMachineSheetState.Event) {
+        guard !ended else { return }
         events.append(event)
         guard !sending else { return }
         sending = true

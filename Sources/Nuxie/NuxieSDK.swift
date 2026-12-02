@@ -328,6 +328,9 @@ private func runningOperation() -> SerializedSDKLifecycle<NuxieSDKRun>.Operation
       await core.journeys?.shutdown()
       await core.experiences.shutdownPreparation()
       await core.eventLog.close()
+      // The event log is closed and every caller of the profile channel has
+      // been joined, so nothing calls the Nux runner after this.
+      await core.configuration.nuxExperiences?.end()
       await core.profile.cleanupExpired()
 
       LogInfo("SDK shutdown completed")
