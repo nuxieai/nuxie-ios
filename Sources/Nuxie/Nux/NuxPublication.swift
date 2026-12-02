@@ -6,20 +6,21 @@ import Foundation
 /// under the profile's asset base URL and checked by the SHA-256 and length
 /// of its exact bytes.
 ///
-/// The profile only carries these as data for now; nothing reads them yet.
-struct NuxPublication: Codable, Equatable, Sendable {
+/// A Nux Experience runner reads them ([`NuxExperienceRunner`]); with none
+/// set, the profile only carries them.
+package struct NuxPublication: Codable, Equatable, Sendable {
     /// A stored file: its key under the asset base URL, and the SHA-256
     /// (lowercase hex) and length of its exact bytes.
-    struct File: Codable, Equatable, Sendable {
-        let key: String
-        let sha256: String
-        let sizeBytes: Int
+    package struct File: Codable, Equatable, Sendable {
+        package let key: String
+        package let sha256: String
+        package let sizeBytes: Int
 
         private enum CodingKeys: String, CodingKey, CaseIterable {
             case key, sha256, sizeBytes
         }
 
-        init(from decoder: Decoder) throws {
+        package init(from decoder: Decoder) throws {
             let container = try decoder.exactContainer(keyedBy: CodingKeys.self)
             key = try container.decodeNonEmpty(forKey: .key)
             sha256 = try container.decodeSHA256(forKey: .sha256)
@@ -29,19 +30,19 @@ struct NuxPublication: Codable, Equatable, Sendable {
 
     /// An asset the views name by `path`. `path` is the one join between
     /// this list and the views blob's own asset list.
-    struct Asset: Codable, Equatable, Sendable {
-        let path: String
-        let kind: String
-        let key: String
-        let sha256: String
-        let sizeBytes: Int
-        let contentType: String
+    package struct Asset: Codable, Equatable, Sendable {
+        package let path: String
+        package let kind: String
+        package let key: String
+        package let sha256: String
+        package let sizeBytes: Int
+        package let contentType: String
 
         private enum CodingKeys: String, CodingKey, CaseIterable {
             case path, kind, key, sha256, sizeBytes, contentType
         }
 
-        init(from decoder: Decoder) throws {
+        package init(from decoder: Decoder) throws {
             let container = try decoder.exactContainer(keyedBy: CodingKeys.self)
             path = try container.decodeNonEmpty(forKey: .path)
             kind = try container.decodeNonEmpty(forKey: .kind)
@@ -55,16 +56,16 @@ struct NuxPublication: Codable, Equatable, Sendable {
     /// The only manifest shape this SDK reads.
     static let supportedSchema = "nuxie.nux-publication.v1"
 
-    let schema: String
-    let experienceId: String
-    let experienceVersionId: String
-    let versionNumber: Int
-    let environment: String
-    let appPlatformId: String
-    let buildId: String
-    let plan: File
-    let views: File
-    let assets: [Asset]
+    package let schema: String
+    package let experienceId: String
+    package let experienceVersionId: String
+    package let versionNumber: Int
+    package let environment: String
+    package let appPlatformId: String
+    package let buildId: String
+    package let plan: File
+    package let views: File
+    package let assets: [Asset]
 
     /// Reads the profile's `nuxExperiences` value under `key`.
     ///
@@ -121,7 +122,7 @@ struct NuxPublication: Codable, Equatable, Sendable {
         case appPlatformId, buildId, plan, views, assets
     }
 
-    init(from decoder: Decoder) throws {
+    package init(from decoder: Decoder) throws {
         let container = try decoder.exactContainer(keyedBy: CodingKeys.self)
         schema = try container.decode(String.self, forKey: .schema)
         guard schema == Self.supportedSchema else {

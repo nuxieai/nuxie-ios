@@ -1,0 +1,132 @@
+import Foundation
+
+/// What runs the Nux Experiences an admitted profile lists, when the app
+/// sets one ([`NuxieConfiguration.nuxExperiences`]). `Nuxie` hands it the
+/// services it works through, each admitted profile's publications and each
+/// committed event; `Nuxie` never runs a Nux Experience itself and never
+/// imports the machine. With none set, nothing is subscribed and no Nux file
+/// is fetched.
+package protocol NuxExperienceRunner: AnyObject, Sendable {
+    /// The services the runner works through, once, as the SDK sets up. A
+    /// profile can arrive before it; the runner keeps the latest and acts on
+    /// it here.
+    func begin(_ services: NuxExperienceServices) async
+    /// The Nux Experiences an admitted profile lists, in the profile's
+    /// order, and the base their files' keys are under.
+    func profile(_ publications: [NuxPublication], assetBase: URL) async
+    /// An event the SDK committed.
+    func offer(_ event: NuxEvent) async
+}
+
+/// What the runner works through: where it keeps what outlives the process,
+/// the publications' stored files, and the app's store.
+package struct NuxExperienceServices: Sendable {
+    /// The runner's own folder in the SDK's Application Support folder.
+    package let directory: URL
+    package let files: NuxFiles
+    package let store: any NuxStoreService
+
+    package init(directory: URL, files: NuxFiles, store: any NuxStoreService) {
+        self.directory = directory
+        self.files = files
+        self.store = store
+    }
+}
+
+/// A committed event as a Nux Experience hears it: its name, the moment it
+/// happened, and each of its properties that is a boolean, a number or a
+/// text, by name.
+package struct NuxEvent: Equatable, Sendable {
+    package let name: String
+    package let at: Date
+    package let values: [String: NuxEventValue]
+
+    package init(name: String, at: Date, values: [String: NuxEventValue]) {
+        self.name = name
+        self.at = at
+        self.values = values
+    }
+
+    /// The event `event`, its properties read as values. A property that is
+    /// none of a boolean, a finite number or a text is left out, and its
+    /// name is logged.
+    init(_ event: NuxieEvent) {
+        var values: [String: NuxEventValue] = [:]
+        for (name, property) in event.properties {
+            if let value = NuxEventValue(property) {
+                values[name] = value
+            } else {
+                LogDebug("Nux: \(event.name) property \(name) is not a boolean, a number or a text; not handed in")
+            }
+        }
+        self.init(name: event.name, at: event.timestamp, values: values)
+    }
+}
+
+/// One value of an event's property, as an event's declared value can take it.
+package enum NuxEventValue: Equatable, Sendable {
+    case bool(Bool)
+    case number(Double)
+    case text(String)
+
+    /// `property` as a value: a boolean, a finite number or a text, and none
+    /// for anything else.
+    init?(_ property: Any) {
+        if let number = property as? NSNumber {
+            if CFGetTypeID(number) == CFBooleanGetTypeID() {
+                self = .bool(number.boolValue)
+                return
+            }
+            guard number.doubleValue.isFinite else { return nil }
+            self = .number(number.doubleValue)
+        } else if let text = property as? String {
+            self = .text(text)
+        } else {
+            return nil
+        }
+    }
+}
+
+/// The app's store as a Nux Experience's `nuxie/store` calls reach it.
+package protocol NuxStoreService: Sendable {
+    /// The App Store product `id`, or none when the store has no such
+    /// product.
+    func product(id: String) async throws -> NuxStoreProduct?
+    /// Buy the product `id`.
+    func purchase(id: String) async -> NuxPurchaseStatus
+    /// Restore the person's purchases.
+    func restore() async -> NuxPurchaseStatus
+}
+
+/// A product, as `nuxie/store`'s `Product` holds it.
+package struct NuxStoreProduct: Equatable, Sendable {
+    package let id: String
+    package let title: String
+    /// Its price, as the store formats it.
+    package let price: String
+    /// How often it renews: `day`, `week`, `month` or `year`, and empty for a
+    /// product that does not renew.
+    package let period: String
+    /// The days of its free trial, when the person can take one.
+    package let trialDays: Double?
+    /// Its price for one month, for a product that renews monthly or yearly.
+    package let perMonth: String?
+    /// Whether the person holds it now.
+    package let owned: Bool
+
+    package init(id: String, title: String, price: String, period: String, trialDays: Double?,
+                 perMonth: String?, owned: Bool) {
+        self.id = id
+        self.title = title
+        self.price = price
+        self.period = period
+        self.trialDays = trialDays
+        self.perMonth = perMonth
+        self.owned = owned
+    }
+}
+
+/// `nuxie/store`'s `PurchaseStatus`.
+package enum NuxPurchaseStatus: String, Equatable, Sendable {
+    case completed, cancelled, failed, pending
+}

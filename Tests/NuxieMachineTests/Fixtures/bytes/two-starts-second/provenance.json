@@ -1,0 +1,28 @@
+{
+  "note": "The second of two Experiences that start on `opened`: a cover that shows \"The second Experience\". Built by `nux build` from the source folder at nuxieDevCommit: plan.bin, views.bin, each drawn file under sha256/, and manifest.json, which names them. The identity fields are what a server adds when it publishes the build; the tests read the manifest with them as a profile's publication, the folder as the asset base.",
+  "nuxieDevCommit": "a8dea192cc820c3b468488a08521b612aa9e0bba",
+  "source": "sdks/nuxie-ios/Tests/NuxieMachineTests/Fixtures/two-starts-second",
+  "command": "bash tools/nuxie-editor/scripts/bazel.sh run -p nux-cli --bin nux -- build sdks/nuxie-ios/Tests/NuxieMachineTests/Fixtures/two-starts-second output/nux-bytes/two-starts-second",
+  "identity": {
+    "experienceId": "exp_two-starts-second",
+    "experienceVersionId": "expv_two-starts-second_1",
+    "versionNumber": 1,
+    "environment": "test",
+    "appPlatformId": "app_ios",
+    "buildId": "build_two-starts-second_1"
+  },
+  "files": {
+    "manifest.json": {
+      "sha256": "9d995e62ff2b3ebb8400d4066627df885789e49c4407127d14611e9f379bf373",
+      "sizeBytes": 290
+    },
+    "plan.bin": {
+      "sha256": "03052812d9e0e8eef60d2ec8728fb1874ec6ee36544761fad45ea1c86b842139",
+      "sizeBytes": 1158
+    },
+    "views.bin": {
+      "sha256": "0c2eb46bd188586b096bbe87328d6ce5a1c8b87320fd2e2872ee1702d12e9ad3",
+      "sizeBytes": 1695
+    }
+  }
+}

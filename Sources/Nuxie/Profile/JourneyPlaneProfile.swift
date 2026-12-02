@@ -72,9 +72,10 @@ struct JourneyPlaneProfile {
     let facts: JourneyFactTable
     let armedLegs: [ArmedJourney]
     let releases: [JourneyReleaseProfileEntry]
-    /// Published Nux Experiences the profile lists. Kept as data; nothing
-    /// reads them yet. Absent and empty both give an empty list, and an entry
-    /// this SDK cannot read is dropped alone (see `NuxPublication.decodeEach`).
+    /// Published Nux Experiences the profile lists, handed to the app's Nux
+    /// runner when the profile is admitted. Absent and empty both give an
+    /// empty list, and an entry this SDK cannot read is dropped alone (see
+    /// `NuxPublication.decodeEach`).
     var nuxExperiences: [NuxPublication] = []
 
     static func decode(_ data: Data) throws -> Self {

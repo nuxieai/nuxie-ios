@@ -41,6 +41,9 @@ private struct ExperienceRuntimeHostView: UIViewControllerRepresentable {
         if ProcessInfo.processInfo.arguments.contains("--nuxie-machine-gallery") {
             return UINavigationController(rootViewController: NuxieMachineGalleryHostViewController())
         }
+        if ProcessInfo.processInfo.arguments.contains("--nuxie-nux-folder") {
+            return UINavigationController(rootViewController: NuxieNuxHostViewController())
+        }
         #endif
         if ProcessInfo.processInfo.arguments.contains("--nuxie-accessibility-qualification")
             || ProcessInfo.processInfo.arguments.contains("--nuxie-sheets-qualification") {

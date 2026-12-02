@@ -1,0 +1,32 @@
+{
+  "note": "A page that draws one picture. Built by `nux build` from the source folder at nuxieDevCommit: plan.bin, views.bin, each drawn file under sha256/, and manifest.json, which names them. The identity fields are what a server adds when it publishes the build; the tests read the manifest with them as a profile's publication, the folder as the asset base.",
+  "nuxieDevCommit": "a8dea192cc820c3b468488a08521b612aa9e0bba",
+  "source": "sdks/nuxie-ios/Tests/NuxieMachineTests/Fixtures/views-picture",
+  "command": "bash tools/nuxie-editor/scripts/bazel.sh run -p nux-cli --bin nux -- build sdks/nuxie-ios/Tests/NuxieMachineTests/Fixtures/views-picture output/nux-bytes/views-picture",
+  "identity": {
+    "experienceId": "exp_picture",
+    "experienceVersionId": "expv_picture_1",
+    "versionNumber": 1,
+    "environment": "test",
+    "appPlatformId": "app_ios",
+    "buildId": "build_picture_1"
+  },
+  "files": {
+    "manifest.json": {
+      "sha256": "646daf6be09a657ac7d4e6e4173184ebfe08af2c849577957d3c6ddab4e58655",
+      "sizeBytes": 530
+    },
+    "plan.bin": {
+      "sha256": "e67b1d55492c28b7d7c1fa4f19c74554ac9668e3c9c861e6cd0c7f73d1e648ce",
+      "sizeBytes": 859
+    },
+    "views.bin": {
+      "sha256": "65323882ccfa91339e3a3c6161f0024cc1bf2bedbfc7452620152d6b84fb7d3e",
+      "sizeBytes": 1818
+    },
+    "sha256/bbd19cd88f82bd05a2d5b1f9f0e414f0ae0099eed91b335e25446cadffbb0a1f": {
+      "sha256": "bbd19cd88f82bd05a2d5b1f9f0e414f0ae0099eed91b335e25446cadffbb0a1f",
+      "sizeBytes": 197
+    }
+  }
+}

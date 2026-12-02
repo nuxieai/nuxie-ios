@@ -175,6 +175,11 @@ public class NuxieConfiguration {
     /// Optional purchase delegate for RevenueCat, Superwall, or custom checkout.
     /// When nil, Nuxie purchases and restores directly through StoreKit.
     public var purchaseDelegate: NuxiePurchaseDelegate?
+
+    /// What runs the Nux Experiences each admitted profile lists. None by
+    /// default: nothing is subscribed and no Nux file is fetched. Package
+    /// only until the machine's library is hosted (UNIV-7665).
+    package var nuxExperiences: (any NuxExperienceRunner)?
     
     /// Creates the mutable setup builder with the required Nuxie API key.
     /// `NuxieSDK.setup(with:)` snapshots its values.
@@ -276,6 +281,7 @@ struct NuxieSetupConfiguration: Sendable {
     let enableConsoleLogging: Bool
     let redactSensitiveData: Bool
     let beforeSend: (@Sendable (NuxieEvent) -> NuxieEvent?)?
+    let nuxExperiences: (any NuxExperienceRunner)?
     let internalConfiguration: NuxieInternalConfiguration
 
     init(_ configuration: NuxieConfiguration) {
@@ -291,6 +297,7 @@ struct NuxieSetupConfiguration: Sendable {
         enableConsoleLogging = configuration.enableConsoleLogging
         redactSensitiveData = configuration.redactSensitiveData
         beforeSend = configuration.beforeSend
+        nuxExperiences = configuration.nuxExperiences
         self.internalConfiguration = internalConfiguration
     }
 }

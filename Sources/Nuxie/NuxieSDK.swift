@@ -182,6 +182,12 @@ private func runningOperation() -> SerializedSDKLifecycle<NuxieSDKRun>.Operation
         ) { [weak self] durable in
           await self?.deliverForwardedActivity(durable)
         }
+        if let nuxExperiences = setupConfiguration.nuxExperiences {
+          await nuxExperiences.begin(core.nuxExperienceServices())
+          await eventLog.subscribeCommitted(where: nil) { event in
+            await nuxExperiences.offer(NuxEvent(event))
+          }
+        }
         // Prepare the journal before buffered captures can route, then open
         // EventLog before recovery replays or emits durable lifecycle events.
         // Waiting for recovery before configure would deadlock a warm start.
