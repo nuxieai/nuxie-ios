@@ -1,0 +1,24 @@
+{
+  "note": "Three nuxie/store products a client reads as it starts on onboarding_completed, each with its ios and android ids; its plans page reads only whether they are still loading, and Close ends the Experience. Written for this suite (views-for's products, without its keyed for: UNIV-7706) and checked with nux check at nuxieDevCommit, where the program compiled and its two tests passed. bytes/store-call is this folder's nux build output. main.test.nux holds the folder's tests and is copied for provenance only.",
+  "plan": {
+    "root": "main",
+    "app": "app",
+    "experience": "store-call",
+    "version": 1
+  },
+  "nuxieDevCommit": "11202e58473a",
+  "files": {
+    "main.nux": {
+      "sha256": "be0de0cae45dda90cfc5971f3558878c9cf5e4c4c2499c121ddf36111db2cb80",
+      "sizeBytes": 652
+    },
+    "main.test.nux": {
+      "sha256": "effb9b6de8746d07ffcc215247e9bc23699eacb8d0f2d52b45e2f3a58a55f8a4",
+      "sizeBytes": 253
+    },
+    "plans.nux": {
+      "sha256": "b4d810627d253debab4d0194bb03ff5f8e288eb66b9f6a4f5967e3d67801ff7a",
+      "sizeBytes": 302
+    }
+  }
+}

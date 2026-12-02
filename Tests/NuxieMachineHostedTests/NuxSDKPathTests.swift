@@ -1,0 +1,92 @@
+#if os(iOS) && !targetEnvironment(macCatalyst)
+import Foundation
+@_spi(Testing) import Nuxie
+import NuxieMachine
+import NuxieMachineTestSupport
+import OSLog
+import UIKit
+import XCTest
+
+/// The SDK set up with the Nux host reads a profile that lists a `nux build`
+/// folder, hands it to the host through its profile channel, and an event
+/// the app triggers through the SDK starts that Experience: the path the
+/// runtime host app's `--nuxie-nux-folder` screen takes, in this process.
+@MainActor
+final class NuxSDKPathTests: XCTestCase {
+    func testAnEventTheAppTriggersStartsTheExperienceItsProfileLists() async throws {
+        let presenting = UIViewController()
+        let window = try sceneWindow(presenting)
+        let host = Hearing(NuxHost(presentingFrom: { presenting }))
+        let logs = try OSLogStore(scope: .currentProcessIdentifier)
+        let since = logs.position(date: Date())
+
+        try NuxFolderNetwork.serve(["two-starts-first"], under: bytesFolder("two-starts-first").deletingLastPathComponent())
+        let sessions = URLSessionConfiguration.ephemeral
+        sessions.protocolClasses = [NuxFolderNetwork.self]
+        let configuration = NuxieConfiguration(apiKey: "nux-sdk-path")
+        configuration.environment = .development
+        configuration.logLevel = .debug
+        configuration.testingOverrides.apiEndpoint = NuxFolderNetwork.apiEndpoint
+        configuration.testingOverrides.urlSession = URLSession(configuration: sessions)
+        configuration.testingOverrides.customStoragePath = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nux-sdk-path/\(UUID().uuidString)", isDirectory: true)
+        configuration.nuxExperiences = host
+        try NuxieSDK.shared.setup(with: configuration)
+        addTeardownBlock { await NuxieSDK.shared.shutdown() }
+
+        // An event from before the Experience opened starts nothing, so the
+        // app triggers it until a page is up, as the host app does.
+        let deadline = Date().addingTimeInterval(20)
+        while presenting.presentedViewController == nil, Date() < deadline {
+            NuxieSDK.shared.trigger("opened")
+            try await Task.sleep(nanoseconds: 500_000_000)
+        }
+        if presenting.presentedViewController == nil {
+            let lines = try logs.getEntries(at: since).compactMap { entry -> String? in
+                guard let entry = entry as? OSLogEntryLog, entry.subsystem == "io.nuxie.sdk" else { return nil }
+                return "\(entry.category): \(entry.composedMessage)"
+            }
+            let heard = host.offers.map { "\($0.name) at \($0.at.timeIntervalSince1970)" }
+            XCTFail("""
+                no page after triggering opened; the host was begun \(host.begun) times, handed \
+                \(host.profiles) profiles and heard \(heard); the SDK's log:
+                \(lines.suffix(120).joined(separator: "\n"))
+                """)
+        }
+        XCTAssertEqual(host.profiles.first, ["two-starts-first"], "the profile the SDK handed the host")
+        window.isHidden = true
+    }
+}
+
+/// The SDK's Nux runner, here the host, and what the SDK handed it.
+@MainActor
+private final class Hearing: NuxExperienceRunner {
+    let host: NuxHost
+    private(set) var begun = 0
+    private(set) var profiles: [[String]] = []
+    private(set) var offers: [NuxEvent] = []
+
+    init(_ host: NuxHost) { self.host = host }
+
+    func begin(_ services: NuxExperienceServices) async {
+        begun += 1
+        await host.begin(services)
+    }
+
+    func profile(_ publications: [NuxPublication], assetBase: URL, admission: UInt64) async {
+        profiles.append(publications.map { String($0.plan.key.prefix { $0 != "/" }) })
+        await host.profile(publications, assetBase: assetBase, admission: admission)
+    }
+
+    func withdraw(admission: UInt64, reason: NuxWithdrawal) async {
+        await host.withdraw(admission: admission, reason: reason)
+    }
+
+    func offer(_ event: NuxEvent) async {
+        offers.append(event)
+        await host.offer(event)
+    }
+
+    func end() async { await host.end() }
+}
+#endif

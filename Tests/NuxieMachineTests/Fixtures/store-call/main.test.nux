@@ -1,0 +1,9 @@
+test "the plans page shows while the products load"
+  event onboarding_completed
+  expect route plans
+  expect text "loading" == "Finding the plans"
+
+test "closing the plans ends the Experience"
+  event onboarding_completed
+  tap "close"
+  expect ended

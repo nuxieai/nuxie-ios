@@ -35,6 +35,7 @@ def nuxie_machine_module(name):
         visibility = [
             "//Sources/NuxieMachineTestSupport:__pkg__",
             "//Tests/ExperienceRuntimeHostApp/Machine:__pkg__",
+            "//Tests/NuxieMachineHostedTests:__pkg__",
             "//Tests/NuxieMachineTests:__pkg__",
         ],
     )
@@ -53,6 +54,7 @@ def nuxie_machine_test_support(name):
         deps = ["//:Nuxie", "//Sources/NuxieMachine", "@nuxie_machine//:machine"],
         visibility = [
             "//Tests/ExperienceRuntimeHostApp/Machine:__pkg__",
+            "//Tests/NuxieMachineHostedTests:__pkg__",
             "//Tests/NuxieMachineTests:__pkg__",
         ],
     )
@@ -97,6 +99,42 @@ def nuxie_machine_tests(name):
         runner = ":" + name + "_runner",
         deps = [":" + name + "_sources"],
         resources = [":" + name + "_fixtures"],
+        size = "large",
+    )
+
+def nuxie_machine_hosted_tests(name):
+    """The Nux host's tests, run in the runtime host app.
+
+    A record's pages come up and go only in a window of an app's scene, and
+    the machine suite above is hostless, with no scene.
+    """
+    if not _TESTS_ONLY:
+        return
+    sdk_test_library(
+        name = name + "_sources",
+        module_name = name,
+        srcs = native.glob(["*.swift"]),
+        strict_concurrency = True,
+        deps = [
+            "//:Nuxie",
+            "//Sources/NuxieMachine",
+            "//Sources/NuxieMachineTestSupport",
+        ],
+    )
+    sdk_ios_test_runner(
+        name = name + "_runner",
+        create_xcresult_bundle = True,
+        reuse_simulator = False,
+        xcodebuild_args = ["-parallel-testing-enabled", "NO"],
+    )
+    ios_unit_test(
+        name = name,
+        bundle_id = "com.nuxie.sdk.machine-hosted-tests",
+        minimum_os_version = "15.0",
+        runner = ":" + name + "_runner",
+        # Its bundle carries the machine suite's fixtures.
+        test_host = "//:NuxieExperienceRuntimeHostApp",
+        deps = [":" + name + "_sources"],
         size = "large",
     )
 

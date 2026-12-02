@@ -9,18 +9,15 @@ import UIKit
 // `--nuxie-nux-folder`.
 
 /// An app built from the SDK with a Nux Experience runner: the SDK is set
-/// up with a [`NuxHost`] as its option, and the publications a profile would
-/// list are the bundled `nux build` folders `--nuxie-nux-folder` names
-/// (`bytes/<name>`, several split by commas, in the profile's order),
-/// handed to the host as an admitted profile would hand them. The plan,
-/// the views and each drawn file are fetched through a `file:` base and
-/// checked against the manifest; everything after the manifest is the
-/// product path. The app then triggers the event `--nuxie-nux-event` names
+/// up with a [`NuxHost`] as its option, and its network is the bundled
+/// `nux build` folders `--nuxie-nux-folder` names (`bytes/<name>`, several
+/// split by commas, in the profile's order) as [`NuxFolderNetwork`] serves
+/// them: the SDK fetches a profile that lists them and hands them to the
+/// host through its profile channel, and the host fetches the plan, the
+/// views and each drawn file from there and checks them against the
+/// profile. The app then triggers the event `--nuxie-nux-event` names
 /// through the SDK, as an app does, every half second until a page is up,
 /// since an event from before an Experience opened starts nothing.
-///
-/// The SDK reaches no network and runs nothing in the background: the
-/// profile is the folders, not one the SDK fetched.
 public final class NuxieNuxHostViewController: UIViewController {
     private let host = NuxHost()
     private var sending: Timer?
@@ -45,26 +42,20 @@ public final class NuxieNuxHostViewController: UIViewController {
         let arguments = ProcessInfo.processInfo.arguments
         let folders = Self.value(after: "--nuxie-nux-folder", in: arguments)?.split(separator: ",").map(String.init) ?? []
         let event = Self.value(after: "--nuxie-nux-event", in: arguments) ?? "opened"
-        setUpSDK()
+        guard let manifest = Bundle.main.url(forResource: "manifest", withExtension: "json",
+                                             subdirectory: "bytes/\(folders.first ?? "")") else {
+            preconditionFailure("bytes/\(folders.first ?? "") is not in the app bundle")
+        }
         do {
-            guard let manifest = Bundle.main.url(forResource: "manifest", withExtension: "json",
-                                                 subdirectory: "bytes/\(folders.first ?? "")") else {
-                preconditionFailure("bytes/\(folders.first ?? "") is not in the app bundle")
-            }
-            let base = manifest.deletingLastPathComponent().deletingLastPathComponent()
-            let publications = try NuxFixture.publications(folders, under: base)
-            let host = host
-            // The folders stand in for the profile: numbered above any
-            // admission the SDK's own profile channel makes, so nothing it
-            // hands the host replaces them.
-            Task { await host.profile(publications, assetBase: base, admission: .max) }
+            try NuxFolderNetwork.serve(folders, under: manifest.deletingLastPathComponent().deletingLastPathComponent())
         } catch {
             preconditionFailure("the folders \(folders) are not publications: \(error)")
         }
-        sending = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] timer in
+        setUpSDK()
+        sending = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.presentedViewController == nil else {
-                    timer.invalidate()
+                    self?.sending?.invalidate()
                     return
                 }
                 NuxieSDK.shared.trigger(event)
@@ -72,15 +63,15 @@ public final class NuxieNuxHostViewController: UIViewController {
         }
     }
 
-    /// The SDK, with the host as its Nux Experience runner, reaching no network.
+    /// The SDK, with the host as its Nux Experience runner, reaching only the
+    /// folders' network.
     private func setUpSDK() {
         let sessions = URLSessionConfiguration.ephemeral
-        sessions.protocolClasses = [NoNetwork.self]
+        sessions.protocolClasses = [NuxFolderNetwork.self]
         let configuration = NuxieConfiguration(apiKey: "nux-folder")
         configuration.environment = .development
-        configuration.testingOverrides.apiEndpoint = URL(string: "https://nux.sdk-fixtures.nuxie.test")
+        configuration.testingOverrides.apiEndpoint = NuxFolderNetwork.apiEndpoint
         configuration.testingOverrides.urlSession = URLSession(configuration: sessions)
-        configuration.testingOverrides.suppressBackgroundWork = true
         configuration.testingOverrides.customStoragePath = FileManager.default.temporaryDirectory
             .appendingPathComponent("nux-folder/\(UUID().uuidString)", isDirectory: true)
         configuration.nuxExperiences = host
@@ -94,15 +85,5 @@ public final class NuxieNuxHostViewController: UIViewController {
     private static func value(after flag: String, in arguments: [String]) -> String? {
         guard let at = arguments.firstIndex(of: flag), arguments.indices.contains(at + 1) else { return nil }
         return arguments[at + 1]
-    }
-
-    /// Answers every request with no connection.
-    private final class NoNetwork: URLProtocol {
-        override class func canInit(with request: URLRequest) -> Bool { true }
-        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-        override func startLoading() {
-            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
-        }
-        override func stopLoading() {}
     }
 }

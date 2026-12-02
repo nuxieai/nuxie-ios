@@ -46,8 +46,10 @@ SUITES = {
     "reference-ui": ["//:NuxieExperienceRuntimeReferenceUITests"],
     "e2e": ["//:NuxieE2EAppTests", "//:NuxieE2EAppUITests"],
     # Exists only while the Nux machine's tests-only library is staged: the
-    # edge's simulator suite and the paywall played as a sheet in the host app.
-    "machine": ["//Tests/NuxieMachineTests:NuxieMachineTests", "//Tests/NuxieMachineUITests:NuxieMachineUITests"],
+    # edge's simulator suite, the Nux host's tests in the host app, and the
+    # paywall played as a sheet in the host app.
+    "machine": ["//Tests/NuxieMachineTests:NuxieMachineTests", "//Tests/NuxieMachineHostedTests:NuxieMachineHostedTests",
+                "//Tests/NuxieMachineUITests:NuxieMachineUITests"],
 }
 STAGED_MACHINE = ".artifacts/NuxMachine.xcframework"
 # Only the tests-only library carries the compiler's header.
