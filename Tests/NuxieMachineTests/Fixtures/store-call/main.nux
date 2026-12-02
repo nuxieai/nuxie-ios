@@ -1,0 +1,25 @@
+use product from "nuxie/store"
+use Plans from "plans"
+
+routes nav
+  plans "/"
+
+event client onboarding_completed()
+
+component Fieldnote
+  resource yearly = product(ios="fieldnote.pro.yearly", android="pro:yearly")
+  resource monthly = product(ios="fieldnote.pro.monthly", android="pro:monthly")
+  resource weekly = product(ios="fieldnote.pro.weekly", android="pro:weekly")
+
+  on onboarding_completed
+    begin
+
+  action begin
+    nav = push(nav, path("plans"))
+
+  action close
+    exit
+
+  view
+    for e in stack(nav) key=e.id
+      Plans(loading=(pending(yearly) or pending(monthly) or pending(weekly)), close=close)  presentation=sheet swipe="close"

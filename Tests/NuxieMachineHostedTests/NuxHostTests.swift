@@ -10,7 +10,9 @@ import XCTest
 /// The host runs the Experiences a profile lists from the plan and views
 /// `nux build` wrote (`bytes/two-starts-first`, a sheet, and
 /// `bytes/two-starts-second`, a cover; both start on `opened`), fetched from
-/// the test bundle through a `file:` base, as the app's SDK would.
+/// the runtime host app's bundle through a `file:` base, as the app's SDK
+/// would. The tests run in the host app, so the pages they present come
+/// up in its scene and go as a person's would.
 @MainActor
 final class NuxHostTests: XCTestCase {
     private var directory: URL!
@@ -33,21 +35,13 @@ final class NuxHostTests: XCTestCase {
     }
 
     /// A host over the folders in the profile's order `names`, begun, with
-    /// each Experience open; and the app's view controller. The host
-    /// presents from that controller, or with `fromTop` from what is on top
-    /// of it, as the SDK's default does from the key window's.
-    private func begun(_ names: [String], fromTop: Bool = false) async throws
+    /// each Experience open; and the app's view controller, which the host
+    /// presents from.
+    private func begun(_ names: [String]) async throws
         -> (NuxHost, UIViewController, [NuxPublication]) {
         let presenting = UIViewController()
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-        window.rootViewController = presenting
-        window.isHidden = false
-        self.window = window
-        let host = NuxHost(presentingFrom: {
-            var top = presenting
-            while fromTop, let above = top.presentedViewController, !above.isBeingDismissed { top = above }
-            return top
-        })
+        window = try sceneWindow(presenting)
+        let host = NuxHost(presentingFrom: { presenting })
         await host.begin(NuxExperienceServices(directory: directory, files: files, store: NoStore()))
         let publications = try await list(names, on: host)
         return (host, presenting, publications)
@@ -59,7 +53,7 @@ final class NuxHostTests: XCTestCase {
     /// until each Experience is open: its plan and views on the device, and
     /// read.
     private func list(_ names: [String], on host: NuxHost, admission: UInt64 = 1) async throws -> [NuxPublication] {
-        let bytes = try NuxieMachineSessionBytesTests.folder(names[0]).deletingLastPathComponent()
+        let bytes = try bytesFolder(names[0]).deletingLastPathComponent()
         let publications = try NuxFixture.publications(names, under: bytes)
         await host.profile(publications, assetBase: bytes, admission: admission)
         let files = files
@@ -90,7 +84,7 @@ final class NuxHostTests: XCTestCase {
     }
 
     /// Both start on `opened`. The first in the profile's order takes the
-    /// screen; the second opens no page while the first's shows.
+    /// screen; the second opens no page over it.
     func testTwoStartsOnOneEventShowOnePageTheFirstListed() async throws {
         for (order, style) in [(["two-starts-first", "two-starts-second"], UIModalPresentationStyle.pageSheet),
                                (["two-starts-second", "two-starts-first"], .fullScreen)] {
@@ -103,32 +97,6 @@ final class NuxHostTests: XCTestCase {
                          "the second Experience presented over the first: \(order)")
             window?.isHidden = true
             window = nil
-        }
-    }
-
-    /// A record that starts while another Experience's page shows opens its
-    /// own once that page goes, from what is on top then: the app's own
-    /// controller, not the page that was on top when it started.
-    func testARecordThatStartedUnderAnotherPageShowsOnceThatPageGoes() async throws {
-        let (host, presenting, _) = try await begun(["two-starts-first"], fromTop: true)
-        await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
-        try await waitUntil("the first page is presented") { presenting.presentedViewController != nil }
-        let first = try XCTUnwrap(presenting.presentedViewController)
-        XCTAssertEqual(first.modalPresentationStyle, .pageSheet)
-
-        // The profile lists the second too, which starts on the next
-        // `opened` while the first's sheet is on top, and opens no page.
-        _ = try await list(["two-starts-first", "two-starts-second"], on: host)
-        await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
-        try await Task.sleep(nanoseconds: 500_000_000)
-        XCTAssertNil(first.presentedViewController, "the second presented over the first")
-
-        // The person swipes the sheet down; its swipe presses Close, which
-        // ends the first Experience and takes its sheet away.
-        let sheet = try XCTUnwrap(first.presentationController)
-        sheet.delegate?.presentationControllerDidAttemptToDismiss?(sheet)
-        try await waitUntil("the second's cover is presented from the app's controller") {
-            presenting.presentedViewController?.modalPresentationStyle == .fullScreen
         }
     }
 
@@ -147,16 +115,13 @@ final class NuxHostTests: XCTestCase {
     /// profile lists the same publication again.
     func testAPublicationWhosePlanCouldNotBeFetchedIsFetchedAgainWhenListedAgain() async throws {
         let presenting = UIViewController()
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-        window.rootViewController = presenting
-        window.isHidden = false
-        self.window = window
+        window = try sceneWindow(presenting)
         let host = NuxHost(presentingFrom: { presenting })
         await host.begin(NuxExperienceServices(directory: directory, files: files, store: NoStore()))
         // The base holds nothing yet, so the first fetch fails.
         let base = directory.appendingPathComponent("base", isDirectory: true)
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-        let built = try NuxieMachineSessionBytesTests.folder("two-starts-first")
+        let built = try bytesFolder("two-starts-first")
         let publications = try NuxFixture.publications(["two-starts-first"], under: built.deletingLastPathComponent())
         await host.profile(publications, assetBase: base, admission: 1)
         try await Task.sleep(nanoseconds: 500_000_000)
@@ -175,13 +140,10 @@ final class NuxHostTests: XCTestCase {
     /// fetches nothing. One from the same admission is heard.
     func testACallFromASupersededAdmissionChangesNothing() async throws {
         let presenting = UIViewController()
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-        window.rootViewController = presenting
-        window.isHidden = false
-        self.window = window
+        window = try sceneWindow(presenting)
         let host = NuxHost(presentingFrom: { presenting })
         await host.begin(NuxExperienceServices(directory: directory, files: files, store: NoStore()))
-        let bytes = try NuxieMachineSessionBytesTests.folder("two-starts-first").deletingLastPathComponent()
+        let bytes = try bytesFolder("two-starts-first").deletingLastPathComponent()
         let publications = try NuxFixture.publications(["two-starts-first"], under: bytes)
         let plan = await files.place(try XCTUnwrap(publications.first).plan.sha256)
 
@@ -198,9 +160,9 @@ final class NuxHostTests: XCTestCase {
         try await waitUntil("a page is presented") { presenting.presentedViewController != nil }
     }
 
-    /// Once the SDK shuts down, a running record's page goes and no event
-    /// starts anything; a later setup begins the host afresh and its
-    /// Experiences start again.
+    /// Once the SDK shuts down, a running record's page goes, here one still
+    /// coming up, and no event starts anything; a later setup begins the
+    /// host afresh and its Experiences start again.
     func testEndTakesARecordsPageAwayAndALaterBeginRunsAfresh() async throws {
         let (host, presenting, _) = try await begun(["two-starts-first"])
         await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
@@ -220,19 +182,41 @@ final class NuxHostTests: XCTestCase {
 
     // MARK: A record's states
 
-    /// queued, then over: a record waiting its turn whose publication is no
-    /// longer listed never starts, while the one starting ahead of it runs on.
-    func testAQueuedRecordWhosePublicationGoesBeforeItsTurnNeverStarts() async throws {
+    /// When the profile goes for a locale change, the record starting runs
+    /// on to its end, and the one queued behind it, whose publication went
+    /// before its turn, shows nothing. (Here the queued one would be
+    /// declined `not_clear` even if it started; telling the two apart needs
+    /// an entry with `within`, UNIV-7705.)
+    func testWhenTheLocaleChangesTheStartingRecordRunsOnAndTheQueuedOneShowsNothing() async throws {
         let (host, presenting, _) = try await begun(["two-starts-first", "two-starts-second"])
         await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
         await host.withdraw(admission: 2, reason: .locale)
         try await waitUntil("the first's sheet is presented") {
             presenting.presentedViewController?.modalPresentationStyle == .pageSheet
         }
-        try close(presenting)
+        try await close(presenting)
         try await waitUntil("the sheet is gone") { presenting.presentedViewController == nil }
-        try await Task.sleep(nanoseconds: 500_000_000)
-        XCTAssertNil(presenting.presentedViewController, "the queued record started after its publication went")
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        XCTAssertNil(presenting.presentedViewController, "the queued record showed a page")
+    }
+
+    /// queued, then started as the world is at its turn: of two records on
+    /// one event, the second's turn comes once the first's sheet shows, so
+    /// its session is told the screen is not clear and its entry, which
+    /// needs a client and has no `within`, does not start. It opens no page,
+    /// even once the sheet goes.
+    func testARecordIsToldWhetherTheScreenIsClearAsItIsAtItsTurn() async throws {
+        let (host, presenting, publications) = try await begun(["two-starts-first", "two-starts-second"])
+        await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
+        try await waitUntil("the first's sheet is presented") {
+            presenting.presentedViewController?.modalPresentationStyle == .pageSheet
+        }
+        let second = disk(of: publications[1])
+        try await waitUntil("the second's turn came") { FileManager.default.fileExists(atPath: second.path) }
+        try await close(presenting)
+        try await waitUntil("the sheet is gone") { presenting.presentedViewController == nil }
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        XCTAssertNil(presenting.presentedViewController, "the second started as if the screen were clear")
     }
 
     /// started, then over: once a record has ended and shows nothing, its
@@ -241,7 +225,7 @@ final class NuxHostTests: XCTestCase {
         let (host, presenting, _) = try await begun(["two-starts-first"])
         await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
         try await waitUntil("a page is presented") { presenting.presentedViewController != nil }
-        try close(presenting)
+        try await close(presenting)
         try await waitUntil("the page is gone") { presenting.presentedViewController == nil }
         await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
         try await waitUntil("a page is presented again") { presenting.presentedViewController != nil }
@@ -258,7 +242,7 @@ final class NuxHostTests: XCTestCase {
         // The same publication under another base is listed anew.
         let base = directory.appendingPathComponent("moved", isDirectory: true)
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-        let built = try NuxieMachineSessionBytesTests.folder("two-starts-first")
+        let built = try bytesFolder("two-starts-first")
         try FileManager.default.copyItem(at: built, to: base.appendingPathComponent("two-starts-first"))
         await host.profile(publications, assetBase: base, admission: 1)
         try await Task.sleep(nanoseconds: 500_000_000)
@@ -267,14 +251,15 @@ final class NuxHostTests: XCTestCase {
         XCTAssertTrue(presenting.presentedViewController === sheet, "the leaving record's sheet went")
         XCTAssertNil(sheet.presentedViewController, "a second record of the Experience started")
 
-        try close(presenting)
+        try await close(presenting)
         try await waitUntil("the sheet is gone") { presenting.presentedViewController == nil }
         await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
         try await waitUntil("the new publication's record presents") { presenting.presentedViewController != nil }
     }
 
     /// ended at once: when the person changes, her record ends and its page
-    /// goes, and the arriving person's same Experience starts.
+    /// goes, here one still coming up, and the arriving person's same
+    /// Experience starts.
     func testWhenThePersonChangesHerRecordEndsAtOnceAndTheArrivingPersonsStarts() async throws {
         let (host, presenting, _) = try await begun(["two-starts-first"])
         await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
@@ -302,18 +287,20 @@ final class NuxHostTests: XCTestCase {
     }
 
     /// starting, then ended: an end that comes while a record is starting
-    /// returns only once that start has stopped, and the record never runs:
-    /// nothing is presented and nothing is written to its disk.
+    /// returns only once that start has stopped, and the record never runs
+    /// after it: nothing is presented and its disk is not written again.
+    /// (Telling a session the environment as its start runs writes the disk
+    /// too, so the disk can be there before the end returns.)
     func testAnEndDuringAStartLeavesNothingRunning() async throws {
         let (host, presenting, publications) = try await begun(["two-starts-first"])
         await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
         for _ in 0..<3 { await Task.yield() }
         await host.end()
         let kept = disk(of: try XCTUnwrap(publications.first))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: kept.path), "the record ran after the end returned")
+        let atTheEnd = try? Data(contentsOf: kept)
         try await Task.sleep(nanoseconds: 1_000_000_000)
-        XCTAssertNil(presenting.presentedViewController)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: kept.path), "the record ran after the end")
+        XCTAssertNil(presenting.presentedViewController, "the record presented a page after the end")
+        XCTAssertEqual(try? Data(contentsOf: kept), atTheEnd, "the record ran after the end returned")
     }
 
     /// After a record starts, what its device keeps is written for that
@@ -335,12 +322,50 @@ final class NuxHostTests: XCTestCase {
         return directory.appendingPathComponent("disk").appendingPathComponent("\(id)-\(publication.plan.sha256)")
     }
 
-    /// The person swipes down the sheet on top of `presenting`; its swipe
-    /// presses Close, which ends that record.
-    private func close(_ presenting: UIViewController) throws {
+    /// The person swipes down the sheet on top of `presenting`, once it is up
+    /// and its page drawn (one still coming up or loading takes no swipe);
+    /// its swipe presses Close, which ends that record.
+    private func close(_ presenting: UIViewController) async throws {
+        let segment = { presenting.presentedViewController as? NuxieMachineSegmentController }
+        try await waitUntil("the sheet is up") {
+            guard let sheet = segment() else { return false }
+            return !sheet.isBeingPresented && sheet.transitionCoordinator == nil && !sheet.modalReasons.contains(.loading)
+        }
+        if let sheet = segment(), sheet.isBeingPresented || sheet.transitionCoordinator != nil
+            || sheet.modalReasons.contains(.loading) {
+            XCTFail("""
+                the sheet is not up: being presented \(sheet.isBeingPresented), in a transition \
+                \(sheet.transitionCoordinator != nil), held \(sheet.modalReasons), its pages wait for files \
+                \(sheet.pages.map(\.waitsForFiles)), in a window \(sheet.viewIfLoaded?.window != nil)
+                """)
+        }
         let sheet = try XCTUnwrap(presenting.presentedViewController?.presentationController)
         sheet.delegate?.presentationControllerDidAttemptToDismiss?(sheet)
     }
+}
+
+/// The folder `bytes/<name>` the runtime host app bundles, as the machine
+/// suite's bundle does.
+func bytesFolder(_ name: String) throws -> URL {
+    let manifest = try XCTUnwrap(Bundle.main.url(forResource: "manifest", withExtension: "json",
+                                                 subdirectory: "bytes/\(name)"),
+                                 "the runtime host app carries bytes/\(name)")
+    return manifest.deletingLastPathComponent()
+}
+
+/// A window at a phone's size in the host app's scene, with `root` as its
+/// root, shown. A page presented from a window outside any scene, as in
+/// the machine's hostless suite, is never in a window itself and stays
+/// mid-presentation.
+@MainActor
+func sceneWindow(_ root: UIViewController) throws -> UIWindow {
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first,
+                              "the host app has no window scene")
+    let window = UIWindow(windowScene: scene)
+    window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+    window.rootViewController = root
+    window.isHidden = false
+    return window
 }
 
 /// Wait, a little at a time, until `done`, or fail the test after `seconds`.

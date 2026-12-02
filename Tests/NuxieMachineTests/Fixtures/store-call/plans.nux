@@ -1,0 +1,13 @@
+component Plans
+  props
+    loading: boolean
+    close: action
+
+  view
+    column height=100% padding=24 gap=12
+      if loading
+        text "Finding the plans" id="loading"
+      else
+        text "The plans are in" id="ready"
+      button padding=0.71rem press=close id="close"
+        text "Close"

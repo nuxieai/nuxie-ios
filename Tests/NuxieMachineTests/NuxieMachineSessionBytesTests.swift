@@ -47,10 +47,10 @@ final class NuxieMachineSessionBytesTests: XCTestCase {
         XCTAssertThrowsError(try NuxieMachineSession(plan: plan.prefix(plan.count / 2), views: views))
     }
 
-    /// views-for's main.nux reads three products as it starts, each with
+    /// store-call's main.nux reads three products as it starts, each with
     /// its `ios` and `android` ids.
     func testAStoreCallCarriesTheArgumentsItsSourceWrites() throws {
-        let session = try Self.open("views-for")
+        let session = try Self.open("store-call")
         let rows = try session.start(event: "onboarding_completed", now: 1_000)
         let products = rows.compactMap { row -> [NuxieMachineField]? in
             guard case .call(let call) = row, call.externName == "product" else { return nil }

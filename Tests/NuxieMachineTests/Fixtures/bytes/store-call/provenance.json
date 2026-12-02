@@ -1,0 +1,28 @@
+{
+  "note": "Three nuxie/store products a client reads as it starts on `onboarding_completed`. Built by `nux build` from the source folder at nuxieDevCommit: plan.bin, views.bin, each drawn file under sha256/, and manifest.json, which names them. The identity fields are what a server adds when it publishes the build; the tests read the manifest with them as a profile's publication, the folder as the asset base.",
+  "nuxieDevCommit": "11202e58473a44bba38a8374497201e6b087a3da",
+  "source": "this suite's Fixtures/store-call",
+  "command": "nux build <source> <output>, with nux built from the parent at nuxieDevCommit",
+  "identity": {
+    "experienceId": "exp_store-call",
+    "experienceVersionId": "expv_store-call_1",
+    "versionNumber": 1,
+    "environment": "test",
+    "appPlatformId": "app_ios",
+    "buildId": "build_store-call_1"
+  },
+  "files": {
+    "manifest.json": {
+      "sha256": "db7e3609c1db6931fc6953b32e02a28ec8ab2d43260491dbeff7fafb713bb21e",
+      "sizeBytes": 290
+    },
+    "plan.bin": {
+      "sha256": "d602f418f5b15842a73de5a191d4d031c4ded69849a70ddbd6e951f8cf35863b",
+      "sizeBytes": 1857
+    },
+    "views.bin": {
+      "sha256": "71a754be843d2ea674049572ada43d075b1542cbb3fb1f1bc683bc306d6e9bbe",
+      "sizeBytes": 1908
+    }
+  }
+}

@@ -528,7 +528,8 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     }
 
     /// End the record now, wherever it is, for a host that is shutting
-    /// down: its pages go at once, without animation; the loop stops and the
+    /// down: its pages go without animation, at once, or one still coming
+    /// up as soon as it is up; the loop stops and the
     /// edge closes after the delivery in progress; and the presenter keeps
     /// nothing, moves no more and tells its host nothing more. A presenter
     /// not yet started never starts.
@@ -541,7 +542,18 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
         for segment in segments.values {
             guard let below = segment.presentingViewController,
                   !presented.contains(ObjectIdentifier(below)) else { continue }
-            below.dismiss(animated: false)
+            // UIKit ignores a dismissal while the segment is still being
+            // presented or moved: it goes once that transition ends, if it
+            // is still up then.
+            let away = { [weak below, weak segment] in
+                guard let below, let segment, below.presentedViewController === segment else { return }
+                below.dismiss(animated: false)
+            }
+            if let transition = segment.transitionCoordinator {
+                transition.animate(alongsideTransition: nil) { _ in MainActor.assumeIsolated { away() } }
+            } else {
+                away()
+            }
         }
         perform(.stop(nil))
         perform(.release)

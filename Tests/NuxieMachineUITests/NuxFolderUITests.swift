@@ -6,18 +6,19 @@ import XCTest
 /// `--nuxie-nux-event opened`: the SDK is set up with the machine's host as
 /// its Nux Experience runner, the two `nux build` folders are the profile's
 /// publications in that order, and the app triggers `opened` through the
-/// SDK. Both Experiences start on it (their `main.nux`); the first listed,
-/// a sheet that shows "The first Experience", takes the screen, and the
-/// second, a cover that shows "The second Experience", opens no page while
-/// the first's shows. Once the first is closed, the screen goes to the
-/// second, whose record still wants its page.
+/// SDK. Both Experiences start on it (their `main.nux`), one at a time in
+/// that order. The first, a sheet that shows "The first Experience", takes
+/// the screen. When the second's turn comes the first's sheet shows, so its
+/// session is told the screen is not clear, and its entry, which needs a
+/// client and has no `within`, does not start: the cover that shows "The
+/// second Experience" never opens, before or after the first is closed.
 final class NuxFolderUITests: XCTestCase {
     override func setUp() {
         super.setUp()
         continueAfterFailure = false
     }
 
-    func testTheFirstListedExperienceShowsAndTheSecondShowsOnceItCloses() throws {
+    func testTheFirstListedExperienceShowsAndTheSecondDoesNotStartUnderIt() throws {
         let app = XCUIApplication()
         app.launchArguments = ["--nuxie-nux-folder", "two-starts-first,two-starts-second",
                                "--nuxie-nux-event", "opened"]
@@ -30,7 +31,7 @@ final class NuxFolderUITests: XCTestCase {
         add(shot)
 
         app.buttons["Close"].tap()
-        XCTAssertTrue(app.staticTexts["The second Experience"].waitForExistence(timeout: 15), app.debugDescription)
-        XCTAssertFalse(app.staticTexts["The first Experience"].exists, app.debugDescription)
+        XCTAssertTrue(app.staticTexts["The first Experience"].waitForNonExistence(timeout: 15), app.debugDescription)
+        XCTAssertFalse(app.staticTexts["The second Experience"].waitForExistence(timeout: 3), app.debugDescription)
     }
 }
