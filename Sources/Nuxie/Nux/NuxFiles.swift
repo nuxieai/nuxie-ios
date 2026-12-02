@@ -26,6 +26,8 @@ package actor NuxFiles {
     /// The fetch of each file under way, by its SHA-256, so one file is
     /// fetched once however many ask for it.
     private var fetching: [String: Task<URL, Error>] = [:]
+    /// Closed: nothing more is fetched ([`close()`]).
+    private var closed = false
 
     /// The files under `directory`, fetched with `session`.
     package init(directory: URL, session: URLSession) {
@@ -34,10 +36,12 @@ package actor NuxFiles {
     }
 
     /// Where the file with these bytes is on this device, fetched from `key`
-    /// under `base` and checked first if it is not there yet.
+    /// under `base` and checked first if it is not there yet. Once the files
+    /// are closed, a file not yet there is not fetched: `CancellationError`.
     package func ensure(key: String, sha256: String, sizeBytes: Int, base: URL) async throws -> URL {
         let destination = place(sha256)
         if FileManager.default.fileExists(atPath: destination.path) { return destination }
+        if closed { throw CancellationError() }
         if let running = fetching[sha256] { return try await running.value }
         let source = try Self.resolve(key: key, under: base)
         let work = Task { [directory, session] in
@@ -62,6 +66,15 @@ package actor NuxFiles {
         fetching[sha256] = work
         defer { fetching[sha256] = nil }
         return try await work.value
+    }
+
+    /// Stop every fetch under way and fetch nothing more: returns once each
+    /// has stopped, so none runs or writes after it. What is stored stays.
+    package func close() async {
+        closed = true
+        let running = Array(fetching.values)
+        running.forEach { $0.cancel() }
+        for fetch in running { _ = await fetch.result }
     }
 
     /// Remove every stored file whose SHA-256 is not in `kept`. A file still

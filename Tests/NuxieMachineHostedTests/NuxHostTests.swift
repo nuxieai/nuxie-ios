@@ -197,10 +197,14 @@ final class NuxHostTests: XCTestCase {
     }
 
     /// Once the SDK shuts down, a running record's page goes, here one still
-    /// coming up, and no event starts anything; a later setup begins the
-    /// host afresh and its Experiences start again.
+    /// coming up, and no event starts anything, while what its device kept
+    /// stays, as a kill leaves it; a later setup begins the host afresh and
+    /// an Experience its profile lists starts. (The one that ran takes back
+    /// what its device kept, and what it does then is the server's record's
+    /// to decide; with no server here, that is not this test's.)
     func testEndTakesARecordsPageAwayAndALaterBeginRunsAfresh() async throws {
-        let (host, presenting, _) = try await begun(["two-starts-first"])
+        let (host, presenting, publications) = try await begun(["two-starts-first"])
+        let kept = disk(of: try XCTUnwrap(publications.first))
         await host.offer(opened())
         try await waitUntil("a page is presented") { presenting.presentedViewController != nil }
 
@@ -209,9 +213,10 @@ final class NuxHostTests: XCTestCase {
         await host.offer(opened())
         try await Task.sleep(nanoseconds: 500_000_000)
         XCTAssertNil(presenting.presentedViewController, "an event started a record after the end")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: kept.path), "the end let go of what the device kept")
 
         await host.begin(NuxExperienceServices(directory: directory, files: files, store: NoStore()))
-        _ = try await list(["two-starts-first"], on: host)
+        _ = try await list(["two-starts-second"], on: host)
         await host.offer(opened())
         try await waitUntil("a page is presented again") { presenting.presentedViewController != nil }
     }

@@ -205,11 +205,12 @@ package final class NuxHost: NuxExperienceRunner {
     }
 
     package func end() async {
-        guard services != nil else { return }
+        guard let files = services?.files else { return }
         let starts = records.compactMap(\.start)
         endingAll = true
         settle()
-        for experience in listed { experience.fetching.forEach { $0.cancel() } }
+        let fetches = listed.flatMap(\.fetching)
+        fetches.forEach { $0.cancel() }
         listed = []
         wanted = .unheard
         admission = 0
@@ -221,7 +222,10 @@ package final class NuxHost: NuxExperienceRunner {
         timeZoneObserver = nil
         services = nil
         // Each presenter has ended, so a start still in flight stops short
-        // of its record. Once it has, nothing of this setup runs.
+        // of its record; the files stop every fetch under way, a session's
+        // included. Once each has, nothing of this setup runs.
+        await files.close()
+        for fetch in fetches { await fetch.value }
         for start in starts { await start.value }
     }
 
