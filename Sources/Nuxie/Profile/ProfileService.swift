@@ -597,6 +597,7 @@ internal actor ProfileService: ProfileServiceProtocol {
             ownerDistinctId: distinctId,
             generation: generation
         )
+        await nuxExperiences?.withdraw()
         await diskCache.remove(forKey: distinctId)
     }
 
@@ -607,6 +608,7 @@ internal actor ProfileService: ProfileServiceProtocol {
         await journeyProfiles.clearAll()
         await journeys?.profileDidClearAll(admissionGeneration: generation)
         await experiences.discardPreparedReleases(departingDistinctId: nil)
+        await nuxExperiences?.withdraw()
         await diskCache.clearAll()
     }
 
@@ -634,6 +636,7 @@ internal actor ProfileService: ProfileServiceProtocol {
         let admission = beginAdmission(distinctId: newDistinctId)
         cachedProfile = nil
         _ = await journeyProfiles.clear(distinctId: oldDistinctId)
+        await nuxExperiences?.withdraw()
         await diskCache.remove(forKey: oldDistinctId)
         guard isCurrent(admission) else { return }
 

@@ -53,6 +53,9 @@ package final class NuxHost: NuxExperienceRunner {
         var claim = NuxieMachineScreenClaim(wants: false, showing: false)
         var final = false
         var fetching: [Task<Void, Never>] = []
+        /// Its plan and views could not be fetched; they are fetched again
+        /// when the connection comes back or a profile lists it again.
+        var unfetched = false
 
         init(publication: NuxPublication, base: URL) {
             self.publication = publication
@@ -102,6 +105,12 @@ package final class NuxHost: NuxExperienceRunner {
         list(publications, base: assetBase)
     }
 
+    package func withdraw() async {
+        latest = nil
+        guard services != nil else { return }
+        list([], base: nil)
+    }
+
     package func offer(_ event: NuxEvent) async {
         guard let services else { return }
         let values = event.values.sorted { $0.key < $1.key }.map { name, value in
@@ -117,16 +126,17 @@ package final class NuxHost: NuxExperienceRunner {
 
     // MARK: Files
 
-    /// List `publications`: keep each Experience whose plan and views are
-    /// the same, fetch the rest, and let go of what is no longer listed.
-    private func list(_ publications: [NuxPublication], base: URL) {
+    /// List `publications`, whose files are under `base`: keep each
+    /// Experience whose publication is the same, fetching its plan and views
+    /// again if they could not be fetched; fetch the rest; and let go of what
+    /// is no longer listed.
+    private func list(_ publications: [NuxPublication], base: URL?) {
         guard let services else { return }
         var next: [Listed] = []
         for publication in publications where !next.contains(where: { $0.id == publication.experienceId }) {
-            if let kept = listed.first(where: {
-                $0.id == publication.experienceId && $0.publication.plan == publication.plan
-                    && $0.publication.views == publication.views && $0.base == base
-            }) {
+            guard let base else { break }
+            if let kept = listed.first(where: { $0.publication == publication && $0.base == base }) {
+                if kept.unfetched { refetch(kept, services: services) }
                 next.append(kept)
             } else {
                 let experience = Listed(publication: publication, base: base)
@@ -141,7 +151,6 @@ package final class NuxHost: NuxExperienceRunner {
         listed = next
         keepFiles(services)
         disk(services).keep(listed.map { ($0.id, $0.publication.plan.sha256) })
-        watchConnection()
         screenChanged()
     }
 
@@ -190,6 +199,9 @@ package final class NuxHost: NuxExperienceRunner {
                     nux.files \(publication.experienceId, privacy: .public): plan and views not on the device: \
                     \(String(describing: error), privacy: .public)
                     """)
+                guard !Task.isCancelled else { return }
+                experience?.unfetched = true
+                self?.watchConnection()
             }
         })
         for asset in publication.assets {
@@ -206,6 +218,15 @@ package final class NuxHost: NuxExperienceRunner {
                 }
             })
         }
+    }
+
+    /// Fetch the files of `experience` again, after its plan and views
+    /// could not be fetched.
+    private func refetch(_ experience: Listed, services: NuxExperienceServices) {
+        experience.unfetched = false
+        experience.fetching.forEach { $0.cancel() }
+        experience.fetching = []
+        fetch(experience, services: services)
     }
 
     /// The plan and views of `experience` are on the device: read which
@@ -315,6 +336,7 @@ package final class NuxHost: NuxExperienceRunner {
         }
         leaving.removeAll { $0.presenter == nil }
         if all.contains(where: { $0.presenter == nil && ObjectIdentifier($0) == onScreen }) { onScreen = nil }
+        watchConnection()
     }
 
     /// Whether the screen is clear for `experience`: no other Experience's
@@ -329,10 +351,12 @@ package final class NuxHost: NuxExperienceRunner {
         for experience in listed + leaving { experience.presenter?.world(word) }
     }
 
-    /// Watch the network path while any Experience is open, and stop once
-    /// none is.
+    /// Watch the network path while any Experience is open or waits to fetch
+    /// its plan and views again, or a record of one no longer listed still
+    /// runs; stop once none is.
     private func watchConnection() {
-        let anyOpen = listed.contains { $0.opened != nil }
+        let anyOpen = listed.contains { $0.opened != nil || $0.unfetched }
+            || leaving.contains { $0.presenter != nil }
         if anyOpen, monitor == nil {
             let monitor = NWPathMonitor()
             monitor.pathUpdateHandler = { [weak self] path in
@@ -348,10 +372,14 @@ package final class NuxHost: NuxExperienceRunner {
         }
     }
 
+    /// The connection changed: tell every running record, and once it is
+    /// back, fetch again each plan and views that could not be fetched.
     private func connectionChanged(_ now: Bool) {
         guard monitor != nil, online != now else { return }
         online = now
         tellEach(.online(now))
+        guard now, let services else { return }
+        for experience in listed where experience.unfetched { refetch(experience, services: services) }
     }
 
     /// Whether the device has a connection, as the path last said, or as it

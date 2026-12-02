@@ -132,6 +132,44 @@ final class NuxHostTests: XCTestCase {
         }
     }
 
+    /// Once the profile is withdrawn, no listed Experience starts, and the
+    /// files it named go.
+    func testAWithdrawnProfileStartsNothingAndItsFilesGo() async throws {
+        let (host, presenting, publications) = try await begun(["two-starts-first"])
+        let plan = await files.place(try XCTUnwrap(publications.first).plan.sha256)
+        await host.withdraw()
+        await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
+        try await waitUntil("the plan is gone") { !FileManager.default.fileExists(atPath: plan.path) }
+        XCTAssertNil(presenting.presentedViewController)
+    }
+
+    /// A plan and views that could not be fetched are fetched again when a
+    /// profile lists the same publication again.
+    func testAPublicationWhosePlanCouldNotBeFetchedIsFetchedAgainWhenListedAgain() async throws {
+        let presenting = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = presenting
+        window.isHidden = false
+        self.window = window
+        let host = NuxHost(presentingFrom: { presenting })
+        await host.begin(NuxExperienceServices(directory: directory, files: files, store: NoStore()))
+        // The base holds nothing yet, so the first fetch fails.
+        let base = directory.appendingPathComponent("base", isDirectory: true)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        let built = try NuxieMachineSessionBytesTests.folder("two-starts-first")
+        let publications = try NuxFixture.publications(["two-starts-first"], under: built.deletingLastPathComponent())
+        await host.profile(publications, assetBase: base)
+        try await Task.sleep(nanoseconds: 500_000_000)
+
+        try FileManager.default.copyItem(at: built, to: base.appendingPathComponent("two-starts-first"))
+        await host.profile(publications, assetBase: base)
+        let plan = await files.place(try XCTUnwrap(publications.first).plan.sha256)
+        try await waitUntil("the plan is on the device") { FileManager.default.fileExists(atPath: plan.path) }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
+        try await waitUntil("a page is presented") { presenting.presentedViewController != nil }
+    }
+
     /// After a record starts, what its device keeps is written for that
     /// Experience and plan: the SHA-256 of the Experience's id, then the
     /// plan's.
