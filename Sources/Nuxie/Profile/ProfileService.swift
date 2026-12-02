@@ -451,6 +451,7 @@ internal actor ProfileService: ProfileServiceProtocol {
                 throw ProfileRefreshCancellationError()
             }
             cachedProfile = refreshed
+            await handNuxExperiences(refreshed, admission: admission)
             return refreshed.response
         }
     }
@@ -527,16 +528,22 @@ internal actor ProfileService: ProfileServiceProtocol {
             admissionGeneration: admission.generation,
             distinctId: item.distinctId
         )
-        if let nuxExperiences, isCurrent(admission) {
-            let profile = item.response.planeProfile
-            if let base = URL(string: profile.delivery.assetBaseUrl) {
-                await nuxExperiences.profile(profile.nuxExperiences, assetBase: base, person: item.distinctId,
-                                             admission: admission.generation)
-            } else {
-                LogWarning("Nux: the profile's asset base is not an address; its Nux Experiences are not run")
-            }
-        }
+        await handNuxExperiences(item, admission: admission)
         return true
+    }
+
+    /// Hand the Nux runner the Experiences `item` lists, as each fetch that
+    /// admits or revalidates it settles: a publication whose files could
+    /// not be fetched is fetched again when it is listed again.
+    private func handNuxExperiences(_ item: CachedProfile, admission: Admission) async {
+        guard let nuxExperiences, isCurrent(admission) else { return }
+        let profile = item.response.planeProfile
+        guard let base = URL(string: profile.delivery.assetBaseUrl) else {
+            LogWarning("Nux: the profile's asset base is not an address; its Nux Experiences are not run")
+            return
+        }
+        await nuxExperiences.profile(profile.nuxExperiences, assetBase: base, person: item.distinctId,
+                                     admission: admission.generation)
     }
 
     private func discard(_ item: CachedProfile, admission: Admission) async {

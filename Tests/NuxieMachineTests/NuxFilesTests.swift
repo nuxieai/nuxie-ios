@@ -112,5 +112,74 @@ final class NuxFilesTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: keptPlace.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: droppedPlace.path))
     }
+
+    /// Closing the files stops a fetch under way, whose request is stopped
+    /// rather than left running, and refuses a fetch asked for after.
+    func testClosingStopsAFetchUnderWayAndRefusesTheNext() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [NeverAnswers.self]
+        let store = NuxFiles(directory: folder.appendingPathComponent("device", isDirectory: true),
+                             session: URLSession(configuration: configuration))
+        let base = try XCTUnwrap(URL(string: "https://\(NeverAnswers.host)/"))
+        let asked = expectation(description: "the request was made")
+        let stopped = expectation(description: "the request was stopped")
+        NeverAnswers.heard.expect(asked: asked, stopped: stopped)
+        let fetch = Task {
+            try await store.ensure(key: "plan.bin", sha256: String(repeating: "0", count: 64), sizeBytes: 8,
+                                   base: base)
+        }
+        await fulfillment(of: [asked], timeout: 10)
+        await store.close()
+        await fulfillment(of: [stopped], timeout: 10)
+        if case .success = await fetch.result { XCTFail("a fetch under way finished after the files closed") }
+        do {
+            _ = try await store.ensure(key: "views.bin", sha256: String(repeating: "1", count: 64), sizeBytes: 8,
+                                       base: base)
+            XCTFail("a fetch began after the files closed")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
+    }
+}
+
+/// A server that takes each request and never answers it, and says when a
+/// request is made and when it is stopped.
+private final class NeverAnswers: URLProtocol {
+    static let host = "never-answers.nux-files.test"
+    static let heard = Heard()
+
+    final class Heard: @unchecked Sendable {
+        private let lock = NSLock()
+        private var asked: XCTestExpectation?
+        private var stopped: XCTestExpectation?
+
+        func expect(asked: XCTestExpectation, stopped: XCTestExpectation) {
+            lock.lock()
+            self.asked = asked
+            self.stopped = stopped
+            lock.unlock()
+        }
+
+        func ask() {
+            lock.lock()
+            let asked = asked
+            self.asked = nil
+            lock.unlock()
+            asked?.fulfill()
+        }
+
+        func stop() {
+            lock.lock()
+            let stopped = stopped
+            self.stopped = nil
+            lock.unlock()
+            stopped?.fulfill()
+        }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == host }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() { Self.heard.ask() }
+    override func stopLoading() { Self.heard.stop() }
 }
 #endif

@@ -7,6 +7,8 @@ private actor JourneyProfileSequenceAPI: ProfileFetching {
     enum Item: Sendable {
         case response(ProfileResponse)
         case failure
+        /// The server says the copy the request revalidates is unchanged.
+        case notModified
     }
 
     private var items: [Item]
@@ -33,6 +35,7 @@ private actor JourneyProfileSequenceAPI: ProfileFetching {
         switch items.removeFirst() {
         case .response(let response): return response
         case .failure: throw URLError(.notConnectedToInternet)
+        case .notModified: throw NuxieNetworkError.invalidResponse
         }
     }
 
@@ -50,7 +53,11 @@ private actor JourneyProfileSequenceAPI: ProfileFetching {
         locale: String?,
         revalidating validator: ProfileCacheValidator?
     ) async throws -> ProfileFetchResult {
-        _ = validator
+        if validator != nil, case .notModified = items.first {
+            items.removeFirst()
+            fetchCount += 1
+            return .notModified
+        }
         let response = try await fetchProfile(
             for: distinctId,
             locale: locale
@@ -892,6 +899,36 @@ final class JourneyProfileServiceTests: JourneyTestCase {
             return XCTFail("the runner heard \(calls)")
         }
         XCTAssertGreaterThan(withdrawn, admitted)
+    }
+
+    /// A fetch the server answers unchanged hands the Nux runner the profile
+    /// again, as the fetch that admitted it did: a publication whose files
+    /// could not be fetched is fetched again on the next refresh.
+    func testAnUnchangedProfileIsHandedToTheNuxRunnerAgain() async throws {
+        let fixture = try JourneyPlaneProfileTestFixture.load()
+        let identity = MockIdentityService()
+        identity.setDistinctId("customer")
+        let runner = RecordingNuxRunner()
+        let api = JourneyProfileSequenceAPI([.response(ProfileResponse(planeProfile: fixture.profile)), .notModified],
+                                            authority: fixture.deliveryAuthority)
+        let service = makeService(
+            cache: InMemoryCachedProfileStore(ttl: nil),
+            identity: identity,
+            api: api,
+            experiences: MockExperienceService(),
+            catalog: try makeCatalog(fixture, store: InMemoryJourneyReleaseHighWaterStore()),
+            nuxExperiences: runner
+        )
+
+        _ = try await service.refetchProfile(distinctId: "customer")
+        _ = try await service.refetchProfile(distinctId: "customer")
+
+        let fetches = await api.fetchCount
+        XCTAssertEqual(fetches, 2)
+        let calls = await runner.calls
+        guard calls.count == 2, case .profile = calls[0], case .profile = calls[1] else {
+            return XCTFail("the runner heard \(calls)")
+        }
     }
 
     /// A change of person withdraws the Nux runner's publications as a
