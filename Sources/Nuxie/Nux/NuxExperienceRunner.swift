@@ -90,12 +90,22 @@ package enum NuxEventValue: Equatable, Sendable {
 /// The app's store as a Nux Experience's `nuxie/store` calls reach it.
 package protocol NuxStoreService: Sendable {
     /// The App Store product `id`, or none when the store has no such
-    /// product.
+    /// product. It throws a [`NuxStoreFailure`] when the store cannot say.
     func product(id: String) async throws -> NuxStoreProduct?
     /// Buy the product `id`.
     func purchase(id: String) async -> NuxPurchaseStatus
     /// Restore the person's purchases.
     func restore() async -> NuxPurchaseStatus
+}
+
+/// Why the store could not answer a product request.
+package enum NuxStoreFailure: Error, Equatable, Sendable {
+    /// The device has no connection.
+    case offline
+    /// The store did not answer in time.
+    case timeout
+    /// Anything else, as the store described it.
+    case other(String)
 }
 
 /// A product, as `nuxie/store`'s `Product` holds it.

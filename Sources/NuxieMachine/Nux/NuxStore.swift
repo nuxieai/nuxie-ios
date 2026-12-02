@@ -68,15 +68,17 @@ package struct NuxStore: NuxieMachineStore {
         NuxieMachineFailure(code: .refused, reason: "no-product", message: message)
     }
 
-    /// The store's error as a failure: no connection is `offline`, a request
-    /// that ran out of time `timeout`, anything else `error`.
+    /// The store's failure ([`NuxStoreFailure`]) as the machine's: `offline`,
+    /// `timeout`, and anything else `error`.
     private static func failure(_ error: Error) -> NuxieMachineFailure {
-        switch (error as? URLError)?.code {
-        case .notConnectedToInternet?, .networkConnectionLost?, .dataNotAllowed?:
+        switch error as? NuxStoreFailure {
+        case .offline?:
             return NuxieMachineFailure(code: .offline, reason: "offline", message: "You're offline.")
-        case .timedOut?:
+        case .timeout?:
             return NuxieMachineFailure(code: .timeout, reason: "timeout", message: "The store did not answer in time.")
-        default:
+        case .other(let described)?:
+            return NuxieMachineFailure(code: .error, reason: "store", message: described)
+        case nil:
             return NuxieMachineFailure(code: .error, reason: "store", message: "\(error)")
         }
     }
