@@ -147,6 +147,20 @@ final class NuxHostTests: XCTestCase {
         XCTAssertNil(presenting.presentedViewController)
     }
 
+    /// The files a withdrawn profile no longer names are gone by the time
+    /// the host's end returns: the end waits for the last prune, so none
+    /// runs after it.
+    func testTheFilesNoProfileNamesAreGoneWhenTheEndReturns() async throws {
+        let (host, _, publications) = try await begun(["two-starts-first"])
+        let publication = try XCTUnwrap(publications.first)
+        let plan = await files.place(publication.plan.sha256)
+        let views = await files.place(publication.views.sha256)
+        await host.withdraw(admission: 2, reason: .cleared)
+        await host.end()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: plan.path), "the plan was still there after the end")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: views.path), "the views were still there after the end")
+    }
+
     /// A plan and views that could not be fetched are fetched again when a
     /// profile lists the same publication again.
     func testAPublicationWhosePlanCouldNotBeFetchedIsFetchedAgainWhenListedAgain() async throws {
