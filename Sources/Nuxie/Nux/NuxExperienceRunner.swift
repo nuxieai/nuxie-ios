@@ -19,13 +19,13 @@ package protocol NuxExperienceRunner: AnyObject, Sendable {
     /// they were made for, and never reaches another: everything of anyone
     /// else's ends and goes at once, with no ending reported. The key never
     /// leaves the device.
-    @MainActor func personIs(_ person: String)
-    /// The Nux Experiences the admitted profile of `distinctId` lists, in
-    /// the profile's order, and the base their files' keys are under.
-    /// `person` is who that is on this device ([`personIs(_:)`]), read while
-    /// `distinctId` was current: a profile of anyone but the person on the
-    /// device lists nothing. Until the first such call after `begin`, the
-    /// runner keeps every file it stored.
+    @MainActor func personIs(_ person: UInt64)
+    /// The Nux Experiences an admitted profile lists, in the profile's
+    /// order, and the base their files' keys are under. `person` is whose
+    /// profile it is ([`personIs(_:)`]), read while its distinct ID was
+    /// current: a profile of anyone but the person on the device lists
+    /// nothing. Until the first such call after `begin`, the runner keeps
+    /// every file it stored.
     ///
     /// `admission` orders what the profile channel hands the runner: each
     /// admission the SDK begins or withdraws is numbered above the one
@@ -33,14 +33,13 @@ package protocol NuxExperienceRunner: AnyObject, Sendable {
     /// from an admission since superseded, and changes nothing. The channel
     /// makes one call at a time, and a withdrawal as its admission begins,
     /// so a withdrawal is heard before any profile of a later admission.
-    func profile(_ publications: [NuxPublication], assetBase: URL, distinctId: String, person: String,
-                 admission: UInt64) async
+    func profile(_ publications: [NuxPublication], assetBase: URL, person: UInt64, admission: UInt64) async
     /// The profile that listed them is gone, for `reason`. No publication is
     /// listed until a profile is admitted again. `admission` orders it as
-    /// for [`profile(_:assetBase:distinctId:person:admission:)`].
+    /// for [`profile(_:assetBase:person:admission:)`].
     func withdraw(admission: UInt64, reason: NuxWithdrawal) async
-    /// An event the SDK committed. Only an event of the distinct ID whose
-    /// profile is listed starts anything.
+    /// An event the SDK committed. Only an event committed for the person on
+    /// the device, whose profile is listed, starts anything.
     func offer(_ event: NuxEvent) async
     /// The SDK shut down: every record ends and its pages go, nothing more
     /// is fetched or watched, and the runner lets go of the services it was
@@ -80,24 +79,25 @@ package struct NuxExperienceServices: Sendable {
 
 /// A committed event as a Nux Experience hears it: its name, the moment it
 /// happened, each of its properties that is a boolean, a number or a text,
-/// by name, and the distinct ID it was captured for.
+/// by name, and the person on the device it was committed for, as identity
+/// said when it was captured.
 package struct NuxEvent: Equatable, Sendable {
     package let name: String
     package let at: Date
     package let values: [String: NuxEventValue]
-    package let distinctId: String
+    package let person: UInt64
 
-    package init(name: String, at: Date, values: [String: NuxEventValue], distinctId: String) {
+    package init(name: String, at: Date, values: [String: NuxEventValue], person: UInt64) {
         self.name = name
         self.at = at
         self.values = values
-        self.distinctId = distinctId
+        self.person = person
     }
 
-    /// The event `event`, its properties read as values. A property that is
-    /// none of a boolean, a finite number or a text is left out, and its
-    /// name is logged.
-    init(_ event: NuxieEvent) {
+    /// The event `event`, committed for `person`, its properties read as
+    /// values. A property that is none of a boolean, a finite number or a
+    /// text is left out, and its name is logged.
+    init(_ event: NuxieEvent, person: UInt64) {
         var values: [String: NuxEventValue] = [:]
         for (name, property) in event.properties {
             if let value = NuxEventValue(property) {
@@ -106,7 +106,7 @@ package struct NuxEvent: Equatable, Sendable {
                 LogDebug("Nux: \(event.name) property \(name) is not a boolean, a number or a text; not handed in")
             }
         }
-        self.init(name: event.name, at: event.timestamp, values: values, distinctId: event.distinctId)
+        self.init(name: event.name, at: event.timestamp, values: values, person: person)
     }
 }
 

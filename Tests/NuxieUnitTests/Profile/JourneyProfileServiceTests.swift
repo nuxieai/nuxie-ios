@@ -134,22 +134,15 @@ private actor RecordingNuxRunner: NuxExperienceRunner {
         case withdraw(admission: UInt64, reason: NuxWithdrawal)
     }
 
-    /// Whose profile each `profile` call was: the distinct ID and the
-    /// person key it came with.
-    struct Whose: Equatable {
-        let distinctId: String
-        let person: String
-    }
-
     private(set) var calls: [Call] = []
-    private(set) var whose: [Whose] = []
+    /// The person key each `profile` call came with.
+    private(set) var whose: [UInt64] = []
 
     func begin(_ services: NuxExperienceServices) async {}
-    nonisolated func personIs(_ person: String) {}
-    func profile(_ publications: [NuxPublication], assetBase: URL, distinctId: String, person: String,
-                 admission: UInt64) async {
+    nonisolated func personIs(_ person: UInt64) {}
+    func profile(_ publications: [NuxPublication], assetBase: URL, person: UInt64, admission: UInt64) async {
         calls.append(.profile(admission: admission))
-        whose.append(Whose(distinctId: distinctId, person: person))
+        whose.append(person)
     }
     func withdraw(admission: UInt64, reason: NuxWithdrawal) async {
         calls.append(.withdraw(admission: admission, reason: reason))
@@ -166,9 +159,8 @@ private actor HeldNuxRunner: NuxExperienceRunner {
     private var waiting: CheckedContinuation<Void, Never>?
 
     func begin(_ services: NuxExperienceServices) async {}
-    nonisolated func personIs(_ person: String) {}
-    func profile(_ publications: [NuxPublication], assetBase: URL, distinctId: String, person: String,
-                 admission: UInt64) async {
+    nonisolated func personIs(_ person: UInt64) {}
+    func profile(_ publications: [NuxPublication], assetBase: URL, person: UInt64, admission: UInt64) async {
         calls.append(.profile(admission: admission))
     }
     func withdraw(admission: UInt64, reason: NuxWithdrawal) async {
@@ -1003,9 +995,10 @@ final class JourneyProfileServiceTests: JourneyTestCase {
 
         let whose = await runner.whose
         XCTAssertEqual(whose, [
-            RecordingNuxRunner.Whose(distinctId: "customer-a", person: "person-customer-a"),
-            RecordingNuxRunner.Whose(distinctId: "customer-b", person: "person-customer-b"),
+            MockIdentityService.personKey(of: "customer-a"),
+            MockIdentityService.personKey(of: "customer-b"),
         ])
+        XCTAssertNotEqual(whose[0], whose[1])
     }
 
     /// The Nux runner hears a change of person before the arriving person's

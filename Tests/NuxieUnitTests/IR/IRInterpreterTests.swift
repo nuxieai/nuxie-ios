@@ -43,8 +43,8 @@ final class IRTestIdentityService: IdentityServiceProtocol, IRUserProps, @unchec
     }
     func reset(keepAnonymousId: Bool) {}
     func clearUserCache(distinctId: String?) {}
-    func person(ifCurrent distinctId: String) -> String? {
-        lock.withLock { self.distinctId == distinctId ? "person-\(distinctId)" : nil }
+    func person(ifCurrent distinctId: String) -> UInt64? {
+        lock.withLock { self.distinctId == distinctId ? 1 : nil }
     }
     func getUserProperties() -> [String: Any] { lock.withLock { _properties } }
     func setUserProperties(_ properties: [String: Any]) { lock.withLock { self._properties = properties } }
