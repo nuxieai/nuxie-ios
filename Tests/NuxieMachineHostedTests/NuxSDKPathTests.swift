@@ -56,6 +56,47 @@ final class NuxSDKPathTests: XCTestCase {
         XCTAssertEqual(host.profiles.first, ["two-starts-first"], "the profile the SDK handed the host")
         window.isHidden = true
     }
+
+    /// Reset lets go of her at once: the host hears who is here now as
+    /// identity changes, before the queued transition withdraws her
+    /// profile, and her page comes down.
+    func testResetTellsTheHostWhoIsHereBeforeItsProfileIsWithdrawnAndHerPageGoes() async throws {
+        let presenting = UIViewController()
+        let window = try sceneWindow(presenting)
+        let host = Hearing(NuxHost(presentingFrom: { presenting }))
+
+        try NuxFolderNetwork.serve(["two-starts-first"], under: bytesFolder("two-starts-first").deletingLastPathComponent())
+        let sessions = URLSessionConfiguration.ephemeral
+        sessions.protocolClasses = [NuxFolderNetwork.self]
+        let configuration = NuxieConfiguration(apiKey: "nux-sdk-path")
+        configuration.environment = .development
+        configuration.testingOverrides.apiEndpoint = NuxFolderNetwork.apiEndpoint
+        configuration.testingOverrides.urlSession = URLSession(configuration: sessions)
+        configuration.testingOverrides.customStoragePath = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nux-sdk-path/\(UUID().uuidString)", isDirectory: true)
+        configuration.nuxExperiences = host
+        try NuxieSDK.shared.setup(with: configuration)
+        addTeardownBlock { await NuxieSDK.shared.shutdown() }
+
+        let deadline = Date().addingTimeInterval(20)
+        while presenting.presentedViewController == nil, Date() < deadline {
+            NuxieSDK.shared.trigger("opened")
+            try await Task.sleep(nanoseconds: 500_000_000)
+        }
+        XCTAssertNotNil(presenting.presentedViewController, "no page after triggering opened")
+        guard case .person(let her)? = host.heard.first(where: { if case .person = $0 { true } else { false } })
+        else { return XCTFail("the host was not told who is here at setup: \(host.heard)") }
+
+        let before = host.heard.count
+        NuxieSDK.shared.reset()
+        let after = Array(host.heard.dropFirst(before))
+        guard case .person(let arriving)? = after.first else {
+            return XCTFail("the host heard \(after) as reset returned, not who is here")
+        }
+        XCTAssertNotEqual(arriving, her)
+        try await waitUntil("her page is gone") { presenting.presentedViewController == nil }
+        window.isHidden = true
+    }
 }
 
 /// The SDK's Nux runner, here the host, and what the SDK handed it.
@@ -65,12 +106,23 @@ private final class Hearing: NuxExperienceRunner {
     private(set) var begun = 0
     private(set) var profiles: [[String]] = []
     private(set) var offers: [NuxEvent] = []
+    /// Who it was told is here, and each withdrawal, in the order heard.
+    enum Heard: Equatable {
+        case person(String)
+        case withdraw(NuxWithdrawal)
+    }
+    private(set) var heard: [Heard] = []
 
     init(_ host: NuxHost) { self.host = host }
 
     func begin(_ services: NuxExperienceServices) async {
         begun += 1
         await host.begin(services)
+    }
+
+    func personIs(_ person: String) {
+        heard.append(.person(person))
+        host.personIs(person)
     }
 
     func profile(_ publications: [NuxPublication], assetBase: URL, distinctId: String, person: String,
@@ -81,6 +133,7 @@ private final class Hearing: NuxExperienceRunner {
     }
 
     func withdraw(admission: UInt64, reason: NuxWithdrawal) async {
+        heard.append(.withdraw(reason))
         await host.withdraw(admission: admission, reason: reason)
     }
 

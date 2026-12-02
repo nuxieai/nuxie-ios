@@ -314,9 +314,9 @@ final class NuxHostTests: XCTestCase {
         try await waitUntil("the new publication's record presents") { presenting.presentedViewController != nil }
     }
 
-    /// ended at once: when the person changes, her record ends and its page
-    /// goes, here one still coming up, and the arriving person's same
-    /// Experience starts.
+    /// ended at once: when her profile is withdrawn as the person changes,
+    /// her record ends and its page goes, here one still coming up, and the
+    /// arriving person's same Experience starts.
     func testWhenThePersonChangesHerRecordEndsAtOnceAndTheArrivingPersonsStarts() async throws {
         let (host, presenting, _) = try await begun(["two-starts-first"])
         await host.offer(opened())
@@ -325,6 +325,7 @@ final class NuxHostTests: XCTestCase {
         await host.withdraw(admission: 2, reason: .personChanged)
         try await waitUntil("her page is gone") { presenting.presentedViewController == nil }
 
+        host.personIs(personOf(him))
         _ = try await list(["two-starts-first"], on: host, admission: 3, distinctId: him)
         await host.offer(opened(by: him))
         try await waitUntil("the arriving person's page is presented") { presenting.presentedViewController != nil }
@@ -350,10 +351,11 @@ final class NuxHostTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: kept.path), "what she kept went when she signed in")
     }
 
-    /// Ended at once, as after a kill, when a profile of another person is
-    /// listed with no withdrawal heard first: her page goes, what she kept
-    /// goes, and his Experience starts for him.
-    func testAProfileOfAnotherPersonEndsHerRecordsAtOnceAndWhatSheKeptGoes() async throws {
+    /// Ended at once, as after a kill, when identity says someone else is
+    /// here, with no withdrawal heard: her page goes and what she kept goes.
+    /// A profile of hers handed in before identity moved on lists nothing,
+    /// and his Experience starts for him once his profile is listed.
+    func testWhenSomeoneElseIsHereHerRecordsEndAtOnceAndWhatSheKeptGoes() async throws {
         let (host, presenting, publications) = try await begun(["two-starts-first"])
         let publication = try XCTUnwrap(publications.first)
         let hers = disk(of: publication)
@@ -361,10 +363,17 @@ final class NuxHostTests: XCTestCase {
         try await waitUntil("her page is presented") { presenting.presentedViewController != nil }
         try await waitUntil("her disk is written") { FileManager.default.fileExists(atPath: hers.path) }
 
-        _ = try await list(["two-starts-first"], on: host, admission: 2, distinctId: him)
+        host.personIs(personOf(him))
         try await waitUntil("her page is gone") { presenting.presentedViewController == nil }
         XCTAssertFalse(FileManager.default.fileExists(atPath: hers.path), "what she kept stayed for him")
 
+        _ = try await list(["two-starts-first"], on: host, admission: 2)
+        await host.offer(opened())
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertNil(presenting.presentedViewController, "a profile of hers started her Experience for him")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: hers.path), "her disk came back")
+
+        _ = try await list(["two-starts-first"], on: host, admission: 3, distinctId: him)
         await host.offer(opened(by: him))
         try await waitUntil("his page is presented") { presenting.presentedViewController != nil }
         let his = disk(of: publication, for: personOf(him))
@@ -372,9 +381,9 @@ final class NuxHostTests: XCTestCase {
     }
 
     /// After a kill between the identity moving on and the withdrawal, the
-    /// device still holds what she kept. On the next launch the profile is
-    /// his: her disk is never his, and goes once his profile is heard.
-    func testADiskKeptForAnotherPersonGoesWhenTheNextLaunchListsHim() async throws {
+    /// device still holds what she kept. On the next launch identity says he
+    /// is here: her disk goes before any profile is heard, and is never his.
+    func testADiskKeptForAnotherPersonGoesWhenTheNextLaunchSaysHeIsHere() async throws {
         let bytes = try bytesFolder("two-starts-first").deletingLastPathComponent()
         let publication = try XCTUnwrap(NuxFixture.publications(["two-starts-first"], under: bytes).first)
         let hers = disk(of: publication)
@@ -386,9 +395,10 @@ final class NuxHostTests: XCTestCase {
         window = try sceneWindow(presenting)
         let host = NuxHost(presentingFrom: { presenting })
         await host.begin(NuxExperienceServices(directory: directory, files: files, store: NoStore()))
-        _ = try await list(["two-starts-first"], on: host, distinctId: him)
-        try await waitUntil("her disk is gone") { !FileManager.default.fileExists(atPath: hers.path) }
+        host.personIs(personOf(him))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: hers.path), "her disk stayed once he was here")
 
+        _ = try await list(["two-starts-first"], on: host, distinctId: him)
         await host.offer(opened(by: him))
         try await waitUntil("his page is presented") { presenting.presentedViewController != nil }
         let his = disk(of: publication, for: personOf(him))
@@ -488,7 +498,7 @@ func sceneWindow(_ root: UIViewController) throws -> UIWindow {
 
 /// Wait, a little at a time, until `done`, or fail the test after `seconds`.
 @MainActor
-private func waitUntil(_ what: String, seconds: Double = 10, file: StaticString = #filePath, line: UInt = #line,
+func waitUntil(_ what: String, seconds: Double = 10, file: StaticString = #filePath, line: UInt = #line,
                        _ done: () throws -> Bool) async throws {
     let deadline = Date().addingTimeInterval(seconds)
     while try !done() {

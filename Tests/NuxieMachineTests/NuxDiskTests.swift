@@ -51,5 +51,16 @@ final class NuxDiskTests: XCTestCase {
         XCTAssertEqual(disk.read(kept("exp_2", "aa")), Data([3]))
         XCTAssertNil(disk.read(kept("exp_2", "aa", of: "him")), "another person's disk stayed")
     }
+
+    func testKeepingAPersonRemovesEveryoneElsesAndNoneOfHers() throws {
+        let disk = NuxDisk(directory: directory)
+        try disk.write(Data([1]), as: kept("exp_1", "aa"))
+        try disk.write(Data([2]), as: kept("exp_2", "bb"))
+        try disk.write(Data([3]), as: kept("exp_1", "aa", of: "him"))
+        disk.keep(person: "her")
+        XCTAssertEqual(disk.read(kept("exp_1", "aa")), Data([1]))
+        XCTAssertEqual(disk.read(kept("exp_2", "bb")), Data([2]))
+        XCTAssertNil(disk.read(kept("exp_1", "aa", of: "him")), "another person's disk stayed")
+    }
 }
 #endif

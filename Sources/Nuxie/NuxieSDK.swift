@@ -184,6 +184,11 @@ private func runningOperation() -> SerializedSDKLifecycle<NuxieSDKRun>.Operation
         }
         if let nuxExperiences = setupConfiguration.nuxExperiences {
           await nuxExperiences.begin(core.nuxExperienceServices())
+          // Who is here now, read where identity changes, so no change
+          // falls between the read and the telling.
+          await MainActor.run {
+            NuxieSDK.tellNuxWhoIsHere(core, distinctId: core.identity.getDistinctId())
+          }
           await eventLog.subscribeCommitted(where: nil) { event in
             await nuxExperiences.offer(NuxEvent(event))
           }
@@ -478,6 +483,10 @@ private func runningOperation() -> SerializedSDKLifecycle<NuxieSDKRun>.Operation
           admission.shouldLaunchTransitionDrain = true
         }
 
+        // The Nux runner hears who is here now, ahead of the queued
+        // transition: another person's records end at once.
+        NuxieSDK.tellNuxWhoIsHere(core, distinctId: currentDistinctId)
+
         // Publication is deliberately last: synchronous observers may identify
         // or reset reentrantly and supersede only this transition's currency.
         core.featureInfo.setProjectionDistinctId(currentDistinctId)
@@ -532,6 +541,10 @@ private func runningOperation() -> SerializedSDKLifecycle<NuxieSDKRun>.Operation
             to: transition.current.distinctId,
             migrateEvents: false
           ))
+
+        // The Nux runner hears who is here now, ahead of the queued
+        // transition: her records end at once.
+        NuxieSDK.tellNuxWhoIsHere(core, distinctId: transition.current.distinctId)
 
         // Publication is deliberately last; supersession does not retract the
         // transition that was already admitted above.
@@ -1008,6 +1021,16 @@ private func runningOperation() -> SerializedSDKLifecycle<NuxieSDKRun>.Operation
     // Written by the synchronous MainActor publication and read only after the
     // same-thread call or DispatchQueue.main.sync returns.
     var shouldLaunchTransitionDrain = false
+  }
+
+  /// Tell the Nux runner, if one is set, who is on the device while
+  /// `distinctId` is current. A nested identify or reset that has moved
+  /// identity on tells its own.
+  @MainActor
+  private static func tellNuxWhoIsHere(_ core: NuxieCore, distinctId: String) {
+    guard let runner = core.configuration.nuxExperiences,
+          let person = core.identity.person(ifCurrent: distinctId) else { return }
+    runner.personIs(person)
   }
 
   private func mutateIdentityPublishing(

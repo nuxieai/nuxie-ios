@@ -27,6 +27,13 @@ package final class NuxKeptFiles: @unchecked Sendable {
         lock.unlock()
     }
 
+    /// Whether the runner names `sha256` now.
+    package func names(_ sha256: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return named.contains(sha256)
+    }
+
     /// Remove the file at `place` unless the runner names `sha256` now:
     /// the check and the removal are one step, so a file named while a
     /// prune runs stays.
