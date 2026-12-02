@@ -14,27 +14,37 @@ import UIKit
 ///   ([`NuxFiles`]). Once the plan and views are on the device the
 ///   Experience is open: a session reads which events its client starts on
 ///   (`nux_machine_start_event`).
-/// - **Starts.** Each committed event is offered to every open Experience
-///   whose client starts on it, in the profile's order, with the event's
-///   values by name. An event that happened before the Experience opened
-///   starts nothing and is never offered again. An Experience runs one
-///   record at a time: while one runs, its events are not offered, and that
-///   holds for a record of an earlier publication of it, still running after
-///   the profile listed a new one.
-/// - **One record.** Each start opens a session from the plan and views,
-///   hands it what the device kept on disk ([`NuxDisk`]), tells it the
-///   person's clock, the connection and whether the screen is clear, and
-///   starts it in a presenter of its own. After every call that delivers
-///   something the session's disk is written again.
-/// - **One page at a time.** The screen goes to the first Experience, in the
+/// - **Records.** Each committed event queues a record of every open
+///   Experience whose client starts on it, in the profile's order, with the
+///   event's values by name. An event that happened before the Experience
+///   opened queues nothing. An Experience has one record at a time, a
+///   record of an earlier publication of it still running included.
+///   Records start one at a time, in the order queued. Each start opens a
+///   session from the plan and views, hands it what the device kept on disk
+///   ([`NuxDisk`]), tells it the person's clock, the connection and whether
+///   the screen is clear, as they are when the start runs, and starts it in
+///   a presenter of its own. After every call that delivers something the
+///   session's disk is written again. A record is over once its session
+///   has ended and it shows nothing, or, still queued, once its publication
+///   is no longer listed.
+/// - **When the profile goes.** When the person changes or the profiles are
+///   cleared, every record ends at once and its pages go. When the same
+///   person's profile goes (her locale changed, she signed in, or her
+///   cached profile was refused), or a profile lists a new publication of
+///   an Experience, a record already started runs on until it is over.
+/// - **One page at a time.** The screen goes to the first record, in the
 ///   profile's order, that wants to show a page, and stays with it while it
-///   wants one or shows one. Every other Experience is told the screen is
-///   not clear while that one shows a page, and opens no page of its own:
+///   wants one or shows one. Every other record is told the screen is not
+///   clear while another's page shows, and opens no page of its own:
 ///   nothing is queued, and what it shows when the screen comes back is
 ///   what its record shows then.
 /// - **The world.** The connection comes from the network path; the clock is
 ///   handed in again when the phone's time zone changes. Each presenter
 ///   says itself whether the person is in the app.
+///
+/// Every record changes state in one place, [`settle()`], run after every
+/// change: a profile listed or withdrawn, an event offered, a record's
+/// report, a page wanted or shown, the end.
 ///
 /// A page opens once every picture and font the publication's views draw
 /// is on the device; until then it shows the loading screen, and the
@@ -42,16 +52,13 @@ import UIKit
 /// page before its files are in.
 @MainActor
 package final class NuxHost: NuxExperienceRunner {
-    /// One listed Experience.
+    /// One listed publication: its files and, once its plan and views are
+    /// on the device, the moment it opened and the events its client starts
+    /// on.
     private final class Listed {
         let publication: NuxPublication
         let base: URL
-        /// Its plan and views once both are on the device, the moment it
-        /// opened, and the events its client starts on.
         var opened: (plan: Data, views: Data, at: Date, starts: Set<String>)?
-        var presenter: NuxieMachineSheetPresenter?
-        var claim = NuxieMachineScreenClaim(wants: false, showing: false)
-        var final = false
         var fetching: [Task<Void, Never>] = []
         /// Its plan and views could not be fetched; they are fetched again
         /// when the connection comes back or a profile lists it again.
@@ -65,19 +72,65 @@ package final class NuxHost: NuxExperienceRunner {
         var id: String { publication.experienceId }
     }
 
+    /// One record of an Experience, from the event that queues it until it
+    /// is over. It holds only what its session does not know: that it waits
+    /// its turn or is starting, its presenter, and its start while in
+    /// flight. Whether it runs or has ended, and whether it wants or shows a
+    /// page, its presenter says from the session's reports. It is leaving
+    /// while its publication is no longer listed.
+    private final class NuxRecord {
+        enum Phase {
+            /// Waiting its turn to start, on the event `event` with its
+            /// `values`.
+            case queued(event: String, values: [NuxieMachineNamedValue])
+            /// Its presenter is starting it.
+            case starting
+            /// Its session has answered the start: the record runs, or is
+            /// over.
+            case started
+        }
+
+        let experience: Listed
+        var phase: Phase
+        var presenter: NuxieMachineSheetPresenter?
+        var start: Task<Void, Never>?
+        /// Its presenter's start has returned: heard by the next settle.
+        var startReturned = false
+
+        init(experience: Listed, phase: Phase) {
+            self.experience = experience
+            self.phase = phase
+        }
+
+        var id: String { experience.id }
+    }
+
+    /// An event offered and not yet settled.
+    private struct Offer {
+        let name: String
+        let at: Date
+        let values: [NuxieMachineNamedValue]
+    }
+
     private let presentingFrom: @MainActor () -> UIViewController?
     private var services: NuxExperienceServices?
-    private var latest: (publications: [NuxPublication], base: URL)?
+    /// What the profile channel last handed in: the publications and the
+    /// base their files are under, or none once withdrawn.
+    private var wanted: (publications: [NuxPublication], base: URL)?
     /// The latest admission the profile channel handed in.
     private var admission: UInt64 = 0
-    /// The listed Experiences, in the profile's order.
+    /// The listed publications, in the profile's order.
     private var listed: [Listed] = []
-    /// Experiences no longer listed whose record still runs, until it ends.
-    private var leaving: [Listed] = []
-    /// The Experience that has the screen.
+    /// The records, in the order queued.
+    private var records: [NuxRecord] = []
+    private var offers: [Offer] = []
+    /// Every record ends at the next settle: the person changed, the
+    /// profiles were cleared, or the host ends.
+    private var endingAll = false
+    /// The record that has the screen.
     private var onScreen: ObjectIdentifier?
-    /// The start of the record launched last, which the next one waits for.
-    private var starting: Task<Void, Never>?
+    private var settling = false
+    private var settleAgain = false
     private var monitor: NWPathMonitor?
     private var online: Bool?
     private var timeZoneObserver: NSObjectProtocol?
@@ -100,41 +153,60 @@ package final class NuxHost: NuxExperienceRunner {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.tellEach(.clock(NuxClock(timeZone: .current))) }
         }
-        if let latest { list(latest.publications, base: latest.base) }
+        list()
+        settle()
     }
 
     package func profile(_ publications: [NuxPublication], assetBase: URL, admission: UInt64) async {
         guard heard(admission) else { return }
-        latest = (publications, assetBase)
-        guard services != nil else { return }
-        list(publications, base: assetBase)
+        wanted = (publications, assetBase)
+        list()
+        settle()
     }
 
-    package func withdraw(admission: UInt64) async {
+    package func withdraw(admission: UInt64, reason: NuxWithdrawal) async {
         guard heard(admission) else { return }
-        latest = nil
+        wanted = nil
+        switch reason {
+        case .personChanged, .cleared:
+            // Nothing of hers runs on for the person who arrives.
+            endingAll = true
+        case .locale, .signedIn, .refused:
+            // The same person: her records run on until they are over.
+            break
+        }
+        list()
+        settle()
+    }
+
+    package func offer(_ event: NuxEvent) async {
         guard services != nil else { return }
-        list([], base: nil)
+        let values = event.values.sorted { $0.key < $1.key }.map { name, value in
+            NuxieMachineNamedValue(name: name, value: NuxieMachineValue(value))
+        }
+        offers.append(Offer(name: event.name, at: event.at, values: values))
+        settle()
     }
 
     package func end() async {
-        for experience in listed + leaving {
-            experience.fetching.forEach { $0.cancel() }
-            experience.presenter?.end()
-            experience.presenter = nil
-        }
+        guard services != nil else { return }
+        let starts = records.compactMap(\.start)
+        endingAll = true
+        settle()
+        for experience in listed { experience.fetching.forEach { $0.cancel() } }
         listed = []
-        leaving = []
-        onScreen = nil
-        starting = nil
-        latest = nil
+        wanted = nil
         admission = 0
+        offers = []
         monitor?.cancel()
         monitor = nil
         online = nil
         if let timeZoneObserver { NotificationCenter.default.removeObserver(timeZoneObserver) }
         timeZoneObserver = nil
         services = nil
+        // Each presenter has ended, so a start still in flight stops short
+        // of its record. Once it has, nothing of this setup runs.
+        for start in starts { await start.value }
     }
 
     /// Whether a call of `admission` is the latest admission's: one numbered
@@ -145,66 +217,242 @@ package final class NuxHost: NuxExperienceRunner {
         return true
     }
 
-    package func offer(_ event: NuxEvent) async {
+    // MARK: Records
+
+    /// Settle every record against what changed. The one place a record
+    /// changes state. A change it makes that calls back here (a presenter
+    /// told it may open a page, say) settles again once this one is done.
+    private func settle() {
+        guard !settling else {
+            settleAgain = true
+            return
+        }
+        settling = true
+        repeat {
+            settleAgain = false
+            settleOnce()
+        } while settleAgain
+        settling = false
+    }
+
+    private func settleOnce() {
         guard let services else { return }
-        let values = event.values.sorted { $0.key < $1.key }.map { name, value in
-            NuxieMachineNamedValue(name: name, value: NuxieMachineValue(value))
+        // Every record ends at once, and its pages go.
+        if endingAll {
+            endingAll = false
+            for record in records { record.presenter?.end() }
+            records = []
+            onScreen = nil
+            keepStored(services)
         }
-        for experience in listed {
-            guard let opened = experience.opened, event.at >= opened.at, opened.starts.contains(event.name),
-                  experience.presenter == nil,
-                  !leaving.contains(where: { $0.id == experience.id && $0.presenter != nil }) else { continue }
-            launch(experience, opened: opened, event: event.name, values: values, services: services)
+        // queued: each offered event queues a record of every open
+        // Experience whose client starts on it, in the profile's order,
+        // unless that Experience has a record already.
+        for offer in offers {
+            for experience in listed {
+                guard let opened = experience.opened, offer.at >= opened.at, opened.starts.contains(offer.name),
+                      !records.contains(where: { $0.id == experience.id }) else { continue }
+                records.append(NuxRecord(experience: experience,
+                                         phase: .queued(event: offer.name, values: offer.values)))
+            }
         }
+        offers = []
+        // starting to started: its session answered the start, or the
+        // start returned without one.
+        for record in records {
+            guard case .starting = record.phase, let presenter = record.presenter else { continue }
+            if case .notStarted = presenter.status.record, !record.startReturned { continue }
+            record.phase = .started
+        }
+        // over: a queued record whose publication is no longer listed, and
+        // a started one whose session has ended and that shows nothing.
+        let over = records.filter(isOver)
+        if !over.isEmpty {
+            records.removeAll { record in over.contains { $0 === record } }
+            if over.contains(where: { record in !listed.contains { $0 === record.experience } }) {
+                keepStored(services)
+            }
+        }
+        // queued to starting: one at a time, in the order queued.
+        if !records.contains(where: { if case .starting = $0.phase { true } else { false } }),
+           let next = records.first(where: { if case .queued = $0.phase { true } else { false } }) {
+            if !start(next, services: services) {
+                records.removeAll { $0 === next }
+                settleAgain = true
+            }
+        }
+        giveTheScreen()
+        watchConnection()
+    }
+
+    private func isOver(_ record: NuxRecord) -> Bool {
+        switch record.phase {
+        case .queued:
+            return !listed.contains { $0 === record.experience }
+        case .starting:
+            return false
+        case .started:
+            guard let presenter = record.presenter else { return true }
+            let status = presenter.status.record
+            let ended: Bool
+            if case .notStarted = status { ended = true } else { ended = status.isFinal }
+            return ended && !presenter.screenClaim.showing
+        }
+    }
+
+    /// Start `record` in a presenter of its own, presenting from what is on
+    /// top now and kept from opening a page until it has the screen. Its
+    /// session is opened when the start runs, and told the world as it is
+    /// then. False when there is no window to present from.
+    private func start(_ record: NuxRecord, services: NuxExperienceServices) -> Bool {
+        guard case .queued(let event, let values) = record.phase, let opened = record.experience.opened else {
+            return false
+        }
+        guard let host = presentingFrom() else {
+            logger.error("nux.start \(record.id, privacy: .public) on \(event, privacy: .public): no window")
+            return false
+        }
+        let presenter = NuxieMachineSheetPresenter(host: host) { [weak self] _ in self?.settle() }
+        presenter.onScreenClaim = { [weak self] _ in self?.settle() }
+        presenter.blocked = true
+        record.presenter = presenter
+        record.phase = .starting
+        let disk = disk(services)
+        let id = record.id
+        let planHash = record.experience.publication.plan.sha256
+        let store = NuxStore(service: services.store)
+        let bytes = NuxByteSource(publication: record.experience.publication, base: record.experience.base,
+                                  files: services.files)
+        let logger = logger
+        record.start = Task { [weak self] in
+            // The world as it is when the start runs, not when the record
+            // was queued: the session is opened in the same turn.
+            let clear = self?.clear(for: record) ?? true
+            let online = self?.currentlyOnline ?? false
+            await presenter.start(event: event, values: values) { onReport in
+                let now = nuxieMachineNow()
+                let session = try NuxieMachineSession(plan: opened.plan, views: opened.views)
+                if let kept = disk.read(experience: id, plan: planHash) {
+                    do {
+                        try session.restore(kept)
+                    } catch {
+                        logger.error("""
+                            nux.disk \(id, privacy: .public) not taken back: \(String(describing: error), privacy: .public)
+                            """)
+                    }
+                }
+                _ = try session.clock(NuxClock(), now: now)
+                _ = try session.online(online, now: now)
+                _ = try session.clear(clear, now: now)
+                let edge = NuxieMachineEdge(session: session, store: store, bytes: bytes, keepDisk: { kept in
+                    do {
+                        try disk.write(kept, experience: id, plan: planHash)
+                    } catch {
+                        logger.error("nux.disk \(id, privacy: .public) not written: \(String(describing: error), privacy: .public)")
+                    }
+                }, onReport: onReport)
+                return (edge, try NuxieMachineSession(plan: opened.plan, views: opened.views))
+            }
+            record.startReturned = true
+            self?.settle()
+        }
+        return true
+    }
+
+    /// Give the screen to the first record, in the profile's order, that
+    /// wants a page, keep it with the one that has it while it wants or
+    /// shows one, and tell each presenter whether it may open a page and
+    /// whether the screen is clear for it.
+    private func giveTheScreen() {
+        let ordered = inProfileOrder()
+        if let owner = onScreen, !ordered.contains(where: {
+            guard ObjectIdentifier($0) == owner, let claim = $0.presenter?.screenClaim else { return false }
+            return claim.wants || claim.showing
+        }) {
+            onScreen = nil
+        }
+        if onScreen == nil, let next = ordered.first(where: { $0.presenter?.screenClaim.wants == true }) {
+            onScreen = ObjectIdentifier(next)
+        }
+        for record in ordered {
+            guard let presenter = record.presenter else { continue }
+            let mayShow = ObjectIdentifier(record) == onScreen
+            if mayShow, presenter.blocked, !presenter.screenClaim.showing, let top = presentingFrom() {
+                presenter.host = top
+            }
+            presenter.blocked = !mayShow
+            presenter.world(.clear(clear(for: record)))
+        }
+    }
+
+    /// The records in the profile's order, a leaving record after every
+    /// listed one, and in the order queued among equals.
+    private func inProfileOrder() -> [NuxRecord] {
+        let rank = { (record: NuxRecord) in self.listed.firstIndex { $0 === record.experience } ?? self.listed.count }
+        return records.enumerated()
+            .sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }
+            .map(\.element)
+    }
+
+    /// Whether the screen is clear for `record`: no other record's page is
+    /// showing.
+    private func clear(for record: NuxRecord) -> Bool {
+        !records.contains { $0 !== record && $0.presenter?.screenClaim.showing == true }
+    }
+
+    /// Tell every record's presenter `word`.
+    private func tellEach(_ word: NuxieMachineWorldWord) {
+        for record in records { record.presenter?.world(word) }
     }
 
     // MARK: Files
 
-    /// List `publications`, whose files are under `base`: keep each
-    /// Experience whose publication is the same, fetching its plan and views
-    /// again if they could not be fetched; fetch the rest; and let go of what
-    /// is no longer listed.
-    private func list(_ publications: [NuxPublication], base: URL?) {
+    /// List what the profile channel wants: keep each listed publication
+    /// that is the same under the same base, fetching its plan and views
+    /// again if they could not be fetched; fetch the rest; and let go of
+    /// what is no longer listed.
+    private func list() {
         guard let services else { return }
         var next: [Listed] = []
-        for publication in publications where !next.contains(where: { $0.id == publication.experienceId }) {
-            guard let base else { break }
-            if let kept = listed.first(where: { $0.publication == publication && $0.base == base }) {
-                if kept.unfetched { refetch(kept, services: services) }
-                next.append(kept)
-            } else {
-                let experience = Listed(publication: publication, base: base)
-                fetch(experience, services: services)
-                next.append(experience)
+        if let wanted {
+            for publication in wanted.publications where !next.contains(where: { $0.id == publication.experienceId }) {
+                if let kept = listed.first(where: { $0.publication == publication && $0.base == wanted.base }) {
+                    if kept.unfetched { refetch(kept, services: services) }
+                    next.append(kept)
+                } else {
+                    let experience = Listed(publication: publication, base: wanted.base)
+                    fetch(experience, services: services)
+                    next.append(experience)
+                }
             }
         }
         for gone in listed where !next.contains(where: { $0 === gone }) {
             gone.fetching.forEach { $0.cancel() }
-            if gone.presenter != nil { leaving.append(gone) }
         }
         listed = next
-        keepFiles(services)
-        disk(services).keep(listed.map { ($0.id, $0.publication.plan.sha256) })
-        screenChanged()
+        keepStored(services)
     }
 
-    /// Keep the stored files every listed publication names, and no other.
-    private func keepFiles(_ services: NuxExperienceServices) {
+    /// Keep the stored files and the disk of every listed publication and
+    /// every record's publication, and no other.
+    private func keepStored(_ services: NuxExperienceServices) {
+        let named = listed + records.map(\.experience)
         var stored = Set<String>()
-        for experience in listed {
+        for experience in named {
             stored.insert(experience.publication.plan.sha256)
             stored.insert(experience.publication.views.sha256)
             experience.publication.assets.forEach { stored.insert($0.sha256) }
         }
         let files = services.files
         Task { await files.keep(stored) }
+        disk(services).keep(named.map { ($0.id, $0.publication.plan.sha256) })
     }
 
-    /// A fetch of a publication no longer listed came in after the files
+    /// A fetch of a publication no longer listed settled after the files
     /// were last kept: keep them again, so what it wrote goes.
     private func fetchedAfterUnlisted() {
         guard let services else { return }
-        keepFiles(services)
+        keepStored(services)
     }
 
     /// Fetch the plan and views of `experience`, then open it; and fetch
@@ -285,127 +533,15 @@ package final class NuxHost: NuxExperienceRunner {
                 nux.open \(experience.id, privacy: .public) refused: \(String(describing: error), privacy: .public)
                 """)
         }
-        watchConnection()
+        settle()
     }
 
-    // MARK: Records
-
-    /// Start a record of `experience` on `event`, in a presenter of its own.
-    private func launch(_ experience: Listed, opened: (plan: Data, views: Data, at: Date, starts: Set<String>),
-                        event: String, values: [NuxieMachineNamedValue], services: NuxExperienceServices) {
-        guard let host = presentingFrom() else {
-            logger.error("nux.start \(experience.id, privacy: .public) on \(event, privacy: .public): no window")
-            return
-        }
-        let presenter = NuxieMachineSheetPresenter(host: host) { [weak self, weak experience] status in
-            guard let self, let experience else { return }
-            experience.final = status.record.isFinal
-            self.screenChanged()
-        }
-        presenter.onScreenClaim = { [weak self, weak experience] claim in
-            guard let self, let experience else { return }
-            experience.claim = claim
-            self.screenChanged()
-        }
-        presenter.blocked = true
-        experience.presenter = presenter
-        experience.final = false
-        let disk = disk(services)
-        let id = experience.id
-        let planHash = experience.publication.plan.sha256
-        let store = NuxStore(service: services.store)
-        let bytes = NuxByteSource(publication: experience.publication, base: experience.base, files: services.files)
-        let clear = clear(for: experience)
-        let online = currentlyOnline
-        let logger = logger
-        // Records start one after another, in the order they were launched:
-        // the profile's order for one event. So each record's first claim
-        // on the screen is heard before a later one's, however long its
-        // start takes.
-        let previous = starting
-        starting = Task {
-            await previous?.value
-            await presenter.start(event: event, values: values) { onReport in
-                let now = nuxieMachineNow()
-                let session = try NuxieMachineSession(plan: opened.plan, views: opened.views)
-                if let kept = disk.read(experience: id, plan: planHash) {
-                    do {
-                        try session.restore(kept)
-                    } catch {
-                        logger.error("""
-                            nux.disk \(id, privacy: .public) not taken back: \(String(describing: error), privacy: .public)
-                            """)
-                    }
-                }
-                _ = try session.clock(NuxClock(), now: now)
-                _ = try session.online(online, now: now)
-                _ = try session.clear(clear, now: now)
-                let edge = NuxieMachineEdge(session: session, store: store, bytes: bytes, keepDisk: { kept in
-                    do {
-                        try disk.write(kept, experience: id, plan: planHash)
-                    } catch {
-                        logger.error("nux.disk \(id, privacy: .public) not written: \(String(describing: error), privacy: .public)")
-                    }
-                }, onReport: onReport)
-                return (edge, try NuxieMachineSession(plan: opened.plan, views: opened.views))
-            }
-        }
-    }
-
-    // MARK: The screen and the world
-
-    /// Give the screen to the first Experience that wants a page, keep it
-    /// with the one that has it while it wants or shows one, tell each
-    /// presenter whether it may open a page and whether the screen is clear
-    /// for it, and let go of each presenter whose record is over and shows
-    /// nothing.
-    private func screenChanged() {
-        let all = listed + leaving
-        if let owner = onScreen, !all.contains(where: {
-            ObjectIdentifier($0) == owner && $0.presenter != nil && ($0.claim.wants || $0.claim.showing)
-        }) {
-            onScreen = nil
-        }
-        if onScreen == nil, let next = all.first(where: { $0.presenter != nil && $0.claim.wants }) {
-            onScreen = ObjectIdentifier(next)
-        }
-        for experience in all {
-            guard let presenter = experience.presenter else { continue }
-            if experience.final, !experience.claim.showing {
-                experience.presenter = nil
-                experience.claim = NuxieMachineScreenClaim(wants: false, showing: false)
-                continue
-            }
-            let mayShow = ObjectIdentifier(experience) == onScreen
-            if mayShow, presenter.blocked, !experience.claim.showing, let top = presentingFrom() {
-                presenter.host = top
-            }
-            presenter.blocked = !mayShow
-            presenter.world(.clear(clear(for: experience)))
-        }
-        leaving.removeAll { $0.presenter == nil }
-        if all.contains(where: { $0.presenter == nil && ObjectIdentifier($0) == onScreen }) { onScreen = nil }
-        watchConnection()
-    }
-
-    /// Whether the screen is clear for `experience`: no other Experience's
-    /// page is showing.
-    private func clear(for experience: Listed) -> Bool {
-        guard let owner = onScreen, owner != ObjectIdentifier(experience) else { return true }
-        return !(listed + leaving).contains { ObjectIdentifier($0) == owner && $0.claim.showing }
-    }
-
-    /// Tell every running record `word`.
-    private func tellEach(_ word: NuxieMachineWorldWord) {
-        for experience in listed + leaving { experience.presenter?.world(word) }
-    }
+    // MARK: The world
 
     /// Watch the network path while any Experience is open or waits to fetch
-    /// its plan and views again, or a record of one no longer listed still
-    /// runs; stop once none is.
+    /// its plan and views again, or any record is; stop once none is.
     private func watchConnection() {
-        let anyOpen = listed.contains { $0.opened != nil || $0.unfetched }
-            || leaving.contains { $0.presenter != nil }
+        let anyOpen = listed.contains { $0.opened != nil || $0.unfetched } || !records.isEmpty
         if anyOpen, monitor == nil {
             let monitor = NWPathMonitor()
             monitor.pathUpdateHandler = { [weak self] path in
@@ -421,8 +557,8 @@ package final class NuxHost: NuxExperienceRunner {
         }
     }
 
-    /// The connection changed: tell every running record, and once it is
-    /// back, fetch again each plan and views that could not be fetched.
+    /// The connection changed: tell every record, and once it is back,
+    /// fetch again each plan and views that could not be fetched.
     private func connectionChanged(_ now: Bool) {
         guard monitor != nil, online != now else { return }
         online = now

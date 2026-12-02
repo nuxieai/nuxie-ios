@@ -54,10 +54,12 @@ public final class MockProfileService: ProfileServiceProtocol, @unchecked Sendab
 
     public func handleUserChange(
         from oldDistinctId: String,
-        to newDistinctId: String
+        to newDistinctId: String,
+        samePerson: Bool
     ) async {
         _ = lock.withLock { cache.removeValue(forKey: oldDistinctId) }
         _ = newDistinctId
+        _ = samePerson
     }
 
     public func onAppBecameActive() async {

@@ -25,6 +25,10 @@ final class UserTransitionCoordinator: @unchecked Sendable {
         /// Migrate the old user's local events to the new id (anonymous →
         /// identified transition).
         let migrateEvents: Bool
+
+        /// Whether identify only named the person already there: an
+        /// anonymous person signed in.
+        var namesTheSamePerson: Bool { kind == .identify && migrateEvents }
     }
 
     // Constructor-injected collaborators (Phase 4c composition root).
@@ -123,7 +127,8 @@ final class UserTransitionCoordinator: @unchecked Sendable {
         }
         // Clear the departing customer's projections before admitting the new
         // profile. A remote Feature check cannot establish profile readiness.
-        await profileService.handleUserChange(from: transition.from, to: transition.to)
+        await profileService.handleUserChange(from: transition.from, to: transition.to,
+                                              samePerson: transition.namesTheSamePerson)
         // A superseded refresh has not settled this customer's profile, so it
         // asks again. Once a newer identify() has moved the identity on, that
         // transition asks.

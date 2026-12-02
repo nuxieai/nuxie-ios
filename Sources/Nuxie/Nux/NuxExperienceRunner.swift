@@ -19,11 +19,10 @@ package protocol NuxExperienceRunner: AnyObject, Sendable {
     /// before. A call numbered below one the runner already heard comes
     /// from an admission since superseded, and changes nothing.
     func profile(_ publications: [NuxPublication], assetBase: URL, admission: UInt64) async
-    /// The profile that listed them is gone: the person changed, the locale
-    /// changed, or the SDK's profiles were cleared. No publication is listed
-    /// until a profile is admitted again. `admission` orders it as for
-    /// [`profile(_:assetBase:admission:)`].
-    func withdraw(admission: UInt64) async
+    /// The profile that listed them is gone, for `reason`. No publication is
+    /// listed until a profile is admitted again. `admission` orders it as
+    /// for [`profile(_:assetBase:admission:)`].
+    func withdraw(admission: UInt64, reason: NuxWithdrawal) async
     /// An event the SDK committed.
     func offer(_ event: NuxEvent) async
     /// The SDK shut down: every record ends and its pages go, nothing more
@@ -31,6 +30,20 @@ package protocol NuxExperienceRunner: AnyObject, Sendable {
     /// given, so a later setup begins it afresh. The files it stored stay.
     /// Called once nothing else calls the runner.
     func end() async
+}
+
+/// Why the profile that listed the Nux Experiences went.
+package enum NuxWithdrawal: Equatable, Sendable {
+    /// Identify named a different person, or the SDK was reset.
+    case personChanged
+    /// The SDK's profiles were all cleared.
+    case cleared
+    /// The person's locale changed.
+    case locale
+    /// Identify named the same person: an anonymous person signed in.
+    case signedIn
+    /// The person's cached profile was refused.
+    case refused
 }
 
 /// What the runner works through: where it keeps what outlives the process,

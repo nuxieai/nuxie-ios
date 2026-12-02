@@ -2045,8 +2045,8 @@ private final class RevisionGatedProfileService: ProfileServiceProtocol, @unchec
     func refetchProfile(distinctId: String?) async throws -> ProfileResponse {
         try await base.refetchProfile(distinctId: distinctId)
     }
-    func handleUserChange(from oldDistinctId: String, to newDistinctId: String) async {
-        await base.handleUserChange(from: oldDistinctId, to: newDistinctId)
+    func handleUserChange(from oldDistinctId: String, to newDistinctId: String, samePerson: Bool) async {
+        await base.handleUserChange(from: oldDistinctId, to: newDistinctId, samePerson: samePerson)
     }
     func onAppBecameActive() async { await base.onAppBecameActive() }
 }
