@@ -19,7 +19,9 @@ package protocol NuxExperienceRunner: AnyObject, Sendable {
     /// `admission` orders what the profile channel hands the runner: each
     /// admission the SDK begins or withdraws is numbered above the one
     /// before. A call numbered below one the runner already heard comes
-    /// from an admission since superseded, and changes nothing.
+    /// from an admission since superseded, and changes nothing. The channel
+    /// makes one call at a time, and a withdrawal as its admission begins,
+    /// so a withdrawal is heard before any profile of a later admission.
     func profile(_ publications: [NuxPublication], assetBase: URL, person: String, admission: UInt64) async
     /// The profile that listed them is gone, for `reason`. No publication is
     /// listed until a profile is admitted again. `admission` orders it as

@@ -204,6 +204,8 @@ internal actor ProfileService: ProfileServiceProtocol {
     private let localeProvider: LocaleIdentifierProviding
     /// The app's Nux Experience runner, when it set one.
     private let nuxExperiences: (any NuxExperienceRunner)?
+    /// The last call handed the Nux runner ([`tellNux(_:)`]).
+    private var nuxTold: Task<Void, Never>?
 
     init(
         identity: IdentityServiceProtocol,
@@ -536,14 +538,32 @@ internal actor ProfileService: ProfileServiceProtocol {
     /// admits or revalidates it settles: a publication whose files could
     /// not be fetched is fetched again when it is listed again.
     private func handNuxExperiences(_ item: CachedProfile, admission: Admission) async {
-        guard let nuxExperiences, isCurrent(admission) else { return }
+        guard nuxExperiences != nil, isCurrent(admission) else { return }
         let profile = item.response.planeProfile
         guard let base = URL(string: profile.delivery.assetBaseUrl) else {
             LogWarning("Nux: the profile's asset base is not an address; its Nux Experiences are not run")
             return
         }
-        await nuxExperiences.profile(profile.nuxExperiences, assetBase: base, person: item.distinctId,
-                                     admission: admission.generation)
+        let publications = profile.nuxExperiences
+        let person = item.distinctId
+        let generation = admission.generation
+        await tellNux { await $0.profile(publications, assetBase: base, person: person, admission: generation) }
+    }
+
+    /// Hand the Nux runner `call` once the call handed it before has
+    /// returned, so it hears them in the order they were made. Each
+    /// withdrawal is made as its admission is claimed, before anything the
+    /// admission awaits: no profile of a later admission reaches the runner
+    /// ahead of it.
+    private func tellNux(_ call: @escaping @Sendable (any NuxExperienceRunner) async -> Void) async {
+        guard let nuxExperiences else { return }
+        let before = nuxTold
+        let told = Task {
+            await before?.value
+            await call(nuxExperiences)
+        }
+        nuxTold = told
+        await told.value
     }
 
     private func discard(_ item: CachedProfile, admission: Admission) async {
@@ -563,7 +583,8 @@ internal actor ProfileService: ProfileServiceProtocol {
             admissionGeneration: admission.generation,
             distinctId: item.distinctId
         )
-        await nuxExperiences?.withdraw(admission: admission.generation, reason: .refused)
+        let generation = admission.generation
+        await tellNux { await $0.withdraw(admission: generation, reason: .refused) }
         await clearPreparedArtifacts(admission: admission)
     }
 
@@ -584,6 +605,7 @@ internal actor ProfileService: ProfileServiceProtocol {
         cancelAdmissionPreparation()
         let generation = admissionGeneration.invalidate()
         cachedProfile = nil
+        await tellNux { await $0.withdraw(admission: generation, reason: .locale) }
         _ = await journeyProfiles.clear(distinctId: distinctId)
         await journeys?.profileDidWithdraw(
             authority: try? await authorityStore.authority(),
@@ -594,13 +616,13 @@ internal actor ProfileService: ProfileServiceProtocol {
             ownerDistinctId: distinctId,
             generation: generation
         )
-        await nuxExperiences?.withdraw(admission: generation, reason: .locale)
     }
 
     func clearCache(distinctId: String) async {
         cancelAdmissionPreparation()
         let generation = admissionGeneration.invalidate()
         cachedProfile = nil
+        await tellNux { await $0.withdraw(admission: generation, reason: .personChanged) }
         _ = await journeyProfiles.clear(distinctId: distinctId)
         await journeys?.profileDidWithdraw(
             authority: try? await authorityStore.authority(),
@@ -611,7 +633,6 @@ internal actor ProfileService: ProfileServiceProtocol {
             ownerDistinctId: distinctId,
             generation: generation
         )
-        await nuxExperiences?.withdraw(admission: generation, reason: .personChanged)
         await diskCache.remove(forKey: distinctId)
     }
 
@@ -619,10 +640,10 @@ internal actor ProfileService: ProfileServiceProtocol {
         cancelAdmissionPreparation()
         let generation = admissionGeneration.invalidate()
         cachedProfile = nil
+        await tellNux { await $0.withdraw(admission: generation, reason: .cleared) }
         await journeyProfiles.clearAll()
         await journeys?.profileDidClearAll(admissionGeneration: generation)
         await experiences.discardPreparedReleases(departingDistinctId: nil)
-        await nuxExperiences?.withdraw(admission: generation, reason: .cleared)
         await diskCache.clearAll()
     }
 
@@ -650,9 +671,10 @@ internal actor ProfileService: ProfileServiceProtocol {
     ) async {
         let admission = beginAdmission(distinctId: newDistinctId)
         cachedProfile = nil
+        let generation = admission.generation
+        let reason: NuxWithdrawal = samePerson ? .signedIn : .personChanged
+        await tellNux { await $0.withdraw(admission: generation, reason: reason) }
         _ = await journeyProfiles.clear(distinctId: oldDistinctId)
-        await nuxExperiences?.withdraw(admission: admission.generation,
-                                       reason: samePerson ? .signedIn : .personChanged)
         await diskCache.remove(forKey: oldDistinctId)
         guard isCurrent(admission) else { return }
 
