@@ -11,9 +11,13 @@ package protocol NuxExperienceRunner: AnyObject, Sendable {
     /// up. A profile can arrive before it; the runner keeps the latest and
     /// acts on it here.
     func begin(_ services: NuxExperienceServices) async
-    /// The Nux Experiences the admitted profile of `person` (a distinct ID)
-    /// lists, in the profile's order, and the base their files' keys are
-    /// under. Until the first such call after `begin`, the runner keeps
+    /// The Nux Experiences the admitted profile of `distinctId` lists, in
+    /// the profile's order, and the base their files' keys are under.
+    /// `person` is who that is on this device: an opaque key, the same
+    /// through an anonymous person's sign-in and new for another person or
+    /// after a reset. What a record and a disk hold belongs to the person
+    /// they were made for, and never reaches another. The key never leaves
+    /// the device. Until the first such call after `begin`, the runner keeps
     /// every file and disk it stored.
     ///
     /// `admission` orders what the profile channel hands the runner: each
@@ -22,12 +26,13 @@ package protocol NuxExperienceRunner: AnyObject, Sendable {
     /// from an admission since superseded, and changes nothing. The channel
     /// makes one call at a time, and a withdrawal as its admission begins,
     /// so a withdrawal is heard before any profile of a later admission.
-    func profile(_ publications: [NuxPublication], assetBase: URL, person: String, admission: UInt64) async
+    func profile(_ publications: [NuxPublication], assetBase: URL, distinctId: String, person: String,
+                 admission: UInt64) async
     /// The profile that listed them is gone, for `reason`. No publication is
     /// listed until a profile is admitted again. `admission` orders it as
-    /// for [`profile(_:assetBase:person:admission:)`].
+    /// for [`profile(_:assetBase:distinctId:person:admission:)`].
     func withdraw(admission: UInt64, reason: NuxWithdrawal) async
-    /// An event the SDK committed. Only an event of the person whose
+    /// An event the SDK committed. Only an event of the distinct ID whose
     /// profile is listed starts anything.
     func offer(_ event: NuxEvent) async
     /// The SDK shut down: every record ends and its pages go, nothing more
@@ -68,18 +73,18 @@ package struct NuxExperienceServices: Sendable {
 
 /// A committed event as a Nux Experience hears it: its name, the moment it
 /// happened, each of its properties that is a boolean, a number or a text,
-/// by name, and the person (distinct ID) it was captured for.
+/// by name, and the distinct ID it was captured for.
 package struct NuxEvent: Equatable, Sendable {
     package let name: String
     package let at: Date
     package let values: [String: NuxEventValue]
-    package let person: String
+    package let distinctId: String
 
-    package init(name: String, at: Date, values: [String: NuxEventValue], person: String) {
+    package init(name: String, at: Date, values: [String: NuxEventValue], distinctId: String) {
         self.name = name
         self.at = at
         self.values = values
-        self.person = person
+        self.distinctId = distinctId
     }
 
     /// The event `event`, its properties read as values. A property that is
@@ -94,7 +99,7 @@ package struct NuxEvent: Equatable, Sendable {
                 LogDebug("Nux: \(event.name) property \(name) is not a boolean, a number or a text; not handed in")
             }
         }
-        self.init(name: event.name, at: event.timestamp, values: values, person: event.distinctId)
+        self.init(name: event.name, at: event.timestamp, values: values, distinctId: event.distinctId)
     }
 }
 

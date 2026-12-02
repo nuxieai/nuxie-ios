@@ -189,6 +189,11 @@ public final class MockIdentityService: IdentityServiceProtocol, @unchecked Send
         // No-op for tests
     }
 
+    /// The person of the current distinct ID: `person-` and the ID.
+    public func person(ifCurrent distinctId: String) -> String? {
+        lock.withLock { _distinctId == distinctId ? "person-\(distinctId)" : nil }
+    }
+
     public func getUserProperties() -> [String: Any] {
         lock.withLock { _userProperties }
     }

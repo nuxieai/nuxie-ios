@@ -47,9 +47,10 @@ final class NuxHostTests: XCTestCase {
         return (host, presenting, publications)
     }
 
-    /// The event `opened`, at `at`, captured for `person`.
-    private func opened(at: Date = Date(), by person: String? = nil) -> NuxEvent {
-        NuxEvent(name: "opened", at: at, values: [:], person: person ?? her)
+    /// The event `opened`, at `at`, captured for `distinctId` (her, unless
+    /// named).
+    private func opened(at: Date = Date(), by distinctId: String? = nil) -> NuxEvent {
+        NuxEvent(name: "opened", at: at, values: [:], distinctId: distinctId ?? her)
     }
 
     private var files: NuxFiles { NuxFiles(directory: directory.appendingPathComponent("files"), session: .shared) }
@@ -58,10 +59,11 @@ final class NuxHostTests: XCTestCase {
     /// until each Experience is open: its plan and views on the device, and
     /// read.
     private func list(_ names: [String], on host: NuxHost, admission: UInt64 = 1,
-                      person: String = her) async throws -> [NuxPublication] {
+                      distinctId: String = her, person: String? = nil) async throws -> [NuxPublication] {
         let bytes = try bytesFolder(names[0]).deletingLastPathComponent()
         let publications = try NuxFixture.publications(names, under: bytes)
-        await host.profile(publications, assetBase: bytes, person: person, admission: admission)
+        await host.profile(publications, assetBase: bytes, distinctId: distinctId,
+                           person: person ?? personOf(distinctId), admission: admission)
         let files = files
         for publication in publications {
             for file in [publication.plan, publication.views] {
@@ -84,7 +86,7 @@ final class NuxHostTests: XCTestCase {
 
     func testAnEventNoListedExperienceStartsOnStartsNothing() async throws {
         let (host, presenting, _) = try await begun(["two-starts-first"])
-        await host.offer(NuxEvent(name: "onboarding_completed", at: Date(), values: [:], person: her))
+        await host.offer(NuxEvent(name: "onboarding_completed", at: Date(), values: [:], distinctId: her))
         try await Task.sleep(nanoseconds: 500_000_000)
         XCTAssertNil(presenting.presentedViewController)
     }
@@ -173,11 +175,11 @@ final class NuxHostTests: XCTestCase {
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         let built = try bytesFolder("two-starts-first")
         let publications = try NuxFixture.publications(["two-starts-first"], under: built.deletingLastPathComponent())
-        await host.profile(publications, assetBase: base, person: her, admission: 1)
+        await host.profile(publications, assetBase: base, distinctId: her, person: personOf(her), admission: 1)
         try await Task.sleep(nanoseconds: 500_000_000)
 
         try FileManager.default.copyItem(at: built, to: base.appendingPathComponent("two-starts-first"))
-        await host.profile(publications, assetBase: base, person: her, admission: 1)
+        await host.profile(publications, assetBase: base, distinctId: her, person: personOf(her), admission: 1)
         let plan = await files.place(try XCTUnwrap(publications.first).plan.sha256)
         try await waitUntil("the plan is on the device") { FileManager.default.fileExists(atPath: plan.path) }
         try await Task.sleep(nanoseconds: 200_000_000)
@@ -198,7 +200,7 @@ final class NuxHostTests: XCTestCase {
         let plan = await files.place(try XCTUnwrap(publications.first).plan.sha256)
 
         await host.withdraw(admission: 2, reason: .personChanged)
-        await host.profile(publications, assetBase: bytes, person: her, admission: 1)
+        await host.profile(publications, assetBase: bytes, distinctId: her, person: personOf(her), admission: 1)
         try await Task.sleep(nanoseconds: 500_000_000)
         await host.offer(opened())
         try await Task.sleep(nanoseconds: 500_000_000)
@@ -299,7 +301,7 @@ final class NuxHostTests: XCTestCase {
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         let built = try bytesFolder("two-starts-first")
         try FileManager.default.copyItem(at: built, to: base.appendingPathComponent("two-starts-first"))
-        await host.profile(publications, assetBase: base, person: her, admission: 1)
+        await host.profile(publications, assetBase: base, distinctId: her, person: personOf(her), admission: 1)
         try await Task.sleep(nanoseconds: 500_000_000)
         await host.offer(opened())
         try await Task.sleep(nanoseconds: 500_000_000)
@@ -323,22 +325,75 @@ final class NuxHostTests: XCTestCase {
         await host.withdraw(admission: 2, reason: .personChanged)
         try await waitUntil("her page is gone") { presenting.presentedViewController == nil }
 
-        _ = try await list(["two-starts-first"], on: host, admission: 3, person: him)
+        _ = try await list(["two-starts-first"], on: host, admission: 3, distinctId: him)
         await host.offer(opened(by: him))
         try await waitUntil("the arriving person's page is presented") { presenting.presentedViewController != nil }
     }
 
-    /// Not ended: when the same person signs in, her record runs on.
+    /// Not ended: when the same person signs in, her record runs on, and
+    /// once her signed-in profile is listed, under her new distinct ID and
+    /// the same person, it still runs and what she kept stays hers.
     func testWhenTheSamePersonSignsInHerRecordRunsOn() async throws {
-        let (host, presenting, _) = try await begun(["two-starts-first"])
+        let (host, presenting, publications) = try await begun(["two-starts-first"])
+        let kept = disk(of: try XCTUnwrap(publications.first))
         await host.offer(opened())
         try await waitUntil("her page is presented") { presenting.presentedViewController != nil }
         let sheet = try XCTUnwrap(presenting.presentedViewController)
+        try await waitUntil("her disk is written") { FileManager.default.fileExists(atPath: kept.path) }
 
         await host.withdraw(admission: 2, reason: .signedIn)
+        _ = try await list(["two-starts-first"], on: host, admission: 3, distinctId: "her-signed-in",
+                           person: personOf(her))
         try await Task.sleep(nanoseconds: 500_000_000)
         XCTAssertTrue(presenting.presentedViewController === sheet && !sheet.isBeingDismissed,
                       "her page went when she signed in")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: kept.path), "what she kept went when she signed in")
+    }
+
+    /// Ended at once, as after a kill, when a profile of another person is
+    /// listed with no withdrawal heard first: her page goes, what she kept
+    /// goes, and his Experience starts for him.
+    func testAProfileOfAnotherPersonEndsHerRecordsAtOnceAndWhatSheKeptGoes() async throws {
+        let (host, presenting, publications) = try await begun(["two-starts-first"])
+        let publication = try XCTUnwrap(publications.first)
+        let hers = disk(of: publication)
+        await host.offer(opened())
+        try await waitUntil("her page is presented") { presenting.presentedViewController != nil }
+        try await waitUntil("her disk is written") { FileManager.default.fileExists(atPath: hers.path) }
+
+        _ = try await list(["two-starts-first"], on: host, admission: 2, distinctId: him)
+        try await waitUntil("her page is gone") { presenting.presentedViewController == nil }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: hers.path), "what she kept stayed for him")
+
+        await host.offer(opened(by: him))
+        try await waitUntil("his page is presented") { presenting.presentedViewController != nil }
+        let his = disk(of: publication, for: personOf(him))
+        try await waitUntil("his disk is written") { FileManager.default.fileExists(atPath: his.path) }
+    }
+
+    /// After a kill between the identity moving on and the withdrawal, the
+    /// device still holds what she kept. On the next launch the profile is
+    /// his: her disk is never his, and goes once his profile is heard.
+    func testADiskKeptForAnotherPersonGoesWhenTheNextLaunchListsHim() async throws {
+        let bytes = try bytesFolder("two-starts-first").deletingLastPathComponent()
+        let publication = try XCTUnwrap(NuxFixture.publications(["two-starts-first"], under: bytes).first)
+        let hers = disk(of: publication)
+        try FileManager.default.createDirectory(at: hers.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try Data([1, 2, 3]).write(to: hers)
+
+        let presenting = UIViewController()
+        window = try sceneWindow(presenting)
+        let host = NuxHost(presentingFrom: { presenting })
+        await host.begin(NuxExperienceServices(directory: directory, files: files, store: NoStore()))
+        _ = try await list(["two-starts-first"], on: host, distinctId: him)
+        try await waitUntil("her disk is gone") { !FileManager.default.fileExists(atPath: hers.path) }
+
+        await host.offer(opened(by: him))
+        try await waitUntil("his page is presented") { presenting.presentedViewController != nil }
+        let his = disk(of: publication, for: personOf(him))
+        try await waitUntil("his disk is written") { FileManager.default.fileExists(atPath: his.path) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: hers.path), "her disk came back")
     }
 
     /// starting, then ended: an end that comes while a record is starting
@@ -369,12 +424,13 @@ final class NuxHostTests: XCTestCase {
         try await waitUntil("the disk is written") { FileManager.default.fileExists(atPath: kept.path) }
     }
 
-    /// Where the host writes what the device keeps for `publication`'s
-    /// Experience and plan: the SHA-256 of the Experience's id, then the
-    /// plan's.
-    private func disk(of publication: NuxPublication) -> URL {
-        let id = SHA256.hash(data: Data(publication.experienceId.utf8)).map { String(format: "%02x", $0) }.joined()
-        return directory.appendingPathComponent("disk").appendingPathComponent("\(id)-\(publication.plan.sha256)")
+    /// Where the host writes what the device keeps for `person` on
+    /// `publication`'s Experience and plan: the SHA-256 of the person's key
+    /// and of the Experience's id, then the plan's.
+    private func disk(of publication: NuxPublication, for person: String = personOf(her)) -> URL {
+        let hex = { (text: String) in SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined() }
+        return directory.appendingPathComponent("disk")
+            .appendingPathComponent("\(hex(person))-\(hex(publication.experienceId))-\(publication.plan.sha256)")
     }
 
     /// The person swipes down the sheet on top of `presenting`, once it is up
@@ -399,9 +455,12 @@ final class NuxHostTests: XCTestCase {
     }
 }
 
-/// The person whose profile the host tests list, and another.
+/// The distinct ID whose profile the host tests list, and another's.
 private let her = "her"
 private let him = "him"
+
+/// Who `distinctId` is on the device, as the tests hand it in.
+private func personOf(_ distinctId: String) -> String { "person-\(distinctId)" }
 
 /// The folder `bytes/<name>` the runtime host app bundles, as the machine
 /// suite's bundle does.

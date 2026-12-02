@@ -539,15 +539,23 @@ internal actor ProfileService: ProfileServiceProtocol {
     /// not be fetched is fetched again when it is listed again.
     private func handNuxExperiences(_ item: CachedProfile, admission: Admission) async {
         guard nuxExperiences != nil, isCurrent(admission) else { return }
+        // Who she is on this device, while the profile's distinct ID is
+        // still the current one. Once identity has moved on to another
+        // distinct ID, the profile is not handed in: the transition that
+        // follows withdraws it.
+        guard let person = identity.person(ifCurrent: item.distinctId) else { return }
         let profile = item.response.planeProfile
         guard let base = URL(string: profile.delivery.assetBaseUrl) else {
             LogWarning("Nux: the profile's asset base is not an address; its Nux Experiences are not run")
             return
         }
         let publications = profile.nuxExperiences
-        let person = item.distinctId
+        let distinctId = item.distinctId
         let generation = admission.generation
-        await tellNux { await $0.profile(publications, assetBase: base, person: person, admission: generation) }
+        await tellNux {
+            await $0.profile(publications, assetBase: base, distinctId: distinctId, person: person,
+                             admission: generation)
+        }
     }
 
     /// Hand the Nux runner `call` once the call handed it before has

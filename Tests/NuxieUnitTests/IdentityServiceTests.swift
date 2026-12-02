@@ -103,6 +103,52 @@ final class IdentityServiceTests: AsyncSpec {
         }
       }
 
+      // Who is on the device: the same through an anonymous person's
+      // sign-in, new on identify to another person and on every reset, and
+      // read back after a kill as it was when the identity was written.
+      describe("the person key") {
+        it("is the same through a sign-in and new for another person or after a reset") {
+          let anonymous = identityService.getDistinctId()
+          let first = identityService.person(ifCurrent: anonymous)
+          expect(first).toNot(beNil())
+
+          identityService.setDistinctId("user123")
+          expect(identityService.person(ifCurrent: "user123")).to(equal(first))
+          expect(identityService.person(ifCurrent: anonymous)).to(beNil())
+
+          identityService.setDistinctId("user123")
+          expect(identityService.person(ifCurrent: "user123")).to(equal(first))
+
+          identityService.setDistinctId("user456")
+          let second = identityService.person(ifCurrent: "user456")
+          expect(second).toNot(beNil())
+          expect(second).toNot(equal(first))
+
+          identityService.reset(keepAnonymousId: true)
+          let third = identityService.person(ifCurrent: identityService.getDistinctId())
+          expect(third).toNot(beNil())
+          expect(third).toNot(equal(second))
+
+          identityService.reset(keepAnonymousId: true)
+          let fourth = identityService.person(ifCurrent: identityService.getDistinctId())
+          expect(fourth).toNot(beNil())
+          expect(fourth).toNot(equal(third))
+        }
+
+        it("is read back after a kill as the identity it was written with") {
+          identityService.setDistinctId("user123")
+          let hers = identityService.person(ifCurrent: "user123")
+          identityService.setDistinctId("user456")
+          let his = identityService.person(ifCurrent: "user456")
+
+          // The process dies here, before anything else hears of the change.
+          let relaunched = IdentityService(customStoragePath: testStoragePath)
+          expect(relaunched.getDistinctId()).to(equal("user456"))
+          expect(relaunched.person(ifCurrent: "user456")).to(equal(his))
+          expect(relaunched.person(ifCurrent: "user456")).toNot(equal(hers))
+        }
+      }
+
       describe("reset functionality") {
         beforeEach {
           // Set up identified user
