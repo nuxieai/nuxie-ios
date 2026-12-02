@@ -530,7 +530,7 @@ internal actor ProfileService: ProfileServiceProtocol {
         if let nuxExperiences, isCurrent(admission) {
             let profile = item.response.planeProfile
             if let base = URL(string: profile.delivery.assetBaseUrl) {
-                await nuxExperiences.profile(profile.nuxExperiences, assetBase: base,
+                await nuxExperiences.profile(profile.nuxExperiences, assetBase: base, person: item.distinctId,
                                              admission: admission.generation)
             } else {
                 LogWarning("Nux: the profile's asset base is not an address; its Nux Experiences are not run")

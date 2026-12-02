@@ -73,9 +73,9 @@ private final class Hearing: NuxExperienceRunner {
         await host.begin(services)
     }
 
-    func profile(_ publications: [NuxPublication], assetBase: URL, admission: UInt64) async {
+    func profile(_ publications: [NuxPublication], assetBase: URL, person: String, admission: UInt64) async {
         profiles.append(publications.map { String($0.plan.key.prefix { $0 != "/" }) })
-        await host.profile(publications, assetBase: assetBase, admission: admission)
+        await host.profile(publications, assetBase: assetBase, person: person, admission: admission)
     }
 
     func withdraw(admission: UInt64, reason: NuxWithdrawal) async {

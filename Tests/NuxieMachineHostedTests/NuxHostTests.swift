@@ -47,15 +47,21 @@ final class NuxHostTests: XCTestCase {
         return (host, presenting, publications)
     }
 
+    /// The event `opened`, at `at`, captured for `person`.
+    private func opened(at: Date = Date(), by person: String? = nil) -> NuxEvent {
+        NuxEvent(name: "opened", at: at, values: [:], person: person ?? her)
+    }
+
     private var files: NuxFiles { NuxFiles(directory: directory.appendingPathComponent("files"), session: .shared) }
 
     /// List the folders `names` as the profile's publications, and wait
     /// until each Experience is open: its plan and views on the device, and
     /// read.
-    private func list(_ names: [String], on host: NuxHost, admission: UInt64 = 1) async throws -> [NuxPublication] {
+    private func list(_ names: [String], on host: NuxHost, admission: UInt64 = 1,
+                      person: String = her) async throws -> [NuxPublication] {
         let bytes = try bytesFolder(names[0]).deletingLastPathComponent()
         let publications = try NuxFixture.publications(names, under: bytes)
-        await host.profile(publications, assetBase: bytes, admission: admission)
+        await host.profile(publications, assetBase: bytes, person: person, admission: admission)
         let files = files
         for publication in publications {
             for file in [publication.plan, publication.views] {
@@ -71,16 +77,46 @@ final class NuxHostTests: XCTestCase {
 
     func testAnEventFromBeforeTheExperienceOpenedStartsNothing() async throws {
         let (host, presenting, _) = try await begun(["two-starts-first"])
-        await host.offer(NuxEvent(name: "opened", at: .distantPast, values: [:]))
+        await host.offer(opened(at: .distantPast))
         try await Task.sleep(nanoseconds: 500_000_000)
         XCTAssertNil(presenting.presentedViewController)
     }
 
     func testAnEventNoListedExperienceStartsOnStartsNothing() async throws {
         let (host, presenting, _) = try await begun(["two-starts-first"])
-        await host.offer(NuxEvent(name: "onboarding_completed", at: Date(), values: [:]))
+        await host.offer(NuxEvent(name: "onboarding_completed", at: Date(), values: [:], person: her))
         try await Task.sleep(nanoseconds: 500_000_000)
         XCTAssertNil(presenting.presentedViewController)
+    }
+
+    /// An event captured for another person than the one whose profile is
+    /// listed starts nothing, as one that arrives after she has gone and
+    /// before her profile is withdrawn; hers does.
+    func testAnEventOfAnotherPersonStartsNothing() async throws {
+        let (host, presenting, _) = try await begun(["two-starts-first"])
+        await host.offer(opened(by: him))
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertNil(presenting.presentedViewController, "his event started her Experience")
+        await host.offer(opened())
+        try await waitUntil("her page is presented") { presenting.presentedViewController != nil }
+    }
+
+    /// What the device kept stays when the host begins, until a profile
+    /// says which publications to keep: a relaunch restores it. Once the
+    /// profile goes, it goes.
+    func testWhatTheDeviceKeptStaysUntilAProfileSays() async throws {
+        let bytes = try bytesFolder("two-starts-first").deletingLastPathComponent()
+        let publication = try XCTUnwrap(NuxFixture.publications(["two-starts-first"], under: bytes).first)
+        let kept = disk(of: publication)
+        try FileManager.default.createDirectory(at: kept.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("kept".utf8).write(to: kept)
+        let host = NuxHost(presentingFrom: { nil })
+        await host.begin(NuxExperienceServices(directory: directory, files: files, store: NoStore()))
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: kept.path), "the host's beginning let the disk go")
+
+        await host.withdraw(admission: 1, reason: .cleared)
+        try await waitUntil("the disk is gone") { !FileManager.default.fileExists(atPath: kept.path) }
     }
 
     /// Both start on `opened`. The first in the profile's order takes the
@@ -89,7 +125,7 @@ final class NuxHostTests: XCTestCase {
         for (order, style) in [(["two-starts-first", "two-starts-second"], UIModalPresentationStyle.pageSheet),
                                (["two-starts-second", "two-starts-first"], .fullScreen)] {
             let (host, presenting, _) = try await begun(order)
-            await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
+            await host.offer(opened())
             try await waitUntil("a page is presented") { presenting.presentedViewController != nil }
             try await Task.sleep(nanoseconds: 500_000_000)
             XCTAssertEqual(presenting.presentedViewController?.modalPresentationStyle, style, "\(order)")
@@ -106,7 +142,7 @@ final class NuxHostTests: XCTestCase {
         let (host, presenting, publications) = try await begun(["two-starts-first"])
         let plan = await files.place(try XCTUnwrap(publications.first).plan.sha256)
         await host.withdraw(admission: 2, reason: .personChanged)
-        await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
+        await host.offer(opened())
         try await waitUntil("the plan is gone") { !FileManager.default.fileExists(atPath: plan.path) }
         XCTAssertNil(presenting.presentedViewController)
     }
@@ -123,15 +159,15 @@ final class NuxHostTests: XCTestCase {
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         let built = try bytesFolder("two-starts-first")
         let publications = try NuxFixture.publications(["two-starts-first"], under: built.deletingLastPathComponent())
-        await host.profile(publications, assetBase: base, admission: 1)
+        await host.profile(publications, assetBase: base, person: her, admission: 1)
         try await Task.sleep(nanoseconds: 500_000_000)
 
         try FileManager.default.copyItem(at: built, to: base.appendingPathComponent("two-starts-first"))
-        await host.profile(publications, assetBase: base, admission: 1)
+        await host.profile(publications, assetBase: base, person: her, admission: 1)
         let plan = await files.place(try XCTUnwrap(publications.first).plan.sha256)
         try await waitUntil("the plan is on the device") { FileManager.default.fileExists(atPath: plan.path) }
         try await Task.sleep(nanoseconds: 200_000_000)
-        await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
+        await host.offer(opened())
         try await waitUntil("a page is presented") { presenting.presentedViewController != nil }
     }
 
@@ -148,15 +184,15 @@ final class NuxHostTests: XCTestCase {
         let plan = await files.place(try XCTUnwrap(publications.first).plan.sha256)
 
         await host.withdraw(admission: 2, reason: .personChanged)
-        await host.profile(publications, assetBase: bytes, admission: 1)
+        await host.profile(publications, assetBase: bytes, person: her, admission: 1)
         try await Task.sleep(nanoseconds: 500_000_000)
-        await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
+        await host.offer(opened())
         try await Task.sleep(nanoseconds: 500_000_000)
         XCTAssertNil(presenting.presentedViewController)
         XCTAssertFalse(FileManager.default.fileExists(atPath: plan.path), "a superseded profile's plan was fetched")
 
         _ = try await list(["two-starts-first"], on: host, admission: 2)
-        await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
+        await host.offer(opened())
         try await waitUntil("a page is presented") { presenting.presentedViewController != nil }
     }
 
@@ -165,18 +201,18 @@ final class NuxHostTests: XCTestCase {
     /// host afresh and its Experiences start again.
     func testEndTakesARecordsPageAwayAndALaterBeginRunsAfresh() async throws {
         let (host, presenting, _) = try await begun(["two-starts-first"])
-        await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
+        await host.offer(opened())
         try await waitUntil("a page is presented") { presenting.presentedViewController != nil }
 
         await host.end()
         try await waitUntil("the page is gone") { presenting.presentedViewController == nil }
-        await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
+        await host.offer(opened())
         try await Task.sleep(nanoseconds: 500_000_000)
         XCTAssertNil(presenting.presentedViewController, "an event started a record after the end")
 
         await host.begin(NuxExperienceServices(directory: directory, files: files, store: NoStore()))
         _ = try await list(["two-starts-first"], on: host)
-        await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
+        await host.offer(opened())
         try await waitUntil("a page is presented again") { presenting.presentedViewController != nil }
     }
 
@@ -189,7 +225,7 @@ final class NuxHostTests: XCTestCase {
     /// an entry with `within`, UNIV-7705.)
     func testWhenTheLocaleChangesTheStartingRecordRunsOnAndTheQueuedOneShowsNothing() async throws {
         let (host, presenting, _) = try await begun(["two-starts-first", "two-starts-second"])
-        await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
+        await host.offer(opened())
         await host.withdraw(admission: 2, reason: .locale)
         try await waitUntil("the first's sheet is presented") {
             presenting.presentedViewController?.modalPresentationStyle == .pageSheet
@@ -207,7 +243,7 @@ final class NuxHostTests: XCTestCase {
     /// even once the sheet goes.
     func testARecordIsToldWhetherTheScreenIsClearAsItIsAtItsTurn() async throws {
         let (host, presenting, publications) = try await begun(["two-starts-first", "two-starts-second"])
-        await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
+        await host.offer(opened())
         try await waitUntil("the first's sheet is presented") {
             presenting.presentedViewController?.modalPresentationStyle == .pageSheet
         }
@@ -223,11 +259,11 @@ final class NuxHostTests: XCTestCase {
     /// Experience starts again.
     func testARecordThatEndedLetsItsExperienceStartAgain() async throws {
         let (host, presenting, _) = try await begun(["two-starts-first"])
-        await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
+        await host.offer(opened())
         try await waitUntil("a page is presented") { presenting.presentedViewController != nil }
         try await close(presenting)
         try await waitUntil("the page is gone") { presenting.presentedViewController == nil }
-        await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
+        await host.offer(opened())
         try await waitUntil("a page is presented again") { presenting.presentedViewController != nil }
     }
 
@@ -235,7 +271,7 @@ final class NuxHostTests: XCTestCase {
     /// its Experience starts nothing new until it is over.
     func testARecordOfAReplacedPublicationRunsOnAndHoldsItsExperience() async throws {
         let (host, presenting, publications) = try await begun(["two-starts-first"])
-        await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
+        await host.offer(opened())
         try await waitUntil("a page is presented") { presenting.presentedViewController != nil }
         let sheet = try XCTUnwrap(presenting.presentedViewController)
 
@@ -244,16 +280,16 @@ final class NuxHostTests: XCTestCase {
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         let built = try bytesFolder("two-starts-first")
         try FileManager.default.copyItem(at: built, to: base.appendingPathComponent("two-starts-first"))
-        await host.profile(publications, assetBase: base, admission: 1)
+        await host.profile(publications, assetBase: base, person: her, admission: 1)
         try await Task.sleep(nanoseconds: 500_000_000)
-        await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
+        await host.offer(opened())
         try await Task.sleep(nanoseconds: 500_000_000)
         XCTAssertTrue(presenting.presentedViewController === sheet, "the leaving record's sheet went")
         XCTAssertNil(sheet.presentedViewController, "a second record of the Experience started")
 
         try await close(presenting)
         try await waitUntil("the sheet is gone") { presenting.presentedViewController == nil }
-        await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
+        await host.offer(opened())
         try await waitUntil("the new publication's record presents") { presenting.presentedViewController != nil }
     }
 
@@ -262,21 +298,21 @@ final class NuxHostTests: XCTestCase {
     /// Experience starts.
     func testWhenThePersonChangesHerRecordEndsAtOnceAndTheArrivingPersonsStarts() async throws {
         let (host, presenting, _) = try await begun(["two-starts-first"])
-        await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
+        await host.offer(opened())
         try await waitUntil("her page is presented") { presenting.presentedViewController != nil }
 
         await host.withdraw(admission: 2, reason: .personChanged)
         try await waitUntil("her page is gone") { presenting.presentedViewController == nil }
 
-        _ = try await list(["two-starts-first"], on: host, admission: 3)
-        await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
+        _ = try await list(["two-starts-first"], on: host, admission: 3, person: him)
+        await host.offer(opened(by: him))
         try await waitUntil("the arriving person's page is presented") { presenting.presentedViewController != nil }
     }
 
     /// Not ended: when the same person signs in, her record runs on.
     func testWhenTheSamePersonSignsInHerRecordRunsOn() async throws {
         let (host, presenting, _) = try await begun(["two-starts-first"])
-        await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
+        await host.offer(opened())
         try await waitUntil("her page is presented") { presenting.presentedViewController != nil }
         let sheet = try XCTUnwrap(presenting.presentedViewController)
 
@@ -293,7 +329,7 @@ final class NuxHostTests: XCTestCase {
     /// too, so the disk can be there before the end returns.)
     func testAnEndDuringAStartLeavesNothingRunning() async throws {
         let (host, presenting, publications) = try await begun(["two-starts-first"])
-        await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
+        await host.offer(opened())
         for _ in 0..<3 { await Task.yield() }
         await host.end()
         let kept = disk(of: try XCTUnwrap(publications.first))
@@ -308,7 +344,7 @@ final class NuxHostTests: XCTestCase {
     /// plan's.
     func testARecordWritesWhatItsDeviceKeeps() async throws {
         let (host, presenting, publications) = try await begun(["two-starts-first"])
-        await host.offer(NuxEvent(name: "opened", at: Date(), values: [:]))
+        await host.offer(opened())
         try await waitUntil("a page is presented") { presenting.presentedViewController != nil }
         let kept = disk(of: try XCTUnwrap(publications.first))
         try await waitUntil("the disk is written") { FileManager.default.fileExists(atPath: kept.path) }
@@ -343,6 +379,10 @@ final class NuxHostTests: XCTestCase {
         sheet.delegate?.presentationControllerDidAttemptToDismiss?(sheet)
     }
 }
+
+/// The person whose profile the host tests list, and another.
+private let her = "her"
+private let him = "him"
 
 /// The folder `bytes/<name>` the runtime host app bundles, as the machine
 /// suite's bundle does.
