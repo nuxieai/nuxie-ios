@@ -108,9 +108,28 @@ final class NuxFilesTests: XCTestCase {
         let store = files()
         let keptPlace = try await store.ensure(key: "k", sha256: hex(kept), sizeBytes: kept.count, base: source)
         let droppedPlace = try await store.ensure(key: "d", sha256: hex(dropped), sizeBytes: dropped.count, base: source)
-        await store.keep([hex(kept)])
+        let named = NuxKeptFiles()
+        named.name([hex(kept)])
+        await store.keep(named)
         XCTAssertTrue(FileManager.default.fileExists(atPath: keptPlace.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: droppedPlace.path))
+    }
+
+    /// A prune asked for before a file was named, and run after, leaves it:
+    /// it reads what is named as it runs. Here the prune is asked for while
+    /// nothing is named, and the file is fetched and named before it runs.
+    func testAPruneLeavesAFileNamedAfterItWasAskedFor() async throws {
+        let data = Data("a newly listed plan".utf8)
+        try put(data, at: "plan.bin")
+        let store = files()
+        let named = NuxKeptFiles()
+        // The prune is asked for now, with nothing named...
+        let prune = { await store.keep(named) }
+        // ...and before it runs a listing names the plan and fetches it.
+        named.name([hex(data)])
+        let place = try await store.ensure(key: "plan.bin", sha256: hex(data), sizeBytes: data.count, base: source)
+        await prune()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: place.path), "a prune removed a file named since")
     }
 
     /// Closing the files stops a fetch under way, whose request is stopped
