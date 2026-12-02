@@ -30,12 +30,11 @@ component Links
 
   view
     for e in stack(nav) key=e.id
-      match e.name
-        case home
-          Page(title="Home", code=query(e, "code"), close=close)  presentation=cover
-        case plans
-          Page(title="Plans", code=query(e, "code"), close=close)
-        case detail
-          Page(title=`Detail ${e.params.id}`, code=query(e, "code"), close=close)
-        case notfound
-          Page(title="Not found", code=query(e, "code"), close=close)
+      if e.name == "home"
+        Page(title="Home", code=query(e, "code"), close=close)  presentation=cover
+      if e.name == "plans"
+        Page(title="Plans", code=query(e, "code"), close=close)
+      if e.name == "detail"
+        Page(title=`Detail ${e.params.id}`, code=query(e, "code"), close=close)
+      if e.name == "notfound"
+        Page(title="Not found", code=query(e, "code"), close=close)

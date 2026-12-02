@@ -16,9 +16,9 @@ component Checkout
   state offered = false
   state joined = false
 
-  derive promo_label = (if applied == "" then "Have a promo code?" else `Code ${applied} applied`)
-  derive gift_label = (if recipient == "" then "Send as a gift" else `Gift for ${recipient}`)
-  derive invite_label = (if joined then "Joined your team" else "Join with a team invite")
+  derive promo_label = (applied == "" ? "Have a promo code?" : `Code ${applied} applied`)
+  derive gift_label = (recipient == "" ? "Send as a gift" : `Gift for ${recipient}`)
+  derive invite_label = (joined ? "Joined your team" : "Join with a team invite")
 
   on onboarding_completed
     open
@@ -78,12 +78,11 @@ component Checkout
 
   view
     for e in stack(nav) key=e.id
-      match e.name
-        case paywall
-          Paywall(email=email, promo_label=promo_label, gift_label=gift_label, invite_label=invite_label, change_email=rewrite_email, promo=to_promo, gift=to_gift, invite=to_invite)  presentation=cover
-        case promo
-          Promo(code=code, recode=recode, apply=apply_code, cancel=cancel_promo)  presentation=fade
-        case gift
-          Gift(recipient=recipient, rename=rename, done=back_one)  presentation=none
-        case team
-          Team(join=join_team, not_now=back_one)  presentation=fade
+      if e.name == "paywall"
+        Paywall(email=email, promo_label=promo_label, gift_label=gift_label, invite_label=invite_label, change_email=rewrite_email, promo=to_promo, gift=to_gift, invite=to_invite)  presentation=cover
+      if e.name == "promo"
+        Promo(code=code, recode=recode, apply=apply_code, cancel=cancel_promo)  presentation=fade
+      if e.name == "gift"
+        Gift(recipient=recipient, rename=rename, done=back_one)  presentation=none
+      if e.name == "team"
+        Team(join=join_team, not_now=back_one)  presentation=fade

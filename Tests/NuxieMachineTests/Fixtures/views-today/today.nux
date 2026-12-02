@@ -39,5 +39,5 @@ component Today
       text "Drawn for the first week of spring." class=Credit id="credit"
       row align-items=center gap=8 margin-top=24
         button class=Round press=like id="like"
-          symbol "heroicons:heart-solid" width=28 class=(if liked then HeartLiked else Heart) label="Like"
-        text (if liked then "You like this" else "Tap the heart to keep it") color=quiet font-size=0.88rem id="note"
+          symbol "heroicons:heart-solid" width=28 class=(liked ? HeartLiked : Heart) label="Like"
+        text (liked ? "You like this" : "Tap the heart to keep it") color=quiet font-size=0.88rem id="note"

@@ -36,21 +36,14 @@ component Stillwater
   mutation bought: Purchase  then purchased
 
   resource headline: Headline = assigned("headline")
-  derive headline_text =
-    match headline
-      calm -> "Ten quiet minutes,\nevery day."
-      sleep -> "Fall asleep\nin ten minutes."
+  derive headline_text = headline == calm ? "Ten quiet minutes,\nevery day." : "Fall asleep\nin ten minutes."
 
-  derive chosen =
-    match plan
-      annual -> annual_product
-      monthly -> monthly_product
-      annual_offer -> offer_product
+  derive chosen = plan == annual ? annual_product : plan == monthly ? monthly_product : offer_product
 
   derive yearly = Choice(plan=annual, name="Yearly", product=annual_product)
   derive monthly_choice = Choice(plan=monthly, name="Monthly", product=monthly_product)
   derive offer_choice = Choice(plan=annual_offer, name="Tonight only", product=offer_product)
-  derive offered = (if offer_live then [offer_choice, yearly, monthly_choice] else [yearly, monthly_choice])
+  derive offered = (offer_live ? [offer_choice, yearly, monthly_choice] : [yearly, monthly_choice])
 
   on onboarding_completed
     once(start)
@@ -150,12 +143,11 @@ component Stillwater
 
   view
     for e in stack(nav) key=e.id
-      match e.name
-        case paywall
-          Paywall(headline=headline_text, plans=offered, selected=plan, busy=pending(bought), failed=purchase_failed, select=choose, buy=buy, restore=restore_purchases, close=close)  presentation=sheet swipe="close"
-        case offer
-          Offer(product=offer_product, busy=pending(bought), buy=buy_offer, close=decline)  presentation=sheet swipe="close"
-        case thanks
-          Thanks(close=finish)  presentation=sheet swipe="close"
-        case done
-          Done(close=finish)
+      if e.name == "paywall"
+        Paywall(headline=headline_text, plans=offered, selected=plan, busy=pending(bought), failed=purchase_failed, select=choose, buy=buy, restore=restore_purchases, close=close)  presentation=sheet swipe="close"
+      if e.name == "offer"
+        Offer(product=offer_product, busy=pending(bought), buy=buy_offer, close=decline)  presentation=sheet swipe="close"
+      if e.name == "thanks"
+        Thanks(close=finish)  presentation=sheet swipe="close"
+      if e.name == "done"
+        Done(close=finish)

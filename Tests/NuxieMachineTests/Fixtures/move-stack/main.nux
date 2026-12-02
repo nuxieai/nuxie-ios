@@ -42,14 +42,13 @@ component Onboarding
 
   view
     for e in stack(nav) key=e.id
-      match e.name
-        case plans
-          Plans(next=to_checkout, redeem=redeem, questions=to_questions)  presentation=cover
-        case checkout
-          Checkout(start=start_trial, code=to_code, back=back_one)  presentation=move
-        case code
-          Code(apply=back_one, cancel=to_plans)  presentation=move
-        case confirmed
-          Confirmed(done=finish)  presentation=move
-        case questions
-          Questions(back=back_one)  presentation=move
+      if e.name == "plans"
+        Plans(next=to_checkout, redeem=redeem, questions=to_questions)  presentation=cover
+      if e.name == "checkout"
+        Checkout(start=start_trial, code=to_code, back=back_one)  presentation=move
+      if e.name == "code"
+        Code(apply=back_one, cancel=to_plans)  presentation=move
+      if e.name == "confirmed"
+        Confirmed(done=finish)  presentation=move
+      if e.name == "questions"
+        Questions(back=back_one)  presentation=move

@@ -60,14 +60,13 @@ component Pushes
 
   view
     for e in stack(nav) key=e.id
-      match e.name
-        case home
-          Home(forward=forward)
-        case step
-          Step(showing=showing, locked=locked, allow=allow, lock=lock, leave=leave, deeper=deeper, retreat=retreat)  swipe="back"
-        case stuck
-          Stuck(offer=offer, done=done)  swipe=none
-        case plans
-          Plans(enter=enter, close=close)  presentation=sheet swipe="close"
-        case detail
-          Detail(done=done)
+      if e.name == "home"
+        Home(forward=forward)
+      if e.name == "step"
+        Step(showing=showing, locked=locked, allow=allow, lock=lock, leave=leave, deeper=deeper, retreat=retreat)  swipe="back"
+      if e.name == "stuck"
+        Stuck(offer=offer, done=done)  swipe=none
+      if e.name == "plans"
+        Plans(enter=enter, close=close)  presentation=sheet swipe="close"
+      if e.name == "detail"
+        Detail(done=done)

@@ -69,16 +69,15 @@ component Onboarding
 
   view
     for e in stack(nav) key=e.id
-      match e.name
-        case welcome
-          Welcome(next=to_goal, plans=to_plans, quick=quick_start, look=quick_look)  presentation=cover
-        case goal
-          Goal(back=back_one, skip=to_note, swap=swap_to_focus)  presentation=fade
-        case note
-          Note(done=back_one, next=to_focus)  presentation=none
-        case focus
-          Focus(home=start_over)  presentation=fade
-        case plans
-          Plans(details=to_details, close=back_one)  presentation=sheet detent=fit-content swipe="close"
-        case details
-          Details(close=back_one)  presentation=fade
+      if e.name == "welcome"
+        Welcome(next=to_goal, plans=to_plans, quick=quick_start, look=quick_look)  presentation=cover
+      if e.name == "goal"
+        Goal(back=back_one, skip=to_note, swap=swap_to_focus)  presentation=fade
+      if e.name == "note"
+        Note(done=back_one, next=to_focus)  presentation=none
+      if e.name == "focus"
+        Focus(home=start_over)  presentation=fade
+      if e.name == "plans"
+        Plans(details=to_details, close=back_one)  presentation=sheet detent=fit-content swipe="close"
+      if e.name == "details"
+        Details(close=back_one)  presentation=fade

@@ -6,7 +6,7 @@
     "experience": "today",
     "version": 1
   },
-  "nuxieDevCommit": "be66f27b5b32",
+  "nuxieDevCommit": "a8dea192cc82",
   "files": {
     "assets/LICENSE-ROBOTO.txt": {
       "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
@@ -41,8 +41,8 @@
       "sizeBytes": 139
     },
     "today.nux": {
-      "sha256": "a1de829bb0d64d78c14a2f9e4dcd8edf5a5b792c8052caffc20f718e4d2ace23",
-      "sizeBytes": 1524
+      "sha256": "d3ac09d6fef9351645ed19abe5fe5502d0538e5248373fa9442e0d97b061d271",
+      "sizeBytes": 1506
     }
   }
 }
