@@ -145,8 +145,10 @@ package final class NuxHost: NuxExperienceRunner {
     private var endingAll = false
     /// The record that has the screen.
     private var onScreen: ObjectIdentifier?
+    /// The stored files the host names now, which a prune reads as it runs.
+    private let kept = NuxKeptFiles()
     /// The latest prune of the stored files. Each waits for the one before,
-    /// so the latest listing has the last word, and the end waits for it.
+    /// and the end waits for the last.
     private var pruning: Task<Void, Never>?
     private var settling = false
     private var settleAgain = false
@@ -472,9 +474,11 @@ package final class NuxHost: NuxExperienceRunner {
 
     /// Keep the stored files and the disk of every listed publication and
     /// every record's publication, and no other; or, until a profile has
-    /// been heard since the host began, every one. The files are pruned
-    /// after the prune before ([`pruning`]); a disk no record names has had
-    /// its fence closed, so no write of it lands after it goes.
+    /// been heard since the host began, every one. What is named is said
+    /// now, before any fetch it starts can finish, and a prune reads it as
+    /// it runs, so a prune asked for earlier never removes a file named
+    /// since. A disk no record names has had its fence closed, so no write
+    /// of it lands after it goes.
     private func keepStored(_ services: NuxExperienceServices) {
         if case .unheard = wanted { return }
         let named = listed + records.map(\.experience)
@@ -484,11 +488,13 @@ package final class NuxHost: NuxExperienceRunner {
             stored.insert(experience.publication.views.sha256)
             experience.publication.assets.forEach { stored.insert($0.sha256) }
         }
+        kept.name(stored)
         let files = services.files
+        let kept = kept
         let before = pruning
         pruning = Task {
             await before?.value
-            await files.keep(stored)
+            await files.keep(kept)
         }
         disk(services).keep(named.map { ($0.id, $0.publication.plan.sha256) })
     }

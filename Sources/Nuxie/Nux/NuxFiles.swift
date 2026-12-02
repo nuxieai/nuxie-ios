@@ -10,6 +10,29 @@ package enum NuxFileFault: Error, Equatable, Sendable {
     case unsupportedBase(String)
 }
 
+/// The SHA-256 of every stored file the runner still names, as it last
+/// said ([`NuxFiles.keep(_:)`] reads it when a prune runs).
+package final class NuxKeptFiles: @unchecked Sendable {
+    private let lock = NSLock()
+    private var named: Set<String> = []
+
+    package init() {}
+
+    /// What the runner names now.
+    package var hashes: Set<String> {
+        lock.lock()
+        defer { lock.unlock() }
+        return named
+    }
+
+    /// The runner names `hashes`, and no other.
+    package func name(_ hashes: Set<String>) {
+        lock.lock()
+        named = hashes
+        lock.unlock()
+    }
+}
+
 /// The stored files of the Nux Experiences on this device: a plan, its views
 /// and each picture and font, each named by the SHA-256 of its exact bytes.
 ///
@@ -86,13 +109,15 @@ package actor NuxFiles {
         for fetch in running { _ = await fetch.result }
     }
 
-    /// Remove every stored file whose SHA-256 is not in `kept`. A file still
-    /// being fetched is left: the one that asked for it keeps again once it
-    /// is in, if what named it is no longer listed.
-    package func keep(_ kept: Set<String>) {
+    /// Remove every stored file whose SHA-256 `kept` does not name as it
+    /// stands when this runs, not when it was asked for: a file named since
+    /// stays. A file still being fetched is left: the one that asked for it
+    /// keeps again once it is in, if what named it is no longer listed.
+    package func keep(_ kept: NuxKeptFiles) {
         let stored = directory.appendingPathComponent("sha256", isDirectory: true)
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: stored.path) else { return }
-        for name in names where !kept.contains(name) && fetching[name] == nil {
+        let named = kept.hashes
+        for name in names where !named.contains(name) && fetching[name] == nil {
             try? FileManager.default.removeItem(at: stored.appendingPathComponent(name))
         }
     }
