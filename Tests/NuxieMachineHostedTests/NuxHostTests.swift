@@ -142,7 +142,7 @@ final class NuxHostTests: XCTestCase {
     func testAWithdrawnProfileStartsNothingAndItsFilesGo() async throws {
         let (host, presenting, publications) = try await begun(["two-starts-first"])
         let plan = await files.place(try XCTUnwrap(publications.first).plan.sha256)
-        await host.withdraw(admission: 2, reason: .personChanged)
+        await host.withdraw(admission: 2, reason: .cleared)
         await host.offer(opened())
         try await waitUntil("the plan is gone") { !FileManager.default.fileExists(atPath: plan.path) }
         XCTAssertNil(presenting.presentedViewController)
@@ -313,21 +313,48 @@ final class NuxHostTests: XCTestCase {
         try await waitUntil("the new publication's record presents") { presenting.presentedViewController != nil }
     }
 
-    /// ended at once: when her profile is withdrawn as the person changes,
-    /// her record ends and its page goes, here one still coming up, and the
-    /// arriving person's same Experience starts.
+    /// ended at once: when identity says someone else is here, her record
+    /// ends and its page goes, and the arriving person's same Experience
+    /// starts once his profile is listed after the change's withdrawal.
     func testWhenThePersonChangesHerRecordEndsAtOnceAndTheArrivingPersonsStarts() async throws {
         let (host, presenting, _) = try await begun(["two-starts-first"])
         await host.offer(opened())
         try await waitUntil("her page is presented") { presenting.presentedViewController != nil }
 
-        await host.withdraw(admission: 2, reason: .personChanged)
+        host.personIs(him)
         try await waitUntil("her page is gone") { presenting.presentedViewController == nil }
 
-        host.personIs(him)
+        await host.withdraw(admission: 2, reason: .personChanged)
         _ = try await list(["two-starts-first"], on: host, admission: 3, person: him)
         await host.offer(opened(by: him))
         try await waitUntil("the arriving person's page is presented") { presenting.presentedViewController != nil }
+    }
+
+    /// `personIs` is the one owner of a change of person: the change's
+    /// withdrawal, heard after the arriving person's profile was admitted,
+    /// only moves the admission on. His listing stays, his record runs on,
+    /// and a profile from before the withdrawal changes nothing.
+    func testALatePersonChangeWithdrawalLeavesTheArrivingPersonsListingAndRecord() async throws {
+        let (host, presenting, publications) = try await begun(["two-starts-first"])
+        host.personIs(him)
+        _ = try await list(["two-starts-first"], on: host, admission: 2, person: him)
+        await host.offer(opened(by: him))
+        try await waitUntil("his page is presented") { presenting.presentedViewController != nil }
+        let sheet = try XCTUnwrap(presenting.presentedViewController)
+        let kept = disk(of: try XCTUnwrap(publications.first), for: him)
+        try await waitUntil("his disk is written") { FileManager.default.fileExists(atPath: kept.path) }
+
+        await host.withdraw(admission: 3, reason: .personChanged)
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertTrue(presenting.presentedViewController === sheet, "the withdrawal ended his record")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: kept.path), "the withdrawal let his disk go")
+        let plan = await files.place(try XCTUnwrap(publications.first).plan.sha256)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: plan.path), "the withdrawal let his listing go")
+
+        await host.profile(publications, assetBase: try bytesFolder("two-starts-first").deletingLastPathComponent(),
+                           person: him, admission: 2)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertTrue(presenting.presentedViewController === sheet, "a superseded profile changed his record")
     }
 
     /// Not ended: when the same person signs in, her record runs on, and

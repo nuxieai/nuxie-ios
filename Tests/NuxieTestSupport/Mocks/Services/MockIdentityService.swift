@@ -16,6 +16,9 @@ public final class MockIdentityService: IdentityServiceProtocol, @unchecked Send
     private var _userProperties: [String: Any] = [:]
     private var _isUserIdentified = true
     private var _identityFenceGeneration: UInt64 = 0
+    /// How many resets there have been: each makes a new person, even one
+    /// that keeps the anonymous ID.
+    private var _resets: UInt64 = 0
     private var _distinctIdAfterNextFencedWork: String?
     private var _shouldSuspendNextDistinctIdRead = false
     private var _distinctIdReadsBeforeSuspendingAfterSnapshot: Int?
@@ -127,6 +130,7 @@ public final class MockIdentityService: IdentityServiceProtocol, @unchecked Send
                 _distinctId = _anonymousId
                 _userProperties.removeAll()
                 _isUserIdentified = false
+                _resets &+= 1
                 if wasIdentified || _distinctId != previousDistinctId {
                     _identityFenceGeneration &+= 1
                 }
@@ -158,6 +162,7 @@ public final class MockIdentityService: IdentityServiceProtocol, @unchecked Send
                     _distinctId = _anonymousId
                     _userProperties.removeAll()
                     _isUserIdentified = false
+                    _resets &+= 1
                     if wasIdentified || _distinctId != previousDistinctId {
                         _identityFenceGeneration &+= 1
                     }
@@ -189,13 +194,22 @@ public final class MockIdentityService: IdentityServiceProtocol, @unchecked Send
         // No-op for tests
     }
 
-    /// The person of the current distinct ID: [`personKey(of:)`].
+    /// The person of the current distinct ID: [`personKey(of:)`], moved on
+    /// by each reset.
     public func person(ifCurrent distinctId: String) -> UInt64? {
-        lock.withLock { _distinctId == distinctId ? Self.personKey(of: distinctId) : nil }
+        lock.withLock { _distinctId == distinctId ? personLocked() : nil }
     }
 
-    /// The mock's person key for `distinctId`: its FNV-1a hash, so each
-    /// distinct ID is its own person.
+    public func distinctIdAndPerson() -> (distinctId: String, person: UInt64?) {
+        lock.withLock { (_distinctId, personLocked()) }
+    }
+
+    private func personLocked() -> UInt64 {
+        Self.personKey(of: _distinctId) &+ _resets
+    }
+
+    /// The mock's person key for `distinctId` before any reset: its FNV-1a
+    /// hash, so each distinct ID is its own person.
     public static func personKey(of distinctId: String) -> UInt64 {
         distinctId.utf8.reduce(0xcbf2_9ce4_8422_2325 as UInt64) { ($0 ^ UInt64($1)) &* 0x0000_0100_0000_01b3 }
     }

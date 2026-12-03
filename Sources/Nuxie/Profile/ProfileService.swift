@@ -176,6 +176,9 @@ internal actor ProfileService: ProfileServiceProtocol {
         let distinctId: String
         let generation: UInt64
         let locale: String
+        /// The person on this device the admission is for, read as it
+        /// begins, or nil when `distinctId` was not current then.
+        let person: UInt64?
     }
 
     private var requestRevision: UInt64 = 0
@@ -539,11 +542,10 @@ internal actor ProfileService: ProfileServiceProtocol {
     /// not be fetched is fetched again when it is listed again.
     private func handNuxExperiences(_ item: CachedProfile, admission: Admission) async {
         guard nuxExperiences != nil, isCurrent(admission) else { return }
-        // Who she is on this device, while the profile's distinct ID is
-        // still the current one. Once identity has moved on to another
-        // distinct ID, the profile is not handed in: the transition that
-        // follows withdraws it.
-        guard let person = identity.person(ifCurrent: item.distinctId) else { return }
+        // Whom the admission is for on this device, read as it began. A
+        // reset or identify since then makes someone else the person here,
+        // and the runner ignores a profile of anyone else.
+        guard let person = admission.person else { return }
         let profile = item.response.planeProfile
         guard let base = URL(string: profile.delivery.assetBaseUrl) else {
             LogWarning("Nux: the profile's asset base is not an address; its Nux Experiences are not run")
@@ -705,7 +707,8 @@ internal actor ProfileService: ProfileServiceProtocol {
         return .init(
             distinctId: distinctId,
             generation: admissionGeneration.claim(),
-            locale: effectiveLocale
+            locale: effectiveLocale,
+            person: identity.person(ifCurrent: distinctId)
         )
     }
 

@@ -69,6 +69,10 @@ protocol IdentityServiceProtocol: Sendable {
   /// another person and on reset. It never leaves the device.
   func person(ifCurrent distinctId: String) -> UInt64?
 
+  /// The current distinct ID and the person on this device, read together:
+  /// no identify or reset falls between the two.
+  func distinctIdAndPerson() -> (distinctId: String, person: UInt64?)
+
   // MARK: - User Properties
 
   /// Get current user properties
@@ -194,6 +198,10 @@ final class IdentityService: IdentityServiceProtocol, @unchecked Sendable {
 
   public func person(ifCurrent distinctId: String) -> UInt64? {
     queue.sync { getDistinctIdLocked() == distinctId ? person : nil }
+  }
+
+  public func distinctIdAndPerson() -> (distinctId: String, person: UInt64?) {
+    queue.sync { (getDistinctIdLocked(), person) }
   }
 
   /// A new person key, never the one before.

@@ -36,16 +36,18 @@ import UIKit
 /// - **Whose it is.** Identity tells the host who is on the device as it
 ///   changes, before anything else hears of it ([`personIs(_:)`]). Every
 ///   record, every disk, the listing and every event carry the key of the
-///   person they belong to. When someone else is here, every record of
-///   anyone else ends at once, as after a kill: its pages go, its session
-///   is let go with no ending reported, and its disk goes. Her listing goes
-///   with it, its fetches stopped, as if her profile were withdrawn. A disk
-///   kept for anyone else is never read and goes, at launch too. A profile
-///   or an event of anyone else starts nothing. Stored files are named by
-///   the hash of their bytes and are nobody's: they stay while a listing
-///   names them.
-/// - **When the profile goes.** When the person changes or the profiles are
-///   cleared, every record ends at once. When the same person's profile
+///   person they belong to, read once, where that work began. When someone
+///   else is here, every record of anyone else ends at once, as after a
+///   kill: its pages go, its session is let go with no ending reported, and
+///   its disk goes. Her listing goes with it, its fetches stopped, as if her
+///   profile were withdrawn. A disk kept for anyone else is never read and
+///   goes, at launch too. A profile or an event of anyone else starts
+///   nothing. Stored files are named by the hash of their bytes and are
+///   nobody's: they stay while a listing names them. `personIs` is the one
+///   owner of a change of person: the withdrawal the change makes later
+///   only moves the admission on.
+/// - **When the profile goes.** When the profiles are cleared, every record
+///   ends at once. When the same person's profile
 ///   goes (her locale changed, she signed in, or her cached profile was
 ///   refused), or a profile lists a new publication of an Experience, a
 ///   record already started runs on until it is over.
@@ -238,7 +240,12 @@ package final class NuxHost: NuxExperienceRunner {
     package func withdraw(admission: UInt64, reason: NuxWithdrawal) async {
         guard heard(admission) else { return }
         switch reason {
-        case .personChanged, .cleared:
+        case .personChanged:
+            // `personIs` let go of her as identity changed, before this
+            // withdrawal was made: it only moves the admission on. A
+            // profile of whoever is here now, admitted since, stays listed.
+            return
+        case .cleared:
             // Nothing of hers runs on for the person who arrives, and
             // nothing she kept stays.
             wanted = .withdrawn

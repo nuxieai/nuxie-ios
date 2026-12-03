@@ -62,6 +62,8 @@ private struct TrackPayload: @unchecked Sendable {
   let routeToSubscribers: Bool
   /// Subscriber-specific authority captured synchronously at `track`.
   let subscriberAdmissions: [UInt64: UInt64]
+  /// Whom and when `track` captured it for, when it read the distinct ID.
+  let capture: EventCapture?
 }
 
 private enum CaptureCommand: Sendable {
@@ -120,6 +122,20 @@ typealias CommittedEventAdmissionProvider = @Sendable () -> UInt64?
 typealias AdmittedCommittedEventHandler =
   @Sendable (NuxieEvent, UInt64?) async -> Void
 typealias AcknowledgingCommittedEventHandler = @Sendable (NuxieEvent, UInt64?) async -> Bool
+/// A committed-event subscriber callback that hears, beside each event,
+/// whom and when `track` captured it for, or nil for an event captured
+/// any other way.
+typealias CapturedEventHandler = @Sendable (NuxieEvent, EventCapture?) async -> Void
+
+/// Who an event was captured for and when: the person on this device, read
+/// in one identity call with the distinct ID the event carries, and the
+/// time `track` was called. It stays on the device. It is not in the event,
+/// its properties, or anything sent; only the local route record that
+/// carries a committed event to its subscribers keeps it.
+struct EventCapture: Codable, Sendable, Equatable {
+  let person: UInt64
+  let at: Date
+}
 typealias ForwardingEventHandler = @Sendable (DurableForwardingEvent) async -> Void
 
 /// Reserves a committed subscriber's stable identifier before asynchronous
@@ -134,17 +150,20 @@ private struct RoutedCommittedEvent: Sendable {
   let subscriberAdmissions: [UInt64: UInt64]
   let stableRouteEventId: String?
   let hasDurableAdmission: Bool
+  let capture: EventCapture?
 
   init(
     event: NuxieEvent,
     subscriberAdmissions: [UInt64: UInt64],
     stableRouteEventId: String? = nil,
-    hasDurableAdmission: Bool = false
+    hasDurableAdmission: Bool = false,
+    capture: EventCapture? = nil
   ) {
     self.event = event
     self.subscriberAdmissions = subscriberAdmissions
     self.stableRouteEventId = stableRouteEventId
     self.hasDurableAdmission = hasDurableAdmission
+    self.capture = capture
   }
 }
 
@@ -363,6 +382,13 @@ protocol EventLogProtocol:
     where filter: (@Sendable (NuxieEvent) -> Bool)?,
     handler: @escaping CommittedEventHandler
   ) async
+
+  /// Subscribe to committed events with whom and when `track` captured each
+  /// for ([`EventCapture`]): read where the event began, in the same
+  /// identity call as its distinct ID. An event tracked for a distinct ID
+  /// named by the caller, or captured any other way, comes with none.
+  /// Registered before `configure`, it hears every committed event.
+  func subscribeCaptured(_ handler: @escaping CapturedEventHandler) async
 
   /// Capture subscriber-specific execution authority at the synchronous event
   /// boundary, then deliver it alongside the committed event. A missing value
@@ -610,7 +636,7 @@ actor EventLog: EventLogProtocol {
   private struct Subscriber {
     let identifier: UInt64
     let filter: (@Sendable (NuxieEvent) -> Bool)?
-    let handler: AcknowledgingCommittedEventHandler
+    let handler: @Sendable (NuxieEvent, UInt64?, EventCapture?) async -> Bool
   }
   private var subscribers: [Subscriber] = []
   private struct FailedCommittedRoute {
@@ -819,7 +845,16 @@ actor EventLog: EventLogProtocol {
     subscribers.append(Subscriber(
       identifier: identifier,
       filter: filter,
-      handler: { event, _ in await handler(event); return true }
+      handler: { event, _, _ in await handler(event); return true }
+    ))
+  }
+
+  func subscribeCaptured(_ handler: @escaping CapturedEventHandler) {
+    let identifier = committedAdmissionRegistry.register(provider: nil)
+    subscribers.append(Subscriber(
+      identifier: identifier,
+      filter: nil,
+      handler: { event, _, capture in await handler(event, capture); return true }
     ))
   }
 
@@ -841,7 +876,7 @@ actor EventLog: EventLogProtocol {
     subscribers.append(Subscriber(
       identifier: reservation.subscriberIdentifier,
       filter: filter,
-      handler: { event, admission in await handler(event, admission); return true }
+      handler: { event, admission, _ in await handler(event, admission); return true }
     ))
   }
 
@@ -861,7 +896,11 @@ actor EventLog: EventLogProtocol {
     reservation: CommittedEventAdmissionReservation,
     handler: @escaping AcknowledgingCommittedEventHandler
   ) {
-    subscribers.append(Subscriber(identifier: reservation.subscriberIdentifier, filter: nil, handler: handler))
+    subscribers.append(Subscriber(
+      identifier: reservation.subscriberIdentifier,
+      filter: nil,
+      handler: { event, admission, _ in await handler(event, admission) }
+    ))
   }
 
   public func subscribeForwarding(
@@ -912,7 +951,7 @@ actor EventLog: EventLogProtocol {
       properties: properties,
       userProperties: userProperties,
       userPropertiesSetOnce: userPropertiesSetOnce,
-      distinctIdOverride: identityService.getDistinctId(),
+      here: capturedHere(),
       eventId: nil
     )
   }
@@ -929,7 +968,7 @@ actor EventLog: EventLogProtocol {
       properties: properties,
       userProperties: userProperties,
       userPropertiesSetOnce: userPropertiesSetOnce,
-      distinctIdOverride: identityService.getDistinctId(),
+      here: capturedHere(),
       eventId: eventId
     )
   }
@@ -946,17 +985,26 @@ actor EventLog: EventLogProtocol {
       properties: properties,
       userProperties: userProperties,
       userPropertiesSetOnce: userPropertiesSetOnce,
-      distinctIdOverride: distinctIdOverride,
+      here: (distinctIdOverride, nil),
       eventId: nil
     )
   }
 
+  /// The current distinct ID, and whom and when this capture is for, read
+  /// in one identity call as `track` is called.
+  private nonisolated func capturedHere() -> (distinctId: String, capture: EventCapture?) {
+    let here = identityService.distinctIdAndPerson()
+    return (here.distinctId, here.person.map { EventCapture(person: $0, at: dateProvider.now()) })
+  }
+
+  /// `here` is the distinct ID the event is captured under, and whom and
+  /// when `track` captured it for: none for a distinct ID the caller named.
   private nonisolated func track(
     _ event: String,
     properties: [String: Any]?,
     userProperties: [String: Any]?,
     userPropertiesSetOnce: [String: Any]?,
-    distinctIdOverride: String,
+    here: (distinctId: String, capture: EventCapture?),
     eventId: String?
   ) {
     guard !closeFlag.isClosed else { return }
@@ -975,10 +1023,11 @@ actor EventLog: EventLogProtocol {
       eventId: eventId,
       name: event,
       properties: custom,
-      forcedDistinctId: distinctIdOverride,
+      forcedDistinctId: here.distinctId,
       activityIdentity: captureActivityIdentity(),
       routeToSubscribers: true,
-      subscriberAdmissions: committedAdmissionRegistry.capture()
+      subscriberAdmissions: committedAdmissionRegistry.capture(),
+      capture: here.capture
     )
 
     captureContinuation.yield(.track(payload))
@@ -997,7 +1046,8 @@ actor EventLog: EventLogProtocol {
       forcedDistinctId: distinctIdOverride,
       activityIdentity: captureActivityIdentity(),
       routeToSubscribers: false,
-      subscriberAdmissions: [:]
+      subscriberAdmissions: [:],
+      capture: nil
     )))
   }
 
@@ -1398,6 +1448,7 @@ actor EventLog: EventLogProtocol {
         finalEvent,
         routeToSubscribers: payload.routeToSubscribers,
         subscriberAdmissions: payload.subscriberAdmissions,
+        capture: payload.capture,
         activityIdentity: payload.activityIdentity
       )
 
@@ -1540,10 +1591,10 @@ actor EventLog: EventLogProtocol {
   }
 
   private func committedRouteAdmission(
-    _ subscribers: [UInt64: UInt64], stableEventId: String? = nil
+    _ subscribers: [UInt64: UInt64], stableEventId: String? = nil, capture: EventCapture? = nil
   ) -> CommittedRouteAdmission {
     .init(sessionId: committedRouteSessionId, subscribers: subscribers,
-      stableRouteEventId: stableEventId)
+      stableRouteEventId: stableEventId, capture: capture)
   }
 
   private func checkpointCommittedRoute(_ routed: RoutedCommittedEvent, nextSubscriber: Int) async {
@@ -1635,7 +1686,8 @@ actor EventLog: EventLogProtocol {
             properties: stored.getPropertiesDict(), timestamp: stored.timestamp, journeyOrigin: stored.journeyOrigin),
           subscriberAdmissions: pending.admission.subscribers,
           stableRouteEventId: pending.admission.stableRouteEventId,
-          hasDurableAdmission: true
+          hasDurableAdmission: true,
+          capture: pending.admission.capture
         )
         if let eventId = routed.stableRouteEventId { activeStableRouteIds.insert(eventId) }
         guard await deliverCommittedRoute(.init(event: routed, subscriber: pending.nextSubscriber,
@@ -1650,7 +1702,8 @@ actor EventLog: EventLogProtocol {
   private func firstFailedSubscriber(_ routed: RoutedCommittedEvent, startingAt: Int) async -> Int? {
     for (index, subscriber) in subscribers.enumerated().dropFirst(startingAt) {
       if let filter = subscriber.filter, !filter(routed.event) { continue }
-      guard await subscriber.handler(routed.event, routed.subscriberAdmissions[subscriber.identifier]) else {
+      guard await subscriber.handler(routed.event, routed.subscriberAdmissions[subscriber.identifier],
+                                     routed.capture) else {
         return index
       }
     }
@@ -1721,7 +1774,8 @@ actor EventLog: EventLogProtocol {
     origin: StoredEventOrigin = .device,
     stageForDelivery: Bool = false,
     routeToSubscribers: Bool = false,
-    subscriberAdmissions: [UInt64: UInt64] = [:]
+    subscriberAdmissions: [UInt64: UInt64] = [:],
+    capture: EventCapture? = nil
   ) async throws -> Bool {
     let admission = forwardingAdmission(receivedAt: receivedAt, activityIdentity: activityIdentity)
     let commit = try await store.insert(
@@ -1730,7 +1784,7 @@ actor EventLog: EventLogProtocol {
       origin: origin,
       assigningCommitSequence: true,
       acceptedAt: receivedAt,
-      routeAdmission: routeToSubscribers ? committedRouteAdmission(subscriberAdmissions) : nil
+      routeAdmission: routeToSubscribers ? committedRouteAdmission(subscriberAdmissions, capture: capture) : nil
     )
     guard let commitSequence = commit.commitSequence else {
       throw EventStorageError.insertFailed(NSError(
@@ -1750,7 +1804,8 @@ actor EventLog: EventLogProtocol {
     resolveRoute(
       commitSequence,
       event: commit.newlyDurable && routeToSubscribers ? event : nil,
-      subscriberAdmissions: subscriberAdmissions
+      subscriberAdmissions: subscriberAdmissions,
+      capture: capture
     )
     return commit.newlyDurable
   }
@@ -1801,7 +1856,8 @@ actor EventLog: EventLogProtocol {
     _ commitSequence: UInt64,
     event: NuxieEvent?,
     subscriberAdmissions: [UInt64: UInt64] = [:],
-    stableRouteEventId: String? = nil
+    stableRouteEventId: String? = nil,
+    capture: EventCapture? = nil
   ) {
     // One ordinary capture can route from its freshly committed record even
     // when history queries are temporarily unavailable. Stable replays always
@@ -1809,7 +1865,7 @@ actor EventLog: EventLogProtocol {
     if let event, stableRouteEventId == nil, !hasFailedCommittedRoutes,
        prefetchedCommittedRoute == nil || commitSequence < prefetchedCommittedRoute!.sequence {
       prefetchedCommittedRoute = (commitSequence, RoutedCommittedEvent(event: event,
-        subscriberAdmissions: subscriberAdmissions, hasDurableAdmission: true))
+        subscriberAdmissions: subscriberAdmissions, hasDurableAdmission: true, capture: capture))
     }
     routeContinuation.yield(.resolved(
       sequence: commitSequence,
@@ -1824,6 +1880,7 @@ actor EventLog: EventLogProtocol {
     _ event: NuxieEvent,
     routeToSubscribers: Bool,
     subscriberAdmissions: [UInt64: UInt64],
+    capture: EventCapture?,
     activityIdentity: @escaping @Sendable (String) -> Bool
   ) async {
     extractUserProperties(from: event)
@@ -1836,7 +1893,8 @@ actor EventLog: EventLogProtocol {
         activityIdentity: activityIdentity,
         stageForDelivery: true,
         routeToSubscribers: routeToSubscribers,
-        subscriberAdmissions: subscriberAdmissions
+        subscriberAdmissions: subscriberAdmissions,
+        capture: capture
       )
       wasPersisted = true
       try await performCleanupIfNeeded()
@@ -1853,7 +1911,8 @@ actor EventLog: EventLogProtocol {
     if routeToSubscribers, !wasPersisted {
       routeContinuation.yield(.undurable(RoutedCommittedEvent(
         event: event,
-        subscriberAdmissions: subscriberAdmissions
+        subscriberAdmissions: subscriberAdmissions,
+        capture: capture
       )))
     }
   }
