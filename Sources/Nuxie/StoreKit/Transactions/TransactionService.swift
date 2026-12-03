@@ -621,12 +621,12 @@ actor TransactionService {
                     purpose: .purchase(storeProductId: checkoutProduct.storeProductId)
                 )
             }
-            await publishCommerceOutcome(
-                SystemEventNames.purchaseFailed,
-                properties: Self.purchaseFailedProperties(
+            await publishPurchaseFailed(
+                Self.purchaseFailedProperties(
                     product, testStore: usesTestStore, reason: "already_owned"
                 ),
-                correlation: outcomeCorrelation
+                correlation: outcomeCorrelation,
+                initiatingDistinctId: initiatingDistinctId
             )
             return PurchaseSyncResult()
 
@@ -634,12 +634,12 @@ actor TransactionService {
             removeCheckoutBinding(checkoutBindingId)
             let error = StoreKitError.subscriptionChangeRequired(product.storeProductId)
             LogInfo("TransactionService: Subscription change required for product: \(product.productId)")
-            await publishCommerceOutcome(
-                SystemEventNames.purchaseFailed,
-                properties: Self.purchaseFailedProperties(
+            await publishPurchaseFailed(
+                Self.purchaseFailedProperties(
                     product, testStore: usesTestStore, reason: "subscription_change_required"
                 ),
-                correlation: outcomeCorrelation
+                correlation: outcomeCorrelation,
+                initiatingDistinctId: initiatingDistinctId
             )
             throw error
 
@@ -654,13 +654,12 @@ actor TransactionService {
                 await productService.invalidate([product.storeProductId])
             }
             LogError("TransactionService: Purchase failed for product: \(product.productId), error: \(error)")
-            // Track failed purchase event
-            await publishCommerceOutcome(
-                SystemEventNames.purchaseFailed,
-                properties: Self.purchaseFailedProperties(
+            await publishPurchaseFailed(
+                Self.purchaseFailedProperties(
                     product, testStore: usesTestStore, error: error.localizedDescription
                 ),
-                correlation: outcomeCorrelation
+                correlation: outcomeCorrelation,
+                initiatingDistinctId: initiatingDistinctId
             )
             throw StoreKitError.purchaseFailed(error)
             
@@ -1142,6 +1141,28 @@ actor TransactionService {
         properties["reason"] = reason
         properties["error"] = error
         return properties
+    }
+
+    /// `$purchase_failed` for a checkout `initiatingDistinctId` began. One a
+    /// Journey's `correlation` names is captured for its customer. An
+    /// uncorrelated one is tracked for whoever is active, so it is emitted
+    /// only while that is still the customer who began checkout, as a
+    /// restore's failure is: after identify or reset it is dropped rather
+    /// than recorded for someone else.
+    private func publishPurchaseFailed(
+        _ properties: [String: Any],
+        correlation: CommerceOutcomeCorrelation?,
+        initiatingDistinctId: String
+    ) async {
+        guard correlation != nil || isActiveCustomer(initiatingDistinctId) else {
+            LogInfo("TransactionService: $purchase_failed not tracked: the customer who began checkout is no longer active")
+            return
+        }
+        await publishCommerceOutcome(
+            SystemEventNames.purchaseFailed,
+            properties: properties,
+            correlation: correlation
+        )
     }
 
     private func publishCommerceOutcome(
