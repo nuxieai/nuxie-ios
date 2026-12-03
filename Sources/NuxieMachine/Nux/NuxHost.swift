@@ -31,6 +31,18 @@ import UIKit
 ///   clear, as they are when the start runs, and starts it in a presenter
 ///   of its own. After every call that delivers something the session's
 ///   disk is written again, until the record ends or is let go.
+/// - **Tracks.** A `track` a record's client made is an event in the SDK's
+///   own queue ([`NuxTracks`], [`NuxTrackService`]), captured with an id
+///   its parts give ([`NuxTrackID`]) and the moment it was made. The host
+///   reads the tracks a session lists only from a disk that holds them:
+///   after each delivery whose disk was written, and from the disk kept
+///   for the listed person as each Experience opens. A kill before the disk
+///   write loses the track from the disk and the queue alike; a kill after
+///   it loses nothing, as the next launch opens the Experience, reads the
+///   disk and captures the same track under the same id. The capture runs after the delivery, outside the record's
+///   turn, and is routed as `Nuxie.track` is: it comes back as an offered
+///   event ([`offer(_:)`]) like any other, so a record whose Experience
+///   starts on that event, once over, starts again.
 /// - **Over.** A record or a listing leaves the host only once everything
 ///   it started is done, so nothing it started outlives it. A record is
 ///   over once its start has returned, its page is down and no file its
@@ -217,6 +229,8 @@ package final class NuxHost: NuxExperienceRunner {
     private var monitor: NWPathMonitor?
     private var online: Bool?
     private var timeZoneObserver: NSObjectProtocol?
+    /// Where the records' tracks go while the host is begun.
+    private var tracks: NuxTracks?
     private let logger = Logger(subsystem: "io.nuxie.sdk", category: "NuxHost")
 
     /// A host whose pages are presented from what `presentingFrom` gives
@@ -231,6 +245,7 @@ package final class NuxHost: NuxExperienceRunner {
     package func begin(_ services: NuxExperienceServices) async {
         guard self.services == nil else { return }
         self.services = services
+        tracks = NuxTracks(service: services.tracks, install: services.install)
         timeZoneObserver = NotificationCenter.default.addObserver(
             forName: NSNotification.Name.NSSystemTimeZoneDidChange, object: nil, queue: .main
         ) { [weak self] _ in
@@ -325,6 +340,10 @@ package final class NuxHost: NuxExperienceRunner {
         settle()
         for record in records { await record.ending.wait() }
         for listing in listed { await listing.ending.wait() }
+        // Every capture handed is made or has failed: nothing calls the
+        // track service after the end.
+        await tracks?.drain()
+        tracks = nil
         // None of them keeps the files again once the services are gone,
         // so this prune is the last.
         await pruning?.value
@@ -501,6 +520,11 @@ package final class NuxHost: NuxExperienceRunner {
         }
         let logger = logger
         let fence = record.disk
+        let tracks = tracks
+        let person = record.person
+        let tracked: @Sendable ([NuxieMachineTrack]) -> Void = { listed in
+            tracks?.hand(listed, experience: id, person: person)
+        }
         record.start = Task { [weak self] in
             // The world as it is when the start runs, not when the record
             // was queued: the session is opened in the same turn.
@@ -525,11 +549,13 @@ package final class NuxHost: NuxExperienceRunner {
                     fence.ifOpen {
                         do {
                             try disk.write(kept, as: place)
+                            return true
                         } catch {
                             logger.error("nux.disk \(id, privacy: .public) not written: \(String(describing: error), privacy: .public)")
+                            return false
                         }
                     }
-                }, onReport: onReport)
+                }, tracked: tracked, onReport: onReport)
                 return (edge, try NuxieMachineSession(plan: opened.plan, views: opened.views))
             }
             record.startReturned = true
@@ -736,12 +762,32 @@ package final class NuxHost: NuxExperienceRunner {
             let starts = try session.starts().filter { $0.place == .client }.map(\.event)
             experience.opened = (plan, views, Date(), Set(starts))
             logger.info("nux.open \(experience.id, privacy: .public) starts on \(starts, privacy: .public)")
+            handKeptTracks(of: experience, in: session)
         } catch {
             logger.error("""
                 nux.open \(experience.id, privacy: .public) refused: \(String(describing: error), privacy: .public)
                 """)
         }
         settle()
+    }
+
+    /// What the device kept for the listed person on `experience` may hold
+    /// tracks a kill stopped before they were captured: they go now, under
+    /// the same ids, whether or not the Experience starts again. Those
+    /// already captured are kept once by the queue.
+    private func handKeptTracks(of experience: Listed, in session: NuxieMachineSession) {
+        guard case .listed(_, _, let person) = wanted, let services, let tracks else { return }
+        let place = NuxDisk.Kept(person: person, experience: experience.id, plan: experience.publication.plan.sha256)
+        guard let kept = disk(services).read(place) else { return }
+        do {
+            try session.restore(kept)
+            tracks.hand(try session.tracks(), experience: experience.id, person: person)
+        } catch {
+            logger.error("""
+                nux.tracks \(experience.id, privacy: .public) not read from its disk: \
+                \(String(describing: error), privacy: .public)
+                """)
+        }
     }
 
     // MARK: The world
@@ -824,10 +870,11 @@ private final class NuxDiskFence: @unchecked Sendable {
     private let lock = NSLock()
     private var open = true
 
-    func ifOpen(_ write: () -> Void) {
+    /// `write`'s answer, or false once closed, when it does not run.
+    func ifOpen(_ write: () -> Bool) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        if open { write() }
+        return open ? write() : false
     }
 
     func close() {

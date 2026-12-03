@@ -78,16 +78,18 @@ extension NuxieMachineSession {
 extension NuxieMachineEdge {
     /// Compile the plan, with the rows of its folder's other files, into a
     /// session in the stand-in world, and make an edge over it
-    /// ([`init(session:store:bytes:keepDisk:onReport:)`]). A refusal throws
-    /// the compiler's text.
+    /// ([`init(session:store:bytes:keepDisk:tracked:onReport:)`]). A
+    /// refusal throws the compiler's text.
     package init(
         plan: NuxieMachinePlanSource,
         store: any NuxieMachineStore,
         bytes: any NuxieMachineByteSource,
+        keepDisk: (@Sendable (Data) -> Bool)? = nil,
+        tracked: (@Sendable ([NuxieMachineTrack]) -> Void)? = nil,
         onReport: @escaping @Sendable (NuxieMachineEdgeReport) -> Void
     ) throws {
         self.init(session: try NuxieMachineSession(compiling: plan), store: store, bytes: bytes,
-                  onReport: onReport)
+                  keepDisk: keepDisk, tracked: tracked, onReport: onReport)
     }
 }
 
