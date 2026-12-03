@@ -69,6 +69,7 @@ final class NuxDiskTests: XCTestCase {
         try disk.write(Data([4]), as: kept("exp_1", "aa", of: him))
 
         let leaving = disk.leaving([kept("exp_1", "bb")], person: her)
+        XCTAssertEqual(leaving.map(\.kept), [kept("exp_1", "aa")])
         XCTAssertEqual(leaving.map(\.about), [NuxDisk.About(experience: "exp_1", plan: "aa", views: "va")])
         XCTAssertEqual(leaving.map(\.bytes), [Data([1])])
         XCTAssertEqual(disk.leaving([kept("exp_1", "bb")], person: him).map(\.bytes), [Data([4])])
