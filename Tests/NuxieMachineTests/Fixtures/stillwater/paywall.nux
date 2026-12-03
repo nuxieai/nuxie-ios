@@ -1,10 +1,8 @@
 use Product from "nuxie/store"
 use PlanCard from "plan-card"
 
-enum Plan annual monthly annual_offer
-
 shape Choice
-  plan: Plan
+  plan: enum<"annual", "monthly", "annual_offer">
   name: string
   product: Product
 
@@ -51,10 +49,10 @@ component Paywall
   props
     headline: string
     plans: Choice[]
-    selected: Plan
+    selected: enum<"annual", "monthly", "annual_offer">
     busy: boolean
     failed: boolean
-    select: action(Plan)
+    select: action(enum<"annual", "monthly", "annual_offer">)
     buy: action
     restore: action
     close: action
@@ -74,11 +72,11 @@ component Paywall
       scroll flex=1 id="page"
         column min-height=100% padding="40 calc(env(safe-area-inset-right) + 24) calc(env(safe-area-inset-bottom) + 34) calc(env(safe-area-inset-left) + 24)" justify-content=space-between
           column
-            column role=radiogroup label="Plan" gap=12
+            column role="radiogroup" label="Plan" gap=12
               for choice in plans key=choice.plan
                 PlanCard(name=choice.name, price=choice.product.price, on=(selected == choice.plan), press=select(choice.plan))
             button class=Buy disabled=busy press=buy id="buy"
-              text (selected == annual_offer ? "Claim the offer" : "Continue") class=BuyLabel
+              text (selected == "annual_offer" ? "Claim the offer" : "Continue") class=BuyLabel
             box height=calc(2.36rem + 12) padding-top=12
               if failed
                 text "The purchase did not go through. Try again in a moment." class=Note color=alarm id="error"
