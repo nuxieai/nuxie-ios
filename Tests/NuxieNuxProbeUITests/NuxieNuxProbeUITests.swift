@@ -72,7 +72,10 @@ final class NuxieNuxProbeUITests: XCTestCase {
             if let line = text.split(separator: "\n").last(where: { $0.contains("StoreKit sheet: stillwater") }) {
                 print("NUX-PROBE \(line)")
                 attach(app, "purchase")
-                XCTAssertTrue(line.contains("verified transaction"), String(line))
+                // Only a verified transaction passes: the probe writes an
+                // unverified one as "unverified transaction".
+                XCTAssertTrue(line.contains("StoreKit sheet: stillwater.pro.yearly verified transaction "),
+                              String(line))
                 return
             }
             tapPurchaseSheet(app)
