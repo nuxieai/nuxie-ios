@@ -56,7 +56,10 @@ import UIKit
 ///   wants one or shows one. Every other record is told the screen is not
 ///   clear while another's page shows, and opens no page of its own:
 ///   nothing is queued, and what it shows when the screen comes back is
-///   what its record shows then.
+///   what its record shows then. A page of a record ended at once that
+///   must wait for a transition before it can go still holds the screen:
+///   until it is down, no record shows a page and the screen is clear for
+///   none.
 /// - **The world.** The connection comes from the network path; the clock is
 ///   handed in again when the phone's time zone changes. Each presenter
 ///   says itself whether the person is in the app.
@@ -178,6 +181,10 @@ package final class NuxHost: NuxExperienceRunner {
     private var endingAll = false
     /// The record that has the screen.
     private var onScreen: ObjectIdentifier?
+    /// The presenters of records ended at once whose pages are still up,
+    /// each waiting for a transition to end before it can go: no record
+    /// shows a page, and the screen is clear for none, until they are down.
+    private var going: [NuxieMachineSheetPresenter] = []
     /// The stored files the host names now, which a prune reads as it runs.
     private let kept = NuxKeptFiles()
     /// The latest prune of the stored files. Each waits for the one before,
@@ -325,13 +332,14 @@ package final class NuxHost: NuxExperienceRunner {
     }
 
     private func settleOnce() {
+        going.removeAll { !$0.screenClaim.showing }
         guard let services else { return }
         // Every record ends at once, and its pages go.
         if endingAll {
             endingAll = false
             for record in records {
                 record.disk.close()
-                record.presenter?.end()
+                endAtOnce(record)
             }
             records = []
             onScreen = nil
@@ -344,7 +352,7 @@ package final class NuxHost: NuxExperienceRunner {
             let departing = records.filter { $0.person != here }
             for record in departing {
                 record.disk.close()
-                record.presenter?.end()
+                endAtOnce(record)
                 if onScreen == ObjectIdentifier(record) { onScreen = nil }
             }
             records.removeAll { record in departing.contains { $0 === record } }
@@ -395,6 +403,14 @@ package final class NuxHost: NuxExperienceRunner {
         }
         giveTheScreen()
         watchConnection()
+    }
+
+    /// End `record`'s presenter at once, and keep it while a page of its
+    /// stays up until a transition ends.
+    private func endAtOnce(_ record: NuxRecord) {
+        guard let presenter = record.presenter else { return }
+        presenter.end()
+        if presenter.screenClaim.showing { going.append(presenter) }
     }
 
     private func isOver(_ record: NuxRecord) -> Bool {
@@ -491,7 +507,7 @@ package final class NuxHost: NuxExperienceRunner {
         }
         for record in ordered {
             guard let presenter = record.presenter else { continue }
-            let mayShow = ObjectIdentifier(record) == onScreen
+            let mayShow = going.isEmpty && ObjectIdentifier(record) == onScreen
             if mayShow, presenter.blocked, !presenter.screenClaim.showing, let top = presentingFrom() {
                 presenter.host = top
             }
@@ -510,9 +526,9 @@ package final class NuxHost: NuxExperienceRunner {
     }
 
     /// Whether the screen is clear for `record`: no other record's page is
-    /// showing.
+    /// showing, and no page of a record ended at once is still going.
     private func clear(for record: NuxRecord) -> Bool {
-        !records.contains { $0 !== record && $0.presenter?.screenClaim.showing == true }
+        going.isEmpty && !records.contains { $0 !== record && $0.presenter?.screenClaim.showing == true }
     }
 
     /// Tell every record's presenter `word`.

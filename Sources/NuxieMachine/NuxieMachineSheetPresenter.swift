@@ -404,6 +404,22 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     /// [`onScreenClaim`] last heard.
     package var screenClaim: NuxieMachineScreenClaim { claimed }
 
+    /// The pages [`end()`] left up until their transitions end.
+    private var pagesGoing = 0
+
+    /// Tell [`onScreenClaim`] `claim` if it is not what it last heard.
+    private func claim(_ claim: NuxieMachineScreenClaim) {
+        guard claim != claimed else { return }
+        claimed = claim
+        onScreenClaim?(claim)
+    }
+
+    /// A page [`end()`] left up has gone: once the last has, no page shows.
+    private func pageDown() {
+        pagesGoing -= 1
+        if pagesGoing == 0 { claim(NuxieMachineScreenClaim(wants: false, showing: false)) }
+    }
+
     /// What the session was last told of the screen and the connection, so
     /// the same is told once.
     private var toldWorld: [NuxieMachineWorldWord] = []
@@ -531,14 +547,17 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     /// down: its pages go without animation, at once, or one still coming
     /// up as soon as it is up; the loop stops and the
     /// edge closes after the delivery in progress; and the presenter keeps
-    /// nothing, moves no more and tells its host nothing more. A presenter
-    /// not yet started never starts.
+    /// nothing and moves no more. It tells its host only whether a page is
+    /// still up: one that waits for its transition before it can go shows
+    /// until it is down, so its host puts no other page up meanwhile. A
+    /// presenter not yet started never starts.
     package func end() {
         guard !ended else { return }
         ended = true
         started = true
         events = []
         let presented = Set(segments.values.map(ObjectIdentifier.init))
+        var waiting = 0
         for segment in segments.values {
             guard let below = segment.presentingViewController,
                   !presented.contains(ObjectIdentifier(below)) else { continue }
@@ -549,12 +568,20 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
                 guard let below, let segment, below.presentedViewController === segment else { return }
                 below.dismiss(animated: false)
             }
-            if let transition = segment.transitionCoordinator {
-                transition.animate(alongsideTransition: nil) { _ in MainActor.assumeIsolated { away() } }
+            if let transition = segment.transitionCoordinator,
+               transition.animate(alongsideTransition: nil, completion: { [weak self] _ in
+                   MainActor.assumeIsolated {
+                       away()
+                       self?.pageDown()
+                   }
+               }) {
+                waiting += 1
             } else {
                 away()
             }
         }
+        pagesGoing = waiting
+        claim(NuxieMachineScreenClaim(wants: false, showing: waiting > 0))
         perform(.stop(nil))
         perform(.release)
         if ExperienceAddresses.onScreen === self { ExperienceAddresses.onScreen = nil }
@@ -605,11 +632,7 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
         loop?.screens = held.compactMap { controllers[$0] }
         let reached = state.reachable
         for (shown, controller) in controllers { controller.reachable = shown == reached }
-        let claim = NuxieMachineScreenClaim(wants: state.wantsPage, showing: !state.segments.isEmpty)
-        if claim != claimed {
-            claimed = claim
-            onScreenClaim?(claim)
-        }
+        claim(NuxieMachineScreenClaim(wants: state.wantsPage, showing: !state.segments.isEmpty))
         // The slot follows whether the presenter takes addresses: filled
         // when it starts to, and cleared when it stops, unless another
         // presenter has filled it since.

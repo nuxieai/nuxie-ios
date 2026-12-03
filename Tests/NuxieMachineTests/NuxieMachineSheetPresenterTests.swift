@@ -706,6 +706,34 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
         withExtendedLifetime(window) {}
     }
 
+    /// A presenter ended while its page is still being presented says the
+    /// page shows until UIKit has taken it down, and then, once, that it
+    /// does not: a host must not find the screen clear while that page is
+    /// still up. Oracle: UIKit's own `presentedViewController`.
+    @MainActor
+    func testAnEndWhileThePageComesUpShowsUntilThePageIsDown() async throws {
+        let host = UIViewController()
+        let window = Self.window(host)
+        let presenter = NuxieMachineSheetPresenter(host: host) { _ in }
+        var heard: [NuxieMachineScreenClaim] = []
+        presenter.onScreenClaim = { heard.append($0) }
+        Self.move(presenter, to: Self.wallNow() / Self.day * Self.day + 9 * Self.hour)
+        await presenter.start(plan: Self.theClocksDay, store: ProbeStore(), bytes: NoFolderFiles(), event: "opened")
+        try await waitUntil("the clock is being presented") { host.presentedViewController?.isBeingPresented == true }
+
+        heard = []
+        presenter.end()
+        XCTAssertNotNil(host.presentedViewController, "the page went while its presentation ran")
+        XCTAssertTrue(presenter.screenClaim.showing, "the presenter said no page shows while its page is up")
+        XCTAssertFalse(heard.contains { !$0.showing }, "the host was told the page went while it is up: \(heard)")
+
+        try await waitUntil("the page is down") { host.presentedViewController == nil }
+        XCTAssertFalse(presenter.screenClaim.showing, "the presenter still says its page shows")
+        XCTAssertEqual(heard.filter { !$0.showing }, [NuxieMachineScreenClaim(wants: false, showing: false)],
+                       "the host was not told once that the page is down: \(heard)")
+        withExtendedLifetime(window) {}
+    }
+
     /// While its page shows, the presenter is the Experience the SDK hands
     /// a link to: `NuxieSDK.navigate(to:)` answers true at once, from the
     /// read, while the loop's lane is held, and delivers nothing yet. Once
