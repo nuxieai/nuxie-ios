@@ -236,6 +236,18 @@ final class NuxHostTests: XCTestCase {
         try await waitUntil("a page is presented again") { presenting.presentedViewController != nil }
     }
 
+    /// closing: a record ended at once while its page is still coming up is
+    /// kept until UIKit has taken that page down, so the end, which waits
+    /// for every closing record, returns only then. Oracle: UIKit's own
+    /// `presentedViewController`.
+    func testTheEndReturnsOnlyOnceAPageStillComingUpIsDown() async throws {
+        let (host, presenting, _) = try await begun(["two-starts-first"])
+        await host.offer(opened())
+        try await waitUntil("her page is coming up") { presenting.presentedViewController?.isBeingPresented == true }
+        await host.end()
+        XCTAssertNil(presenting.presentedViewController, "the end returned while her page was still up")
+    }
+
     // MARK: A record's states
 
     /// When the profile goes for a locale change, the record starting runs

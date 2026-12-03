@@ -116,11 +116,12 @@ final class NuxFilesTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: droppedPlace.path))
     }
 
-    /// A picture a page's session fetches is heard by the files' owner once
-    /// it is on the device, by its SHA-256, so the owner can let it go if
-    /// its publication went while it was fetched.
+    /// A picture a page's session asks for is told to the record that owns
+    /// the page as the ask begins and as it ends, its bytes read by then, so
+    /// the record is not over while the fetch runs. A path the publication
+    /// has no asset for asks for nothing.
     @MainActor
-    func testAFilePagesFetchIsHeardOnceItIsIn() async throws {
+    func testAPagesAskIsToldAsItBeginsAndAsItEnds() async throws {
         let picture = Data("a picture".utf8)
         try put(picture, at: "pictures/a.png")
         let publication = try JSONDecoder().decode(NuxPublication.self, from: Data("""
@@ -132,15 +133,17 @@ final class NuxFilesTests: XCTestCase {
                          "sizeBytes": \(picture.count), "contentType": "image/png"}]}
             """.utf8))
         let heard = Heard()
-        let pictures = NuxByteSource(publication: publication, base: source, files: files()) { heard.shas.append($0) }
+        let pictures = NuxByteSource(publication: publication, base: source, files: files()) { heard.asks.append($0) }
         let bytes = try await pictures.bytes(for: "a.png")
         XCTAssertEqual(bytes, picture)
-        XCTAssertEqual(heard.shas, [hex(picture)])
+        XCTAssertEqual(heard.asks, [true, false], "the ask was not told as it began and as it ended")
+        _ = try? await pictures.bytes(for: "missing.png")
+        XCTAssertEqual(heard.asks, [true, false], "a path with no asset was told as an ask")
     }
 
     @MainActor
     private final class Heard {
-        var shas: [String] = []
+        var asks: [Bool] = []
     }
 
     /// A prune asked for before a file was named, and run after, leaves it:
