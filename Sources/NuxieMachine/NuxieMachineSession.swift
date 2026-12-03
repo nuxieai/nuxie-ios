@@ -140,6 +140,126 @@ package final class NuxieMachineSession {
         }
     }
 
+    // MARK: The server
+
+    /// The device has reached the server (`nux_machine_reached`): it owes
+    /// first whether its app is open, ahead of everything it has still to
+    /// say. Call it before [`say`] each time. The rows are not touched.
+    package func reached() throws {
+        try NuxieMachineError.check(nux_machine_reached(handle))
+    }
+
+    /// The device says everything it has still to say, in order
+    /// (`nux_machine_say`): each item takes the next number and is kept as a
+    /// report until the server's answer passes it ([`taken`]). The rows are
+    /// not touched.
+    package func say() throws {
+        try NuxieMachineError.check(nux_machine_say(handle))
+    }
+
+    /// Every report the device has said that the server's answer has not yet
+    /// passed, oldest first, each with its number and the bytes to post
+    /// (`nux_machine_report_count`, `nux_machine_report`). A post that
+    /// failed, or a kill, posts the same reports again: the server takes
+    /// each number once.
+    package func reports() throws -> [NuxieMachineReport] {
+        var count = 0
+        try NuxieMachineError.check(nux_machine_report_count(handle, &count))
+        return try (0..<count).map { index in
+            var number: UInt64 = 0
+            var bytes: UnsafePointer<UInt8>?
+            var length = 0
+            try NuxieMachineError.check(nux_machine_report(handle, index, &number, &bytes, &length))
+            // Copied before the next call lends anything else.
+            return NuxieMachineReport(number: number, bytes: Self.copied(bytes, length))
+        }
+    }
+
+    /// The server's answer to the reports posted (`nux_machine_taken`): the
+    /// last number it has taken from this device. Every report at or below
+    /// it is forgotten, and a copy whose ending was among them is let go.
+    /// `bytesRefused` for bytes that are not that answer.
+    package func taken(_ answer: Data) throws -> [NuxieMachineRow] {
+        try delivered(Self.lend(answer) { nux_machine_taken(handle, $0, $1) })
+    }
+
+    /// What the device asks the server before it runs anything: whether the
+    /// copy it holds, or none, is current (`nux_machine_ask_if_current`).
+    /// None while a start it made is still unsaid: the server decides once
+    /// it hears the start. Otherwise post the bytes and hand the answer to
+    /// [`answer`].
+    package func askIfCurrent() throws -> Data? {
+        var asks = false
+        var bytes: UnsafePointer<UInt8>?
+        var length = 0
+        try NuxieMachineError.check(nux_machine_ask_if_current(handle, &asks, &bytes, &length))
+        return asks ? Self.copied(bytes, length) : nil
+    }
+
+    /// The server's answer to [`askIfCurrent`] (`nux_machine_answer`): the
+    /// latest record she has, and the held answers each start from here
+    /// begins with, for as long as the process lives; then a copy that is
+    /// not current is let go. Hand it in before saying she is here
+    /// ([`presence`]). `bytesRefused` for bytes that are not that answer.
+    package func answer(_ answer: Data) throws -> [NuxieMachineRow] {
+        try delivered(Self.lend(answer) { nux_machine_answer(handle, $0, $1) })
+    }
+
+    /// Each send into a mutation the copy made at the server and still has
+    /// out, oldest first, with the bytes that ask about it
+    /// (`nux_machine_call_ask_count`, `nux_machine_call_ask`).
+    package func callAsks() throws -> [NuxieMachineCallAsk] {
+        var count = 0
+        try NuxieMachineError.check(nux_machine_call_ask_count(handle, &count))
+        return try (0..<count).map { index in
+            var id = NuxMachineCallId(record: 0, generation: 0, counter: 0)
+            var bytes: UnsafePointer<UInt8>?
+            var length = 0
+            try NuxieMachineError.check(nux_machine_call_ask(handle, index, &id, &bytes, &length))
+            return NuxieMachineCallAsk(
+                call: NuxieMachineCallID(record: id.record, generation: id.generation, counter: id.counter),
+                bytes: Self.copied(bytes, length))
+        }
+    }
+
+    /// The server's answer about the send `call`, at `now`
+    /// (`nux_machine_asked`): what the session made of it, and the rows. A
+    /// send that settled delivered its kept reply; one still out, or one that
+    /// never arrived, delivered nothing, and the host replies to the last as
+    /// to a call made with no connection. `noRecord` with no copy,
+    /// `unknownCall` when the copy has no such send out, and `bytesRefused`
+    /// for bytes that are not that answer.
+    package func asked(_ call: NuxieMachineCallID, answer: Data, now: Int64) throws
+        -> (answered: NuxieMachineAsked, rows: [NuxieMachineRow])
+    {
+        let id = NuxMachineCallId(record: call.record, generation: call.generation, counter: call.counter)
+        var answered: UInt32 = 0
+        let rows = try delivered(Self.lend(answer) { nux_machine_asked(handle, id, $0, $1, now, &answered) })
+        guard let made = NuxieMachineAsked(rawValue: answered) else { throw NuxieMachineError.unknownAnswer(answered) }
+        return (made, rows)
+    }
+
+    /// The copy the server gives a device that takes one, or none, at `now`
+    /// (`nux_machine_copy`). It is taken only when the device holds no copy,
+    /// did not end that one, and it is not too late to open it; then a new
+    /// Journey begins on it and the rows are its step's. Otherwise there are
+    /// no rows. `bytesRefused` for bytes that are not a copy of this plan's
+    /// record.
+    package func copy(_ copy: Data, now: Int64) throws -> [NuxieMachineRow] {
+        try delivered(Self.lend(copy) { nux_machine_copy(handle, $0, $1, now) })
+    }
+
+    /// `bytes`' pointer and length for the length of one call.
+    private static func lend(_ bytes: Data, _ body: (UnsafePointer<UInt8>?, Int) -> UInt32) -> UInt32 {
+        bytes.withUnsafeBytes { body($0.bindMemory(to: UInt8.self).baseAddress, $0.count) }
+    }
+
+    /// Bytes the session lent, copied.
+    private static func copied(_ bytes: UnsafePointer<UInt8>?, _ length: Int) -> Data {
+        guard let bytes, length > 0 else { return Data() }
+        return Data(bytes: bytes, count: length)
+    }
+
     // MARK: Calls that deliver something
 
     /// The host saw the event `event` at `now` (milliseconds since the Unix
@@ -1005,6 +1125,42 @@ package struct NuxieMachineCallID: Hashable, Sendable {
     }
 }
 
+/// One item the device has said and the server has not yet taken: its number
+/// and the bytes to post (`nux_machine_report`).
+package struct NuxieMachineReport: Equatable, Sendable {
+    package let number: UInt64
+    package let bytes: Data
+
+    package init(number: UInt64, bytes: Data) {
+        self.number = number
+        self.bytes = bytes
+    }
+}
+
+/// A send into a mutation the copy still has out, and the bytes that ask the
+/// server about it (`nux_machine_call_ask`).
+package struct NuxieMachineCallAsk: Equatable, Sendable {
+    package let call: NuxieMachineCallID
+    package let bytes: Data
+
+    package init(call: NuxieMachineCallID, bytes: Data) {
+        self.call = call
+        self.bytes = bytes
+    }
+}
+
+/// What the session made of the server's answer about a send
+/// (`NUX_MACHINE_ASKED_*`).
+package enum NuxieMachineAsked: UInt32, Equatable, Sendable {
+    /// It settled: its kept reply was delivered, and the rows are its step's.
+    case replied = 0
+    /// It is still out: nothing was delivered.
+    case waits = 1
+    /// It never arrived: nothing was delivered, and the host replies to it as
+    /// to a call made with no connection.
+    case offline = 2
+}
+
 /// A `call` row: perform the extern named `externName` under `id`, where it
 /// runs, with its arguments, each by its parameter's name in the
 /// declaration's order; an awaited call waits for its reply.
@@ -1584,6 +1740,10 @@ package enum NuxieMachineError: Error, Equatable, Sendable {
     /// The bytes handed in to restore are not what a device of this plan
     /// keeps, or the device holds something it cannot write.
     case diskRefused
+    /// The bytes handed in are not what the server answers in the form the
+    /// device and the server share, not that answer's kind, or not of this
+    /// plan; or a report could not be written. Nothing changed.
+    case bytesRefused
 
     /// The header's name for the status, as a fault code reads it.
     package var code: String {
@@ -1623,6 +1783,7 @@ package enum NuxieMachineError: Error, Equatable, Sendable {
         case .tooMuchUnsaid: "too_much_unsaid"
         case .notNew: "not_new"
         case .diskRefused: "disk_refused"
+        case .bytesRefused: "bytes_refused"
         }
     }
 
@@ -1667,6 +1828,7 @@ package enum NuxieMachineError: Error, Equatable, Sendable {
         UInt32(NUX_MACHINE_TOO_MUCH_UNSAID): .tooMuchUnsaid,
         UInt32(NUX_MACHINE_NOT_NEW): .notNew,
         UInt32(NUX_MACHINE_DISK_REFUSED): .diskRefused,
+        UInt32(NUX_MACHINE_BYTES_REFUSED): .bytesRefused,
     ]
 }
 

@@ -10,6 +10,7 @@ enum APIEndpoint {
     case purchase(PurchaseRequest)
     case testStorePurchase
     case appStoreIntroEligibility(AppStoreIntroEligibilityRequest)
+    case nux
 
     var path: String {
         switch self {
@@ -29,12 +30,14 @@ enum APIEndpoint {
             return "/purchase"
         case .appStoreIntroEligibility:
             return "/app-store/intro-eligibility"
+        case .nux:
+            return "/nux"
         }
     }
 
     var method: HTTPMethod {
         switch self {
-        case .responseSave, .profile, .event, .batch, .checkFeature, .purchase, .testStorePurchase, .appStoreIntroEligibility, .consumeFeature:
+        case .responseSave, .profile, .event, .batch, .checkFeature, .purchase, .testStorePurchase, .appStoreIntroEligibility, .consumeFeature, .nux:
             return .POST
         }
     }

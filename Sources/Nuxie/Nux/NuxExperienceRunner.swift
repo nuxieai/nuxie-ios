@@ -67,8 +67,9 @@ package enum NuxWithdrawal: Equatable, Sendable {
 }
 
 /// What the runner works through: where it keeps what outlives the process,
-/// the publications' stored files, the app's store, this install's own id
-/// and the SDK's event queue for the tracks its Experiences make.
+/// the publications' stored files, the app's store, this install's own id,
+/// the SDK's event queue for the tracks its Experiences make, and the
+/// server.
 package struct NuxExperienceServices: Sendable {
     /// The runner's own folder in the SDK's Application Support folder.
     package let directory: URL
@@ -76,17 +77,31 @@ package struct NuxExperienceServices: Sendable {
     package let store: any NuxStoreService
     /// This install's own id: made once, kept in the runner's folder, and
     /// the same through sign-in, sign-out and reset. Part of a track's
-    /// event id ([`NuxTrackID`]).
+    /// event id ([`NuxTrackID`]), and the device's name for itself to the
+    /// server (`POST /nux` names it as `installId`).
     package let install: UUID
     package let tracks: any NuxTrackService
+    /// How a session reaches the server (`POST /nux`).
+    package let transport: any NuxTransport
 
     package init(directory: URL, files: NuxFiles, store: any NuxStoreService, install: UUID,
-                 tracks: any NuxTrackService) {
+                 tracks: any NuxTrackService, transport: any NuxTransport = NuxNoServer()) {
         self.directory = directory
         self.files = files
         self.store = store
         self.install = install
         self.tracks = tracks
+        self.transport = transport
+    }
+}
+
+/// A transport that never reaches a server: every request is kept for later,
+/// as with no connection. For a runner set up without one, as tests do.
+package struct NuxNoServer: NuxTransport {
+    package init() {}
+
+    package func post(_ request: NuxRequest, for person: UInt64) async -> NuxReply {
+        .later("nux.no_server")
     }
 }
 
