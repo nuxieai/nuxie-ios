@@ -2273,7 +2273,7 @@ final class TransactionServiceTests: AsyncSpec {
 
                         let status = await nuxStore(provider).purchase(id: "com.test.product", for: her, from: version)
 
-                        expect(status) == .cancelled
+                        expect(status) == .canceled
                         let checkout = mockNativePurchaseAdapter.purchasedProducts
                         expect(checkout).to(haveCount(1))
                         expect(checkout.first?.productId) == "com.test.product"
@@ -2397,7 +2397,7 @@ final class TransactionServiceTests: AsyncSpec {
 
                         abandonCheckout()
                         let retried = await nuxStore(provider).purchase(id: "com.test.product", for: her, from: version)
-                        expect(retried) == .cancelled
+                        expect(retried) == .canceled
                         expect(mockNativePurchaseAdapter.purchasedProducts).to(haveCount(2))
 
                         abandonCheckout()

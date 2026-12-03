@@ -76,12 +76,12 @@ final class NuxPurchaseStoreKitTests: NativeStoreKitTestCase {
         XCTAssertEqual(store.transactionCount(for: .consumable), 0)
     }
 
-    func testACancelledPurchaseIsCancelled() async throws {
+    func testACanceledPurchaseIsCanceled() async throws {
         try await store.simulateUserCancellation()
 
         let status = try await buy(.consumable, with: NativeStoreKitServiceFixture(mode: .full))
 
-        XCTAssertEqual(status, .cancelled)
+        XCTAssertEqual(status, .canceled)
         XCTAssertEqual(store.transactionCount(for: .consumable), 0)
     }
 }

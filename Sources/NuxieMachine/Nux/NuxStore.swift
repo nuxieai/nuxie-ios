@@ -100,7 +100,7 @@ extension NuxieMachinePurchaseStatus {
     init(_ status: NuxPurchaseStatus) {
         switch status {
         case .completed: self = .completed
-        case .cancelled: self = .cancelled
+        case .canceled: self = .canceled
         case .failed: self = .failed
         case .pending: self = .pending
         }
