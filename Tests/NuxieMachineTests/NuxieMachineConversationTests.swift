@@ -49,16 +49,28 @@ final class NuxieMachineConversationTests: XCTestCase {
         XCTAssertEqual(asked, try Self.vector("ask-holding-none"))
     }
 
-    /// Reaching the server, an open app owes its word first: she is here and
-    /// nothing is in the way. Said, it is item 1, phone-starts' first post.
+    /// Reaching the server, an open app owes its word first: that it is open
+    /// (the client host's `Device::asked`), and, as an open app's, that she
+    /// is here and nothing is in the way. The outbox folds the two into one
+    /// word, item 1. Phone-starts' phone said its item 1 (here and clear)
+    /// before it had reached the server, so it carries no word on the app
+    /// being open; item 8 carries that one. The word here is item 1's bytes
+    /// with item 8's `open`, in the form's order (`write_said`: the word's
+    /// tag, then open, here, clear, closed).
     func testReachingTheServerSaysTheAppsWordAsItemOne() throws {
         let session = try Self.session()
         try session.reached()
         try session.say()
         let reports = try session.reports()
-        XCTAssertEqual(reports.map(\.number), [1], reports.map { Self.hex($0.bytes) }.joined(separator: "\n"))
-        XCTAssertEqual(reports.first?.bytes, try Self.fixture("phone-starts.report-1.bin"),
-                       reports.map { Self.hex($0.bytes) }.joined(separator: "\n"))
+        let said = reports.map { Self.hex($0.bytes) }.joined(separator: "\n")
+        XCTAssertEqual(reports.map(\.number), [1], said)
+        let first = try Self.fixture("phone-starts.report-1.bin")
+        let opening = try Self.fixture("phone-starts.report-8.bin")
+        // Header and number (15 bytes), the word's tag, then each field:
+        // item 8's open (Some(true): two bytes), then item 1's here, clear
+        // and closed.
+        let word = first.prefix(16) + opening.dropFirst(16).prefix(2) + first.dropFirst(17)
+        XCTAssertEqual(reports.first?.bytes, word, said)
     }
 
     /// Coming back after leaving, the device owes the app's word that it is
