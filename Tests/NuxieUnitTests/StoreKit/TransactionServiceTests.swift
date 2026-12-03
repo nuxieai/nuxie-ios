@@ -2301,6 +2301,43 @@ final class TransactionServiceTests: AsyncSpec {
                         expect(failed.first?.properties?["store_product_id"] as? String) == "com.test.product"
                     }
 
+                    it("tracks no $purchase_failed for someone else when identify lands while checkout is open") {
+                        let suspended = SuspendedNativePurchaseAdapter()
+                        transactionService = TransactionService(
+                            productService: mocks.productService,
+                            transactionObserver: mockTransactionObserver,
+                            pendingPurchaseStore: PendingPurchaseStore(
+                                customStoragePath: pendingStorageURL,
+                                scope: purchaseStorageScope
+                            ),
+                            dateProvider: dateProvider,
+                            settings: settings,
+                            eventSink: eventSink,
+                            purchaseStorageScope: purchaseStorageScope,
+                            identityService: identityService,
+                            nativePurchaseAdapter: suspended,
+                            featureService: featureService
+                        )
+                        settings.setPurchaseDelegate(nil)
+                        let version = try paywall()
+                        guard let her = identityService.distinctIdAndPerson().person else { return fail("no person is here") }
+                        let store = nuxStore(provider)
+                        let purchase = Task { await store.purchase(id: "com.test.product", for: her, from: version) }
+                        guard await suspended.receivedProduct(within: 30) != nil else {
+                            fail("the purchase never reached StoreKit")
+                            await suspended.complete(.cancelled)
+                            _ = await purchase.value
+                            return
+                        }
+
+                        identityService.setDistinctId("someone-else")
+                        await suspended.complete(.failed(StoreKitError.networkUnavailable))
+
+                        let status = await purchase.value
+                        expect(status) == .failed
+                        expect(eventSink.events.map(\.name)).toNot(contain(SystemEventNames.purchaseFailed))
+                    }
+
                     it("hands a purchase delegate the App Store product, and its purchased declaration names the version") {
                         mockPurchaseDelegate.configureForSuccess()
                         let version = try paywall()
