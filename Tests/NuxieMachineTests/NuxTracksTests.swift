@@ -46,6 +46,32 @@ final class NuxTracksTests: XCTestCase {
         XCTAssertEqual(service.tried[0], service.tried[1])
     }
 
+    /// A list is captured once each of its tracks has been, and not while
+    /// one is on its way or after one failed; `settled` hears the same once
+    /// the captures handed before it are over.
+    func testAListIsCapturedOnlyOnceEachOfItsTracksHasBeen() async {
+        let service = Service(failing: 1)
+        let tracks = NuxTracks(service: service, install: install)
+        XCTAssertFalse(tracks.captured([closed], experience: "exp_stillwater"))
+        let heard = Heard()
+        tracks.hand([closed, declined], experience: "exp_stillwater", person: 1) { heard.add($0) }
+        await tracks.drain()
+        XCTAssertEqual(heard.all, [false], "the first capture failed")
+        XCTAssertFalse(tracks.captured([closed, declined], experience: "exp_stillwater"))
+        XCTAssertTrue(tracks.captured([declined], experience: "exp_stillwater"))
+
+        tracks.hand([closed, declined], experience: "exp_stillwater", person: 1) { heard.add($0) }
+        await tracks.drain()
+        XCTAssertEqual(heard.all, [false, true])
+        XCTAssertTrue(tracks.captured([closed, declined], experience: "exp_stillwater"))
+        XCTAssertFalse(tracks.captured([closed], experience: "exp_other"), "another Experience's track is another event")
+
+        tracks.hand([closed], experience: "exp_stillwater", person: 1) { heard.add($0) }
+        await tracks.drain()
+        XCTAssertEqual(heard.all, [false, true, true], "a list already captured is heard as captured")
+        XCTAssertEqual(service.tried.map(\.name), ["paywall_closed", "offer_declined", "paywall_closed"])
+    }
+
     /// The same track of two Experiences is two events.
     func testTheSameTrackOfAnotherExperienceIsAnotherEvent() async {
         let service = Service()
@@ -54,6 +80,18 @@ final class NuxTracksTests: XCTestCase {
         tracks.hand([closed], experience: "exp_other", person: 1)
         await tracks.drain()
         XCTAssertEqual(Set(service.tried.map(\.eventId)).count, 2)
+    }
+}
+
+/// What `settled` heard, in order.
+private final class Heard: @unchecked Sendable {
+    private let lock = NSLock()
+    private var heard: [Bool] = []
+
+    var all: [Bool] { lock.withLock { heard } }
+
+    func add(_ captured: Bool) {
+        lock.withLock { heard.append(captured) }
     }
 }
 

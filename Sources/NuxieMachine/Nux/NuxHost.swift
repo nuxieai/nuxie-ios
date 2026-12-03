@@ -38,7 +38,8 @@ import UIKit
 ///   after each delivery whose disk was written, and from the disk kept
 ///   for the listed person as each Experience opens, and from each of her
 ///   disks a prune is about to remove, by the plan and views said beside
-///   it. A kill before the disk write loses the track from the disk and the
+///   it; such a disk stays until each of its tracks is captured. A disk is
+///   written only once that is said. A kill before the disk write loses the track from the disk and the
 ///   queue alike; a kill after it loses nothing, as the next launch reads
 ///   the disk, whether its publication is still listed or not, and captures
 ///   the same track under the same id. The capture runs after the delivery,
@@ -548,19 +549,20 @@ package final class NuxHost: NuxExperienceRunner {
                 _ = try session.clock(NuxClock(), now: now)
                 _ = try session.online(online, now: now)
                 _ = try session.clear(clear, now: now)
-                // What the disk is kept for, said before it is first
-                // written, so a prune can read its tracks first.
-                _ = fence.ifOpen {
-                    do {
-                        try disk.describe(place, views: views)
-                        return true
-                    } catch {
-                        logger.error("nux.disk \(id, privacy: .public) not described: \(String(describing: error), privacy: .public)")
-                        return false
-                    }
-                }
+                // The disk is written only once what it is kept for is
+                // said beside it, so a prune can read its tracks first.
                 let edge = NuxieMachineEdge(session: session, store: store, bytes: bytes, keepDisk: { kept in
-                    fence.ifOpen {
+                    fence.ifOpen(describing: {
+                        do {
+                            try disk.describe(place, views: views)
+                            return true
+                        } catch {
+                            logger.error("""
+                                nux.disk \(id, privacy: .public) not described: \(String(describing: error), privacy: .public)
+                                """)
+                            return false
+                        }
+                    }) {
                         do {
                             try disk.write(kept, as: place)
                             return true
@@ -683,10 +685,18 @@ package final class NuxHost: NuxExperienceRunner {
                 NuxDisk.Kept(person: person, experience: $0.id, plan: $0.publication.plan.sha256)
             }
         }
-        // Read first, while the plan and views they name are still stored.
-        if let here { handTracks(leaving: disk.leaving(disks, person: here), person: here, services: services) }
-        let named = listed + records.map(\.experience)
+        // A disk of hers that would go while it holds a track not yet
+        // captured stays, with its plan and views, until each is captured.
         var stored = Set<String>()
+        if let here {
+            for left in disk.leaving(disks, person: here)
+            where holdsUncapturedTracks(left, person: here, services: services) {
+                disks.append(left.kept)
+                stored.insert(left.about.plan)
+                stored.insert(left.about.views)
+            }
+        }
+        let named = listed + records.map(\.experience)
         for experience in named {
             stored.insert(experience.publication.plan.sha256)
             stored.insert(experience.publication.views.sha256)
@@ -703,32 +713,45 @@ package final class NuxHost: NuxExperienceRunner {
         disk.keep(disks)
     }
 
-    /// The disks of the person on the device that a prune is about to
-    /// remove may hold tracks a kill stopped before they were captured,
-    /// their publication since replaced or no longer listed: each is read
-    /// once more by a session of the plan and views it was kept for, and
-    /// its tracks go under the same ids. Those already captured are kept
-    /// once by the queue. A disk whose plan or views is no longer stored is
-    /// let go, and that is logged.
-    private func handTracks(leaving: [NuxDisk.Leaving], person: UInt64, services: NuxExperienceServices) {
-        guard let tracks else { return }
-        for left in leaving {
-            let experience = left.about.experience
-            do {
-                guard let plan = services.files.stored(left.about.plan),
-                      let views = services.files.stored(left.about.views) else {
-                    logger.error("nux.tracks \(experience, privacy: .public): its plan and views are gone with its disk")
-                    continue
-                }
-                let session = try NuxieMachineSession(plan: plan, views: views)
-                try session.restore(left.bytes)
-                tracks.hand(try session.tracks(), experience: experience, person: person)
-            } catch {
-                logger.error("""
-                    nux.tracks \(experience, privacy: .public) not read from a disk that goes: \
-                    \(String(describing: error), privacy: .public)
-                    """)
+    /// Whether `left`, a disk of the person on the device that a prune is
+    /// about to remove, holds a track not yet captured in this launch: a
+    /// kill may have stopped its capture, and its publication was since
+    /// replaced or is no longer listed. It is read once more by a session
+    /// of the plan and views it was kept for. Each track it holds is handed
+    /// under its own id, and once every one of them is captured the files
+    /// are kept again, so the disk goes then. A capture that failed leaves
+    /// it held until a later prune hands its tracks again; a kill leaves it
+    /// for the next launch. A disk whose plan or views is no longer stored,
+    /// or that no session of them takes back, holds nothing that can be
+    /// read: it goes, and that is logged.
+    private func holdsUncapturedTracks(_ left: NuxDisk.Leaving, person: UInt64,
+                                       services: NuxExperienceServices) -> Bool {
+        guard let tracks else { return false }
+        let experience = left.about.experience
+        do {
+            guard let plan = services.files.stored(left.about.plan),
+                  let views = services.files.stored(left.about.views) else {
+                logger.error("nux.tracks \(experience, privacy: .public): its plan and views are gone with its disk")
+                return false
             }
+            let session = try NuxieMachineSession(plan: plan, views: views)
+            try session.restore(left.bytes)
+            let listed = try session.tracks()
+            guard !tracks.captured(listed, experience: experience) else { return false }
+            tracks.hand(listed, experience: experience, person: person) { [weak self] captured in
+                guard captured else { return }
+                Task { @MainActor in
+                    guard let self, let services = self.services else { return }
+                    self.keepStored(services)
+                }
+            }
+            return true
+        } catch {
+            logger.error("""
+                nux.tracks \(experience, privacy: .public) not read from a disk that goes: \
+                \(String(describing: error), privacy: .public)
+                """)
+            return false
         }
     }
 
@@ -914,12 +937,17 @@ private final class NuxEnding {
 private final class NuxDiskFence: @unchecked Sendable {
     private let lock = NSLock()
     private var open = true
+    private var described = false
 
-    /// `write`'s answer, or false once closed, when it does not run.
-    func ifOpen(_ write: () -> Bool) -> Bool {
+    /// `write`'s answer once `describe` has answered true, or false, when
+    /// `write` does not run: once closed, or while `describe` has not
+    /// answered true. `describe` runs before each write until it has.
+    func ifOpen(describing describe: () -> Bool, _ write: () -> Bool) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        return open ? write() : false
+        guard open else { return false }
+        if !described { described = describe() }
+        return described ? write() : false
     }
 
     func close() {

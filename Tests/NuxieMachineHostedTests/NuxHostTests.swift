@@ -600,8 +600,9 @@ final class NuxHostTests: XCTestCase {
     /// The same kill, and the next launch's profile no longer lists that
     /// publication (here `bytes/tracks-its-start` alone), as when it was
     /// replaced: the prune reads the disk's tracks by the plan and views
-    /// said beside it before the disk goes, and the track is captured under
-    /// the same id.
+    /// said beside it, and the disk stays until the track is captured under
+    /// the same id. A launch whose capture fails too leaves the disk for
+    /// the launch after.
     func testATrackNotCapturedBeforeTheEndIsCapturedWhenTheNextLaunchNoLongerListsItsPublication() async throws {
         let failing = TrackSink(captures: false)
         let (first, presenting, publications) = try await begun(["tracks-on-close"], tracks: failing)
@@ -615,13 +616,25 @@ final class NuxHostTests: XCTestCase {
         let kept = disk(of: try XCTUnwrap(publications.first))
         XCTAssertTrue(FileManager.default.fileExists(atPath: kept.path), "the first launch's disk is not there")
 
+        let failingAgain = TrackSink(captures: false)
+        let second = NuxHost(presentingFrom: { presenting })
+        await second.begin(services(tracks: failingAgain))
+        _ = try await list(["tracks-its-start"], on: second)
+        try await waitUntil("the second launch tried the disk's track") { !failingAgain.captured.isEmpty }
+        await second.end()
+        XCTAssertEqual(Set(failingAgain.captured.map(\.eventId)), [tried.eventId],
+                       "each prune of the second launch tried the disk's one track again")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: kept.path), "a disk whose track was not captured went")
+
         let sink = TrackSink()
         let next = NuxHost(presentingFrom: { presenting })
         await next.begin(services(tracks: sink))
         _ = try await list(["tracks-its-start"], on: next)
         try await waitUntil("the track of the disk that goes is captured") { !sink.captured.isEmpty }
+        try await waitUntil("the disk goes once its track is captured") {
+            !FileManager.default.fileExists(atPath: kept.path)
+        }
         XCTAssertEqual(sink.captured, [tried], "the next launch captured another track, or under another id")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: kept.path), "the disk of a publication no longer listed stayed")
         await next.end()
     }
 

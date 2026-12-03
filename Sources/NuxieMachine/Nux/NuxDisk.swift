@@ -31,8 +31,8 @@ package struct NuxDisk: Sendable {
         }
     }
 
-    /// What a file was kept for, written beside it before it is first
-    /// written ([`describe(_:views:)`]): the Experience's id and the SHA-256
+    /// What a file was kept for, said beside it before the file is written
+    /// ([`describe(_:views:)`]): the Experience's id and the SHA-256
     /// of the plan and the views its session opened. A prune reads it to
     /// open that session once more before the file goes
     /// ([`leaving(_:person:)`]).
@@ -48,9 +48,10 @@ package struct NuxDisk: Sendable {
         }
     }
 
-    /// A file a prune is about to remove: what it was kept for, and its
-    /// bytes.
+    /// A file a prune is about to remove: the file, what it was kept for,
+    /// and its bytes.
     package struct Leaving: Sendable {
+        package let kept: Kept
         package let about: About
         package let bytes: Data
     }
@@ -72,8 +73,8 @@ package struct NuxDisk: Sendable {
     }
 
     /// The files of `person` that keeping `kept` removes, each with what it
-    /// was kept for, in the order of their names. One nothing describes is
-    /// not among them.
+    /// was kept for, in the order of their names. One nothing describes,
+    /// or whose description names another file, is not among them.
     package func leaving(_ kept: [Kept], person: UInt64) -> [Leaving] {
         let names = Set(kept.map(\.name))
         let prefix = NuxDisk.prefix(person)
@@ -82,9 +83,11 @@ package struct NuxDisk: Sendable {
             .sorted()
             .compactMap { name in
                 guard let said = try? Data(contentsOf: directory.appendingPathComponent(name + Self.aboutSuffix)),
-                      let about = try? JSONDecoder().decode(About.self, from: said),
+                      let about = try? JSONDecoder().decode(About.self, from: said) else { return nil }
+                let file = Kept(person: person, experience: about.experience, plan: about.plan)
+                guard file.name == name,
                       let bytes = try? Data(contentsOf: directory.appendingPathComponent(name)) else { return nil }
-                return Leaving(about: about, bytes: bytes)
+                return Leaving(kept: file, about: about, bytes: bytes)
             }
     }
 
