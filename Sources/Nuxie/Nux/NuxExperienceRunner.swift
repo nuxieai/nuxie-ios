@@ -38,6 +38,12 @@ package protocol NuxExperienceRunner: AnyObject, Sendable {
     /// listed until a profile is admitted again. `admission` orders it as
     /// for [`profile(_:assetBase:person:admission:)`].
     func withdraw(admission: UInt64, reason: NuxWithdrawal) async
+    /// The person left the app (`here` false: it entered the background) or
+    /// came back to it (it is about to enter the foreground), as the SDK's
+    /// lifecycle hears it, on the main actor as UIKit posts it, so a runner
+    /// can begin a background task before the app is suspended. Resigning
+    /// active is not leaving. Said whenever it changes, before `begin` too.
+    @MainActor func presence(here: Bool)
     /// An event the SDK committed. Only an event committed for the person on
     /// the device, whose profile is listed, starts anything. A track one of
     /// the runner's own Experiences made, captured through

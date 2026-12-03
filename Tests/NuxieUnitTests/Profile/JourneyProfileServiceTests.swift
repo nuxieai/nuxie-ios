@@ -140,6 +140,7 @@ private actor RecordingNuxRunner: NuxExperienceRunner {
 
     func begin(_ services: NuxExperienceServices) async {}
     nonisolated func personIs(_ person: UInt64) {}
+    nonisolated func presence(here: Bool) {}
     func profile(_ publications: [NuxPublication], assetBase: URL, person: UInt64, admission: UInt64) async {
         calls.append(.profile(admission: admission))
         whose.append(person)
@@ -160,6 +161,7 @@ private actor HeldNuxRunner: NuxExperienceRunner {
 
     func begin(_ services: NuxExperienceServices) async {}
     nonisolated func personIs(_ person: UInt64) {}
+    nonisolated func presence(here: Bool) {}
     func profile(_ publications: [NuxPublication], assetBase: URL, person: UInt64, admission: UInt64) async {
         calls.append(.profile(admission: admission))
     }

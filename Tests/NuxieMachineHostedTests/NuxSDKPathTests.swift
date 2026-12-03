@@ -187,6 +187,8 @@ private final class Hearing: NuxExperienceRunner {
         host.personIs(person)
     }
 
+    func presence(here: Bool) { host.presence(here: here) }
+
     func profile(_ publications: [NuxPublication], assetBase: URL, person: UInt64, admission: UInt64) async {
         profiles.append(publications.map { String($0.plan.key.prefix { $0 != "/" }) })
         await host.profile(publications, assetBase: assetBase, person: person, admission: admission)

@@ -282,20 +282,23 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
         }
     }
 
-    /// Each of the presenter's UIKit notices, posted as UIKit posts it,
-    /// reaches the session for as long as the presenter runs, and none is
-    /// heard once it has let go. At 17:00 the app enters the background
-    /// and then comes back: away and back are each told once. The phone's
-    /// Reduce Motion setting then changes, with only its notice to say so:
-    /// it is told once. At 18:00 the offer is taken with her here and the
-    /// record finishes, so the presenter lets go, and no observer is left.
+    /// What the presenter hears reaches the session for as long as it runs,
+    /// and nothing once it has let go. Its one UIKit notice is Reduce
+    /// Motion's; where the person is comes from its host, as the SDK's
+    /// lifecycle tells the Nux host and its device tells the presenter
+    /// (`presence(here:)`), and the presenter observes neither background
+    /// nor foreground itself. At 17:00 she leaves and comes back: away and
+    /// back are each told once, and the app's own background and foreground
+    /// notices tell the presenter nothing. The phone's Reduce Motion setting
+    /// then changes, with only its notice to say so: it is told once. At
+    /// 18:00 the offer is taken with her here and the record finishes, so
+    /// the presenter lets go, no observer is left, and neither a notice nor
+    /// a word of where she is reaches it.
     ///
-    /// Oracle: the presenter's own account of what it hears (away when the
-    /// app enters the background, back when it is about to enter the
-    /// foreground, a change of Reduce Motion read again before the next
-    /// frame) and of its release, which keeps nothing; and the session's
-    /// log of what it was told. With a later registration replacing an
-    /// earlier one, away and back never reach the session.
+    /// Oracle: the presenter's own account of what it hears and of its
+    /// release, which keeps nothing; the session's log of what it was told;
+    /// and the map's ruling that presence moves from the presenter into the
+    /// host, fed by the lifecycle coordinator.
     @MainActor
     func testEveryNoticeIsHeardWhileThePresenterRunsAndNoneOnceItLetsGo() async throws {
         let plan = NuxieMachinePlanSource(
@@ -310,12 +313,16 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
         await presenter.start(plan: plan, store: ProbeStore(), bytes: NoFolderFiles(), event: "started")
         let edge = try XCTUnwrap(presenter.edge, "the record did not stay open")
         XCTAssertEqual(presenter.environment?.reduceMotion, false)
-        XCTAssertEqual(presenter.noticesObserved, 3, "the presenter does not observe each of its three notices")
+        XCTAssertEqual(presenter.noticesObserved, 1, "the presenter does not observe Reduce Motion alone")
 
         let center = NotificationCenter.default
         center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
-        try await waitUntil("away is told") { presenter.presencesTold.map(\.here) == [false] }
         center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(presenter.presencesTold, [], "the presenter heard the app's lifecycle itself")
+        await presenter.presence(here: false)
+        try await waitUntil("away is told") { presenter.presencesTold.map(\.here) == [false] }
+        await presenter.presence(here: true)
         try await waitUntil("back is told") { presenter.presencesTold.map(\.here) == [false, true] }
         phone.reducesMotion = true
         center.post(name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
@@ -330,8 +337,9 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
         try await waitUntil("the record finishes") { presenter.status.record == .ended }
         XCTAssertEqual(presenter.noticesObserved, 0, "an observer outlived the presenter's release")
         let toldBefore = presenter.presencesTold
-        center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
-        center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        XCTAssertFalse(presenter.hearsPresence, "where she is still reaches a presenter that let go")
+        await presenter.presence(here: false)
+        await presenter.presence(here: true)
         phone.reducesMotion = false
         center.post(name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
         try await Task.sleep(nanoseconds: 300_000_000)

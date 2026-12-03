@@ -308,13 +308,14 @@ final class NuxHostTests: XCTestCase {
     /// needs a client and has no `within`, does not start. It opens no page,
     /// even once the sheet goes.
     func testARecordIsToldWhetherTheScreenIsClearAsItIsAtItsTurn() async throws {
-        let (host, presenting, publications) = try await begun(["two-starts-first", "two-starts-second"])
+        let (host, presenting, _) = try await begun(["two-starts-first", "two-starts-second"])
         await host.offer(opened())
         try await waitUntil("the first's sheet is presented") {
             presenting.presentedViewController?.modalPresentationStyle == .pageSheet
         }
-        let second = disk(of: publications[1])
-        try await waitUntil("the second's turn came") { FileManager.default.fileExists(atPath: second.path) }
+        // Each Experience's device writes its disk from its launch, before
+        // any record, so the host's own count says the second's turn came.
+        try await waitUntil("the second's turn came") { host.recordsStarted == 2 }
         try await close(presenting)
         try await waitUntil("the sheet is gone") { presenting.presentedViewController == nil }
         try await Task.sleep(nanoseconds: 1_000_000_000)
@@ -453,10 +454,13 @@ final class NuxHostTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: his.path), "her event wrote his disk")
 
         _ = try await list(["two-starts-first"], on: host, admission: 3, person: him)
+        // His device writes his disk from its launch, so the host's own
+        // count says whether her event started a record of his.
+        let started = host.recordsStarted
         await host.offer(opened())
         try await Task.sleep(nanoseconds: 500_000_000)
         XCTAssertNil(presenting.presentedViewController, "her event started his listed Experience")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: his.path), "her event wrote his disk")
+        XCTAssertEqual(host.recordsStarted, started, "her event started a record of his")
 
         await host.offer(opened(by: him))
         try await waitUntil("his page is presented") { presenting.presentedViewController != nil }
@@ -522,15 +526,20 @@ final class NuxHostTests: XCTestCase {
         XCTAssertEqual(try? Data(contentsOf: kept), atTheEnd, "the record ran after the end returned")
     }
 
-    /// After a record starts, what its device keeps is written for that
-    /// Experience and plan: the SHA-256 of the Experience's id, then the
-    /// plan's.
-    func testARecordWritesWhatItsDeviceKeeps() async throws {
+    /// What an Experience's device keeps is written for that Experience
+    /// and plan (the SHA-256 of the Experience's id, then the plan's) from
+    /// its launch, before any record: the launch says she is here and
+    /// reaches the server, and the disk is written after each
+    /// (`nux_machine.h`, THE DEVICE AND THE SERVER, step 1). A record then
+    /// writes it again.
+    func testTheDeviceWritesWhatItKeepsFromItsLaunch() async throws {
         let (host, presenting, publications) = try await begun(["two-starts-first"])
-        await host.offer(opened())
-        try await waitUntil("a page is presented") { presenting.presentedViewController != nil }
         let kept = disk(of: try XCTUnwrap(publications.first))
         try await waitUntil("the disk is written") { FileManager.default.fileExists(atPath: kept.path) }
+        let launched = try Data(contentsOf: kept)
+        await host.offer(opened())
+        try await waitUntil("a page is presented") { presenting.presentedViewController != nil }
+        try await waitUntil("the record writes the disk again") { (try? Data(contentsOf: kept)) != launched }
     }
 
     // MARK: Tracks

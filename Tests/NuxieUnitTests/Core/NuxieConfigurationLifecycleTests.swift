@@ -518,6 +518,76 @@ final class NuxieConfigurationLifecycleTests: XCTestCase {
         userDefaults.removePersistentDomain(forName: suiteName)
     }
 
+    /// The Nux runner hears where the person is from the lifecycle, on the
+    /// main queue as UIKit posts it and outside the FIFO worker, so it can
+    /// begin a background task before the app is suspended: away as the app
+    /// enters the background, back as it is about to enter the foreground,
+    /// and nothing as it becomes active. Oracle: the map's ruling that
+    /// presence moves from the presenter into the host, fed by the
+    /// lifecycle coordinator, and the presenter's rule it replaces (away on
+    /// entering the background, back on the way to the foreground,
+    /// resigning active is not leaving).
+    func testTheNuxRunnerHearsWhereThePersonIsFromTheLifecycle() async {
+        await NuxieSDK.shared.shutdown()
+
+        let identity = MockIdentityService()
+        let profile = MockProfileService()
+        let experiences = MockExperienceService()
+        let eventLog = MockEventLog()
+        eventLog.identity = identity
+        let presenter = await MainActor.run {
+            ExperiencePresentationService(
+                windowProvider: MockWindowProvider(),
+                experiences: experiences,
+                eventLog: eventLog,
+                identity: identity
+            )
+        }
+        let features = FeatureService(
+            api: MockNuxieApi(),
+            identity: identity,
+            profile: profile,
+            dateProvider: MockDateProvider(),
+            featureInfo: FeatureInfo(),
+            cacheTTL: 60
+        )
+        let runner = await MainActor.run { PresenceHearingRunner() }
+        let suiteName = "com.nuxie.test.lifecycle-nux.\(UUID().uuidString)"
+        let userDefaults = UserDefaults(suiteName: suiteName)!
+        let lifecycle = NuxieLifecycleCoordinator(
+            lifecycleTracker: AppLifecycleTracker(
+                userDefaults: userDefaults,
+                eventSink: DiscardingSystemEventSink()
+            ),
+            journeys: ForegroundPresentationAdmissionProbe(presenter: presenter),
+            eventLog: eventLog,
+            profile: profile,
+            experiences: experiences,
+            experiencePresentation: presenter,
+            journeyPresentation: presenter,
+            features: features,
+            nux: runner
+        )
+        lifecycle.start()
+        await MainActor.run {}
+
+        let heard = await MainActor.run { () -> [[Bool]] in
+            let center = NotificationCenter.default
+            center.post(name: NuxieSystemNotifications.appDidEnterBackground, object: nil)
+            let away = runner.heard
+            center.post(name: NuxieSystemNotifications.appWillEnterForeground, object: nil)
+            let back = runner.heard
+            center.post(name: NuxieSystemNotifications.appDidBecomeActive, object: nil)
+            return [away, back, runner.heard]
+        }
+        XCTAssertEqual(heard[0], [false], "away did not reach the runner as the app entered the background")
+        XCTAssertEqual(heard[1], [false, true], "back did not reach the runner on the way to the foreground")
+        XCTAssertEqual(heard[2], [false, true], "becoming active told the runner something")
+
+        await lifecycle.stop()
+        userDefaults.removePersistentDomain(forName: suiteName)
+    }
+
     /// A resume can never undo a later pause. Backgrounding while an
     /// activation's profile refetch is still running leaves preparation
     /// paused once that refetch returns. A pause from before the activation,
@@ -1293,4 +1363,18 @@ final class NuxieConfigurationLifecycleTests: XCTestCase {
         configuration.testingOverrides.suppressBackgroundWork = true
         return configuration
     }
+}
+
+/// A Nux runner that hears only where the person is, in order.
+@MainActor
+private final class PresenceHearingRunner: NuxExperienceRunner {
+    private(set) var heard: [Bool] = []
+
+    func begin(_ services: NuxExperienceServices) async {}
+    func personIs(_ person: UInt64) {}
+    func presence(here: Bool) { heard.append(here) }
+    func profile(_ publications: [NuxPublication], assetBase: URL, person: UInt64, admission: UInt64) async {}
+    func withdraw(admission: UInt64, reason: NuxWithdrawal) async {}
+    func offer(_ event: NuxEvent) async {}
+    func end() async {}
 }
