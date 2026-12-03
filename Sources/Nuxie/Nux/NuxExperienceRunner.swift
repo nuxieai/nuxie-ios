@@ -39,7 +39,9 @@ package protocol NuxExperienceRunner: AnyObject, Sendable {
     /// for [`profile(_:assetBase:person:admission:)`].
     func withdraw(admission: UInt64, reason: NuxWithdrawal) async
     /// An event the SDK committed. Only an event committed for the person on
-    /// the device, whose profile is listed, starts anything.
+    /// the device, whose profile is listed, starts anything. A track one of
+    /// the runner's own Experiences made, captured through
+    /// [`NuxExperienceServices.tracks`], is offered too, once.
     func offer(_ event: NuxEvent) async
     /// The SDK shut down: every record ends and its pages go, nothing more
     /// is fetched or watched, and the runner lets go of the services it was
@@ -65,17 +67,70 @@ package enum NuxWithdrawal: Equatable, Sendable {
 }
 
 /// What the runner works through: where it keeps what outlives the process,
-/// the publications' stored files, and the app's store.
+/// the publications' stored files, the app's store, this install's own id
+/// and the SDK's event queue for the tracks its Experiences make.
 package struct NuxExperienceServices: Sendable {
     /// The runner's own folder in the SDK's Application Support folder.
     package let directory: URL
     package let files: NuxFiles
     package let store: any NuxStoreService
+    /// This install's own id: made once, kept in the runner's folder, and
+    /// the same through sign-in, sign-out and reset. Part of a track's
+    /// event id ([`NuxTrackID`]).
+    package let install: UUID
+    package let tracks: any NuxTrackService
 
-    package init(directory: URL, files: NuxFiles, store: any NuxStoreService) {
+    package init(directory: URL, files: NuxFiles, store: any NuxStoreService, install: UUID,
+                 tracks: any NuxTrackService) {
         self.directory = directory
         self.files = files
         self.store = store
+        self.install = install
+        self.tracks = tracks
+    }
+}
+
+/// The SDK's own event queue, as a Nux Experience's `track` reaches it.
+///
+/// A track is captured with the event id and moment the runner gives it,
+/// so the same track captured again, in this launch or after a kill, is
+/// the same event: the queue keeps it once and it leaves once, in the
+/// SDK's `/batch` call. The first time it is captured it is routed as
+/// `Nuxie.track` routes an event: to the Journey runtime's triggers, the
+/// app's delegate and the Nux runner's starts ([`NuxExperienceRunner.offer(_:)`]).
+package protocol NuxTrackService: Sendable {
+    /// Capture `track` for its person, under her distinct ID as it is now.
+    /// True once it is in the queue, newly or as a repeat, and when it never
+    /// will be because she is no longer the person on the device. False
+    /// when it could not be captured now: the runner offers it again.
+    func capture(_ track: NuxTrack) async -> Bool
+}
+
+/// A track a Nux Experience made on this device, as the queue takes it.
+package struct NuxTrack: Equatable, Sendable {
+    /// The event's name.
+    package let name: String
+    /// Her properties: the text of a JSON object, as the machine gave it.
+    package let properties: String
+    /// The Experience that made it, added to its properties as
+    /// `experience_id`.
+    package let experienceId: String
+    /// Its event id ([`NuxTrackID`]).
+    package let eventId: UUID
+    /// The moment it was made.
+    package let at: Date
+    /// The person on the device it was made for
+    /// ([`NuxExperienceRunner.personIs(_:)`]).
+    package let person: UInt64
+
+    package init(name: String, properties: String, experienceId: String, eventId: UUID, at: Date,
+                 person: UInt64) {
+        self.name = name
+        self.properties = properties
+        self.experienceId = experienceId
+        self.eventId = eventId
+        self.at = at
+        self.person = person
     }
 }
 
