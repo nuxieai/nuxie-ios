@@ -1,6 +1,6 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import Foundation
-import NuxieMachine
+@testable import NuxieMachine
 import XCTest
 
 /// What each Experience's device kept for a person: one file for each
@@ -94,6 +94,23 @@ final class NuxDiskTests: XCTestCase {
         XCTAssertEqual(disk.read(kept("exp_1", "aa")), Data([1]))
         XCTAssertEqual(disk.read(kept("exp_2", "bb")), Data([2]))
         XCTAssertNil(disk.read(kept("exp_1", "aa", of: him)), "another person's disk stayed")
+    }
+
+    /// The fence counts a step once for the same bytes, written or not: a
+    /// write that failed is not tried again for them, so the device does
+    /// not say and post again for a state that did not change.
+    func testTheFenceCountsTheSameBytesOnceEvenWhenTheWriteFailed() throws {
+        // A file where the folder should be: every write fails.
+        try Data().write(to: directory)
+        let disk = NuxDisk(directory: directory)
+        XCTAssertThrowsError(try disk.write(Data([1]), as: kept("exp_1", "aa")))
+        let fence = NuxDiskFence()
+        XCTAssertTrue(fence.write(Data([1]), to: disk, as: kept("exp_1", "aa")), "new bytes are a step")
+        XCTAssertFalse(fence.write(Data([1]), to: disk, as: kept("exp_1", "aa")),
+                       "the same bytes again are not, though their write failed")
+        XCTAssertTrue(fence.write(Data([2]), to: disk, as: kept("exp_1", "aa")), "other bytes are")
+        fence.close()
+        XCTAssertFalse(fence.write(Data([3]), to: disk, as: kept("exp_1", "aa")), "nothing after the fence closes")
     }
 }
 #endif
