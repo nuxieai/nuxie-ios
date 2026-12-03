@@ -6,11 +6,11 @@
     "experience": "store-call",
     "version": 1
   },
-  "nuxieDevCommit": "11202e58473a",
+  "nuxieDevCommit": "e75d8de2d1ed",
   "files": {
     "main.nux": {
-      "sha256": "be0de0cae45dda90cfc5971f3558878c9cf5e4c4c2499c121ddf36111db2cb80",
-      "sizeBytes": 652
+      "sha256": "0c239bc87056cecbb5030e9d58648b3dd8568189e7208f038a8782891f0b33de",
+      "sizeBytes": 654
     },
     "main.test.nux": {
       "sha256": "effb9b6de8746d07ffcc215247e9bc23699eacb8d0f2d52b45e2f3a58a55f8a4",

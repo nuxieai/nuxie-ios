@@ -6,11 +6,11 @@
     "experience": "router-push",
     "version": 1
   },
-  "nuxieDevCommit": "a8dea192cc82",
+  "nuxieDevCommit": "e75d8de2d1ed",
   "files": {
     "main.nux": {
-      "sha256": "d2b3c5fe0e7b77bb5b8d7bfa31a79c24f07ca3488bb8b29dad359a8919f80ac2",
-      "sizeBytes": 1401
+      "sha256": "d11564b093d6894d0548df5ee7dfebc57ed99dbe7031a29979f6b6f07c68f499",
+      "sizeBytes": 1403
     },
     "main.test.nux": {
       "sha256": "beb2079a6a4713a7a8496c5e0c090abf49bd2de77fe5ff41468a2899ea1617b1",

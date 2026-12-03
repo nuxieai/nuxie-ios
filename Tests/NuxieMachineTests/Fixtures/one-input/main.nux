@@ -23,7 +23,7 @@ component Typing
 
   view
     for e in stack(nav) key=e.id
-      Home(name=name, rename=rename, send=send_it)  presentation=cover
+      Home(name=name, rename=rename, send=send_it)  presentation="cover"
 
 component Home
   props

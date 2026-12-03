@@ -142,7 +142,7 @@ final class ServerCallOfflineEdgeTests: XCTestCase {
                 change(say_why)
 
               action say_why
-                cut_off = failure(booked)?.code == offline
+                cut_off = failure(booked)?.code == "offline"
                 reason = failure(booked)?.reason ?? ""
                 message = failure(booked)?.message ?? ""
 
@@ -151,7 +151,7 @@ final class ServerCallOfflineEdgeTests: XCTestCase {
 
               view
                 for e in stack(nav) key=e.id
-                  Page(missed=failed(booked), message=message, close=close)  presentation=cover
+                  Page(missed=failed(booked), message=message, close=close)  presentation="cover"
 
             component Page
               props
@@ -182,10 +182,8 @@ final class ServerCallOfflineEdgeTests: XCTestCase {
             event client opened()
 
             component Headlines
-              enum Headline calm sleep
-
-              resource headline: Headline = assigned("headline")
-              derive line = headline == calm ? "Ten quiet minutes." : "Fall asleep."
+              resource headline: enum<"calm", "sleep"> = assigned("headline")
+              derive line = headline == "calm" ? "Ten quiet minutes." : "Fall asleep."
 
               on opened
                 open
@@ -198,7 +196,7 @@ final class ServerCallOfflineEdgeTests: XCTestCase {
 
               view
                 for e in stack(nav) key=e.id
-                  Page(line=line, close=close)  presentation=cover
+                  Page(line=line, close=close)  presentation="cover"
 
             component Page
               props

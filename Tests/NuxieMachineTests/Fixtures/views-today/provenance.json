@@ -1,12 +1,12 @@
 {
-  "note": "Today's picture: a page presented as a sheet whose swipe closes it, with a day line, a close symbol, a picture shown with fit=cover, a title in the folder's font, a credit, and a heart symbol whose tap likes the picture and takes the like back. The event opened opens it. The SDK's own fixture, written for this suite, not copied from nuxie-dev; its program files and tests were checked with nux check at nuxieDevCommit. The plan is the two program files, handed in with the rows of the picture and the font and the two drawings under symbols/; main.test.nux holds the folder's tests and is kept for provenance only, never handed to the session or compiled on the device. assets/hills.png is drawn by draw-hills.py; assets/brand.ttf is the same file as views-font's, with its license beside it.",
+  "note": "Today's picture: a page presented as a sheet whose swipe closes it, with a day line, a close symbol, a picture shown with fit=\"cover\", a title in the folder's font, a credit, and a heart symbol whose tap likes the picture and takes the like back. The event opened opens it. The SDK's own fixture, written for this suite, not copied from nuxie-dev; its program files and tests were checked with nux check at nuxieDevCommit. The plan is the two program files, handed in with the rows of the picture and the font and the two drawings under symbols/; main.test.nux holds the folder's tests and is kept for provenance only, never handed to the session or compiled on the device. assets/hills.png is drawn by draw-hills.py; assets/brand.ttf is the same file as views-font's, with its license beside it.",
   "plan": {
     "root": "main",
     "app": "app",
     "experience": "today",
     "version": 1
   },
-  "nuxieDevCommit": "a8dea192cc82",
+  "nuxieDevCommit": "e75d8de2d1ed",
   "files": {
     "assets/LICENSE-ROBOTO.txt": {
       "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
@@ -25,8 +25,8 @@
       "sizeBytes": 1939
     },
     "main.nux": {
-      "sha256": "d161dfc8c9ce32722d50abf81baf053c835e3af7cf8c327c96a01b1add7c16cb",
-      "sizeBytes": 415
+      "sha256": "d78b8df964da0c284c425bd1176cb2814669ee2570ceed3dce5ae1ea02d2b2a7",
+      "sizeBytes": 417
     },
     "main.test.nux": {
       "sha256": "ec966b2f6323860c5e73a196337bb4d0dfdd14d699b9f5bfd1d35823d699b438",
@@ -41,8 +41,8 @@
       "sizeBytes": 139
     },
     "today.nux": {
-      "sha256": "d3ac09d6fef9351645ed19abe5fe5502d0538e5248373fa9442e0d97b061d271",
-      "sizeBytes": 1506
+      "sha256": "79d9005b11364311dd5c3ab27ff6ce153262909e2ed4282f139b7cf9685a55da",
+      "sizeBytes": 1508
     }
   }
 }

@@ -6,11 +6,11 @@
     "experience": "typing-sheet",
     "version": 1
   },
-  "nuxieDevCommit": "a8dea192cc82",
+  "nuxieDevCommit": "e75d8de2d1ed",
   "files": {
     "main.nux": {
-      "sha256": "a76e93fa2369c64f27a26f141717867f1fab777647bddadd670cc805a31d5dfa",
-      "sizeBytes": 1195
+      "sha256": "bfa48dd3bcbdd8820402ad68c9542fcd2cfb085033795a9d342bf8d6b9faff6b",
+      "sizeBytes": 1203
     },
     "main.test.nux": {
       "sha256": "8da2979ce2e6a9e1062c6ce76414ac1bd797d70d02c1d46a46f56e3bc5758d82",

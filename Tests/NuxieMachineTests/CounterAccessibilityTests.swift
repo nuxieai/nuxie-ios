@@ -381,7 +381,7 @@ final class CounterAccessibilityTests: XCTestCase {
 
                   view
                     for e in stack(nav) key=e.id
-                      Hold(close=close)  presentation=cover
+                      Hold(close=close)  presentation="cover"
 
                 """),
             NuxieMachineSourceFile(path: "hold.nux", text: """

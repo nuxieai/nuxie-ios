@@ -54,7 +54,7 @@ component Paywall
           box class=Art id="art"
           text "Sleep better, a little every night." class=Title id="title"
           text `${selected}, free for the first week` class=Choice id="choice"
-          column role=radiogroup label="Plan" gap=12 margin-top=32 id="plans"
+          column role="radiogroup" label="Plan" gap=12 margin-top=32 id="plans"
             for plan in plans key=plan
               PlanCard(name=plan, on=(selected == plan), press=select(plan))
           Reminder(remind=remind) id="reminder"

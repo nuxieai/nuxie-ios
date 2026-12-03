@@ -10,7 +10,7 @@ import NuxieRuntime
 
 /// `Fixtures/views-today` on a simulator, with no window: today's picture,
 /// a page of a day line and a close symbol, `assets/hills.png` in a box
-/// with `fit=cover`, a title in the folder's font, a credit, and a heart
+/// with `fit="cover"`, a title in the folder's font, a credit, and a heart
 /// symbol (`heroicons:heart-solid`, 28 points wide, in a 44 point button)
 /// whose tap likes the picture. The host hands in the rows of the picture
 /// (1290 by 1080 pixels) and the font, a byte source for the folder, and
@@ -30,7 +30,7 @@ final class TodayEdgeTests: XCTestCase {
     ///
     /// Oracle: for the picture, `hills.png`'s own pixel, read here with
     /// CoreGraphics, at the point of the picture the box shows there under
-    /// `fit=cover`: the picture scaled by the larger of the box's two
+    /// `fit="cover"`: the picture scaled by the larger of the box's two
     /// ratios to it, centered on the box. The point is in the sky, 40
     /// points below the box's top (clear of its 28 point corners) and a
     /// quarter of the way across, where the picture is a smooth gradient,
@@ -170,7 +170,7 @@ enum TodayFolder {
     }
 
     /// The picture's own color, as 0xRRGGBB, at the point of the frame
-    /// `point` (in points) that a box at `box` shows under `fit=cover`: the
+    /// `point` (in points) that a box at `box` shows under `fit="cover"`: the
     /// picture scaled by the larger of the box's ratios to it and centered
     /// on the box. `Look.color(at:)` reads the frame's pixel whose top left
     /// is at `point` rounded down, two pixels a point, so the point read is

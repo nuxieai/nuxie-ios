@@ -20,16 +20,16 @@ import NuxieRuntime
 /// The page is #0d1214 behind it. The boxes, from the page's top left,
 /// with 20 points of padding and 20 between them:
 ///
-/// - `fit=fill`, with `label="Four colors"`, at (20, 20): the picture is
+/// - `fit="fill"`, with `label="Four colors"`, at (20, 20): the picture is
 ///   stretched to the box, so each quadrant fills a quarter of it.
-/// - `fit=cover` at (20, 240): the picture is scaled to cover the box,
+/// - `fit="cover"` at (20, 240): the picture is scaled to cover the box,
 ///   400 by 200 points, centered, and the box clips the 100 points that
 ///   reach past it on each side. Each quadrant fills a quarter of the box,
 ///   as with `fill`: the quadrants meet at the picture's center, which
 ///   both rules put at the box's center, so their colors agree at every
 ///   point inside it. What tells `cover` apart is the clip: past the box's
 ///   left and right edges the page shows, where the picture would reach.
-/// - `fit=contain` at (20, 460): the picture is scaled to fit inside the
+/// - `fit="contain"` at (20, 460): the picture is scaled to fit inside the
 ///   box, 200 by 100 points, centered, so the page shows in a band 50
 ///   points tall above and below it, where `fill` shows the picture.
 final class PictureEdgeTests: XCTestCase {
@@ -236,8 +236,8 @@ enum PictureFolder {
     /// The page presented as a sheet, where the folder presents it as a
     /// cover.
     static func asASheet() throws -> String {
-        try replacing("Fits(close=close)  presentation=cover",
-                      with: "Fits(close=close)  presentation=sheet swipe=\"close\"", in: main())
+        try replacing("Fits(close=close)  presentation=\"cover\"",
+                      with: "Fits(close=close)  presentation=\"sheet\" swipe=\"close\"", in: main())
     }
 
     /// The page padded at the top by its place's top inset as well as its

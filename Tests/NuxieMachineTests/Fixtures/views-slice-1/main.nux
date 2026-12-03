@@ -17,4 +17,4 @@ component Tally
 
   view
     for e in stack(nav) key=e.id
-      Counter(close=close)  presentation=cover
+      Counter(close=close)  presentation="cover"

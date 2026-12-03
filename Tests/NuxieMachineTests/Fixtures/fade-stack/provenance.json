@@ -6,11 +6,11 @@
     "experience": "fade-stack",
     "version": 1
   },
-  "nuxieDevCommit": "a8dea192cc82",
+  "nuxieDevCommit": "e75d8de2d1ed",
   "files": {
     "main.nux": {
-      "sha256": "eb8e919d534e38058dadac1968533cbbf3ab1d7b0bc6740922aec7d0478e0015",
-      "sizeBytes": 1888
+      "sha256": "2bb68983586537ef66c92b8e7e54c74ff4f7403bac50f7e270ef5733da48187b",
+      "sizeBytes": 1902
     },
     "main.test.nux": {
       "sha256": "f1160cf21239288c620c44c354ca22cee220c1a5983d2b3d07429f847a8422ef",

@@ -79,10 +79,10 @@ component Checkout
   view
     for e in stack(nav) key=e.id
       if e.name == "paywall"
-        Paywall(email=email, promo_label=promo_label, gift_label=gift_label, invite_label=invite_label, change_email=rewrite_email, promo=to_promo, gift=to_gift, invite=to_invite)  presentation=cover
+        Paywall(email=email, promo_label=promo_label, gift_label=gift_label, invite_label=invite_label, change_email=rewrite_email, promo=to_promo, gift=to_gift, invite=to_invite)  presentation="cover"
       if e.name == "promo"
-        Promo(code=code, recode=recode, apply=apply_code, cancel=cancel_promo)  presentation=fade
+        Promo(code=code, recode=recode, apply=apply_code, cancel=cancel_promo)  presentation="fade"
       if e.name == "gift"
-        Gift(recipient=recipient, rename=rename, done=back_one)  presentation=none
+        Gift(recipient=recipient, rename=rename, done=back_one)  presentation="none"
       if e.name == "team"
-        Team(join=join_team, not_now=back_one)  presentation=fade
+        Team(join=join_team, not_now=back_one)  presentation="fade"

@@ -54,7 +54,7 @@ final class MachineCanvasEdgeTests: XCTestCase {
               card "/card"
             """, rows: """
                   if e.name == "card"
-                    Card  presentation=sheet swipe=none
+                    Card  presentation="sheet" swipe=none
             """, actions: """
 
               action more
@@ -119,7 +119,7 @@ final class MachineCanvasEdgeTests: XCTestCase {
                              actions: String = "", page: String) -> NuxieMachinePlanSource {
         let component = page.split(separator: "\n").first.map { $0.replacingOccurrences(of: "component ", with: "") }
             ?? ""
-        let cover = "\(component)\(props)  presentation=cover"
+        let cover = "\(component)\(props)  presentation=\"cover\""
         let stack = rows.isEmpty ? "      \(cover)" : """
                   if e.name == "\(route)"
                     \(cover)

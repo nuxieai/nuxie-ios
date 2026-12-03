@@ -22,4 +22,4 @@ component Fieldnote
 
   view
     for e in stack(nav) key=e.id
-      Plans(loading=(pending(yearly) or pending(monthly) or pending(weekly)), close=close)  presentation=sheet swipe="close"
+      Plans(loading=(pending(yearly) or pending(monthly) or pending(weekly)), close=close)  presentation="sheet" swipe="close"

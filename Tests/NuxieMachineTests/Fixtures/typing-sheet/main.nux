@@ -46,10 +46,10 @@ component Typing
   view
     for e in stack(nav) key=e.id
       if e.name == "home"
-        Home(name=name, rename=rename, write_x=write_x, offer=offer, cover=cover, long=long)  presentation=cover
+        Home(name=name, rename=rename, write_x=write_x, offer=offer, cover=cover, long=long)  presentation="cover"
       if e.name == "plans"
-        Plans(code=code, recode=recode, close=close)  presentation=sheet detent="320 medium large" swipe="close"
+        Plans(code=code, recode=recode, close=close)  presentation="sheet" detent="320 medium large" swipe="close"
       if e.name == "over"
-        Over(close=close)  presentation=cover
+        Over(close=close)  presentation="cover"
       if e.name == "long"
-        Long(note=note, renote=renote, close=close)  presentation=sheet detent="medium large" swipe="close"
+        Long(note=note, renote=renote, close=close)  presentation="sheet" detent="medium large" swipe="close"

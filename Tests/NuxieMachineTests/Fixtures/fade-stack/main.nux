@@ -70,14 +70,14 @@ component Onboarding
   view
     for e in stack(nav) key=e.id
       if e.name == "welcome"
-        Welcome(next=to_goal, plans=to_plans, quick=quick_start, look=quick_look)  presentation=cover
+        Welcome(next=to_goal, plans=to_plans, quick=quick_start, look=quick_look)  presentation="cover"
       if e.name == "goal"
-        Goal(back=back_one, skip=to_note, swap=swap_to_focus)  presentation=fade
+        Goal(back=back_one, skip=to_note, swap=swap_to_focus)  presentation="fade"
       if e.name == "note"
-        Note(done=back_one, next=to_focus)  presentation=none
+        Note(done=back_one, next=to_focus)  presentation="none"
       if e.name == "focus"
-        Focus(home=start_over)  presentation=fade
+        Focus(home=start_over)  presentation="fade"
       if e.name == "plans"
-        Plans(details=to_details, close=back_one)  presentation=sheet detent=fit-content swipe="close"
+        Plans(details=to_details, close=back_one)  presentation="sheet" detent="fit-content" swipe="close"
       if e.name == "details"
-        Details(close=back_one)  presentation=fade
+        Details(close=back_one)  presentation="fade"

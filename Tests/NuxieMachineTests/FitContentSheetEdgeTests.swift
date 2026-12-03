@@ -7,7 +7,7 @@ import NuxieMachine
 import NuxieMachineTestSupport
 import NuxieRuntime
 
-/// A sheet whose row says `detent=fit-content` rests at its content's
+/// A sheet whose row says `detent="fit-content"` rests at its content's
 /// height, as the engine measures it on the page the sheet's player plays:
 /// every presentation's player opens on the page, whose one row is the
 /// presented component, and the engine answers the content's height for a
@@ -152,7 +152,7 @@ final class FitContentSheetEdgeTests: XCTestCase {
               view
                 for e in stack(nav) key=e.id
                   if e.name == "plans"
-                    Sheet(close=close)  presentation=sheet detent=fit-content swipe="close"
+                    Sheet(close=close)  presentation="sheet" detent="fit-content" swipe="close"
 
             component Sheet
               props

@@ -39,6 +39,6 @@ component Stack
   view
     for e in stack(nav) key=e.id
       if e.name == "first"
-        Card(title="First", taps=taps, bump=bump, next=deeper, previous=leave, swap=swap, blink=blink, flash=flash, close=close)  presentation=cover
+        Card(title="First", taps=taps, bump=bump, next=deeper, previous=leave, swap=swap, blink=blink, flash=flash, close=close)  presentation="cover"
       if e.name == "second"
-        Card(title="Second", taps=taps, bump=bump, next=deeper, previous=leave, swap=swap, blink=blink, flash=flash, close=close)  presentation=sheet swipe="close"
+        Card(title="Second", taps=taps, bump=bump, next=deeper, previous=leave, swap=swap, blink=blink, flash=flash, close=close)  presentation="sheet" swipe="close"

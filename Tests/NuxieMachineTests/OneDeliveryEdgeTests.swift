@@ -327,10 +327,10 @@ final class OneDeliveryEdgeTests: XCTestCase {
     private static func compiled(_ lines: [String], twoRoutes: Bool = false) -> NuxieMachinePlanSource {
         let rows = twoRoutes ? """
                   if e.name == "clock"
-                    Clock(close=close)  presentation=cover
+                    Clock(close=close)  presentation="cover"
                   if e.name == "other"
-                    Clock(close=close)  presentation=cover
-            """ : "      Clock(close=close)  presentation=cover"
+                    Clock(close=close)  presentation="cover"
+            """ : "      Clock(close=close)  presentation=\"cover\""
         return compiledPlan(main: """
             use Clock from "clock"
 
@@ -396,7 +396,7 @@ final class OneDeliveryEdgeTests: XCTestCase {
 
           view
             for e in stack(nav) key=e.id
-              Clock(close=close)  presentation=cover
+              Clock(close=close)  presentation="cover"
 
         """)
 

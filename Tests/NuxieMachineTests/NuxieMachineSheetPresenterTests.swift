@@ -887,7 +887,7 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
 
                   view
                     for e in stack(nav) key=e.id
-                      Clock(close=close)  presentation=cover
+                      Clock(close=close)  presentation="cover"
 
                 """),
             NuxieMachineSourceFile(path: "clock.nux", text: """
@@ -1036,7 +1036,7 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
 
           view
             for e in stack(nav) key=e.id
-              Home(name=name, rename=rename, send=send_it)  presentation=cover
+              Home(name=name, rename=rename, send=send_it)  presentation="cover"
 
         component Home
           props
@@ -1782,7 +1782,7 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
 
                   view
                     for e in stack(nav) key=e.id
-                      Clock(close=close)  presentation=cover
+                      Clock(close=close)  presentation="cover"
 
                 """),
             NuxieMachineSourceFile(path: "clock.nux", text: """

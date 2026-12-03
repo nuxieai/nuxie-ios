@@ -17,4 +17,4 @@ component First
 
   view
     for e in stack(nav) key=e.id
-      Note(close=close)  presentation=sheet swipe="close"
+      Note(close=close)  presentation="sheet" swipe="close"

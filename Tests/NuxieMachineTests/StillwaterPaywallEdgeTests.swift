@@ -372,7 +372,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
     /// has not been answered.
     private static let leavesPlan = NuxieMachinePlanSource(
         files: [NuxieMachineSourceFile(path: "main.nux", text: """
-            use restore, Purchase, PurchaseStatus from "nuxie/store"
+            use restore, Purchase from "nuxie/store"
 
             routes nav
               paywall "/"
@@ -393,7 +393,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
 
               action restored_purchases
                 if restored != none
-                  if restored.status == completed
+                  if restored.status == "completed"
                     exit
 
               action leave
@@ -401,7 +401,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
 
               view
                 for e in stack(nav) key=e.id
-                  Card(restore=restore_purchases, close=leave)  presentation=sheet swipe="close"
+                  Card(restore=restore_purchases, close=leave)  presentation="sheet" swipe="close"
 
             component Card
               props
