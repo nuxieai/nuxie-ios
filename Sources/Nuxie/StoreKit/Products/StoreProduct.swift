@@ -145,11 +145,16 @@ public struct StoreProduct: Equatable, Codable, Sendable {
     }
 
     /// Nuxie's stable catalog product identity.
+    ///
+    /// A purchase from a Nux Experience names no catalog product: for it,
+    /// this is the App Store product identifier, the same as
+    /// `storeProductId`.
     public let productId: String
     /// The App Store product identifier resolved through StoreKit.
     public let storeProductId: String
-    /// The exact signed placement shown to the customer.
-    public let placementId: String
+    /// The exact signed placement shown to the customer, or `nil` for a
+    /// purchase from a Nux Experience, which has no placements.
+    public let placementId: String?
     /// The localized product name returned by StoreKit.
     public let name: String
     /// The localized product description returned by StoreKit.
@@ -270,9 +275,11 @@ public struct StoreProduct: Equatable, Codable, Sendable {
     /// Creates the live product facts passed to a purchase delegate.
     ///
     /// - Parameters:
-    ///   - productId: Nuxie's stable catalog product ID.
+    ///   - productId: Nuxie's stable catalog product ID, or the App Store
+    ///     product ID for a purchase from a Nux Experience.
     ///   - storeProductId: The App Store product ID.
-    ///   - placementId: The signed Placement shown to the customer.
+    ///   - placementId: The signed Placement shown to the customer, or `nil`
+    ///     for a purchase from a Nux Experience.
     ///   - name: StoreKit's localized product name.
     ///   - description: StoreKit's localized product description.
     ///   - price: StoreKit's localized purchase price.
@@ -289,7 +296,7 @@ public struct StoreProduct: Equatable, Codable, Sendable {
     public init(
         productId: String,
         storeProductId: String? = nil,
-        placementId: String,
+        placementId: String?,
         name: String,
         description: String = "",
         price: String,
@@ -329,7 +336,7 @@ public struct StoreProduct: Equatable, Codable, Sendable {
     init(
         productId: String,
         storeProductId: String? = nil,
-        placementId: String,
+        placementId: String?,
         name: String,
         description: String = "",
         price: String,
@@ -373,7 +380,7 @@ public struct StoreProduct: Equatable, Codable, Sendable {
     private init(
         productId: String,
         storeProductId: String?,
-        placementId: String,
+        placementId: String?,
         name: String,
         description: String,
         price: String,

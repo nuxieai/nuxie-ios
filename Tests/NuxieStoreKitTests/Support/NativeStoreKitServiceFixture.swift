@@ -74,7 +74,7 @@ final class NativeStoreKitServiceFixture: @unchecked Sendable {
                     ),
                     descriptorSHA256: String(repeating: "a", count: 64)
                 ),
-                placementId: product.placementId,
+                placementId: product.placementId!,
                 productId: product.productId
             ),
             storeProductId: product.storeProductId,

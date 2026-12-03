@@ -140,10 +140,12 @@ public enum DismissReason: String, Sendable {
 /// Purchase details captured at the presentation boundary.
 public struct PurchaseInfo: Sendable {
   /// Nuxie's catalog product identity, when product resolution succeeded.
+  /// A purchase from a Nux Experience names none.
   public let productId: String?
   /// The App Store product identifier, when product resolution succeeded.
   public let storeProductId: String?
-  /// The signed placement shown to the customer.
+  /// The signed placement shown to the customer. A purchase from a Nux
+  /// Experience names none.
   public let placementId: String?
   /// The experience that initiated the purchase, when present.
   public let experience: ExperienceRef?

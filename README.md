@@ -286,8 +286,10 @@ enum MyPurchaseError: Error {
 
 final class MyPurchaseDelegate: NuxiePurchaseDelegate {
   func purchase(product: StoreProduct) async -> PurchaseResult {
-    // product.productId: Nuxie Product identity
-    // product.placementId: the exact Experience Placement
+    // product.productId: Nuxie Product identity (the App Store identifier
+    //   for a purchase from a Nux Experience)
+    // product.placementId: the exact Experience Placement (nil for a
+    //   purchase from a Nux Experience)
     // product.storeProductId: App Store identifier
     // product.productType: consumable, non-consumable, or subscription type
     // product.rawProduct: the retained StoreKit.Product

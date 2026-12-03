@@ -711,7 +711,7 @@ final class TransactionServiceTests: AsyncSpec {
                         shown.purchaseContext = PurchaseCommercialContext(
                             offer: .journey(
                                 release: mockProduct.purchaseContext!.release!,
-                                placementId: shown.placementId,
+                                placementId: shown.placementId!,
                                 productId: shown.productId
                             ),
                             storeProductId: shown.storeProductId
@@ -872,7 +872,7 @@ final class TransactionServiceTests: AsyncSpec {
                             billingPlan: .monthly,
                             introEligibilityTokenRequest: .init(
                                 experienceVersionId: "version_123",
-                                placementId: mockProduct.placementId,
+                                placementId: mockProduct.placementId!,
                                 authorization: .init(
                                     distinctId: "test-user",
                                     journeyId: "journey-1",
@@ -885,7 +885,7 @@ final class TransactionServiceTests: AsyncSpec {
                         overrideProduct.purchaseContext = PurchaseCommercialContext(
                             offer: .journey(
                                 release: mockProduct.purchaseContext!.release!,
-                                placementId: overrideProduct.placementId,
+                                placementId: overrideProduct.placementId!,
                                 productId: overrideProduct.productId
                             ),
                             storeProductId: overrideProduct.storeProductId
@@ -915,7 +915,7 @@ final class TransactionServiceTests: AsyncSpec {
                         expect(requests) == [
                             .init(
                                 experienceVersionId: "version_123",
-                                placementId: mockProduct.placementId,
+                                placementId: mockProduct.placementId!,
                                 authorization: .init(
                                     distinctId: "test-user",
                                     journeyId: "journey-1",
@@ -939,7 +939,7 @@ final class TransactionServiceTests: AsyncSpec {
                             productType: mockProduct.productType,
                             introEligibilityTokenRequest: .init(
                                 experienceVersionId: "version_123",
-                                placementId: mockProduct.placementId,
+                                placementId: mockProduct.placementId!,
                                 authorization: .init(
                                     distinctId: "previous-customer",
                                     journeyId: "journey-1",
@@ -1113,7 +1113,7 @@ final class TransactionServiceTests: AsyncSpec {
                         }
 
                         await MainActor.run {
-                            controller.performPurchase(placementId: retainedProduct.placementId)
+                            controller.performPurchase(placementId: retainedProduct.placementId!)
                         }
 
                         await expect(mockPurchaseDelegate.purchaseCalled).toEventually(
@@ -1150,7 +1150,7 @@ final class TransactionServiceTests: AsyncSpec {
 
                         await MainActor.run {
                             controller.performPurchase(
-                                placementId: retainedProduct.placementId,
+                                placementId: retainedProduct.placementId!,
                                 outcomeCorrelation: correlation
                             )
                         }
@@ -1197,7 +1197,7 @@ final class TransactionServiceTests: AsyncSpec {
                         resolved.purchaseContext = PurchaseCommercialContext(
                             offer: .journey(
                                 release: mockProduct.purchaseContext!.release!,
-                                placementId: resolved.placementId,
+                                placementId: resolved.placementId!,
                                 productId: resolved.productId
                             ),
                             storeProductId: resolved.storeProductId
@@ -1347,7 +1347,7 @@ final class TransactionServiceTests: AsyncSpec {
                         shown.purchaseContext = PurchaseCommercialContext(
                             offer: .journey(
                                 release: mockProduct.purchaseContext!.release!,
-                                placementId: shown.placementId,
+                                placementId: shown.placementId!,
                                 productId: shown.productId
                             ),
                             storeProductId: shown.storeProductId
@@ -1436,7 +1436,7 @@ final class TransactionServiceTests: AsyncSpec {
                                 shown.purchaseContext = PurchaseCommercialContext(
                                     offer: .journey(
                                         release: mockProduct.purchaseContext!.release!,
-                                        placementId: shown.placementId,
+                                        placementId: shown.placementId!,
                                         productId: shown.productId
                                     ),
                                     storeProductId: shown.storeProductId
@@ -1525,7 +1525,7 @@ final class TransactionServiceTests: AsyncSpec {
                                         shown.purchaseContext = PurchaseCommercialContext(
                                             offer: .journey(
                                                 release: mockProduct.purchaseContext!.release!,
-                                                placementId: shown.placementId,
+                                                placementId: shown.placementId!,
                                                 productId: shown.productId
                                             ),
                                             storeProductId: shown.storeProductId
@@ -1614,7 +1614,7 @@ final class TransactionServiceTests: AsyncSpec {
                             shown.purchaseContext = PurchaseCommercialContext(
                                 offer: .journey(
                                     release: mockProduct.purchaseContext!.release!,
-                                    placementId: shown.placementId,
+                                    placementId: shown.placementId!,
                                     productId: shown.productId
                                 ),
                                 storeProductId: shown.storeProductId
@@ -1694,7 +1694,7 @@ final class TransactionServiceTests: AsyncSpec {
                         }
 
                         await MainActor.run {
-                            controller.performPurchase(placementId: shown.placementId)
+                            controller.performPurchase(placementId: shown.placementId!)
                         }
 
                         await expect {
@@ -1739,7 +1739,7 @@ final class TransactionServiceTests: AsyncSpec {
 
                         await MainActor.run {
                             controller.performPurchase(
-                                placementId: presentedProduct.placementId
+                                placementId: presentedProduct.placementId!
                             )
                         }
 
@@ -1958,7 +1958,7 @@ final class TransactionServiceTests: AsyncSpec {
                         }
 
                         await MainActor.run {
-                            controller.performPurchase(placementId: retainedProduct.placementId)
+                            controller.performPurchase(placementId: retainedProduct.placementId!)
                         }
 
                         await expect(eventSink.events.map(\.name).filter {

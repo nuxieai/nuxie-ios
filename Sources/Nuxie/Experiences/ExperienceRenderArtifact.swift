@@ -269,11 +269,15 @@ func mergingStoreProducts(
     _ existing: [StoreProduct],
     with resolved: [StoreProduct]
 ) -> [StoreProduct] {
+    // A Journey's products each name their Placement.
     var productsByPlacement = Dictionary(
-        uniqueKeysWithValues: existing.map { ($0.placementId, $0) }
+        uniqueKeysWithValues: existing.compactMap { product in
+            product.placementId.map { ($0, product) }
+        }
     )
     for product in resolved {
-        productsByPlacement[product.placementId] = product
+        guard let placementId = product.placementId else { continue }
+        productsByPlacement[placementId] = product
     }
-    return productsByPlacement.values.sorted { $0.placementId < $1.placementId }
+    return productsByPlacement.sorted { $0.key < $1.key }.map(\.value)
 }

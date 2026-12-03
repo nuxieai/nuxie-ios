@@ -4494,8 +4494,11 @@ enum StoreProductViewModelProjection {
         to values: [JourneyViewModelValue]
     ) -> [JourneyViewModelValue] {
         guard !products.isEmpty else { return values }
+        // A Journey's products each name their Placement.
         let productsByPlacementID = Dictionary(
-            uniqueKeysWithValues: products.map { ($0.placementId, $0) }
+            uniqueKeysWithValues: products.compactMap { product in
+                product.placementId.map { ($0, product) }
+            }
         )
         var productByIdentity: [Identity: StoreProduct] = [:]
         for value in values where value.path.split(separator: "/").last == "placementId" {
@@ -4515,7 +4518,7 @@ enum StoreProductViewModelProjection {
             case ("storeProductId", .some(let product)):
                 replacement = product.storeProductId
             case ("placementId", .some(let product)):
-                replacement = product.placementId
+                replacement = product.placementId ?? value.value.value
             case ("name", .some(let product)):
                 replacement = product.name
             case ("description", .some(let product)):

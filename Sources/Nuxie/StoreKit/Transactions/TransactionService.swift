@@ -590,13 +590,9 @@ actor TransactionService {
             }
             await publishCommerceOutcome(
                 SystemEventNames.purchaseFailed,
-                properties: [
-                "product_id": product.productId,
-                "placement_id": product.placementId,
-                "store_product_id": product.storeProductId,
-                "reason": "already_owned",
-                "test_store": usesTestStore,
-                ],
+                properties: Self.purchaseFailedProperties(
+                    product, testStore: usesTestStore, reason: "already_owned"
+                ),
                 correlation: outcomeCorrelation
             )
             return PurchaseSyncResult()
@@ -607,13 +603,9 @@ actor TransactionService {
             LogInfo("TransactionService: Subscription change required for product: \(product.productId)")
             await publishCommerceOutcome(
                 SystemEventNames.purchaseFailed,
-                properties: [
-                "product_id": product.productId,
-                "placement_id": product.placementId,
-                "store_product_id": product.storeProductId,
-                "reason": "subscription_change_required",
-                "test_store": usesTestStore,
-                ],
+                properties: Self.purchaseFailedProperties(
+                    product, testStore: usesTestStore, reason: "subscription_change_required"
+                ),
                 correlation: outcomeCorrelation
             )
             throw error
@@ -632,13 +624,9 @@ actor TransactionService {
             // Track failed purchase event
             await publishCommerceOutcome(
                 SystemEventNames.purchaseFailed,
-                properties: [
-                "product_id": product.productId,
-                "placement_id": product.placementId,
-                "store_product_id": product.storeProductId,
-                "error": error.localizedDescription,
-                "test_store": usesTestStore,
-                ],
+                properties: Self.purchaseFailedProperties(
+                    product, testStore: usesTestStore, error: error.localizedDescription
+                ),
                 correlation: outcomeCorrelation
             )
             throw StoreKitError.purchaseFailed(error)
@@ -1084,6 +1072,29 @@ actor TransactionService {
             }
             return .noPurchases
         }
+    }
+
+    /// `$purchase_failed`'s properties for `product`. The catalog Product and
+    /// the Placement are named only for a purchase offered with them, which
+    /// a Nux Experience's purchase is not.
+    private static func purchaseFailedProperties(
+        _ product: StoreProduct,
+        testStore: Bool,
+        reason: String? = nil,
+        error: String? = nil
+    ) -> [String: Any] {
+        var properties: [String: Any] = [
+            "store_product_id": product.storeProductId,
+            "test_store": testStore,
+        ]
+        switch product.purchaseContext?.offer {
+        case .nux?: break
+        default: properties["product_id"] = product.productId
+        }
+        properties["placement_id"] = product.placementId
+        properties["reason"] = reason
+        properties["error"] = error
+        return properties
     }
 
     private func publishCommerceOutcome(
