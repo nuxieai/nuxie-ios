@@ -33,8 +33,9 @@ import UIKit
 ///   `presence`); reaches the server and posts what it says
 ///   (`SaysWhatIsUnsaid`); takes a copy when it holds none
 ///   (`HearsFromTheServer`); and asks about each call its copy has out
-///   (`AsksAboutCallsOut`). A record waits for the launch's ask to settle,
-///   answered or not heard ([`asked`]).
+///   (`AsksAboutCallsOut`). A record waits for the launch's ask to settle
+///   ([`asked`]): answered, failed, or not answered within the host's
+///   `launchAskWait`, after which it runs on what the phone knows.
 /// - **Foreground** ([`presence(here:)`]): the same, from the ask on.
 /// - **Reconnect** ([`reconnected()`]): the ask again when no answer was
 ///   heard since the last one was owed, then the server's part.
@@ -55,6 +56,8 @@ final class NuxDevice {
     private let fence = NuxDiskFence()
     /// Whether the person is in the app, as the host last heard.
     private let appHere: @MainActor () -> Bool
+    /// How long a record waits for the launch's ask before it runs anyway.
+    private let askWait: TimeInterval
     private let logger = Logger(subsystem: "io.nuxie.sdk", category: "NuxDevice")
 
     /// Hears the copy the server gave a device that held none: the host
@@ -73,8 +76,9 @@ final class NuxDevice {
     /// The edge that is closing, until it has.
     private var returning: (edge: NuxieMachineEdge, task: Task<Void, Never>)?
     /// Whether the launch's ask has settled: answered, not asked (a start
-    /// it made is still unsaid, or the server refused this device), or not
-    /// heard (no connection fails at once).
+    /// it made is still unsaid, or the server refused this device), failed
+    /// (no connection fails at once), or not answered within `askWait`.
+    /// Only the launch's ask holds a record: once settled it stays so.
     private(set) var asked = false
     /// Whether the device asks again at the next reconnect: no answer heard
     /// since one was owed.
@@ -96,10 +100,12 @@ final class NuxDevice {
     /// clock, the connection and whether the screen is clear as they are
     /// now.
     init(kept: NuxDisk.Kept, plan: Data, views: Data, transport: any NuxTransport, disk: NuxDisk,
-         online: Bool, clear: Bool, appHere: @escaping @MainActor () -> Bool) throws {
+         online: Bool, clear: Bool, askWait: TimeInterval,
+         appHere: @escaping @MainActor () -> Bool) throws {
         self.kept = kept
         self.transport = transport
         self.disk = disk
+        self.askWait = askWait
         self.appHere = appHere
         session = try NuxieMachineSession(plan: plan, views: views)
         if let bytes = disk.read(kept) {
@@ -121,15 +127,29 @@ final class NuxDevice {
 
     // MARK: The host
 
-    /// Walk the launch.
+    /// Walk the launch. Its ask settles once answered or failed, or once
+    /// `askWait` has passed with neither: the walk goes on waiting for the
+    /// answer, but a record no longer does.
     func launch() {
+        let wait = askWait
+        let waited = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.askSettled()
+        }
         walk { device in
             await device.ask()
-            device.asked = true
-            device.onAsked?()
+            waited.cancel()
+            device.askSettled()
             await device.tell(here: device.appHere())
             await device.serverPart()
         }
+    }
+
+    private func askSettled() {
+        guard !asked, !ended else { return }
+        asked = true
+        onAsked?()
     }
 
     /// The person came back to the app (`here`) or left it. Coming back
@@ -378,8 +398,15 @@ final class NuxDevice {
                     let asked = try session.asked(ask.call, answer: answer, now: now)
                     return (asked.answered, asked.rows)
                 }
-                if answered == .offline {
+                switch answered {
+                case .offline:
                     logger.info("nux.asked \(self.kept.experience, privacy: .public): a send never arrived")
+                case nil:
+                    // Too much unsaid: the answer was handed in, what it
+                    // made of it is not known; asked again at the next walk.
+                    logger.info("nux.asked \(self.kept.experience, privacy: .public): outcome unknown, too much unsaid")
+                case .replied, .waits:
+                    break
                 }
             }
         } catch {

@@ -33,8 +33,9 @@ import UIKit
 ///   queues nothing. An Experience has one record at a time, a record of
 ///   an earlier publication of it still running included. Records start
 ///   one at a time, in the order queued, each once its device's launch has
-///   asked the server whether its copy is current and heard back, or could
-///   not. Each start lends the device's session to an edge in a presenter
+///   asked the server whether its copy is current and heard back, failed,
+///   or waited [`launchAskWait`] for it; then it runs on what the phone
+///   knows. Only the launch's ask holds a record. Each start lends the device's session to an edge in a presenter
 ///   of its own, until the record is over.
 /// - **Tracks.** A `track` a record's client made is an event in the SDK's
 ///   own queue ([`NuxTracks`], [`NuxTrackService`]), captured with an id
@@ -250,11 +251,20 @@ package final class NuxHost: NuxExperienceRunner {
     private var tracks: NuxTracks?
     private let logger = Logger(subsystem: "io.nuxie.sdk", category: "NuxHost")
 
+    /// How long a record waits for its device's launch to hear whether its
+    /// copy is current before it runs on what the phone knows.
+    package static let launchAskWait: TimeInterval = 1
+
+    private let askWait: TimeInterval
+
     /// A host whose pages are presented from what `presentingFrom` gives
     /// when a record starts: by default, the top view controller of the
-    /// app's key window.
-    package init(presentingFrom: @escaping @MainActor () -> UIViewController? = { NuxHost.topViewController() }) {
+    /// app's key window. A record waits `askWait` at most for its device's
+    /// launch's ask; checks set it to tell how the ask settled.
+    package init(presentingFrom: @escaping @MainActor () -> UIViewController? = { NuxHost.topViewController() },
+                 askWait: TimeInterval = NuxHost.launchAskWait) {
         self.presentingFrom = presentingFrom
+        self.askWait = askWait
     }
 
     // MARK: NuxExperienceRunner
@@ -467,8 +477,9 @@ package final class NuxHost: NuxExperienceRunner {
             record.phase = .started
         }
         // queued to starting: one at a time, in the order queued, once its
-        // device's launch has asked the server and heard back, or could not
-        // (an event that comes while the ask is out waits for it). A record
+        // device's launch has asked the server and heard back, failed, or
+        // waited `launchAskWait` (an event that comes while the launch's ask
+        // is out waits for it to settle). A record
         // whose Experience has no device for her is let go.
         let open = records.filter { !$0.closing }
         if !open.contains(where: { if case .starting = $0.phase { true } else { false } }),
@@ -489,6 +500,9 @@ package final class NuxHost: NuxExperienceRunner {
     private func close(_ record: NuxRecord) {
         record.closing = true
         record.presenter?.end()
+        // Its edge gives the session back once it has closed, before a
+        // record after it opens another.
+        record.device?.recordOver()
     }
 
     // MARK: Devices
@@ -511,7 +525,7 @@ package final class NuxHost: NuxExperienceRunner {
                     kept: kept, plan: opened.plan, views: opened.views, transport: services.transport,
                     disk: disk(services), online: currentlyOnline,
                     clear: !records.contains { $0.presenter?.screenClaim.showing == true },
-                    appHere: { [weak self] in self?.appHere ?? false })
+                    askWait: askWait, appHere: { [weak self] in self?.appHere ?? false })
                 device.onAsked = { [weak self] in self?.settle() }
                 device.onCopy = { [weak self, weak device] copy in
                     guard let self, let device else { return }
