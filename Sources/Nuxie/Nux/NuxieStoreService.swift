@@ -12,9 +12,6 @@ struct NuxieStoreService: NuxStoreService {
     let identity: IdentityServiceProtocol
     private let resolver = StoreProductResolver()
 
-    /// What a purchase begun from a Nux Experience names as its placement.
-    static let placement = "nux"
-
     init(products: ProductService, transactions: TransactionService, identity: IdentityServiceProtocol) {
         self.products = products
         self.transactions = transactions
@@ -31,7 +28,7 @@ struct NuxieStoreService: NuxStoreService {
             fetched = try await products.fetchProducts(for: [id]).first(where: { $0.id == id })
             if let fetched {
                 resolved = try await resolver.resolve(
-                    experienceVersionId: "", authorization: nil, productId: id, placementId: Self.placement,
+                    experienceVersionId: "", authorization: nil, productId: id, placementId: nil,
                     productType: fetched.productType, appStoreProduct: fetched, options: .default)
             } else {
                 resolved = nil
@@ -70,7 +67,7 @@ struct NuxieStoreService: NuxStoreService {
                 return .failed
             }
             let product = try await resolver.resolve(
-                experienceVersionId: "", authorization: nil, productId: id, placementId: Self.placement,
+                experienceVersionId: "", authorization: nil, productId: id, placementId: nil,
                 productType: found.productType, appStoreProduct: found, options: .default)
             try await transactions.purchase(product)
             return .completed

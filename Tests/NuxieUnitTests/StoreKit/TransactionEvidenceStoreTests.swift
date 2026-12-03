@@ -1440,7 +1440,7 @@ final class TransactionObserverEvidenceRaceTests: XCTestCase {
                     ),
                     descriptorSHA256: String(repeating: "d", count: 64)
                 ),
-                placementId: product.placementId,
+                placementId: product.placementId!,
                 productId: product.productId
             ),
             storeProductId: product.storeProductId

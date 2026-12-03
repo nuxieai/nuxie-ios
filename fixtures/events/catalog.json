@@ -1179,12 +1179,17 @@
       },
       "experience_id": {
         "required": true,
-        "source": "PurchaseCommercialContext authenticated release",
+        "source": "PurchaseCommercialContext offer: the Journey release's or the Nux Experience's",
+        "type": "String"
+      },
+      "experience_version_id": {
+        "required": true,
+        "source": "PurchaseCommercialContext offer: the Journey release's or the Nux Experience's version",
         "type": "String"
       },
       "placement_id": {
-        "required": true,
-        "source": "PurchaseCommercialContext signed placement",
+        "required": false,
+        "source": "PurchaseCommercialContext Journey offer's signed placement; absent for a Nux Experience's purchase",
         "type": "String"
       },
       "price": {
@@ -1193,8 +1198,8 @@
         "type": "Double"
       },
       "product_id": {
-        "required": true,
-        "source": "PurchaseCommercialContext Nuxie product",
+        "required": false,
+        "source": "PurchaseCommercialContext Journey offer's Nuxie product; absent for a Nux Experience's purchase",
         "type": "String"
       },
       "source": {
@@ -1259,13 +1264,13 @@
         "type": "String"
       },
       "placement_id": {
-        "required": true,
-        "source": "active purchase placement",
+        "required": false,
+        "source": "active purchase placement; absent for a Nux Experience's purchase",
         "type": "String"
       },
       "product_id": {
         "required": false,
-        "source": "resolved Nuxie product when available",
+        "source": "resolved Nuxie product when available; absent for a Nux Experience's purchase",
         "type": "String"
       },
       "reason": {

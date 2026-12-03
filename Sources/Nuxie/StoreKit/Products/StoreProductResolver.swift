@@ -119,7 +119,7 @@ struct StoreProductResolver: Sendable {
         experienceVersionId: String,
         authorization: IntroEligibilityAuthorizationContext?,
         productId: String,
-        placementId: String,
+        placementId: String?,
         productType: StoreProductType,
         appStoreProduct: any AppStoreProduct,
         options: AppStorePlacementOptions
@@ -145,9 +145,11 @@ struct StoreProductResolver: Sendable {
 
         let availableIntroductoryTerms = appStoreProduct.introductoryTerms(for: appliedPlan)
         let configuredOverrideRequest: IntroEligibilityTokenRequest?
+        // Only a Journey's Placement can be signed an eligibility override.
         if options.introEligibility != .automatic,
            availableIntroductoryTerms != nil,
-           let authorization {
+           let authorization,
+           let placementId {
             configuredOverrideRequest = IntroEligibilityTokenRequest(
                 experienceVersionId: experienceVersionId,
                 placementId: placementId,

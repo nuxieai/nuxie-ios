@@ -221,7 +221,8 @@ enum ActivityCuration {
   ) -> PurchaseInfo? {
     let productId = string(properties, "product_id")
     let storeProductId = string(properties, "store_product_id")
-    if requiresProductIdentifiers && (productId == nil || storeProductId == nil) {
+    // A purchase from a Nux Experience names only its App Store product.
+    if requiresProductIdentifiers && storeProductId == nil {
       return nil
     }
     let price = double(properties, "price").map { Decimal($0) }
