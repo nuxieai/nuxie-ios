@@ -114,6 +114,32 @@ package final class NuxieMachineSession {
         try NuxieMachineError.check(status)
     }
 
+    /// The tracks the device made that are hers to queue as events, oldest
+    /// first (`nux_machine_track_count`, `nux_machine_track`): each `track`
+    /// a client's handler or action told, still in what the device keeps,
+    /// until the server takes the report that carries it. A `goal`, an
+    /// `exposed`, a track a task's firing made and a name that begins with
+    /// `$` are never among them. Read from what the device keeps, so a
+    /// session that took back a disk lists that disk's tracks with the same
+    /// parts. Reading them changes nothing.
+    package func tracks() throws -> [NuxieMachineTrack] {
+        var count = 0
+        try NuxieMachineError.check(nux_machine_track_count(handle, &count))
+        return try (0..<count).map { index in
+            var record: UInt64 = 0
+            var generation: UInt32 = 0
+            var counter: UInt64 = 0
+            var at: Int64 = 0
+            var name = NuxMachineStr(ptr: nil, len: 0)
+            var properties = NuxMachineStr(ptr: nil, len: 0)
+            try NuxieMachineError.check(nux_machine_track(handle, index, &record, &generation, &counter, &at,
+                                                          &name, &properties))
+            return NuxieMachineTrack(record: record, generation: generation, counter: counter, at: at,
+                                     name: NuxieMachineStrings.copy(name) ?? "",
+                                     properties: NuxieMachineStrings.copy(properties) ?? "{}")
+        }
+    }
+
     // MARK: Calls that deliver something
 
     /// The host saw the event `event` at `now` (milliseconds since the Unix
@@ -867,6 +893,29 @@ package struct NuxieMachineStart: Equatable, Sendable {
     package init(event: String, place: NuxieMachinePlace) {
         self.event = event
         self.place = place
+    }
+}
+
+/// One `track` the device made that the server has not taken, as the
+/// session lists it ([`NuxieMachineSession.tracks()`]): the send's id
+/// (`record`, `generation`, `counter`), the moment it was made in
+/// milliseconds since the Unix epoch on the device's clock, the event's
+/// name, and her properties as the text of a JSON object, `{}` for none.
+package struct NuxieMachineTrack: Equatable, Sendable {
+    package let record: UInt64
+    package let generation: UInt32
+    package let counter: UInt64
+    package let at: Int64
+    package let name: String
+    package let properties: String
+
+    package init(record: UInt64, generation: UInt32, counter: UInt64, at: Int64, name: String, properties: String) {
+        self.record = record
+        self.generation = generation
+        self.counter = counter
+        self.at = at
+        self.name = name
+        self.properties = properties
     }
 }
 

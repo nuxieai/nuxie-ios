@@ -5,6 +5,7 @@ import ImageIO
 import Metal
 import QuartzCore
 import XCTest
+import Nuxie
 import NuxieMachine
 import NuxieMachineTestSupport
 import NuxieRuntime
@@ -1591,6 +1592,161 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
         }.first
     }
 
+    // MARK: Tracks
+
+    /// "Not now" runs `close`, which makes one track, `paywall_closed`,
+    /// with no properties; the start's `goal` and `exposed` are never
+    /// listed. The edge hands the tracks only after the disk that holds
+    /// them is written, so every list it hands follows a disk write in the
+    /// same delivery, and a delivery whose disk is not written hands none.
+    /// Every later delivery lists the same track with the same parts, and a
+    /// new session that takes back that disk lists it again with the same
+    /// parts, so its event id ([`NuxTrackID`]) is the same.
+    func testClosingThePaywallListsOnePaywallClosedOnceItsDiskIsWritten() async throws {
+        let kept = KeptDisk()
+        let run = try Run(kept: kept)
+        do {
+            await run.edge.start(event: "onboarding_completed", now: run.now)
+            await run.answerProducts()
+            try await run.layOut()
+            try await run.settle()
+            XCTAssertEqual(kept.lastTracks, [], "the start's goal and exposed were listed: \(kept.entries)")
+
+            let open = try await run.look("tracks-open")
+            try await run.tap(open.center(of: "Not now"))
+            let listed = try XCTUnwrap(kept.lastTracks)
+            XCTAssertEqual(listed.map(\.name), ["paywall_closed"])
+            XCTAssertEqual(listed.map(\.properties), ["{}"])
+            XCTAssertEqual(listed.first?.at, run.now, "the track's moment is not its step's")
+            Self.assertEveryListFollowsADiskWrite(kept.entries)
+
+            // A later delivery lists the same track, the same in every part.
+            run.jump(to: run.now + 1000)
+            try await run.settle(frames: 2)
+            XCTAssertEqual(kept.lastTracks, listed)
+
+            // Its disk not written, a delivery lists nothing.
+            kept.writes = false
+            let unwritten = kept.entries.count
+            try await run.settle(frames: 1)
+            let since = Array(kept.entries.dropFirst(unwritten))
+            XCTAssertFalse(since.isEmpty, "the frame asked to keep no disk")
+            XCTAssertFalse(since.contains { if case .tracks = $0 { true } else { false } },
+                           "tracks were listed from a disk that was not written: \(since)")
+            kept.writes = true
+
+            // A new session that takes back the disk lists it again, with
+            // the same parts and so the same id.
+            let disk = try XCTUnwrap(kept.lastWritten)
+            let restored = try NuxieMachineSession(compiling: Fixture.load())
+            try restored.restore(disk)
+            let again = try restored.tracks()
+            XCTAssertEqual(again, listed)
+            let install = UUID()
+            XCTAssertEqual(again.map { Self.id($0, install: install) }, listed.map { Self.id($0, install: install) })
+            try await run.close()
+        } catch {
+            try? await run.close()
+            throw error
+        }
+    }
+
+    /// After "Not now", the evening offer at 18:00; "No thanks" runs
+    /// `decline`, which tracks `offer_declined` and ends the record. The
+    /// list holds both tracks, oldest first: the server has taken neither.
+    func testDecliningTheOfferListsOfferDeclinedAfterPaywallClosed() async throws {
+        let kept = KeptDisk()
+        let run = try Run(kept: kept)
+        do {
+            await run.edge.start(event: "onboarding_completed", now: run.now)
+            await run.answerProducts()
+            try await run.layOut()
+            try await run.settle()
+            let open = try await run.look("tracks-open")
+            try await run.tap(open.center(of: "Not now"))
+            let closed = try XCTUnwrap(kept.lastTracks)
+            XCTAssertEqual(closed.map(\.name), ["paywall_closed"])
+
+            run.jump(to: Self.evening)
+            await run.edge.wake(now: run.now)
+            let stack = await run.edge.stack
+            XCTAssertEqual(stack.last?.route, "offer", "the evening offer is not presented")
+            try await run.layOut()
+            try await run.settle()
+            let offer = try await run.look("tracks-offer")
+            try await run.tap(offer.center(of: "No thanks"))
+            let listed = try XCTUnwrap(kept.lastTracks)
+            XCTAssertEqual(listed.map(\.name), ["paywall_closed", "offer_declined"])
+            XCTAssertEqual(listed.first, closed.first, "the first track changed")
+            XCTAssertEqual(listed.last?.at, run.now, "the decline's moment is not its step's")
+            XCTAssertEqual(listed.last?.properties, "{}")
+            let install = UUID()
+            XCTAssertEqual(Set(listed.map { Self.id($0, install: install) }).count, 2, "two tracks share an id")
+            let stillOpen = try await run.edge.recordOpen()
+            XCTAssertFalse(stillOpen, "declining did not end the record")
+            Self.assertEveryListFollowsADiskWrite(kept.entries)
+            try await run.close()
+        } catch {
+            try? await run.close()
+            throw error
+        }
+    }
+
+    /// A purchase that completes shows Done; "Start listening" runs
+    /// `finish`, which tracks `purchased` and ends the record. The purchase
+    /// itself tracks nothing.
+    func testFinishingAfterAPurchaseListsPurchased() async throws {
+        let kept = KeptDisk()
+        let run = try Run(answering: ["purchase": .purchase(.completed)], kept: kept)
+        do {
+            await run.edge.start(event: "onboarding_completed", now: run.now)
+            await run.answerProducts()
+            try await run.layOut()
+            try await run.settle()
+            let open = try await run.look("tracks-open")
+            try await run.tap(open.center(of: "Continue"))
+            await run.edge.storeAnswered()
+            try await run.settle()
+            XCTAssertEqual(kept.lastTracks, [], "a purchase tracked something: \(kept.entries)")
+            let stack = await run.edge.stack
+            XCTAssertEqual(stack.last?.route, "done", "a completed purchase does not show Done")
+            try await run.layOut()
+            try await run.settle()
+            let done = try await run.look("tracks-done")
+            try await run.tap(done.center(of: "Start listening"))
+            let listed = try XCTUnwrap(kept.lastTracks)
+            XCTAssertEqual(listed.map(\.name), ["purchased"])
+            XCTAssertEqual(listed.first?.at, run.now)
+            let stillOpen = try await run.edge.recordOpen()
+            XCTAssertFalse(stillOpen, "finishing did not end the record")
+            Self.assertEveryListFollowsADiskWrite(kept.entries)
+            try await run.close()
+        } catch {
+            try? await run.close()
+            throw error
+        }
+    }
+
+    /// A track's event id for the Experience "stillwater".
+    private static func id(_ track: NuxieMachineTrack, install: UUID) -> UUID {
+        NuxTrackID.make(install: install, experience: "stillwater", event: track.name, properties: track.properties,
+                        record: track.record, generation: track.generation, counter: track.counter, at: track.at)
+    }
+
+    /// Every list of tracks the edge handed came right after a disk it
+    /// wrote.
+    private static func assertEveryListFollowsADiskWrite(_ entries: [KeptDisk.Entry],
+                                                         file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(entries.contains { if case .tracks = $0 { true } else { false } },
+                      "no tracks were handed", file: file, line: line)
+        for (index, entry) in entries.enumerated() {
+            guard case .tracks = entry else { continue }
+            guard index > 0, case .disk(_, written: true) = entries[index - 1] else {
+                return XCTFail("tracks were handed with no disk written before them: \(entries)", file: file, line: line)
+            }
+        }
+    }
+
     // MARK: Pixels
 
     /// Whether `region` of `after` differs from `before`.
@@ -1732,13 +1888,17 @@ private final class Run {
     /// when the test releases it, `answering` gives a reply for an extern in
     /// place of the stand-in's, and the store cannot perform the externs
     /// `refusing` names.
+    /// `kept`, when given, keeps the disks the edge hands its host and the
+    /// tracks it lists.
     init(plan: NuxieMachinePlanSource? = nil, holdingStore: Bool = false,
-         answering: [String: NuxieMachineReply] = [:], refusing: Set<String> = []) throws {
+         answering: [String: NuxieMachineReply] = [:], refusing: Set<String> = [], kept: KeptDisk? = nil) throws {
         let store = RecordingStore(holds: holdingStore, answering: answering, refusing: refusing)
         self.store = store
         let owner = self.owner
-        edge = try NuxieMachineEdge(plan: plan ?? Fixture.load(), store: store,
-                                    bytes: NoFolderFiles(), onReport: { owner.heard($0) })
+        edge = try NuxieMachineEdge(plan: plan ?? Fixture.load(), store: store, bytes: NoFolderFiles(),
+                                    keepDisk: kept.map { kept in { kept.keep($0) } },
+                                    tracked: kept.map { kept in { kept.heard($0) } },
+                                    onReport: { owner.heard($0) })
         asks = FrameAskCount(edge)
     }
 
@@ -1975,6 +2135,57 @@ private final class Owner: @unchecked Sendable {
 
     func heard(_ report: NuxieMachineEdgeReport) {
         lock.withLock { heardReports.append(report) }
+    }
+}
+
+// MARK: - What the host would keep
+
+/// What an edge hands its host after each delivery, in order: the disk it
+/// asks to be kept, with whether this host wrote it (`writes`), and the
+/// tracks it lists once it has.
+final class KeptDisk: @unchecked Sendable {
+    enum Entry {
+        case disk(Data, written: Bool)
+        case tracks([NuxieMachineTrack])
+    }
+
+    private let lock = NSLock()
+    private var kept: [Entry] = []
+    private var writing = true
+
+    /// Whether the next disks are written.
+    var writes: Bool {
+        get { lock.withLock { writing } }
+        set { lock.withLock { writing = newValue } }
+    }
+
+    var entries: [Entry] { lock.withLock { kept } }
+
+    /// The last list of tracks handed, if any.
+    var lastTracks: [NuxieMachineTrack]? {
+        lock.withLock {
+            for entry in kept.reversed() { if case .tracks(let listed) = entry { return listed } }
+            return nil
+        }
+    }
+
+    /// The last disk written, if any.
+    var lastWritten: Data? {
+        lock.withLock {
+            for entry in kept.reversed() { if case .disk(let data, written: true) = entry { return data } }
+            return nil
+        }
+    }
+
+    func keep(_ disk: Data) -> Bool {
+        lock.withLock {
+            kept.append(.disk(disk, written: writing))
+            return writing
+        }
+    }
+
+    func heard(_ listed: [NuxieMachineTrack]) {
+        lock.withLock { kept.append(.tracks(listed)) }
     }
 }
 

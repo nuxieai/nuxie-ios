@@ -623,8 +623,12 @@ package actor NuxieMachineEdge {
     /// The owner, told only by [`deliver`].
     private let owner: @Sendable (NuxieMachineEdgeReport) -> Void
     /// Where the device's disk is kept, handed its bytes after every
-    /// delivery ([`deliver`]); none for an edge whose host keeps nothing.
-    private let keepDisk: (@Sendable (Data) -> Void)?
+    /// delivery ([`deliver`]), and true once they are written; none for an
+    /// edge whose host keeps nothing.
+    private let keepDisk: (@Sendable (Data) -> Bool)?
+    /// Where the tracks the session lists go, after every delivery whose
+    /// disk was written ([`deliver`]).
+    private let tracked: (@Sendable ([NuxieMachineTrack]) -> Void)?
 
     /// Where this edge asks its host for a frame ([`waitsForFrame`]).
     package nonisolated let frameAsks = NuxieMachineFrameAsks()
@@ -878,7 +882,11 @@ package actor NuxieMachineEdge {
     /// presentation is drawn from the session's records by a player the
     /// session drives, with the bytes of each file it shows from `bytes`,
     /// asked for at the start. `keepDisk` is handed what the device keeps
-    /// (`nux_machine_disk`) after every delivery. `onReport` hears one
+    /// (`nux_machine_disk`) after every delivery, and says whether it wrote
+    /// it. Once it has, `tracked` is handed the tracks the session lists
+    /// (`nux_machine_track`), so a track reaches the host only from a disk
+    /// that holds it; a delivery whose disk is not written hands none, and
+    /// the next one that is hands them all again. `onReport` hears one
     /// report per delivery that did something for it: the fault when the
     /// delivery ended in one, otherwise what is shown and the rows it
     /// performs, in order. It is called inside the edge's turn, so it must
@@ -887,13 +895,15 @@ package actor NuxieMachineEdge {
         session: NuxieMachineSession,
         store: any NuxieMachineStore,
         bytes: any NuxieMachineByteSource,
-        keepDisk: (@Sendable (Data) -> Void)? = nil,
+        keepDisk: (@Sendable (Data) -> Bool)? = nil,
+        tracked: (@Sendable ([NuxieMachineTrack]) -> Void)? = nil,
         onReport: @escaping @Sendable (NuxieMachineEdgeReport) -> Void
     ) {
         self.session = session
         self.store = store
         self.bytes = bytes
         self.keepDisk = keepDisk
+        self.tracked = tracked
         self.owner = onReport
     }
 
@@ -1502,7 +1512,7 @@ package actor NuxieMachineEdge {
         let result = await body(&delivery)
         if let keepDisk {
             do {
-                keepDisk(try session.disk())
+                if keepDisk(try session.disk()) { handTracks() }
             } catch {
                 Self.logger.error("disk not read: \(String(describing: error), privacy: .public)")
             }
@@ -1513,6 +1523,18 @@ package actor NuxieMachineEdge {
         }
         askIfWaiting()
         return result
+    }
+
+    /// Hand the host the tracks the session lists, the disk that holds them
+    /// just written. One the session cannot list is logged; the next
+    /// delivery lists them again.
+    private func handTracks() {
+        guard let tracked else { return }
+        do {
+            tracked(try session.tracks())
+        } catch {
+            Self.logger.error("tracks not read: \(String(describing: error), privacy: .public)")
+        }
     }
 
     /// Ask the host for a frame when work only a frame consumes waits for

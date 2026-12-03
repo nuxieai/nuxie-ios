@@ -36,15 +36,29 @@ final class NuxHostTests: XCTestCase {
         func restore(for person: UInt64) async -> NuxPurchaseStatus { .failed }
     }
 
+    /// This install's id, the same for every host in a test.
+    private let install = UUID()
+
+    /// What the host works through here: this test's folder, no store, this
+    /// test's install, and `tracks`, by default tracks that go nowhere.
+    private func services(tracks: any NuxTrackService = NoTracks()) -> NuxExperienceServices {
+        NuxExperienceServices(directory: directory, files: files, store: NoStore(), install: install,
+                              tracks: tracks)
+    }
+
+    private struct NoTracks: NuxTrackService {
+        func capture(_ track: NuxTrack) async -> Bool { true }
+    }
+
     /// A host over the folders in the profile's order `names`, begun, with
     /// each Experience open; and the app's view controller, which the host
     /// presents from.
-    private func begun(_ names: [String]) async throws
+    private func begun(_ names: [String], tracks: any NuxTrackService = NoTracks()) async throws
         -> (NuxHost, UIViewController, [NuxPublication]) {
         let presenting = UIViewController()
         window = try sceneWindow(presenting)
         let host = NuxHost(presentingFrom: { presenting })
-        await host.begin(NuxExperienceServices(directory: directory, files: files, store: NoStore()))
+        await host.begin(services(tracks: tracks))
         let publications = try await list(names, on: host)
         return (host, presenting, publications)
     }
@@ -114,7 +128,7 @@ final class NuxHostTests: XCTestCase {
         try FileManager.default.createDirectory(at: kept.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("kept".utf8).write(to: kept)
         let host = NuxHost(presentingFrom: { nil })
-        await host.begin(NuxExperienceServices(directory: directory, files: files, store: NoStore()))
+        await host.begin(services())
         try await Task.sleep(nanoseconds: 500_000_000)
         XCTAssertTrue(FileManager.default.fileExists(atPath: kept.path), "the host's beginning let the disk go")
 
@@ -174,7 +188,7 @@ final class NuxHostTests: XCTestCase {
         let stray = await files.place(String(repeating: "c", count: 64))
         try Data("a file no publication names".utf8).write(to: stray)
 
-        await host.begin(NuxExperienceServices(directory: directory, files: files, store: NoStore()))
+        await host.begin(services())
         try await Task.sleep(nanoseconds: 500_000_000)
         XCTAssertTrue(FileManager.default.fileExists(atPath: stray.path), "the begin pruned before any profile")
 
@@ -188,7 +202,7 @@ final class NuxHostTests: XCTestCase {
         let presenting = UIViewController()
         window = try sceneWindow(presenting)
         let host = NuxHost(presentingFrom: { presenting })
-        await host.begin(NuxExperienceServices(directory: directory, files: files, store: NoStore()))
+        await host.begin(services())
         // The base holds nothing yet, so the first fetch fails.
         let base = directory.appendingPathComponent("base", isDirectory: true)
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
@@ -213,7 +227,7 @@ final class NuxHostTests: XCTestCase {
         let presenting = UIViewController()
         window = try sceneWindow(presenting)
         let host = NuxHost(presentingFrom: { presenting })
-        await host.begin(NuxExperienceServices(directory: directory, files: files, store: NoStore()))
+        await host.begin(services())
         let bytes = try bytesFolder("two-starts-first").deletingLastPathComponent()
         let publications = try NuxFixture.publications(["two-starts-first"], under: bytes)
         let plan = await files.place(try XCTUnwrap(publications.first).plan.sha256)
@@ -250,7 +264,7 @@ final class NuxHostTests: XCTestCase {
         XCTAssertNil(presenting.presentedViewController, "an event started a record after the end")
         XCTAssertTrue(FileManager.default.fileExists(atPath: kept.path), "the end let go of what the device kept")
 
-        await host.begin(NuxExperienceServices(directory: directory, files: files, store: NoStore()))
+        await host.begin(services())
         _ = try await list(["two-starts-second"], on: host)
         await host.offer(opened())
         try await waitUntil("a page is presented again") { presenting.presentedViewController != nil }
@@ -479,7 +493,7 @@ final class NuxHostTests: XCTestCase {
         let presenting = UIViewController()
         window = try sceneWindow(presenting)
         let host = NuxHost(presentingFrom: { presenting })
-        await host.begin(NuxExperienceServices(directory: directory, files: files, store: NoStore()))
+        await host.begin(services())
         host.personIs(him)
         XCTAssertFalse(FileManager.default.fileExists(atPath: hers.path), "her disk stayed once he was here")
 
@@ -519,6 +533,80 @@ final class NuxHostTests: XCTestCase {
         try await waitUntil("the disk is written") { FileManager.default.fileExists(atPath: kept.path) }
     }
 
+    // MARK: Tracks
+
+    /// `bytes/tracks-on-close` shows a note on `opened`; its close tracks
+    /// `note_closed` with `{"plan":"monthly"}` and ends. The track reaches
+    /// the track service once, for her, with the Experience's id, and under
+    /// the id its parts give ([`NuxTrackID`]) as a new session reads them
+    /// back from the disk the host wrote. The deliveries after it list the
+    /// same track again; none is captured again.
+    func testClosingTheNoteCapturesItsTrackOnceUnderTheIdItsPartsGive() async throws {
+        let sink = TrackSink()
+        let (host, presenting, publications) = try await begun(["tracks-on-close"], tracks: sink)
+        let publication = try XCTUnwrap(publications.first)
+        await host.offer(opened())
+        try await waitUntil("the note is presented") { presenting.presentedViewController != nil }
+        XCTAssertEqual(sink.captured, [], "a track was captured before any was made")
+
+        try await close(presenting)
+        try await waitUntil("its close is captured") { !sink.captured.isEmpty }
+        try await waitUntil("the page is gone") { presenting.presentedViewController == nil }
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertEqual(sink.captured.count, 1, "\(sink.captured)")
+        let closed = try XCTUnwrap(sink.captured.first)
+        XCTAssertEqual(closed.name, "note_closed")
+        XCTAssertEqual(closed.properties, #"{"plan":"monthly"}"#)
+        XCTAssertEqual(closed.experienceId, publication.experienceId)
+        XCTAssertEqual(closed.person, her)
+
+        let listed = try tracksKept(on: publication)
+        XCTAssertEqual(listed.map(\.name), ["note_closed"], "the disk the host wrote does not hold the track")
+        let parts = try XCTUnwrap(listed.first)
+        XCTAssertEqual(closed.eventId, NuxTrackID.make(
+            install: install, experience: publication.experienceId, event: parts.name, properties: parts.properties,
+            record: parts.record, generation: parts.generation, counter: parts.counter, at: parts.at))
+        XCTAssertEqual(closed.at, Date(timeIntervalSince1970: Double(parts.at) / 1000), "the moment is not the step's")
+        await host.end()
+    }
+
+    /// A kill after the disk is written and before the track is captured
+    /// loses nothing: the next launch's host, over the same disk and
+    /// install, captures the same track under the same id as the
+    /// Experience opens, with no event to start it. Here the first launch's
+    /// capture failed, as one the kill stopped would never have been made.
+    func testATrackNotCapturedBeforeTheEndIsCapturedUnderTheSameIdOnTheNextLaunch() async throws {
+        let failing = TrackSink(captures: false)
+        let (first, presenting, publications) = try await begun(["tracks-on-close"], tracks: failing)
+        await first.offer(opened())
+        try await waitUntil("the note is presented") { presenting.presentedViewController != nil }
+        try await close(presenting)
+        try await waitUntil("its capture was tried") { !failing.captured.isEmpty }
+        try await waitUntil("the page is gone") { presenting.presentedViewController == nil }
+        await first.end()
+        let tried = try XCTUnwrap(failing.captured.first)
+
+        let sink = TrackSink()
+        let next = NuxHost(presentingFrom: { presenting })
+        await next.begin(services(tracks: sink))
+        _ = try await list(["tracks-on-close"], on: next)
+        try await waitUntil("the kept track is captured") { !sink.captured.isEmpty }
+        XCTAssertEqual(sink.captured, [tried], "the next launch captured another track, or under another id")
+        XCTAssertNil(presenting.presentedViewController, "reading the kept track started the Experience")
+        XCTAssertEqual(try tracksKept(on: try XCTUnwrap(publications.first)).count, 1)
+        await next.end()
+    }
+
+    /// The tracks of `publication`'s disk for her, read back by a session of
+    /// its own plan and views.
+    private func tracksKept(on publication: NuxPublication) throws -> [NuxieMachineTrack] {
+        let folder = try bytesFolder(String(publication.plan.key.prefix { $0 != "/" }))
+        let session = try NuxieMachineSession(plan: Data(contentsOf: folder.appendingPathComponent("plan.bin")),
+                                              views: Data(contentsOf: folder.appendingPathComponent("views.bin")))
+        try session.restore(Data(contentsOf: disk(of: publication)))
+        return try session.tracks()
+    }
+
     /// Where the host writes what the device keeps for `person` on
     /// `publication`'s Experience and plan: the SHA-256 of the person's key
     /// and of the Experience's id, then the plan's.
@@ -547,6 +635,25 @@ final class NuxHostTests: XCTestCase {
         }
         let sheet = try XCTUnwrap(presenting.presentedViewController?.presentationController)
         sheet.delegate?.presentationControllerDidAttemptToDismiss?(sheet)
+    }
+}
+
+/// A track service that keeps each track it is handed, in order, and says
+/// it captured it, or, made with `captures: false`, that it did not.
+private final class TrackSink: NuxTrackService, @unchecked Sendable {
+    private let lock = NSLock()
+    private var kept: [NuxTrack] = []
+    private let captures: Bool
+
+    init(captures: Bool = true) {
+        self.captures = captures
+    }
+
+    var captured: [NuxTrack] { lock.withLock { kept } }
+
+    func capture(_ track: NuxTrack) async -> Bool {
+        lock.withLock { kept.append(track) }
+        return captures
     }
 }
 
