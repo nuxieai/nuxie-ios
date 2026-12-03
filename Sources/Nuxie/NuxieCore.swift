@@ -334,9 +334,12 @@ final class NuxieCore: @unchecked Sendable {
         scope: purchaseStorageScope
       ),
       descriptorAllowanceProvider: { evidence in
-        await experiences.optimisticEntitlementAllowances(
+        // A Nux Experience's purchase unlocks nothing early: its access is
+        // what the server answers.
+        if case .nux? = evidence.commercialContext?.offer { return nil }
+        return await experiences.optimisticEntitlementAllowances(
           releaseDescriptorSHA256: evidence.commercialContext?
-            .release.descriptorSHA256,
+            .release?.descriptorSHA256,
           productId: evidence.commercialContext?.productId,
           storeProductId: evidence.productId
         )

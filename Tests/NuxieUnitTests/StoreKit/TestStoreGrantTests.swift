@@ -85,16 +85,18 @@ final class TestStoreGrantTests: XCTestCase {
         )
         guard published else { return product }
         product.purchaseContext = PurchaseCommercialContext(
-            release: AuthenticatedJourneyReleaseID(
-                identity: JourneyReleaseIdentity(
-                    appId: "app-1", environment: "test", experienceId: "experience-1",
-                    experienceVersionId: "version-1", buildId: "build-1", versionNumber: 1,
-                    publishedAt: "2026-10-20T00:00:00Z", publishedAtSeq: 1
+            offer: .journey(
+                release: AuthenticatedJourneyReleaseID(
+                    identity: JourneyReleaseIdentity(
+                        appId: "app-1", environment: "test", experienceId: "experience-1",
+                        experienceVersionId: "version-1", buildId: "build-1", versionNumber: 1,
+                        publishedAt: "2026-10-20T00:00:00Z", publishedAtSeq: 1
+                    ),
+                    descriptorSHA256: String(repeating: "a", count: 64)
                 ),
-                descriptorSHA256: String(repeating: "a", count: 64)
+                placementId: "paywall",
+                productId: "prd_annual"
             ),
-            placementId: "paywall",
-            productId: "prd_annual",
             storeProductId: "cadence_pro:annual",
             displayPrice: "$59.99",
             price: 59.99

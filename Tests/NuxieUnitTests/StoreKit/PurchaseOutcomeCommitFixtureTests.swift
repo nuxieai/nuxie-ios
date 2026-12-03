@@ -972,21 +972,23 @@ private final class PurchaseOutcomeFixtureHarness: @unchecked Sendable {
             period: nil
         )
         product.purchaseContext = PurchaseCommercialContext(
-            release: AuthenticatedJourneyReleaseID(
-                identity: JourneyReleaseIdentity(
-                    appId: "fixture-app",
-                    environment: "test",
-                    experienceId: fixtureProduct.experienceId,
-                    experienceVersionId: fixtureProduct.experienceVersion,
-                    buildId: "fixture-build",
-                    versionNumber: 1,
-                    publishedAt: "2026-08-31T00:00:00Z",
-                    publishedAtSeq: 1
+            offer: .journey(
+                release: AuthenticatedJourneyReleaseID(
+                    identity: JourneyReleaseIdentity(
+                        appId: "fixture-app",
+                        environment: "test",
+                        experienceId: fixtureProduct.experienceId,
+                        experienceVersionId: fixtureProduct.experienceVersion,
+                        buildId: "fixture-build",
+                        versionNumber: 1,
+                        publishedAt: "2026-08-31T00:00:00Z",
+                        publishedAtSeq: 1
+                    ),
+                    descriptorSHA256: String(repeating: "f", count: 64)
                 ),
-                descriptorSHA256: String(repeating: "f", count: 64)
+                placementId: fixtureProduct.placementId,
+                productId: fixtureProduct.productId
             ),
-            placementId: fixtureProduct.placementId,
-            productId: fixtureProduct.productId,
             storeProductId: fixtureProduct.storeProductId,
             displayPrice: fixtureProduct.displayPrice,
             price: fixtureProduct.price

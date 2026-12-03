@@ -92,40 +92,81 @@ struct PurchaseStorageScope: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+/// Where a purchase was offered.
+enum PurchaseOffer: Codable, Equatable, Sendable {
+    /// A Placement of an authenticated Journey release, and the catalog
+    /// Product it names.
+    case journey(release: AuthenticatedJourneyReleaseID, placementId: String, productId: String)
+    /// A Nux Experience version, as its profile lists it. It names no
+    /// Placement and no catalog Product: the server takes the Product from
+    /// the purchase the store signed.
+    case nux(NuxPurchaseOffer)
+}
+
+/// The Nux Experience version a purchase was offered by.
+struct NuxPurchaseOffer: Codable, Equatable, Sendable {
+    let experienceId: String
+    let experienceVersionId: String
+    let appPlatformId: String
+    let environment: String
+}
+
 struct PurchaseCommercialContext: Codable, Equatable, Sendable {
     /// Checkout ownership, never populated by reusable catalog resolution.
     var journeyId: String?
-    let release: AuthenticatedJourneyReleaseID
-    let placementId: String
-    let productId: String
+    let offer: PurchaseOffer
     let storeProductId: String
-    /// Localized StoreKit price shown on the exact purchased Placement.
+    /// Localized StoreKit price shown where the purchase was offered.
     let displayPrice: String?
     /// Numeric StoreKit price used for analytics when the live product
     /// exposes one. Display remains authoritative for customer-facing copy.
     let price: Double?
 
     init(
-        release: AuthenticatedJourneyReleaseID,
-        placementId: String,
-        productId: String,
+        offer: PurchaseOffer,
         storeProductId: String,
         displayPrice: String? = nil,
         price: Double? = nil,
         journeyId: String? = nil
     ) {
-        self.release = release
-        self.placementId = placementId
-        self.productId = productId
+        self.offer = offer
         self.storeProductId = storeProductId
         self.displayPrice = displayPrice
         self.price = price
         self.journeyId = journeyId
     }
 
-    var appId: String { release.identity.appId }
-    var environment: String { release.identity.environment }
-    var experienceId: String { release.identity.experienceId }
+    var experienceId: String {
+        switch offer {
+        case .journey(let release, _, _): release.identity.experienceId
+        case .nux(let nux): nux.experienceId
+        }
+    }
+
+    var experienceVersionId: String {
+        switch offer {
+        case .journey(let release, _, _): release.identity.experienceVersionId
+        case .nux(let nux): nux.experienceVersionId
+        }
+    }
+
+    /// The authenticated Journey release, for a Journey's purchase only.
+    var release: AuthenticatedJourneyReleaseID? {
+        guard case .journey(let release, _, _) = offer else { return nil }
+        return release
+    }
+
+    /// The Placement shown, for a Journey's purchase only.
+    var placementId: String? {
+        guard case .journey(_, let placementId, _) = offer else { return nil }
+        return placementId
+    }
+
+    /// The catalog Product, for a Journey's purchase only.
+    var productId: String? {
+        guard case .journey(_, _, let productId) = offer else { return nil }
+        return productId
+    }
 }
 
 /// The `environment` a signed StoreKit transaction names: "Production",
@@ -163,7 +204,8 @@ func purchaseCompletionStoreEnvironment(
 /// The stable commercial success payload. Both the direct checkout callback
 /// and StoreKit update/recovery paths capture this exact shape under the same
 /// transaction event id, so scheduling cannot change analytics or Journey
-/// predicates.
+/// predicates. A Nux Experience's purchase names no catalog Product and no
+/// Placement.
 func purchaseCompletionProperties(
     context: PurchaseCommercialContext,
     transactionId: String?,
@@ -172,14 +214,16 @@ func purchaseCompletionProperties(
     source: PurchaseOutcomeSource
 ) -> [String: Any] {
     var properties: [String: Any] = [
-        "product_id": context.productId,
-        "placement_id": context.placementId,
         "store_product_id": context.storeProductId,
         "experience_id": context.experienceId,
-        "experience_version_id": context.release.identity.experienceVersionId,
+        "experience_version_id": context.experienceVersionId,
         "source": source.rawValue,
         "test_store": testStore,
     ]
+    if case .journey(_, let placementId, let productId) = context.offer {
+        properties["product_id"] = productId
+        properties["placement_id"] = placementId
+    }
     if let transactionId {
         properties["transaction_id"] = transactionId
     }

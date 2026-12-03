@@ -2550,8 +2550,7 @@ internal actor TransactionObserver: TransactionObserverProtocol {
             ]
             if let context = entry?.commercialContext {
                 properties["experience_id"] = context.experienceId
-                properties["experience_version_id"] =
-                    context.release.identity.experienceVersionId
+                properties["experience_version_id"] = context.experienceVersionId
                 properties["journey_id"] = context.journeyId
                 properties["placement_id"] = context.placementId
             }
@@ -2624,8 +2623,7 @@ internal actor TransactionObserver: TransactionObserverProtocol {
                 ]
                 if let context = entry?.commercialContext {
                     properties["experience_id"] = context.experienceId
-                    properties["experience_version_id"] =
-                        context.release.identity.experienceVersionId
+                    properties["experience_version_id"] = context.experienceVersionId
                     properties["journey_id"] = context.journeyId
                     properties["placement_id"] = context.placementId
                 }

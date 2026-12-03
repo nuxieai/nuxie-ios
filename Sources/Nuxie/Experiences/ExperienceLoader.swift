@@ -837,9 +837,11 @@ actor JourneyReleaseCatalog {
             )
         }
         product.purchaseContext = PurchaseCommercialContext(
-            release: releaseID,
-            placementId: binding.placement.id,
-            productId: binding.product.id,
+            offer: .journey(
+                release: releaseID,
+                placementId: binding.placement.id,
+                productId: binding.product.id
+            ),
             storeProductId: binding.product.store.productId,
             displayPrice: product.price,
             price: price

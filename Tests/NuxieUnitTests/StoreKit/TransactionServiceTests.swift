@@ -402,21 +402,23 @@ final class TransactionServiceTests: AsyncSpec {
                     appStoreProduct: mockAppStoreProduct
                 )
                 mockProduct.purchaseContext = PurchaseCommercialContext(
-                    release: AuthenticatedJourneyReleaseID(
-                        identity: JourneyReleaseIdentity(
-                            appId: "app-1",
-                            environment: "live",
-                            experienceId: "experience-1",
-                            experienceVersionId: "version-1",
-                            buildId: "build-1",
-                            versionNumber: 1,
-                            publishedAt: "2026-08-19T00:00:00Z",
-                            publishedAtSeq: 1
+                    offer: .journey(
+                        release: AuthenticatedJourneyReleaseID(
+                            identity: JourneyReleaseIdentity(
+                                appId: "app-1",
+                                environment: "live",
+                                experienceId: "experience-1",
+                                experienceVersionId: "version-1",
+                                buildId: "build-1",
+                                versionNumber: 1,
+                                publishedAt: "2026-08-19T00:00:00Z",
+                                publishedAtSeq: 1
+                            ),
+                            descriptorSHA256: String(repeating: "a", count: 64)
                         ),
-                        descriptorSHA256: String(repeating: "a", count: 64)
+                        placementId: "placement",
+                        productId: "product"
                     ),
-                    placementId: "placement",
-                    productId: "product",
                     storeProductId: mockAppStoreProduct.id,
                     displayPrice: mockAppStoreProduct.displayPrice,
                     price: NSDecimalNumber(decimal: mockAppStoreProduct.price).doubleValue
@@ -538,7 +540,7 @@ final class TransactionServiceTests: AsyncSpec {
                     expect(record?.commercialContext.productId) == "product"
                     expect(record?.commercialContext.journeyId) == "checkout-journey"
                     expect(mockProduct.purchaseContext?.journeyId).to(beNil())
-                    expect(record?.commercialContext.release.identity.experienceId) ==
+                    expect(record?.commercialContext.experienceId) ==
                         "experience-1"
                     expect(record?.productFeatureIds) == [
                         "api_calls", "credits", "feature_api_calls", "feature_credits",
@@ -707,9 +709,11 @@ final class TransactionServiceTests: AsyncSpec {
                             options: .default
                         )
                         shown.purchaseContext = PurchaseCommercialContext(
-                            release: mockProduct.purchaseContext!.release,
-                            placementId: shown.placementId,
-                            productId: shown.productId,
+                            offer: .journey(
+                                release: mockProduct.purchaseContext!.release!,
+                                placementId: shown.placementId,
+                                productId: shown.productId
+                            ),
                             storeProductId: shown.storeProductId
                         )
                         mockPurchaseDelegate.configureForSuccess()
@@ -879,9 +883,11 @@ final class TransactionServiceTests: AsyncSpec {
                             appStoreProduct: mockAppStoreProduct
                         )
                         overrideProduct.purchaseContext = PurchaseCommercialContext(
-                            release: mockProduct.purchaseContext!.release,
-                            placementId: overrideProduct.placementId,
-                            productId: overrideProduct.productId,
+                            offer: .journey(
+                                release: mockProduct.purchaseContext!.release!,
+                                placementId: overrideProduct.placementId,
+                                productId: overrideProduct.productId
+                            ),
                             storeProductId: overrideProduct.storeProductId
                         )
 
@@ -1189,9 +1195,11 @@ final class TransactionServiceTests: AsyncSpec {
                             appStoreProduct: destinationProduct
                         )
                         resolved.purchaseContext = PurchaseCommercialContext(
-                            release: mockProduct.purchaseContext!.release,
-                            placementId: resolved.placementId,
-                            productId: resolved.productId,
+                            offer: .journey(
+                                release: mockProduct.purchaseContext!.release!,
+                                placementId: resolved.placementId,
+                                productId: resolved.productId
+                            ),
                             storeProductId: resolved.storeProductId
                         )
                         let retainedResolvedProduct = resolved
@@ -1337,9 +1345,11 @@ final class TransactionServiceTests: AsyncSpec {
                             options: .default
                         )
                         shown.purchaseContext = PurchaseCommercialContext(
-                            release: mockProduct.purchaseContext!.release,
-                            placementId: shown.placementId,
-                            productId: shown.productId,
+                            offer: .journey(
+                                release: mockProduct.purchaseContext!.release!,
+                                placementId: shown.placementId,
+                                productId: shown.productId
+                            ),
                             storeProductId: shown.storeProductId
                         )
                         mocks.productService.mockProducts = [MockStoreProduct(
@@ -1424,9 +1434,11 @@ final class TransactionServiceTests: AsyncSpec {
                                     options: .init(introEligibility: vector.introEligibility, billingPlan: .default)
                                 )
                                 shown.purchaseContext = PurchaseCommercialContext(
-                                    release: mockProduct.purchaseContext!.release,
-                                    placementId: shown.placementId,
-                                    productId: shown.productId,
+                                    offer: .journey(
+                                        release: mockProduct.purchaseContext!.release!,
+                                        placementId: shown.placementId,
+                                        productId: shown.productId
+                                    ),
                                     storeProductId: shown.storeProductId
                                 )
                                 mockNativePurchaseAdapter.configureVerifiedPurchase(
@@ -1511,9 +1523,11 @@ final class TransactionServiceTests: AsyncSpec {
                                             options: .init(introEligibility: mode, billingPlan: .default)
                                         )
                                         shown.purchaseContext = PurchaseCommercialContext(
-                                            release: mockProduct.purchaseContext!.release,
-                                            placementId: shown.placementId,
-                                            productId: shown.productId,
+                                            offer: .journey(
+                                                release: mockProduct.purchaseContext!.release!,
+                                                placementId: shown.placementId,
+                                                productId: shown.productId
+                                            ),
                                             storeProductId: shown.storeProductId
                                         )
                                         mockNativePurchaseAdapter.configureVerifiedPurchase(productId: native.id)
@@ -1598,9 +1612,11 @@ final class TransactionServiceTests: AsyncSpec {
                             )
                             expect(shown.hasFreeTrial) == (mode == .alwaysEligible)
                             shown.purchaseContext = PurchaseCommercialContext(
-                                release: mockProduct.purchaseContext!.release,
-                                placementId: shown.placementId,
-                                productId: shown.productId,
+                                offer: .journey(
+                                    release: mockProduct.purchaseContext!.release!,
+                                    placementId: shown.placementId,
+                                    productId: shown.productId
+                                ),
                                 storeProductId: shown.storeProductId
                             )
                             mocks.productService.mockProducts = [native]
@@ -2046,9 +2062,11 @@ final class TransactionServiceTests: AsyncSpec {
 
                         var otherPlacement = mockProduct!
                         otherPlacement.purchaseContext = PurchaseCommercialContext(
-                            release: mockProduct.purchaseContext!.release,
-                            placementId: "other-placement",
-                            productId: mockProduct.productId,
+                            offer: .journey(
+                                release: mockProduct.purchaseContext!.release!,
+                                placementId: "other-placement",
+                                productId: mockProduct.productId
+                            ),
                             storeProductId: mockProduct.storeProductId
                         )
 

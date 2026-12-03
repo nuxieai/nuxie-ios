@@ -833,12 +833,12 @@ final class TransactionObserverEvidenceRaceTests: XCTestCase {
             )
         )
         let descriptorSHA256 = try XCTUnwrap(
-            product.purchaseContext?.release.descriptorSHA256
+            product.purchaseContext?.release?.descriptorSHA256
         )
         let descriptorProductId = product.productId
         let cachedDescriptorProvider: @Sendable (StoredTransactionEvidence) async ->
             [OptimisticEntitlementAllowance]? = { stored in
-                guard stored.commercialContext?.release.descriptorSHA256
+                guard stored.commercialContext?.release?.descriptorSHA256
                     == descriptorSHA256,
                       stored.commercialContext?.productId == descriptorProductId else {
                     return nil
@@ -1426,21 +1426,23 @@ final class TransactionObserverEvidenceRaceTests: XCTestCase {
             allowance: nil
         )]
         product.purchaseContext = PurchaseCommercialContext(
-            release: AuthenticatedJourneyReleaseID(
-                identity: JourneyReleaseIdentity(
-                    appId: "projection-app",
-                    environment: "live",
-                    experienceId: "projection-experience",
-                    experienceVersionId: "projection-version",
-                    buildId: "projection-build",
-                    versionNumber: 1,
-                    publishedAt: "2026-08-30T00:00:00Z",
-                    publishedAtSeq: 1
+            offer: .journey(
+                release: AuthenticatedJourneyReleaseID(
+                    identity: JourneyReleaseIdentity(
+                        appId: "projection-app",
+                        environment: "live",
+                        experienceId: "projection-experience",
+                        experienceVersionId: "projection-version",
+                        buildId: "projection-build",
+                        versionNumber: 1,
+                        publishedAt: "2026-08-30T00:00:00Z",
+                        publishedAtSeq: 1
+                    ),
+                    descriptorSHA256: String(repeating: "d", count: 64)
                 ),
-                descriptorSHA256: String(repeating: "d", count: 64)
+                placementId: product.placementId,
+                productId: product.productId
             ),
-            placementId: product.placementId,
-            productId: product.productId,
             storeProductId: product.storeProductId
         )
         return product
