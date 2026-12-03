@@ -82,6 +82,14 @@ final class NuxDevice {
     private weak var presenter: NuxieMachineSheetPresenter?
     /// The edge that is closing, until it has.
     private var returning: (edge: NuxieMachineEdge, task: Task<Void, Never>)?
+    /// The device's calls on an edge not yet returned, and who waits for
+    /// there to be none.
+    private var edgeCalls = 0
+    private var edgeCallsDrained: [CheckedContinuation<Void, Never>] = []
+    /// Each walk asked for and not yet over, by the order it was asked in,
+    /// so leaving can cut short the requests they wait on.
+    private var walking: [Int: Task<Void, Never>] = [:]
+    private var walksAsked = 0
     /// Whether the launch's ask has settled: answered, not asked (a start
     /// it made is still unsaid, or the server refused this device), failed
     /// (no connection fails at once), or not answered within `askWait`.
@@ -171,7 +179,12 @@ final class NuxDevice {
             let world = worldNow()
             session = try Self.opened(kept: kept, plan: plan, views: views, disk: disk, world: world, logger: logger)
             toldWorld = [.online(world.online), .clear(world.clear)]
-            toldHere = nil
+            // Where she is now, before anything else reaches the new
+            // session: it knows nothing of her until told.
+            let here = appHere()
+            let now = nuxieMachineNow()
+            try direct { session in ((), try session.presence(here: here, now: now)) }
+            toldHere = here
             logger.info("nux.device \(self.kept.experience, privacy: .public): a fault ended the session; made again")
         } catch {
             fail(error, doing: "making the session again")
@@ -236,6 +249,11 @@ final class NuxDevice {
         } else {
             let held = NuxieMachineBackgroundTask(named: "nuxie.nux.close")
             let told = Task { [weak self] in await self?.tell(here: false) }
+            // The walks before it are cut short: a request they wait on ends
+            // at once as one not answered (everything kept, asked or posted
+            // again at the next step), so the close's post runs within the
+            // background task's time.
+            walking.values.forEach { $0.cancel() }
             walk(then: { held.end() }) { device in
                 await told.value
                 await device.post(reaching: true)
@@ -315,7 +333,15 @@ final class NuxDevice {
         self.presenter = nil
         returning = (edge, Task { [weak self] in
             try? await edge.close()
-            guard let self, self.returning?.edge === edge else { return }
+            guard let self else { return }
+            // A call of the device's queued on the edge still runs after its
+            // close, on the edge: wait for each, so the session is never
+            // called from two places. Checked again here, with no wait
+            // between the check and the edge going.
+            while self.edgeCalls > 0 {
+                await withCheckedContinuation { self.edgeCallsDrained.append($0) }
+            }
+            guard self.returning?.edge === edge else { return }
             self.returning = nil
             self.edge = nil
             self.renewIfEnded()
@@ -352,12 +378,21 @@ final class NuxDevice {
     private func walk(then: @escaping @MainActor () -> Void = {},
                       _ body: @escaping @MainActor (NuxDevice) async -> Void) {
         let before = walks
-        walks = Task { [weak self] in
+        walksAsked += 1
+        let key = walksAsked
+        // On the main actor, as the device is: it runs no earlier than the
+        // line after this one, so it is among the walks before it finishes.
+        let next = Task { [weak self] in
             await before?.value
-            defer { then() }
+            defer {
+                then()
+                self?.walking[key] = nil
+            }
             guard let self, !self.ended, !Task.isCancelled else { return }
             await body(self)
         }
+        walks = next
+        walking[key] = next
     }
 
     /// A step left the disk changed: once the launch's ask has settled, say
@@ -527,13 +562,26 @@ final class NuxDevice {
     // MARK: The session
 
     /// Call the session: in the turns of the edge that holds it, its rows
-    /// applied there; otherwise here, with the disk written after.
+    /// applied there, and as a delivery in the lane of the record's
+    /// presenter while it runs one, so the reports the call leaves are taken
+    /// and the plan read after it, as after every delivery; otherwise here,
+    /// with the disk written after.
     private func call<Value: Sendable>(
         _ body: @escaping @Sendable (NuxieMachineSession) throws -> (Value, [NuxieMachineRow])
     ) async throws -> Value {
         guard !ended else { throw CancellationError() }
-        if let edge { return try await edge.server(now: nuxieMachineNow(), body) }
-        return try direct(body)
+        guard let edge else { return try direct(body) }
+        edgeCalls += 1
+        defer {
+            edgeCalls -= 1
+            if edgeCalls == 0 {
+                let waiting = edgeCallsDrained
+                edgeCallsDrained = []
+                waiting.forEach { $0.resume() }
+            }
+        }
+        if let presenter, let answered = await presenter.server(body) { return try answered.get() }
+        return try await edge.server(now: nuxieMachineNow(), body)
     }
 
     /// Call the session here, while no edge holds it, and write the disk.
