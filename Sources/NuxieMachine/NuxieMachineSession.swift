@@ -229,12 +229,21 @@ package final class NuxieMachineSession {
     /// to a call made with no connection. `noRecord` with no copy,
     /// `unknownCall` when the copy has no such send out, and `bytesRefused`
     /// for bytes that are not that answer.
+    ///
+    /// `answered` is none when the device has more than 64 things still to
+    /// say (`NUX_MACHINE_TOO_MUCH_UNSAID`): the answer was delivered and the
+    /// rows are the call's, but the library writes what it made of it only
+    /// with `NUX_MACHINE_OK`, so it is not known. The same answer asked again
+    /// once the device has said what it owes tells.
     package func asked(_ call: NuxieMachineCallID, answer: Data, now: Int64) throws
-        -> (answered: NuxieMachineAsked, rows: [NuxieMachineRow])
+        -> (answered: NuxieMachineAsked?, rows: [NuxieMachineRow])
     {
         let id = NuxMachineCallId(record: call.record, generation: call.generation, counter: call.counter)
-        var answered: UInt32 = 0
+        let unwritten = UInt32.max
+        var answered = unwritten
         let rows = try delivered(Self.lend(answer) { nux_machine_asked(handle, id, $0, $1, now, &answered) })
+        // Only too much unsaid returns rows without writing the answer.
+        guard answered != unwritten else { return (nil, rows) }
         guard let made = NuxieMachineAsked(rawValue: answered) else { throw NuxieMachineError.unknownAnswer(answered) }
         return (made, rows)
     }
