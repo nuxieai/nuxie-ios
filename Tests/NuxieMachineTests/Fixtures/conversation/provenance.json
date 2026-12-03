@@ -24,7 +24,7 @@
       "holds": "item 8: the app's word that it is open and she is here, as it opens"
     },
     "vectors.json": {
-      "from": "tools/nuxie-editor/crates/nux-conversation/tests/bytes.rs",
+      "from": "the nux-conversation crate's tests/bytes.rs",
       "parentBlob": "3d0ff040e7e10a5af1bedde8ff614465c43747c9"
     }
   }
