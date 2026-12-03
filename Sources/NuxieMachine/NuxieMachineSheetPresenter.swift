@@ -404,7 +404,7 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     /// [`onScreenClaim`] last heard.
     package var screenClaim: NuxieMachineScreenClaim { claimed }
 
-    /// The pages [`end()`] left up until their transitions end.
+    /// The pages [`end()`] is taking down that UIKit has not yet said are down.
     private var pagesGoing = 0
 
     /// Tell [`onScreenClaim`] `claim` if it is not what it last heard.
@@ -414,7 +414,8 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
         onScreenClaim?(claim)
     }
 
-    /// A page [`end()`] left up has gone: once the last has, no page shows.
+    /// UIKit has said a page [`end()`] is taking down is down: once the last
+    /// is, no page shows.
     private func pageDown() {
         pagesGoing -= 1
         if pagesGoing == 0 { claim(NuxieMachineScreenClaim(wants: false, showing: false)) }
@@ -548,40 +549,43 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     /// up as soon as it is up; the loop stops and the
     /// edge closes after the delivery in progress; and the presenter keeps
     /// nothing and moves no more. It tells its host only whether a page is
-    /// still up: one that waits for its transition before it can go shows
-    /// until it is down, so its host puts no other page up meanwhile. A
-    /// presenter not yet started never starts.
+    /// still up: each page shows until UIKit has taken it down, so its host
+    /// puts no other page up meanwhile. A presenter not yet started never
+    /// starts.
     package func end() {
         guard !ended else { return }
         ended = true
         started = true
         events = []
+        // Dismissing the lowest segment takes every one above it.
         let presented = Set(segments.values.map(ObjectIdentifier.init))
-        var waiting = 0
-        for segment in segments.values {
-            guard let below = segment.presentingViewController,
-                  !presented.contains(ObjectIdentifier(below)) else { continue }
+        let lowest = segments.values.filter {
+            guard let below = $0.presentingViewController else { return false }
+            return !presented.contains(ObjectIdentifier(below))
+        }
+        pagesGoing = lowest.count
+        claim(NuxieMachineScreenClaim(wants: false, showing: !lowest.isEmpty))
+        for segment in lowest {
+            // A page is down once UIKit has finished taking it away, or
+            // finds it no longer up.
+            let away = { [weak self, weak segment] in
+                guard let below = segment?.presentingViewController, below.presentedViewController === segment else {
+                    self?.pageDown()
+                    return
+                }
+                below.dismiss(animated: false) { self?.pageDown() }
+            }
             // UIKit ignores a dismissal while the segment is still being
             // presented or moved: it goes once that transition ends, if it
             // is still up then.
-            let away = { [weak below, weak segment] in
-                guard let below, let segment, below.presentedViewController === segment else { return }
-                below.dismiss(animated: false)
-            }
             if let transition = segment.transitionCoordinator,
-               transition.animate(alongsideTransition: nil, completion: { [weak self] _ in
-                   MainActor.assumeIsolated {
-                       away()
-                       self?.pageDown()
-                   }
+               transition.animate(alongsideTransition: nil, completion: { _ in
+                   MainActor.assumeIsolated { away() }
                }) {
-                waiting += 1
-            } else {
-                away()
+                continue
             }
+            away()
         }
-        pagesGoing = waiting
-        claim(NuxieMachineScreenClaim(wants: false, showing: waiting > 0))
         perform(.stop(nil))
         perform(.release)
         if ExperienceAddresses.onScreen === self { ExperienceAddresses.onScreen = nil }
