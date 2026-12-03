@@ -19,7 +19,7 @@ component PlanCard
     press: action
 
   view
-    button role=radio checked=on class=Card press=press
+    button role="radio" checked=on class=Card press=press
       box class=Radio
         if on
           box width=12 height=12 border-radius=6 background-color=mint

@@ -1,7 +1,7 @@
 test "the offer waits for her to come back"
   given who.plan = "free"
   given pro = false
-  given headline = calm
+  given headline = "calm"
   given annual_product.id = "stillwater.pro.yearly"
   given monthly_product.id = "stillwater.pro.monthly"
   given offer_product.id = "stillwater.pro.yearly.offer"
@@ -21,7 +21,7 @@ test "the offer waits for her to come back"
 test "an offer nobody came back for is given up"
   given who.plan = "free"
   given pro = false
-  given headline = calm
+  given headline = "calm"
   given annual_product.id = "stillwater.pro.yearly"
   given monthly_product.id = "stillwater.pro.monthly"
   given offer_product.id = "stillwater.pro.yearly.offer"
@@ -37,7 +37,7 @@ test "an offer nobody came back for is given up"
 test "she already paid on her tablet"
   given who.plan = "free"
   given pro = false
-  given headline = calm
+  given headline = "calm"
   given annual_product.id = "stillwater.pro.yearly"
   given monthly_product.id = "stillwater.pro.monthly"
   given offer_product.id = "stillwater.pro.yearly.offer"
@@ -49,16 +49,16 @@ test "she already paid on her tablet"
 test "she buys the plan chosen when the paywall opens"
   given who.plan = "free"
   given pro = false
-  given headline = calm
+  given headline = "calm"
   given annual_product.id = "stillwater.pro.yearly"
   given monthly_product.id = "stillwater.pro.monthly"
   given offer_product.id = "stillwater.pro.yearly.offer"
   event onboarding_completed
   expect sent exposed name="headline"
-  expect state plan == annual
+  expect state plan == "annual"
   tap "buy"
   expect called purchase product.id="stillwater.pro.yearly"
-  purchase answers status=completed
+  purchase answers status="completed"
   expect route done
   expect missing "buy"
   expect not called restore
@@ -66,14 +66,14 @@ test "she buys the plan chosen when the paywall opens"
 test "a purchase that does not go through says so"
   given who.plan = "free"
   given pro = false
-  given headline = calm
+  given headline = "calm"
   given annual_product.id = "stillwater.pro.yearly"
   given monthly_product.id = "stillwater.pro.monthly"
   given offer_product.id = "stillwater.pro.yearly.offer"
   event onboarding_completed
   expect missing "error"
   tap "buy"
-  purchase answers status=failed
+  purchase answers status="failed"
   expect state purchase_failed == true
   expect has "error"
   expect route paywall
@@ -81,7 +81,7 @@ test "a purchase that does not go through says so"
 test "a busy buy button takes no press"
   given who.plan = "free"
   given pro = false
-  given headline = calm
+  given headline = "calm"
   given annual_product.id = "stillwater.pro.yearly"
   given monthly_product.id = "stillwater.pro.monthly"
   given offer_product.id = "stillwater.pro.yearly.offer"
@@ -94,7 +94,7 @@ test "a busy buy button takes no press"
 test "the trial's terms open and close"
   given who.plan = "free"
   given pro = false
-  given headline = calm
+  given headline = "calm"
   given annual_product.id = "stillwater.pro.yearly"
   given monthly_product.id = "stillwater.pro.monthly"
   given offer_product.id = "stillwater.pro.yearly.offer"
@@ -108,7 +108,7 @@ test "the trial's terms open and close"
 test "the evening offer joins the plans while she looks"
   given who.plan = "free"
   given pro = false
-  given headline = calm
+  given headline = "calm"
   given annual_product.id = "stillwater.pro.yearly"
   given monthly_product.id = "stillwater.pro.monthly"
   given offer_product.id = "stillwater.pro.yearly.offer"
@@ -117,7 +117,7 @@ test "the evening offer joins the plans while she looks"
   expect text "buy" == "Continue"
   clock to 18:00
   expect state offer_live == true
-  expect state plan == annual_offer
+  expect state plan == "annual_offer"
   expect text "buy" == "Claim the offer"
   tap "buy"
   expect called purchase product.id="stillwater.pro.yearly.offer"
@@ -125,7 +125,7 @@ test "the evening offer joins the plans while she looks"
 test "the evening offer leaves when it ends"
   given who.plan = "free"
   given pro = false
-  given headline = calm
+  given headline = "calm"
   given annual_product.id = "stillwater.pro.yearly"
   given monthly_product.id = "stillwater.pro.monthly"
   given offer_product.id = "stillwater.pro.yearly.offer"
@@ -134,14 +134,14 @@ test "the evening offer leaves when it ends"
   clock to 18:00
   clock to 20:00
   expect state offer_live == false
-  expect state plan == annual
+  expect state plan == "annual"
   expect text "buy" == "Continue"
   expect route paywall
 
 test "an offer missed while she was away is skipped"
   given who.plan = "free"
   given pro = false
-  given headline = calm
+  given headline = "calm"
   given annual_product.id = "stillwater.pro.yearly"
   given monthly_product.id = "stillwater.pro.monthly"
   given offer_product.id = "stillwater.pro.yearly.offer"
@@ -151,14 +151,14 @@ test "an offer missed while she was away is skipped"
   clock to 21:00
   app opens
   expect state offer_live == false
-  expect state plan == annual
+  expect state plan == "annual"
   expect text "buy" == "Continue"
   expect route paywall
 
 test "an offer she comes back to in time leaves at 20:00"
   given who.plan = "free"
   given pro = false
-  given headline = calm
+  given headline = "calm"
   given annual_product.id = "stillwater.pro.yearly"
   given monthly_product.id = "stillwater.pro.monthly"
   given offer_product.id = "stillwater.pro.yearly.offer"
@@ -168,16 +168,16 @@ test "an offer she comes back to in time leaves at 20:00"
   clock to 19:30
   app opens
   expect state offer_live == true
-  expect state plan == annual_offer
+  expect state plan == "annual_offer"
   clock to 20:00
   expect state offer_live == false
-  expect state plan == annual
+  expect state plan == "annual"
   expect text "buy" == "Continue"
 
 test "a paywall first opened after 18:00 has no offer tonight"
   given who.plan = "free"
   given pro = false
-  given headline = calm
+  given headline = "calm"
   given annual_product.id = "stillwater.pro.yearly"
   given monthly_product.id = "stillwater.pro.monthly"
   given offer_product.id = "stillwater.pro.yearly.offer"
