@@ -162,6 +162,24 @@ final class NuxHostTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: views.path), "the views were still there after the end")
     }
 
+    /// The end prunes nothing, as a kill. A stored file nothing names, as
+    /// one a closing listing's fetch wrote after the end would be, stays
+    /// through the next begin, and goes with the first profile after it,
+    /// which keeps only what it lists.
+    func testAFileNothingNamesGoesWithTheFirstProfileAfterTheNextBegin() async throws {
+        let (host, _, _) = try await begun(["two-starts-first"])
+        await host.end()
+        let stray = await files.place(String(repeating: "c", count: 64))
+        try Data("a file no publication names".utf8).write(to: stray)
+
+        await host.begin(NuxExperienceServices(directory: directory, files: files, store: NoStore()))
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stray.path), "the begin pruned before any profile")
+
+        _ = try await list(["two-starts-first"], on: host)
+        try await waitUntil("the file nothing names is gone") { !FileManager.default.fileExists(atPath: stray.path) }
+    }
+
     /// A plan and views that could not be fetched are fetched again when a
     /// profile lists the same publication again.
     func testAPublicationWhosePlanCouldNotBeFetchedIsFetchedAgainWhenListedAgain() async throws {
