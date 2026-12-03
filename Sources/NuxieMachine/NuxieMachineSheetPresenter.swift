@@ -1056,6 +1056,27 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     /// this presenter ([`presence(here:)`]): until it has let go of its edge.
     package var hearsPresence: Bool { !ended && (!started || loop != nil) }
 
+    /// A call of the record's Nux device on the session its edge holds
+    /// ([`NuxieMachineEdge.server(now:_:)`]), as a delivery in the loop's
+    /// lane, so the reports it leaves are taken and the plan read after it,
+    /// as after every delivery: a wake or an ending a server answer makes
+    /// is heard at once, with no frame to carry it. None while the
+    /// presenter holds no loop (before its start, or once it has let go):
+    /// the device calls the edge itself.
+    package func server<Value: Sendable>(
+        _ body: @escaping @Sendable (NuxieMachineSession) throws -> (Value, [NuxieMachineRow])
+    ) async -> Result<Value, any Error>? {
+        guard let loop else { return nil }
+        let edge = loop.edge
+        return await loop.delivery.inLane { now in
+            do {
+                return .success(try await edge.server(now: now, body))
+            } catch {
+                return .failure(error)
+            }
+        }
+    }
+
     /// Keep a notice as it is received: its value and the clock's moment
     /// now, never earlier than the one before it. Returns that moment, or
     /// none when the notice is dropped.

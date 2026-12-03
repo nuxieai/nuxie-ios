@@ -179,6 +179,30 @@ final class NuxWalkTests: XCTestCase {
         await host.end()
     }
 
+    /// Leaving cuts short a walk still waiting on the server: the launch's
+    /// ask is out when a record starts (the wait is over) and she leaves,
+    /// and her leaving reaches the server at once, as an app closed, with
+    /// the ask no longer out, not once the ask is answered.
+    func testLeavingCutsShortAnAskStillOut() async throws {
+        let server = FakeServer()
+        await server.holdAsks()
+        let (host, presenting) = try await begun(server)
+        try await waitFor("the launch asks") { await server.waiting == 1 }
+        await host.offer(NuxEvent(name: "opened", at: Date().addingTimeInterval(5), values: [:], person: her))
+        try await waitUntil("the record presents once the wait is over") {
+            presenting.presentedViewController != nil
+        }
+        let before = await server.heard.count
+
+        host.presence(here: false)
+        try await waitFor("her leaving is posted with the ask still unanswered") {
+            await server.heard.dropFirst(before).contains { $0.kind == .report && !$0.open }
+        }
+        let waiting = await server.waiting
+        XCTAssertEqual(waiting, 0, "the ask was still out")
+        await host.end()
+    }
+
     /// After a kill the device throws its copy away, says what it had not
     /// said, and asks (step 1). Here the record's start was heard, and her
     /// leaving was said and not taken: that is kept on disk, so the next
@@ -314,8 +338,14 @@ private actor FakeServer: NuxTransport {
         switch request.kind {
         case .askIfCurrent:
             if holding {
-                await withCheckedContinuation { held.append($0) }
-                if failingHeld { return .later("status_503") }
+                // A request whose task is cancelled ends at once, as a
+                // URLSession request does: no answer.
+                await withTaskCancellationHandler {
+                    await withCheckedContinuation { held.append($0) }
+                } onCancel: {
+                    Task { await self.release(failing: true) }
+                }
+                if failingHeld { return .later("cancelled_or_status_503") }
             }
             return .answer(Vectors.answerCurrent)
         case .report:
