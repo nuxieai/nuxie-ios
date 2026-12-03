@@ -67,6 +67,6 @@ component Pushes
       if e.name == "stuck"
         Stuck(offer=offer, done=done)  swipe=none
       if e.name == "plans"
-        Plans(enter=enter, close=close)  presentation=sheet swipe="close"
+        Plans(enter=enter, close=close)  presentation="sheet" swipe="close"
       if e.name == "detail"
         Detail(done=done)

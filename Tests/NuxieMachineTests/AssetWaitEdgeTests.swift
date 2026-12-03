@@ -325,7 +325,7 @@ final class AssetWaitEdgeTests: XCTestCase {
         let main = try FontFolder.main()
         let line = FontFolder.phonesLine
         guard main.components(separatedBy: line).count == 2 else { throw FontFolder.NoPhoneLine() }
-        let picture = "      image \"assets/hero.png\" width=200 height=200 fit=fill\n"
+        let picture = "      image \"assets/hero.png\" width=200 height=200 fit=\"fill\"\n"
         return try FontFolder.plan(main: main.replacingOccurrences(of: line, with: line + picture),
                                    assets: FontFolder.rows() + PictureFolder.rows())
     }

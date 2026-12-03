@@ -6,11 +6,11 @@
     "experience": "router-navigate",
     "version": 1
   },
-  "nuxieDevCommit": "a8dea192cc82",
+  "nuxieDevCommit": "e75d8de2d1ed",
   "files": {
     "main.nux": {
-      "sha256": "03ea22edb9a2618f6364556465a0d8633437b00cda03346461049c3ed35e76f9",
-      "sizeBytes": 876
+      "sha256": "95089a38b130c7db960ae557a0da5b3997780c7e997fa071493e66996037b4e4",
+      "sizeBytes": 878
     },
     "main.test.nux": {
       "sha256": "ea05d797ef52526ab2331539d573a005821c972565deef25c8b8cc47690bbf34",

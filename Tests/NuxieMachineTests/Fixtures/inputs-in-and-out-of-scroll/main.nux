@@ -23,7 +23,7 @@ component Typing
 
   view
     for e in stack(nav) key=e.id
-      Home(name=name, mail=mail, rename=rename, remail=remail)  presentation=cover
+      Home(name=name, mail=mail, rename=rename, remail=remail)  presentation="cover"
 
 component Home
   props
@@ -38,4 +38,4 @@ component Home
         column padding="20 0 0 20" align-items=flex-start
           input id="name" value=name change=rename label="Name" width=280 height=44 padding=12
       column padding="20 0 0 20" align-items=flex-start
-        input id="mail" type=email value=mail change=remail label="Email" width=280 height=44 padding=12
+        input id="mail" type="email" value=mail change=remail label="Email" width=280 height=44 padding=12

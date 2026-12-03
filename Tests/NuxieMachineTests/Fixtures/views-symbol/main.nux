@@ -15,7 +15,7 @@ component Icons
 
   view
     for e in stack(nav) key=e.id
-      Marks(close=close)  presentation=cover
+      Marks(close=close)  presentation="cover"
 
 component Marks
   props

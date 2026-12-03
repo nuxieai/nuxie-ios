@@ -13,7 +13,7 @@ component Paywall
     column width=100% height=100% padding="120 24 24 24" gap=12 align-items=flex-start background-color=#0d1214
       column height=64 flex-shrink=0
         text "Stillwater Premium" color=#eef3f1 font-size=28 id="title"
-      input id="email" type=email value=email change=change_email label="Email" placeholder="you@example.com" width=100% height=44 flex-shrink=0 padding=12 color=#eef3f1 background-color=#232c30
+      input id="email" type="email" value=email change=change_email label="Email" placeholder="you@example.com" width=100% height=44 flex-shrink=0 padding=12 color=#eef3f1 background-color=#232c30
       text "Seven days free, then $59.99 a year. Your receipt goes to this address." color=#b4c2bd font-size=16
       button padding=12 background-color=#232c30 press=promo id="promo"
         text promo_label color=#eef3f1 font-size=16

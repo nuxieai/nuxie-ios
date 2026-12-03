@@ -15,7 +15,7 @@ component Gallery
 
   view
     for e in stack(nav) key=e.id
-      Fits(close=close)  presentation=cover
+      Fits(close=close)  presentation="cover"
 
 component Fits
   props
@@ -23,8 +23,8 @@ component Fits
 
   view
     column width=100% height=100% padding=20 gap=20 background-color=#0d1214
-      image "assets/hero.png" width=200 height=200 fit=fill label="Four colors"
-      image "assets/hero.png" width=200 height=200 fit=cover
-      image "assets/hero.png" width=200 height=200 fit=contain
+      image "assets/hero.png" width=200 height=200 fit="fill" label="Four colors"
+      image "assets/hero.png" width=200 height=200 fit="cover"
+      image "assets/hero.png" width=200 height=200 fit="contain"
       button id="close" press=close
         text "Close" color=#eef3f1 font-size=16

@@ -150,7 +150,7 @@ final class RowListEdgeTests: XCTestCase {
 
           view
             for e in stack(nav) key=e.id
-              Plans(pick=pick)  presentation=cover
+              Plans(pick=pick)  presentation="cover"
         """
         let plans = """
         use Card from "card"

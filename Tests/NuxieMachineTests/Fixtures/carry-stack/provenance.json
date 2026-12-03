@@ -6,11 +6,11 @@
     "experience": "carry-stack",
     "version": 1
   },
-  "nuxieDevCommit": "a8dea192cc82",
+  "nuxieDevCommit": "e75d8de2d1ed",
   "files": {
     "main.nux": {
-      "sha256": "01cf4a83ccca1cacd1a4872bf8e7f61bb78138ee61e112d73dda575646c69bbd",
-      "sizeBytes": 1081
+      "sha256": "be1d573c90e8941c018f27f1d700682608a0730a53ebf61071c1a331eaba5cc5",
+      "sizeBytes": 1091
     },
     "main.test.nux": {
       "sha256": "69a187619eae0a4981bd4906a8436269a75aba100ea7ac76e28af862c075260d",

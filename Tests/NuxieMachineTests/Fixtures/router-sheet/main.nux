@@ -45,8 +45,8 @@ component Sheets
   view
     for e in stack(nav) key=e.id
       if e.name == "home"
-        Home(offer=offer, freeze=freeze)  presentation=cover
+        Home(offer=offer, freeze=freeze)  presentation="cover"
       if e.name == "plans"
-        Plans(closable=closable, locked=locked, allow=allow, lock=lock, close=close)  presentation=sheet detent="medium 40% 320" swipe="close"
+        Plans(closable=closable, locked=locked, allow=allow, lock=lock, close=close)  presentation="sheet" detent="medium 40% 320" swipe="close"
       if e.name == "frozen"
-        Frozen(close=close)  presentation=sheet swipe=none
+        Frozen(close=close)  presentation="sheet" swipe=none

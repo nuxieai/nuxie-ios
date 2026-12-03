@@ -39,7 +39,7 @@ final class StoreHandOffEdgeTests: XCTestCase {
 
           view
             for e in stack(nav) key=e.id
-              Shelf(a=first.title, b=second.title, c=third.title, d=fourth.title, e=fifth.title, close=close)  presentation=cover
+              Shelf(a=first.title, b=second.title, c=third.title, d=fourth.title, e=fifth.title, close=close)  presentation="cover"
         """
         let shelf = """
         component Shelf

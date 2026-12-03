@@ -6,11 +6,11 @@
     "experience": "two-starts-second",
     "version": 1
   },
-  "nuxieDevCommit": "a8dea192cc82",
+  "nuxieDevCommit": "e75d8de2d1ed",
   "files": {
     "main.nux": {
-      "sha256": "1b813825c686acf568dacf78433f7f0aa5f3b79ab111fb95383384bbae00d9dd",
-      "sizeBytes": 265
+      "sha256": "586848f2b83dd84334a86997f90a82d38264025230a37c59a6ba42ab64dc139c",
+      "sizeBytes": 267
     },
     "main.test.nux": {
       "sha256": "4bfe08d2cb2cf974c356b832085b1835570fb83750bad03d185e82b67391b10d",

@@ -717,8 +717,8 @@ enum NuxieMachineScrollSheetFixture {
         var description: String { "views-scroll: \(what)" }
     }
 
-    static let coverRoute = "close=close)  presentation=cover\n"
-    static let sheetRoute = "close=close)  presentation=sheet swipe=\"close\"\n"
+    static let coverRoute = "close=close)  presentation=\"cover\"\n"
+    static let sheetRoute = "close=close)  presentation=\"sheet\" swipe=\"close\"\n"
     static let page = "    scroll width=100% height=100% background-color=night id=\"page\""
 
     static func load(from bundle: Bundle) throws -> NuxieMachinePlanSource {

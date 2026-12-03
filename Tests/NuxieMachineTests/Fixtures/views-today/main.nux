@@ -24,4 +24,4 @@ component Gallery
 
   view
     for e in stack(nav) key=e.id
-      Today(liked=liked, like=like, close=close)  presentation=sheet swipe="close"
+      Today(liked=liked, like=like, close=close)  presentation="sheet" swipe="close"

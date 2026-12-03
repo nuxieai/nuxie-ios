@@ -31,7 +31,7 @@ component Links
   view
     for e in stack(nav) key=e.id
       if e.name == "home"
-        Page(title="Home", code=query(e, "code"), close=close)  presentation=cover
+        Page(title="Home", code=query(e, "code"), close=close)  presentation="cover"
       if e.name == "plans"
         Page(title="Plans", code=query(e, "code"), close=close)
       if e.name == "detail"

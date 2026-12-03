@@ -395,7 +395,7 @@ final class Counter {
     /// and the failure shows a line under `if`.
     static func answeredPlan() -> NuxieMachinePlanSource {
         let main = """
-        use product, purchase, Purchase, PurchaseStatus from "nuxie/store"
+        use product, purchase, Purchase from "nuxie/store"
         use Paywall from "paywall"
 
         routes nav
@@ -422,9 +422,9 @@ final class Counter {
 
           action purchased
             if bought != none
-              if bought.status == completed
+              if bought.status == "completed"
                 exit
-              else if bought.status == failed
+              else if bought.status == "failed"
                 purchase_failed = true
 
           action close
@@ -432,7 +432,7 @@ final class Counter {
 
           view
             for e in stack(nav) key=e.id
-              Paywall(failed=purchase_failed, buy=buy, close=close)  presentation=cover
+              Paywall(failed=purchase_failed, buy=buy, close=close)  presentation="cover"
         """
         let paywall = """
         component Paywall
@@ -490,7 +490,7 @@ final class Counter {
 
           view
             for e in stack(nav) key=e.id
-              Clock(line=line, close=close)  presentation=cover
+              Clock(line=line, close=close)  presentation="cover"
         """
         let clock = """
         component Clock
@@ -516,7 +516,7 @@ final class Counter {
     /// waits with nothing presented and the failure presents it.
     static func wakePurchasePlan(presentsFirst: Bool) -> NuxieMachinePlanSource {
         let main = """
-        use product, purchase, Purchase, PurchaseStatus from "nuxie/store"
+        use product, purchase, Purchase from "nuxie/store"
         use Clock from "clock"
 
         routes nav
@@ -556,9 +556,9 @@ final class Counter {
 
           action purchased
             if bought != none
-              if bought.status == completed
+              if bought.status == "completed"
                 exit
-              else if bought.status == failed
+              else if bought.status == "failed"
                 purchase_failed = true
                 line = "The purchase did not go through."
         \(presentsFirst ? "" : "        nav = push(nav, path(\"clock\"))\n")
@@ -567,7 +567,7 @@ final class Counter {
 
           view
             for e in stack(nav) key=e.id
-              Clock(line=line, close=close)  presentation=cover
+              Clock(line=line, close=close)  presentation="cover"
         """
         let clock = """
         component Clock
@@ -609,7 +609,7 @@ final class Counter {
 
           view
             for e in stack(nav) key=e.id
-              Paint(close=close)  presentation=cover
+              Paint(close=close)  presentation="cover"
         """
         let paint = """
         component Paint

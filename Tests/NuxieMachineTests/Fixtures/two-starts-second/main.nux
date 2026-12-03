@@ -17,4 +17,4 @@ component Second
 
   view
     for e in stack(nav) key=e.id
-      Note(close=close)  presentation=cover
+      Note(close=close)  presentation="cover"

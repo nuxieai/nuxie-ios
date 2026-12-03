@@ -17,7 +17,7 @@ component Hours
 
   view
     for e in stack(nav) key=e.id
-      Words(close=close)  presentation=cover
+      Words(close=close)  presentation="cover"
 
 component Words
   props

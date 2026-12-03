@@ -32,4 +32,4 @@ component Quietly
 
   view
     for e in stack(nav) key=e.id
-      Paywall(plans=["Yearly", "Monthly", "Weekly"], selected=picked, note=note, select=choose, remind=remind, restore=restore, close=close)  presentation=cover
+      Paywall(plans=["Yearly", "Monthly", "Weekly"], selected=picked, note=note, select=choose, remind=remind, restore=restore, close=close)  presentation="cover"
