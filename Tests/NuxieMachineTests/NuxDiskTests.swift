@@ -54,6 +54,34 @@ final class NuxDiskTests: XCTestCase {
         XCTAssertNil(disk.read(kept("exp_2", "aa", of: him)), "another person's disk stayed")
     }
 
+    /// Before a prune, it says which of her files it removes, each with
+    /// what was said of it and its bytes: not a file it keeps, not one
+    /// nothing describes and not another person's. What is said of a file
+    /// stays while the file does and goes with it.
+    func testLeavingNamesHerDescribedFilesAPruneRemovesAndKeepRemovesWhatWasSaid() throws {
+        let disk = NuxDisk(directory: directory)
+        try disk.describe(kept("exp_1", "aa"), views: "va")
+        try disk.write(Data([1]), as: kept("exp_1", "aa"))
+        try disk.describe(kept("exp_1", "bb"), views: "vb")
+        try disk.write(Data([2]), as: kept("exp_1", "bb"))
+        try disk.write(Data([3]), as: kept("exp_2", "aa"))
+        try disk.describe(kept("exp_1", "aa", of: him), views: "va")
+        try disk.write(Data([4]), as: kept("exp_1", "aa", of: him))
+
+        let leaving = disk.leaving([kept("exp_1", "bb")], person: her)
+        XCTAssertEqual(leaving.map(\.about), [NuxDisk.About(experience: "exp_1", plan: "aa", views: "va")])
+        XCTAssertEqual(leaving.map(\.bytes), [Data([1])])
+        XCTAssertEqual(disk.leaving([kept("exp_1", "bb")], person: him).map(\.bytes), [Data([4])])
+
+        disk.keep([kept("exp_1", "bb")])
+        XCTAssertEqual(disk.read(kept("exp_1", "bb")), Data([2]))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path).count, 2,
+                       "the kept file and what was said of it stay; the rest go")
+        try disk.write(Data([5]), as: kept("exp_1", "aa"))
+        XCTAssertEqual(disk.leaving([kept("exp_1", "bb")], person: her).count, 0,
+                       "what was said of a removed file came back with a new write")
+    }
+
     /// Keeping her removes everyone else's, his included, whose key begins
     /// with hers.
     func testKeepingAPersonRemovesEveryoneElsesAndNoneOfHers() throws {

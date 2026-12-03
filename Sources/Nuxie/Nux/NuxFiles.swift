@@ -175,6 +175,13 @@ package actor NuxFiles {
         directory.appendingPathComponent("sha256", isDirectory: true).appendingPathComponent(sha256)
     }
 
+    /// The stored file with this SHA-256, read now, or none when it is not
+    /// stored.
+    package nonisolated func stored(_ sha256: String) -> Data? {
+        try? Data(contentsOf: directory.appendingPathComponent("sha256", isDirectory: true)
+            .appendingPathComponent(sha256))
+    }
+
     /// The address of `key` under `base`: each part of the key appended in
     /// turn, so the address stays under the base.
     package static func resolve(key: String, under base: URL) throws -> URL {
