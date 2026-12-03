@@ -94,6 +94,19 @@ Simulators, while developers report that the failure remains in 26.6 under
 physical-device evidence is consistent with that unresolved StoreKitTest
 bridge defect.
 
+On 2026-12-03, `make test-storekit` could not reach a result on Xcode 27.1
+(27A9275) with a fresh iOS 27.0 (24A434) Simulator. Every case that buys
+something hangs in `Product.purchase()` until Bazel's 900 s test timeout. That
+includes the existing adapter cases on main, so the hang does not depend on the
+change under test. The likely cause is the test path, not Apple: the
+`NuxieSDKStoreKitTests` scheme selects the checked-in StoreKit configuration,
+but `make test-storekit` now runs the rules_apple bundle through
+`xcodebuild test-without-building`, which never reads that scheme. On Xcode
+27.0 the same hang ended once the scheme selected the configuration
+([UNIV-3229](https://universe.basis.dev/issue/UNIV-3229)). The runs and the
+check that tells the two causes apart are tracked in
+[UNIV-7793](https://universe.basis.dev/issue/UNIV-7793).
+
 Requalify when stable Xcode 27 and a stable iOS 27 runtime are available:
 
 1. Run `make test-storekit` against a fresh iOS 27 Simulator.
