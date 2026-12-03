@@ -30,16 +30,27 @@ import UIKit
 ///   it the person's clock, the connection and whether the screen is
 ///   clear, as they are when the start runs, and starts it in a presenter
 ///   of its own. After every call that delivers something the session's
-///   disk is written again, until the record ends or is let go. A record is
-///   over once its session has ended and it shows nothing, or, still
-///   queued, once its publication is no longer listed.
+///   disk is written again, until the record ends or is let go.
+/// - **Over.** A record or a listing leaves the host only once everything
+///   it started is done, so nothing it started outlives it. A record is
+///   over once its start has returned, its page is down and no file its
+///   page asked for is still being fetched, and it has ended: its session
+///   ended, it was ended at once, or, still queued, its publication is no
+///   longer listed. Ended at once (someone else is here, the profiles are
+///   cleared, the host ends), a record is closing: its session and disk
+///   are let go then and there, and until it is over it hears nothing, is
+///   never given the screen and keeps the screen only while its page is
+///   still up. A listing the profile no longer lists is closing too: its
+///   fetches are stopped, and it is over once each has ended. Each keeps
+///   naming its files until it is over, and the files are kept again as
+///   it goes.
 /// - **Whose it is.** Identity tells the host who is on the device as it
 ///   changes, before anything else hears of it ([`personIs(_:)`]). Every
 ///   record, every disk, the listing and every event carry the key of the
 ///   person they belong to, read once, where that work began. When someone
 ///   else is here, every record of anyone else ends at once, as after a
-///   kill: its pages go, its session is let go with no ending reported, and
-///   its disk goes. Her listing goes with it, its fetches stopped, as if her
+///   kill: its session is let go with no ending reported, its disk goes,
+///   and its page goes. Her listing goes with it, its fetches stopped, as if her
 ///   profile were withdrawn. A disk kept for anyone else is never read and
 ///   goes, at launch too. A profile or an event of anyone else starts
 ///   nothing. Stored files are named by the hash of their bytes and are
@@ -56,17 +67,15 @@ import UIKit
 ///   wants one or shows one. Every other record is told the screen is not
 ///   clear while another's page shows, and opens no page of its own:
 ///   nothing is queued, and what it shows when the screen comes back is
-///   what its record shows then. A page of a record ended at once that
-///   must wait for a transition before it can go still holds the screen:
-///   until it is down, no record shows a page and the screen is clear for
-///   none.
+///   what its record shows then. A closing record's page holds the screen
+///   until it is down.
 /// - **The world.** The connection comes from the network path; the clock is
 ///   handed in again when the phone's time zone changes. Each presenter
 ///   says itself whether the person is in the app.
 ///
 /// Every record changes state in one place, [`settle()`], run after every
 /// change: a profile listed or withdrawn, an event offered, a record's
-/// report, a page wanted or shown, the end.
+/// report, a page wanted, shown or down, a fetch ended, the end.
 ///
 /// A page opens once every picture and font the publication's views draw
 /// is on the device; until then it shows the loading screen, and the
@@ -76,12 +85,20 @@ import UIKit
 package final class NuxHost: NuxExperienceRunner {
     /// One listed publication: its files and, once its plan and views are
     /// on the device, the moment it opened and the events its client starts
-    /// on.
+    /// on. Once the profile no longer lists it, it is closing: its fetches
+    /// are stopped, and it is kept, naming its files and starting nothing,
+    /// until every fetch it started has ended.
+    @MainActor
     private final class Listed {
         let publication: NuxPublication
         let base: URL
         var opened: (plan: Data, views: Data, at: Date, starts: Set<String>)?
         var fetching: [Task<Void, Never>] = []
+        /// The fetches it started that have not ended.
+        var running = 0
+        /// The profile no longer lists it.
+        var closing = false
+        let ending = NuxEnding()
         /// Its plan and views could not be fetched; they are fetched again
         /// when the connection comes back or a profile lists it again.
         var unfetched = false
@@ -99,7 +116,11 @@ package final class NuxHost: NuxExperienceRunner {
     /// its turn or is starting, its presenter, and its start while in
     /// flight. Whether it runs or has ended, and whether it wants or shows a
     /// page, its presenter says from the session's reports. It is leaving
-    /// while its publication is no longer listed.
+    /// while its publication is no longer listed. Ended at once, it is
+    /// closing: its session and disk are let go, and it is kept, hearing no
+    /// event and never given the screen, until everything it started is
+    /// done.
+    @MainActor
     private final class NuxRecord {
         enum Phase {
             /// Waiting its turn to start, on the event `event` with its
@@ -122,6 +143,11 @@ package final class NuxHost: NuxExperienceRunner {
         var start: Task<Void, Never>?
         /// Its presenter's start has returned: heard by the next settle.
         var startReturned = false
+        /// It was ended at once: a person change, a clear or the host's end.
+        var closing = false
+        /// Files its page asked for whose asks are not over.
+        var downloads = 0
+        let ending = NuxEnding()
 
         init(experience: Listed, person: UInt64, phase: Phase) {
             self.experience = experience
@@ -181,10 +207,6 @@ package final class NuxHost: NuxExperienceRunner {
     private var endingAll = false
     /// The record that has the screen.
     private var onScreen: ObjectIdentifier?
-    /// The presenters of records ended at once whose pages are still up,
-    /// each waiting for a transition to end before it can go: no record
-    /// shows a page, and the screen is clear for none, until they are down.
-    private var going: [NuxieMachineSheetPresenter] = []
     /// The stored files the host names now, which a prune reads as it runs.
     private let kept = NuxKeptFiles()
     /// The latest prune of the stored files. Each waits for the one before,
@@ -277,12 +299,14 @@ package final class NuxHost: NuxExperienceRunner {
 
     package func end() async {
         guard let files = services?.files else { return }
-        let starts = records.compactMap(\.start)
+        // Every record ends at once and every listing goes: each is kept,
+        // closing, until everything it started is done.
         endingAll = true
         settle()
-        let fetches = listed.flatMap(\.fetching)
-        fetches.forEach { $0.cancel() }
-        listed = []
+        for listing in openListings {
+            listing.closing = true
+            listing.fetching.forEach { $0.cancel() }
+        }
         wanted = .unheard
         here = nil
         admission = 0
@@ -295,10 +319,12 @@ package final class NuxHost: NuxExperienceRunner {
         services = nil
         // Each presenter has ended, so a start still in flight stops short
         // of its record; the files stop every fetch under way, a session's
-        // included. Once each has, nothing of this setup runs.
+        // included. Once every closing record and listing is over, nothing
+        // of this setup runs.
         await files.close()
-        for fetch in fetches { await fetch.value }
-        for start in starts { await start.value }
+        settle()
+        for record in records { await record.ending.wait() }
+        for listing in listed { await listing.ending.wait() }
         // None of them keeps the files again once the services are gone,
         // so this prune is the last.
         await pruning?.value
@@ -332,31 +358,42 @@ package final class NuxHost: NuxExperienceRunner {
     }
 
     private func settleOnce() {
-        going.removeAll { !$0.screenClaim.showing }
+        // over: a record or listing leaves once everything it started is
+        // done, so nothing it started outlives it. This runs after the end
+        // too, while what the end closed finishes.
+        let over = records.filter(isOver)
+        let gone = listed.filter { $0.closing && $0.running == 0 }
+        if !over.isEmpty || !gone.isEmpty {
+            over.forEach { $0.disk.close() }
+            records.removeAll { record in over.contains { $0 === record } }
+            listed.removeAll { listing in gone.contains { $0 === listing } }
+            over.forEach { $0.ending.finish() }
+            gone.forEach { $0.ending.finish() }
+            // What a closing record or listing named, and a record of a
+            // publication no longer listed, goes.
+            if let services, !gone.isEmpty || over.contains(where: { record in
+                record.closing || !openListings.contains { $0 === record.experience }
+            }) {
+                keepStored(services)
+            }
+        }
         guard let services else { return }
-        // Every record ends at once, and its pages go.
+        // Every record ends at once.
         if endingAll {
             endingAll = false
-            for record in records {
-                record.disk.close()
-                endAtOnce(record)
-            }
-            records = []
-            onScreen = nil
+            for record in records where !record.closing { close(record) }
             keepStored(services)
+            settleAgain = true
         }
         // A record of anyone but the person on the device ends at once, as
-        // after a kill: its pages go, its session is let go with nothing
-        // reported, and its disk goes with the prune.
-        if let here, records.contains(where: { $0.person != here }) {
-            let departing = records.filter { $0.person != here }
-            for record in departing {
-                record.disk.close()
-                endAtOnce(record)
-                if onScreen == ObjectIdentifier(record) { onScreen = nil }
+        // after a kill, and her disk goes with the prune.
+        if let here {
+            let departing = records.filter { !$0.closing && $0.person != here }
+            if !departing.isEmpty {
+                for record in departing { close(record) }
+                keepStored(services)
+                settleAgain = true
             }
-            records.removeAll { record in departing.contains { $0 === record } }
-            keepStored(services)
         }
         // queued: each offered event committed for the person whose
         // profile is listed, while she is the person on the device, queues
@@ -365,10 +402,10 @@ package final class NuxHost: NuxExperienceRunner {
         // already. An event of anyone else queues nothing.
         if case .listed(_, _, let person) = wanted, person == here {
             for offer in offers where offer.person == person {
-                for experience in listed {
+                for experience in openListings {
                     guard let opened = experience.opened, offer.at >= opened.at,
                           opened.starts.contains(offer.name),
-                          !records.contains(where: { $0.id == experience.id }) else { continue }
+                          !records.contains(where: { !$0.closing && $0.id == experience.id }) else { continue }
                     records.append(NuxRecord(experience: experience, person: person,
                                              phase: .queued(event: offer.name, values: offer.values)))
                 }
@@ -377,27 +414,17 @@ package final class NuxHost: NuxExperienceRunner {
         offers = []
         // starting to started: its session answered the start, or the
         // start returned without one.
-        for record in records {
+        for record in records where !record.closing {
             guard case .starting = record.phase, let presenter = record.presenter else { continue }
             if case .notStarted = presenter.status.record, !record.startReturned { continue }
             record.phase = .started
         }
-        // over: a queued record whose publication is no longer listed, and
-        // a started one whose session has ended and that shows nothing.
-        let over = records.filter(isOver)
-        over.forEach { $0.disk.close() }
-        if !over.isEmpty {
-            records.removeAll { record in over.contains { $0 === record } }
-            if over.contains(where: { record in !listed.contains { $0 === record.experience } }) {
-                keepStored(services)
-            }
-        }
         // queued to starting: one at a time, in the order queued.
-        if !records.contains(where: { if case .starting = $0.phase { true } else { false } }),
-           let next = records.first(where: { if case .queued = $0.phase { true } else { false } }) {
+        let open = records.filter { !$0.closing }
+        if !open.contains(where: { if case .starting = $0.phase { true } else { false } }),
+           let next = open.first(where: { if case .queued = $0.phase { true } else { false } }) {
             if !start(next, services: services) {
-                next.disk.close()
-                records.removeAll { $0 === next }
+                close(next)
                 settleAgain = true
             }
         }
@@ -405,27 +432,41 @@ package final class NuxHost: NuxExperienceRunner {
         watchConnection()
     }
 
-    /// End `record`'s presenter at once, and keep it while a page of its
-    /// stays up until a transition ends.
-    private func endAtOnce(_ record: NuxRecord) {
-        guard let presenter = record.presenter else { return }
-        presenter.end()
-        if presenter.screenClaim.showing { going.append(presenter) }
+    /// End `record` at once, as after a kill: its session is let go with
+    /// nothing reported, its disk with it, and its page goes. It is kept,
+    /// closing, until everything it started is done.
+    private func close(_ record: NuxRecord) {
+        record.closing = true
+        record.disk.close()
+        record.presenter?.end()
     }
 
+    /// Whether `record` is over: everything it started is done (its start
+    /// has returned, its page is down, and no file its page asked for is
+    /// still being fetched), and it has ended: it was ended at once, its
+    /// session has ended, or, still queued, its publication is no longer
+    /// listed.
     private func isOver(_ record: NuxRecord) -> Bool {
+        let done = (record.start == nil || record.startReturned) && record.downloads == 0
+            && record.presenter?.screenClaim.showing != true
+        guard done else { return false }
+        if record.closing { return true }
         switch record.phase {
         case .queued:
-            return !listed.contains { $0 === record.experience }
+            return !openListings.contains { $0 === record.experience }
         case .starting:
             return false
         case .started:
             guard let presenter = record.presenter else { return true }
             let status = presenter.status.record
-            let ended: Bool
-            if case .notStarted = status { ended = true } else { ended = status.isFinal }
-            return ended && !presenter.screenClaim.showing
+            if case .notStarted = status { return true }
+            return status.isFinal
         }
+    }
+
+    /// The listings the profile lists now, in its order.
+    private var openListings: [Listed] {
+        listed.filter { !$0.closing }
     }
 
     /// Start `record` in a presenter of its own, presenting from what is on
@@ -449,8 +490,14 @@ package final class NuxHost: NuxExperienceRunner {
         let id = record.id
         let place = record.kept
         let store = NuxStore(service: services.store)
+        // The record owns each file its page asks for until that ask is
+        // over: it is not over before then.
         let bytes = NuxByteSource(publication: record.experience.publication, base: record.experience.base,
-                                  files: services.files) { [weak self] sha256 in self?.fetchedForAPage(sha256) }
+                                  files: services.files) { [weak self, weak record] asking in
+            guard let record else { return }
+            record.downloads += asking ? 1 : -1
+            if record.downloads == 0 { self?.settle() }
+        }
         let logger = logger
         let fence = record.disk
         record.start = Task { [weak self] in
@@ -493,7 +540,8 @@ package final class NuxHost: NuxExperienceRunner {
     /// Give the screen to the first record, in the profile's order, that
     /// wants a page, keep it with the one that has it while it wants or
     /// shows one, and tell each presenter whether it may open a page and
-    /// whether the screen is clear for it.
+    /// whether the screen is clear for it. A closing record keeps the
+    /// screen while its page is up, and is never given it.
     private func giveTheScreen() {
         let ordered = inProfileOrder()
         if let owner = onScreen, !ordered.contains(where: {
@@ -502,12 +550,13 @@ package final class NuxHost: NuxExperienceRunner {
         }) {
             onScreen = nil
         }
-        if onScreen == nil, let next = ordered.first(where: { $0.presenter?.screenClaim.wants == true }) {
+        if onScreen == nil,
+           let next = ordered.first(where: { !$0.closing && $0.presenter?.screenClaim.wants == true }) {
             onScreen = ObjectIdentifier(next)
         }
-        for record in ordered {
+        for record in ordered where !record.closing {
             guard let presenter = record.presenter else { continue }
-            let mayShow = going.isEmpty && ObjectIdentifier(record) == onScreen
+            let mayShow = ObjectIdentifier(record) == onScreen
             if mayShow, presenter.blocked, !presenter.screenClaim.showing, let top = presentingFrom() {
                 presenter.host = top
             }
@@ -519,35 +568,37 @@ package final class NuxHost: NuxExperienceRunner {
     /// The records in the profile's order, a leaving record after every
     /// listed one, and in the order queued among equals.
     private func inProfileOrder() -> [NuxRecord] {
-        let rank = { (record: NuxRecord) in self.listed.firstIndex { $0 === record.experience } ?? self.listed.count }
+        let listings = openListings
+        let rank = { (record: NuxRecord) in listings.firstIndex { $0 === record.experience } ?? listings.count }
         return records.enumerated()
             .sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }
             .map(\.element)
     }
 
     /// Whether the screen is clear for `record`: no other record's page is
-    /// showing, and no page of a record ended at once is still going.
+    /// showing, a closing record's included.
     private func clear(for record: NuxRecord) -> Bool {
-        going.isEmpty && !records.contains { $0 !== record && $0.presenter?.screenClaim.showing == true }
+        !records.contains { $0 !== record && $0.presenter?.screenClaim.showing == true }
     }
 
-    /// Tell every record's presenter `word`.
+    /// Tell every record's presenter `word`. A closing record hears nothing.
     private func tellEach(_ word: NuxieMachineWorldWord) {
-        for record in records { record.presenter?.world(word) }
+        for record in records where !record.closing { record.presenter?.world(word) }
     }
 
     // MARK: Files
 
     /// List what the profile channel wants: keep each listed publication
     /// that is the same under the same base, fetching its plan and views
-    /// again if they could not be fetched; fetch the rest; and let go of
-    /// what is no longer listed.
+    /// again if they could not be fetched; fetch the rest; and close what
+    /// is no longer listed: its fetches are stopped, and it is kept until
+    /// each has ended.
     private func list() {
         guard let services else { return }
         var next: [Listed] = []
         if case .listed(let publications, let base, _) = wanted {
             for publication in publications where !next.contains(where: { $0.id == publication.experienceId }) {
-                if let kept = listed.first(where: { $0.publication == publication && $0.base == base }) {
+                if let kept = openListings.first(where: { $0.publication == publication && $0.base == base }) {
                     if kept.unfetched { refetch(kept, services: services) }
                     next.append(kept)
                 } else {
@@ -557,22 +608,24 @@ package final class NuxHost: NuxExperienceRunner {
                 }
             }
         }
-        for gone in listed where !next.contains(where: { $0 === gone }) {
+        for gone in openListings where !next.contains(where: { $0 === gone }) {
+            gone.closing = true
             gone.fetching.forEach { $0.cancel() }
         }
-        listed = next
+        listed = next + listed.filter(\.closing)
         keepStored(services)
     }
 
-    /// Keep the stored files of every listed publication and every record's
-    /// publication, the disk of the person on the device for each listed
-    /// publication and each record's own disk, and no other. Until a
-    /// profile has been heard since the host began, and while the same
-    /// person's profile is away, every file and every disk of the person on
-    /// the device stays. What is named is said now, before any fetch it
-    /// starts can finish, and a prune reads it as it runs, so a prune asked
-    /// for earlier never removes a file named since. A disk no record names
-    /// has had its fence closed, so no write of it lands after it goes.
+    /// Keep the stored files of every listing's publication and every
+    /// record's, a closing one's included until it is over; the disk of the
+    /// person on the device for each listed publication and each open
+    /// record's own disk; and no other. Until a profile has been heard
+    /// since the host began, and while the same person's profile is away,
+    /// every file and every disk of the person on the device stays. What
+    /// is named is said now, before any fetch it starts can finish, and a
+    /// prune reads it as it runs, so a prune asked for earlier never
+    /// removes a file named since. A disk no open record names has had its
+    /// fence closed, so no write of it lands after it goes.
     private func keepStored(_ services: NuxExperienceServices) {
         let disk = disk(services)
         switch wanted {
@@ -598,47 +651,40 @@ package final class NuxHost: NuxExperienceRunner {
         }
         // The listed person's disk of each listed publication, and each
         // record's own: another person's goes.
-        var disks = records.map(\.kept)
+        var disks = records.filter { !$0.closing }.map(\.kept)
         if case .listed(_, _, let person) = wanted {
-            disks += listed.map {
+            disks += openListings.map {
                 NuxDisk.Kept(person: person, experience: $0.id, plan: $0.publication.plan.sha256)
             }
         }
         disk.keep(disks)
     }
 
-    /// A fetch of a publication no longer listed settled after the files
-    /// were last kept: keep them again, so what it wrote goes.
-    private func fetchedAfterUnlisted() {
-        guard let services else { return }
-        keepStored(services)
-    }
-
-    /// A page's session fetched the file with `sha256`, which the
-    /// background fetch could not: keep the files again if nothing names it
-    /// now, so a file whose publication went while it was fetched goes.
-    private func fetchedForAPage(_ sha256: String) {
-        guard let services, !kept.names(sha256) else { return }
-        keepStored(services)
+    /// One fetch `experience` started has ended: once none runs, a closing
+    /// listing is over.
+    private func fetchEnded(_ experience: Listed?) {
+        guard let experience else { return }
+        experience.running -= 1
+        if experience.running == 0, experience.closing { settle() }
     }
 
     /// Fetch the plan and views of `experience`, then open it; and fetch
     /// each of its pictures and fonts in the background as it is listed.
+    /// Each fetch is the listing's until it ends.
     private func fetch(_ experience: Listed, services: NuxExperienceServices) {
         let publication = experience.publication
         let base = experience.base
         let files = services.files
+        experience.running += 1 + publication.assets.count
         experience.fetching.append(Task { [weak self, weak experience] in
+            defer { self?.fetchEnded(experience) }
             do {
                 async let plan = files.ensure(key: publication.plan.key, sha256: publication.plan.sha256,
                                               sizeBytes: publication.plan.sizeBytes, base: base)
                 async let views = files.ensure(key: publication.views.key, sha256: publication.views.sha256,
                                                sizeBytes: publication.views.sizeBytes, base: base)
                 let (planFile, viewsFile) = try await (plan, views)
-                if Task.isCancelled {
-                    self?.fetchedAfterUnlisted()
-                    return
-                }
+                guard !Task.isCancelled else { return }
                 let planBytes = try Data(contentsOf: planFile)
                 let viewsBytes = try Data(contentsOf: viewsFile)
                 guard !Task.isCancelled, let self, let experience else { return }
@@ -646,10 +692,7 @@ package final class NuxHost: NuxExperienceRunner {
             } catch {
                 // Both fetches have settled here; one of them may have
                 // written its file before the other failed.
-                if Task.isCancelled {
-                    self?.fetchedAfterUnlisted()
-                    return
-                }
+                guard !Task.isCancelled else { return }
                 self?.logger.error("""
                     nux.files \(publication.experienceId, privacy: .public): plan and views not on the device: \
                     \(String(describing: error), privacy: .public)
@@ -659,16 +702,13 @@ package final class NuxHost: NuxExperienceRunner {
             }
         })
         for asset in publication.assets {
-            experience.fetching.append(Task { [weak self] in
+            experience.fetching.append(Task { [weak self, weak experience] in
+                defer { self?.fetchEnded(experience) }
                 do {
                     _ = try await files.ensure(key: asset.key, sha256: asset.sha256, sizeBytes: asset.sizeBytes,
                                                base: base)
-                    if Task.isCancelled { self?.fetchedAfterUnlisted() }
                 } catch {
-                    if Task.isCancelled {
-                        self?.fetchedAfterUnlisted()
-                        return
-                    }
+                    guard !Task.isCancelled else { return }
                     self?.logger.error("""
                         nux.files \(publication.experienceId, privacy: .public) \(asset.path, privacy: .public): \
                         \(String(describing: error), privacy: .public)
@@ -708,7 +748,8 @@ package final class NuxHost: NuxExperienceRunner {
     /// Watch the network path while any Experience is open or waits to fetch
     /// its plan and views again, or any record is; stop once none is.
     private func watchConnection() {
-        let anyOpen = listed.contains { $0.opened != nil || $0.unfetched } || !records.isEmpty
+        let anyOpen = openListings.contains { $0.opened != nil || $0.unfetched }
+            || records.contains { !$0.closing }
         if anyOpen, monitor == nil {
             let monitor = NWPathMonitor()
             monitor.pathUpdateHandler = { [weak self] path in
@@ -731,7 +772,7 @@ package final class NuxHost: NuxExperienceRunner {
         online = now
         tellEach(.online(now))
         guard now, let services else { return }
-        for experience in listed where experience.unfetched { refetch(experience, services: services) }
+        for experience in openListings where experience.unfetched { refetch(experience, services: services) }
     }
 
     /// Whether the device has a connection, as the path last said, or as it
@@ -752,6 +793,26 @@ package final class NuxHost: NuxExperienceRunner {
         var top = window?.rootViewController
         while let presented = top?.presentedViewController, !presented.isBeingDismissed { top = presented }
         return top
+    }
+}
+
+/// When a record or listing is over and leaves the host: what waits for it
+/// (the host's end) goes on then.
+@MainActor
+private final class NuxEnding {
+    private var over = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        guard !over else { return }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+
+    func finish() {
+        over = true
+        let resumed = waiting
+        waiting = []
+        resumed.forEach { $0.resume() }
     }
 }
 

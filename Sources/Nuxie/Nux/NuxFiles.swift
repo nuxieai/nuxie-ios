@@ -27,13 +27,6 @@ package final class NuxKeptFiles: @unchecked Sendable {
         lock.unlock()
     }
 
-    /// Whether the runner names `sha256` now.
-    package func names(_ sha256: String) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return named.contains(sha256)
-    }
-
     /// Remove the file at `place` unless the runner names `sha256` now:
     /// the check and the removal are one step, so a file named while a
     /// prune runs stays.
@@ -66,11 +59,9 @@ package actor NuxFiles {
 
     /// The fetch of each file under way, by its SHA-256, so one file is
     /// fetched once however many ask for it. A fetch no ask waits for any
-    /// longer is stopped and leaves this list.
+    /// longer is stopped and leaves this list; the last ask returns only
+    /// once it has stopped, so whoever asked owns it until then.
     private var fetching: [String: Fetch] = [:]
-    /// Fetches stopped because no ask waits for them, until they have
-    /// stopped: [`close()`] waits for them too.
-    private var stopping: Set<Task<URL, Error>> = []
     /// Closed: nothing more is fetched ([`close()`]).
     private var closed = false
 
@@ -85,8 +76,10 @@ package actor NuxFiles {
     /// could not reach the server throws the transport's own error (a
     /// `URLError` when the device has no connection). Once the files are
     /// closed, a file not yet there is not fetched: `CancellationError`.
-    /// An ask whose task is cancelled stops waiting; once no ask waits, the
-    /// fetch is stopped, and the next ask fetches afresh.
+    /// An ask whose task is cancelled no longer keeps the fetch going; once
+    /// no ask does, the fetch is stopped, and the next ask fetches afresh.
+    /// A cancelled ask still returns only when the fetch has ended, so no
+    /// fetch it started runs or writes after it returns.
     package func ensure(key: String, sha256: String, sizeBytes: Int, base: URL) async throws -> URL {
         let destination = place(sha256)
         if FileManager.default.fileExists(atPath: destination.path) { return destination }
@@ -118,17 +111,7 @@ package actor NuxFiles {
             return
         }
         fetching[sha256] = nil
-        guard stopping else { return }
-        work.cancel()
-        self.stopping.insert(work)
-        Task {
-            _ = await work.result
-            self.stopped(work)
-        }
-    }
-
-    private func stopped(_ work: Task<URL, Error>) {
-        stopping.remove(work)
+        if stopping { work.cancel() }
     }
 
     /// Fetch the file at `key` under `base`, check it, and write it to
@@ -165,19 +148,20 @@ package actor NuxFiles {
     }
 
     /// Stop every fetch under way and fetch nothing more: returns once each
-    /// has stopped, so none runs or writes after it. What is stored stays.
+    /// has stopped. One already stopped because no ask waits for it is its
+    /// last ask's until it ends. What is stored stays.
     package func close() async {
         closed = true
-        let running = fetching.values.map(\.work) + stopping
+        let running = fetching.values.map(\.work)
         running.forEach { $0.cancel() }
         for fetch in running { _ = await fetch.result }
     }
 
     /// Remove every stored file whose SHA-256 `kept` does not name as the
     /// prune reaches that file, not when the prune was asked for or began:
-    /// a file named since stays. A file still being fetched is left: the
-    /// one that asked for it keeps again once it is in, if what named it is
-    /// no longer listed.
+    /// a file named since stays. A file still being fetched is left: what
+    /// asked for it is kept until its ask returns, and keeps the files
+    /// again as it goes.
     package func keep(_ kept: NuxKeptFiles) {
         let stored = directory.appendingPathComponent("sha256", isDirectory: true)
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: stored.path) else { return }
