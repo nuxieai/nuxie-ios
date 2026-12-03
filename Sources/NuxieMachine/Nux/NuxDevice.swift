@@ -227,7 +227,10 @@ final class NuxDevice {
         if here {
             walk { device in
                 await device.ask()
-                await device.tell(here: true)
+                // She may have left again while the ask was out: that
+                // departure was told at once, so this tells where she is
+                // now, never the coming back it began from.
+                await device.tell(here: device.appHere())
                 await device.serverPart()
             }
         } else {
@@ -289,7 +292,7 @@ final class NuxDevice {
     }
 
     /// Lend the session to `edge`, the edge of the record `presenter` runs,
-    /// until the record is over ([`recordOver()`]).
+    /// until the record is over ([`recordOver(of:)`]).
     func lend(_ edge: NuxieMachineEdge, to presenter: NuxieMachineSheetPresenter) {
         self.edge = edge
         self.presenter = presenter
@@ -303,11 +306,13 @@ final class NuxDevice {
         return presenter
     }
 
-    /// The record that held the session is over: its edge closes, and once
-    /// it has, the device calls the session itself again.
-    func recordOver() {
-        guard let edge, returning?.edge !== edge else { return }
-        presenter = nil
+    /// The record `presenter` runs is over: when its edge holds the session,
+    /// the edge closes, and once it has, the device calls the session itself
+    /// again. A record whose edge was already given back, or never lent,
+    /// gives back nothing, so a later record's edge stays lent.
+    func recordOver(of presenter: NuxieMachineSheetPresenter?) {
+        guard let edge, let presenter, presenter === self.presenter, returning?.edge !== edge else { return }
+        self.presenter = nil
         returning = (edge, Task { [weak self] in
             try? await edge.close()
             guard let self, self.returning?.edge === edge else { return }

@@ -657,6 +657,23 @@ final class NuxHostTests: XCTestCase {
         return try session.tracks()
     }
 
+    /// A profile that no longer lists an Experience, with no record of it
+    /// running, lets its device go and its disk with it; the disk of an
+    /// Experience still listed stays. Oracle: the host keeps the disk of
+    /// each listed publication and each open record's, and no other.
+    func testADeviceLetGoByAProfileTakesItsDiskWithIt() async throws {
+        let (host, _, publications) = try await begun(["two-starts-first", "two-starts-second"])
+        let first = disk(of: publications[0])
+        let second = disk(of: publications[1])
+        try await waitUntil("both devices write their disks") {
+            FileManager.default.fileExists(atPath: first.path) && FileManager.default.fileExists(atPath: second.path)
+        }
+        _ = try await list(["two-starts-second"], on: host, admission: 2)
+        try await waitUntil("the first's disk goes") { !FileManager.default.fileExists(atPath: first.path) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: second.path), "the disk of a listed Experience went")
+        await host.end()
+    }
+
     /// Where the host writes what the device keeps for `person` on
     /// `publication`'s Experience and plan: the SHA-256 of the person's key
     /// and of the Experience's id, then the plan's.

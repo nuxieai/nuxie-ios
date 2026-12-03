@@ -418,7 +418,7 @@ package final class NuxHost: NuxExperienceRunner {
         let over = records.filter(isOver)
         let gone = listed.filter { $0.closing && $0.running == 0 }
         if !over.isEmpty || !gone.isEmpty {
-            over.forEach { $0.device?.recordOver() }
+            over.forEach { $0.device?.recordOver(of: $0.presenter) }
             records.removeAll { record in over.contains { $0 === record } }
             listed.removeAll { listing in gone.contains { $0 === listing } }
             over.forEach { $0.ending.finish() }
@@ -502,7 +502,7 @@ package final class NuxHost: NuxExperienceRunner {
         record.presenter?.end()
         // Its edge gives the session back once it has closed, before a
         // record after it opens another.
-        record.device?.recordOver()
+        record.device?.recordOver(of: record.presenter)
     }
 
     // MARK: Devices
@@ -548,18 +548,26 @@ package final class NuxHost: NuxExperienceRunner {
                     """)
             }
         }
-        endDevices { kept in
+        // A device let go here was still named when the disks were last
+        // kept: keep them again, so its disk goes with it.
+        if endDevices({ kept in
             !wantedKeys.contains(kept) && !records.contains { !$0.closing && $0.kept == kept }
+        }) {
+            keepStored(services)
         }
     }
 
     /// Let go of each device `which` names: nothing more is said or written
-    /// for it.
-    private func endDevices(_ which: (NuxDisk.Kept) -> Bool) {
+    /// for it. True when any was let go.
+    @discardableResult
+    private func endDevices(_ which: (NuxDisk.Kept) -> Bool) -> Bool {
+        var any = false
         for (kept, device) in devices where which(kept) {
             device.end()
             devices[kept] = nil
+            any = true
         }
+        return any
     }
 
     /// The server gave `device`, which held no copy, the copy `copy`: queue a
