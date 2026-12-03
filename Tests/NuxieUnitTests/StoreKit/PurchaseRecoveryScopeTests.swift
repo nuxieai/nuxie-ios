@@ -1148,6 +1148,141 @@ final class PurchaseRecoveryScopeTests: XCTestCase {
         )
     }
 
+    /// A purchase a Nux Experience version offered.
+    private func nuxContext() -> PurchaseCommercialContext {
+        PurchaseCommercialContext(
+            offer: .nux(NuxPurchaseOffer(
+                experienceId: "exp_paywall",
+                experienceVersionId: "ver_paywall_3",
+                appPlatformId: "app_ios",
+                environment: "test"
+            )),
+            storeProductId: "com.example.pro.yearly",
+            displayPrice: "$59.99",
+            price: 59.99
+        )
+    }
+
+    /// A Nux Experience's purchase names its Experience, its version and the
+    /// App Store product, and neither a catalog Product nor a Placement.
+    func testANuxCompletionNamesItsVersionAndNeitherACatalogProductNorAPlacement() {
+        let properties = purchaseCompletionProperties(
+            context: nuxContext(),
+            transactionId: "transaction-1",
+            testStore: false,
+            storeEnvironment: nil,
+            source: .checkout
+        )
+
+        XCTAssertEqual(
+            properties as NSDictionary,
+            [
+                "store_product_id": "com.example.pro.yearly",
+                "experience_id": "exp_paywall",
+                "experience_version_id": "ver_paywall_3",
+                "source": PurchaseOutcomeSource.checkout.rawValue,
+                "test_store": false,
+                "transaction_id": "transaction-1",
+                "display_price": "$59.99",
+                "price": 59.99,
+            ] as NSDictionary
+        )
+    }
+
+    /// The purchase synced report of a Nux Experience's purchase names its
+    /// Experience and version, and no Placement or Journey.
+    func testANuxPurchaseSyncedReportNamesItsVersionAndNoPlacement() async {
+        let mocks = MockFactory.shared
+        mocks.identityService.setDistinctId("customer-a")
+        let evidence = StoredTransactionEvidence(
+            transactionJws: "signed-jws",
+            transactionId: "nux-sync",
+            originalTransactionId: "original-1",
+            productId: "com.example.pro.yearly",
+            distinctId: "customer-a",
+            recordedAt: mocks.dateProvider.now(),
+            isRevoked: false,
+            commercialContext: nuxContext()
+        )
+        let evidenceStore = InMemoryTransactionEvidenceStore()
+        XCTAssertTrue(evidenceStore.save([evidence.transactionId: evidence]))
+        let events = RecoveryEventSink()
+        let observer = TransactionObserver(
+            api: RecoverySyncAPI(succeeds: true),
+            features: FeatureService(
+                api: mocks.nuxieApi,
+                identity: mocks.identityService,
+                profile: mocks.profileService,
+                dateProvider: mocks.dateProvider,
+                featureInfo: FeatureInfo(),
+                cacheTTL: NuxieInternalConfiguration().featureCacheTTL
+            ),
+            identity: mocks.identityService,
+            settings: NuxieRuntimeSettings(configuration: NuxieConfiguration(apiKey: "app-a")),
+            eventSink: events,
+            transactionServiceProvider: { fatalError("unused") },
+            evidenceStore: evidenceStore,
+            purchaseStorageScope: .testFixture,
+            dateProvider: mocks.dateProvider,
+            activeStoreOriginalTransactionIDs: { [] }
+        )
+
+        let synced = await observer.syncTransaction(
+            transactionJws: evidence.transactionJws,
+            transactionId: evidence.transactionId,
+            productId: evidence.productId,
+            originalTransactionId: evidence.originalTransactionId
+        )
+
+        XCTAssertTrue(synced)
+        let reports = events.events.filter { $0.name == SystemEventNames.purchaseSynced }
+        XCTAssertEqual(reports.count, 1)
+        XCTAssertEqual(
+            reports.first?.properties as NSDictionary?,
+            [
+                "transaction_id": "nux-sync",
+                "original_transaction_id": "original-1",
+                "product_id": "com.example.pro.yearly",
+                "customer_id": "customer-a",
+                "experience_id": "exp_paywall",
+                "experience_version_id": "ver_paywall_3",
+            ] as NSDictionary
+        )
+    }
+
+    /// A checkout record of a Nux Experience's purchase is stored in this
+    /// form and read back as it was written.
+    func testANuxCheckoutRecordRoundTripsThroughItsStoredForm() throws {
+        let stored = Data("""
+            {"offer": {"nux": {"_0": {"experienceId": "exp_paywall", "experienceVersionId": "ver_paywall_3",
+              "appPlatformId": "app_ios", "environment": "test"}}},
+             "storeProductId": "com.example.pro.yearly", "displayPrice": "$59.99", "price": 59.99}
+            """.utf8)
+        XCTAssertEqual(
+            try JSONDecoder().decode(PurchaseCommercialContext.self, from: stored),
+            nuxContext()
+        )
+
+        let scope = PurchaseStorageScope.testFixture
+        let record = PendingPurchaseRecord(
+            scope: scope,
+            distinctId: "buyer",
+            appAccountToken: scope.appAccountToken(distinctId: "buyer"),
+            commercialContext: nuxContext(),
+            recordedAt: Date(timeIntervalSince1970: 1_800_000_000),
+            localEntitlementGrants: [],
+            state: .checkout,
+            checkoutCompletionEventId: "checkout-completion"
+        )
+        let read = try JSONDecoder().decode(
+            PendingPurchaseRecord.self,
+            from: JSONEncoder().encode(record)
+        )
+        XCTAssertEqual(read.commercialContext, nuxContext())
+        XCTAssertEqual(read.distinctId, "buyer")
+        XCTAssertEqual(read.checkoutCompletionEventId, "checkout-completion")
+    }
+
     func testAccountTokenIsStableOnlyInsideExactRuntimeScope() {
         let live = PurchaseStorageScope(
             appIdentifierHash: "app-a",
