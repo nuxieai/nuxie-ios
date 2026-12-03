@@ -36,11 +36,13 @@ import UIKit
 ///   its parts give ([`NuxTrackID`]) and the moment it was made. The host
 ///   reads the tracks a session lists only from a disk that holds them:
 ///   after each delivery whose disk was written, and from the disk kept
-///   for the listed person as each Experience opens. A kill before the disk
-///   write loses the track from the disk and the queue alike; a kill after
-///   it loses nothing, as the next launch opens the Experience, reads the
-///   disk and captures the same track under the same id. The capture runs after the delivery, outside the record's
-///   turn, and is routed as `Nuxie.track` is: it comes back as an offered
+///   for the listed person as each Experience opens, and from each of her
+///   disks a prune is about to remove, by the plan and views said beside
+///   it. A kill before the disk write loses the track from the disk and the
+///   queue alike; a kill after it loses nothing, as the next launch reads
+///   the disk, whether its publication is still listed or not, and captures
+///   the same track under the same id. The capture runs after the delivery,
+///   outside the record's turn, and is routed as `Nuxie.track` is: it comes back as an offered
 ///   event ([`offer(_:)`]) like any other, so a record whose Experience
 ///   starts on that event, once over, starts again.
 /// - **Over.** A record or a listing leaves the host only once everything
@@ -522,6 +524,7 @@ package final class NuxHost: NuxExperienceRunner {
         let fence = record.disk
         let tracks = tracks
         let person = record.person
+        let views = record.experience.publication.views.sha256
         let tracked: @Sendable ([NuxieMachineTrack]) -> Void = { listed in
             tracks?.hand(listed, experience: id, person: person)
         }
@@ -545,6 +548,17 @@ package final class NuxHost: NuxExperienceRunner {
                 _ = try session.clock(NuxClock(), now: now)
                 _ = try session.online(online, now: now)
                 _ = try session.clear(clear, now: now)
+                // What the disk is kept for, said before it is first
+                // written, so a prune can read its tracks first.
+                _ = fence.ifOpen {
+                    do {
+                        try disk.describe(place, views: views)
+                        return true
+                    } catch {
+                        logger.error("nux.disk \(id, privacy: .public) not described: \(String(describing: error), privacy: .public)")
+                        return false
+                    }
+                }
                 let edge = NuxieMachineEdge(session: session, store: store, bytes: bytes, keepDisk: { kept in
                     fence.ifOpen {
                         do {
@@ -661,6 +675,16 @@ package final class NuxHost: NuxExperienceRunner {
             return
         case .withdrawn, .listed: break
         }
+        // The listed person's disk of each listed publication, and each
+        // record's own: another person's goes.
+        var disks = records.filter { !$0.closing }.map(\.kept)
+        if case .listed(_, _, let person) = wanted {
+            disks += openListings.map {
+                NuxDisk.Kept(person: person, experience: $0.id, plan: $0.publication.plan.sha256)
+            }
+        }
+        // Read first, while the plan and views they name are still stored.
+        if let here { handTracks(leaving: disk.leaving(disks, person: here), person: here, services: services) }
         let named = listed + records.map(\.experience)
         var stored = Set<String>()
         for experience in named {
@@ -676,15 +700,36 @@ package final class NuxHost: NuxExperienceRunner {
             await before?.value
             await files.keep(kept)
         }
-        // The listed person's disk of each listed publication, and each
-        // record's own: another person's goes.
-        var disks = records.filter { !$0.closing }.map(\.kept)
-        if case .listed(_, _, let person) = wanted {
-            disks += openListings.map {
-                NuxDisk.Kept(person: person, experience: $0.id, plan: $0.publication.plan.sha256)
+        disk.keep(disks)
+    }
+
+    /// The disks of the person on the device that a prune is about to
+    /// remove may hold tracks a kill stopped before they were captured,
+    /// their publication since replaced or no longer listed: each is read
+    /// once more by a session of the plan and views it was kept for, and
+    /// its tracks go under the same ids. Those already captured are kept
+    /// once by the queue. A disk whose plan or views is no longer stored is
+    /// let go, and that is logged.
+    private func handTracks(leaving: [NuxDisk.Leaving], person: UInt64, services: NuxExperienceServices) {
+        guard let tracks else { return }
+        for left in leaving {
+            let experience = left.about.experience
+            do {
+                guard let plan = services.files.stored(left.about.plan),
+                      let views = services.files.stored(left.about.views) else {
+                    logger.error("nux.tracks \(experience, privacy: .public): its plan and views are gone with its disk")
+                    continue
+                }
+                let session = try NuxieMachineSession(plan: plan, views: views)
+                try session.restore(left.bytes)
+                tracks.hand(try session.tracks(), experience: experience, person: person)
+            } catch {
+                logger.error("""
+                    nux.tracks \(experience, privacy: .public) not read from a disk that goes: \
+                    \(String(describing: error), privacy: .public)
+                    """)
             }
         }
-        disk.keep(disks)
     }
 
     /// One fetch `experience` started has ended: once none runs, a closing

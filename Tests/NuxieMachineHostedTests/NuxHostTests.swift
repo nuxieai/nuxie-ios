@@ -597,6 +597,34 @@ final class NuxHostTests: XCTestCase {
         await next.end()
     }
 
+    /// The same kill, and the next launch's profile no longer lists that
+    /// publication (here `bytes/tracks-its-start` alone), as when it was
+    /// replaced: the prune reads the disk's tracks by the plan and views
+    /// said beside it before the disk goes, and the track is captured under
+    /// the same id.
+    func testATrackNotCapturedBeforeTheEndIsCapturedWhenTheNextLaunchNoLongerListsItsPublication() async throws {
+        let failing = TrackSink(captures: false)
+        let (first, presenting, publications) = try await begun(["tracks-on-close"], tracks: failing)
+        await first.offer(opened())
+        try await waitUntil("the note is presented") { presenting.presentedViewController != nil }
+        try await close(presenting)
+        try await waitUntil("its capture was tried") { !failing.captured.isEmpty }
+        try await waitUntil("the page is gone") { presenting.presentedViewController == nil }
+        await first.end()
+        let tried = try XCTUnwrap(failing.captured.first)
+        let kept = disk(of: try XCTUnwrap(publications.first))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: kept.path), "the first launch's disk is not there")
+
+        let sink = TrackSink()
+        let next = NuxHost(presentingFrom: { presenting })
+        await next.begin(services(tracks: sink))
+        _ = try await list(["tracks-its-start"], on: next)
+        try await waitUntil("the track of the disk that goes is captured") { !sink.captured.isEmpty }
+        XCTAssertEqual(sink.captured, [tried], "the next launch captured another track, or under another id")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: kept.path), "the disk of a publication no longer listed stayed")
+        await next.end()
+    }
+
     /// The tracks of `publication`'s disk for her, read back by a session of
     /// its own plan and views.
     private func tracksKept(on publication: NuxPublication) throws -> [NuxieMachineTrack] {
