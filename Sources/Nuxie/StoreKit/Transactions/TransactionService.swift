@@ -47,10 +47,10 @@ struct CommerceOutcomeCorrelation: Equatable, Sendable {
     }
 }
 
-/// A restore asked for a person who is no longer on the device as it
-/// begins: identify named someone else, or the SDK was reset. Nothing was
-/// restored for anyone.
-struct RestoreForPersonGone: Error, Equatable {}
+/// A purchase or a restore asked for a person who is no longer on the
+/// device as it begins: identify named someone else, or the SDK was reset.
+/// Nothing was bought or restored for anyone.
+struct StoreCallForPersonGone: Error, Equatable {}
 
 /// Why a native Restore that found purchases restored none of them.
 enum RestoreClaimError: LocalizedError, Equatable, Sendable {
@@ -393,6 +393,30 @@ actor TransactionService {
         _ product: StoreProduct,
         outcomeCorrelation: CommerceOutcomeCorrelation? = nil
     ) async throws -> PurchaseSyncResult {
+        try await checkout(product, outcomeCorrelation: outcomeCorrelation, person: nil)
+    }
+
+    /// Purchase a product for `person`, a person on the device
+    /// ([`IdentityServiceProtocol.distinctIdAndPerson()`]): a Nux
+    /// Experience's purchase is its record's person's. Checkout begins only
+    /// while she is still here, and then for her current distinct ID, read
+    /// with her key as it begins, so an anonymous person who has signed in
+    /// since buys as her signed-in self.
+    /// - Throws: [`StoreCallForPersonGone`] when she is no longer on the
+    ///   device as it begins; StoreKitError when checkout does not complete.
+    @discardableResult
+    func purchase(_ product: StoreProduct, for person: UInt64) async throws -> PurchaseSyncResult {
+        try await checkout(product, outcomeCorrelation: nil, person: person)
+    }
+
+    /// One checkout, for the Journey `outcomeCorrelation` names or for
+    /// `person`; only the two entry points above call it, so it is never
+    /// asked for both.
+    private func checkout(
+        _ product: StoreProduct,
+        outcomeCorrelation: CommerceOutcomeCorrelation?,
+        person: UInt64?
+    ) async throws -> PurchaseSyncResult {
         // Work on a checkout-owned value; catalog products remain reusable.
         var product = product
         product.purchaseContext?.journeyId = outcomeCorrelation?.journeyId
@@ -412,9 +436,18 @@ actor TransactionService {
         // provider call below can suspend while identify/reset changes the
         // active SDK identity, so never re-read mutable identity for purchase
         // attribution after this point.
-        let initiatingDistinctId = outcomeCorrelation?.distinctId
-            ?? identityService?.getDistinctId()
-            ?? "anonymous"
+        let initiatingDistinctId: String
+        if let person {
+            guard let here = identityService?.distinctIdAndPerson(), here.person == person else {
+                LogInfo("TransactionService: Purchase refused: the person it was asked for is no longer here")
+                throw StoreCallForPersonGone()
+            }
+            initiatingDistinctId = here.distinctId
+        } else {
+            initiatingDistinctId = outcomeCorrelation?.distinctId
+                ?? identityService?.getDistinctId()
+                ?? "anonymous"
+        }
         // Whether that customer signed in is read now, with the same identity:
         // the server lets only a signed-in buyer take a purchase another
         // customer owns.
@@ -901,18 +934,32 @@ actor TransactionService {
     /// Restore previous purchases
     /// - Parameter outcomeCorrelation: Stable Journey event ownership for the
     ///   resulting restore outcome, when restore began in a Journey.
-    /// - Parameter person: The person on the device the restore was asked
-    ///   for ([`IdentityServiceProtocol.distinctIdAndPerson()`]), when it was
-    ///   asked for one: a Nux Experience's restore is its record's person's.
-    ///   It begins only while she is still here, and then for her current
-    ///   distinct ID, read with her key as it begins.
-    /// - Throws: [`RestoreForPersonGone`] when the person it was asked for is
-    ///   no longer on the device as it begins; StoreKitError when restore
-    ///   fails.
+    /// - Throws: StoreKitError when restore fails.
     @discardableResult
     public func restore(
-        outcomeCorrelation: CommerceOutcomeCorrelation? = nil,
-        for person: UInt64? = nil
+        outcomeCorrelation: CommerceOutcomeCorrelation? = nil
+    ) async throws -> RestoreResult {
+        try await runRestore(outcomeCorrelation: outcomeCorrelation, person: nil)
+    }
+
+    /// Restore previous purchases for `person`, a person on the device
+    /// ([`IdentityServiceProtocol.distinctIdAndPerson()`]): a Nux
+    /// Experience's restore is its record's person's. It begins only while
+    /// she is still here, and then for her current distinct ID, read with
+    /// her key as it begins.
+    /// - Throws: [`StoreCallForPersonGone`] when she is no longer on the
+    ///   device as it begins; StoreKitError when restore fails.
+    @discardableResult
+    func restore(for person: UInt64) async throws -> RestoreResult {
+        try await runRestore(outcomeCorrelation: nil, person: person)
+    }
+
+    /// One restore, for the Journey `outcomeCorrelation` names or for
+    /// `person`; only the two entry points above call it, so it is never
+    /// asked for both.
+    private func runRestore(
+        outcomeCorrelation: CommerceOutcomeCorrelation?,
+        person: UInt64?
     ) async throws -> RestoreResult {
         LogDebug("TransactionService: Starting restore purchases")
 
@@ -920,7 +967,7 @@ actor TransactionService {
         if let person {
             guard let here = identityService?.distinctIdAndPerson(), here.person == person else {
                 LogInfo("TransactionService: Restore refused: the person it was asked for is no longer here")
-                throw RestoreForPersonGone()
+                throw StoreCallForPersonGone()
             }
             initiatingDistinctId = here.distinctId
         } else {

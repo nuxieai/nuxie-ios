@@ -30,7 +30,9 @@ final class NuxHostTests: XCTestCase {
 
     private struct NoStore: NuxStoreService {
         func product(id: String) async throws -> NuxStoreProduct? { nil }
-        func purchase(id: String, for person: UInt64) async -> NuxPurchaseStatus { .failed }
+        func purchase(id: String, for person: UInt64, from publication: NuxPublication) async -> NuxPurchaseStatus {
+            .failed
+        }
         func restore(for person: UInt64) async -> NuxPurchaseStatus { .failed }
     }
 
