@@ -2250,6 +2250,100 @@ final class TransactionServiceTests: AsyncSpec {
                     expect(eventSink.routedEventIds) == [correlation.eventId]
                 }
 
+                /// A Nux Experience's restore and purchase are for its
+                /// record's person. Identify or reset landing after the
+                /// record asked and before the store call begins means she
+                /// is no longer here: nothing is restored or bought for
+                /// anyone. An anonymous person who signs in is still here
+                /// (DECISIONS 952), and her restore runs as her signed-in
+                /// self. The oracle is the Test Store's own record of what
+                /// it was asked, and for whom.
+                context("for a Nux Experience's person") {
+                    func nuxStore(_ provider: MockStoreKitProductProvider) -> NuxieStoreService {
+                        NuxieStoreService(
+                            products: ProductService(productProvider: provider),
+                            transactions: transactionService,
+                            identity: identityService
+                        )
+                    }
+
+                    beforeEach {
+                        mockTestStore = MockNuxieTestStore()
+                        await mockTestStore.setRestoreResponse(
+                            NuxieTestStoreRestoreResponse(result: .restored)
+                        )
+                        transactionService = makeTransactionService()
+                    }
+
+                    it("refuses a restore that begins after identify named someone else") {
+                        guard let her = identityService.distinctIdAndPerson().person else { return fail("no person is here") }
+                        identityService.setDistinctId("someone-else")
+
+                        await expect {
+                            try await transactionService.restore(for: her)
+                        }.to(throwError(RestoreForPersonGone()))
+
+                        let restoreCalls = await mockTestStore.restoreCalls
+                        expect(restoreCalls) == 0
+                        expect(mockPurchaseDelegate.restoreCalled).to(beFalse())
+                        expect(mockNativePurchaseAdapter.restoreCallCount) == 0
+                        expect(eventSink.routedEventIds).to(beEmpty())
+                    }
+
+                    it("refuses a restore that begins after a reset") {
+                        guard let her = identityService.distinctIdAndPerson().person else { return fail("no person is here") }
+                        identityService.reset(keepAnonymousId: true)
+
+                        await expect {
+                            try await transactionService.restore(for: her)
+                        }.to(throwError(RestoreForPersonGone()))
+
+                        let restoreCalls = await mockTestStore.restoreCalls
+                        expect(restoreCalls) == 0
+                        expect(mockPurchaseDelegate.restoreCalled).to(beFalse())
+                        expect(mockNativePurchaseAdapter.restoreCallCount) == 0
+                        expect(eventSink.routedEventIds).to(beEmpty())
+                    }
+
+                    it("restores for an anonymous person who signed in before it began, as her signed-in self") {
+                        identityService.reset(keepAnonymousId: true)
+                        guard let her = identityService.distinctIdAndPerson().person else { return fail("no person is here") }
+                        identityService.signIn("signed-in-user")
+
+                        await expect {
+                            try await transactionService.restore(for: her)
+                        }.toNot(throwError())
+
+                        let restoreDistinctIds = await mockTestStore.restoreDistinctIds
+                        expect(restoreDistinctIds) == ["signed-in-user"]
+                    }
+
+                    it("answers failed for a restore or purchase that begins once she is gone, each way") {
+                        let changes: [(String, (MockIdentityService) -> Void)] = [
+                            ("identify", { $0.setDistinctId("someone-else-\(UUID().uuidString)") }),
+                            ("reset", { $0.reset(keepAnonymousId: true) }),
+                        ]
+                        for (name, change) in changes {
+                            let provider = MockStoreKitProductProvider()
+                            let store = nuxStore(provider)
+                            guard let her = identityService.distinctIdAndPerson().person else { return fail("no person is here") }
+                            change(identityService)
+
+                            let restored = await store.restore(for: her)
+                            let bought = await store.purchase(id: mockAppStoreProduct.id, for: her)
+
+                            expect(restored).to(equal(.failed), description: name)
+                            expect(bought).to(equal(.failed), description: name)
+                            let fetches = await provider.fetchProductsCallCount
+                            expect(fetches).to(equal(0), description: name)
+                        }
+                        let restoreCalls = await mockTestStore.restoreCalls
+                        expect(restoreCalls) == 0
+                        let purchaseCalls = await mockTestStore.purchaseCalls
+                        expect(purchaseCalls) == 0
+                    }
+                }
+
                 it("gives Test Store restore precedence over a purchase delegate") {
                     mockTestStore = MockNuxieTestStore()
                     await mockTestStore.setRestoreResponse(

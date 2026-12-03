@@ -26,16 +26,19 @@ final class NuxStoreTests: XCTestCase {
             return products[id]
         }
 
-        func purchase(id: String) async -> NuxPurchaseStatus {
-            asked.append("purchase \(id)")
+        func purchase(id: String, for person: UInt64) async -> NuxPurchaseStatus {
+            asked.append("purchase \(id) for \(person)")
             return purchaseStatus
         }
 
-        func restore() async -> NuxPurchaseStatus {
-            asked.append("restore")
+        func restore(for person: UInt64) async -> NuxPurchaseStatus {
+            asked.append("restore for \(person)")
             return purchaseStatus
         }
     }
+
+    /// The person the store's record runs for.
+    private static let her: UInt64 = 0x5eed
 
     private static let yearly = NuxStoreProduct(
         id: "com.example.pro.yearly", title: "Pro Yearly", price: "$59.99", period: "year",
@@ -51,7 +54,7 @@ final class NuxStoreTests: XCTestCase {
 
     func testProductAnswersTheProductItsIosArgumentNamesInProductOrder() async throws {
         let store = FakeStore(products: [Self.yearly, Self.lifetime])
-        let reply = try await NuxStore(service: store).perform(Self.call("product", [
+        let reply = try await NuxStore(service: store, person: Self.her).perform(Self.call("product", [
             NuxieMachineField(name: "ios", value: .text("com.example.pro.yearly")),
             NuxieMachineField(name: "android", value: .text("pro_yearly")),
         ])).value
@@ -65,7 +68,7 @@ final class NuxStoreTests: XCTestCase {
 
     func testAnOptionalWithNothingInItIsNone() async throws {
         let store = FakeStore(products: [Self.lifetime])
-        let reply = try await NuxStore(service: store).perform(Self.call("product", [
+        let reply = try await NuxStore(service: store, person: Self.her).perform(Self.call("product", [
             NuxieMachineField(name: "ios", value: .text("com.example.pro.lifetime")),
         ])).value
         XCTAssertEqual(reply, .answer([
@@ -75,7 +78,7 @@ final class NuxStoreTests: XCTestCase {
     }
 
     func testAProductTheStoreDoesNotHaveIsRefused() async throws {
-        let reply = try await NuxStore(service: FakeStore()).perform(Self.call("product", [
+        let reply = try await NuxStore(service: FakeStore(), person: Self.her).perform(Self.call("product", [
             NuxieMachineField(name: "ios", value: .text("com.example.missing")),
         ])).value
         guard case .failure(let failure) = reply else { return XCTFail("answered \(reply)") }
@@ -85,7 +88,7 @@ final class NuxStoreTests: XCTestCase {
 
     func testNoIosArgumentIsRefusedWithoutAskingTheStore() async throws {
         let store = FakeStore(products: [Self.yearly])
-        let reply = try await NuxStore(service: store).perform(Self.call("product", [
+        let reply = try await NuxStore(service: store, person: Self.her).perform(Self.call("product", [
             NuxieMachineField(name: "android", value: .text("pro_yearly")),
         ])).value
         guard case .failure(let failure) = reply else { return XCTFail("answered \(reply)") }
@@ -101,7 +104,7 @@ final class NuxStoreTests: XCTestCase {
         ]
         for (thrown, expected) in cases {
             let store = FakeStore(productError: thrown)
-            let reply = try await NuxStore(service: store).perform(Self.call("product", [
+            let reply = try await NuxStore(service: store, person: Self.her).perform(Self.call("product", [
                 NuxieMachineField(name: "ios", value: .text("com.example.pro.yearly")),
             ])).value
             guard case .failure(let failure) = reply else { return XCTFail("answered \(reply)") }
@@ -109,9 +112,9 @@ final class NuxStoreTests: XCTestCase {
         }
     }
 
-    func testPurchaseBuysTheIdOfTheProductItIsHanded() async throws {
+    func testPurchaseBuysTheIdOfTheProductItIsHandedForItsRecordsPerson() async throws {
         let store = FakeStore(purchaseStatus: .cancelled)
-        let reply = try await NuxStore(service: store).perform(Self.call("purchase", [
+        let reply = try await NuxStore(service: store, person: Self.her).perform(Self.call("purchase", [
             NuxieMachineField(name: "product", value: .shape([
                 NuxieMachineField(name: "id", value: .text("com.example.pro.yearly")),
                 NuxieMachineField(name: "title", value: .text("Pro Yearly")),
@@ -119,20 +122,20 @@ final class NuxStoreTests: XCTestCase {
         ])).value
         XCTAssertEqual(reply, NuxieMachineReply.purchase(.cancelled))
         let asked = await store.asked
-        XCTAssertEqual(asked, ["purchase com.example.pro.yearly"])
+        XCTAssertEqual(asked, ["purchase com.example.pro.yearly for \(Self.her)"])
     }
 
-    func testRestoreAnswersTheStoresStatus() async throws {
+    func testRestoreIsForItsRecordsPersonAndAnswersTheStoresStatus() async throws {
         let store = FakeStore(purchaseStatus: .pending)
-        let reply = try await NuxStore(service: store).perform(Self.call("restore")).value
+        let reply = try await NuxStore(service: store, person: Self.her).perform(Self.call("restore")).value
         XCTAssertEqual(reply, NuxieMachineReply.purchase(.pending))
         let asked = await store.asked
-        XCTAssertEqual(asked, ["restore"])
+        XCTAssertEqual(asked, ["restore for \(Self.her)"])
     }
 
     func testAnyOtherExternIsAFault() async {
         do {
-            _ = try await NuxStore(service: FakeStore()).perform(Self.call("refund")).value
+            _ = try await NuxStore(service: FakeStore(), person: Self.her).perform(Self.call("refund")).value
             XCTFail("an unknown extern was answered")
         } catch {
             XCTAssertEqual(error as? NuxieMachineStoreFault, .unknownExtern("refund"))

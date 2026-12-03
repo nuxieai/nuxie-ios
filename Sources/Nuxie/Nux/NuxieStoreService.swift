@@ -8,14 +8,17 @@ import StoreKit
 struct NuxieStoreService: NuxStoreService {
     let products: ProductService
     let transactions: TransactionService
+    /// Who is on the device, read as a purchase begins.
+    let identity: IdentityServiceProtocol
     private let resolver = StoreProductResolver()
 
     /// What a purchase begun from a Nux Experience names as its placement.
     static let placement = "nux"
 
-    init(products: ProductService, transactions: TransactionService) {
+    init(products: ProductService, transactions: TransactionService, identity: IdentityServiceProtocol) {
         self.products = products
         self.transactions = transactions
+        self.identity = identity
     }
 
     /// The product `id`, with the trial checkout would offer: its terms
@@ -52,7 +55,15 @@ struct NuxieStoreService: NuxStoreService {
             owned: await Self.owned(found.id))
     }
 
-    func purchase(id: String) async -> NuxPurchaseStatus {
+    /// Refused before anything runs when `person` is no longer here. Checkout
+    /// itself refuses a Nux purchase today, as a Nux publication carries no
+    /// purchase context (UNIV-7687); when one does, the check moves into
+    /// checkout's own identity read, as it is for a restore.
+    func purchase(id: String, for person: UInt64) async -> NuxPurchaseStatus {
+        guard identity.distinctIdAndPerson().person == person else {
+            LogInfo("Nux: purchase of \(id) refused: the person it was asked for is no longer here")
+            return .failed
+        }
         do {
             guard let found = try await products.fetchProducts(for: [id]).first(where: { $0.id == id }) else {
                 LogWarning("Nux: purchase of \(id): the store has no such product")
@@ -74,10 +85,11 @@ struct NuxieStoreService: NuxStoreService {
     }
 
     /// Completed only when the restore found a purchase: one that found
-    /// none, like one that failed, is `failed`.
-    func restore() async -> NuxPurchaseStatus {
+    /// none, like one that failed or one refused because `person` is no
+    /// longer here as it begins, is `failed`.
+    func restore(for person: UInt64) async -> NuxPurchaseStatus {
         do {
-            switch try await transactions.restore() {
+            switch try await transactions.restore(for: person) {
             case .restored:
                 return .completed
             case .noPurchases:

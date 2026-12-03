@@ -47,6 +47,11 @@ struct CommerceOutcomeCorrelation: Equatable, Sendable {
     }
 }
 
+/// A restore asked for a person who is no longer on the device as it
+/// begins: identify named someone else, or the SDK was reset. Nothing was
+/// restored for anyone.
+struct RestoreForPersonGone: Error, Equatable {}
+
 /// Why a native Restore that found purchases restored none of them.
 enum RestoreClaimError: LocalizedError, Equatable, Sendable {
     /// The server keeps the purchases with the account that owns them.
@@ -908,16 +913,33 @@ actor TransactionService {
     /// Restore previous purchases
     /// - Parameter outcomeCorrelation: Stable Journey event ownership for the
     ///   resulting restore outcome, when restore began in a Journey.
-    /// - Throws: StoreKitError when restore fails.
+    /// - Parameter person: The person on the device the restore was asked
+    ///   for ([`IdentityServiceProtocol.distinctIdAndPerson()`]), when it was
+    ///   asked for one: a Nux Experience's restore is its record's person's.
+    ///   It begins only while she is still here, and then for her current
+    ///   distinct ID, read with her key as it begins.
+    /// - Throws: [`RestoreForPersonGone`] when the person it was asked for is
+    ///   no longer on the device as it begins; StoreKitError when restore
+    ///   fails.
     @discardableResult
     public func restore(
-        outcomeCorrelation: CommerceOutcomeCorrelation? = nil
+        outcomeCorrelation: CommerceOutcomeCorrelation? = nil,
+        for person: UInt64? = nil
     ) async throws -> RestoreResult {
         LogDebug("TransactionService: Starting restore purchases")
 
-        let initiatingDistinctId = outcomeCorrelation?.distinctId
-            ?? identityService?.getDistinctId()
-            ?? "anonymous"
+        let initiatingDistinctId: String
+        if let person {
+            guard let here = identityService?.distinctIdAndPerson(), here.person == person else {
+                LogInfo("TransactionService: Restore refused: the person it was asked for is no longer here")
+                throw RestoreForPersonGone()
+            }
+            initiatingDistinctId = here.distinctId
+        } else {
+            initiatingDistinctId = outcomeCorrelation?.distinctId
+                ?? identityService?.getDistinctId()
+                ?? "anonymous"
+        }
         // Test Store is an isolated billing environment and has the same
         // precedence for purchase and restore. A configured host delegate is
         // consulted only when Test Store is not active.

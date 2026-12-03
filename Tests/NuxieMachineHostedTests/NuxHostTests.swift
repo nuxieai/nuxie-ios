@@ -30,8 +30,8 @@ final class NuxHostTests: XCTestCase {
 
     private struct NoStore: NuxStoreService {
         func product(id: String) async throws -> NuxStoreProduct? { nil }
-        func purchase(id: String) async -> NuxPurchaseStatus { .failed }
-        func restore() async -> NuxPurchaseStatus { .failed }
+        func purchase(id: String, for person: UInt64) async -> NuxPurchaseStatus { .failed }
+        func restore(for person: UInt64) async -> NuxPurchaseStatus { .failed }
     }
 
     /// A host over the folders in the profile's order `names`, begun, with

@@ -205,7 +205,26 @@ public final class MockIdentityService: IdentityServiceProtocol, @unchecked Send
     }
 
     private func personLocked() -> UInt64 {
-        Self.personKey(of: _distinctId) &+ _resets
+        (_signedInAs[_distinctId] ?? Self.personKey(of: _distinctId)) &+ _resets
+    }
+
+    /// The person each distinct ID a sign-in moved to stayed: the one who
+    /// signed in, before any reset.
+    private var _signedInAs: [String: UInt64] = [:]
+
+    /// The person on the device signs in as `distinctId`: the distinct ID
+    /// changes and the person stays, as when an anonymous person signs in.
+    public func signIn(_ distinctId: String) {
+        identityPublicationLock.withLock {
+            lock.withLock {
+                _signedInAs[distinctId] = personLocked() &- _resets
+                if !_isUserIdentified || _distinctId != distinctId {
+                    _identityFenceGeneration &+= 1
+                }
+                _distinctId = distinctId
+                _isUserIdentified = true
+            }
+        }
     }
 
     /// The mock's person key for `distinctId` before any reset: its FNV-1a
