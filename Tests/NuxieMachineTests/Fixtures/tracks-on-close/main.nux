@@ -1,0 +1,26 @@
+use track from "nuxie/person"
+use Note from "note"
+
+routes nav
+  note "/"
+
+event client opened()
+
+shape Closed
+  plan: string
+
+component TracksOnClose
+  on opened
+    open
+
+  action open
+    nav = push(nav, path("note"))
+
+  action close
+    track("note_closed", props=Closed(plan="monthly"))
+    nav = empty(nav)
+    exit
+
+  view
+    for e in stack(nav) key=e.id
+      Note(close=close)  presentation="sheet" swipe="close"

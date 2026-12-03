@@ -1,0 +1,10 @@
+test "opened shows the note"
+  event opened
+  expect route note
+  expect text "title" == "A note that tracks its close"
+
+test "closing the note tracks its close and ends the Experience"
+  event opened
+  tap "close"
+  expect route none
+  expect ended

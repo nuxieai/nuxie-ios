@@ -1,0 +1,24 @@
+{
+  "note": "An Experience whose close tracks the event it starts on: the client starts on opened and presents note as a sheet, whose swipe presses its close; Close tracks opened and ends the Experience. Written for this suite and checked with nux check at nuxieDevCommit, where the program compiled and its two tests passed. bytes/tracks-its-start is this folder's nux build output. main.test.nux holds the folder's tests and is copied for provenance only.",
+  "plan": {
+    "root": "main",
+    "app": "app",
+    "experience": "tracks-its-start",
+    "version": 1
+  },
+  "nuxieDevCommit": "0b90b4e549c7d7bd80f06ba06ec14dc757974e8b",
+  "files": {
+    "main.nux": {
+      "sha256": "70f2680867c080f1cae522fa654d15898bd974fcf354e9ae348a309cf760abbd",
+      "sizeBytes": 360
+    },
+    "main.test.nux": {
+      "sha256": "2dc29cdfc7b03267b46aecb283641a28ecc5040b4ad7cc8c5e86735f106c982f",
+      "sizeBytes": 253
+    },
+    "note.nux": {
+      "sha256": "69382c37d551d007b28617dd5e64727480d9cda86ebeb7273266a2ac8eb6d1f7",
+      "sizeBytes": 311
+    }
+  }
+}
