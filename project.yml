@@ -1,4 +1,9 @@
 name: NuxieSDK
+# The Nux machine's modules and the NuxieNuxProbe scheme, only while the
+# machine's tests-only library is staged; `make generate` sets the switch.
+include:
+  - path: project-machine.yml
+    enable: ${NUXIE_XCODEGEN_MACHINE}
 options:
   bundleIdPrefix: com.nuxie
   deploymentTarget:

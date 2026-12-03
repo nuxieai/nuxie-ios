@@ -44,6 +44,9 @@ private struct ExperienceRuntimeHostView: UIViewControllerRepresentable {
         if ProcessInfo.processInfo.arguments.contains("--nuxie-nux-folder") {
             return UINavigationController(rootViewController: NuxieNuxHostViewController())
         }
+        if ProcessInfo.processInfo.arguments.contains("--nuxie-nux-ingest") {
+            return UINavigationController(rootViewController: NuxieNuxIngestHostViewController())
+        }
         #endif
         if ProcessInfo.processInfo.arguments.contains("--nuxie-accessibility-qualification")
             || ProcessInfo.processInfo.arguments.contains("--nuxie-sheets-qualification") {

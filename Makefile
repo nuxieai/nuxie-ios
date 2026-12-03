@@ -155,14 +155,21 @@ check-runtime-package-pin:
 	@python3 scripts/check-runtime-package-pin.py Runtime/artifact.json
 
 # Project generation uses the explicitly staged runtime without fetching.
+# project-machine.yml joins the project only while the machine's tests-only
+# library is staged, so whether it is staged is an input too.
 generate: check-staged-runtime-xcframework check-xcodegen check-privacy-manifest
-	@CURRENT_HASH=$$( (cat project.yml; find Sources Tests Examples -type f -print | sort) | shasum -a 256 | awk '{print $$1}' ); \
+	@if [ -f "$(STAGED_MACHINE_XCFRAMEWORK)/ios-arm64-simulator/Headers/nux_machine_compile.h" ]; then \
+		MACHINE=YES; \
+	else \
+		MACHINE=NO; \
+	fi; \
+	CURRENT_HASH=$$( (echo "machine=$$MACHINE"; cat project.yml project-machine.yml; find Sources Tests Examples -type f -print | sort) | shasum -a 256 | awk '{print $$1}' ); \
 	STORED_HASH=$$(cat "$(XCODEGEN_INPUTS)" 2>/dev/null || true); \
 	if [ -d "$(XCODEPROJ)" ] && [ "$$CURRENT_HASH" = "$$STORED_HASH" ]; then \
 		echo "Xcode project is up to date."; \
 	else \
 		echo "Generating Xcode project..."; \
-		xcodegen generate; \
+		NUXIE_XCODEGEN_MACHINE=$$MACHINE xcodegen generate; \
 		echo "$$CURRENT_HASH" > "$(XCODEGEN_INPUTS)"; \
 		touch "$(XCODEGEN_STAMP)"; \
 	fi
