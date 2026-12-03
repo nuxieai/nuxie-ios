@@ -523,9 +523,13 @@ package final class NuxHost: NuxExperienceRunner {
             do {
                 let device = try NuxDevice(
                     kept: kept, plan: opened.plan, views: opened.views, transport: services.transport,
-                    disk: disk(services), online: currentlyOnline,
-                    clear: !records.contains { $0.presenter?.screenClaim.showing == true },
-                    askWait: askWait, appHere: { [weak self] in self?.appHere ?? false })
+                    disk: disk(services), askWait: askWait,
+                    appHere: { [weak self] in self?.appHere ?? false },
+                    worldNow: { [weak self] in
+                        guard let self else { return (online: true, clear: true) }
+                        return (online: self.currentlyOnline,
+                                clear: !self.records.contains { $0.presenter?.screenClaim.showing == true })
+                    })
                 device.onAsked = { [weak self] in self?.settle() }
                 device.onCopy = { [weak self, weak device] copy in
                     guard let self, let device else { return }
@@ -656,8 +660,14 @@ package final class NuxHost: NuxExperienceRunner {
             // one gives it back as it closes.
             await device.free()
             // She is away: the presenter is told before its start, as the
-            // session was.
-            if away { await presenter.presence(here: false) }
+            // session was. She is here: a session last told she was away
+            // (a foreground walk still waits on its ask) is told she is
+            // here first, so the record runs on what the phone knows.
+            if away {
+                await presenter.presence(here: false)
+            } else {
+                await device.hereBeforeStart()
+            }
             await presenter.start(beginning) { onReport in
                 let keep = device.keepDisk()
                 let edge = NuxieMachineEdge(session: device.session, store: store, bytes: bytes,

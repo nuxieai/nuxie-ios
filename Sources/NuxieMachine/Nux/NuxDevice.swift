@@ -50,12 +50,19 @@ final class NuxDevice {
     /// Whose it is, which Experience and which plan: the file its disk is
     /// kept in, too.
     let kept: NuxDisk.Kept
-    let session: NuxieMachineSession
+    /// The session, made again from what the disk keeps when a fault ended
+    /// the one before ([`renewIfEnded()`]).
+    private(set) var session: NuxieMachineSession
+    private let plan: Data
+    private let views: Data
     private let transport: any NuxTransport
     private let disk: NuxDisk
     private let fence = NuxDiskFence()
     /// Whether the person is in the app, as the host last heard.
     private let appHere: @MainActor () -> Bool
+    /// The connection and whether the screen is clear, as the host has them
+    /// now: what a session made again is told.
+    private let worldNow: @MainActor () -> (online: Bool, clear: Bool)
     /// How long a record waits for the launch's ask before it runs anyway.
     private let askWait: TimeInterval
     private let logger = Logger(subsystem: "io.nuxie.sdk", category: "NuxDevice")
@@ -94,20 +101,35 @@ final class NuxDevice {
     private var postWaiting = false
     /// What the device last told the session itself of the world.
     private var toldWorld: [NuxieMachineWorldWord] = []
+    /// Whether the session was last told she is here, or away; none until
+    /// it is told.
+    private var toldHere: Bool?
 
     /// The device of `kept` over the plan and views of its publication:
     /// opened, given back what it kept on disk, and told the person's
     /// clock, the connection and whether the screen is clear as they are
     /// now.
     init(kept: NuxDisk.Kept, plan: Data, views: Data, transport: any NuxTransport, disk: NuxDisk,
-         online: Bool, clear: Bool, askWait: TimeInterval,
-         appHere: @escaping @MainActor () -> Bool) throws {
+         askWait: TimeInterval, appHere: @escaping @MainActor () -> Bool,
+         worldNow: @escaping @MainActor () -> (online: Bool, clear: Bool)) throws {
         self.kept = kept
+        self.plan = plan
+        self.views = views
         self.transport = transport
         self.disk = disk
         self.askWait = askWait
         self.appHere = appHere
-        session = try NuxieMachineSession(plan: plan, views: views)
+        self.worldNow = worldNow
+        let world = worldNow()
+        session = try Self.opened(kept: kept, plan: plan, views: views, disk: disk, world: world, logger: logger)
+        toldWorld = [.online(world.online), .clear(world.clear)]
+    }
+
+    /// A session over `plan` and `views`, given back what the disk keeps
+    /// for `kept`, and told the clock and `world`.
+    private static func opened(kept: NuxDisk.Kept, plan: Data, views: Data, disk: NuxDisk,
+                               world: (online: Bool, clear: Bool), logger: Logger) throws -> NuxieMachineSession {
+        let session = try NuxieMachineSession(plan: plan, views: views)
         if let bytes = disk.read(kept) {
             do {
                 try session.restore(bytes)
@@ -120,16 +142,49 @@ final class NuxDevice {
         }
         let now = nuxieMachineNow()
         _ = try session.clock(NuxClock(), now: now)
-        _ = try session.online(online, now: now)
-        _ = try session.clear(clear, now: now)
-        toldWorld = [.online(online), .clear(clear)]
+        _ = try session.online(world.online, now: now)
+        _ = try session.clear(world.clear, now: now)
+        return session
+    }
+
+    /// A fault ended the session (a write it cannot carry, or the host's own,
+    /// such as a first frame past its deadline): it answers every delivery
+    /// with `ended`, and the C library asks for a new session to start
+    /// again. The device makes one from what its disk keeps, as at a
+    /// launch, so the Experience can start again. Only while no edge holds
+    /// the session.
+    private func renewIfEnded() {
+        guard !ended, edge == nil else { return }
+        do {
+            // Telling the clock again, with no record open, tells whether
+            // the session ended.
+            let now = nuxieMachineNow()
+            try direct { session in ((), try session.clock(NuxClock(), now: now)) }
+            return
+        } catch NuxieMachineError.ended {
+            // Made again below.
+        } catch {
+            fail(error, doing: "whether the session ended")
+            return
+        }
+        do {
+            let world = worldNow()
+            session = try Self.opened(kept: kept, plan: plan, views: views, disk: disk, world: world, logger: logger)
+            toldWorld = [.online(world.online), .clear(world.clear)]
+            toldHere = nil
+            logger.info("nux.device \(self.kept.experience, privacy: .public): a fault ended the session; made again")
+        } catch {
+            fail(error, doing: "making the session again")
+        }
     }
 
     // MARK: The host
 
     /// Walk the launch. Its ask settles once answered or failed, or once
     /// `askWait` has passed with neither: the walk goes on waiting for the
-    /// answer, but a record no longer does.
+    /// answer, but a record no longer does. A record that starts while the
+    /// walk still waits runs on what the phone knows: that she is here
+    /// ([`hereBeforeStart()`]).
     func launch() {
         let wait = askWait
         let waited = Task { [weak self] in
@@ -152,10 +207,21 @@ final class NuxDevice {
         onAsked?()
     }
 
+    /// Before a record starts on the session: when she is in the app but the
+    /// session was last told she is away (she left, came back, and the
+    /// foreground walk still waits on its ask), tell it she is here, so the
+    /// record runs on what the phone knows. The walk's own `here` after its
+    /// ask tells the same again, which changes nothing.
+    func hereBeforeStart() async {
+        guard !ended, appHere(), toldHere == false else { return }
+        await tell(here: true)
+    }
+
     /// The person came back to the app (`here`) or left it. Coming back
-    /// walks as a launch does from the ask on; leaving tells the session she
-    /// is away and posts what that leaves it to say, under a background
-    /// task, so it reaches the server before the app is suspended.
+    /// walks as a launch does from the ask on. Leaving tells the session she
+    /// is away at once, not after the walks before it, then posts what that
+    /// leaves it to say, under a background task, so it reaches the server
+    /// before the app is suspended.
     func presence(here: Bool) {
         guard !ended else { return }
         if here {
@@ -166,8 +232,9 @@ final class NuxDevice {
             }
         } else {
             let held = NuxieMachineBackgroundTask(named: "nuxie.nux.close")
+            let told = Task { [weak self] in await self?.tell(here: false) }
             walk(then: { held.end() }) { device in
-                await device.tell(here: false)
+                await told.value
                 await device.post(reaching: true)
             }
         }
@@ -246,6 +313,7 @@ final class NuxDevice {
             guard let self, self.returning?.edge === edge else { return }
             self.returning = nil
             self.edge = nil
+            self.renewIfEnded()
         })
     }
 
@@ -311,6 +379,9 @@ final class NuxDevice {
     /// With no connection the post fails at once and nothing is heard.
     private func ask() async {
         guard !refused else { return }
+        // Owed until an answer is handed in: an ask that fails, or is not
+        // answered, is asked again at the next reconnect.
+        owesAsk = true
         do {
             guard let bytes = try await call({ session in (try session.askIfCurrent(), []) }) else {
                 return
@@ -327,6 +398,7 @@ final class NuxDevice {
     /// Say she is here or away, in the record's presenter's lane while it
     /// hears it.
     private func tell(here: Bool) async {
+        toldHere = here
         if let presenter = presenterHears {
             await presenter.presence(here: here)
             return
@@ -476,23 +548,26 @@ final class NuxDevice {
     }
 }
 
-/// Whether a device may still write its disk, and what it last wrote. The
-/// host closes it as the device goes, before it keeps or prunes the disks: a
-/// write in flight finishes first, and none comes after.
+/// Whether a device may still write its disk, and the bytes it last tried to
+/// write. The host closes it as the device goes, before it keeps or prunes
+/// the disks: a write in flight finishes first, and none comes after.
 final class NuxDiskFence: @unchecked Sendable {
     private let lock = NSLock()
     private var open = true
-    private var written: Data?
+    private var last: Data?
 
     /// Write `bytes` as `kept` names, unless the fence is closed or they are
-    /// what was last written. True when they were new.
+    /// the bytes last tried. True when they were new, whether or not the
+    /// write held: the session's state changed either way, and a write that
+    /// failed is not tried again for the same bytes, so the step is counted
+    /// once.
     func write(_ bytes: Data, to disk: NuxDisk, as kept: NuxDisk.Kept) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard open, bytes != written else { return false }
+        guard open, bytes != last else { return false }
+        last = bytes
         do {
             try disk.write(bytes, as: kept)
-            written = bytes
         } catch {
             Logger(subsystem: "io.nuxie.sdk", category: "NuxDevice").error("""
                 nux.disk \(kept.experience, privacy: .public) not written: \(String(describing: error), privacy: .public)

@@ -71,12 +71,16 @@ final class NuxWalkTests: XCTestCase {
     /// it has reached the server, each item its own request and numbered
     /// from 1 (step 3, `SaysWhatIsUnsaid`); then, holding no copy, it takes
     /// one (step 4, `HearsFromTheServer`). It has no call out to ask about.
+    /// Only the launch walk's requests are compared, up to its copy: what
+    /// comes after is the next step's (the record begun from the copy
+    /// posts what it says).
     func testALaunchAsksThenSaysThenTakesACopy() async throws {
         let server = FakeServer()
         let (host, _) = try await begun(server)
         try await waitFor("the launch takes a copy") { await server.kinds.contains(.takeCopy) }
-        try await Task.sleep(nanoseconds: 300_000_000)
-        let heard = await server.heard
+        let all = await server.heard
+        let copyAt = try XCTUnwrap(all.firstIndex { $0.kind == .takeCopy })
+        let heard = Array(all[...copyAt])
         XCTAssertEqual(heard.first?.kind, .askIfCurrent, "\(heard.map(\.kind))")
         XCTAssertEqual(heard.first?.body, Vectors.askHoldingNone, "a fresh device asks with no copy")
         XCTAssertEqual(heard.last?.kind, .takeCopy, "\(heard.map(\.kind))")
