@@ -14,7 +14,7 @@ extension NuxieCore {
         let directory = base.appendingPathComponent("nuxie", isDirectory: true)
             .appendingPathComponent("nux", isDirectory: true)
         let files = NuxFiles(directory: directory, session: internalConfiguration.urlSession ?? .shared)
-        let store = NuxieStoreService(products: productService, transactions: transactionService, identity: identity)
+        let store = NuxieStoreService(products: productService, transactions: transactionService)
         return NuxExperienceServices(directory: directory, files: files, store: store)
     }
 }

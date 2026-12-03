@@ -144,12 +144,15 @@ package enum NuxEventValue: Equatable, Sendable {
 /// anonymous person who has signed in since is still served. One begun after
 /// identify named someone else, or after a reset, is refused: `failed`, with
 /// nothing bought or restored for anyone.
+///
+/// A purchase is offered by `publication`, the Nux Experience version its
+/// record runs, and is attributed to that version.
 package protocol NuxStoreService: Sendable {
     /// The App Store product `id`, or none when the store has no such
     /// product. It throws a [`NuxStoreFailure`] when the store cannot say.
     func product(id: String) async throws -> NuxStoreProduct?
-    /// Buy the product `id` for `person`.
-    func purchase(id: String, for person: UInt64) async -> NuxPurchaseStatus
+    /// Buy the product `id` for `person`, offered by `publication`.
+    func purchase(id: String, for person: UInt64, from publication: NuxPublication) async -> NuxPurchaseStatus
     /// Restore `person`'s purchases.
     func restore(for person: UInt64) async -> NuxPurchaseStatus
 }

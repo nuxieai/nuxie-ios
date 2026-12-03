@@ -8,14 +8,11 @@ import StoreKit
 struct NuxieStoreService: NuxStoreService {
     let products: ProductService
     let transactions: TransactionService
-    /// Who is on the device, read as a purchase begins.
-    let identity: IdentityServiceProtocol
     private let resolver = StoreProductResolver()
 
-    init(products: ProductService, transactions: TransactionService, identity: IdentityServiceProtocol) {
+    init(products: ProductService, transactions: TransactionService) {
         self.products = products
         self.transactions = transactions
-        self.identity = identity
     }
 
     /// The product `id`, with the trial checkout would offer: its terms
@@ -52,25 +49,34 @@ struct NuxieStoreService: NuxStoreService {
             owned: await Self.owned(found.id))
     }
 
-    /// Refused before anything runs when `person` is no longer here. Checkout
-    /// itself refuses a Nux purchase today, as a Nux publication carries no
-    /// purchase context (UNIV-7687); when one does, the check moves into
-    /// checkout's own identity read, as it is for a restore.
-    func purchase(id: String, for person: UInt64) async -> NuxPurchaseStatus {
-        guard identity.distinctIdAndPerson().person == person else {
-            LogInfo("Nux: purchase of \(id) refused: the person it was asked for is no longer here")
-            return .failed
-        }
+    /// Checkout for the product `id`, offered by `publication`'s version: a
+    /// purchase of it is attributed to that version, with no placement and
+    /// no catalog product (the server takes the product from the purchase
+    /// the store signed). Checkout refuses it, `failed`, when `person` is no
+    /// longer here as it begins.
+    func purchase(id: String, for person: UInt64, from publication: NuxPublication) async -> NuxPurchaseStatus {
         do {
             guard let found = try await products.fetchProducts(for: [id]).first(where: { $0.id == id }) else {
                 LogWarning("Nux: purchase of \(id): the store has no such product")
                 return .failed
             }
-            let product = try await resolver.resolve(
-                experienceVersionId: "", authorization: nil, productId: id, placementId: nil,
-                productType: found.productType, appStoreProduct: found, options: .default)
-            try await transactions.purchase(product)
+            var product = try await resolver.resolve(
+                experienceVersionId: publication.experienceVersionId, authorization: nil, productId: id,
+                placementId: nil, productType: found.productType, appStoreProduct: found, options: .default)
+            product.purchaseContext = PurchaseCommercialContext(
+                offer: .nux(NuxPurchaseOffer(
+                    experienceId: publication.experienceId,
+                    experienceVersionId: publication.experienceVersionId,
+                    appPlatformId: publication.appPlatformId,
+                    environment: publication.environment)),
+                storeProductId: found.id,
+                displayPrice: product.price,
+                price: NSDecimalNumber(decimal: found.price).doubleValue)
+            try await transactions.purchase(product, for: person)
             return .completed
+        } catch is StoreCallForPersonGone {
+            LogInfo("Nux: purchase of \(id) refused: the person it was asked for is no longer here")
+            return .failed
         } catch StoreKitError.purchaseCancelled {
             return .cancelled
         } catch StoreKitError.purchasePending {

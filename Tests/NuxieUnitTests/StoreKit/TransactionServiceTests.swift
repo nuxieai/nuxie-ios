@@ -2280,9 +2280,20 @@ final class TransactionServiceTests: AsyncSpec {
                     func nuxStore(_ provider: MockStoreKitProductProvider) -> NuxieStoreService {
                         NuxieStoreService(
                             products: ProductService(productProvider: provider),
-                            transactions: transactionService,
-                            identity: identityService
+                            transactions: transactionService
                         )
+                    }
+
+                    /// The version the record runs.
+                    func paywall() throws -> NuxPublication {
+                        try JSONDecoder().decode(NuxPublication.self, from: Data("""
+                            {"schema": "nuxie.nux-publication.v1", "experienceId": "exp_paywall",
+                             "experienceVersionId": "ver_paywall_3", "versionNumber": 3, "environment": "test",
+                             "appPlatformId": "app_ios", "buildId": "build_3",
+                             "plan": {"key": "plan.bin", "sha256": "\(String(repeating: "a", count: 64))", "sizeBytes": 1},
+                             "views": {"key": "views.bin", "sha256": "\(String(repeating: "b", count: 64))", "sizeBytes": 1},
+                             "assets": []}
+                            """.utf8))
                     }
 
                     beforeEach {
@@ -2299,7 +2310,7 @@ final class TransactionServiceTests: AsyncSpec {
 
                         await expect {
                             try await transactionService.restore(for: her)
-                        }.to(throwError(RestoreForPersonGone()))
+                        }.to(throwError(StoreCallForPersonGone()))
 
                         let restoreCalls = await mockTestStore.restoreCalls
                         expect(restoreCalls) == 0
@@ -2314,7 +2325,7 @@ final class TransactionServiceTests: AsyncSpec {
 
                         await expect {
                             try await transactionService.restore(for: her)
-                        }.to(throwError(RestoreForPersonGone()))
+                        }.to(throwError(StoreCallForPersonGone()))
 
                         let restoreCalls = await mockTestStore.restoreCalls
                         expect(restoreCalls) == 0
@@ -2336,29 +2347,75 @@ final class TransactionServiceTests: AsyncSpec {
                         expect(restoreDistinctIds) == ["signed-in-user"]
                     }
 
+                    it("refuses a purchase that begins after identify named someone else") {
+                        guard let her = identityService.distinctIdAndPerson().person else { return fail("no person is here") }
+                        identityService.setDistinctId("someone-else")
+
+                        await expect {
+                            try await transactionService.purchase(mockProduct, for: her)
+                        }.to(throwError(StoreCallForPersonGone()))
+
+                        let purchaseCalls = await mockTestStore.purchaseCalls
+                        expect(purchaseCalls) == 0
+                        expect(mockPurchaseDelegate.purchaseCallCount) == 0
+                        expect(mockNativePurchaseAdapter.purchasedProducts).to(beEmpty())
+                        expect(eventSink.routedEventIds).to(beEmpty())
+                    }
+
+                    it("refuses a purchase that begins after a reset") {
+                        guard let her = identityService.distinctIdAndPerson().person else { return fail("no person is here") }
+                        identityService.reset(keepAnonymousId: true)
+
+                        await expect {
+                            try await transactionService.purchase(mockProduct, for: her)
+                        }.to(throwError(StoreCallForPersonGone()))
+
+                        let purchaseCalls = await mockTestStore.purchaseCalls
+                        expect(purchaseCalls) == 0
+                        expect(mockPurchaseDelegate.purchaseCallCount) == 0
+                        expect(mockNativePurchaseAdapter.purchasedProducts).to(beEmpty())
+                        expect(eventSink.routedEventIds).to(beEmpty())
+                    }
+
+                    it("buys for an anonymous person who signed in before it began, as her signed-in self") {
+                        identityService.reset(keepAnonymousId: true)
+                        guard let her = identityService.distinctIdAndPerson().person else { return fail("no person is here") }
+                        identityService.signIn("signed-in-user")
+
+                        await expect {
+                            try await transactionService.purchase(mockProduct, for: her)
+                        }.toNot(throwError())
+
+                        let purchaseDistinctIds = await mockTestStore.purchaseDistinctIds
+                        expect(purchaseDistinctIds) == ["signed-in-user"]
+                    }
+
                     it("answers failed for a restore or purchase that begins once she is gone, each way") {
                         let changes: [(String, (MockIdentityService) -> Void)] = [
                             ("identify", { $0.setDistinctId("someone-else-\(UUID().uuidString)") }),
                             ("reset", { $0.reset(keepAnonymousId: true) }),
                         ]
+                        let version = try paywall()
                         for (name, change) in changes {
                             let provider = MockStoreKitProductProvider()
+                            await provider.setProducts([mockAppStoreProduct])
                             let store = nuxStore(provider)
                             guard let her = identityService.distinctIdAndPerson().person else { return fail("no person is here") }
                             change(identityService)
 
                             let restored = await store.restore(for: her)
-                            let bought = await store.purchase(id: mockAppStoreProduct.id, for: her)
+                            let bought = await store.purchase(id: mockAppStoreProduct.id, for: her, from: version)
 
                             expect(restored).to(equal(.failed), description: name)
                             expect(bought).to(equal(.failed), description: name)
-                            let fetches = await provider.fetchProductsCallCount
-                            expect(fetches).to(equal(0), description: name)
                         }
                         let restoreCalls = await mockTestStore.restoreCalls
                         expect(restoreCalls) == 0
                         let purchaseCalls = await mockTestStore.purchaseCalls
                         expect(purchaseCalls) == 0
+                        expect(mockPurchaseDelegate.purchaseCallCount) == 0
+                        expect(mockNativePurchaseAdapter.purchasedProducts).to(beEmpty())
+                        expect(eventSink.routedEventIds).to(beEmpty())
                     }
                 }
 
