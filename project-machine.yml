@@ -1,0 +1,159 @@
+# The Nux machine's modules in the Xcode project. `make generate` includes
+# this file only while the machine's tests-only library is staged at
+# .artifacts/NuxMachine.xcframework, as Bazel and the package declare them
+# only then (scripts/bazel/machine.bzl): the NuxieMachine module, its test
+# support and the runtime host app's machine screens, linked into the host
+# app. Without that library the project is what it was without the machine.
+#
+# The NuxieNuxProbe scheme runs the host app against a local ingest with
+# Stillwater's StoreKit configuration (docs/nux-local-run.md). It launches
+# without the debugger attached.
+
+# Each machine target finds the machine's C module (NuxMachineC) in the
+# staged library's slice for the SDK being built, and the host app links that
+# slice's archive. The library is not given to Xcode as an xcframework: Xcode
+# copies each static xcframework's headers into one include folder, and the
+# machine's module map and the runtime's would collide there.
+
+targets:
+  NuxieMachine:
+    type: library.static
+    platform: iOS
+    sources:
+      - path: Sources/NuxieMachine
+        name: NuxieMachine
+        excludes:
+          - BUILD.bazel
+    dependencies:
+      - target: NuxieSDK
+        link: false
+      - target: NuxieRuntime
+        link: false
+    settings:
+      "SWIFT_INCLUDE_PATHS[sdk=iphonesimulator*]": $(inherited) $(SRCROOT)/.artifacts/NuxMachine.xcframework/ios-arm64-simulator/Headers
+      "SWIFT_INCLUDE_PATHS[sdk=iphoneos*]": $(inherited) $(SRCROOT)/.artifacts/NuxMachine.xcframework/ios-arm64/Headers
+      PRODUCT_NAME: NuxieMachine
+      PRODUCT_MODULE_NAME: NuxieMachine
+      SWIFT_PACKAGE_NAME: Nuxie
+      SWIFT_STRICT_CONCURRENCY: complete
+      SWIFT_VERSION: 5.9
+      SUPPORTS_MACCATALYST: NO
+      CODE_SIGN_STYLE: Automatic
+      CODE_SIGN_IDENTITY: ""
+
+  NuxieMachineTestSupport:
+    type: library.static
+    platform: iOS
+    sources:
+      - path: Sources/NuxieMachineTestSupport
+        name: NuxieMachineTestSupport
+        excludes:
+          - BUILD.bazel
+    dependencies:
+      - target: NuxieSDK
+        link: false
+      - target: NuxieMachine
+        link: false
+    settings:
+      "SWIFT_INCLUDE_PATHS[sdk=iphonesimulator*]": $(inherited) $(SRCROOT)/.artifacts/NuxMachine.xcframework/ios-arm64-simulator/Headers
+      "SWIFT_INCLUDE_PATHS[sdk=iphoneos*]": $(inherited) $(SRCROOT)/.artifacts/NuxMachine.xcframework/ios-arm64/Headers
+      PRODUCT_NAME: NuxieMachineTestSupport
+      PRODUCT_MODULE_NAME: NuxieMachineTestSupport
+      SWIFT_PACKAGE_NAME: Nuxie
+      SWIFT_STRICT_CONCURRENCY: complete
+      SWIFT_VERSION: 5.9
+      SUPPORTS_MACCATALYST: NO
+      CODE_SIGN_STYLE: Automatic
+      CODE_SIGN_IDENTITY: ""
+
+  NuxieMachineHost:
+    type: library.static
+    platform: iOS
+    sources:
+      - path: Tests/ExperienceRuntimeHostApp/Machine
+        name: NuxieMachineHost
+        excludes:
+          - BUILD.bazel
+    dependencies:
+      - target: NuxieSDK
+        link: false
+      - target: NuxieMachine
+        link: false
+      - target: NuxieMachineTestSupport
+        link: false
+    settings:
+      "SWIFT_INCLUDE_PATHS[sdk=iphonesimulator*]": $(inherited) $(SRCROOT)/.artifacts/NuxMachine.xcframework/ios-arm64-simulator/Headers
+      "SWIFT_INCLUDE_PATHS[sdk=iphoneos*]": $(inherited) $(SRCROOT)/.artifacts/NuxMachine.xcframework/ios-arm64/Headers
+      PRODUCT_NAME: NuxieMachineHost
+      PRODUCT_MODULE_NAME: NuxieMachineHost
+      SWIFT_PACKAGE_NAME: Nuxie
+      SWIFT_STRICT_CONCURRENCY: complete
+      SWIFT_VERSION: 5.9
+      SUPPORTS_MACCATALYST: NO
+      CODE_SIGN_STYLE: Automatic
+      CODE_SIGN_IDENTITY: ""
+
+  # Added to the host app's own dependencies and settings in project.yml.
+  # The app links the machine's library itself.
+  NuxieExperienceRuntimeHostApp:
+    dependencies:
+      - target: NuxieMachineHost
+      - target: NuxieMachineTestSupport
+      - target: NuxieMachine
+    settings:
+      "SWIFT_INCLUDE_PATHS[sdk=iphonesimulator*]": $(inherited) $(SRCROOT)/.artifacts/NuxMachine.xcframework/ios-arm64-simulator/Headers
+      "SWIFT_INCLUDE_PATHS[sdk=iphoneos*]": $(inherited) $(SRCROOT)/.artifacts/NuxMachine.xcframework/ios-arm64/Headers
+      "OTHER_LDFLAGS[sdk=iphonesimulator*]": $(inherited) $(SRCROOT)/.artifacts/NuxMachine.xcframework/ios-arm64-simulator/libnux_machine_capi.a
+      "OTHER_LDFLAGS[sdk=iphoneos*]": $(inherited) $(SRCROOT)/.artifacts/NuxMachine.xcframework/ios-arm64/libnux_machine_capi.a
+
+  # The probe launched from a UI test, which makes the StoreKit session the
+  # app is answered from (docs/nux-local-run.md). Not part of any suite: it
+  # is not in Bazel, and its run needs a local stack.
+  NuxieNuxProbeUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: Tests/NuxieNuxProbeUITests
+        name: NuxieNuxProbeUITests
+      - path: Tests/NuxieStoreKitTests/Fixtures/Stillwater.storekit
+        buildPhase: resources
+    dependencies:
+      - target: NuxieExperienceRuntimeHostApp
+      - sdk: StoreKitTest.framework
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.nuxie.sdk.nux-probe-uitests
+      GENERATE_INFOPLIST_FILE: YES
+      TEST_TARGET_NAME: NuxieExperienceRuntimeHostApp
+      SWIFT_VERSION: 5.9
+      SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
+      SUPPORTS_MACCATALYST: NO
+      TARGETED_DEVICE_FAMILY: "1,2"
+      CODE_SIGN_STYLE: Automatic
+      CODE_SIGN_IDENTITY: ""
+
+schemes:
+  NuxieNuxProbe:
+    build:
+      targets:
+        NuxieExperienceRuntimeHostApp: all
+        NuxieNuxProbeUITests: [test]
+    test:
+      config: Debug
+      debugEnabled: false
+      gatherCoverageData: false
+      targets:
+        - NuxieNuxProbeUITests
+    run:
+      config: Debug
+      executable: NuxieExperienceRuntimeHostApp
+      debugEnabled: false
+      storeKitConfiguration: Tests/NuxieStoreKitTests/Fixtures/Stillwater.storekit
+      commandLineArguments:
+        "--nuxie-nux-ingest": true
+      # Fill these in Product > Scheme > Edit Scheme > Run > Arguments: the
+      # ingest from `pnpm run dev:print` and the App's pk_test_ key. Add TZ
+      # there to run the app in another time zone.
+      environmentVariables:
+        NUXIE_NUX_INGEST: ""
+        NUXIE_NUX_API_KEY: ""
+        NUXIE_NUX_PERSON: ""
