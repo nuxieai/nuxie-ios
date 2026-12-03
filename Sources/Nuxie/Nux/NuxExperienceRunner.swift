@@ -195,7 +195,7 @@ package struct NuxStoreProduct: Equatable, Sendable {
     }
 }
 
-/// `nuxie/store`'s `PurchaseStatus`.
+/// The `status` of `nuxie/store`'s `Purchase`.
 package enum NuxPurchaseStatus: String, Equatable, Sendable {
-    case completed, cancelled, failed, pending
+    case completed, canceled, failed, pending
 }

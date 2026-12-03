@@ -78,7 +78,7 @@ struct NuxieStoreService: NuxStoreService {
             LogInfo("Nux: purchase of \(id) refused: the person it was asked for is no longer here")
             return .failed
         } catch StoreKitError.purchaseCancelled {
-            return .cancelled
+            return .canceled
         } catch StoreKitError.purchasePending {
             return .pending
         } catch {
@@ -103,7 +103,7 @@ struct NuxieStoreService: NuxStoreService {
                 return .failed
             }
         } catch StoreKitError.purchaseCancelled {
-            return .cancelled
+            return .canceled
         } catch {
             LogWarning("Nux: restore failed: \(error)")
             return .failed

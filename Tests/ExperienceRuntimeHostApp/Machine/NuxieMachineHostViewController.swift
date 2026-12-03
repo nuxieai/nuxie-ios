@@ -596,8 +596,8 @@ enum NuxieMachineStillwaterFixture {
 
     /// The end of the paywall's row of the stack as bundled, and as a
     /// cover, which has no swipe.
-    static let sheetRoute = "close=close)  presentation=sheet swipe=\"close\"\n"
-    static let coverRoute = "close=close)  presentation=cover\n"
+    static let sheetRoute = "close=close)  presentation=\"sheet\" swipe=\"close\"\n"
+    static let coverRoute = "close=close)  presentation=\"cover\"\n"
 
     struct NoSheetRoute: Error, CustomStringConvertible {
         var description: String { "stillwater/main.nux does not have the paywall's route exactly once" }

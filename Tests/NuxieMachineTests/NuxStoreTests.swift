@@ -122,14 +122,14 @@ final class NuxStoreTests: XCTestCase {
     }
 
     func testPurchaseBuysTheIdOfTheProductItIsHandedForItsRecordsPersonFromItsVersion() async throws {
-        let store = FakeStore(purchaseStatus: .cancelled)
+        let store = FakeStore(purchaseStatus: .canceled)
         let reply = try await NuxStore(service: store, person: Self.her, publication: Self.version).perform(Self.call("purchase", [
             NuxieMachineField(name: "product", value: .shape([
                 NuxieMachineField(name: "id", value: .text("com.example.pro.yearly")),
                 NuxieMachineField(name: "title", value: .text("Pro Yearly")),
             ])),
         ])).value
-        XCTAssertEqual(reply, NuxieMachineReply.purchase(.cancelled))
+        XCTAssertEqual(reply, NuxieMachineReply.purchase(.canceled))
         let asked = await store.asked
         XCTAssertEqual(asked, ["purchase com.example.pro.yearly for \(Self.her) from ver_paywall_3"])
     }

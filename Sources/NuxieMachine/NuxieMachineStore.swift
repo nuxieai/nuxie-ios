@@ -27,7 +27,7 @@ package enum NuxieMachineStoreFault: Error, Equatable, Sendable {
 /// The `status` of `nuxie/store`'s `Purchase`, the answer of `purchase` and
 /// `restore`.
 package enum NuxieMachinePurchaseStatus: String, Sendable {
-    case completed, cancelled, failed, pending
+    case completed, canceled, failed, pending
 }
 
 extension NuxieMachineReply {

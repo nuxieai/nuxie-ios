@@ -1,8 +1,8 @@
-use product, purchase, restore, Purchase, PurchaseStatus from "nuxie/store"
+use product, purchase, restore, Purchase from "nuxie/store"
 use customer, access, track from "nuxie/person"
 use assigned, exposed from "nuxie/experiments"
 use goal from "nuxie/goals"
-use Paywall, Plan, Choice from "paywall"
+use Paywall, Choice from "paywall"
 use Offer, Thanks from "screens"
 use Done from "done"
 
@@ -18,15 +18,13 @@ shape Customer
   plan: string?
 
 component Stillwater
-  enum Headline calm sleep
-
   resource who: Customer = customer()
   resource pro = access("pro")
   resource annual_product = product(ios="stillwater.pro.yearly", android="pro:yearly")
   resource monthly_product = product(ios="stillwater.pro.monthly", android="pro:monthly")
   resource offer_product = product(ios="stillwater.pro.yearly.offer", android="pro:yearly-offer")
 
-  state plan = annual  persist
+  state plan: enum<"annual", "monthly", "annual_offer"> = "annual"  persist
   state offer_due = false
   state ready = false
   state offer_ahead = false
@@ -35,14 +33,14 @@ component Stillwater
 
   mutation bought: Purchase  then purchased
 
-  resource headline: Headline = assigned("headline")
-  derive headline_text = headline == calm ? "Ten quiet minutes,\nevery day." : "Fall asleep\nin ten minutes."
+  resource headline: enum<"calm", "sleep"> = assigned("headline")
+  derive headline_text = headline == "calm" ? "Ten quiet minutes,\nevery day." : "Fall asleep\nin ten minutes."
 
-  derive chosen = plan == annual ? annual_product : plan == monthly ? monthly_product : offer_product
+  derive chosen = plan == "annual" ? annual_product : plan == "monthly" ? monthly_product : offer_product
 
-  derive yearly = Choice(plan=annual, name="Yearly", product=annual_product)
-  derive monthly_choice = Choice(plan=monthly, name="Monthly", product=monthly_product)
-  derive offer_choice = Choice(plan=annual_offer, name="Tonight only", product=offer_product)
+  derive yearly = Choice(plan="annual", name="Yearly", product=annual_product)
+  derive monthly_choice = Choice(plan="monthly", name="Monthly", product=monthly_product)
+  derive offer_choice = Choice(plan="annual_offer", name="Tonight only", product=offer_product)
   derive offered = (offer_live ? [offer_choice, yearly, monthly_choice] : [yearly, monthly_choice])
 
   on onboarding_completed
@@ -58,7 +56,7 @@ component Stillwater
         offer_ahead = true
         nav = push(nav, path("paywall"))
 
-  action choose(picked: Plan)
+  action choose(picked: enum<"annual", "monthly", "annual_offer">)
     plan = picked
 
   action buy
@@ -73,11 +71,11 @@ component Stillwater
 
   action purchased
     if bought != none
-      if bought.status == completed
+      if bought.status == "completed"
         offer_ahead = false
         offer_live = false
         nav = replace(nav, path("done"))
-      else if bought.status == failed
+      else if bought.status == "failed"
         purchase_failed = true
 
   action close
@@ -99,16 +97,16 @@ component Stillwater
   action begin_offer
     offer_ahead = false
     offer_live = true
-    if plan == annual
-      plan = annual_offer
+    if plan == "annual"
+      plan = "annual_offer"
 
   task offer_ends  when offer_live
     after(next 20:00, end_offer)
 
   action end_offer
     offer_live = false
-    if plan == annual_offer
-      plan = annual
+    if plan == "annual_offer"
+      plan = "annual"
 
   task offer_time  when offer_due
     after(next 18:00, offer_ready)
@@ -144,10 +142,10 @@ component Stillwater
   view
     for e in stack(nav) key=e.id
       if e.name == "paywall"
-        Paywall(headline=headline_text, plans=offered, selected=plan, busy=pending(bought), failed=purchase_failed, select=choose, buy=buy, restore=restore_purchases, close=close)  presentation=sheet swipe="close"
+        Paywall(headline=headline_text, plans=offered, selected=plan, busy=pending(bought), failed=purchase_failed, select=choose, buy=buy, restore=restore_purchases, close=close)  presentation="sheet" swipe="close"
       if e.name == "offer"
-        Offer(product=offer_product, busy=pending(bought), buy=buy_offer, close=decline)  presentation=sheet swipe="close"
+        Offer(product=offer_product, busy=pending(bought), buy=buy_offer, close=decline)  presentation="sheet" swipe="close"
       if e.name == "thanks"
-        Thanks(close=finish)  presentation=sheet swipe="close"
+        Thanks(close=finish)  presentation="sheet" swipe="close"
       if e.name == "done"
         Done(close=finish)
