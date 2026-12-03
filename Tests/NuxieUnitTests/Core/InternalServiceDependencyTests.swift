@@ -81,21 +81,23 @@ final class InternalServiceDependencyTests: XCTestCase {
                 appStoreProduct: appStoreProduct
             )
             product.purchaseContext = PurchaseCommercialContext(
-                release: AuthenticatedJourneyReleaseID(
-                    identity: JourneyReleaseIdentity(
-                        appId: "app-1",
-                        environment: "live",
-                        experienceId: "experience-1",
-                        experienceVersionId: "version-1",
-                        buildId: "build-1",
-                        versionNumber: 1,
-                        publishedAt: "2026-08-19T00:00:00Z",
-                        publishedAtSeq: 1
+                offer: .journey(
+                    release: AuthenticatedJourneyReleaseID(
+                        identity: JourneyReleaseIdentity(
+                            appId: "app-1",
+                            environment: "live",
+                            experienceId: "experience-1",
+                            experienceVersionId: "version-1",
+                            buildId: "build-1",
+                            versionNumber: 1,
+                            publishedAt: "2026-08-19T00:00:00Z",
+                            publishedAtSeq: 1
+                        ),
+                        descriptorSHA256: String(repeating: "a", count: 64)
                     ),
-                    descriptorSHA256: String(repeating: "a", count: 64)
+                    placementId: "placement",
+                    productId: "product"
                 ),
-                placementId: "placement",
-                productId: "product",
                 storeProductId: appStoreProduct.id
             )
             _ = try await service.purchase(product)

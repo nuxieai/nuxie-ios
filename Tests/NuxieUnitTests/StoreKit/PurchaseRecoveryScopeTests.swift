@@ -521,21 +521,23 @@ private final class RecoveryDeletionFailureStore:
 final class PurchaseRecoveryScopeTests: XCTestCase {
     private func commercialContext() -> PurchaseCommercialContext {
         PurchaseCommercialContext(
-            release: AuthenticatedJourneyReleaseID(
-                identity: JourneyReleaseIdentity(
-                    appId: "app-1",
-                    environment: "live",
-                    experienceId: "experience-1",
-                    experienceVersionId: "version-1",
-                    buildId: "build-1",
-                    versionNumber: 1,
-                    publishedAt: "2026-08-19T00:00:00Z",
-                    publishedAtSeq: 1
+            offer: .journey(
+                release: AuthenticatedJourneyReleaseID(
+                    identity: JourneyReleaseIdentity(
+                        appId: "app-1",
+                        environment: "live",
+                        experienceId: "experience-1",
+                        experienceVersionId: "version-1",
+                        buildId: "build-1",
+                        versionNumber: 1,
+                        publishedAt: "2026-08-19T00:00:00Z",
+                        publishedAtSeq: 1
+                    ),
+                    descriptorSHA256: String(repeating: "b", count: 64)
                 ),
-                descriptorSHA256: String(repeating: "b", count: 64)
+                placementId: "placement-1",
+                productId: "product-1"
             ),
-            placementId: "placement-1",
-            productId: "product-1",
             storeProductId: "store-product-1",
             displayPrice: "$9.99",
             price: 9.99

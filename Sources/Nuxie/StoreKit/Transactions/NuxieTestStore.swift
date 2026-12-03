@@ -66,6 +66,16 @@ actor NuxieTestStore: NuxieTestStorePurchasing {
         product: StoreProduct,
         distinctId: String
     ) async -> NuxieTestStorePurchaseResponse {
+        if case .nux? = product.purchaseContext?.offer {
+            // The grant names a catalog Product, which a Nux Experience's
+            // purchase does not have (UNIV-7698), so no sheet is shown.
+            LogWarning("NuxieTestStore: the Test Store does not take a Nux Experience's purchase yet")
+            return NuxieTestStorePurchaseResponse(
+                result: .failed(StoreKitError.purchaseFailed(StoreKitError.apiMisuse(
+                    reason: "Test Store purchases from a Nux Experience are not supported yet"
+                )))
+            )
+        }
         let choice = await Self.presentPurchaseSheet(for: product)
         return await complete(choice, product: product, distinctId: distinctId)
     }

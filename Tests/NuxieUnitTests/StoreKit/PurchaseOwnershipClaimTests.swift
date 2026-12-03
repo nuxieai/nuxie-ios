@@ -1889,21 +1889,23 @@ final class PurchaseOwnershipClaimTests: XCTestCase {
             allowance: nil
         )]
         product.purchaseContext = PurchaseCommercialContext(
-            release: AuthenticatedJourneyReleaseID(
-                identity: JourneyReleaseIdentity(
-                    appId: "claim-app",
-                    environment: "live",
-                    experienceId: "claim-experience",
-                    experienceVersionId: "claim-version",
-                    buildId: "claim-build",
-                    versionNumber: 1,
-                    publishedAt: "2026-10-20T00:00:00Z",
-                    publishedAtSeq: 1
+            offer: .journey(
+                release: AuthenticatedJourneyReleaseID(
+                    identity: JourneyReleaseIdentity(
+                        appId: "claim-app",
+                        environment: "live",
+                        experienceId: "claim-experience",
+                        experienceVersionId: "claim-version",
+                        buildId: "claim-build",
+                        versionNumber: 1,
+                        publishedAt: "2026-10-20T00:00:00Z",
+                        publishedAtSeq: 1
+                    ),
+                    descriptorSHA256: String(repeating: "c", count: 64)
                 ),
-                descriptorSHA256: String(repeating: "c", count: 64)
+                placementId: product.placementId,
+                productId: product.productId
             ),
-            placementId: product.placementId,
-            productId: product.productId,
             storeProductId: product.storeProductId
         )
         return product

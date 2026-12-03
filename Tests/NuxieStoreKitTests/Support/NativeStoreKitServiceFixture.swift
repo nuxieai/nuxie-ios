@@ -60,21 +60,23 @@ final class NativeStoreKitServiceFixture: @unchecked Sendable {
     ) async throws -> StoreProduct {
         var product = try await store.product(id: id)
         product.purchaseContext = PurchaseCommercialContext(
-            release: AuthenticatedJourneyReleaseID(
-                identity: JourneyReleaseIdentity(
-                    appId: "storekit-test-app",
-                    environment: "qualification",
-                    experienceId: "storekit-test-experience",
-                    experienceVersionId: "storekit-test-version",
-                    buildId: "storekit-test-build",
-                    versionNumber: 1,
-                    publishedAt: "2026-08-23T00:00:00Z",
-                    publishedAtSeq: 1
+            offer: .journey(
+                release: AuthenticatedJourneyReleaseID(
+                    identity: JourneyReleaseIdentity(
+                        appId: "storekit-test-app",
+                        environment: "qualification",
+                        experienceId: "storekit-test-experience",
+                        experienceVersionId: "storekit-test-version",
+                        buildId: "storekit-test-build",
+                        versionNumber: 1,
+                        publishedAt: "2026-08-23T00:00:00Z",
+                        publishedAtSeq: 1
+                    ),
+                    descriptorSHA256: String(repeating: "a", count: 64)
                 ),
-                descriptorSHA256: String(repeating: "a", count: 64)
+                placementId: product.placementId,
+                productId: product.productId
             ),
-            placementId: product.placementId,
-            productId: product.productId,
             storeProductId: product.storeProductId,
             displayPrice: product.price
         )

@@ -52,9 +52,12 @@ final class JourneyNativeCompletionTests: JourneyTestCase {
         var product = StoreProduct(productId: "monthly", storeProductId: "com.example.pro",
             placementId: "golden:monthly", name: "Monthly", price: "$9.99", period: nil)
         product.purchaseContext = PurchaseCommercialContext(
-            release: AuthenticatedJourneyReleaseID(identity: release.descriptor.identity,
-                descriptorSHA256: release.descriptorSHA256),
-            placementId: "golden:monthly", productId: "monthly", storeProductId: "com.example.pro",
+            offer: .journey(
+                release: AuthenticatedJourneyReleaseID(identity: release.descriptor.identity,
+                    descriptorSHA256: release.descriptorSHA256),
+                placementId: "golden:monthly",
+                productId: "monthly"
+            ), storeProductId: "com.example.pro",
             displayPrice: "$9.99", price: 9.99)
         // The adapter owns StoreKit in this unit proof. Let the controller admit
         // that supplied catalog product without asking the App Store daemon.

@@ -137,8 +137,11 @@ final class PublishedPaywallStatusTests: JourneyTestCase {
         let native = MockStoreProduct(id: "com.example.pro", displayName: "Plan", price: 1, displayPrice: "$1", productType: .consumable)
         var product = StoreProduct(productId: "monthly", storeProductId: "com.example.pro", placementId: "golden:monthly", name: "Plan", description: "Plan", price: "$1", period: nil, productType: .consumable, appStoreProduct: native)
         product.purchaseContext = PurchaseCommercialContext(
-            release: .init(identity: release.descriptor.identity, descriptorSHA256: release.descriptorSHA256),
-            placementId: "golden:monthly", productId: "monthly", storeProductId: "com.example.pro", displayPrice: "$1", price: 1)
+            offer: .journey(
+                release: .init(identity: release.descriptor.identity, descriptorSHA256: release.descriptorSHA256),
+                placementId: "golden:monthly",
+                productId: "monthly"
+            ), storeProductId: "com.example.pro", displayPrice: "$1", price: 1)
         let payload = try await statePayload(defaultViewModelName: "Runtime", values: values,
             scene: Data(contentsOf: fixture.appendingPathComponent("screen.riv")), artboardName: "Paywall", width: 320, height: 150)
         let screen = try await ExperienceInteractiveScreen.open(payload: payload, pixelWidth: 320, pixelHeight: 150)
