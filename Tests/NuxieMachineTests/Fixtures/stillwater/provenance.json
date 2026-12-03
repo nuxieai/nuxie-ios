@@ -6,7 +6,7 @@
     "experience": "stillwater",
     "version": 1
   },
-  "parentCommit": "a8dea192cc820c3b468488a08521b612aa9e0bba",
+  "parentCommit": "13c7af056241186fde247d49b969f9bdda3954a5",
   "files": {
     "done.nux": {
       "sha256": "c230d3dc279f84e71cf47e064a418d8655542c00f50f0e1da9ed720c7b35d17a",
@@ -14,24 +14,24 @@
       "parentBlob": "92ed4db27ec2043ca7c22afa46aa9113f5b95c7e"
     },
     "main.nux": {
-      "sha256": "66386252fed3f7ad2a20438ceb779c18d340f17fba03bad5bd7029b3b2de27b3",
-      "sizeBytes": 4241,
-      "parentBlob": "11c303b0e1c66808d8ce4a1d0baaa43a0759d8af"
+      "sha256": "b444d8ec1c212c7d237be655540e3507b6825d6bbafc4d2b86a711487a14028a",
+      "sizeBytes": 4316,
+      "parentBlob": "4ce281b04cccff9333dec5f5b999afe02270e15f"
     },
     "main.test.nux": {
-      "sha256": "4d65ab1f66b2ba5b1e0af4b15197801e7e1d14084505f65c9265c21f7ba48a61",
-      "sizeBytes": 5826,
-      "parentBlob": "6142fd2fdc04625da44288fab4d9e4cab423746d"
+      "sha256": "fe3a816565ab1bd59eb1555e1ac63328dd5f6c28e536f613c8f0df48b4b0a515",
+      "sizeBytes": 5866,
+      "parentBlob": "be72a528d91eb9881950af270f07dae8de12889c"
     },
     "paywall.nux": {
-      "sha256": "fa2a785ba64386589fcb14c667b9f6c9ef8daa37bf3009690c899623f5ef6475",
-      "sizeBytes": 3593,
-      "parentBlob": "8fc124db9ee3b4c4f7588750dfa3d7c774fb34ae"
+      "sha256": "d35003604e71c74c650bb4019328de86c9425aa559cd294471b00304a05bf762",
+      "sizeBytes": 3669,
+      "parentBlob": "4a27a1d5661fd0a6449759c480fc26d6a80d9b73"
     },
     "plan-card.nux": {
-      "sha256": "3349f0db8df51eb223ab8348e28a52789fa6939560cb7ad0845de13ad6a0f01e",
-      "sizeBytes": 787,
-      "parentBlob": "fba553e3a044d712eb63cfd15024378b9979e95f"
+      "sha256": "1112e936c280acd466d1d4390567c1536219f8c45259ddcdbf70e96a5990bbb0",
+      "sizeBytes": 789,
+      "parentBlob": "99c3289b85bbc5ab9696674db79268d02fea746b"
     },
     "screens.nux": {
       "sha256": "5fa52140886709dcef3b239cf5cffa6bf323629090069e81e6c1d6ee2205136c",
