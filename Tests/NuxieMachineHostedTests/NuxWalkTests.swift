@@ -18,8 +18,9 @@ import XCTest
 ///   `Fixtures/conversation`;
 /// - the rulings of the map this work follows: one device session for each
 ///   person and listed Experience, alive for the process (Q1); an event that
-///   comes while the launch's ask is out waits for it to settle (Q2); one
-///   item per request (Q5); no timer (Q11).
+///   comes while the launch's ask is out waits until it is answered, fails
+///   or `NuxHost.launchAskWait` passes, and no event waits after the launch
+///   (Q2, as Levi ruled it); one item per request (Q5); no timer (Q11).
 @MainActor
 final class NuxWalkTests: XCTestCase {
     private var directory: URL!
@@ -37,7 +38,9 @@ final class NuxWalkTests: XCTestCase {
 
     private struct NoStore: NuxStoreService {
         func product(id: String) async throws -> NuxStoreProduct? { nil }
-        func purchase(id: String, for person: UInt64) async -> NuxPurchaseStatus { .failed }
+        func purchase(id: String, for person: UInt64, from publication: NuxPublication) async -> NuxPurchaseStatus {
+            .failed
+        }
         func restore(for person: UInt64) async -> NuxPurchaseStatus { .failed }
     }
 
@@ -49,10 +52,11 @@ final class NuxWalkTests: XCTestCase {
 
     /// A host over `two-starts-first` that reaches `server`, begun and
     /// listed for her; and the view controller it presents from.
-    private func begun(_ server: FakeServer, presenting: UIViewController = UIViewController()) async throws
+    private func begun(_ server: FakeServer, presenting: UIViewController = UIViewController(),
+                       askWait: TimeInterval = NuxHost.launchAskWait) async throws
         -> (NuxHost, UIViewController) {
         window = try sceneWindow(presenting)
-        let host = NuxHost(presentingFrom: { presenting })
+        let host = NuxHost(presentingFrom: { presenting }, askWait: askWait)
         await host.begin(NuxExperienceServices(directory: directory, files: files, store: NoStore(), install: UUID(),
                                                tracks: NoTracks(), transport: server))
         host.personIs(her)
@@ -79,17 +83,22 @@ final class NuxWalkTests: XCTestCase {
         let reports = heard.dropFirst().dropLast()
         XCTAssertFalse(reports.isEmpty, "nothing was said")
         XCTAssertTrue(reports.allSatisfy { $0.kind == .report }, "\(heard.map(\.kind))")
-        XCTAssertEqual(reports.map(\.number), Array(1...UInt64(reports.count)), "one item per request, in order")
+        XCTAssertEqual(reports.compactMap(\.number), Array(1...UInt64(reports.count)),
+                       "one item per request, in order")
         XCTAssertTrue(heard.allSatisfy(\.open), "the app is open")
         await host.end()
     }
 
+    /// A wait no check reaches, so only the ask's answer or failure settles
+    /// it.
+    private static let untilAnswered: TimeInterval = 600
+
     /// Q2: an event that comes while the launch's ask is out waits until
     /// the ask is answered, and then starts its record.
-    func testAnEventWaitsForTheLaunchsAsk() async throws {
+    func testAnEventWaitsForTheLaunchsAskToBeAnswered() async throws {
         let server = FakeServer()
         await server.holdAsks()
-        let (host, presenting) = try await begun(server)
+        let (host, presenting) = try await begun(server, askWait: Self.untilAnswered)
         try await waitFor("the launch asks") { await server.waiting == 1 }
         await host.offer(NuxEvent(name: "opened", at: Date().addingTimeInterval(5), values: [:], person: her))
         try await Task.sleep(nanoseconds: 700_000_000)
@@ -104,20 +113,89 @@ final class NuxWalkTests: XCTestCase {
         await host.end()
     }
 
+    /// Q2: an ask that fails settles as an answer does: the waiting event
+    /// starts its record on what the phone knows.
+    func testAnEventWaitsForTheLaunchsAskToFail() async throws {
+        let server = FakeServer()
+        await server.holdAsks()
+        let (host, presenting) = try await begun(server, askWait: Self.untilAnswered)
+        try await waitFor("the launch asks") { await server.waiting == 1 }
+        await host.offer(NuxEvent(name: "opened", at: Date().addingTimeInterval(5), values: [:], person: her))
+        try await Task.sleep(nanoseconds: 700_000_000)
+        XCTAssertNil(presenting.presentedViewController, "a record started before the ask failed")
+
+        await server.release(failing: true)
+        try await waitUntil("the record presents once the ask fails") {
+            presenting.presentedViewController != nil
+        }
+        await host.end()
+    }
+
+    /// Q2: an ask that is neither answered nor failed holds the event for
+    /// `NuxHost.launchAskWait` and no longer: the record then starts on what
+    /// the phone knows, with the ask still out.
+    func testAnEventWaitsForTheLaunchsAskNoLongerThanTheWait() async throws {
+        let server = FakeServer()
+        await server.holdAsks()
+        let launched = Date()
+        let (host, presenting) = try await begun(server)
+        try await waitFor("the launch asks") { await server.waiting == 1 }
+        await host.offer(NuxEvent(name: "opened", at: Date().addingTimeInterval(5), values: [:], person: her))
+        try await waitUntil("the record presents once the wait is over") {
+            presenting.presentedViewController != nil
+        }
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(launched), NuxHost.launchAskWait,
+                                    "the record started before the wait was over")
+        let waiting = await server.waiting
+        XCTAssertEqual(waiting, 1, "the ask was answered: the wait did not settle it")
+        await server.release()
+        await host.end()
+    }
+
+    /// Q2: only the launch's ask holds an event. Coming back asks again,
+    /// and an event that comes while that ask is out starts its record at
+    /// once.
+    func testAnEventAfterTheLaunchIsNotHeld() async throws {
+        let server = FakeServer()
+        let (host, presenting) = try await begun(server, askWait: Self.untilAnswered)
+        try await waitFor("the launch takes a copy") { await server.kinds.contains(.takeCopy) }
+        host.presence(here: false)
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        await server.holdAsks()
+        host.presence(here: true)
+        try await waitFor("coming back asks") { await server.waiting == 1 }
+        await host.offer(NuxEvent(name: "opened", at: Date().addingTimeInterval(5), values: [:], person: her))
+        try await waitUntil("the record presents with the ask still out") {
+            presenting.presentedViewController != nil
+        }
+        let waiting = await server.waiting
+        XCTAssertEqual(waiting, 1, "the ask was answered before the record started")
+        await server.release()
+        await host.end()
+    }
+
     /// After a kill the device throws its copy away, says what it had not
-    /// said, and asks (step 1). What it said and the server did not take is
-    /// kept on disk, so the next launch asks with no copy and posts the
-    /// same reports again under the same numbers: the server takes each
-    /// number once (step 3).
+    /// said, and asks (step 1). Here the record's start was heard, and her
+    /// leaving was said and not taken: that is kept on disk, so the next
+    /// launch asks with no copy and posts the same report again under the
+    /// same number: the server takes each number once (step 3).
     func testAfterAKillTheDeviceAsksAndPostsWhatWasNotTakenUnderTheSameNumbers() async throws {
         let first = FakeServer()
-        await first.leaveReportsUntaken()
         let (before, presenting) = try await begun(first)
-        try await waitFor("the launch says something") { await first.kinds.contains(.report) }
+        try await waitFor("the launch takes a copy") { await first.kinds.contains(.takeCopy) }
+        let launched = await first.heard.count
         await before.offer(NuxEvent(name: "opened", at: Date().addingTimeInterval(5), values: [:], person: her))
         try await waitUntil("the record presents") { presenting.presentedViewController != nil }
+        try await waitFor("the start is posted") { await first.heard.count > launched }
         try await Task.sleep(nanoseconds: 500_000_000)
-        let untaken = Set(await first.heard.filter { $0.kind == .report }.compactMap(\.number))
+
+        await first.leaveReportsUntaken()
+        let started = await first.heard.count
+        before.presence(here: false)
+        try await waitFor("her leaving is posted") { await first.heard.count > started }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let untaken = Set(await first.heard.dropFirst(started).compactMap(\.number))
         XCTAssertFalse(untaken.isEmpty)
         // The process goes: nothing of it runs on.
         await before.end()
@@ -128,7 +206,7 @@ final class NuxWalkTests: XCTestCase {
         try await waitFor("the next launch takes a copy") { await second.kinds.contains(.takeCopy) }
         let heard = await second.heard
         XCTAssertEqual(heard.first?.kind, .askIfCurrent)
-        XCTAssertEqual(heard.first?.body, Vectors.askHoldingNone, "the copy was kept through the kill")
+        XCTAssertEqual(heard.first?.body, Vectors.askHoldingNone, "the copy was not thrown away in the kill")
         let numbers = heard.filter { $0.kind == .report }.compactMap(\.number)
         XCTAssertEqual(numbers.first, untaken.min(), "the reports were not posted again from the first untaken")
         XCTAssertTrue(untaken.isSubset(of: Set(numbers)), "a report the server did not take was lost in the kill")
@@ -206,6 +284,7 @@ private actor FakeServer: NuxTransport {
     private var holding = false
     private var held: [CheckedContinuation<Void, Never>] = []
     private var takesReports = true
+    private var failingHeld = false
 
     var kinds: [NuxRequest.Kind] { heard.map(\.kind) }
     var waiting: Int { held.count }
@@ -213,8 +292,11 @@ private actor FakeServer: NuxTransport {
     /// Answer no ask until [`release()`].
     func holdAsks() { holding = true }
 
-    func release() {
+    /// Answer each held ask, or, `failing`, fail it as a server that could
+    /// not answer.
+    func release(failing: Bool = false) {
         holding = false
+        failingHeld = failing
         held.forEach { $0.resume() }
         held = []
     }
@@ -227,7 +309,10 @@ private actor FakeServer: NuxTransport {
         self.heard.append(heard)
         switch request.kind {
         case .askIfCurrent:
-            if holding { await withCheckedContinuation { held.append($0) } }
+            if holding {
+                await withCheckedContinuation { held.append($0) }
+                if failingHeld { return .later("status_503") }
+            }
             return .answer(Vectors.answerCurrent)
         case .report:
             guard takesReports, let number = heard.number else { return .later("status_503") }
