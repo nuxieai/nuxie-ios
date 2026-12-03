@@ -50,7 +50,9 @@ package protocol NuxExperienceRunner: AnyObject, Sendable {
 
 /// Why the profile that listed the Nux Experiences went.
 package enum NuxWithdrawal: Equatable, Sendable {
-    /// Identify named a different person, or the SDK was reset.
+    /// Identify named a different person, or the SDK was reset. The runner
+    /// heard who is here from `personIs` as identity changed, so this only
+    /// moves the admission on.
     case personChanged
     /// The SDK's profiles were all cleared.
     case cleared
@@ -77,10 +79,10 @@ package struct NuxExperienceServices: Sendable {
     }
 }
 
-/// A committed event as a Nux Experience hears it: its name, the moment it
-/// happened, each of its properties that is a boolean, a number or a text,
-/// by name, and the person on the device it was committed for, as identity
-/// said when it was captured.
+/// A committed event as a Nux Experience hears it: its name, the moment
+/// `track` captured it, each of its properties that is a boolean, a number
+/// or a text, by name, and the person on the device it was captured for,
+/// read with its distinct ID as it was tracked.
 package struct NuxEvent: Equatable, Sendable {
     package let name: String
     package let at: Date
@@ -94,10 +96,10 @@ package struct NuxEvent: Equatable, Sendable {
         self.person = person
     }
 
-    /// The event `event`, committed for `person`, its properties read as
-    /// values. A property that is none of a boolean, a finite number or a
-    /// text is left out, and its name is logged.
-    init(_ event: NuxieEvent, person: UInt64) {
+    /// The event `event`, captured for `capture.person` at `capture.at`, its
+    /// properties read as values. A property that is none of a boolean, a
+    /// finite number or a text is left out, and its name is logged.
+    init(_ event: NuxieEvent, capture: EventCapture) {
         var values: [String: NuxEventValue] = [:]
         for (name, property) in event.properties {
             if let value = NuxEventValue(property) {
@@ -106,7 +108,7 @@ package struct NuxEvent: Equatable, Sendable {
                 LogDebug("Nux: \(event.name) property \(name) is not a boolean, a number or a text; not handed in")
             }
         }
-        self.init(name: event.name, at: event.timestamp, values: values, person: person)
+        self.init(name: event.name, at: capture.at, values: values, person: capture.person)
     }
 }
 

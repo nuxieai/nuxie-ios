@@ -178,12 +178,12 @@ public final class MockEventLog: EventLogProtocol, @unchecked Sendable {
         userProperties: [String: Any]? = nil,
         userPropertiesSetOnce: [String: Any]? = nil
     ) {
+        let here = identity?.distinctIdAndPerson() ?? (distinctId: "test-distinct-id", person: nil)
         track(
             event,
             properties: properties,
-            userProperties: userProperties,
-            userPropertiesSetOnce: userPropertiesSetOnce,
-            distinctIdOverride: identity?.getDistinctId() ?? "test-distinct-id"
+            distinctId: here.distinctId,
+            capture: here.person.map { EventCapture(person: $0, at: Date()) }
         )
     }
 
@@ -193,6 +193,15 @@ public final class MockEventLog: EventLogProtocol, @unchecked Sendable {
         userProperties: [String: Any]? = nil,
         userPropertiesSetOnce: [String: Any]? = nil,
         distinctIdOverride: String
+    ) {
+        track(event, properties: properties, distinctId: distinctIdOverride, capture: nil)
+    }
+
+    private func track(
+        _ event: String,
+        properties: [String: Any]?,
+        distinctId distinctIdOverride: String,
+        capture: EventCapture?
     ) {
         // Create a simple NuxieEvent for mock purposes (without enrichment)
         let nuxieEvent = TestEventBuilder(name: event)
@@ -227,6 +236,9 @@ public final class MockEventLog: EventLogProtocol, @unchecked Sendable {
                     nuxieEvent,
                     admissions[subscriber.identifier]
                 )
+            }
+            for subscriber in lock.withLock({ _capturedSubscribers }) {
+                await subscriber(nuxieEvent, capture)
             }
         }
     }
@@ -550,6 +562,12 @@ public final class MockEventLog: EventLogProtocol, @unchecked Sendable {
                 handler: { event, _ in await handler(event) }
             ))
         }
+    }
+
+    private var _capturedSubscribers: [CapturedEventHandler] = []
+
+    public func subscribeCaptured(_ handler: @escaping CapturedEventHandler) async {
+        lock.withLock { _capturedSubscribers.append(handler) }
     }
 
     public func reserveCommittedAdmission(

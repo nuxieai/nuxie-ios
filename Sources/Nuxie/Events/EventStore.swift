@@ -38,6 +38,9 @@ struct CommittedRouteAdmission: Codable, Sendable, Equatable {
   let sessionId: String
   let subscribers: [UInt64: UInt64]
   let stableRouteEventId: String?
+  /// Whom and when `track` captured the event for. It is kept here, in the
+  /// local route record, and never in the stored event or what is sent.
+  var capture: EventCapture? = nil
 }
 
 struct PendingCommittedRouteDelivery: Sendable {

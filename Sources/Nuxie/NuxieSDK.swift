@@ -146,15 +146,6 @@ private func runningOperation() -> SerializedSDKLifecycle<NuxieSDKRun>.Operation
         [weak journeyService] in
         journeyService?.eventAdmissionGeneration()
       }
-      // Each event the Nux runner hears carries the person it was captured
-      // for, read as it is captured, from the first capture on; one captured
-      // while identity was changing carries none and starts nothing.
-      let nuxIdentity = core.identity
-      let nuxAdmission = setupConfiguration.nuxExperiences.map { _ in
-        eventLog.reserveCommittedAdmission {
-          nuxIdentity.person(ifCurrent: nuxIdentity.getDistinctId())
-        }
-      }
 
       // Start the lifecycle coordinator over the built graph. It always owns
       // automatic lifecycle events; customers can filter them with beforeSend.
@@ -191,16 +182,20 @@ private func runningOperation() -> SerializedSDKLifecycle<NuxieSDKRun>.Operation
         ) { [weak self] durable in
           await self?.deliverForwardedActivity(durable)
         }
-        if let nuxExperiences = setupConfiguration.nuxExperiences, let nuxAdmission {
+        if let nuxExperiences = setupConfiguration.nuxExperiences {
           await nuxExperiences.begin(core.nuxExperienceServices())
-          // Who is here now, read where identity changes, so no change
-          // falls between the read and the telling.
+          // Who is here now, read on the main actor, where identity changes,
+          // so no change falls between the read and the telling.
           await MainActor.run {
-            NuxieSDK.tellNuxWhoIsHere(core, distinctId: core.identity.getDistinctId())
+            NuxieSDK.tellNux(core, whoIsHere: core.identity.distinctIdAndPerson().person)
           }
-          await eventLog.subscribeCommitted(where: nil, reservation: nuxAdmission) { event, person in
-            guard let person else { return }
-            await nuxExperiences.offer(NuxEvent(event, person: person))
+          // Each event comes with the person and the time `track` captured
+          // it for, read with its distinct ID as it was tracked. One tracked
+          // for a distinct ID named by its caller, or captured any other
+          // way, comes with none and starts nothing.
+          await eventLog.subscribeCaptured { event, capture in
+            guard let capture else { return }
+            await nuxExperiences.offer(NuxEvent(event, capture: capture))
           }
         }
         // Prepare the journal before buffered captures can route, then open
@@ -495,7 +490,7 @@ private func runningOperation() -> SerializedSDKLifecycle<NuxieSDKRun>.Operation
 
         // The Nux runner hears who is here now, ahead of the queued
         // transition: another person's records end at once.
-        NuxieSDK.tellNuxWhoIsHere(core, distinctId: currentDistinctId)
+        NuxieSDK.tellNux(core, whoIsHere: core.identity.person(ifCurrent: currentDistinctId))
 
         // Publication is deliberately last: synchronous observers may identify
         // or reset reentrantly and supersede only this transition's currency.
@@ -554,7 +549,7 @@ private func runningOperation() -> SerializedSDKLifecycle<NuxieSDKRun>.Operation
 
         // The Nux runner hears who is here now, ahead of the queued
         // transition: her records end at once.
-        NuxieSDK.tellNuxWhoIsHere(core, distinctId: transition.current.distinctId)
+        NuxieSDK.tellNux(core, whoIsHere: core.identity.person(ifCurrent: transition.current.distinctId))
 
         // Publication is deliberately last; supersession does not retract the
         // transition that was already admitted above.
@@ -1033,13 +1028,13 @@ private func runningOperation() -> SerializedSDKLifecycle<NuxieSDKRun>.Operation
     var shouldLaunchTransitionDrain = false
   }
 
-  /// Tell the Nux runner, if one is set, who is on the device while
-  /// `distinctId` is current. A nested identify or reset that has moved
-  /// identity on tells its own.
+  /// Tell the Nux runner, if one is set, who is on the device: `person`,
+  /// read on the main actor where identity changes, either in a change's
+  /// publication, which runs under the publication lock before anything
+  /// can change identity again, or at setup.
   @MainActor
-  private static func tellNuxWhoIsHere(_ core: NuxieCore, distinctId: String) {
-    guard let runner = core.configuration.nuxExperiences,
-          let person = core.identity.person(ifCurrent: distinctId) else { return }
+  private static func tellNux(_ core: NuxieCore, whoIsHere person: UInt64?) {
+    guard let runner = core.configuration.nuxExperiences, let person else { return }
     runner.personIs(person)
   }
 

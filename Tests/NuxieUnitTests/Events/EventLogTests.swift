@@ -67,6 +67,48 @@ final class EventLogTests: AsyncSpec {
             // MARK: - Committed-events subscription stream
 
             describe("committed-events subscriptions") {
+                // Whom and when `track` captured an event for is read as it
+                // is tracked, in one identity call with its distinct ID; the
+                // event itself is built later, after configure.
+                it("hands a captured subscriber whom and when track captured each event for") {
+                    let start = Date(timeIntervalSince1970: 1_000)
+                    let dates = MockDateProvider(initialDate: start)
+                    let capturing = EventLog(identity: mockIdentity, dateProvider: dates, apiClient: mockApi,
+                                             store: mockStore)
+                    let received = ReceivedCaptures()
+                    await capturing.subscribeCaptured { event, capture in
+                        await received.append(event: event.name, capture: capture)
+                    }
+                    let generation = await capturing.deferCommittedRouting()
+
+                    mockIdentity.setDistinctId("customer-a")
+                    guard let her = mockIdentity.distinctIdAndPerson().person else { return fail("no person") }
+                    capturing.track("hers")
+                    dates.advance(by: 60)
+                    capturing.track("named for her", properties: nil, userProperties: nil,
+                                    userPropertiesSetOnce: nil, distinctIdOverride: "customer-a")
+                    mockIdentity.setDistinctId("customer-b")
+                    guard let his = mockIdentity.distinctIdAndPerson().person else { return fail("no person") }
+                    capturing.track("his")
+                    try await capturing.configure(configuration: testConfig)
+                    await capturing.resumeCommittedRouting(ifGeneration: generation)
+                    await capturing.drain()
+
+                    await expect { await received.values }.to(equal([
+                        .init(event: "hers", capture: EventCapture(person: her, at: start)),
+                        .init(event: "named for her", capture: nil),
+                        .init(event: "his", capture: EventCapture(person: his, at: start.addingTimeInterval(60))),
+                    ]))
+                    // The person stays on the device: the stored event, the
+                    // row that is sent, does not carry it.
+                    for stored in mockStore.storedEvents {
+                        let values = stored.getPropertiesDict().values.map { "\($0)" }
+                        expect(values).toNot(contain("\(her)"))
+                        expect(values).toNot(contain("\(his)"))
+                    }
+                    await capturing.close()
+                }
+
                 it("delivers committed events to a subscriber in capture order") {
                     let received = ReceivedEvents()
                     await log.subscribeCommitted { event in
@@ -1319,6 +1361,19 @@ private final class AdmissionGeneration: @unchecked Sendable {
 
     func set(_ value: UInt64) {
         lock.withLock { stored = value }
+    }
+}
+
+private actor ReceivedCaptures {
+    struct Value: Equatable {
+        let event: String
+        let capture: EventCapture?
+    }
+
+    private(set) var values: [Value] = []
+
+    func append(event: String, capture: EventCapture?) {
+        values.append(.init(event: event, capture: capture))
     }
 }
 

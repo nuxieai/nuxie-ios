@@ -969,10 +969,45 @@ final class JourneyProfileServiceTests: JourneyTestCase {
         }
     }
 
+    /// A profile reaches the Nux runner with the person its admission began
+    /// for: a reset that keeps the anonymous ID while the fetch is out makes
+    /// someone else the person under the same distinct ID, and the profile
+    /// still comes with the person who asked for it.
+    func testAProfileComesWithThePersonItsAdmissionBeganFor() async throws {
+        let fixture = try JourneyPlaneProfileTestFixture.load()
+        let identity = MockIdentityService()
+        identity.reset(keepAnonymousId: true)
+        let consumer = HeldJourneyProfileConsumer()
+        let runner = RecordingNuxRunner()
+        let service = makeService(
+            cache: InMemoryCachedProfileStore(ttl: nil),
+            identity: identity,
+            api: JourneyProfileSequenceAPI([.response(ProfileResponse(planeProfile: fixture.profile))],
+                                           authority: fixture.deliveryAuthority),
+            experiences: MockExperienceService(),
+            catalog: try makeCatalog(fixture, store: InMemoryJourneyReleaseHighWaterStore()),
+            runtime: consumer,
+            nuxExperiences: runner
+        )
+        let asking = identity.distinctIdAndPerson()
+
+        let admitting = Task { try await service.refetchProfile(distinctId: asking.distinctId) }
+        await consumer.untilHeld()
+        identity.reset(keepAnonymousId: true)
+        let arriving = identity.distinctIdAndPerson()
+        XCTAssertEqual(arriving.distinctId, asking.distinctId)
+        XCTAssertNotEqual(arriving.person, asking.person)
+        await consumer.letGo()
+        _ = try await admitting.value
+
+        let whose = await runner.whose
+        XCTAssertEqual(whose, [try XCTUnwrap(asking.person)])
+    }
+
     /// Each profile reaches the Nux runner with who it belongs to on the
-    /// device, read from identity as it is handed in: when another person's
-    /// profile is admitted before the change of person is heard, the runner
-    /// still knows it is someone else's.
+    /// device, read as its admission begins: when another person's profile
+    /// is admitted before the change of person is heard, the runner still
+    /// knows it is someone else's.
     func testEachProfileReachesTheNuxRunnerWithThePersonItBelongsTo() async throws {
         let fixture = try JourneyPlaneProfileTestFixture.load()
         let identity = MockIdentityService()

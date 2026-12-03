@@ -46,6 +46,9 @@ final class IRTestIdentityService: IdentityServiceProtocol, IRUserProps, @unchec
     func person(ifCurrent distinctId: String) -> UInt64? {
         lock.withLock { self.distinctId == distinctId ? 1 : nil }
     }
+    func distinctIdAndPerson() -> (distinctId: String, person: UInt64?) {
+        lock.withLock { (distinctId, 1) }
+    }
     func getUserProperties() -> [String: Any] { lock.withLock { _properties } }
     func setUserProperties(_ properties: [String: Any]) { lock.withLock { self._properties = properties } }
     func setUserProperties(
