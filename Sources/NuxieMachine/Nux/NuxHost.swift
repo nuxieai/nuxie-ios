@@ -489,7 +489,7 @@ package final class NuxHost: NuxExperienceRunner {
         let disk = disk(services)
         let id = record.id
         let place = record.kept
-        let store = NuxStore(service: services.store)
+        let store = NuxStore(service: services.store, person: record.person)
         // The record owns each file its page asks for until that ask is
         // over: it is not over before then.
         let bytes = NuxByteSource(publication: record.experience.publication, base: record.experience.base,

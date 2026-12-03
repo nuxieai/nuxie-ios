@@ -13,16 +13,22 @@ import Nuxie
 ///   handed holds, and answers a `Purchase` with the store's status.
 /// - `restore()` answers a `Purchase` with the restore's status.
 ///
+/// A purchase or restore is for `person`, the person its record runs for:
+/// the store refuses one that begins once she is no longer here.
+///
 /// Any other extern is a fault ([`NuxieMachineStoreFault.unknownExtern`]).
 package struct NuxStore: NuxieMachineStore {
     private let service: any NuxStoreService
+    private let person: UInt64
 
-    package init(service: any NuxStoreService) {
+    package init(service: any NuxStoreService, person: UInt64) {
         self.service = service
+        self.person = person
     }
 
     package func perform(_ call: NuxieMachineCall) -> Task<NuxieMachineReply, any Error> {
         let service = service
+        let person = person
         switch call.externName {
         case "product":
             guard case .text(let id)? = call.arguments.first(where: { $0.name == "ios" })?.value else {
@@ -43,9 +49,9 @@ package struct NuxStore: NuxieMachineStore {
                   case .text(let id)? = fields.first(where: { $0.name == "id" })?.value else {
                 return Task { .failure(Self.noProduct("the purchase names no product")) }
             }
-            return Task { .purchase(NuxieMachinePurchaseStatus(await service.purchase(id: id))) }
+            return Task { .purchase(NuxieMachinePurchaseStatus(await service.purchase(id: id, for: person))) }
         case "restore":
-            return Task { .purchase(NuxieMachinePurchaseStatus(await service.restore())) }
+            return Task { .purchase(NuxieMachinePurchaseStatus(await service.restore(for: person))) }
         default:
             let name = call.externName
             return Task { throw NuxieMachineStoreFault.unknownExtern(name) }
