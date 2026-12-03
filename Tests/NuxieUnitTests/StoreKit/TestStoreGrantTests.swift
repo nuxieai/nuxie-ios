@@ -270,4 +270,32 @@ final class TestStoreGrantTests: XCTestCase {
         let recorded = await grants.grants
         XCTAssertTrue(recorded.isEmpty)
     }
+
+    /// A Nux Experience's purchase names no catalog Product, which the grant
+    /// asks for (UNIV-7698): the Test Store refuses it before its sheet, and
+    /// no grant is asked for.
+    func testANuxExperiencesPurchaseIsRefusedBeforeTheSheet() async {
+        let grants = RecordingTestStoreGrants(answer: .success(success([pro])))
+        let store = NuxieTestStore(granting: grants)
+        var product = StoreProduct(
+            productId: "cadence_pro:annual", storeProductId: "cadence_pro:annual",
+            placementId: nil, name: "Annual", price: "$59.99", period: nil
+        )
+        product.purchaseContext = PurchaseCommercialContext(
+            offer: .nux(NuxPurchaseOffer(
+                experienceId: "exp_paywall", experienceVersionId: "ver_paywall_3",
+                appPlatformId: "app_ios", environment: "test"
+            )),
+            storeProductId: "cadence_pro:annual"
+        )
+
+        let response = await store.purchase(product: product, distinctId: "rider-1")
+
+        guard case .failed = response.result else {
+            return XCTFail("Expected a failed purchase, got \(response.result)")
+        }
+        XCTAssertNil(response.transactionId)
+        let recorded = await grants.grants
+        XCTAssertTrue(recorded.isEmpty)
+    }
 }

@@ -340,6 +340,27 @@ final class TransactionServiceTests: AsyncSpec {
                 )
             }
 
+            /// The SDK's store as a Nux Experience reaches it, over products
+            /// `provider` holds and this test's transaction service.
+            func nuxStore(_ provider: MockStoreKitProductProvider) -> NuxieStoreService {
+                NuxieStoreService(
+                    products: ProductService(productProvider: provider),
+                    transactions: transactionService
+                )
+            }
+
+            /// A version of a Nux Experience, as its profile lists it.
+            func paywall(_ versionId: String = "ver_paywall_3") throws -> NuxPublication {
+                try JSONDecoder().decode(NuxPublication.self, from: Data("""
+                    {"schema": "nuxie.nux-publication.v1", "experienceId": "exp_paywall",
+                     "experienceVersionId": "\(versionId)", "versionNumber": 3, "environment": "test",
+                     "appPlatformId": "app_ios", "buildId": "build_3",
+                     "plan": {"key": "plan.bin", "sha256": "\(String(repeating: "a", count: 64))", "sizeBytes": 1},
+                     "views": {"key": "views.bin", "sha256": "\(String(repeating: "b", count: 64))", "sizeBytes": 1},
+                     "assets": []}
+                    """.utf8))
+            }
+
             func contentsAllowingReading(_ file: URL) throws -> Data {
                 try FileManager.default.setAttributes(
                     [.posixPermissions: 0o644],
@@ -2224,6 +2245,132 @@ final class TransactionServiceTests: AsyncSpec {
                         }
                     }
                 }
+
+                /// A Nux Experience's purchase, through the SDK's store as
+                /// the Experience reaches it: checkout takes the App Store
+                /// product, names no Placement and no catalog Product, and
+                /// is offered by the Experience's version. The oracle is the
+                /// App Store id and the version written in the test.
+                context("for a Nux Experience's version") {
+                    var provider: MockStoreKitProductProvider!
+                    let offeredByVersion3 = PurchaseOffer.nux(NuxPurchaseOffer(
+                        experienceId: "exp_paywall",
+                        experienceVersionId: "ver_paywall_3",
+                        appPlatformId: "app_ios",
+                        environment: "test"
+                    ))
+
+                    beforeEach {
+                        provider = MockStoreKitProductProvider()
+                        await provider.setProducts([mockAppStoreProduct])
+                    }
+
+                    it("opens checkout for the App Store product with no Placement, offered by its version") {
+                        settings.setPurchaseDelegate(nil)
+                        mockNativePurchaseAdapter.configureCancelled()
+                        let version = try paywall()
+                        guard let her = identityService.distinctIdAndPerson().person else { return fail("no person is here") }
+
+                        let status = await nuxStore(provider).purchase(id: "com.test.product", for: her, from: version)
+
+                        expect(status) == .cancelled
+                        let checkout = mockNativePurchaseAdapter.purchasedProducts
+                        expect(checkout).to(haveCount(1))
+                        expect(checkout.first?.productId) == "com.test.product"
+                        expect(checkout.first?.storeProductId) == "com.test.product"
+                        expect(checkout.first?.placementId).to(beNil())
+                        expect(checkout.first?.purchaseContext?.offer) == offeredByVersion3
+                        expect(checkout.first?.purchaseContext?.storeProductId) == "com.test.product"
+                        expect(checkout.first?.nativeCheckoutAppAccountToken)
+                            == purchaseStorageScope.appAccountToken(distinctId: "test-user")
+                    }
+
+                    it("answers failed, and its $purchase_failed names no Placement and no catalog Product") {
+                        settings.setPurchaseDelegate(nil)
+                        mockNativePurchaseAdapter.configureFailed(StoreKitError.networkUnavailable)
+                        let version = try paywall()
+                        guard let her = identityService.distinctIdAndPerson().person else { return fail("no person is here") }
+
+                        let status = await nuxStore(provider).purchase(id: "com.test.product", for: her, from: version)
+
+                        expect(status) == .failed
+                        let failed = eventSink.events.filter { $0.name == SystemEventNames.purchaseFailed }
+                        expect(failed).to(haveCount(1))
+                        expect(Set(failed.first?.properties?.keys.map { $0 } ?? []))
+                            == ["store_product_id", "test_store", "error"]
+                        expect(failed.first?.properties?["store_product_id"] as? String) == "com.test.product"
+                    }
+
+                    it("hands a purchase delegate the App Store product, and its purchased declaration names the version") {
+                        mockPurchaseDelegate.configureForSuccess()
+                        let version = try paywall()
+                        guard let her = identityService.distinctIdAndPerson().person else { return fail("no person is here") }
+
+                        let status = await nuxStore(provider).purchase(id: "com.test.product", for: her, from: version)
+
+                        expect(status) == .completed
+                        expect(mockPurchaseDelegate.purchaseCallCount) == 1
+                        expect(mockPurchaseDelegate.lastPurchasedProduct?.productId) == "com.test.product"
+                        expect(mockPurchaseDelegate.lastPurchasedProduct?.placementId).to(beNil())
+                        expect(mockNativePurchaseAdapter.purchasedProducts).to(beEmpty())
+                        let outcomes = await mockTransactionObserver.committedOutcomes
+                        expect(outcomes).to(haveCount(1))
+                        expect(outcomes.first?.kind) == .externalPurchased
+                        expect(outcomes.first?.distinctId) == "test-user"
+                        expect(outcomes.first?.experienceVersionId) == "ver_paywall_3"
+                        expect(outcomes.first?.storeProductId) == "com.test.product"
+                        expect(outcomes.first?.productId).to(beNil())
+                        expect(outcomes.first?.placementId).to(beNil())
+                    }
+
+                    it("retries a checkout abandoned past the window from the same version, and refuses one from another") {
+                        settings.setPurchaseDelegate(nil)
+                        mockNativePurchaseAdapter.configureCancelled()
+                        let version = try paywall()
+                        let another = try paywall("ver_paywall_4")
+                        guard let her = identityService.distinctIdAndPerson().person else { return fail("no person is here") }
+                        _ = await nuxStore(provider).purchase(id: "com.test.product", for: her, from: version)
+                        guard let offered = mockNativePurchaseAdapter.purchasedProducts.first?.purchaseContext else {
+                            return fail("no checkout opened")
+                        }
+                        expect(offered.offer) == offeredByVersion3
+                        let pending = PendingPurchaseStore(
+                            customStoragePath: pendingStorageURL,
+                            scope: purchaseStorageScope
+                        )
+                        // A checkout of version 3's purchase the process
+                        // never came back from, past the retry window.
+                        func abandonCheckout() {
+                            expect(pending.save([
+                                "test-user::com.test.product": PendingPurchaseRecord(
+                                    scope: purchaseStorageScope,
+                                    distinctId: "test-user",
+                                    appAccountToken: purchaseStorageScope.appAccountToken(
+                                        distinctId: "test-user"
+                                    ),
+                                    commercialContext: offered,
+                                    recordedAt: dateProvider.now(),
+                                    localEntitlementGrants: [],
+                                    state: .checkout
+                                ),
+                            ])) == true
+                            dateProvider.advance(by: TransactionService.checkoutRecoveryTTL + 1)
+                            transactionService = makeTransactionService()
+                        }
+
+                        abandonCheckout()
+                        let retried = await nuxStore(provider).purchase(id: "com.test.product", for: her, from: version)
+                        expect(retried) == .cancelled
+                        expect(mockNativePurchaseAdapter.purchasedProducts).to(haveCount(2))
+
+                        abandonCheckout()
+                        let refused = await nuxStore(provider).purchase(id: "com.test.product", for: her, from: another)
+                        expect(refused) == .failed
+                        expect(mockNativePurchaseAdapter.purchasedProducts).to(haveCount(2))
+                        let kept = pending.load().valueTreatingAbsentAsEmpty([:])!.values.first
+                        expect(kept?.commercialContext.offer) == offeredByVersion3
+                    }
+                }
             }
 
             describe("restore") {
@@ -2277,25 +2424,6 @@ final class TransactionServiceTests: AsyncSpec {
                 /// self. The oracle is the Test Store's own record of what
                 /// it was asked, and for whom.
                 context("for a Nux Experience's person") {
-                    func nuxStore(_ provider: MockStoreKitProductProvider) -> NuxieStoreService {
-                        NuxieStoreService(
-                            products: ProductService(productProvider: provider),
-                            transactions: transactionService
-                        )
-                    }
-
-                    /// The version the record runs.
-                    func paywall() throws -> NuxPublication {
-                        try JSONDecoder().decode(NuxPublication.self, from: Data("""
-                            {"schema": "nuxie.nux-publication.v1", "experienceId": "exp_paywall",
-                             "experienceVersionId": "ver_paywall_3", "versionNumber": 3, "environment": "test",
-                             "appPlatformId": "app_ios", "buildId": "build_3",
-                             "plan": {"key": "plan.bin", "sha256": "\(String(repeating: "a", count: 64))", "sizeBytes": 1},
-                             "views": {"key": "views.bin", "sha256": "\(String(repeating: "b", count: 64))", "sizeBytes": 1},
-                             "assets": []}
-                            """.utf8))
-                    }
-
                     beforeEach {
                         mockTestStore = MockNuxieTestStore()
                         await mockTestStore.setRestoreResponse(

@@ -35,6 +35,8 @@ public struct MockPurchaseOutcomeRecord: Sendable {
     public let productId: String?
     /// The placement identifier associated with the outcome, when present.
     public let placementId: String?
+    /// The Experience version the purchase was offered by, when present.
+    public let experienceVersionId: String?
     /// The platform store product identifier associated with the outcome, when present.
     public let storeProductId: String?
     /// Whether the outcome originated from a test store, when known.
@@ -106,6 +108,7 @@ public actor MockTransactionObserver: TransactionObserverProtocol {
                 distinctId: evidence.requester?.distinctId,
                 productId: evidence.productId,
                 placementId: evidence.commercialContext?.placementId,
+                experienceVersionId: evidence.commercialContext?.experienceVersionId,
                 storeProductId: evidence.commercialContext?.storeProductId,
                 testStore: false,
                 failureReason: nil
@@ -160,6 +163,7 @@ public actor MockTransactionObserver: TransactionObserverProtocol {
                     distinctId: declaration.distinctId,
                     productId: context.productId,
                     placementId: context.placementId,
+                    experienceVersionId: context.experienceVersionId,
                     storeProductId: context.storeProductId,
                     testStore: testStore,
                     failureReason: nil
@@ -174,6 +178,7 @@ public actor MockTransactionObserver: TransactionObserverProtocol {
                     distinctId: declaration.distinctId,
                     productId: nil,
                     placementId: nil,
+                    experienceVersionId: nil,
                     storeProductId: nil,
                     testStore: testStore,
                     failureReason: nil
@@ -201,6 +206,7 @@ public actor MockTransactionObserver: TransactionObserverProtocol {
                 distinctId: nil,
                 productId: nil,
                 placementId: nil,
+                experienceVersionId: nil,
                 storeProductId: nil,
                 testStore: nil,
                 failureReason: nil
@@ -217,6 +223,7 @@ public actor MockTransactionObserver: TransactionObserverProtocol {
                 distinctId: nil,
                 productId: nil,
                 placementId: nil,
+                experienceVersionId: nil,
                 storeProductId: nil,
                 testStore: nil,
                 failureReason: nil
@@ -233,6 +240,7 @@ public actor MockTransactionObserver: TransactionObserverProtocol {
                 distinctId: nil,
                 productId: nil,
                 placementId: nil,
+                experienceVersionId: nil,
                 storeProductId: nil,
                 testStore: nil,
                 failureReason: reason

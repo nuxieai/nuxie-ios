@@ -71,6 +71,15 @@ final class NativeStoreKitTestHarness: @unchecked Sendable {
         session.askToBuyEnabled = true
     }
 
+    /// The store refuses every purchase, as it does when purchases are not
+    /// allowed on the device.
+    func failPurchases() async throws {
+        try await session.setSimulatedError(
+            .purchase(.purchaseNotAllowed),
+            forAPI: .purchase
+        )
+    }
+
     func approveAskToBuy(for id: NativeStoreKitTestProduct) throws -> UInt {
         guard let transaction = session.allTransactions().first(where: {
             $0.productIdentifier == id.rawValue && $0.pendingAskToBuyConfirmation
