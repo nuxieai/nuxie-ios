@@ -188,6 +188,50 @@ final class NuxFilesTests: XCTestCase {
         }
     }
 
+    /// One fetch serves every ask for a file. It runs on while any ask still
+    /// waits for it; once the last ask is cancelled, its request is
+    /// stopped, and the next ask makes a request of its own.
+    func testAFetchNoAskWaitsForIsStoppedAndTheNextAskFetchesAfresh() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [NeverAnswers.self]
+        let store = NuxFiles(directory: folder.appendingPathComponent("device", isDirectory: true),
+                             session: URLSession(configuration: configuration))
+        let base = try XCTUnwrap(URL(string: "https://\(NeverAnswers.host)/"))
+        let sha = String(repeating: "2", count: 64)
+        let ask = { Task { try await store.ensure(key: "plan.bin", sha256: sha, sizeBytes: 8, base: base) } }
+
+        let asked = expectation(description: "the request was made")
+        let stoppedEarly = expectation(description: "the request was stopped while an ask still waited")
+        stoppedEarly.isInverted = true
+        NeverAnswers.heard.expect(asked: asked, stopped: stoppedEarly)
+        let first = ask()
+        await fulfillment(of: [asked], timeout: 10)
+        let second = ask()
+        // Long enough for the second ask to join the fetch under way.
+        try await Task.sleep(nanoseconds: 500_000_000)
+        first.cancel()
+        await fulfillment(of: [stoppedEarly], timeout: 1)
+
+        let stopped = expectation(description: "the request was stopped")
+        let askedAgain = expectation(description: "the next ask made a request")
+        askedAgain.isInverted = true
+        NeverAnswers.heard.expect(asked: askedAgain, stopped: stopped)
+        second.cancel()
+        await fulfillment(of: [stopped], timeout: 10)
+        if case .success = await first.result { XCTFail("a stopped fetch finished") }
+        if case .success = await second.result { XCTFail("a stopped fetch finished") }
+        await fulfillment(of: [askedAgain], timeout: 0.2)
+
+        let fresh = expectation(description: "the next ask made a request of its own")
+        let closed = expectation(description: "closing stopped the fresh request")
+        NeverAnswers.heard.expect(asked: fresh, stopped: closed)
+        let third = ask()
+        await fulfillment(of: [fresh], timeout: 10)
+        await store.close()
+        await fulfillment(of: [closed], timeout: 10)
+        _ = await third.result
+    }
+
     /// A fetch the device could not make for want of a connection throws
     /// the transport's `URLError` itself, which a page's recovery reads as
     /// no connection.

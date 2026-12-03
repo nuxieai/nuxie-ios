@@ -58,9 +58,19 @@ package final class NuxKeptFiles: @unchecked Sendable {
 package actor NuxFiles {
     private let directory: URL
     private let session: URLSession
+    /// A fetch under way and the asks that wait for it.
+    private struct Fetch {
+        let work: Task<URL, Error>
+        var asks: Set<UUID>
+    }
+
     /// The fetch of each file under way, by its SHA-256, so one file is
-    /// fetched once however many ask for it.
-    private var fetching: [String: Task<URL, Error>] = [:]
+    /// fetched once however many ask for it. A fetch no ask waits for any
+    /// longer is stopped and leaves this list.
+    private var fetching: [String: Fetch] = [:]
+    /// Fetches stopped because no ask waits for them, until they have
+    /// stopped: [`close()`] waits for them too.
+    private var stopping: Set<Task<URL, Error>> = []
     /// Closed: nothing more is fetched ([`close()`]).
     private var closed = false
 
@@ -75,13 +85,58 @@ package actor NuxFiles {
     /// could not reach the server throws the transport's own error (a
     /// `URLError` when the device has no connection). Once the files are
     /// closed, a file not yet there is not fetched: `CancellationError`.
+    /// An ask whose task is cancelled stops waiting; once no ask waits, the
+    /// fetch is stopped, and the next ask fetches afresh.
     package func ensure(key: String, sha256: String, sizeBytes: Int, base: URL) async throws -> URL {
         let destination = place(sha256)
         if FileManager.default.fileExists(atPath: destination.path) { return destination }
         if closed { throw CancellationError() }
-        if let running = fetching[sha256] { return try await running.value }
+        let ask = UUID()
+        let work: Task<URL, Error>
+        if let running = fetching[sha256] {
+            work = running.work
+        } else {
+            work = try fetch(key: key, base: base, to: destination, sha256: sha256, sizeBytes: sizeBytes)
+            fetching[sha256] = Fetch(work: work, asks: [])
+        }
+        fetching[sha256]?.asks.insert(ask)
+        defer { leave(sha256, work, ask, stopping: false) }
+        return try await withTaskCancellationHandler {
+            try await work.value
+        } onCancel: {
+            Task { await self.leave(sha256, work, ask, stopping: true) }
+        }
+    }
+
+    /// The ask `ask` no longer waits for `work`. Once none does, `work`
+    /// leaves the list, stopped first when `stopping`.
+    private func leave(_ sha256: String, _ work: Task<URL, Error>, _ ask: UUID, stopping: Bool) {
+        guard var running = fetching[sha256], running.work == work,
+              running.asks.remove(ask) != nil else { return }
+        guard running.asks.isEmpty else {
+            fetching[sha256] = running
+            return
+        }
+        fetching[sha256] = nil
+        guard stopping else { return }
+        work.cancel()
+        self.stopping.insert(work)
+        Task {
+            _ = await work.result
+            self.stopped(work)
+        }
+    }
+
+    private func stopped(_ work: Task<URL, Error>) {
+        stopping.remove(work)
+    }
+
+    /// Fetch the file at `key` under `base`, check it, and write it to
+    /// `destination`.
+    private func fetch(key: String, base: URL, to destination: URL, sha256: String,
+                       sizeBytes: Int) throws -> Task<URL, Error> {
         let source = try Self.resolve(key: key, under: base)
-        let work = Task { [directory, session] in
+        return Task { [directory, session] in
             try FileManager.default.createDirectory(
                 at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
             if source.isFileURL {
@@ -107,16 +162,13 @@ package actor NuxFiles {
             }
             return destination
         }
-        fetching[sha256] = work
-        defer { fetching[sha256] = nil }
-        return try await work.value
     }
 
     /// Stop every fetch under way and fetch nothing more: returns once each
     /// has stopped, so none runs or writes after it. What is stored stays.
     package func close() async {
         closed = true
-        let running = Array(fetching.values)
+        let running = fetching.values.map(\.work) + stopping
         running.forEach { $0.cancel() }
         for fetch in running { _ = await fetch.result }
     }
