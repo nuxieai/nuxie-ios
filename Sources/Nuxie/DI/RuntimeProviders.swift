@@ -8,6 +8,11 @@ struct StableSystemEventCaptureRequest: @unchecked Sendable {
     let eventId: String
     let distinctId: String
     var journeyOrigin: JourneyEventOrigin? = nil
+    /// Whom and when it was made for on this device, for a routed capture:
+    /// carried in the local route record to the subscribers that hear it
+    /// ([`EventCapture`]), so a Nux Experience's track reaches the Nux
+    /// runner as a tracked event does. None starts no Nux Experience.
+    var capture: EventCapture? = nil
 }
 
 /// Fire-and-forget entry point for SDK-authored events. Internal services use

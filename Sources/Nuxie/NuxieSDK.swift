@@ -190,9 +190,11 @@ private func runningOperation() -> SerializedSDKLifecycle<NuxieSDKRun>.Operation
             NuxieSDK.tellNux(core, whoIsHere: core.identity.distinctIdAndPerson().person)
           }
           // Each event comes with the person and the time `track` captured
-          // it for, read with its distinct ID as it was tracked. One tracked
-          // for a distinct ID named by its caller, or captured any other
-          // way, comes with none and starts nothing.
+          // it for, read with its distinct ID as it was tracked, and a Nux
+          // Experience's own track with the person and moment it was made
+          // for (`NuxieTrackService`). One tracked for a distinct ID named
+          // by its caller, or captured any other way, comes with none and
+          // starts nothing.
           await eventLog.subscribeCaptured { event, capture in
             guard let capture else { return }
             await nuxExperiences.offer(NuxEvent(event, capture: capture))

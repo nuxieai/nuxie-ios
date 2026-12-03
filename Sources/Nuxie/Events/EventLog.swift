@@ -385,9 +385,11 @@ protocol EventLogProtocol:
 
   /// Subscribe to committed events with whom and when `track` captured each
   /// for ([`EventCapture`]): read where the event began, in the same
-  /// identity call as its distinct ID. An event tracked for a distinct ID
-  /// named by the caller, or captured any other way, comes with none.
-  /// Registered before `configure`, it hears every committed event.
+  /// identity call as its distinct ID. A routed stable capture comes with
+  /// the one its request carries ([`StableSystemEventCaptureRequest.capture`]).
+  /// An event tracked for a distinct ID named by the caller, or captured any
+  /// other way, comes with none. Registered before `configure`, it hears
+  /// every committed event.
   func subscribeCaptured(_ handler: @escaping CapturedEventHandler) async
 
   /// Capture subscriber-specific execution authority at the synchronous event
@@ -1212,7 +1214,8 @@ actor EventLog: EventLogProtocol {
           recordedAt: attemptedTimestamp,
           assigningCommitSequence: true,
           admission: admission,
-          routeAdmission: committedRouteAdmission(subscriberAdmissions, stableEventId: request.eventId)
+          routeAdmission: committedRouteAdmission(
+            subscriberAdmissions, stableEventId: request.eventId, capture: request.capture)
         )
         guard commit.commitSequence != nil else {
           throw EventStorageError.insertFailed(NSError(
@@ -1253,7 +1256,8 @@ actor EventLog: EventLogProtocol {
           recordedAt: attemptedTimestamp,
           assigningCommitSequence: true,
           admission: admission,
-          routeAdmission: committedRouteAdmission(subscriberAdmissions, stableEventId: request.eventId)
+          routeAdmission: committedRouteAdmission(
+            subscriberAdmissions, stableEventId: request.eventId, capture: request.capture)
         )
       } else {
         commit = try await store.commitStableCapture(
@@ -3059,6 +3063,12 @@ protocol RoutedStableSystemEventCapturing: StableSystemEventCapturing {
   func captureAndRouteSystemEvent(
     _ request: StableSystemEventCaptureRequest
   ) async -> DurableTriggerCapture?
+  /// The same, with the event stamped `occurredAt` rather than the moment
+  /// it is committed: a Nux Experience's track keeps the moment it was made.
+  func captureAndRouteSystemEvent(
+    _ request: StableSystemEventCaptureRequest,
+    occurredAt: Date
+  ) async -> DurableTriggerCapture?
   func captureAndRouteSystemEvent(
     _ request: StableSystemEventCaptureRequest,
     admission: any StableEventCaptureCommitAdmission
@@ -3094,6 +3104,14 @@ extension RoutedStableSystemEventCapturing {
       request,
       admission: admission
     )
+  }
+
+  func captureAndRouteSystemEvent(
+    _ request: StableSystemEventCaptureRequest,
+    occurredAt: Date
+  ) async -> DurableTriggerCapture? {
+    _ = occurredAt
+    return await captureAndRouteSystemEvent(request)
   }
 }
 
@@ -3223,6 +3241,17 @@ extension EventLog {
     await captureStableSystemEvent(
       request,
       routeToSubscribers: true
+    )
+  }
+
+  func captureAndRouteSystemEvent(
+    _ request: StableSystemEventCaptureRequest,
+    occurredAt: Date
+  ) async -> DurableTriggerCapture? {
+    await captureStableSystemEvent(
+      request,
+      routeToSubscribers: true,
+      occurredAt: occurredAt
     )
   }
 
