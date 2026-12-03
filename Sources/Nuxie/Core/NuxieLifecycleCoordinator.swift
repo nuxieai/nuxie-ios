@@ -34,6 +34,9 @@ final class NuxieLifecycleCoordinator: @unchecked Sendable {
   private let journeyPresentationService: any JourneyPresenting
   private let featureService: FeatureServiceProtocol
   private let experienceService: ExperienceServiceProtocol
+  /// The runner of the Nux Experiences, told where the person is as UIKit
+  /// says, on the main queue, outside the FIFO worker.
+  private let nux: (any NuxExperienceRunner)?
 
   init(
     lifecycleTracker: AppLifecycleTracker,
@@ -43,7 +46,8 @@ final class NuxieLifecycleCoordinator: @unchecked Sendable {
     experiences: ExperienceServiceProtocol,
     experiencePresentation: ExperiencePresentationServiceProtocol,
     journeyPresentation: any JourneyPresenting,
-    features: FeatureServiceProtocol
+    features: FeatureServiceProtocol,
+    nux: (any NuxExperienceRunner)? = nil
   ) {
     (self.transitions, self.transitionContinuation) = AsyncStream.makeStream()
     self.lifecycleTracker = lifecycleTracker
@@ -54,6 +58,7 @@ final class NuxieLifecycleCoordinator: @unchecked Sendable {
     self.journeyPresentationService = journeyPresentation
     self.featureService = features
     self.experienceService = experiences
+    self.nux = nux
   }
 
   func start() {
@@ -100,6 +105,7 @@ final class NuxieLifecycleCoordinator: @unchecked Sendable {
         guard let self else { return }
         MainActor.assumeIsolated {
           self.experiencePresentationService.onAppDidEnterBackground()
+          self.nux?.presence(here: false)
         }
         // Pause background preparation now, outside the FIFO worker. The
         // pause and the resume both happen on the main queue in notification
@@ -126,7 +132,9 @@ final class NuxieLifecycleCoordinator: @unchecked Sendable {
         forName: NuxieSystemNotifications.appWillEnterForeground,
         object: nil, queue: .main
       ) { [weak self] _ in
-        self?.transitionContinuation.yield(.willEnterForeground)
+        guard let self else { return }
+        MainActor.assumeIsolated { self.nux?.presence(here: true) }
+        self.transitionContinuation.yield(.willEnterForeground)
       })
 
     observers.append(

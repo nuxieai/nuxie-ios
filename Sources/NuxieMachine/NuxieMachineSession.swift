@@ -18,11 +18,15 @@ import os
 /// only `NuxieMachineTestSupport` calls.
 ///
 /// Confined, not an actor: the header lets one thread at a time use a
-/// session, and this class is not `Sendable`, so the compiler keeps each
-/// session in the one isolation domain that made it (the edge's actor, or a
-/// test's). Every call reads what it gives back before it returns, because
-/// the strings the interface lends stay valid only until the next call.
-package final class NuxieMachineSession {
+/// session. A Nux Experience's device keeps its session for the life of the
+/// process and lends it to the edge of each record that runs on it, so it is
+/// `@unchecked Sendable`, and the one rule that keeps it to one thread at a
+/// time is the device's: while an edge holds it, only that edge calls it, in
+/// its turns; otherwise only the device does, on the main actor
+/// (`NuxDevice`). Every call reads what it gives back before it returns,
+/// because the strings the interface lends stay valid only until the next
+/// call.
+package final class NuxieMachineSession: @unchecked Sendable {
     private let handle: OpaquePointer
     /// The plan's name, as the compiler gave it.
     package let planName: UInt64

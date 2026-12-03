@@ -158,7 +158,8 @@ private func runningOperation() -> SerializedSDKLifecycle<NuxieSDKRun>.Operation
         experiences: core.experiences,
         experiencePresentation: core.experiencePresentation,
         journeyPresentation: core.journeyPresentation,
-        features: core.features
+        features: core.features,
+        nux: setupConfiguration.nuxExperiences
       )
       lifecycleCoordinator.start()
 

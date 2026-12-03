@@ -371,10 +371,10 @@ package enum NuxieMachineEdgeEntry: Equatable, Sendable {
     case note(NuxieMachineNote)
     /// The machine's `hand over` row: this copy's part on this device is
     /// over (it shows nothing, owes nothing and awaits nothing), and the
-    /// record has not ended. There is no server to carry it to, so this
-    /// host keeps the record: the row is recorded, and the record stays
-    /// open with its wake. The server's part arrives with the SDK's server
-    /// work.
+    /// record has not ended. The ending it owes the server changed the disk,
+    /// so the device says it and posts it after this delivery; once the
+    /// server takes it the session lets the copy go, and the device's host
+    /// ends the record (`NuxDevice`). The edge records the row.
     case handOver
     /// The machine's `save` row: the slots the step changed that the record
     /// saves, by name. The device says them to the server; this host keeps
@@ -961,20 +961,7 @@ package actor NuxieMachineEdge {
     package func start(event: String, values: [NuxieMachineNamedValue] = [], now: Int64) async {
         await inTurn { turn in
             await deliver(turn, stopped: ()) { delivery in
-                do {
-                    paths = try session.sceneAssets().compactMap { asset -> String? in
-                        switch asset {
-                        case .platformFont: return nil
-                        case .font(let path), .picture(let path): return path
-                        }
-                    }
-                } catch {
-                    await refused(error, doing: "the scene's assets", now: now, &delivery)
-                    return
-                }
-                for path in paths where supplied[path] == nil && failed[path] == nil && fetching[path] == nil {
-                    ask(path)
-                }
+                guard await askForFiles(now: now, &delivery) else { return }
                 let rows: [NuxieMachineRow]
                 do {
                     rows = try session.start(event: event, values: values, now: now)
@@ -993,6 +980,90 @@ package actor NuxieMachineEdge {
                 }
                 await apply(rows, now: now, &delivery)
             }
+        }
+    }
+
+    /// A record begins on `copy`, the copy the server gave a device that
+    /// held none (`nux_machine_copy`), at `now`: a delivery like a start
+    /// ([`start(event:values:now:)`]), the byte source asked first for each
+    /// file the views draw. A copy the session does not take (none, or one
+    /// it may not open now) starts nothing and is no fault: nothing is
+    /// applied and the owner hears
+    /// [`notStarted`](NuxieMachineEdgeReport.notStarted). Bytes that are no
+    /// copy of this plan's record are a fault, `machine.bytes_refused`.
+    package func copy(_ copy: Data, now: Int64) async {
+        await inTurn { turn in
+            await deliver(turn, stopped: ()) { delivery in
+                guard await askForFiles(now: now, &delivery) else { return }
+                let rows: [NuxieMachineRow]
+                do {
+                    rows = try session.copy(copy, now: now)
+                    if rows.isEmpty, try !session.recordOpen() {
+                        didNotStart("a copy", reason: "not_taken", said: "the copy was not taken", &delivery)
+                        return
+                    }
+                } catch {
+                    await refused(error, doing: "the copy", now: now, &delivery)
+                    return
+                }
+                await apply(rows, now: now, &delivery)
+            }
+        }
+    }
+
+    /// Read which files the views draw and ask the byte source for each it
+    /// has not given yet, without waiting for its answers: the first part
+    /// of a start. False once a refusal has faulted the delivery.
+    private func askForFiles(now: Int64, _ delivery: inout Delivery) async -> Bool {
+        do {
+            paths = try session.sceneAssets().compactMap { asset -> String? in
+                switch asset {
+                case .platformFont: return nil
+                case .font(let path), .picture(let path): return path
+                }
+            }
+        } catch {
+            await refused(error, doing: "the scene's assets", now: now, &delivery)
+            return false
+        }
+        for path in paths where supplied[path] == nil && failed[path] == nil && fetching[path] == nil {
+            ask(path)
+        }
+        return true
+    }
+
+    /// A call of the device's on the session this edge holds
+    /// (`nux_machine.h`, THE DEVICE AND THE SERVER), at `now`, in a turn:
+    /// `body` makes it and gives back its answer and the rows it left. The
+    /// rows are applied as a delivery's, so what they show is shown and the
+    /// owner hears the report; the disk is written after. Once the edge has
+    /// stopped or closed, the call is still made, since the device's talk
+    /// with the server outlives the record, and the disk written, but its
+    /// rows go to no one. A refusal is thrown to the caller and stops
+    /// nothing here.
+    package func server<Value: Sendable>(
+        now: Int64, _ body: @Sendable (NuxieMachineSession) throws -> (Value, [NuxieMachineRow])
+    ) async throws -> Value {
+        try await inTurn { turn in
+            guard fault == nil, !closedScreen else {
+                let (value, rows) = try body(session)
+                if !rows.isEmpty {
+                    Self.logger.info("server call on a stopped edge: \(rows.count) rows go to no one")
+                }
+                keepDisk?(try session.disk())
+                return value
+            }
+            var outcome: Result<Value, any Error> = .failure(CancellationError())
+            await deliver(turn, stopped: ()) { delivery in
+                do {
+                    let (value, rows) = try body(session)
+                    outcome = .success(value)
+                    await apply(rows, now: now, &delivery)
+                } catch {
+                    outcome = .failure(error)
+                }
+            }
+            return try outcome.get()
         }
     }
 
@@ -2783,8 +2854,9 @@ package actor NuxieMachineEdge {
             case .note(let note):
                 log.append(.note(note))
             case .handOver:
-                // This host keeps the record (see the entry): nothing is
-                // faulted and nothing new is told to the owner.
+                // The device posts the ending this leaves owed (see the
+                // entry): nothing is faulted and nothing new is told to the
+                // owner.
                 log.append(.handOver)
             case .save(let fields):
                 // The device says the saved slots to the server as well;

@@ -174,8 +174,9 @@ package struct NuxieMachineSheetStatus: Equatable, Sendable {
 ///   it goes when its presentation does ([`NuxieMachineToldPlaces`]).
 /// - Whether the person is in the app is told on the same path
 ///   ([`presence(here:)`]): she leaves when the app enters the background
-///   and comes back when it is about to enter the foreground, as UIKit's
-///   notices say, which the presenter itself observes. An inactive app
+///   and comes back when it is about to enter the foreground, as the SDK's
+///   lifecycle tells the Nux host, whose device tells the presenter. An
+///   inactive app
 ///   (the app switcher, a system alert over it) is still hers. Each notice
 ///   is kept as it is received, with the clock's moment then, in order
 ///   ([`NuxieMachinePresence`]), and nothing is merged: away and back
@@ -453,6 +454,17 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
         open: (_ onReport: @escaping @Sendable (NuxieMachineEdgeReport) -> Void) throws
             -> (edge: NuxieMachineEdge, addresses: NuxieMachineSession)
     ) async {
+        await start(.event(event, values: values), open: open)
+    }
+
+    /// Start a record on `beginning`, an event or a copy the server gave,
+    /// as [`start(event:values:open:)`] starts one on an event. A copy the
+    /// session does not take starts nothing, as an event no entry starts on.
+    package func start(
+        _ beginning: NuxieMachineBeginning,
+        open: (_ onReport: @escaping @Sendable (NuxieMachineEdgeReport) -> Void) throws
+            -> (edge: NuxieMachineEdge, addresses: NuxieMachineSession)
+    ) async {
         guard !started else { return }
         started = true
         let edge: NuxieMachineEdge
@@ -494,7 +506,7 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
         }
         self.loop = loop
         observeNotices()
-        logger.info("machine.start \(event, privacy: .public)")
+        logger.info("machine.start \(beginning.said, privacy: .public)")
         await loop.lane.inLane {
             // The environment goes first, so the start's first frame is
             // drawn in it; then where the person is, which the session
@@ -507,7 +519,10 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
             await tellPresences(by: now)
             // Ended while the environment was told: the record never starts.
             guard !ended else { return }
-            await edge.start(event: event, values: values, now: now)
+            switch beginning {
+            case .event(let event, let values): await edge.start(event: event, values: values, now: now)
+            case .copy(let copy): await edge.copy(copy, now: now)
+            }
             takeStartReports()
             await readPlan()
         }
@@ -1025,16 +1040,21 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
 
     // MARK: Where the person is
 
-    /// The person left the app (`here` false) or came back to it: what
-    /// UIKit's background and foreground notices call, and a test host's
-    /// stand-in for them. The notice is kept at once, with the clock's
-    /// moment, after any received before it, and told in the loop's lane
-    /// ([`tellPresences(by:)`]). Before the start it is kept, and told
-    /// before it; once the presenter has let go of its edge it is dropped.
+    /// The person left the app (`here` false) or came back to it: what the
+    /// record's Nux device says as the SDK's lifecycle tells its host
+    /// (`NuxDevice`), and a test host's stand-in for it. The notice is kept
+    /// at once, with the clock's moment, after any received before it, and
+    /// told in the loop's lane ([`tellPresences(by:)`]). Before the start it
+    /// is kept, and told before it; once the presenter has let go of its
+    /// edge it is dropped ([`hearsPresence`]).
     package func presence(here: Bool) async {
         guard let moment = receive(here: here) else { return }
         await tellReceived(at: moment)
     }
+
+    /// Whether a notice of where the person is reaches the session through
+    /// this presenter ([`presence(here:)`]): until it has let go of its edge.
+    package var hearsPresence: Bool { !ended && (!started || loop != nil) }
 
     /// Keep a notice as it is received: its value and the clock's moment
     /// now, never earlier than the one before it. Returns that moment, or
@@ -1048,8 +1068,7 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
 
     /// Run the delivery made for the notice received at `moment`, if the
     /// presenter holds a loop, and return once it has run; every notice has
-    /// one. For an async caller; a UIKit notice posts it instead ([`left()`],
-    /// [`cameBack()`]). Its catching up is the whole of it, and its moment
+    /// one. Its catching up is the whole of it, and its moment
     /// is the clock's when the lane is reached and never earlier than the
     /// notice's, so the notice is told in it at the latest, even when a run
     /// before it left the notice for later or the clock was set back. The
@@ -1086,37 +1105,22 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
         }
     }
 
-    /// Hear every notice the presenter takes from UIKit, once for the
-    /// presenter, however many Screens it shows, all registered here and
+    /// Hear the one notice the presenter takes from UIKit, once for the
+    /// presenter, however many Screens it shows, registered here and
     /// nowhere else, and kept until the presenter lets go
-    /// ([`NuxieMachineSheetSchedule`]):
+    /// ([`NuxieMachineSheetSchedule`]): that the phone's Reduce Motion
+    /// setting changed. It is not a trait, so no Screen hears it as it hears
+    /// the scheme and the text size; the environment is read again, and
+    /// told if it changed, before the next frame ([`environmentChanged()`]).
+    /// A step already playing goes on as it began, and the next one reads
+    /// it.
     ///
-    /// - That the person left the app and came back: away when the app
-    ///   enters the background, back when it is about to enter the
-    ///   foreground. Resigning active is not leaving.
-    /// - That the phone's Reduce Motion setting changed. It is not a trait,
-    ///   so no Screen hears it as it hears the scheme and the text size; the
-    ///   environment is read again, and told if it changed, before the next
-    ///   frame ([`environmentChanged()`]). A step already playing goes on as
-    ///   it began, and the next one reads it.
-    ///
-    /// Each presence notice is kept where UIKit posts it, on the main
-    /// thread, with the clock's moment then, so whatever runs the lane
-    /// after it goes by it, even when a frame held the lane and the app was
-    /// suspended before the lane ran again. Leaving is told in the loop's
-    /// lane right away, under a background task, so the call reaches the
-    /// session before the app is suspended: no frame runs in the
-    /// background, and the lane's work runs on the main actor while UIKit
-    /// lets the app finish it.
+    /// Where the person is comes from the host, not from UIKit here: the
+    /// SDK's lifecycle tells the Nux host, whose device tells the record
+    /// ([`presence(here:)`]).
     private func observeNotices() {
         let center = NotificationCenter.default
         scheduled.observe([
-            center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) {
-                [weak self] _ in MainActor.assumeIsolated { self?.left() }
-            },
-            center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) {
-                [weak self] _ in MainActor.assumeIsolated { self?.cameBack() }
-            },
             center.addObserver(forName: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil,
                                queue: .main) {
                 [weak self] _ in MainActor.assumeIsolated { self?.environmentChanged() }
@@ -1128,21 +1132,6 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     /// every one [`observeNotices()`] registers while it runs, none once it
     /// has let go.
     package var noticesObserved: Int { scheduled.observing }
-
-    /// The delivery made for the notice that she left, as
-    /// [`tellReceived(at:)`] makes it, under the background task.
-    private func left() {
-        guard let moment = receive(here: false), let loop else { return }
-        let held = NuxieMachineBackgroundTask(named: "nuxie.machine.presence")
-        loop.delivery.post(atLeast: moment, { _ in }, then: { _ in held.end() })
-    }
-
-    /// The delivery made for the notice that she came back, as
-    /// [`tellReceived(at:)`] makes it.
-    private func cameBack() {
-        guard let moment = receive(here: true), let loop else { return }
-        loop.delivery.post(atLeast: moment) { _ in }
-    }
 
     // MARK: The environment: light and dark, and the text size
 
@@ -1443,11 +1432,12 @@ private final class NuxieMachineSheetSchedule {
     }
 }
 
-/// A background task held while the presenter tells the session the person
-/// left, so UIKit lets the app finish that call before it is suspended.
-/// Ended once: when the call is done, or when UIKit says the time is up.
+/// A background task held while a Nux device tells its session the person
+/// left and posts it (`NuxDevice`), so UIKit lets the app finish that walk
+/// before it is suspended. Ended once: when the walk is done, or when UIKit
+/// says the time is up.
 @MainActor
-private final class NuxieMachineBackgroundTask {
+final class NuxieMachineBackgroundTask {
     private var identifier = UIBackgroundTaskIdentifier.invalid
 
     init(named name: String) {
@@ -1496,6 +1486,21 @@ extension NuxieMachineTextStyle {
         case .footnote: .footnote
         case .caption1: .caption1
         case .caption2: .caption2
+        }
+    }
+}
+
+/// What a record begins on: an event the host saw, with its values by name,
+/// or the copy the server gave a device that held none.
+package enum NuxieMachineBeginning: Equatable, Sendable {
+    case event(String, values: [NuxieMachineNamedValue])
+    case copy(Data)
+
+    /// What it is, for the log.
+    var said: String {
+        switch self {
+        case .event(let event, _): event
+        case .copy: "a copy"
         }
     }
 }

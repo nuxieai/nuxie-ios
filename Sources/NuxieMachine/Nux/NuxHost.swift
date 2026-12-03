@@ -17,20 +17,25 @@ import UIKit
 ///   longer listed go once a profile says so: not before a profile has
 ///   been heard since the host began, and not while the same person's
 ///   profile is away.
+/// - **Devices.** As an Experience opens for the person whose profile is
+///   listed, the host opens its device ([`NuxDevice`]): one session for
+///   her and that publication's plan, alive for the process, handed what
+///   the device kept on disk for her ([`NuxDisk`]) and told her clock, the
+///   connection and whether the screen is clear. The device walks the
+///   launch with the server at once, and again as she comes back, leaves
+///   or the connection returns; its disk is written after every call that
+///   delivers something, until it goes.
 /// - **Records.** Each committed event of the person on the device, whose
 ///   profile is listed, queues a record for her of every open Experience
 ///   whose client starts on it, in the profile's order, with the event's
-///   values by name. An
-///   event that happened before the Experience opened queues nothing. An
-///   Experience has one record at a time, a record of an earlier
-///   publication of it still running included. Records start one at a
-///   time, in the order queued. Each start opens a session from the plan
-///   and views, hands it what the device kept on disk for that person
-///   ([`NuxDisk`]), tells
-///   it the person's clock, the connection and whether the screen is
-///   clear, as they are when the start runs, and starts it in a presenter
-///   of its own. After every call that delivers something the session's
-///   disk is written again, until the record ends or is let go.
+///   values by name; a copy the server gives a device that held none
+///   queues one too. An event that happened before the Experience opened
+///   queues nothing. An Experience has one record at a time, a record of
+///   an earlier publication of it still running included. Records start
+///   one at a time, in the order queued, each once its device's launch has
+///   asked the server whether its copy is current and heard back, or could
+///   not. Each start lends the device's session to an edge in a presenter
+///   of its own, until the record is over.
 /// - **Tracks.** A `track` a record's client made is an event in the SDK's
 ///   own queue ([`NuxTracks`], [`NuxTrackService`]), captured with an id
 ///   its parts give ([`NuxTrackID`]) and the moment it was made. The host
@@ -85,12 +90,15 @@ import UIKit
 ///   what its record shows then. A closing record's page holds the screen
 ///   until it is down.
 /// - **The world.** The connection comes from the network path; the clock is
-///   handed in again when the phone's time zone changes. Each presenter
-///   says itself whether the person is in the app.
+///   handed in again when the phone's time zone changes. Whether the person
+///   is in the app comes from the SDK's lifecycle ([`presence(here:)`]):
+///   each device tells its session, through its record's presenter while
+///   one runs.
 ///
 /// Every record changes state in one place, [`settle()`], run after every
-/// change: a profile listed or withdrawn, an event offered, a record's
-/// report, a page wanted, shown or down, a fetch ended, the end.
+/// change: a profile listed or withdrawn, an event offered, a copy given, a
+/// device's ask settled, a record's report, a page wanted, shown or down, a
+/// fetch ended, the end.
 ///
 /// A page opens once every picture and font the publication's views draw
 /// is on the device; until then it shows the loading screen, and the
@@ -138,9 +146,9 @@ package final class NuxHost: NuxExperienceRunner {
     @MainActor
     private final class NuxRecord {
         enum Phase {
-            /// Waiting its turn to start, on the event `event` with its
-            /// `values`.
-            case queued(event: String, values: [NuxieMachineNamedValue])
+            /// Waiting its turn to start, on `beginning`: an event with its
+            /// values, or a copy the server gave.
+            case queued(NuxieMachineBeginning)
             /// Its presenter is starting it.
             case starting
             /// Its session has answered the start: the record runs, or is
@@ -153,8 +161,8 @@ package final class NuxHost: NuxExperienceRunner {
         let person: UInt64
         var phase: Phase
         var presenter: NuxieMachineSheetPresenter?
-        /// Whether its session may still write its disk.
-        let disk = NuxDiskFence()
+        /// The device whose session it runs on, once it starts.
+        var device: NuxDevice?
         var start: Task<Void, Never>?
         /// Its presenter's start has returned: heard by the next settle.
         var startReturned = false
@@ -216,6 +224,12 @@ package final class NuxHost: NuxExperienceRunner {
     private var listed: [Listed] = []
     /// The records, in the order queued.
     private var records: [NuxRecord] = []
+    /// The devices open now, by person, Experience and plan.
+    private var devices: [NuxDisk.Kept: NuxDevice] = [:]
+    /// Whether the person is in the app, as the SDK's lifecycle last said.
+    private var appHere = true
+    /// How many records the host has started, for checks.
+    package private(set) var recordsStarted = 0
     private var offers: [Offer] = []
     /// Every record ends at the next settle: the person changed, the
     /// profiles were cleared, or the host ends.
@@ -249,6 +263,7 @@ package final class NuxHost: NuxExperienceRunner {
         guard self.services == nil else { return }
         self.services = services
         tracks = NuxTracks(service: services.tracks, install: services.install)
+        appHere = UIApplication.shared.applicationState != .background
         timeZoneObserver = NotificationCenter.default.addObserver(
             forName: NSNotification.Name.NSSystemTimeZoneDidChange, object: nil, queue: .main
         ) { [weak self] _ in
@@ -306,6 +321,12 @@ package final class NuxHost: NuxExperienceRunner {
         settle()
     }
 
+    package func presence(here: Bool) {
+        guard appHere != here else { return }
+        appHere = here
+        for device in devices.values { device.presence(here: here) }
+    }
+
     package func offer(_ event: NuxEvent) async {
         guard services != nil else { return }
         let values = event.values.sorted { $0.key < $1.key }.map { name, value in
@@ -321,6 +342,7 @@ package final class NuxHost: NuxExperienceRunner {
         // closing, until everything it started is done.
         endingAll = true
         settle()
+        endDevices { _ in true }
         for listing in openListings {
             listing.closing = true
             listing.fetching.forEach { $0.cancel() }
@@ -386,7 +408,7 @@ package final class NuxHost: NuxExperienceRunner {
         let over = records.filter(isOver)
         let gone = listed.filter { $0.closing && $0.running == 0 }
         if !over.isEmpty || !gone.isEmpty {
-            over.forEach { $0.disk.close() }
+            over.forEach { $0.device?.recordOver() }
             records.removeAll { record in over.contains { $0 === record } }
             listed.removeAll { listing in gone.contains { $0 === listing } }
             over.forEach { $0.ending.finish() }
@@ -404,6 +426,7 @@ package final class NuxHost: NuxExperienceRunner {
         if endingAll {
             endingAll = false
             for record in records where !record.closing { close(record) }
+            endDevices { _ in true }
             keepStored(services)
             settleAgain = true
         }
@@ -411,8 +434,9 @@ package final class NuxHost: NuxExperienceRunner {
         // after a kill, and her disk goes with the prune.
         if let here {
             let departing = records.filter { !$0.closing && $0.person != here }
-            if !departing.isEmpty {
+            if !departing.isEmpty || devices.keys.contains(where: { $0.person != here }) {
                 for record in departing { close(record) }
+                endDevices { $0.person != here }
                 keepStored(services)
                 settleAgain = true
             }
@@ -429,11 +453,12 @@ package final class NuxHost: NuxExperienceRunner {
                           opened.starts.contains(offer.name),
                           !records.contains(where: { !$0.closing && $0.id == experience.id }) else { continue }
                     records.append(NuxRecord(experience: experience, person: person,
-                                             phase: .queued(event: offer.name, values: offer.values)))
+                                             phase: .queued(.event(offer.name, values: offer.values))))
                 }
             }
         }
         offers = []
+        openDevices(services)
         // starting to started: its session answered the start, or the
         // start returned without one.
         for record in records where !record.closing {
@@ -441,10 +466,14 @@ package final class NuxHost: NuxExperienceRunner {
             if case .notStarted = presenter.status.record, !record.startReturned { continue }
             record.phase = .started
         }
-        // queued to starting: one at a time, in the order queued.
+        // queued to starting: one at a time, in the order queued, once its
+        // device's launch has asked the server and heard back, or could not
+        // (an event that comes while the ask is out waits for it). A record
+        // whose Experience has no device for her is let go.
         let open = records.filter { !$0.closing }
         if !open.contains(where: { if case .starting = $0.phase { true } else { false } }),
-           let next = open.first(where: { if case .queued = $0.phase { true } else { false } }) {
+           let next = open.first(where: { if case .queued = $0.phase { true } else { false } }),
+           devices[next.kept]?.asked != false {
             if !start(next, services: services) {
                 close(next)
                 settleAgain = true
@@ -459,8 +488,87 @@ package final class NuxHost: NuxExperienceRunner {
     /// closing, until everything it started is done.
     private func close(_ record: NuxRecord) {
         record.closing = true
-        record.disk.close()
         record.presenter?.end()
+    }
+
+    // MARK: Devices
+
+    /// Open a device for each Experience open for the person whose profile
+    /// is listed, while she is the person on the device, and walk its
+    /// launch; let go of each device whose Experience is no longer listed
+    /// once no record runs on it.
+    private func openDevices(_ services: NuxExperienceServices) {
+        guard case .listed(_, _, let person) = wanted, person == here else { return }
+        var wantedKeys = Set<NuxDisk.Kept>()
+        for experience in openListings {
+            guard let opened = experience.opened else { continue }
+            let kept = NuxDisk.Kept(person: person, experience: experience.id,
+                                    plan: experience.publication.plan.sha256)
+            wantedKeys.insert(kept)
+            guard devices[kept] == nil else { continue }
+            do {
+                let device = try NuxDevice(
+                    kept: kept, plan: opened.plan, views: opened.views, transport: services.transport,
+                    disk: disk(services), online: currentlyOnline,
+                    clear: !records.contains { $0.presenter?.screenClaim.showing == true },
+                    appHere: { [weak self] in self?.appHere ?? false })
+                device.onAsked = { [weak self] in self?.settle() }
+                device.onCopy = { [weak self, weak device] copy in
+                    guard let self, let device else { return }
+                    self.copyArrived(copy, for: device)
+                }
+                device.onLetGo = { [weak self, weak device] in
+                    guard let self, let device else { return }
+                    self.letGo(device)
+                }
+                devices[kept] = device
+                device.launch()
+                logger.info("nux.device \(experience.id, privacy: .public) opened")
+            } catch {
+                logger.error("""
+                    nux.device \(experience.id, privacy: .public) not opened: \(String(describing: error), privacy: .public)
+                    """)
+            }
+        }
+        endDevices { kept in
+            !wantedKeys.contains(kept) && !records.contains { !$0.closing && $0.kept == kept }
+        }
+    }
+
+    /// Let go of each device `which` names: nothing more is said or written
+    /// for it.
+    private func endDevices(_ which: (NuxDisk.Kept) -> Bool) {
+        for (kept, device) in devices where which(kept) {
+            device.end()
+            devices[kept] = nil
+        }
+    }
+
+    /// The server gave `device`, which held no copy, the copy `copy`: queue a
+    /// record of its Experience on it, unless the Experience has one.
+    private func copyArrived(_ copy: Data, for device: NuxDevice) {
+        guard devices[device.kept] === device,
+              let experience = openListings.first(where: {
+                  $0.id == device.kept.experience && $0.publication.plan.sha256 == device.kept.plan
+              }),
+              !records.contains(where: { !$0.closing && $0.id == experience.id }) else {
+            logger.info("nux.copy \(device.kept.experience, privacy: .public) not begun: a record runs or it is not listed")
+            return
+        }
+        records.append(NuxRecord(experience: experience, person: device.kept.person, phase: .queued(.copy(copy))))
+        settle()
+    }
+
+    /// The copy the record on `device` ran on was let go: the server heard
+    /// its ending, or said it is not current. The record ends at once; the
+    /// device runs on.
+    private func letGo(_ device: NuxDevice) {
+        for record in records where record.device === device && !record.closing {
+            guard case .started = record.phase, record.presenter?.status.record.isFinal == false else { continue }
+            logger.info("nux.record \(record.id, privacy: .public) let go: the server has its copy")
+            close(record)
+        }
+        settle()
     }
 
     /// Whether `record` is over: everything it started is done (its start
@@ -492,25 +600,26 @@ package final class NuxHost: NuxExperienceRunner {
     }
 
     /// Start `record` in a presenter of its own, presenting from what is on
-    /// top now and kept from opening a page until it has the screen. Its
-    /// session is opened when the start runs, and told the world as it is
-    /// then. False when there is no window to present from.
+    /// top now and kept from opening a page until it has the screen, on its
+    /// device's session, lent to the record's edge once the edge of any
+    /// record before it has closed. False when there is no window to present
+    /// from, or no device.
     private func start(_ record: NuxRecord, services: NuxExperienceServices) -> Bool {
-        guard case .queued(let event, let values) = record.phase, let opened = record.experience.opened else {
+        guard case .queued(let beginning) = record.phase, let opened = record.experience.opened,
+              let device = devices[record.kept] else {
             return false
         }
         guard let host = presentingFrom() else {
-            logger.error("nux.start \(record.id, privacy: .public) on \(event, privacy: .public): no window")
+            logger.error("nux.start \(record.id, privacy: .public) on \(beginning.said, privacy: .public): no window")
             return false
         }
         let presenter = NuxieMachineSheetPresenter(host: host) { [weak self] _ in self?.settle() }
         presenter.onScreenClaim = { [weak self] _ in self?.settle() }
         presenter.blocked = true
         record.presenter = presenter
+        record.device = device
         record.phase = .starting
-        let disk = disk(services)
-        let id = record.id
-        let place = record.kept
+        recordsStarted += 1
         let store = NuxStore(service: services.store, person: record.person,
                              publication: record.experience.publication)
         // The record owns each file its page asks for until that ask is
@@ -521,57 +630,26 @@ package final class NuxHost: NuxExperienceRunner {
             record.downloads += asking ? 1 : -1
             if record.downloads == 0 { self?.settle() }
         }
-        let logger = logger
-        let fence = record.disk
+        let away = !appHere
         let tracks = tracks
+        let id = record.id
         let person = record.person
-        let views = record.experience.publication.views.sha256
         let tracked: @Sendable ([NuxieMachineTrack]) -> Void = { listed in
             tracks?.hand(listed, experience: id, person: person)
         }
         record.start = Task { [weak self] in
-            // The world as it is when the start runs, not when the record
-            // was queued: the session is opened in the same turn.
-            let clear = self?.clear(for: record) ?? true
-            let online = self?.currentlyOnline ?? false
-            await presenter.start(event: event, values: values) { onReport in
-                let now = nuxieMachineNow()
-                let session = try NuxieMachineSession(plan: opened.plan, views: opened.views)
-                if let kept = disk.read(place) {
-                    do {
-                        try session.restore(kept)
-                    } catch {
-                        logger.error("""
-                            nux.disk \(id, privacy: .public) not taken back: \(String(describing: error), privacy: .public)
-                            """)
-                    }
-                }
-                _ = try session.clock(NuxClock(), now: now)
-                _ = try session.online(online, now: now)
-                _ = try session.clear(clear, now: now)
-                // The disk is written only once what it is kept for is
-                // said beside it, so a prune can read its tracks first.
-                let edge = NuxieMachineEdge(session: session, store: store, bytes: bytes, keepDisk: { kept in
-                    fence.ifOpen(describing: {
-                        do {
-                            try disk.describe(place, views: views)
-                            return true
-                        } catch {
-                            logger.error("""
-                                nux.disk \(id, privacy: .public) not described: \(String(describing: error), privacy: .public)
-                                """)
-                            return false
-                        }
-                    }) {
-                        do {
-                            try disk.write(kept, as: place)
-                            return true
-                        } catch {
-                            logger.error("nux.disk \(id, privacy: .public) not written: \(String(describing: error), privacy: .public)")
-                            return false
-                        }
-                    }
-                }, tracked: tracked, onReport: onReport)
+            // The session is the device's: an edge of a record before this
+            // one gives it back as it closes.
+            await device.free()
+            // She is away: the presenter is told before its start, as the
+            // session was.
+            if away { await presenter.presence(here: false) }
+            await presenter.start(beginning) { onReport in
+                let keep = device.keepDisk()
+                let edge = NuxieMachineEdge(session: device.session, store: store, bytes: bytes,
+                                            keepDisk: { keep($0); return true }, tracked: tracked,
+                                            onReport: onReport)
+                device.lend(edge, to: presenter)
                 return (edge, try NuxieMachineSession(plan: opened.plan, views: opened.views))
             }
             record.startReturned = true
@@ -606,6 +684,10 @@ package final class NuxHost: NuxExperienceRunner {
             presenter.blocked = !mayShow
             presenter.world(.clear(clear(for: record)))
         }
+        // A device with no record on it: the screen is clear while no
+        // record's page shows.
+        let showing = records.contains { $0.presenter?.screenClaim.showing == true }
+        for device in devices.values { device.world(.clear(!showing)) }
     }
 
     /// The records in the profile's order, a leaving record after every
@@ -627,6 +709,7 @@ package final class NuxHost: NuxExperienceRunner {
     /// Tell every record's presenter `word`. A closing record hears nothing.
     private func tellEach(_ word: NuxieMachineWorldWord) {
         for record in records where !record.closing { record.presenter?.world(word) }
+        for device in devices.values { device.world(word) }
     }
 
     // MARK: Files
@@ -678,8 +761,8 @@ package final class NuxHost: NuxExperienceRunner {
         case .withdrawn, .listed: break
         }
         // The listed person's disk of each listed publication, and each
-        // record's own: another person's goes.
-        var disks = records.filter { !$0.closing }.map(\.kept)
+        // device's own: another person's goes.
+        var disks = Array(devices.keys)
         if case .listed(_, _, let person) = wanted {
             disks += openListings.map {
                 NuxDisk.Kept(person: person, experience: $0.id, plan: $0.publication.plan.sha256)
@@ -864,7 +947,7 @@ package final class NuxHost: NuxExperienceRunner {
     /// its plan and views again, or any record is; stop once none is.
     private func watchConnection() {
         let anyOpen = openListings.contains { $0.opened != nil || $0.unfetched }
-            || records.contains { !$0.closing }
+            || records.contains { !$0.closing } || !devices.isEmpty
         if anyOpen, monitor == nil {
             let monitor = NWPathMonitor()
             monitor.pathUpdateHandler = { [weak self] path in
@@ -887,6 +970,7 @@ package final class NuxHost: NuxExperienceRunner {
         online = now
         tellEach(.online(now))
         guard now, let services else { return }
+        for device in devices.values { device.reconnected() }
         for experience in openListings where experience.unfetched { refetch(experience, services: services) }
     }
 
@@ -928,32 +1012,6 @@ private final class NuxEnding {
         let resumed = waiting
         waiting = []
         resumed.forEach { $0.resume() }
-    }
-}
-
-/// Whether a record's session may still write its disk. The host closes it
-/// as the record ends or is let go, before it keeps or prunes the disks: a
-/// write in flight finishes first, and none comes after.
-private final class NuxDiskFence: @unchecked Sendable {
-    private let lock = NSLock()
-    private var open = true
-    private var described = false
-
-    /// `write`'s answer once `describe` has answered true, or false, when
-    /// `write` does not run: once closed, or while `describe` has not
-    /// answered true. `describe` runs before each write until it has.
-    func ifOpen(describing describe: () -> Bool, _ write: () -> Bool) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        guard open else { return false }
-        if !described { described = describe() }
-        return described ? write() : false
-    }
-
-    func close() {
-        lock.lock()
-        open = false
-        lock.unlock()
     }
 }
 
