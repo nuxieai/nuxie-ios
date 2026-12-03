@@ -299,6 +299,13 @@ actor NuxieApi: NuxieApiProtocol {
         return (data, httpResponse)
     }
 
+    /// `POST /nux`: the body with the app's key added, and the reply as it
+    /// arrived, whatever its status ([`NuxReply`] says what each means).
+    func nux(_ body: NuxRequestBody) async throws -> NuxHTTPReply {
+        let (data, response) = try await performRequest(endpoint: .nux, body: body)
+        return NuxHTTPReply(status: response.statusCode, data: data)
+    }
+
     func sendResponseSave(_ sheet: JourneyResponseSave) async throws -> JourneyResponseSaveReply {
         let (data, _) = try await performRequest(endpoint: .responseSave, body: sheet)
         return JourneyResponseSaveReply.decode(data, attemptedSequence: sheet.sequence)

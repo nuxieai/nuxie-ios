@@ -5,8 +5,9 @@ extension NuxieCore {
     /// `nuxie/nux` under the SDK's Application Support folder (or under the
     /// storage path a test set), the publications' stored files in it,
     /// fetched with the SDK's URL session, the app's store through the
-    /// SDK's product and transaction services, this install's own id, and
-    /// the event log for the tracks its Experiences make.
+    /// SDK's product and transaction services, this install's own id, the
+    /// event log for the tracks its Experiences make, and `POST /nux` on the
+    /// SDK's API with this install's id.
     func nuxExperienceServices() -> NuxExperienceServices {
         let internalConfiguration = configuration.internalConfiguration
         let base = internalConfiguration.customStoragePath
@@ -16,15 +17,18 @@ extension NuxieCore {
             .appendingPathComponent("nux", isDirectory: true)
         let files = NuxFiles(directory: directory, session: internalConfiguration.urlSession ?? .shared)
         let store = NuxieStoreService(products: productService, transactions: transactionService)
-        return NuxExperienceServices(directory: directory, files: files, store: store,
-                                     install: NuxInstall.id(in: directory),
-                                     tracks: NuxieTrackService(events: eventLog, identity: identity))
+        let install = NuxInstall.id(in: directory)
+        return NuxExperienceServices(directory: directory, files: files, store: store, install: install,
+                                     tracks: NuxieTrackService(events: eventLog, identity: identity),
+                                     transport: NuxieNuxTransport(api: api, identity: identity, installId: install))
     }
 }
 
 /// This install's own id for Nux: made once and kept in the runner's
 /// folder, so it is the same through sign-in, sign-out and reset, and new
-/// only when the app's data is gone.
+/// only when the app's data is gone. It is the device's one name for itself:
+/// `POST /nux` names it as `installId`, and a track's event id is built
+/// over it.
 enum NuxInstall {
     /// The id kept in `directory`, made and kept now when there is none or
     /// it cannot be read. One that cannot be kept serves this launch alone,

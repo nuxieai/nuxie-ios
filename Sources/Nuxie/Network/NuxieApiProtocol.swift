@@ -140,6 +140,21 @@ extension TestStoreGranting {
     }
 }
 
+/// `POST /nux`: one request of a Nux Experience's session, answered by the
+/// person's object behind ingest.
+protocol NuxRequesting: AnyObject, Sendable {
+    /// Post `body` and give back the reply as it arrived, whatever its
+    /// status; throws only when no reply arrived.
+    func nux(_ body: NuxRequestBody) async throws -> NuxHTTPReply
+}
+
+extension NuxRequesting {
+    func nux(_ body: NuxRequestBody) async throws -> NuxHTTPReply {
+        _ = body
+        throw NuxieNetworkError.invalidResponse
+    }
+}
+
 /// Composition-root convenience. Feature modules depend on the narrower
 /// capability they use, while the concrete client implements every port.
 protocol NuxieApiProtocol:
@@ -150,5 +165,6 @@ protocol NuxieApiProtocol:
     PurchaseBackedFeatureUsing,
     IntroEligibilityTokenRequesting,
     TestStoreGranting,
-    JourneyResponseSaveTransport
+    JourneyResponseSaveTransport,
+    NuxRequesting
 {}

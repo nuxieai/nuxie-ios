@@ -1,0 +1,31 @@
+{
+  "note": "What a phone posts to the server and what the server answers, as the bytes the device and the server share (nux-conversation's form). The .bin files are copied from the parent's apps/nuxie-person-authority/tests/fixtures (see its README.md): bodies a phone made playing phone-starts, which the person authority's Workers test sends. vectors.json holds the server's answers pinned by the parent's nux-conversation tests. Copy again from the parent at a newer commit when the form's version moves.",
+  "parentCommit": "e75d8de2d1edc82cd03385a64cf5ac4983445ff7",
+  "files": {
+    "phone-starts.ask-if-current.bin": {
+      "from": "apps/nuxie-person-authority/tests/fixtures/phone-starts.ask-if-current.bin",
+      "parentBlob": "67d9bdb76cdad6fde8a4c15224960360d43cd648",
+      "sha256": "8568853f27ae4a6037a233d64a8d1d2799e52cae855a84e43521d1fc29bb9d2b",
+      "sizeBytes": 8,
+      "holds": "an ask with no copy"
+    },
+    "phone-starts.report-1.bin": {
+      "from": "apps/nuxie-person-authority/tests/fixtures/phone-starts.report-1.bin",
+      "parentBlob": "9b5299bfd1957a571daeaf4d677bed5a0b6ca309",
+      "sha256": "b1aea8b41007be5ffb565709eff92d1a0084315d79fc3928c63488cd7921dd3d",
+      "sizeBytes": 22,
+      "holds": "item 1: the app's word as it reaches the server, she is here and nothing is in the way"
+    },
+    "phone-starts.report-8.bin": {
+      "from": "apps/nuxie-person-authority/tests/fixtures/phone-starts.report-8.bin",
+      "parentBlob": "90688367357f7229d5136639e3604195b33cd5cc",
+      "sha256": "1cdd52f38363387e864a2c5f95ab47168f13adae2284dcb330e0711935efbfaa",
+      "sizeBytes": 22,
+      "holds": "item 8: the app's word that it is open and she is here, as it opens"
+    },
+    "vectors.json": {
+      "from": "tools/nuxie-editor/crates/nux-conversation/tests/bytes.rs",
+      "parentBlob": "3d0ff040e7e10a5af1bedde8ff614465c43747c9"
+    }
+  }
+}
