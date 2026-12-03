@@ -106,6 +106,59 @@ final class NuxSDKPathTests: XCTestCase {
         XCTAssertEqual(arrivingOpened()?.person, arriving)
         window.isHidden = true
     }
+
+    /// A track is routed as `Nuxie.track` is, the Nux runner's starts
+    /// included, and nothing on the device stops an Experience from
+    /// hearing its own track (UNIV-7779). `bytes/tracks-its-start` starts
+    /// on `opened` and its close tracks `opened`: the host is offered that
+    /// event, for her, at the close's moment, with no event from the app.
+    /// Whether it starts the Experience again is the host's rule for any
+    /// event, the app's own included: an offer that comes while the
+    /// record's page is still going down starts nothing; one that comes
+    /// once it is over starts it.
+    func testAnExperiencesOwnTrackOfItsStartEventIsOfferedToTheHost() async throws {
+        let presenting = UIViewController()
+        let window = try sceneWindow(presenting)
+        let host = Hearing(NuxHost(presentingFrom: { presenting }))
+
+        try NuxFolderNetwork.serve(["tracks-its-start"],
+                                   under: bytesFolder("tracks-its-start").deletingLastPathComponent())
+        let sessions = URLSessionConfiguration.ephemeral
+        sessions.protocolClasses = [NuxFolderNetwork.self]
+        let configuration = NuxieConfiguration(apiKey: "nux-sdk-path")
+        configuration.environment = .development
+        configuration.testingOverrides.apiEndpoint = NuxFolderNetwork.apiEndpoint
+        configuration.testingOverrides.urlSession = URLSession(configuration: sessions)
+        configuration.testingOverrides.customStoragePath = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nux-sdk-path/\(UUID().uuidString)", isDirectory: true)
+        configuration.nuxExperiences = host
+        try NuxieSDK.shared.setup(with: configuration)
+        addTeardownBlock { await NuxieSDK.shared.shutdown() }
+
+        let deadline = Date().addingTimeInterval(20)
+        while presenting.presentedViewController == nil, Date() < deadline {
+            NuxieSDK.shared.trigger("opened")
+            try await Task.sleep(nanoseconds: 500_000_000)
+        }
+        try await waitUntil("the note is up") {
+            guard let sheet = presenting.presentedViewController as? NuxieMachineSegmentController else { return false }
+            return !sheet.isBeingPresented && sheet.transitionCoordinator == nil && !sheet.modalReasons.contains(.loading)
+        }
+        // A track's moment is whole milliseconds.
+        let closing = Date().addingTimeInterval(-0.001)
+        let sheet = try XCTUnwrap(presenting.presentedViewController?.presentationController)
+        sheet.delegate?.presentationControllerDidAttemptToDismiss?(sheet)
+
+        let tracked = { host.offers.first { $0.name == "opened" && $0.at >= closing } }
+        let triggered = host.offers.first { $0.name == "opened" }?.person
+        try await waitUntil("its own track reaches the host") { tracked() != nil }
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertNotNil(triggered)
+        XCTAssertEqual(tracked()?.person, triggered, "the track was offered for someone else")
+        XCTAssertEqual(host.offers.filter { $0.name == "opened" && $0.at >= closing }.count, 1,
+                       "the track was offered other than once")
+        window.isHidden = true
+    }
 }
 
 /// The SDK's Nux runner, here the host, and what the SDK handed it.

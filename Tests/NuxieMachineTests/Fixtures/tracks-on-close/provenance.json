@@ -1,0 +1,24 @@
+{
+  "note": "An Experience for the host's track checks: the client starts on opened and presents note as a sheet, whose swipe presses its close, showing \"A note that tracks its close\"; Close tracks note_closed with {\"plan\":\"monthly\"} and ends the Experience. Written for this suite and checked with nux check at nuxieDevCommit, where the program compiled and its two tests passed. bytes/tracks-on-close is this folder's nux build output. main.test.nux holds the folder's tests and is copied for provenance only.",
+  "plan": {
+    "root": "main",
+    "app": "app",
+    "experience": "tracks-on-close",
+    "version": 1
+  },
+  "nuxieDevCommit": "0b90b4e549c7d7bd80f06ba06ec14dc757974e8b",
+  "files": {
+    "main.nux": {
+      "sha256": "035a135636b80383f4aceae3ef3f58f6c2f4ed0e54b747dbc5263ad928ab7ff2",
+      "sizeBytes": 423
+    },
+    "main.test.nux": {
+      "sha256": "41dcb2b7d1d90ab1ac4dc39f02e57a9252c65307ebb0a6d8f3e401eafa72232d",
+      "sizeBytes": 250
+    },
+    "note.nux": {
+      "sha256": "1ee44376ed328163423b5629ea612298131de23499790bc517e16c977dea61ba",
+      "sizeBytes": 305
+    }
+  }
+}
