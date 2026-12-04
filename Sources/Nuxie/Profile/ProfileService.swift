@@ -207,6 +207,9 @@ internal actor ProfileService: ProfileServiceProtocol {
     private let localeProvider: LocaleIdentifierProviding
     /// The app's Nux Experience runner, when it set one.
     private let nuxExperiences: (any NuxExperienceRunner)?
+    /// This install's own id for Nux, named in each profile request that
+    /// carries the runner's asks.
+    private let nuxInstall: UUID?
     /// The last call handed the Nux runner ([`tellNux(_:)`]).
     private var nuxTold: Task<Void, Never>?
 
@@ -217,6 +220,7 @@ internal actor ProfileService: ProfileServiceProtocol {
         journeyProfiles: JourneyProfileCatalog,
         journeyRuntime: (any JourneyProfileConsuming)? = nil,
         nuxExperiences: (any NuxExperienceRunner)? = nil,
+        nuxInstall: UUID? = nil,
         dateProvider: DateProviderProtocol,
         localeProvider: LocaleIdentifierProviding,
         storageScope: ProfileStorageScope,
@@ -228,6 +232,7 @@ internal actor ProfileService: ProfileServiceProtocol {
         self.journeyProfiles = journeyProfiles
         self.journeys = journeyRuntime
         self.nuxExperiences = nuxExperiences
+        self.nuxInstall = nuxInstall
         self.dateProvider = dateProvider
         self.localeProvider = localeProvider
 
@@ -302,6 +307,7 @@ internal actor ProfileService: ProfileServiceProtocol {
         journeyProfiles: JourneyProfileCatalog,
         journeyRuntime: (any JourneyProfileConsuming)? = nil,
         nuxExperiences: (any NuxExperienceRunner)? = nil,
+        nuxInstall: UUID? = nil,
         dateProvider: DateProviderProtocol,
         localeProvider: LocaleIdentifierProviding
     ) {
@@ -313,6 +319,7 @@ internal actor ProfileService: ProfileServiceProtocol {
         self.journeyProfiles = journeyProfiles
         self.journeys = journeyRuntime
         self.nuxExperiences = nuxExperiences
+        self.nuxInstall = nuxInstall
         self.dateProvider = dateProvider
         self.localeProvider = localeProvider
         initialDiskLoadNeeded = true
@@ -394,11 +401,28 @@ internal actor ProfileService: ProfileServiceProtocol {
             && cachedProfile?.locale == admission.locale
             ? cachedProfile
             : nil
-        let result = try await api.fetchProfile(
-            for: distinctId,
-            locale: admission.locale,
-            revalidating: previous?.validator
-        )
+        let asks = await nuxProfileAsks(admission: admission)
+        var result: ProfileFetchResult
+        do {
+            result = try await api.fetchProfile(
+                for: distinctId,
+                locale: admission.locale,
+                revalidating: previous?.validator,
+                nux: asks.flatMap(nuxRequest)
+            )
+        } catch {
+            await nuxProfileAnswered([], to: asks)
+            throw error
+        }
+        // Her Nux answers go to the runner, read off the reply so the
+        // profile kept in memory and on disk never holds one. A 304 carries
+        // none, and neither does a reply to an admission since superseded.
+        var answers: [NuxProfileAnswer] = []
+        if case .modified(var response, let validator) = result {
+            answers = response.takeNuxAnswers()
+            result = .modified(response, validator: validator)
+        }
+        await nuxProfileAnswered(isCurrent(admission) ? answers : [], to: asks)
         guard isCurrent(admission) else {
             throw ProfileRefreshCancellationError()
         }
@@ -535,6 +559,29 @@ internal actor ProfileService: ProfileServiceProtocol {
         )
         await handNuxExperiences(item, admission: admission)
         return true
+    }
+
+    /// What the Nux runner sends with a fetch for `admission`'s person, when
+    /// the app set a runner and the admission is for the person on the
+    /// device.
+    private func nuxProfileAsks(admission: Admission) async -> NuxProfileAsks? {
+        guard let nuxExperiences, nuxInstall != nil, let person = admission.person else { return nil }
+        return await nuxExperiences.profileAsks(for: person)
+    }
+
+    /// The request's Nux fields for `asks`: this install's id, as `POST /nux`
+    /// names it, whether the app is open, and each copy.
+    private func nuxRequest(_ asks: NuxProfileAsks) -> ProfileRequest.Nux? {
+        guard let nuxInstall else { return nil }
+        return ProfileRequest.Nux(installId: NuxInstall.wire(nuxInstall), open: asks.open,
+                                  copies: asks.copies.map(ProfileRequest.Nux.Copy.init))
+    }
+
+    /// Settle `asks` with the answers its reply carried, in turn with
+    /// everything else the runner is handed.
+    private func nuxProfileAnswered(_ answers: [NuxProfileAnswer], to asks: NuxProfileAsks?) async {
+        guard let asks else { return }
+        await tellNux { await $0.profileAnswered(answers, to: asks) }
     }
 
     /// Hand the Nux runner the Experiences `item` lists, as each fetch that

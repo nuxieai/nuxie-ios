@@ -160,7 +160,7 @@ struct NuxieNuxTransport: NuxTransport {
             LogInfo("Nux: \(request.kind.rawValue) for \(request.experienceId) not sent: its person is no longer here")
             return .refused("nux.person_gone")
         }
-        let body = NuxRequestBody(distinctId: distinctId, installId: installId.uuidString, request: request)
+        let body = NuxRequestBody(distinctId: distinctId, installId: NuxInstall.wire(installId), request: request)
         let reply = NuxReply(await Result { try await api.nux(body) })
         if case .answer = reply { return reply }
         LogInfo("Nux: \(request.kind.rawValue) for \(request.experienceId): \(String(describing: reply))")

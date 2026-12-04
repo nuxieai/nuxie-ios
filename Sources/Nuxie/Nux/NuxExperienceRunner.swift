@@ -54,6 +54,22 @@ package protocol NuxExperienceRunner: AnyObject, Sendable {
     /// given, so a later setup begins it afresh. The files it stored stay.
     /// Called once nothing else calls the runner.
     func end() async
+    /// What a profile request for `person` sends for her Nux Experiences
+    /// (`POST /profile`'s `installId`, `open` and `nuxCopies`), said just
+    /// before the request goes. None when the runner has nothing to say for
+    /// her: the request carries no Nux field. Every asks the runner gives is
+    /// settled later by exactly one
+    /// [`profileAnswered(_:to:)`](NuxExperienceRunner/profileAnswered(_:to:)).
+    func profileAsks(for person: UInt64) async -> NuxProfileAsks?
+    /// The answers the reply to `asks` carried, read from a reply heard from
+    /// the network in this process: none for a 304, a failure or a reply
+    /// with none. Never kept past this process.
+    func profileAnswered(_ answers: [NuxProfileAnswer], to asks: NuxProfileAsks) async
+}
+
+extension NuxExperienceRunner {
+    package func profileAsks(for person: UInt64) async -> NuxProfileAsks? { nil }
+    package func profileAnswered(_ answers: [NuxProfileAnswer], to asks: NuxProfileAsks) async {}
 }
 
 /// Why the profile that listed the Nux Experiences went.

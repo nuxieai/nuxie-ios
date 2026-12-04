@@ -87,6 +87,9 @@ final class NuxieCore: @unchecked Sendable {
   let systemEvents: SystemEventSink
   let presentationTrace: ExperiencePresentationTraceRecording
   let journeyPresentationTrace: JourneyPresentationTraceCoordinator
+  /// This install's own id for Nux ([`NuxInstall`]), read once as the SDK
+  /// sets up when the app set a Nux runner, and none otherwise.
+  let nuxInstall: UUID?
 
   init(
     configuration: NuxieSetupConfiguration,
@@ -98,6 +101,9 @@ final class NuxieCore: @unchecked Sendable {
     self.runtimeSettings = runtimeSettings
 
     let internalConfiguration = configuration.internalConfiguration
+    let nuxInstall = configuration.nuxExperiences == nil
+      ? nil
+      : NuxInstall.id(in: NuxInstall.directory(storagePath: internalConfiguration.customStoragePath))
     let dateProvider = overrides.dateProvider ?? SystemDateProvider()
     let sleepProvider = overrides.sleepProvider ?? SystemSleepProvider()
     let presentationTrace = overrides.presentationTrace
@@ -269,6 +275,7 @@ final class NuxieCore: @unchecked Sendable {
       journeyProfiles: journeyProfiles,
       journeyRuntime: journeys,
       nuxExperiences: configuration.nuxExperiences,
+      nuxInstall: nuxInstall,
       dateProvider: dateProvider,
       localeProvider: localeProvider,
       storageScope: profileStorageScope,
@@ -429,6 +436,7 @@ final class NuxieCore: @unchecked Sendable {
     self.journeyProfiles = journeyProfiles
     self.journeys = journeys
     self.profile = profile
+    self.nuxInstall = nuxInstall
     self.featureInfo = featureInfo
     self.featureUseCommands = featureUseCommands
     self.features = features

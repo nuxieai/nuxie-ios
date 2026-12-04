@@ -43,12 +43,19 @@ struct ProfileDeliveryAuthority: Codable, Equatable, Sendable {
 struct ProfileResponse: Codable, Sendable {
     /// The sole SDK delivery contract. The network endpoint returns this body
     /// directly; the wrapper exists only for the SDK cache protocol.
-    let planeProfile: JourneyPlaneProfile
+    private(set) var planeProfile: JourneyPlaneProfile
     /// Process-local generation of the network request that admitted this profile.
     var requestRevision: UInt64? = nil
 
     init(planeProfile: JourneyPlaneProfile) {
         self.planeProfile = planeProfile
+    }
+
+    /// The Nux answers the reply carried, taken off it, so a profile kept
+    /// in memory or on disk never holds one.
+    mutating func takeNuxAnswers() -> [NuxProfileAnswer] {
+        defer { planeProfile.nuxAnswers = [] }
+        return planeProfile.nuxAnswers
     }
 
     init(from decoder: Decoder) throws {
