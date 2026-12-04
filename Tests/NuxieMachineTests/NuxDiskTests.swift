@@ -104,13 +104,36 @@ final class NuxDiskTests: XCTestCase {
         try Data().write(to: directory)
         let disk = NuxDisk(directory: directory)
         XCTAssertThrowsError(try disk.write(Data([1]), as: kept("exp_1", "aa")))
-        let fence = NuxDiskFence()
-        XCTAssertTrue(fence.write(Data([1]), to: disk, as: kept("exp_1", "aa")), "new bytes are a step")
-        XCTAssertFalse(fence.write(Data([1]), to: disk, as: kept("exp_1", "aa")),
-                       "the same bytes again are not, though their write failed")
-        XCTAssertTrue(fence.write(Data([2]), to: disk, as: kept("exp_1", "aa")), "other bytes are")
+        let fence = NuxDiskFence(views: "va")
+        let first = fence.write(Data([1]), to: disk, as: kept("exp_1", "aa"))
+        XCTAssertTrue(first.changed, "new bytes are a step")
+        XCTAssertFalse(first.held, "a write that failed holds nothing")
+        let again = fence.write(Data([1]), to: disk, as: kept("exp_1", "aa"))
+        XCTAssertFalse(again.changed, "the same bytes again are not, though their write failed")
+        XCTAssertFalse(again.held)
+        XCTAssertTrue(fence.write(Data([2]), to: disk, as: kept("exp_1", "aa")).changed, "other bytes are")
         fence.close()
-        XCTAssertFalse(fence.write(Data([3]), to: disk, as: kept("exp_1", "aa")), "nothing after the fence closes")
+        XCTAssertFalse(fence.write(Data([3]), to: disk, as: kept("exp_1", "aa")).changed,
+                       "nothing after the fence closes")
+    }
+
+    /// The fence says what a disk is kept for beside it before its first
+    /// write, so a prune can read the disk's tracks before it goes
+    /// ([`NuxDisk.leaving(_:person:)`]); and says the disk holds the bytes,
+    /// for the same bytes again too, so a device hands their tracks again
+    /// after a capture that failed.
+    func testTheFenceDescribesTheDiskBeforeItsFirstWriteAndSaysItHoldsTheBytes() throws {
+        let disk = NuxDisk(directory: directory)
+        let fence = NuxDiskFence(views: "va")
+        let first = fence.write(Data([1]), to: disk, as: kept("exp_1", "aa"))
+        XCTAssertTrue(first.changed)
+        XCTAssertTrue(first.held)
+        XCTAssertEqual(disk.leaving([], person: her).map(\.about),
+                       [NuxDisk.About(experience: "exp_1", plan: "aa", views: "va")])
+        XCTAssertEqual(disk.leaving([], person: her).map(\.bytes), [Data([1])])
+        let again = fence.write(Data([1]), to: disk, as: kept("exp_1", "aa"))
+        XCTAssertFalse(again.changed, "the same bytes are not a step")
+        XCTAssertTrue(again.held, "the disk still holds them")
     }
 }
 #endif

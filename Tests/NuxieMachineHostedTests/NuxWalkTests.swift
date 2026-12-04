@@ -1,4 +1,5 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
+import CryptoKit
 import Foundation
 import Nuxie
 import NuxieMachine
@@ -50,25 +51,29 @@ final class NuxWalkTests: XCTestCase {
 
     private var files: NuxFiles { NuxFiles(directory: directory.appendingPathComponent("files"), session: .shared) }
 
-    /// A host over `two-starts-first` that reaches `server`, begun and
-    /// listed for her; and the view controller it presents from.
+    /// A host over `folder`, by default `two-starts-first`, that reaches
+    /// `server` and queues tracks with `tracks`, begun and listed for her;
+    /// and the view controller it presents from.
     private func begun(_ server: FakeServer, presenting: UIViewController = UIViewController(),
-                       askWait: TimeInterval = NuxHost.launchAskWait) async throws
+                       askWait: TimeInterval = NuxHost.launchAskWait, folder: String = "two-starts-first",
+                       tracks: any NuxTrackService = NoTracks()) async throws
         -> (NuxHost, UIViewController) {
         window = try sceneWindow(presenting)
         let host = NuxHost(presentingFrom: { presenting }, askWait: askWait)
         await host.begin(NuxExperienceServices(directory: directory, files: files, store: NoStore(), install: UUID(),
-                                               tracks: NoTracks(), transport: server))
+                                               tracks: tracks, transport: server))
         host.personIs(her)
-        let bytes = try bytesFolder("two-starts-first").deletingLastPathComponent()
-        let publications = try NuxFixture.publications(["two-starts-first"], under: bytes)
+        let bytes = try bytesFolder(folder).deletingLastPathComponent()
+        let publications = try NuxFixture.publications([folder], under: bytes)
+        publication = try XCTUnwrap(publications.first)
         experience = try XCTUnwrap(publications.first).experienceId
         await host.profile(publications, assetBase: bytes, person: her, admission: 1)
         return (host, presenting)
     }
 
-    /// The Experience the host lists, once begun.
+    /// The Experience the host lists, once begun, and its publication.
     private var experience = ""
+    private var publication: NuxPublication?
 
     /// The event that starts a record of the Experience.
     private func opened() -> NuxEvent {
@@ -485,6 +490,82 @@ final class NuxWalkTests: XCTestCase {
         XCTAssertEqual(back.first?.kind, .askIfCurrent, "\(back.map(\.kind))")
         XCTAssertTrue(back.allSatisfy(\.open))
         await host.end()
+    }
+
+    /// The server's answer to a report takes the tracks the report carried
+    /// out of what the device keeps (`nux_machine.h`: a track is listed
+    /// until the server takes the report that carries it), and a track no
+    /// disk holds is never handed again. So the device hands the answer in
+    /// only once each track is captured. `bytes/tracks-on-close` tracks
+    /// `note_closed` as its note closes. While the track's capture fails,
+    /// a report posted after the close is answered and the disk still holds
+    /// the track. Once a capture holds, her leaving posts the report again,
+    /// its answer is handed in, and the track leaves the disk, captured
+    /// once.
+    func testAnAnswerThatTakesATrackIsHandedInOnlyOnceTheTrackIsCaptured() async throws {
+        let server = FakeServer()
+        let tracks = SwitchingTracks()
+        let (host, presenting) = try await begun(server, folder: "tracks-on-close", tracks: tracks)
+        await host.offer(opened())
+        try await sheetUp(presenting)
+        let before = await server.heard.count
+        try await swipeClosed(presenting)
+        try await waitFor("the track's capture was tried") { tracks.tried > 0 }
+        // The server answers each report at once: by now the close's step
+        // has been said, posted and answered.
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        let posted = await server.heard.dropFirst(before).filter { $0.kind == .report }
+        XCTAssertFalse(posted.isEmpty, "nothing was posted after the close")
+        XCTAssertEqual(try tracksKept().map(\.name), ["note_closed"],
+                       "the answer took a track whose capture had failed out of the disk")
+        XCTAssertEqual(tracks.captured, [])
+
+        tracks.capturesFromNow()
+        let left = await server.heard.count
+        host.presence(here: false)
+        try await waitFor("leaving posts the report again") {
+            await server.heard.dropFirst(left).contains { $0.kind == .report }
+        }
+        try await waitFor("the answer is handed in once the track is captured") {
+            (try? self.tracksKept().isEmpty) == true
+        }
+        XCTAssertEqual(tracks.captured.map(\.name), ["note_closed"])
+        await host.end()
+    }
+
+    /// The tracks the disk of the listed publication holds for her, read
+    /// back by a session of its own plan and views.
+    private func tracksKept() throws -> [NuxieMachineTrack] {
+        let publication = try XCTUnwrap(publication)
+        let folder = try bytesFolder(String(publication.plan.key.prefix { $0 != "/" }))
+        let session = try NuxieMachineSession(plan: Data(contentsOf: folder.appendingPathComponent("plan.bin")),
+                                              views: Data(contentsOf: folder.appendingPathComponent("views.bin")))
+        let id = SHA256.hash(data: Data(publication.experienceId.utf8)).map { String(format: "%02x", $0) }.joined()
+        let disk = directory.appendingPathComponent("disk").appendingPathComponent("\(her)-\(id)-\(publication.plan.sha256)")
+        try session.restore(Data(contentsOf: disk))
+        return try session.tracks()
+    }
+}
+
+/// A track service whose captures fail until [`capturesFromNow()`], then
+/// hold; it keeps each track it captured, in order.
+private final class SwitchingTracks: NuxTrackService, @unchecked Sendable {
+    private let lock = NSLock()
+    private var captures = false
+    private var tries = 0
+    private var kept: [NuxTrack] = []
+
+    var tried: Int { lock.withLock { tries } }
+    var captured: [NuxTrack] { lock.withLock { kept } }
+
+    func capturesFromNow() { lock.withLock { captures = true } }
+
+    func capture(_ track: NuxTrack) async -> Bool {
+        lock.withLock {
+            tries += 1
+            if captures { kept.append(track) }
+            return captures
+        }
     }
 }
 
