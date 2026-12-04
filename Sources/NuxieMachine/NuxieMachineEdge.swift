@@ -1040,7 +1040,9 @@ package actor NuxieMachineEdge {
     /// stopped or closed, the call is still made, since the device's talk
     /// with the server outlives the record, and the disk written, but its
     /// rows go to no one. A refusal is thrown to the caller and stops
-    /// nothing here.
+    /// nothing here, but for a call that ended the session: its rows, which
+    /// end in its fault, are applied as any delivery's fault is, so the
+    /// record ends in it, and the refusal is thrown too.
     package func server<Value: Sendable>(
         now: Int64, _ body: @Sendable (NuxieMachineSession) throws -> (Value, [NuxieMachineRow])
     ) async throws -> Value {
@@ -1061,6 +1063,9 @@ package actor NuxieMachineEdge {
                     await apply(rows, now: now, &delivery)
                 } catch {
                     outcome = .failure(error)
+                    if case NuxieMachineError.faulted = error {
+                        await refused(error, doing: "the device's call", now: now, &delivery)
+                    }
                 }
             }
             return try outcome.get()

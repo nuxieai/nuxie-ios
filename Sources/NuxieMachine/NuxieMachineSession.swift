@@ -37,6 +37,15 @@ package final class NuxieMachineSession: @unchecked Sendable {
     /// What the last start did not deliver of the event's values, a line for
     /// each, for the log; empty when it delivered them all.
     package private(set) var dropped = ""
+    /// What the session was last told of the world, by whoever held it:
+    /// read from any thread, by the tests of the device's walks.
+    private let toldLock = NSLock()
+    private var toldNow = NuxieMachineTold()
+
+    /// What the session was last told, and took, of where the person is,
+    /// the connection and whether the screen is clear: none of each until
+    /// told. For tests of the hosts that tell it.
+    package var told: NuxieMachineTold { toldLock.withLock { toldNow } }
 
     /// A session the caller opened through the C interface, which this one
     /// owns from now on and frees once.
@@ -398,20 +407,26 @@ package final class NuxieMachineSession: @unchecked Sendable {
     /// are every step's, in order. With no record open the session keeps the
     /// value for the next start.
     package func presence(here: Bool, now: Int64) throws -> [NuxieMachineRow] {
-        try delivered(nux_machine_presence(handle, here, now))
+        let rows = try delivered(nux_machine_presence(handle, here, now))
+        toldLock.withLock { toldNow.here = here }
+        return rows
     }
 
     /// Whether nothing else is in the way on the device, at `now`
     /// (`nux_machine_clear`): false while another Experience's page is
     /// showing. With no record open the session keeps it for the next start.
     package func clear(_ clear: Bool, now: Int64) throws -> [NuxieMachineRow] {
-        try delivered(nux_machine_clear(handle, clear, now))
+        let rows = try delivered(nux_machine_clear(handle, clear, now))
+        toldLock.withLock { toldNow.clear = clear }
+        return rows
     }
 
     /// Whether the device has a connection, at `now` (`nux_machine_online`).
     /// Say it before the first start and whenever it changes.
     package func online(_ online: Bool, now: Int64) throws -> [NuxieMachineRow] {
-        try delivered(nux_machine_online(handle, online, now))
+        let rows = try delivered(nux_machine_online(handle, online, now))
+        toldLock.withLock { toldNow.online = online }
+        return rows
     }
 
     /// The person's clock is now `clock`, at `now` (`nux_machine_clock`):
@@ -1542,6 +1557,20 @@ package struct NuxieMachineScreenPlace: Equatable, Sendable {
             inset_left: left,
             width: width,
             height: height)
+    }
+}
+
+/// What a session was last told, and took, of where the person is, the
+/// connection and whether the screen is clear ([`NuxieMachineSession.told`]).
+package struct NuxieMachineTold: Equatable, Sendable {
+    package var here: Bool?
+    package var online: Bool?
+    package var clear: Bool?
+
+    package init(here: Bool? = nil, online: Bool? = nil, clear: Bool? = nil) {
+        self.here = here
+        self.online = online
+        self.clear = clear
     }
 }
 

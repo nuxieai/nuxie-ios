@@ -665,23 +665,19 @@ package final class NuxHost: NuxExperienceRunner {
         }
         record.start = Task { [weak self] in
             // The session is the device's: an edge of a record before this
-            // one gives it back as it closes.
+            // one gives it back as it closes, and the device tells it what
+            // is true now, so the record runs on what the phone knows.
             await device.free()
             // She is away: the presenter is told before its start, as the
-            // session was. She is here: a session last told she was away
-            // (a foreground walk still waits on its ask) is told she is
-            // here first, so the record runs on what the phone knows.
-            if away {
-                await presenter.presence(here: false)
-            } else {
-                await device.hereBeforeStart()
-            }
+            // session was.
+            if away { await presenter.presence(here: false) }
             await presenter.start(beginning) { onReport in
-                let keep = device.keepDisk()
-                let edge = NuxieMachineEdge(session: device.session, store: store, bytes: bytes,
+                let edge = device.lend(to: presenter) { session in
+                    let keep = device.keepDisk()
+                    return NuxieMachineEdge(session: session, store: store, bytes: bytes,
                                             keepDisk: { keep($0); return true }, tracked: tracked,
                                             onReport: onReport)
-                device.lend(edge, to: presenter)
+                }
                 return (edge, try NuxieMachineSession(plan: opened.plan, views: opened.views))
             }
             record.startReturned = true
@@ -996,14 +992,27 @@ package final class NuxHost: NuxExperienceRunner {
     }
 
     /// The connection changed: tell every record, and once it is back,
-    /// fetch again each plan and views that could not be fetched.
-    private func connectionChanged(_ now: Bool) {
+    /// fetch again each plan and views that could not be fetched. The path
+    /// monitor calls it, while one watches; so may a test, in its place.
+    package func connectionChanged(_ now: Bool) {
         guard monitor != nil, online != now else { return }
         online = now
         tellEach(.online(now))
         guard now, let services else { return }
         for device in devices.values { device.reconnected() }
         for experience in openListings where experience.unfetched { refetch(experience, services: services) }
+    }
+
+    /// For tests: what the session of the device of `experience`, for the
+    /// person on the device, was last told of where she is and the world.
+    package func told(_ experience: String) -> NuxieMachineTold? {
+        devices.first { $0.key.experience == experience }?.value.told
+    }
+
+    /// For tests: end the session of the device of `experience` as a host's
+    /// own fault ends it, on the record that runs on it.
+    package func fault(_ experience: String) async {
+        await devices.first { $0.key.experience == experience }?.value.fault()
     }
 
     /// Whether the device has a connection, as the path last said, or as it
