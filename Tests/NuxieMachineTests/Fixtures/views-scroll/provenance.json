@@ -1,12 +1,12 @@
 {
-  "note": "A paywall whose page is a `scroll` taller than the phone, for the Nux machine suite: a component shown as a cover, drawn from its .nux source alone. The four .nux files are copied from the views-scroll fixture folder of the parent's .nux compiler crate, each named here by its git blob id at parentCommit. The plan is the three program files; main.test.nux holds the folder's tests and is copied for provenance only, never handed to the session or compiled on the device. The plan's views are compiled on the device; nothing else is published.",
+  "note": "A paywall whose page is a `scroll` taller than the phone, for the Nux machine suite: a component shown as a cover, drawn from its .nux source alone. The four .nux files are copied from the views-scroll fixture folder of the parent's .nux compiler crate, each named here by its git blob id at parentCommit. The plan is the three program files; main.test.nux holds the folder's tests and is copied for provenance only, never handed to the session or compiled on the device. The plan's views are compiled on the device; nothing else is published. The files write their look values in quotes, as the compiler takes them since UNIV-7611: each is byte for byte its copy at parentCommit, where the parent quoted the look values of every .nux file, and the .nux compiler at 480de8e205e makes exactly these edits to the earlier copies.",
   "plan": {
     "root": "main",
     "app": "app",
     "experience": "quietly",
     "version": 1
   },
-  "parentCommit": "e75d8de2d1edc82cd03385a64cf5ac4983445ff7",
+  "parentCommit": "b311e7ad0996005226ce20a2964ab958cfb6dc62",
   "files": {
     "main.nux": {
       "sha256": "c6dd51fe15a73289f601626587bb8f93c353d505f5530a378245b242841bd0f9",
@@ -19,14 +19,14 @@
       "parentBlob": "db15488205f0d164f0e74c616c501f5a95239289"
     },
     "paywall.nux": {
-      "sha256": "5fcd0d2cfcdcf38910e4522e3a5f5cf4feea7e579c0051a4e352d611c83676fb",
-      "sizeBytes": 2741,
-      "parentBlob": "a499eb167b0cc2056bbe6dca5fe6ab7dbc14bbb6"
+      "sha256": "bb49f6c2c997921c2abcf4dbbee97fd74e76b93ca42a8ce9a75a026f47ca0efe",
+      "sizeBytes": 2815,
+      "parentBlob": "fa904b1c2712b2ee987148062ea40f4a4aa5bea2"
     },
     "plan-card.nux": {
-      "sha256": "fbf89160c96b30c91b78972c7a53fbed31871106c1af5f7fdace592c278c129b",
-      "sizeBytes": 720,
-      "parentBlob": "4120b2f39168df22dabcff28f2bf04aa2bbd34ce"
+      "sha256": "d2f906334698af2d50a3c6e147573997bb7dc2a9e620deedfdb713ab9e5c97b0",
+      "sizeBytes": 744,
+      "parentBlob": "99daaf686ffca25bdae1022bc086bd6bc3645394"
     }
   }
 }

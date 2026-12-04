@@ -742,7 +742,7 @@ enum NuxieMachineScrollSheetFixture {
 
     static let coverRoute = "close=close)  presentation=\"cover\"\n"
     static let sheetRoute = "close=close)  presentation=\"sheet\" swipe=\"close\"\n"
-    static let page = "    scroll width=100% height=100% background-color=night id=\"page\""
+    static let page = "    scroll width=\"100%\" height=\"100%\" background-color=\"night\" id=\"page\""
 
     static func load(from bundle: Bundle) throws -> NuxieMachinePlanSource {
         func text(_ name: String) throws -> String {
@@ -763,17 +763,17 @@ enum NuxieMachineScrollSheetFixture {
             lines[index] = "    " + lines[index]
         }
         lines.insert(contentsOf: [
-            "      button height=52 padding=\"0 24\" right=24 bottom=48 border-radius=26 background-color=panel"
-                + " border-width=1 border-color=edge align-items=center justify-content=center press=restore"
+            "      button height=52 padding=\"0 24\" right=24 bottom=48 border-radius=26 background-color=\"panel\""
+                + " border-width=1 border-color=\"edge\" align-items=\"center\" justify-content=\"center\" press=restore"
                 + " id=\"floating\"",
             "        text \"Restore\" class=RemindLabel",
         ], at: last + 1)
         lines.replaceSubrange(at...at, with: [
-            "    stack width=100% height=100% background-color=night id=\"layers\"",
-            "      column width=100% height=100% id=\"frame\"",
-            "        column height=120 padding=\"0 24\" justify-content=center id=\"header\"",
-            "          text \"Quietly\" color=ink font-size=1.25rem font-weight=700 id=\"heading\"",
-            "        scroll width=100% flex=1 id=\"page\"",
+            "    stack width=\"100%\" height=\"100%\" background-color=\"night\" id=\"layers\"",
+            "      column width=\"100%\" height=\"100%\" id=\"frame\"",
+            "        column height=120 padding=\"0 24\" justify-content=\"center\" id=\"header\"",
+            "          text \"Quietly\" color=\"ink\" font-size=\"1.25rem\" font-weight=700 id=\"heading\"",
+            "        scroll width=\"100%\" flex=1 id=\"page\"",
         ])
         return NuxieMachinePlanSource(
             files: [NuxieMachineSourceFile(path: "main.nux", text: main.replacingOccurrences(of: coverRoute,

@@ -1,8 +1,8 @@
 theme
-  night = light-dark(#f6f8f7, #0d1214)
-  ink = light-dark(#16211d, #eef3f1)
-  quiet = light-dark(#5f6c68, #8a9794)
-  rose = light-dark(#d43d51, #ff6b7d)
+  night = "light-dark(#f6f8f7, #0d1214)"
+  ink = "light-dark(#16211d, #eef3f1)"
+  quiet = "light-dark(#5f6c68, #8a9794)"
+  rose = "light-dark(#d43d51, #ff6b7d)"
 
 style Bar
   flex-direction="row" align-items="center" justify-content="space-between"

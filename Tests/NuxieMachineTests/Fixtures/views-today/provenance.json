@@ -1,5 +1,5 @@
 {
-  "note": "Today's picture: a page presented as a sheet whose swipe closes it, with a day line, a close symbol, a picture shown with fit=\"cover\", a title in the folder's font, a credit, and a heart symbol whose tap likes the picture and takes the like back. The event opened opens it. The SDK's own fixture, written for this suite, not copied from nuxie-dev; its program files and tests were checked with nux check at nuxieDevCommit. The plan is the two program files, handed in with the rows of the picture and the font and the two drawings under symbols/; main.test.nux holds the folder's tests and is kept for provenance only, never handed to the session or compiled on the device. assets/hills.png is drawn by draw-hills.py; assets/brand.ttf is the same file as views-font's, with its license beside it.",
+  "note": "Today's picture: a page presented as a sheet whose swipe closes it, with a day line, a close symbol, a picture shown with fit=\"cover\", a title in the folder's font, a credit, and a heart symbol whose tap likes the picture and takes the like back. The event opened opens it. The SDK's own fixture, written for this suite, not copied from nuxie-dev; its program files and tests were checked with nux check at nuxieDevCommit. The plan is the two program files, handed in with the rows of the picture and the font and the two drawings under symbols/; main.test.nux holds the folder's tests and is kept for provenance only, never handed to the session or compiled on the device. assets/hills.png is drawn by draw-hills.py; assets/brand.ttf is the same file as views-font's, with its license beside it. Its theme's light-dark() values are written in quotes, as the compiler takes them since UNIV-7611: the edits of the .nux compiler at 480de8e205e, where nux check compiles the folder and its tests pass.",
   "plan": {
     "root": "main",
     "app": "app",
@@ -41,8 +41,8 @@
       "sizeBytes": 139
     },
     "today.nux": {
-      "sha256": "df41807200358c895333c76604e9a6d1e4ccd0c89b2ac771082836de4c588c73",
-      "sizeBytes": 1554
+      "sha256": "aa762eb98515a5ec78c1d5fd3edd517b93e9ffb9b2d37ea0cbd874a15be0c1b4",
+      "sizeBytes": 1562
     }
   }
 }

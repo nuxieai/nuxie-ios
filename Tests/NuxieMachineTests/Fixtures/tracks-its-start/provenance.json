@@ -1,5 +1,5 @@
 {
-  "note": "An Experience whose close tracks the event it starts on: the client starts on opened and presents note as a sheet, whose swipe presses its close; Close tracks opened and ends the Experience. Written for this suite and checked with nux check at nuxieDevCommit, where the program compiled and its two tests passed. bytes/tracks-its-start is this folder's nux build output. main.test.nux holds the folder's tests and is copied for provenance only.",
+  "note": "An Experience whose close tracks the event it starts on: the client starts on opened and presents note as a sheet, whose swipe presses its close; Close tracks opened and ends the Experience. Written for this suite and checked with nux check at nuxieDevCommit, where the program compiled and its two tests passed. bytes/tracks-its-start is this folder's nux build output. main.test.nux holds the folder's tests and is copied for provenance only. note.nux writes its percent and rem values in quotes, as the compiler takes them since UNIV-7611: the edits of the .nux compiler at 480de8e205e, where nux check compiles the folder and its two tests pass, and nux build makes the same plan.bin and views.bin as bytes/tracks-its-start holds.",
   "plan": {
     "root": "main",
     "app": "app",
@@ -17,8 +17,8 @@
       "sizeBytes": 253
     },
     "note.nux": {
-      "sha256": "69382c37d551d007b28617dd5e64727480d9cda86ebeb7273266a2ac8eb6d1f7",
-      "sizeBytes": 311
+      "sha256": "9b80d49d774543f43ce488abe12bcf598f655ad381cfa3b4ac2be3ebbac21db2",
+      "sizeBytes": 319
     }
   }
 }

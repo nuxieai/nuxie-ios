@@ -65,7 +65,7 @@ final class MachineCanvasEdgeTests: XCTestCase {
                 more: action
 
               view
-                column width=100% height=100% padding=40 gap=20 align-items=flex-start background-color=#0d1214
+                column width="100%" height="100%" padding=40 gap=20 align-items="flex-start" background-color=#0d1214
                   Card
                   button id="more" press=more
                     text "More" color=#eef3f1

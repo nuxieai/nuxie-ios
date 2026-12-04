@@ -1,17 +1,17 @@
 {
-  "note": "The counter for the Nux machine suite: a component drawn from its .nux source alone. The three .nux files are copied from the views-slice-1 fixture folder of the parent's .nux compiler crate, each named here by its git blob id at parentCommit. The plan is the two program files; main.test.nux holds the folder's tests and is copied for provenance only, never handed to the session or compiled on the device. The plan's views are compiled on the device; nothing else is published.",
+  "note": "The counter for the Nux machine suite: a component drawn from its .nux source alone. The three .nux files are copied from the views-slice-1 fixture folder of the parent's .nux compiler crate, each named here by its git blob id at parentCommit. The plan is the two program files; main.test.nux holds the folder's tests and is copied for provenance only, never handed to the session or compiled on the device. The plan's views are compiled on the device; nothing else is published. The files write their look values in quotes, as the compiler takes them since UNIV-7611: each is byte for byte its copy at parentCommit, where the parent quoted the look values of every .nux file, and the .nux compiler at 480de8e205e makes exactly these edits to the earlier copies.",
   "plan": {
     "root": "main",
     "app": "app",
     "experience": "tally",
     "version": 1
   },
-  "parentCommit": "e75d8de2d1edc82cd03385a64cf5ac4983445ff7",
+  "parentCommit": "b311e7ad0996005226ce20a2964ab958cfb6dc62",
   "files": {
     "counter.nux": {
-      "sha256": "4102769fdc71aaf0a71d9b1bfac55ec79c4281aedfb568320f6f9a1624eafdf4",
-      "sizeBytes": 1616,
-      "parentBlob": "4cb8fb4cbffa072e63dc2e9c5bd49380cf164f8a"
+      "sha256": "5dd41135585fecf75cf2da2978f62cf6c4be4b7fed2082706820f88d5940e807",
+      "sizeBytes": 1636,
+      "parentBlob": "75d48bd0e6a1f09b85a7a9e2021b685fc6ee8be2"
     },
     "main.nux": {
       "sha256": "3ab2e5584429712cdfde10af8771b9529df03d59e655147462d3a9d324881247",
