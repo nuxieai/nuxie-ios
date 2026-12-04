@@ -506,6 +506,9 @@ final class NuxWalkTests: XCTestCase {
         let server = FakeServer()
         let tracks = SwitchingTracks()
         let (host, presenting) = try await begun(server, folder: "tracks-on-close", tracks: tracks)
+        try await waitFor("the launch takes a copy") { await server.kinds.contains(.takeCopy) }
+        // The record begun from the empty copy is over first.
+        try await Task.sleep(nanoseconds: 500_000_000)
         await host.offer(opened())
         try await sheetUp(presenting)
         let before = await server.heard.count
