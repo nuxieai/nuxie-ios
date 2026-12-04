@@ -1478,7 +1478,8 @@ final class StillwaterPaywallAwayUITests: StillwaterPaywallSheetUITestCase {
     }
 
     /// The app sent to the background and brought back with the Home
-    /// button: UIKit's own notices reach the presenter, which tells the
+    /// button: UIKit's own notices reach the presenter through its host, as
+    /// the SDK's lifecycle reaches it through the Nux host, and it tells the
     /// session away, then here, each once. The open paywall stays, and so
     /// does the record's wake.
     func testLeavingTheAppAndComingBackAreEachToldOnce() throws {
