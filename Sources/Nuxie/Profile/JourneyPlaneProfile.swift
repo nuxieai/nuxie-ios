@@ -77,18 +77,27 @@ struct JourneyPlaneProfile {
     /// empty list, and an entry this SDK cannot read is dropped alone (see
     /// `NuxPublication.decodeEach`).
     var nuxExperiences: [NuxPublication] = []
+    /// Her answers to this install's Nux asks, which a reply to a request
+    /// that named the install may carry. Read leniently, as `nuxExperiences`
+    /// is (see `NuxProfileAnswer.decodeEach`), and never encoded: a profile
+    /// from the disk cache, or re-checked by the catalog, carries none, and
+    /// the profile channel takes them out of a network reply before it keeps
+    /// the profile.
+    var nuxAnswers: [NuxProfileAnswer] = []
 
     static func decode(_ data: Data) throws -> Self {
         guard data.count <= JourneyReleaseLimits.profileBytes else { throw invalid }
-        // A repeated key inside the `nuxExperiences` value drops only the
-        // entry that holds it; repeated keys anywhere else refuse the profile.
-        try StrictJSONDuplicateKeyValidator.validate(data, ordinalKeys: true, isolating: nuxExperiencesKey)
-        // `nuxExperiences` is the one optional root key. Its value is read
-        // leniently by `NuxPublication.decodeEach`, so the Experience path
-        // never depends on Nux being well formed. Any other key is refused.
+        // A repeated key inside the `nuxExperiences` or `nuxAnswers` value
+        // drops only the entry that holds it; repeated keys anywhere else
+        // refuse the profile.
+        try StrictJSONDuplicateKeyValidator.validate(data, ordinalKeys: true, isolatingEach: nuxKeys)
+        // `nuxExperiences` and `nuxAnswers` are the optional root keys. Their
+        // values are read leniently by `NuxPublication.decodeEach` and
+        // `NuxProfileAnswer.decodeEach`, so the Experience path never depends
+        // on Nux being well formed. Any other key is refused.
         let rootValue = try record(JSONSerialization.jsonObject(with: data))
         let root = try exact(rootValue, Set(["schemaVersion", "status", "delivery", "features", "facts", "armedLegs", "releases"])
-            .union(rootValue[nuxExperiencesKey] == nil ? [] : [nuxExperiencesKey]))
+            .union(nuxKeys.filter { rootValue[$0] != nil }))
         guard root["schemaVersion"] as? String == "nuxie.journey-plane-profile.v2", root["status"] as? String == "ok" else { throw invalid }
         let facts = try exact(root["facts"], ["properties", "memberships", "assignments"])
         for (key, value) in try entries(facts["properties"]) {
@@ -137,7 +146,7 @@ struct JourneyPlaneProfile {
             _ = try exact(envelope["signature"], ["version", "algorithm", "keyId", "signatureBase64"])
             guard envelope["mediaType"] as? String == JourneyReleaseDescriptor.mediaType else { throw invalid }
         }
-        let profile = try ExactJSONCodec.decode(Self.self, from: data, isolating: nuxExperiencesKey)
+        let profile = try ExactJSONCodec.decode(Self.self, from: data, isolating: nuxKeys)
         guard profile.armedLegs.count <= 1024, profile.releases.count <= 1024 else { throw invalid }
         for base in [profile.delivery.renderBaseUrl, profile.delivery.assetBaseUrl] {
             guard let url = URLComponents(string: base), url.url != nil,
@@ -167,7 +176,10 @@ struct JourneyPlaneProfile {
     }
 
     private static var invalid: JourneyReleaseAuthenticationError { .invalidDescriptor }
-    private static var nuxExperiencesKey: String { CodingKeys.nuxExperiences.stringValue }
+    /// The optional root keys, each read leniently.
+    private static var nuxKeys: Set<String> {
+        [CodingKeys.nuxExperiences.stringValue, CodingKeys.nuxAnswers.stringValue]
+    }
     private static func validateConversion(_ value: Any) throws {
         let object = try record(value)
         _ = try exact(object, Set(["startedAt", "revision"])
@@ -226,7 +238,7 @@ extension JourneyReleaseProfileEntry: Codable, Sendable {}
 extension JourneyReleaseProfileEntry.Locator: Codable, Sendable {}
 extension JourneyPlaneProfile: Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, status, delivery, features, facts, armedLegs, releases, nuxExperiences
+        case schemaVersion, status, delivery, features, facts, armedLegs, releases, nuxExperiences, nuxAnswers
     }
 
     init(from decoder: Decoder) throws {
@@ -238,15 +250,21 @@ extension JourneyPlaneProfile: Codable, Sendable {
         facts = try container.decode(JourneyFactTable.self, forKey: .facts)
         armedLegs = try container.decode([ArmedJourney].self, forKey: .armedLegs)
         releases = try container.decode([JourneyReleaseProfileEntry].self, forKey: .releases)
+        let repeating = decoder.userInfo[ExactJSONCodec.isolatedDuplicateElements] as? [String: Set<Int>] ?? [:]
         nuxExperiences = NuxPublication.decodeEach(
             container, forKey: .nuxExperiences,
-            repeatingKeys: decoder.userInfo[ExactJSONCodec.isolatedDuplicateElements] as? Set<Int> ?? []
+            repeatingKeys: repeating[CodingKeys.nuxExperiences.stringValue] ?? []
+        )
+        nuxAnswers = NuxProfileAnswer.decodeEach(
+            container, forKey: .nuxAnswers,
+            repeatingKeys: repeating[CodingKeys.nuxAnswers.stringValue] ?? []
         )
     }
 
     /// The disk cache and the catalog's re-check both re-encode the profile,
     /// so the Nux list round-trips. An empty list is left out, which keeps a
-    /// profile without Nux Experiences encoding exactly as before.
+    /// profile without Nux Experiences encoding exactly as before. Her Nux
+    /// answers are never written.
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(schemaVersion, forKey: .schemaVersion)

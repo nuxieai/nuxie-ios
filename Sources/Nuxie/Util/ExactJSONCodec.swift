@@ -6,15 +6,16 @@ import CoreFoundation
 /// NSDictionary retains NSString's ordinal identity; our Codable containers
 /// keep that identity until an ExactJSONObject takes ownership of the fields.
 enum ExactJSONCodec {
-    /// With `isolating`, decoders see the positions of that root key's array
-    /// elements that repeat a key (see `StrictJSONDuplicateKeyValidator`)
-    /// under this user-info key, as a `Set<Int>`.
+    /// With `isolating`, decoders see, for each of those root keys, the
+    /// positions of its array elements that repeat a key (see
+    /// `StrictJSONDuplicateKeyValidator`) under this user-info key, as a
+    /// `[String: Set<Int>]` by root key.
     static let isolatedDuplicateElements = CodingUserInfoKey(rawValue: "nuxie.exactJSON.isolatedDuplicateElements")!
 
-    static func decode<T: Decodable>(_ type: T.Type, from data: Data, isolating rootKey: String? = nil) throws -> T {
-        let isolated = try StrictJSONDuplicateKeyValidator.validate(data, ordinalKeys: true, isolating: rootKey)
+    static func decode<T: Decodable>(_ type: T.Type, from data: Data, isolating rootKeys: Set<String> = []) throws -> T {
+        let isolated = try StrictJSONDuplicateKeyValidator.validate(data, ordinalKeys: true, isolatingEach: rootKeys)
         return try JSONReader(value: JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]),
-                              userInfo: rootKey == nil ? [:] : [isolatedDuplicateElements: isolated]).decode(type)
+                              userInfo: rootKeys.isEmpty ? [:] : [isolatedDuplicateElements: isolated]).decode(type)
     }
     static func encode<T: Encodable>(_ value: T) throws -> Data {
         let node = JSONNode()
