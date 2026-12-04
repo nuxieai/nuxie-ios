@@ -56,7 +56,7 @@ final class NuxWalkTests: XCTestCase {
     /// and the view controller it presents from.
     private func begun(_ server: FakeServer, presenting: UIViewController = UIViewController(),
                        askWait: TimeInterval = NuxHost.launchAskWait, folder: String = "two-starts-first",
-                       tracks: any NuxTrackService = NoTracks()) async throws
+                       also: [String] = [], tracks: any NuxTrackService = NoTracks()) async throws
         -> (NuxHost, UIViewController) {
         window = try sceneWindow(presenting)
         let host = NuxHost(presentingFrom: { presenting }, askWait: askWait)
@@ -64,7 +64,7 @@ final class NuxWalkTests: XCTestCase {
                                                tracks: tracks, transport: server))
         host.personIs(her)
         let bytes = try bytesFolder(folder).deletingLastPathComponent()
-        let publications = try NuxFixture.publications([folder], under: bytes)
+        let publications = try NuxFixture.publications([folder] + also, under: bytes)
         publication = try XCTUnwrap(publications.first)
         experience = try XCTUnwrap(publications.first).experienceId
         await host.profile(publications, assetBase: bytes, person: her, admission: 1)
@@ -223,6 +223,128 @@ final class NuxWalkTests: XCTestCase {
         await host.end()
     }
 
+    /// A take answered with a copy of none begins no record, so a start
+    /// event that comes while that copy is handled is not lost: its own
+    /// record starts. The event comes just as the host begins the copy.
+    func testAStartEventWhileAnEmptyCopyIsHandledStartsItsRecord() async throws {
+        let server = FakeServer()
+        await server.holdTakes()
+        let (host, presenting) = try await begun(server)
+        try await waitFor("the launch takes a copy") { await server.kinds.contains(.takeCopy) }
+        let started = host.recordsStarted
+        await server.release(.takeCopy)
+        let deadline = Date().addingTimeInterval(10)
+        while host.recordsStarted == started, Date() < deadline { await Task.yield() }
+        XCTAssertGreaterThan(host.recordsStarted, started, "the host began nothing from the copy")
+        await host.offer(opened())
+        try await waitUntil("the event's record presents") { presenting.presentedViewController != nil }
+        await host.end()
+    }
+
+    /// The server's refusal is for her, not for one Experience: once it
+    /// refuses the device of one of her Experiences, the devices of her
+    /// others post nothing more this launch either. Her leaving and coming
+    /// back after the refusal would walk every one of her devices.
+    func testARefusalOfOneOfHerExperiencesStopsHerOthers() async throws {
+        let server = FakeServer()
+        let second = "exp_two-starts-second"
+        await server.refuseAsks(of: second)
+        let (host, _) = try await begun(server, also: ["two-starts-second"])
+        try await waitFor("the second Experience's ask is refused") {
+            await server.heard.contains { $0.kind == .askIfCurrent && $0.experience == second }
+        }
+        // What was already out as the refusal came is heard first.
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        let before = await server.heard.count
+        host.presence(here: false)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        host.presence(here: true)
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        let after = await server.heard.dropFirst(before).map { "\($0.experience) \($0.kind)" }
+        XCTAssertEqual(after, [], "a device of hers posted after the server refused her")
+        await host.end()
+    }
+
+    // MARK: The copy's gate
+
+    /// Her return, and what follows it, waits for its walk's ask: the
+    /// copy she comes back to is not caught up before the server says it
+    /// is current. Her leave is told at once. Once the ask is answered, the
+    /// return is told at the moment it was received.
+    func testAReturnWaitsForItsAskThenIsToldAtItsMoment() async throws {
+        let server = FakeServer()
+        let (host, presenter) = try await recordUp(server, askWait: Self.untilAnswered)
+        await server.holdAsks()
+        let before = presenter.presencesTold.count
+        host.presence(here: false)
+        try await waitUntil("the leave is told at once") { presenter.presencesTold.count > before }
+        let back = nuxieMachineNow()
+        host.presence(here: true)
+        try await waitFor("coming back asks") { await server.waiting == 1 }
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertEqual(presenter.presencesTold.dropFirst(before).map(\.here), [false],
+                       "her return was told before its ask was answered")
+        let released = nuxieMachineNow()
+        await server.release()
+        try await waitUntil("the return is told") { presenter.presencesTold.count >= before + 2 }
+        let told = Array(presenter.presencesTold.dropFirst(before))
+        XCTAssertEqual(told.map(\.here), [false, true], "\(told)")
+        if let returned = told.last {
+            XCTAssertTrue((back..<released).contains(returned.at), "the return was told at \(returned.at), not when received")
+        }
+        await host.end()
+    }
+
+    /// The hold ends as Q2's does: an ask neither answered nor failed holds
+    /// her return for `NuxHost.launchAskWait` and no longer, then it is
+    /// told at the moment it was received.
+    func testAReturnWaitsForItsAskNoLongerThanTheWait() async throws {
+        let server = FakeServer()
+        let (host, presenter) = try await recordUp(server)
+        await server.holdAsks()
+        let before = presenter.presencesTold.count
+        host.presence(here: false)
+        try await waitUntil("the leave is told at once") { presenter.presencesTold.count > before }
+        let back = nuxieMachineNow()
+        host.presence(here: true)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(presenter.presencesTold.dropFirst(before).map(\.here), [false],
+                       "her return was told before its ask settled")
+        try await waitUntil("the return is told once the wait passes") {
+            presenter.presencesTold.count >= before + 2
+        }
+        let waited = nuxieMachineNow() - back
+        XCTAssertGreaterThanOrEqual(waited, Int64(NuxHost.launchAskWait * 1000) - 50, "told before the wait passed")
+        let told = Array(presenter.presencesTold.dropFirst(before))
+        XCTAssertEqual(told.map(\.here), [false, true], "\(told)")
+        if let returned = told.last {
+            XCTAssertTrue((back..<back + 300).contains(returned.at), "the return was told at \(returned.at), not when received")
+        }
+        await server.release()
+        await host.end()
+    }
+
+    /// A return held for an ask whose answer lets the copy go is never told
+    /// to that copy: nothing is caught up on a copy the server says is not
+    /// current.
+    func testAReturnHeldForAnAskThatLetsTheCopyGoIsNeverToldToIt() async throws {
+        let server = FakeServer()
+        let (host, presenter) = try await recordUp(server, askWait: Self.untilAnswered)
+        await server.holdAsks()
+        await server.answerAsksNotCurrent()
+        let before = presenter.presencesTold.count
+        host.presence(here: false)
+        try await waitUntil("the leave is told at once") { presenter.presencesTold.count > before }
+        host.presence(here: true)
+        try await waitFor("coming back asks") { await server.waiting == 1 }
+        await server.release()
+        try await waitUntil("the copy is let go") { host.presenter(self.experience) == nil }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(presenter.presencesTold.dropFirst(before).map(\.here), [false],
+                       "her return was told to a copy the server said is not current")
+        await host.end()
+    }
+
     /// Q2: only the launch's ask holds an event. Coming back asks again,
     /// and an event that comes while that ask is out starts its record at
     /// once.
@@ -246,20 +368,17 @@ final class NuxWalkTests: XCTestCase {
         await host.end()
     }
 
-    /// Leaving cuts nothing short: the launch's ask is out when a record
-    /// starts (the wait is over) and she leaves. Her leaving reaches the
-    /// server at once, as an app closed, while the ask is still out; the
-    /// ask is answered later and its answer handed in, so the next
-    /// reconnect owes no ask.
+    /// Leaving cuts nothing short: the launch's ask is out when she leaves.
+    /// Her leaving reaches the server at once, as an app closed, while the
+    /// ask is still out; the ask is answered later and its answer handed
+    /// in, so the next reconnect owes no ask. (No record starts meanwhile:
+    /// a record begun after the ask holds a copy the answer is not about,
+    /// and it would be dropped.)
     func testLeavingPostsWhileAnAskIsStillOut() async throws {
         let server = FakeServer()
         await server.holdAsks()
-        let (host, presenting) = try await begun(server)
+        let (host, _) = try await begun(server)
         try await waitFor("the launch asks") { await server.waiting == 1 }
-        await host.offer(opened())
-        try await waitUntil("the record presents once the wait is over") {
-            presenting.presentedViewController != nil
-        }
         let before = await server.heard.count
 
         host.presence(here: false)
@@ -373,8 +492,9 @@ final class NuxWalkTests: XCTestCase {
 
     /// A host whose record runs on the device's session, its sheet up, and
     /// that record's presenter.
-    private func recordUp(_ server: FakeServer) async throws -> (NuxHost, NuxieMachineSheetPresenter) {
-        let (host, presenting) = try await begun(server)
+    private func recordUp(_ server: FakeServer, askWait: TimeInterval = NuxHost.launchAskWait) async throws
+        -> (NuxHost, NuxieMachineSheetPresenter) {
+        let (host, presenting) = try await begun(server, askWait: askWait)
         try await waitFor("the launch takes a copy") { await server.kinds.contains(.takeCopy) }
         // The record begun from the empty copy is over first.
         try await Task.sleep(nanoseconds: 500_000_000)
@@ -759,6 +879,7 @@ private actor FakeServer: NuxTransport {
         let kind: NuxRequest.Kind
         let body: Data
         let open: Bool
+        var experience = ""
 
         /// A report's number: the eight bytes after its header.
         var number: UInt64? {
@@ -796,6 +917,9 @@ private actor FakeServer: NuxTransport {
     /// Answer no report until [`release(_:failing:)`].
     func holdReports() { holding.insert(.report) }
 
+    /// Answer no take until [`release(_:failing:)`].
+    func holdTakes() { holding.insert(.takeCopy) }
+
     /// Answer each held ask, or, `failing`, fail it as a server that could
     /// not answer; hold none from now.
     func release(failing: Bool = false) { release(.askIfCurrent, failing: failing) }
@@ -832,13 +956,18 @@ private actor FakeServer: NuxTransport {
     func refuseAsks() { refusesAsks = true }
     private var refusesAsks = false
 
+    /// Refuse each ask from now about `experience` alone.
+    func refuseAsks(of experience: String) { refusesAsksOf.insert(experience) }
+    private var refusesAsksOf: Set<String> = []
+
     /// Answer each take from now that the device's plan is not the current
     /// one (`nux.other_version`).
     func answerTakesNotCurrent() { takesNotCurrent = true }
     private var takesNotCurrent = false
 
     func post(_ request: NuxRequest, for person: UInt64) async -> NuxReply {
-        let heard = Heard(kind: request.kind, body: request.body, open: request.open)
+        let heard = Heard(kind: request.kind, body: request.body, open: request.open,
+                          experience: request.experienceId)
         self.heard.append(heard)
         let id = self.heard.count
         if holding.contains(request.kind) {
@@ -859,7 +988,7 @@ private actor FakeServer: NuxTransport {
         }
         switch request.kind {
         case .askIfCurrent:
-            if refusesAsks { return .refused("nux.device_refused") }
+            if refusesAsks || refusesAsksOf.contains(request.experienceId) { return .refused("nux.device_refused") }
             return .answer(askAnswer)
         case .report:
             guard takesReports, let number = heard.number else { return .later("status_503") }

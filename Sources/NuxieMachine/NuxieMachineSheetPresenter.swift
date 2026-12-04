@@ -1015,13 +1015,15 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     /// back, in order, each at its own moment, then deliver every wake the
     /// record asks for at or before `now`, each at its own moment, oldest
     /// first, then the client's environment at `now` if it changed, then
-    /// each presented Screen's place that changed. The first half of every
+    /// each presented Screen's place that changed. While the record's Nux
+    /// device holds its wakes ([`admitsWakes`]) none is delivered here; the
+    /// device runs a delivery once it lets them through. The first half of every
     /// delivery ([`NuxieMachineScreenLoop.before`]): runs inside the loop's
     /// lane, before each frame, edit, swipe and timer's wake, and for each
     /// notice.
     private func catchUp(to now: Int64) async {
         await tellPresences(by: now)
-        await deliverWakes(dueBy: now)
+        if admitsWakes?() ?? true { await deliverWakes(dueBy: now) }
         await tellEnvironment(at: now)
         await tellPlaces(at: now)
     }
@@ -1069,6 +1071,14 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     /// Whether a notice of where the person is reaches the session through
     /// this presenter ([`presence(here:)`]): until it has let go of its edge.
     package var hearsPresence: Bool { !ended && (!started || loop != nil) }
+
+    /// Whether a wake that came due may be delivered now: the record's Nux
+    /// device's gate (`NuxDevice.admit`), which holds wakes while the
+    /// server is asked whether the copy is current. None, for a presenter
+    /// with no device, delivers every wake as it comes due. A departure's
+    /// wakes, due by the moment she left, are delivered as she is told
+    /// she left ([`tellPresences(by:)`]).
+    package var admitsWakes: (@MainActor () -> Bool)?
 
     /// A call of the record's Nux device on the session its edge holds
     /// ([`NuxieMachineEdge.server(now:_:)`]), as a delivery in the loop's
@@ -1395,19 +1405,17 @@ package struct NuxieMachinePresenceNotices: Sendable {
         return first
     }
 
-    /// Every notice from her first leave on, taken out, oldest first: those
-    /// that she came back before it are dropped, since she left after them.
-    /// None, and nothing dropped, when no leave waits.
-    package mutating func fromFirstLeave() -> [NuxieMachinePresence] {
-        guard let first = waiting.firstIndex(where: { !$0.here }) else { return [] }
-        defer { waiting.removeAll() }
-        return Array(waiting[first...])
+    /// Drop each notice before her first leave: she left after them.
+    /// Nothing is dropped when no leave waits.
+    package mutating func dropBeforeFirstLeave() {
+        guard let first = waiting.firstIndex(where: { !$0.here }) else { return }
+        waiting.removeFirst(first)
     }
 
-    /// Every notice, taken out, oldest first.
-    package mutating func all() -> [NuxieMachinePresence] {
-        defer { waiting.removeAll() }
-        return waiting
+    /// The oldest notice, taken out, whatever its moment; none when there
+    /// is none.
+    package mutating func takeFirst() -> NuxieMachinePresence? {
+        waiting.isEmpty ? nil : waiting.removeFirst()
     }
 }
 

@@ -177,11 +177,27 @@ package final class NuxHost: NuxExperienceRunner {
         /// Files its page asked for whose asks are not over.
         var downloads = 0
         let ending = NuxEnding()
+        /// It began from a copy the server gave, not from an event.
+        let fromCopy: Bool
 
         init(experience: Listed, person: UInt64, phase: Phase) {
             self.experience = experience
             self.person = person
             self.phase = phase
+            if case .queued(.copy) = phase { fromCopy = true } else { fromCopy = false }
+        }
+
+        /// It began from a copy and has not opened: its start has not been
+        /// answered, or started nothing (a copy of none). An event that
+        /// meets it waits for it to be over or open
+        /// ([`NuxHost.settleOnce()`]).
+        var copyNotOpen: Bool {
+            guard fromCopy else { return false }
+            guard let presenter else { return true }
+            switch presenter.status.record {
+            case .notStarted, .didNotStart: return true
+            case .open, .ended, .fault: return false
+            }
         }
 
         var id: String { experience.id }
@@ -193,12 +209,14 @@ package final class NuxHost: NuxExperienceRunner {
     }
 
     /// An event offered and not yet settled, and the person it was
-    /// committed for.
+    /// committed for. One kept for a later settle names the one Experience
+    /// it still waits for; a new one names none.
     private struct Offer {
         let name: String
         let at: Date
         let values: [NuxieMachineNamedValue]
         let person: UInt64
+        var experience: String?
     }
 
     /// What the profile channel last handed in.
@@ -232,6 +250,9 @@ package final class NuxHost: NuxExperienceRunner {
     private var records: [NuxRecord] = []
     /// The devices open now, by person, Experience and plan.
     private var devices: [NuxDisk.Kept: NuxDevice] = [:]
+    /// The server's refusal of each person this launch, shared by the
+    /// devices of all her Experiences and kept as a device is made again.
+    private var refusals: [UInt64: NuxRefusal] = [:]
     /// Whether the person is in the app, as the SDK's lifecycle last said.
     private var appHere = true
     /// How many records the host has started, for checks.
@@ -366,6 +387,7 @@ package final class NuxHost: NuxExperienceRunner {
         here = nil
         admission = 0
         offers = []
+        refusals = [:]
         monitor?.cancel()
         monitor = nil
         online = nil
@@ -460,19 +482,30 @@ package final class NuxHost: NuxExperienceRunner {
         // profile is listed, while she is the person on the device, queues
         // a record for her of every open Experience whose client starts on
         // it, in the profile's order, unless that Experience has a record
-        // already. An event of anyone else queues nothing.
+        // already. An event of anyone else queues nothing. A record begun
+        // from a copy that has not opened (a copy of none starts nothing)
+        // does not take the event: it is kept, for that Experience only,
+        // until that record is over or open.
+        var waiting: [Offer] = []
         if case .listed(_, _, let person) = wanted, person == here {
             for offer in offers where offer.person == person {
-                for experience in openListings {
+                for experience in openListings where offer.experience == nil || offer.experience == experience.id {
                     guard let opened = experience.opened, offer.at >= opened.at,
-                          opened.starts.contains(offer.name),
-                          !records.contains(where: { !$0.closing && $0.id == experience.id }) else { continue }
+                          opened.starts.contains(offer.name) else { continue }
+                    if let running = records.first(where: { !$0.closing && $0.id == experience.id }) {
+                        if running.copyNotOpen {
+                            var kept = offer
+                            kept.experience = experience.id
+                            waiting.append(kept)
+                        }
+                        continue
+                    }
                     records.append(NuxRecord(experience: experience, person: person,
                                              phase: .queued(.event(offer.name, values: offer.values))))
                 }
             }
         }
-        offers = []
+        offers = waiting
         openDevices(services)
         // starting to started: its session answered the start, or the
         // start returned without one.
@@ -535,11 +568,13 @@ package final class NuxHost: NuxExperienceRunner {
                 logger.info("nux.device \(experience.id, privacy: .public) opened again over new views")
             }
             guard devices[kept] == nil else { continue }
+            let refusal = refusals[person] ?? NuxRefusal()
+            refusals[person] = refusal
             do {
                 let device = try NuxDevice(
                     kept: kept, plan: opened.plan, views: opened.views,
                     viewsSHA256: experience.publication.views.sha256, transport: services.transport,
-                    disk: disk(services), tracks: tracks, askWait: askWait,
+                    disk: disk(services), tracks: tracks, refusal: refusal, askWait: askWait,
                     appHere: { [weak self] in self?.appHere ?? false },
                     worldNow: { [weak self] in
                         guard let self else { return (online: true, clear: true) }
