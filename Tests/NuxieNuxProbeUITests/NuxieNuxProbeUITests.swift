@@ -108,6 +108,129 @@ final class NuxieNuxProbeUITests: XCTestCase {
         attach(app, "run-end")
     }
 
+    /// Stillwater's evening offer, driven end to end with nobody's hands:
+    /// the start event, the paywall, closing it, the app closed, 18:00 passing
+    /// on the phone's clock while it is closed, the app opened again, the offer
+    /// the server held, and its purchase through StoreKit's test environment.
+    /// Each step checks the screen before the next and fails with what it
+    /// saw. Skipped without `NUXIE_NUX_INGEST`; needs `TZ`, a zone where 18:00
+    /// comes soon (docs/nux-local-run.md), and a new `NUXIE_NUX_PERSON`.
+    func testScriptedEveningOffer() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["NUXIE_NUX_INGEST"].map({ !$0.isEmpty }) == true else {
+            throw XCTSkip("A run against a stack: set TEST_RUNNER_NUXIE_NUX_INGEST and the rest")
+        }
+        let zoneName = try XCTUnwrap(environment["TZ"], "Set TEST_RUNNER_TZ to a zone where 18:00 comes soon")
+        let zone = try XCTUnwrap(TimeZone(identifier: zoneName), "Not a zone: \(zoneName)")
+        let session = try XCTUnwrap(session)
+        session.clearTransactions()
+
+        // 1. Opened, with the products and the Experience's files on the phone.
+        let app = launch()
+        _ = try waitForProducts(app)
+        let log = app.textViews["nux-probe-log"]
+        // The plan and views are fetched only when the phone lacks them; the
+        // session has opened once it has asked and taken its copy.
+        waitUntil(app, "the Experience's session opened (asked, then took a copy)", timeout: 60) {
+            let text = log.value as? String ?? ""
+            return text.contains("/nux ask_if_current 200") && text.contains("/nux take_copy 200")
+        }
+        step(app, "1-opened")
+
+        // 2. The start event shows the paywall.
+        app.buttons["nux-probe-send"].tap()
+        let notNow = element(app, labeled: "Not now", "the paywall after the start event", timeout: 60)
+        step(app, "2-paywall")
+
+        // 3. Closing it leaves no paywall.
+        notNow.tap()
+        waitUntil(app, "the paywall gone after Not now", timeout: 30) {
+            !self.label(app, "Not now").exists
+        }
+        step(app, "3-paywall-closed")
+
+        // 4. The app is closed, and 18:00 passes on the phone's clock.
+        app.terminate()
+        XCTAssertEqual(app.state, .notRunning, "The app did not close")
+        let six = nextSix(after: Date(), in: zone)
+        let wait = six.timeIntervalSinceNow + 45
+        print("NUX-PROBE closed; 18:00 in \(zoneName) is \(six), waiting \(Int(wait)) s")
+        XCTAssertLessThan(wait, 3 * 3600, "18:00 in \(zoneName) is too far off; pick a zone where it comes soon")
+        // The only wait that is not a check: the evening has to come.
+        if wait > 0 { Thread.sleep(forTimeInterval: wait) }
+        print("NUX-PROBE past 18:00 in \(zoneName): \(Date())")
+
+        // 5. Opened again, the offer the server held is shown.
+        app.launch()
+        let claim = element(app, labeled: "Claim the offer", "the evening offer after reopening", timeout: 120)
+        XCTAssertTrue(label(app, "No thanks").exists, "The offer has no \"No thanks\": \(app.debugDescription)")
+        step(app, "5-offer")
+
+        // 6. Its purchase completes in StoreKit's test environment.
+        claim.tap()
+        let done = label(app, "Start listening")
+        let deadline = Date().addingTimeInterval(120)
+        while !done.exists && Date() < deadline {
+            tapPurchaseSheet(app)
+            sleep(1)
+        }
+        if !done.exists {
+            attach(app, "6-purchase-timeout")
+            XCTFail("No done screen 120 s after Claim the offer. Log:\n\(log.value ?? "")\nScreen:\n\(app.debugDescription)")
+        }
+        XCTAssertTrue(label(app, "Welcome to Stillwater Pro.").exists, app.debugDescription)
+        step(app, "6-done")
+
+        // 7. Finishing closes the Experience.
+        done.tap()
+        waitUntil(app, "the done screen gone after Start listening", timeout: 30) {
+            !self.label(app, "Start listening").exists
+        }
+        step(app, "7-finished")
+        print("NUX-PROBE log at the end:\n\(log.value ?? "")")
+    }
+
+    private func label(_ app: XCUIApplication, _ text: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", text)).firstMatch
+    }
+
+    private func element(_ app: XCUIApplication, labeled text: String, _ what: String,
+                         timeout: TimeInterval) -> XCUIElement {
+        let found = label(app, text)
+        if !found.waitForExistence(timeout: timeout) {
+            attach(app, "missing-\(text)")
+            XCTFail("No \(what) (\"\(text)\") in \(Int(timeout)) s. Log:\n"
+                    + "\(app.textViews["nux-probe-log"].value ?? "")\nScreen:\n\(app.debugDescription)")
+        }
+        return found
+    }
+
+    private func waitUntil(_ app: XCUIApplication, _ what: String, timeout: TimeInterval,
+                           _ condition: @escaping () -> Bool) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() {
+            if Date() > deadline {
+                attach(app, "timeout")
+                XCTFail("Not \(what) in \(Int(timeout)) s. Log:\n"
+                        + "\(app.textViews["nux-probe-log"].value ?? "")\nScreen:\n\(app.debugDescription)")
+                return
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        }
+    }
+
+    private func step(_ app: XCUIApplication, _ name: String) {
+        print("NUX-PROBE step \(name) at \(Date())")
+        attach(app, name)
+    }
+
+    private func nextSix(after now: Date, in zone: TimeZone) -> Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        return calendar.nextDate(after: now, matching: DateComponents(hour: 18, minute: 0, second: 0),
+                                 matchingPolicy: .nextTime)!
+    }
+
     /// The products label once StoreKit has answered with every product. On a
     /// Simulator where no session was made before, the first session's
     /// configuration does not reach the app it launches: StoreKit finds none

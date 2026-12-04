@@ -159,7 +159,27 @@ test a variable set as `TEST_RUNNER_<name>`.
    The person is already the SDK's (it keeps its files), so the relaunch
    does not name one.
 
-5. Delete the Simulator when you are done: `xcrun simctl delete "$udid"`.
+5. Or let the test drive Stillwater's evening offer with nobody's hands:
+   `testScriptedEveningOffer` taps **Send onboarding_completed**, waits for
+   the paywall and taps **Not now**, closes the app, waits until 18:00 has
+   passed in `TZ`, opens the app again, waits for the offer and taps
+   **Claim the offer**, completes the purchase sheet, and checks the done
+   screen. Each step checks the screen before the next and fails with the
+   probe's log and what was on screen; each step's screenshot is in the
+   result bundle. Give it a new person and a zone where 18:00 comes within
+   three hours:
+
+   ```sh
+   TEST_RUNNER_NUXIE_NUX_INGEST=http://localhost:<ingest port> \
+   TEST_RUNNER_NUXIE_NUX_API_KEY=<pk_test_ key> \
+   TEST_RUNNER_NUXIE_NUX_PERSON=probe-$(uuidgen | cut -c1-8 | tr A-Z a-z) \
+   TEST_RUNNER_TZ=<zone> \
+   xcodebuild test -project NuxieSDK.xcodeproj -scheme NuxieNuxProbe \
+     -destination "platform=iOS Simulator,id=$udid" \
+     -only-testing:NuxieNuxProbeUITests/NuxieNuxProbeUITests/testScriptedEveningOffer
+   ```
+
+6. Delete the Simulator when you are done: `xcrun simctl delete "$udid"`.
 
 ## Making 18:00 come soon
 
