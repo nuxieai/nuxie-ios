@@ -100,7 +100,19 @@ targets:
       - target: NuxieMachineHost
       - target: NuxieMachineTestSupport
       - target: NuxieMachine
+    # The machine screens read their programs from the bundle's root
+    # (stillwater/main.nux, bytes/<folder>/manifest.json and the like), where
+    # the Bazel graph puts Tests/NuxieMachineTests/Fixtures
+    # (scripts/bazel/machine.bzl). A folder reference would put them under
+    # Fixtures/, beside the host app's own Fixtures folder, so they are
+    # copied in.
+    postBuildScripts:
+      - name: Machine fixtures
+        script: |
+          ditto "${SRCROOT}/Tests/NuxieMachineTests/Fixtures" "${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}"
+        basedOnDependencyAnalysis: false
     settings:
+      ENABLE_USER_SCRIPT_SANDBOXING: NO
       "SWIFT_INCLUDE_PATHS[sdk=iphonesimulator*]": $(inherited) $(SRCROOT)/.artifacts/NuxMachine.xcframework/ios-arm64-simulator/Headers
       "SWIFT_INCLUDE_PATHS[sdk=iphoneos*]": $(inherited) $(SRCROOT)/.artifacts/NuxMachine.xcframework/ios-arm64/Headers
       "OTHER_LDFLAGS[sdk=iphonesimulator*]": $(inherited) $(SRCROOT)/.artifacts/NuxMachine.xcframework/ios-arm64-simulator/libnux_machine_capi.a
