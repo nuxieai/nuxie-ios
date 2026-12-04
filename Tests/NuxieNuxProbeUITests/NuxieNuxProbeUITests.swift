@@ -90,7 +90,9 @@ final class NuxieNuxProbeUITests: XCTestCase {
     /// whoever runs it drives the screen. Each purchase sheet that shows is
     /// tapped through (Subscribe, then OK). Closing the app (`simctl
     /// terminate`) and opening it again (`simctl launch`) do not end the run.
-    func testRun() throws {
+    /// Not `testRun`: that is XCTest's own `testRun` property, and XCTest
+    /// calls its getter for a test of that name, so the body never ran.
+    func testManualRun() throws {
         guard let minutes = Double(ProcessInfo.processInfo.environment["NUXIE_NUX_RUN_MINUTES"] ?? "") else {
             throw XCTSkip("A manual run: set TEST_RUNNER_NUXIE_NUX_RUN_MINUTES to hold the app for that long")
         }

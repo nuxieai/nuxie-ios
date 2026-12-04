@@ -139,7 +139,7 @@ test a variable set as `TEST_RUNNER_<name>`.
    TEST_RUNNER_NUXIE_NUX_RUN_MINUTES=30 \
    xcodebuild test -project NuxieSDK.xcodeproj -scheme NuxieNuxProbe \
      -destination "platform=iOS Simulator,id=$udid" \
-     -only-testing:NuxieNuxProbeUITests/NuxieNuxProbeUITests/testRun
+     -only-testing:NuxieNuxProbeUITests/NuxieNuxProbeUITests/testManualRun
    ```
 
    Without `NUXIE_NUX_RUN_MINUTES` the run is skipped.
