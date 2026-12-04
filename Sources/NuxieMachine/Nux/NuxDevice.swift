@@ -39,6 +39,12 @@ import UIKit
 ///   cancels everything. While a report's post is wanted or out the device
 ///   holds a background task ([`holdFinish()`]), so her leaving reaches the
 ///   server before the app is suspended.
+/// - **The copy's gate** ([`admit(_:)`]) decides, for everything that comes
+///   for the copy the session holds or the presenter that shows it, whether
+///   it is applied now, held in order until the ask settles, or dropped (and
+///   asked for again). The copy is asking from the moment an ask begins
+///   until it settles, as the launch's ask settles for Q2: answered, failed,
+///   or `askWait` passed; it is let go when the server says it is over.
 ///
 /// After every call that delivers something, and after `reached` and `say`,
 /// the session's disk is written again (`nux_machine.h`, THE DEVICE AND THE
@@ -161,9 +167,13 @@ final class NuxDevice {
     /// Cancels the request of the ask still out.
     private var askOut: (() -> Void)?
     /// The newest ask is under way: asked of the session or out.
-    private var asking = false
-    /// The timer that settles the launch's ask after `askWait`.
+    private var askUnderWay = false
+    /// The timer that settles the ask after `askWait`, while the copy is
+    /// asking: one for the launch's ask and every ask after it.
     private var waited: Task<Void, Never>?
+    /// Where the copy stands with the server ([`admit(_:)`]). Asking from
+    /// the launch on, since its ask is the first thing the launch walks.
+    private var standing = CopyStanding.asking
     /// The last post asked for, and the one that has not begun yet, which a
     /// post asked for now joins.
     private var postTail: Task<Bool?, Never>?
@@ -189,10 +199,11 @@ final class NuxDevice {
     /// Whether the device asks again at the next reconnect: no answer heard
     /// since one was owed.
     private var owesAsk = true
-    /// The server will not hear this device for this person, with the code
-    /// it said: nothing more is sent this launch.
-    private var refusal: String?
-    private var refused: Bool { refusal != nil }
+    /// Whether the server will not hear this person, with the code it said:
+    /// shared by the devices of all her Experiences, so once it refuses one
+    /// of them nothing more is sent for her this launch.
+    private let refusal: NuxRefusal
+    private var refused: Bool { refusal.code != nil }
     /// The device was let go: nothing more is called or written.
     private(set) var ended = false
 
@@ -201,9 +212,11 @@ final class NuxDevice {
     /// kept on disk, and told the person's clock, the connection and
     /// whether the screen is clear as they are now. Its disk is written
     /// only once what it is kept for is said beside it, and the tracks its
-    /// session lists go to `tracks` after each write.
+    /// session lists go to `tracks` after each write. `refusal` is the
+    /// person's, shared with her other devices.
     init(kept: NuxDisk.Kept, plan: Data, views: Data, viewsSHA256: String, transport: any NuxTransport,
-         disk: NuxDisk, tracks: NuxTracks?, askWait: TimeInterval, appHere: @escaping @MainActor () -> Bool,
+         disk: NuxDisk, tracks: NuxTracks?, refusal: NuxRefusal, askWait: TimeInterval,
+         appHere: @escaping @MainActor () -> Bool,
          worldNow: @escaping @MainActor () -> (online: Bool, clear: Bool)) throws {
         self.kept = kept
         self.viewsSHA256 = viewsSHA256
@@ -213,6 +226,7 @@ final class NuxDevice {
         self.disk = disk
         fence = NuxDiskFence(views: viewsSHA256)
         self.tracks = tracks
+        self.refusal = refusal
         self.askWait = askWait
         self.appHere = appHere
         self.worldNow = worldNow
@@ -250,40 +264,36 @@ final class NuxDevice {
     /// knows.
     func launch() {
         // Where she is as the launch opens: its first presence says since
-        // when.
+        // when. The copy is asking already, so the gate holds it until the
+        // ask settles, and the settle tells it.
         receive(here: appHere())
-        let wait = askWait
-        waited = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
-            guard !Task.isCancelled else { return }
-            self?.askSettled()
-        }
         walk { device in
             guard await device.ask() else { return }
-            await device.reconcile(.asked)
             await device.serverPart()
         }
     }
 
     /// The person came back to the app (`here`) or left it. The notice is
     /// kept at once, with the moment it was received at, and told in order
-    /// at that moment ([`notices`]); one the same as the last received is
-    /// not kept. Coming back walks as a launch does from the ask on, and
-    /// holds the background task again for a post still wanted. Leaving
-    /// tells the session she is away at once, then posts what that leaves
-    /// it to say; nothing under way is cut short.
+    /// at that moment ([`notices`]) once the gate lets it through; one the
+    /// same as the last received is not kept. Coming back begins its walk's
+    /// ask, so the copy is asking from now, and the return waits for the
+    /// ask to settle; it walks as a launch does from the ask on, and holds
+    /// the background task again for a post still wanted. Leaving tells the
+    /// session she is away at once, then posts what that leaves it to say;
+    /// nothing under way is cut short.
     func presence(here: Bool) {
         guard !ended else { return }
         receive(here: here)
-        if edge != nil, let presenter, presenter.hearsPresence,
-           let last = hand(takeNotices(asked: false), to: presenter) {
+        if here { beginAsking() }
+        if edge != nil, let presenter, presenter.hearsPresence, standing != .letGo,
+           let last = hand(takeNotices(), to: presenter) {
             Task { await presenter.tellPresences(receivedAt: last) }
         }
         if here {
             holdFinish()
             walk { device in
                 guard await device.ask() else { return }
-                await device.reconcile(.asked)
                 await device.serverPart()
             }
         } else {
@@ -306,7 +316,7 @@ final class NuxDevice {
         guard !ended else { return }
         walk { device in
             if device.owesAsk {
-                guard !device.asking, await device.ask() else { return }
+                guard !device.askUnderWay, await device.ask() else { return }
             }
             await device.serverPart()
         }
@@ -321,7 +331,7 @@ final class NuxDevice {
         switch word {
         case .clock(let clock):
             spawnEntry { device in
-                guard device.edge == nil else { return }
+                guard device.edge == nil, device.admit(.fact) == .now else { return }
                 let now = nuxieMachineNow()
                 do {
                     try device.direct { session in ((), try session.clock(clock, now: now)) }
@@ -334,7 +344,7 @@ final class NuxDevice {
             worldQueued = true
             spawnEntry { device in
                 device.worldQueued = false
-                guard device.edge == nil else { return }
+                guard device.edge == nil, device.admit(.fact) == .now else { return }
                 await device.reconciled(.world)
             }
         }
@@ -366,6 +376,16 @@ final class NuxDevice {
         let edge = making(session)
         self.edge = edge
         self.presenter = presenter
+        presenter.admitsWakes = { [weak self] in self.map { $0.admit(.wake) == .now } ?? true }
+        // A record lent the session now runs on a copy begun since any ask
+        // still out was made: that ask's answer is bound to the copy it
+        // asked about and never reaches this one ([`ask()`]), and no copy
+        // let go is held. The gate holds nothing for it, and lets through
+        // what it held.
+        if standing != .settled {
+            standing = .settled
+            release()
+        }
         return edge
     }
 
@@ -386,6 +406,9 @@ final class NuxDevice {
                     try? await edge.close()
                     guard device.edge === edge else { return }
                     device.edge = nil
+                    // The copy let go is gone with its edge: what the gate
+                    // held from it is told to the session now.
+                    if device.standing == .letGo { device.standing = .settled }
                     guard !device.ended else { return }
                     device.renewIfEnded()
                     await device.reconciled(.handedBack)
@@ -444,6 +467,7 @@ final class NuxDevice {
     /// End the session as a host's own fault ends it, on the record that
     /// runs on it: for tests.
     func fault() async {
+        guard admit(.fault) == .now else { return }
         do {
             try await call(again: false) { session in ((), try session.hostFault(.firstFrameDeadline)) }
         } catch {
@@ -491,14 +515,16 @@ final class NuxDevice {
     /// walk stops; the newer walk goes on in its place. An answer is handed
     /// in only while the device holds the copy it asked about, or still
     /// none: a copy begun here since was never asked about, and the answer
-    /// is dropped. Any other outcome settles the launch's ask.
+    /// is dropped. Any other outcome settles the ask ([`askSettled()`]).
+    /// The copy is asking from the start until then.
     private func ask() async -> Bool {
         askTicket += 1
         let ticket = askTicket
         askOut?()
         askOut = nil
-        asking = true
-        defer { if askTicket == ticket { asking = false } }
+        askUnderWay = true
+        defer { if askTicket == ticket { askUnderWay = false } }
+        beginAsking()
         guard !refused else {
             askSettled()
             return true
@@ -529,7 +555,7 @@ final class NuxDevice {
             let handedIn = try await lane { device -> Bool in
                 // Superseded while it waited for the lane: the newer ask
                 // hands in its own answer.
-                guard device.askTicket == ticket else { return false }
+                guard device.admit(.answer(ticket: ticket)) == .now else { return false }
                 return try await device.run(again: false) { session in
                     // The answer is to the copy asked about. A copy begun
                     // here since (the launch's wait passed) was never asked
@@ -548,8 +574,11 @@ final class NuxDevice {
                 return true
             }
             owesAsk = false
-            askSettled()
+            // Whether the answer let the copy go is known before the ask
+            // settles, so what the gate held is never told to a copy let
+            // go.
             await letGoIfDone()
+            askSettled()
             return true
         } catch {
             fail(error, doing: "the ask")
@@ -559,11 +588,45 @@ final class NuxDevice {
         }
     }
 
-    private func askSettled() {
-        guard !asked, !ended else { return }
-        asked = true
+    /// The copy is asking from now, if it was not: the timer that settles
+    /// the ask after `askWait` begins. The launch's ask and every ask after
+    /// it hold for the same wait, on this one timer.
+    private func beginAsking() {
+        guard !ended, standing != .asking || waited == nil else { return }
+        standing = .asking
         waited?.cancel()
-        onAsked?()
+        let wait = askWait
+        waited = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.askSettled()
+        }
+    }
+
+    /// The ask settled: answered, failed, not asked, or not answered within
+    /// `askWait`. The copy is no longer asking, the launch's ask has settled
+    /// for Q2 ([`asked`]), and what the gate held is let through, in order
+    /// ([`release()`]). Settling again changes nothing but lets through what
+    /// was held since.
+    private func askSettled() {
+        guard !ended else { return }
+        waited?.cancel()
+        waited = nil
+        if standing == .asking { standing = .settled }
+        if !asked {
+            asked = true
+            onAsked?()
+        }
+        release()
+    }
+
+    /// Let through what the gate held, as an entry in the lane asked for
+    /// now, before any entry the walk asks for after its ask: each notice
+    /// waiting is told at its own moment, oldest first, and the record's
+    /// presenter delivers the wakes it held.
+    private func release() {
+        guard !ended else { return }
+        _ = queued { device in await device.reconciled(.released) }
     }
 
     /// Say everything the device has still to say, after `reached` when it
@@ -615,6 +678,7 @@ final class NuxDevice {
                         logger.info("nux.post \(self.kept.experience, privacy: .public): a track is not captured; the answer waits")
                         return false
                     }
+                    guard admit(.taken) == .now else { return false }
                     try await call(again: false) { session in ((), try session.taken(taken)) }
                 case .notCurrent, .later, .faulted, .refused:
                     // A not-current answer owes the ask ([`send(_:_:)`]).
@@ -684,20 +748,34 @@ final class NuxDevice {
             let asks = try await call(again: true) { session in (try session.callAsks(), []) }
             for ask in asks {
                 guard case .answer(let answer) = await send(.askAboutCall, ask.bytes) else { return }
-                let now = nuxieMachineNow()
-                let answered = try await call(again: false) { session in
-                    let asked = try session.asked(ask.call, answer: answer, now: now)
-                    return (asked.answered, asked.rows)
+                // While the copy is asking, the answer is dropped: the call
+                // stays out, and the next walk asks about it again.
+                let handed = try await lane { device -> (Bool, NuxieMachineAsked?) in
+                    guard device.admit(.askedReply) == .now else { return (false, nil) }
+                    let now = nuxieMachineNow()
+                    return (true, try await device.run(again: false) { session in
+                        let asked = try session.asked(ask.call, answer: answer, now: now)
+                        return (asked.answered, asked.rows)
+                    })
                 }
-                switch answered {
+                guard handed.0 else {
+                    logger.info("nux.asked \(self.kept.experience, privacy: .public): the copy is asking; asked again later")
+                    return
+                }
+                switch handed.1 {
                 case .offline:
                     // It never arrived: the session delivered nothing, and
                     // the device replies to it as to a call made with no
-                    // connection (`nux_machine_asked`).
+                    // connection (`nux_machine_asked`), unless the copy is
+                    // asking by now: then the call stays out, asked about
+                    // again at the next walk.
                     logger.info("nux.asked \(self.kept.experience, privacy: .public): a send never arrived")
                     let at = nuxieMachineNow()
-                    try await call(again: false) { session in
-                        ((), try session.reply(ask.call, .failure(NuxieMachineEdge.offline), now: at))
+                    try await lane { device in
+                        guard device.admit(.askedReply) == .now else { return }
+                        try await device.run(again: false) { session in
+                            ((), try session.reply(ask.call, .failure(NuxieMachineEdge.offline), now: at))
+                        }
                     }
                 case nil:
                     // Too much unsaid: the answer was handed in, what it
@@ -713,31 +791,36 @@ final class NuxDevice {
     }
 
     /// The copy a record ran on was let go once the server heard its ending
-    /// or answered it is not current: the host ends that record.
+    /// or answered it is not current: the copy is let go, so the gate tells
+    /// it nothing more, and the host ends that record.
     private func letGoIfDone() async {
         guard presenter != nil else { return }
         do {
-            if !(try await call(again: false, { session in (try session.recordOpen(), []) })) { onLetGo?() }
+            if !(try await call(again: false, { session in (try session.recordOpen(), []) })) {
+                if edge != nil { standing = .letGo }
+                onLetGo?()
+            }
         } catch {
             fail(error, doing: "whether the record is open")
         }
     }
 
     /// Post one request and say what came of it. A refusal stops every
-    /// request for her this launch, a walk already under way included: once
+    /// request for her this launch, of every one of her devices, a walk
+    /// already under way included: once
     /// refused, nothing more is posted, and each request is answered as
     /// refused. A not-current answer to any request owes the ask again.
     /// Never from inside a lane entry: the lane holds the session
     /// for one call, not across a wait on the server.
     private func send(_ kind: NuxRequest.Kind, _ body: Data) async -> NuxReply {
         assert(!NuxDeviceLane.entered, "a request was made from inside a lane entry")
-        if let refusal { return .refused(refusal) }
+        if let code = refusal.code { return .refused(code) }
         let reply = await transport.post(NuxRequest(kind: kind, experienceId: kept.experience,
                                                     planSha256: kept.plan, open: appHere(), body: body),
                                          for: kept.person)
         switch reply {
         case .refused(let code):
-            refusal = code
+            refusal.refuse(code)
             logger.error("nux.server \(self.kept.experience, privacy: .public) refused this device: \(code, privacy: .public)")
         case .faulted(let code):
             logger.error("nux.server \(self.kept.experience, privacy: .public) could not read a \(kind.rawValue, privacy: .public): \(code, privacy: .public)")
@@ -789,6 +872,14 @@ final class NuxDevice {
     private func lane<Value: Sendable>(
         _ entry: @escaping @Sendable @MainActor (NuxDevice) async throws -> Value
     ) async throws -> Value {
+        try await queued(entry).value
+    }
+
+    /// Ask for `entry` in the lane now, after every entry asked for before
+    /// it and before any asked for after this returns.
+    private func queued<Value: Sendable>(
+        _ entry: @escaping @Sendable @MainActor (NuxDevice) async throws -> Value
+    ) -> Task<Value, any Error> {
         let before = laneTail
         let next = Task { @MainActor [weak self] () async throws -> Value in
             await before?.value
@@ -796,7 +887,7 @@ final class NuxDevice {
             return try await NuxDeviceLane.$entered.withValue(true) { try await entry(self) }
         }
         laneTail = Task { _ = await next.result }
-        return try await next.value
+        return next
     }
 
     /// Ask for `entry` in the lane, under way: nothing waits for it.
@@ -840,14 +931,105 @@ final class NuxDevice {
         }
     }
 
-    /// What [`reconcile(_:)`] tells the session of where she is: every
-    /// notice waiting, once a walk's ask has settled (`asked`); those that
-    /// may be told before it (`received`, [`takeNotices(asked:)`]), as she
-    /// leaves and before a record opens; the same as the session comes
-    /// back, with her clock too (`handedBack`). `world` tells only the
-    /// connection and whether the screen is clear.
+    /// What [`reconcile(_:)`] tells the session: the notices of where she
+    /// is that the gate lets through ([`takeNotices()`]), as she leaves and
+    /// before a record opens (`received`); the same once an ask settles,
+    /// and the record's presenter runs a delivery for the wakes it held
+    /// (`released`); the same as the session comes back, with her clock too
+    /// (`handedBack`). `world` tells only the connection and whether the
+    /// screen is clear.
     private enum Telling {
-        case asked, received, handedBack, world
+        case received, released, handedBack, world
+    }
+
+    /// Where the copy the session holds stands with the server, for the
+    /// gate ([`admit(_:)`]).
+    enum CopyStanding {
+        /// An ask whether it is current is under way and has not settled.
+        case asking
+        /// The last ask settled: answered, failed, not asked, or not
+        /// answered within `askWait`.
+        case settled
+        /// The server heard its ending, or said it is not current: the
+        /// record on it ends, and its edge goes back.
+        case letGo
+    }
+
+    /// What comes for the copy the session holds, or for the presenter of
+    /// the record that runs on it.
+    enum Inbound {
+        /// She left the app, or came back to it.
+        case leave, `return`
+        /// A wake the record asked for came due.
+        case wake
+        /// The server's answer about a send the copy has out, or the
+        /// device's reply that it never arrived.
+        case askedReply
+        /// The server's answer to the ask with this ticket.
+        case answer(ticket: Int)
+        /// The connection, whether the screen is clear, or her clock.
+        case fact
+        /// The host's fault.
+        case fault
+        /// The server's answer to a report: what it took.
+        case taken
+    }
+
+    /// What the gate does with something that comes for the copy.
+    enum Admission {
+        /// Applied now.
+        case now
+        /// Held, in the order it came, until the ask settles.
+        case held
+        /// Not applied: what it answers is asked for again, or it no
+        /// longer has a copy to reach.
+        case dropped
+    }
+
+    /// The copy's gate: for each thing that comes for the copy the session
+    /// holds, or for the presenter of the record on it, whether it is
+    /// applied now, held in order until the ask settles, or dropped. Nothing
+    /// reaches the copy or the presenter but through here.
+    ///
+    /// - A leave goes now, at its own moment, after any wake due by it.
+    /// - A return, and every notice after it, is held while the copy is
+    ///   asking: nothing is caught up on a copy the server may say is not
+    ///   current. Once the ask settles each is told at the moment it was
+    ///   received, so the wakes due between her leave and her return judge
+    ///   her away. Held too while the copy is let go, for the session once
+    ///   its edge is back; never for that copy's presenter.
+    /// - A wake is held while asking, and dropped once the copy is let go.
+    /// - The answer about a send, and the reply that it never arrived, are
+    ///   dropped while asking: the call stays out and the next walk asks
+    ///   about it again.
+    /// - The ask's answer is applied only if its ask is the newest; it is
+    ///   handed in only while the session holds the copy it asked about.
+    /// - The connection, the screen, her clock, the host's fault and what
+    ///   the server took go now.
+    ///
+    /// The person's own input, her frames, touches, edits and swipes, is
+    /// deliberately not a row: she acts on what she sees, and a copy the
+    /// server then says is not current is let go as before. Holding her
+    /// input would mean covering or blocking the screen while the server is
+    /// asked, which is new product behavior no one has decided; a copy
+    /// already runs unasked once `askWait` passes (Q2).
+    func admit(_ inbound: Inbound) -> Admission {
+        switch inbound {
+        case .leave, .fact, .fault, .taken:
+            return .now
+        case .return:
+            return standing == .settled ? .now : .held
+        case .wake:
+            switch standing {
+            case .asking: return .held
+            case .settled: return .now
+            case .letGo: return .dropped
+            }
+        case .askedReply:
+            return standing == .asking ? .dropped : .now
+        case .answer(let ticket):
+            return ticket == askTicket ? .now : .dropped
+        }
     }
 
     /// Keep a notice that she left or came back, received now, unless it is
@@ -858,12 +1040,18 @@ final class NuxDevice {
         _ = notices.receive(here: here, at: nuxieMachineNow())
     }
 
-    /// The notices that may be told now, taken out, oldest first: every
-    /// one once the session has been told where she is, or once a walk's
-    /// ask has settled (`asked`); before that, as `order.rs` has it, only
-    /// from her first leave on, and none while she has not left.
-    private func takeNotices(asked: Bool) -> [NuxieMachinePresence] {
-        let taken = hereTold || asked ? notices.all() : notices.fromFirstLeave()
+    /// The notices the gate lets through now, taken out, oldest first: each
+    /// from the oldest on until one it holds, which holds every one after
+    /// it ([`admit(_:)`]). Before the session has been told where she is,
+    /// as `order.rs` has it, a notice before her first leave is dropped
+    /// while the copy is asking: she left after it.
+    private func takeNotices() -> [NuxieMachinePresence] {
+        if !hereTold, standing == .asking { notices.dropBeforeFirstLeave() }
+        var taken: [NuxieMachinePresence] = []
+        while let next = notices.waiting.first, admit(next.here ? .return : .leave) == .now,
+              let first = notices.takeFirst() {
+            taken.append(first)
+        }
         if !taken.isEmpty { hereTold = true }
         return taken
     }
@@ -889,20 +1077,26 @@ final class NuxDevice {
     }
 
     /// Tell the session what is true now, inside an entry. While a record's
-    /// presenter hears where she is, the notices waiting are handed to it
-    /// and told in its lane, and the host tells it the world; otherwise the
-    /// session is told the notices `telling` lets it be told, each at its
-    /// own moment, oldest first, then the connection and whether the screen
-    /// is clear, as they are now. As it comes back, her clock too. A
-    /// presenter named for the session and not yet lent it is handed the
-    /// same notices ([`free(for:)`]).
+    /// presenter hears where she is, the notices the gate lets through are
+    /// handed to it and told in its lane, and the host tells it the world;
+    /// once an ask settles, a delivery runs there for the wakes it held. A
+    /// copy let go is told nothing more through its presenter: what waits
+    /// is told to the session once its edge is back. Otherwise the session
+    /// is told the notices the gate lets through, each at its own moment,
+    /// oldest first, then the connection and whether the screen is clear,
+    /// as they are now. As it comes back, her clock too. A presenter named
+    /// for the session and not yet lent it is handed the same notices
+    /// ([`free(for:)`]).
     private func reconciled(_ telling: Telling) async {
         guard !ended else { return }
-        let presences = telling == .world ? [] : takeNotices(asked: telling == .asked)
         if edge != nil, let presenter, presenter.hearsPresence {
-            if let last = hand(presences, to: presenter) { await presenter.tellPresences(receivedAt: last) }
+            guard standing != .letGo else { return }
+            let presences = telling == .world ? [] : takeNotices()
+            let last = hand(presences, to: presenter) ?? (telling == .released ? nuxieMachineNow() : nil)
+            if let last { await presenter.tellPresences(receivedAt: last) }
             return
         }
+        let presences = telling == .world ? [] : takeNotices()
         let world = worldNow()
         let clock = telling == .handedBack
         let now = nuxieMachineNow()
@@ -1012,6 +1206,20 @@ final class NuxDevice {
 /// call and never across a wait on the server.
 enum NuxDeviceLane {
     @TaskLocal static var entered = false
+}
+
+/// Whether the server refused a person on this phone, and the code it
+/// said: one for each person in the host, shared by the devices of all her
+/// Experiences and kept as a device is made again, so once the server
+/// refuses her nothing more is sent for her this launch.
+@MainActor
+final class NuxRefusal {
+    private(set) var code: String?
+
+    /// The server refused her with `code`: the first refusal is kept.
+    func refuse(_ code: String) {
+        if self.code == nil { self.code = code }
+    }
 }
 
 /// Whether a device may still write its disk, whether what the disk is kept
