@@ -488,8 +488,10 @@ final class NuxDevice {
     /// With no connection the post fails at once and nothing is heard. A
     /// newer ask, coming back's, supersedes this one: its request is
     /// cancelled, its late answer dropped, and false is returned, so its
-    /// walk stops; the newer walk goes on in its place. Any other outcome
-    /// settles the launch's ask.
+    /// walk stops; the newer walk goes on in its place. An answer is handed
+    /// in only while the device holds the copy it asked about, or still
+    /// none: a copy begun here since was never asked about, and the answer
+    /// is dropped. Any other outcome settles the launch's ask.
     private func ask() async -> Bool {
         askTicket += 1
         let ticket = askTicket
@@ -523,11 +525,28 @@ final class NuxDevice {
                 askSettled()
                 return true
             }
-            try await call(again: false) { session in ((), try session.answer(answer)) }
+            guard !ended else { throw CancellationError() }
+            let handedIn = try await lane { device -> Bool in
+                // Superseded while it waited for the lane: the newer ask
+                // hands in its own answer.
+                guard device.askTicket == ticket else { return false }
+                return try await device.run(again: false) { session in
+                    // The answer is to the copy asked about. A copy begun
+                    // here since (the launch's wait passed) was never asked
+                    // about: its start is the server's to decide once said.
+                    guard try session.askIfCurrent() == bytes else { return (false, []) }
+                    return (true, try session.answer(answer))
+                }
+            }
             // A newer ask that began while the answer waited for the lane
             // owes its own answer: this one clears nothing and its walk
             // stops.
             guard askTicket == ticket else { return false }
+            guard handedIn else {
+                logger.info("nux.ask \(self.kept.experience, privacy: .public): the copy changed while asked about; the answer is dropped")
+                askSettled()
+                return true
+            }
             owesAsk = false
             askSettled()
             await letGoIfDone()
