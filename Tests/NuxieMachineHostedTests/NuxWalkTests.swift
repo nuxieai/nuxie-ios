@@ -334,6 +334,121 @@ final class NuxWalkTests: XCTestCase {
         await host.end()
     }
 
+    /// A host whose record runs on the device's session, its sheet up, and
+    /// that record's presenter.
+    private func recordUp(_ server: FakeServer) async throws -> (NuxHost, NuxieMachineSheetPresenter) {
+        let (host, presenting) = try await begun(server)
+        try await waitFor("the launch takes a copy") { await server.kinds.contains(.takeCopy) }
+        // The record begun from the empty copy is over first.
+        try await Task.sleep(nanoseconds: 500_000_000)
+        await host.offer(opened())
+        try await sheetUp(presenting)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        return (host, try XCTUnwrap(host.presenter(experience), "no record runs"))
+    }
+
+    /// She leaves and comes back while the record's lane is held, as a
+    /// frame holds it: the leave's telling waits there, and the device's
+    /// own calls wait behind it. Each is told, in order, at the moment it
+    /// was received: a leave and a return inside one wait are not lost, and
+    /// the moment she came back is when she came back (an author's `away`
+    /// and `since` count from these moments).
+    func testALeaveAndAReturnWhileTheLaneIsHeldAreEachToldAtTheirOwnMoment() async throws {
+        let (host, presenter) = try await recordUp(FakeServer())
+        let before = presenter.presencesTold.count
+        let gate = try await holdTheLane(of: presenter)
+
+        let left = nuxieMachineNow()
+        host.presence(here: false)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let back = nuxieMachineNow()
+        host.presence(here: true)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let freed = nuxieMachineNow()
+        gate.open()
+        try await waitUntil("both are told") { presenter.presencesTold.count >= before + 2 }
+        let told = Array(presenter.presencesTold.dropFirst(before))
+        XCTAssertEqual(told.map(\.here), [false, true], "\(told)")
+        guard told.count == 2 else { return await host.end() }
+        XCTAssertTrue((left..<back).contains(told[0].at), "the leave was told at \(told[0].at), not when received")
+        XCTAssertTrue((back..<freed).contains(told[1].at), "the return was told at \(told[1].at), not when received")
+        await host.end()
+    }
+
+    /// A call of the device's that waits for the record's edge, as a
+    /// hand-back waits for the edge to close, does not move the moment she
+    /// left. The edge's turn is held, as a delivery in flight holds it; the
+    /// connection comes back, so the device's post waits for the turn, and
+    /// she leaves. Her leave is told at the moment it was received.
+    func testADeviceCallThatWaitsForTheEdgeDoesNotDelayALeavesMoment() async throws {
+        let (host, presenter) = try await recordUp(FakeServer())
+        let before = presenter.presencesTold.count
+        let edge = try XCTUnwrap(presenter.screenLoop?.edge)
+        let gate = Gate()
+        Task { await edge.holdingTurn { await gate.wait() } }
+        try await waitUntil("the edge's turn is held") { gate.holding }
+        host.connectionChanged(false)
+        host.connectionChanged(true)
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        let left = nuxieMachineNow()
+        host.presence(here: false)
+        try await Task.sleep(nanoseconds: 500_000_000)
+        let freed = nuxieMachineNow()
+        gate.open()
+        try await waitUntil("the leave is told") { presenter.presencesTold.count > before }
+        let told = Array(presenter.presencesTold.dropFirst(before))
+        XCTAssertEqual(told.first?.here, false, "\(told)")
+        XCTAssertTrue((left..<freed).contains(told.first?.at ?? .max),
+                      "the leave was told at \(String(describing: told.first?.at)), once the edge was free, not when received")
+        await host.end()
+    }
+
+    /// Hold `presenter`'s lane, as a frame in flight holds it, until the
+    /// gate is opened.
+    private func holdTheLane(of presenter: NuxieMachineSheetPresenter) async throws -> Gate {
+        let loop = try XCTUnwrap(presenter.screenLoop, "the presenter holds no loop")
+        let gate = Gate()
+        Task { @MainActor in await loop.lane.inLane { await gate.wait() } }
+        try await waitUntil("the lane is held") { gate.holding }
+        return gate
+    }
+
+    /// A refusal stops every request for her this launch, a post already
+    /// under way included. With the record's start taken, the server takes
+    /// no report for a while, so she leaves and comes back with reports
+    /// left to say; then it holds the next post's first report, refuses
+    /// coming back's ask, and once the held report is answered, nothing
+    /// more is posted: not the post's next report either.
+    func testARefusalStopsAPostAlreadyUnderWay() async throws {
+        let server = FakeServer()
+        let (host, _) = try await recordUp(server)
+        let asks: () async -> Int = { await server.heard.filter { $0.kind == .askIfCurrent }.count }
+        await server.leaveReportsUntaken()
+        host.presence(here: false)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let askedBefore = await asks()
+        host.presence(here: true)
+        try await waitFor("coming back asks") { await asks() > askedBefore }
+        try await Task.sleep(nanoseconds: 500_000_000)
+
+        await server.takeReports()
+        await server.holdReports()
+        host.presence(here: false)
+        try await waitFor("her leaving's post holds its first report") { await server.reportsWaiting == 1 }
+        await server.refuseAsks()
+        let askedThen = await asks()
+        host.presence(here: true)
+        try await waitFor("coming back's ask is refused") { await asks() > askedThen }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let refused = await server.heard.count
+        await server.release(.report)
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        let after = await server.heard.dropFirst(refused).map(\.kind)
+        XCTAssertEqual(after, [], "a request was posted after the server refused this device")
+        await host.end()
+    }
+
     /// A newer ask supersedes one still out: coming back asks again while
     /// the launch's ask is out. The launch's late answer is dropped, so it
     /// settles nothing; the event waiting on the launch's ask starts its
@@ -665,6 +780,9 @@ private actor FakeServer: NuxTransport {
     /// Answer no report: each stays for the next post.
     func leaveReportsUntaken() { takesReports = false }
 
+    /// Answer each report again from now.
+    func takeReports() { takesReports = true }
+
     /// A cancelled request still gets its answer, late, as one whose reply
     /// was already on its way.
     func answerCancelledRequests() { answersCancelled = true }
@@ -672,6 +790,10 @@ private actor FakeServer: NuxTransport {
     /// Answer each ask from now that the copy the device holds is not
     /// current (`answer-not-current`).
     func answerAsksNotCurrent() { askAnswer = Vectors.answerNotCurrent }
+
+    /// Refuse each ask from now, as a server that will not hear this device.
+    func refuseAsks() { refusesAsks = true }
+    private var refusesAsks = false
 
     func post(_ request: NuxRequest, for person: UInt64) async -> NuxReply {
         let heard = Heard(kind: request.kind, body: request.body, open: request.open)
@@ -695,6 +817,7 @@ private actor FakeServer: NuxTransport {
         }
         switch request.kind {
         case .askIfCurrent:
+            if refusesAsks { return .refused("nux.device_refused") }
             return .answer(askAnswer)
         case .report:
             guard takesReports, let number = heard.number else { return .later("status_503") }
@@ -742,6 +865,27 @@ private final class HoldsDismissal: UIViewController {
     }
 }
 
+/// Holds a loop's lane or an edge's turn from inside it until it is
+/// opened.
+@MainActor
+private final class Gate {
+    private(set) var holding = false
+    private var waiting: CheckedContinuation<Void, Never>?
+    private var opened = false
+
+    func wait() async {
+        holding = true
+        guard !opened else { return }
+        await withCheckedContinuation { waiting = $0 }
+    }
+
+    func open() {
+        opened = true
+        waiting?.resume()
+        waiting = nil
+    }
+}
+
 /// Wait, a little at a time, until `done`, or fail the test after `seconds`.
 @MainActor
 private func waitFor(_ what: String, seconds: Double = 10, file: StaticString = #filePath, line: UInt = #line,
@@ -754,4 +898,10 @@ private func waitFor(_ what: String, seconds: Double = 10, file: StaticString = 
 }
 
 private let her: UInt64 = 1
+
+/// Milliseconds since the Unix epoch, the clock the machine and the device
+/// read (`nuxieMachineNow`).
+private func nuxieMachineNow() -> Int64 {
+    Int64((Date().timeIntervalSince1970 * 1000).rounded(.down))
+}
 #endif

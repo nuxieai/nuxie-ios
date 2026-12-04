@@ -1014,6 +1014,12 @@ package final class NuxHost: NuxExperienceRunner {
         devices.first { $0.key.experience == experience }?.value.told
     }
 
+    /// For tests: the presenter of the record of `experience` that runs,
+    /// not closing.
+    package func presenter(_ experience: String) -> NuxieMachineSheetPresenter? {
+        records.first { !$0.closing && $0.experience.publication.experienceId == experience }?.presenter
+    }
+
     /// For tests: end the session of the device of `experience` as a host's
     /// own fault ends it, on the record that runs on it.
     package func fault(_ experience: String) async {

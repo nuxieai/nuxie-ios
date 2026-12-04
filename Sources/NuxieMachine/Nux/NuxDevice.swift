@@ -134,6 +134,18 @@ final class NuxDevice {
     /// Whether the session has been told where she is: not before the
     /// launch's ask, as `order.rs` has it, unless she leaves first.
     private var hereTold = false
+    /// The notices that she left or came back, as received and not yet
+    /// told, oldest first, each with the moment it was received at, as a
+    /// record's presenter keeps them ([`NuxieMachinePresenceNotices`]). An
+    /// author's `away` and `since` count from these moments, so a notice is
+    /// told at its own, however late its telling comes: while the session
+    /// is lent to a record whose presenter hears where she is, each is
+    /// handed to the presenter as it is received; otherwise each is told at
+    /// the next reconcile that tells where she is, in order.
+    private var notices = NuxieMachinePresenceNotices()
+    /// The value of the last notice received: a notice the same as it is
+    /// not kept, so two in a row collapse to the first.
+    private var lastHere: Bool?
     /// A reconcile of the world asked for and not yet run: later asks join
     /// it.
     private var worldQueued = false
@@ -237,6 +249,9 @@ final class NuxDevice {
     /// answer, but a record no longer does, and runs on what the phone
     /// knows.
     func launch() {
+        // Where she is as the launch opens: its first presence says since
+        // when.
+        receive(here: appHere())
         let wait = askWait
         waited = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
@@ -245,23 +260,30 @@ final class NuxDevice {
         }
         walk { device in
             guard await device.ask() else { return }
-            await device.reconcile(.here)
+            await device.reconcile(.asked)
             await device.serverPart()
         }
     }
 
-    /// The person came back to the app (`here`) or left it. Coming back
-    /// walks as a launch does from the ask on, and holds the background
-    /// task again for a post still wanted. Leaving tells the session she is
-    /// away at once, then posts what that leaves it to say; nothing under
-    /// way is cut short.
+    /// The person came back to the app (`here`) or left it. The notice is
+    /// kept at once, with the moment it was received at, and told in order
+    /// at that moment ([`notices`]); one the same as the last received is
+    /// not kept. Coming back walks as a launch does from the ask on, and
+    /// holds the background task again for a post still wanted. Leaving
+    /// tells the session she is away at once, then posts what that leaves
+    /// it to say; nothing under way is cut short.
     func presence(here: Bool) {
         guard !ended else { return }
+        receive(here: here)
+        if edge != nil, let presenter, presenter.hearsPresence,
+           let last = hand(takeNotices(asked: false), to: presenter) {
+            Task { await presenter.tellPresences(receivedAt: last) }
+        }
         if here {
             holdFinish()
             walk { device in
                 guard await device.ask() else { return }
-                await device.reconcile(.here)
+                await device.reconcile(.asked)
                 await device.serverPart()
             }
         } else {
@@ -272,7 +294,7 @@ final class NuxDevice {
                 device.postsOut -= 1
                 device.holdFinish()
             }) { device in
-                await device.reconcile(.here)
+                await device.reconcile(.received)
                 await device.post(reaching: true)
             }
         }
@@ -332,7 +354,7 @@ final class NuxDevice {
         guard !ended else { return }
         self.presenter = presenter
         if session.told.here == false { await presenter.presence(here: false) }
-        await reconcile(.hereIfTold)
+        await reconcile(.received)
     }
 
     /// Lend the session to the edge `making` makes of it, the edge of the
@@ -796,13 +818,46 @@ final class NuxDevice {
         }
     }
 
-    /// What [`reconcile(_:)`] tells the session of where she is: as a walk
-    /// reaches its presence or she leaves (`here`); only once it has been
-    /// told, before a record opens (`hereIfTold`) and as the session comes
-    /// back, with her clock (`handedBack`). `world` tells only the
+    /// What [`reconcile(_:)`] tells the session of where she is: every
+    /// notice waiting, once a walk's ask has settled (`asked`); those that
+    /// may be told before it (`received`, [`takeNotices(asked:)`]), as she
+    /// leaves and before a record opens; the same as the session comes
+    /// back, with her clock too (`handedBack`). `world` tells only the
     /// connection and whether the screen is clear.
     private enum Telling {
-        case here, hereIfTold, handedBack, world
+        case asked, received, handedBack, world
+    }
+
+    /// Keep a notice that she left or came back, received now, unless it is
+    /// the same as the last one received.
+    private func receive(here: Bool) {
+        guard here != lastHere else { return }
+        lastHere = here
+        _ = notices.receive(here: here, at: nuxieMachineNow())
+    }
+
+    /// The notices that may be told now, taken out, oldest first: every
+    /// one once the session has been told where she is, or once a walk's
+    /// ask has settled (`asked`); before that, as `order.rs` has it, only
+    /// from her first leave on, and none while she has not left.
+    private func takeNotices(asked: Bool) -> [NuxieMachinePresence] {
+        let taken = hereTold || asked ? notices.all() : notices.fromFirstLeave()
+        if !taken.isEmpty { hereTold = true }
+        return taken
+    }
+
+    /// Hand `presences` to `presenter`, each kept there now with its own
+    /// moment, in order. Returns the moment the last is kept at, for
+    /// waiting until they are told in its lane
+    /// ([`NuxieMachineSheetPresenter.tellPresences(receivedAt:)`]); none
+    /// when it kept none.
+    private func hand(_ presences: [NuxieMachinePresence],
+                      to presenter: NuxieMachineSheetPresenter) -> Int64? {
+        var last: Int64?
+        for presence in presences {
+            last = presenter.receivePresence(here: presence.here, at: presence.at) ?? last
+        }
+        return last
     }
 
     /// Tell the session what is true now, as an entry in the lane.
@@ -812,24 +867,18 @@ final class NuxDevice {
     }
 
     /// Tell the session what is true now, inside an entry. While a record's
-    /// presenter hears where she is, it is told there, in its lane, and the
-    /// host tells it the world; otherwise the session is told the
-    /// connection, whether the screen is clear, and, as `telling` says,
-    /// where she is. As it comes back, her clock too. A presenter named for
-    /// the session and not yet lent it is told where she is as well
-    /// ([`free(for:)`]).
+    /// presenter hears where she is, the notices waiting are handed to it
+    /// and told in its lane, and the host tells it the world; otherwise the
+    /// session is told the notices `telling` lets it be told, each at its
+    /// own moment, oldest first, then the connection and whether the screen
+    /// is clear, as they are now. As it comes back, her clock too. A
+    /// presenter named for the session and not yet lent it is handed the
+    /// same notices ([`free(for:)`]).
     private func reconciled(_ telling: Telling) async {
         guard !ended else { return }
-        let here = appHere()
-        let tellsHere: Bool
-        switch telling {
-        case .here: tellsHere = true
-        case .hereIfTold, .handedBack: tellsHere = hereTold
-        case .world: tellsHere = false
-        }
-        if tellsHere { hereTold = true }
+        let presences = telling == .world ? [] : takeNotices(asked: telling == .asked)
         if edge != nil, let presenter, presenter.hearsPresence {
-            if tellsHere { await presenter.presence(here: here) }
+            if let last = hand(presences, to: presenter) { await presenter.tellPresences(receivedAt: last) }
             return
         }
         let world = worldNow()
@@ -838,17 +887,19 @@ final class NuxDevice {
         do {
             _ = try await run(again: true) { session in
                 var rows: [NuxieMachineRow] = []
+                // Where she is first: each notice was received before now.
+                for presence in presences { rows += try session.presence(here: presence.here, now: presence.at) }
                 if clock { rows += try session.clock(NuxClock(), now: now) }
                 rows += try session.online(world.online, now: now)
                 rows += try session.clear(world.clear, now: now)
-                if tellsHere { rows += try session.presence(here: here, now: now) }
                 return ((), rows)
             }
         } catch {
             fail(error, doing: "telling the session what is true now")
         }
-        if tellsHere, edge == nil, let presenter, presenter.hearsPresence {
-            await presenter.presence(here: here)
+        if edge == nil, let presenter, presenter.hearsPresence,
+           let last = hand(presences, to: presenter) {
+            await presenter.tellPresences(receivedAt: last)
         }
     }
 
@@ -877,9 +928,11 @@ final class NuxDevice {
     /// Inside an entry, while no edge holds the session.
     private func renew() {
         do {
+            // Where the ended session was last told she is; a notice still
+            // waiting is told after, at its own moment.
+            let here = session.told.here ?? appHere()
             session = try Self.opened(kept: kept, plan: plan, views: views, disk: disk, world: worldNow(),
                                       logger: logger)
-            let here = appHere()
             let now = nuxieMachineNow()
             try direct { session in ((), try session.presence(here: here, now: now)) }
             hereTold = true
