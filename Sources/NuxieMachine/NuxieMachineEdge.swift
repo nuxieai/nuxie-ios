@@ -1038,8 +1038,8 @@ package actor NuxieMachineEdge {
     /// rows are applied as a delivery's, so what they show is shown and the
     /// owner hears the report; the disk is written after. Once the edge has
     /// stopped or closed, the call is still made, since the device's talk
-    /// with the server outlives the record, and the disk written, but its
-    /// rows go to no one. A refusal is thrown to the caller and stops
+    /// with the server outlives the record, and the disk written and its
+    /// tracks handed, but its rows go to no one. A refusal is thrown to the caller and stops
     /// nothing here, but for a call that ended the session: its rows, which
     /// end in its fault, are applied as any delivery's fault is, so the
     /// record ends in it, and the refusal is thrown too.
@@ -1052,7 +1052,7 @@ package actor NuxieMachineEdge {
                 if !rows.isEmpty {
                     Self.logger.info("server call on a stopped edge: \(rows.count) rows go to no one")
                 }
-                keepDisk?(try session.disk())
+                if keepDisk?(try session.disk()) == true { handTracks() }
                 return value
             }
             var outcome: Result<Value, any Error> = .failure(CancellationError())

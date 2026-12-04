@@ -41,14 +41,17 @@ import UIKit
 ///   own queue ([`NuxTracks`], [`NuxTrackService`]), captured with an id
 ///   its parts give ([`NuxTrackID`]) and the moment it was made. The host
 ///   reads the tracks a session lists only from a disk that holds them:
-///   after each delivery whose disk was written, and from the disk kept
+///   after each write of a device's disk ([`NuxDevice`]), by a record's
+///   edge or by the device's own calls, and from the disk kept
 ///   for the listed person as each Experience opens, and from each of her
 ///   disks a prune is about to remove, by the plan and views said beside
 ///   it; such a disk stays until each of its tracks is captured. A disk is
 ///   written only once that is said. A kill before the disk write loses the track from the disk and the
 ///   queue alike; a kill after it loses nothing, as the next launch reads
 ///   the disk, whether its publication is still listed or not, and captures
-///   the same track under the same id. The capture runs after the delivery,
+///   the same track under the same id. The device hands in the server's
+///   answer to a report, which takes the tracks it carried out of the
+///   disk, only once each is captured. The capture runs after the delivery,
 ///   outside the record's turn, and is routed as `Nuxie.track` is: it comes back as an offered
 ///   event ([`offer(_:)`]) like any other, so a record whose Experience
 ///   starts on that event, once over, starts again.
@@ -522,8 +525,9 @@ package final class NuxHost: NuxExperienceRunner {
             guard devices[kept] == nil else { continue }
             do {
                 let device = try NuxDevice(
-                    kept: kept, plan: opened.plan, views: opened.views, transport: services.transport,
-                    disk: disk(services), askWait: askWait,
+                    kept: kept, plan: opened.plan, views: opened.views,
+                    viewsSHA256: experience.publication.views.sha256, transport: services.transport,
+                    disk: disk(services), tracks: tracks, askWait: askWait,
                     appHere: { [weak self] in self?.appHere ?? false },
                     worldNow: { [weak self] in
                         guard let self else { return (online: true, clear: true) }
@@ -657,12 +661,6 @@ package final class NuxHost: NuxExperienceRunner {
             if record.downloads == 0 { self?.settle() }
         }
         let away = !appHere
-        let tracks = tracks
-        let id = record.id
-        let person = record.person
-        let tracked: @Sendable ([NuxieMachineTrack]) -> Void = { listed in
-            tracks?.hand(listed, experience: id, person: person)
-        }
         record.start = Task { [weak self] in
             // The session is the device's: an edge of a record before this
             // one gives it back as it closes, and the device tells it what
@@ -673,10 +671,8 @@ package final class NuxHost: NuxExperienceRunner {
             if away { await presenter.presence(here: false) }
             await presenter.start(beginning) { onReport in
                 let edge = device.lend(to: presenter) { session in
-                    let keep = device.keepDisk()
-                    return NuxieMachineEdge(session: session, store: store, bytes: bytes,
-                                            keepDisk: { keep($0); return true }, tracked: tracked,
-                                            onReport: onReport)
+                    NuxieMachineEdge(session: session, store: store, bytes: bytes, keepDisk: device.keepDisk(),
+                                     tracked: device.tracked(), onReport: onReport)
                 }
                 return (edge, try NuxieMachineSession(plan: opened.plan, views: opened.views))
             }

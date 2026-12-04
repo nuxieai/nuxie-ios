@@ -47,6 +47,16 @@ import UIKit
 /// bytes is a step that may have left something unsaid, so the device says
 /// it and posts what it said ([`stepped()`]).
 ///
+/// The disk is written only once what it is kept for is said beside it
+/// ([`NuxDiskFence`]), and each write that holds hands the tracks the
+/// session lists to the host's queue ([`NuxTracks`]), whose capture runs in
+/// a task of its own, after the step and the write. The server's answer to
+/// a report takes the tracks it carried out of the disk, so it is handed in
+/// only once each track the session lists is captured; otherwise the walk
+/// stops and the next one posts the report again. Her leaving cancels no
+/// capture; the device's end cancels the answer that waits for one, and the
+/// host's end lets every capture already handed finish.
+///
 /// It talks with the server in walks, each in the order of the client
 /// host's `order.rs` with the header's calls:
 ///
@@ -85,7 +95,10 @@ final class NuxDevice {
     private let views: Data
     private let transport: any NuxTransport
     private let disk: NuxDisk
-    private let fence = NuxDiskFence()
+    private let fence: NuxDiskFence
+    /// Where the tracks its session lists go ([`NuxTracks`]): none for a
+    /// host that queues none.
+    private let tracks: NuxTracks?
     /// Whether the person is in the app, as the host has it now.
     private let appHere: @MainActor () -> Bool
     /// The connection and whether the screen is clear, as the host has them
@@ -167,18 +180,22 @@ final class NuxDevice {
     /// The device was let go: nothing more is called or written.
     private(set) var ended = false
 
-    /// The device of `kept` over the plan and views of its publication:
-    /// opened, given back what it kept on disk, and told the person's
-    /// clock, the connection and whether the screen is clear as they are
-    /// now.
-    init(kept: NuxDisk.Kept, plan: Data, views: Data, transport: any NuxTransport, disk: NuxDisk,
-         askWait: TimeInterval, appHere: @escaping @MainActor () -> Bool,
+    /// The device of `kept` over the plan and views of its publication
+    /// (`views` with the SHA-256 `viewsSHA256`): opened, given back what it
+    /// kept on disk, and told the person's clock, the connection and
+    /// whether the screen is clear as they are now. Its disk is written
+    /// only once what it is kept for is said beside it, and the tracks its
+    /// session lists go to `tracks` after each write.
+    init(kept: NuxDisk.Kept, plan: Data, views: Data, viewsSHA256: String, transport: any NuxTransport,
+         disk: NuxDisk, tracks: NuxTracks?, askWait: TimeInterval, appHere: @escaping @MainActor () -> Bool,
          worldNow: @escaping @MainActor () -> (online: Bool, clear: Bool)) throws {
         self.kept = kept
         self.plan = plan
         self.views = views
         self.transport = transport
         self.disk = disk
+        fence = NuxDiskFence(views: viewsSHA256)
+        self.tracks = tracks
         self.askWait = askWait
         self.appHere = appHere
         self.worldNow = worldNow
@@ -364,14 +381,27 @@ final class NuxDevice {
 
     /// What an edge over this device's session is handed after every
     /// delivery: the disk is written, and a write that changed it is a step.
-    nonisolated func keepDisk() -> @Sendable (Data) -> Void {
+    /// True when the disk holds the bytes, so the edge hands the tracks
+    /// they list to [`tracked()`].
+    nonisolated func keepDisk() -> @Sendable (Data) -> Bool {
         let fence = fence
         let disk = disk
         let kept = kept
         return { [weak self] bytes in
-            guard fence.write(bytes, to: disk, as: kept) else { return }
-            Task { @MainActor in self?.stepped() }
+            let wrote = fence.write(bytes, to: disk, as: kept)
+            if wrote.changed { Task { @MainActor in self?.stepped() } }
+            return wrote.held
         }
+    }
+
+    /// Where an edge over this device's session hands the tracks the
+    /// session lists, once the disk that holds them is written: to the
+    /// host's queue, for the person and Experience the device is kept for.
+    /// The capture runs in a task of its own, after the delivery.
+    nonisolated func tracked() -> @Sendable ([NuxieMachineTrack]) -> Void {
+        let tracks = tracks
+        let kept = kept
+        return { listed in tracks?.hand(listed, experience: kept.experience, person: kept.person) }
     }
 
     /// What its session was last told of where she is and the world.
@@ -520,6 +550,14 @@ final class NuxDevice {
             for report in reports {
                 switch await send(.report, report.bytes) {
                 case .answer(let taken):
+                    // The answer takes the tracks the report carried out of
+                    // what the device keeps: each is captured first, or the
+                    // answer waits for the next walk, which posts the report
+                    // again and is answered again.
+                    guard try await tracksCaptured() else {
+                        logger.info("nux.post \(self.kept.experience, privacy: .public): a track is not captured; the answer waits")
+                        return false
+                    }
                     try await call(again: false) { session in ((), try session.taken(taken)) }
                 case .notCurrent:
                     owesAsk = true
@@ -832,9 +870,35 @@ final class NuxDevice {
         return value
     }
 
+    /// Write the disk; once it holds the bytes, hand the tracks they list
+    /// to the host's queue, as an edge does after its delivery: the capture
+    /// runs in a task of its own. A write that changed the disk is a step.
     private func keep(_ bytes: Data) {
-        guard fence.write(bytes, to: disk, as: kept) else { return }
-        stepped()
+        let wrote = fence.write(bytes, to: disk, as: kept)
+        if wrote.held, tracks != nil {
+            do {
+                tracked()(try session.tracks())
+            } catch {
+                logger.error("nux.tracks \(self.kept.experience, privacy: .public) not read: \(String(describing: error), privacy: .public)")
+            }
+        }
+        if wrote.changed { stepped() }
+    }
+
+    /// Whether each track the session lists now has been captured: asked
+    /// before the server's answer to a report is handed in, since that
+    /// answer takes the reported tracks out of what the device keeps, and a
+    /// track no disk holds is never handed again. Each not yet captured is
+    /// handed now, after every capture handed before it. Inside no entry:
+    /// the lane is held only to read the list.
+    private func tracksCaptured() async throws -> Bool {
+        guard let tracks else { return true }
+        let listed = try await call(again: false) { session in (try session.tracks(), []) }
+        guard !listed.isEmpty else { return true }
+        let kept = kept
+        return await withCheckedContinuation { settled in
+            tracks.hand(listed, experience: kept.experience, person: kept.person) { settled.resume(returning: $0) }
+        }
     }
 }
 
@@ -845,32 +909,52 @@ enum NuxDeviceLane {
     @TaskLocal static var entered = false
 }
 
-/// Whether a device may still write its disk, and the bytes it last tried to
-/// write. The host closes it as the device goes, before it keeps or prunes
-/// the disks: a write in flight finishes first, and none comes after.
+/// Whether a device may still write its disk, whether what the disk is kept
+/// for has been said beside it, and the bytes it last tried to write. The
+/// host closes it as the device goes, before it keeps or prunes the disks: a
+/// write in flight finishes first, and none comes after.
 final class NuxDiskFence: @unchecked Sendable {
     private let lock = NSLock()
+    /// The SHA-256 of the views the device's session opened, said beside
+    /// its disk so a prune can read the disk's tracks first.
+    private let views: String
     private var open = true
+    private var described = false
     private var last: Data?
+    /// The disk holds `last`.
+    private var held = false
+
+    init(views: String) {
+        self.views = views
+    }
 
     /// Write `bytes` as `kept` names, unless the fence is closed or they are
-    /// the bytes last tried. True when they were new, whether or not the
-    /// write held: the session's state changed either way, and a write that
-    /// failed is not tried again for the same bytes, so the step is counted
-    /// once.
-    func write(_ bytes: Data, to disk: NuxDisk, as kept: NuxDisk.Kept) -> Bool {
+    /// the bytes last tried; the first time, what the disk is kept for is
+    /// said beside it, and no write comes until that holds. `changed` when
+    /// they were new, whether or not the write held: the session's state
+    /// changed either way, and a write that failed is not tried again for
+    /// the same bytes, so the step is counted once. `held` while the disk
+    /// holds them.
+    func write(_ bytes: Data, to disk: NuxDisk, as kept: NuxDisk.Kept) -> (changed: Bool, held: Bool) {
         lock.lock()
         defer { lock.unlock() }
-        guard open, bytes != last else { return false }
+        guard open else { return (false, false) }
+        guard bytes != last else { return (false, held) }
         last = bytes
+        held = false
         do {
+            if !described {
+                try disk.describe(kept, views: views)
+                described = true
+            }
             try disk.write(bytes, as: kept)
+            held = true
         } catch {
             Logger(subsystem: "io.nuxie.sdk", category: "NuxDevice").error("""
                 nux.disk \(kept.experience, privacy: .public) not written: \(String(describing: error), privacy: .public)
                 """)
         }
-        return true
+        return (true, held)
     }
 
     func close() {
