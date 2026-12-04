@@ -176,18 +176,32 @@ final class NuxieNuxProbeUITests: XCTestCase {
         }
         if !done.exists {
             attach(app, "6-purchase-timeout")
-            XCTFail("No done screen 120 s after Claim the offer. Log:\n\(log.value ?? "")\nScreen:\n\(app.debugDescription)")
+            XCTFail("No done screen 120 s after Claim the offer. Log:\n\(probeLog(app))\nScreen:\n\(app.debugDescription)")
         }
         XCTAssertTrue(label(app, "Welcome to Stillwater Pro.").exists, app.debugDescription)
         step(app, "6-done")
 
-        // 7. Finishing closes the Experience.
-        done.tap()
+        // 7. Finishing closes the Experience. The done screen fills the
+        // window and draws its button under the status bar, where XCUITest
+        // finds no hit point; then the tap goes to the button's own frame.
+        if done.isHittable {
+            done.tap()
+        } else {
+            print("NUX-PROBE Start listening is not hittable at \(done.frame); tapping its frame")
+            done.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
         waitUntil(app, "the done screen gone after Start listening", timeout: 30) {
             !self.label(app, "Start listening").exists
         }
         step(app, "7-finished")
-        print("NUX-PROBE log at the end:\n\(log.value ?? "")")
+        print("NUX-PROBE log at the end:\n\(probeLog(app))")
+    }
+
+    /// The probe's log, or a note when an Experience's screen covers it.
+    private func probeLog(_ app: XCUIApplication) -> String {
+        let log = app.textViews["nux-probe-log"]
+        guard log.exists else { return "(the probe's log is covered by the Experience)" }
+        return log.value as? String ?? ""
     }
 
     private func label(_ app: XCUIApplication, _ text: String) -> XCUIElement {
@@ -200,7 +214,7 @@ final class NuxieNuxProbeUITests: XCTestCase {
         if !found.waitForExistence(timeout: timeout) {
             attach(app, "missing-\(text)")
             XCTFail("No \(what) (\"\(text)\") in \(Int(timeout)) s. Log:\n"
-                    + "\(app.textViews["nux-probe-log"].value ?? "")\nScreen:\n\(app.debugDescription)")
+                    + "\(probeLog(app))\nScreen:\n\(app.debugDescription)")
         }
         return found
     }
@@ -212,7 +226,7 @@ final class NuxieNuxProbeUITests: XCTestCase {
             if Date() > deadline {
                 attach(app, "timeout")
                 XCTFail("Not \(what) in \(Int(timeout)) s. Log:\n"
-                        + "\(app.textViews["nux-probe-log"].value ?? "")\nScreen:\n\(app.debugDescription)")
+                        + "\(probeLog(app))\nScreen:\n\(app.debugDescription)")
                 return
             }
             RunLoop.current.run(until: Date().addingTimeInterval(0.5))
