@@ -2914,8 +2914,9 @@ package actor NuxieMachineEdge {
 
     /// The answer to a call that runs on the server, from a client host with
     /// no connection to one. Its source is `offline_failure()` in the
-    /// parent's machine harness, the value its client host gives.
-    private static let offline = NuxieMachineFailure(
+    /// parent's machine harness, the value its client host gives. The Nux
+    /// device replies with it too, to a send the server says never arrived.
+    package static let offline = NuxieMachineFailure(
         code: .offline, reason: "offline", message: "You're offline. Try again when you're connected.")
 
     /// A call the session refused, after the rows `earlier` that calls of
