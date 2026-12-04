@@ -5,17 +5,21 @@ set -euo pipefail
 metadata=""
 archive=""
 xcframework=""
+# --simulator-only verifies the local build of the arm64 iOS simulator slice
+# alone instead of the five-target runtime. Nothing selects it by default.
+simulator_only=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --metadata) metadata="${2:-}"; shift 2 ;;
         --archive) archive="${2:-}"; shift 2 ;;
         --xcframework) xcframework="${2:-}"; shift 2 ;;
+        --simulator-only) simulator_only=1; shift ;;
         *) echo "unknown argument: $1" >&2; exit 64 ;;
     esac
 done
 
 if [[ -z "${xcframework}" ]]; then
-    echo "usage: $0 [--metadata artifact.json --archive runtime.zip] --xcframework runtime.xcframework" >&2
+    echo "usage: $0 [--metadata artifact.json --archive runtime.zip] --xcframework runtime.xcframework [--simulator-only]" >&2
     exit 64
 fi
 if [[ -n "${metadata}" || -n "${archive}" ]]; then
@@ -28,10 +32,16 @@ fi
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "${script_dir}/.." && pwd)"
 device="${xcframework}/ios-arm64/libnux_apple_product_extension.a"
-simulator="${xcframework}/ios-arm64_x86_64-simulator/libnux_apple_product_extension-simulator.a"
+simulator_identifier="ios-arm64_x86_64-simulator"
+validation_options=()
+if [[ "${simulator_only}" -eq 1 ]]; then
+    simulator_identifier="ios-arm64-simulator"
+    validation_options=(--simulator-only)
+fi
+simulator="${xcframework}/${simulator_identifier}/libnux_apple_product_extension-simulator.a"
 macos="${xcframework}/macos-arm64_x86_64/libnux_apple_product_extension-macos.a"
 device_headers="${xcframework}/ios-arm64/Headers"
-simulator_headers="${xcframework}/ios-arm64_x86_64-simulator/Headers"
+simulator_headers="${xcframework}/${simulator_identifier}/Headers"
 macos_headers="${xcframework}/macos-arm64_x86_64/Headers"
 temporary="$(mktemp -d "${TMPDIR:-/tmp}/nuxie-runtime-consumer-verify.XXXXXX")"
 trap 'rm -rf "${temporary}"' EXIT
@@ -63,7 +73,15 @@ if [[ -n "${metadata}" ]]; then
     fi
 fi
 
-"${script_dir}/validate-runtime-xcframework.sh" "${xcframework}"
+"${script_dir}/validate-runtime-xcframework.sh" \
+    ${validation_options[@]+"${validation_options[@]}"} "${xcframework}"
+
+if [[ "${simulator_only}" -eq 1 ]]; then
+    # One slice carries the headers every slice of a full runtime shares, so
+    # the header checks and the device and macOS header compiles read it.
+    device_headers="${simulator_headers}"
+    macos_headers="${simulator_headers}"
+fi
 
 expected_headers="$(printf '%s\n' module.modulemap nux_capi.generated.h nux_capi.h nux_capi_apple.h nux_product_extension.h)"
 for headers in "${device_headers}" "${simulator_headers}" "${macos_headers}"; do
@@ -80,17 +98,21 @@ for public_header in module.modulemap nux_capi.generated.h nux_capi.h nux_capi_a
 done
 
 nm_tool="$(xcrun --find nm-classic 2>/dev/null || command -v nm)"
-libraries=("${device}")
-for arch in arm64 x86_64; do
-    thin="${temporary}/libnux_apple_runtime-simulator-${arch}.a"
-    lipo "${simulator}" -thin "${arch}" -output "${thin}"
-    libraries+=("${thin}")
-done
-for arch in arm64 x86_64; do
-    thin="${temporary}/libnux_apple_runtime-macos-${arch}.a"
-    lipo "${macos}" -thin "${arch}" -output "${thin}"
-    libraries+=("${thin}")
-done
+if [[ "${simulator_only}" -eq 1 ]]; then
+    libraries=("${simulator}")
+else
+    libraries=("${device}")
+    for arch in arm64 x86_64; do
+        thin="${temporary}/libnux_apple_runtime-simulator-${arch}.a"
+        lipo "${simulator}" -thin "${arch}" -output "${thin}"
+        libraries+=("${thin}")
+    done
+    for arch in arm64 x86_64; do
+        thin="${temporary}/libnux_apple_runtime-macos-${arch}.a"
+        lipo "${macos}" -thin "${arch}" -output "${thin}"
+        libraries+=("${thin}")
+    done
+fi
 
 # Validate the declarations that an Apple consumer actually sees. The
 # committed generated header describes every platform extension behind
@@ -158,6 +180,13 @@ link_capi_swift_smoke() {
         -o "${output}"
     [[ "$(lipo -archs "${output}")" == "${target%%-*}" ]]
 }
+
+if [[ "${simulator_only}" -eq 1 ]]; then
+    link_capi_c_smoke iphonesimulator arm64-apple-ios15.0-simulator "${simulator_headers}" "${simulator}" simulator-arm64
+    link_capi_swift_smoke iphonesimulator arm64-apple-ios15.0-simulator "${simulator_headers}" "${simulator}" simulator-arm64
+    echo "Runtime consumer verification passed: checksum, slim headers, complete ABI plus authored-data extension, and arm64 simulator C/Swift links (simulator-only runtime)"
+    exit 0
+fi
 
 link_capi_c_smoke iphoneos arm64-apple-ios15.0 "${device_headers}" "${device}" device-arm64
 link_capi_c_smoke iphonesimulator arm64-apple-ios15.0-simulator "${simulator_headers}" "${simulator}" simulator-arm64

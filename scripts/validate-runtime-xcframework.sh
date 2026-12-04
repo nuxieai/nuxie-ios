@@ -2,21 +2,47 @@
 
 set -euo pipefail
 
-if [[ $# -ne 1 ]]; then
-    echo "usage: $0 /path/to/NuxieRuntime.xcframework" >&2
+usage() {
+    echo "usage: $0 [--simulator-only] /path/to/NuxieRuntime.xcframework" >&2
     exit 64
-fi
+}
 
-runtime="$1"
+# By default the runtime must carry all five Apple targets in three slices.
+# --simulator-only accepts instead the local build of the arm64 iOS simulator
+# slice alone (nuxie-runtime's build-nux-capi-xcframeworks.sh
+# --simulator-only), and nothing else.
+simulator_only=0
+runtime=""
+for argument in "$@"; do
+    case "${argument}" in
+        --simulator-only) [[ "${simulator_only}" -eq 0 ]] || usage; simulator_only=1 ;;
+        -*) usage ;;
+        *) [[ -z "${runtime}" ]] || usage; runtime="${argument}" ;;
+    esac
+done
+[[ -n "${runtime}" ]] || usage
+
 device_identifier="ios-arm64"
 simulator_identifier="ios-arm64_x86_64-simulator"
 macos_identifier="macos-arm64_x86_64"
+if [[ "${simulator_only}" -eq 1 ]]; then
+    simulator_identifier="ios-arm64-simulator"
+fi
 device_library="libnux_apple_product_extension.a"
 simulator_library="libnux_apple_product_extension-simulator.a"
 macos_library="libnux_apple_product_extension-macos.a"
 device_archive="${runtime}/${device_identifier}/${device_library}"
 simulator_archive="${runtime}/${simulator_identifier}/${simulator_library}"
 macos_archive="${runtime}/${macos_identifier}/${macos_library}"
+if [[ "${simulator_only}" -eq 1 ]]; then
+    slices=("${simulator_identifier}|${simulator_library}")
+else
+    slices=(
+        "${device_identifier}|${device_library}"
+        "${simulator_identifier}|${simulator_library}"
+        "${macos_identifier}|${macos_library}"
+    )
+fi
 
 if [[ ! -d "${runtime}" ]]; then
     echo "runtime XCFramework not found: ${runtime}" >&2
@@ -28,37 +54,31 @@ required_paths=(
     "LICENSE"
     "THIRD_PARTY_NOTICES.md"
     "BUILD_INPUTS.json"
-    "${device_identifier}/${device_library}"
-    "${device_identifier}/Headers/nux_capi_apple.h"
-    "${device_identifier}/Headers/nux_capi.generated.h"
-    "${device_identifier}/Headers/nux_capi.h"
-    "${device_identifier}/Headers/nux_product_extension.h"
-    "${device_identifier}/Headers/module.modulemap"
-    "${simulator_identifier}/${simulator_library}"
-    "${simulator_identifier}/Headers/nux_capi_apple.h"
-    "${simulator_identifier}/Headers/nux_capi.generated.h"
-    "${simulator_identifier}/Headers/nux_capi.h"
-    "${simulator_identifier}/Headers/nux_product_extension.h"
-    "${simulator_identifier}/Headers/module.modulemap"
-    "${macos_identifier}/${macos_library}"
-    "${macos_identifier}/Headers/nux_capi_apple.h"
-    "${macos_identifier}/Headers/nux_capi.generated.h"
-    "${macos_identifier}/Headers/nux_capi.h"
-    "${macos_identifier}/Headers/nux_product_extension.h"
-    "${macos_identifier}/Headers/module.modulemap"
 )
+for slice in "${slices[@]}"; do
+    identifier="${slice%%|*}"
+    required_paths+=(
+        "${identifier}/${slice#*|}"
+        "${identifier}/Headers/nux_capi_apple.h"
+        "${identifier}/Headers/nux_capi.generated.h"
+        "${identifier}/Headers/nux_capi.h"
+        "${identifier}/Headers/nux_product_extension.h"
+        "${identifier}/Headers/module.modulemap"
+    )
+done
 
 for relative in "${required_paths[@]}"; do
     if [[ ! -s "${runtime}/${relative}" ]]; then
         echo "NuxieRuntime.xcframework is missing or has an empty ${relative}" >&2
+        if [[ "${simulator_only}" -eq 0 && -d "${runtime}/ios-arm64-simulator" ]]; then
+            echo "It holds the arm64 simulator slice alone; that runtime serves only a simulator-only staging (NUXIE_RUNTIME_SIMULATOR_ONLY=1)" >&2
+        fi
         exit 1
     fi
 done
 
-for module_map in \
-    "${runtime}/${device_identifier}/Headers/module.modulemap" \
-    "${runtime}/${simulator_identifier}/Headers/module.modulemap" \
-    "${runtime}/${macos_identifier}/Headers/module.modulemap"; do
+for slice in "${slices[@]}"; do
+    module_map="${runtime}/${slice%%|*}/Headers/module.modulemap"
     if ! grep -Fxq 'module NuxieRuntimeC {' "${module_map}"; then
         echo "${module_map} does not expose the NuxieRuntimeC module" >&2
         exit 1
@@ -78,7 +98,7 @@ for module_map in \
 done
 
 plutil -lint "${runtime}/Info.plist" >/dev/null
-python3 - "${runtime}/Info.plist" <<'PY'
+python3 - "${runtime}/Info.plist" "${simulator_only}" <<'PY'
 import plistlib
 import sys
 
@@ -116,6 +136,15 @@ expected = {
         "library": "libnux_apple_product_extension-macos.a",
     },
 }
+if sys.argv[2] == "1":
+    expected = {
+        "ios-arm64-simulator": {
+            "platform": "ios",
+            "architectures": {"arm64"},
+            "variant": "simulator",
+            "library": "libnux_apple_product_extension-simulator.a",
+        },
+    }
 
 if set(libraries) != set(expected):
     missing = sorted(set(expected) - set(libraries))
@@ -233,14 +262,21 @@ require_build_contract() {
     done <<< "${minimum_versions}"
 }
 
-require_architectures "${device_archive}" arm64
-require_architectures "${simulator_archive}" arm64 x86_64
-require_architectures "${macos_archive}" arm64 x86_64
-require_build_contract "${device_archive}" 2 15.0 iOS
-require_build_contract "${simulator_archive}" 7 15.0 iOS
-require_build_contract "${macos_archive}" 1 12.0 macOS
+if [[ "${simulator_only}" -eq 1 ]]; then
+    require_architectures "${simulator_archive}" arm64
+    require_build_contract "${simulator_archive}" 7 15.0 iOS
+    archives=("${simulator_archive}")
+else
+    require_architectures "${device_archive}" arm64
+    require_architectures "${simulator_archive}" arm64 x86_64
+    require_architectures "${macos_archive}" arm64 x86_64
+    require_build_contract "${device_archive}" 2 15.0 iOS
+    require_build_contract "${simulator_archive}" 7 15.0 iOS
+    require_build_contract "${macos_archive}" 1 12.0 macOS
+    archives=("${device_archive}" "${simulator_archive}" "${macos_archive}")
+fi
 
-for archive in "${device_archive}" "${simulator_archive}" "${macos_archive}"; do
+for archive in "${archives[@]}"; do
     require_symbol "${archive}" _nux_file_import_metal
     require_symbol "${archive}" _nux_player_step
     require_symbol "${archive}" _nux_view_model_instance_snapshot
@@ -248,4 +284,8 @@ for archive in "${device_archive}" "${simulator_archive}" "${macos_archive}"; do
     require_symbol "${archive}" _nux_product_file_import_configured
 done
 
-echo "Validated ${runtime}: iOS 15 and macOS 12 slices, sole C module, authored-data extension, notices, and final ABI symbols"
+if [[ "${simulator_only}" -eq 1 ]]; then
+    echo "Validated ${runtime}: the arm64 iOS 15 simulator slice alone, sole C module, authored-data extension, notices, and final ABI symbols"
+else
+    echo "Validated ${runtime}: iOS 15 and macOS 12 slices, sole C module, authored-data extension, notices, and final ABI symbols"
+fi
