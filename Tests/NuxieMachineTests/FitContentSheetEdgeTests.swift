@@ -161,7 +161,7 @@ final class FitContentSheetEdgeTests: XCTestCase {
               view
                 column padding=24 gap=12 background-color=#0d1214
             \(columns)
-                  button height=48 justify-content=center press=close id="close"
+                  button height=48 justify-content="center" press=close id="close"
                     text "Close" color=#eef3f1 font-size=16
 
             """

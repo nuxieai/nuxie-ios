@@ -6,7 +6,7 @@
     "experience": "move-stack",
     "version": 1
   },
-  "nuxieDevCommit": "e75d8de2d1ed",
+  "nuxieDevCommit": "13c7af056241",
   "files": {
     "main.nux": {
       "sha256": "571dc9a581ab887d5eac8a5ca7ab9096b2a2646b13424f81629506a21be4238f",
@@ -17,8 +17,8 @@
       "sizeBytes": 1093
     },
     "pages.nux": {
-      "sha256": "4a1f8f0c4f41edebed5bc0c55adb34e12468ab9cc97d894cd9cc0ed366e39e0a",
-      "sizeBytes": 4297
+      "sha256": "d40470856ac0466ee2fdc2e385ad40ebce2f23ec50eefa537d925dd1af9bdad2",
+      "sizeBytes": 4307
     }
   }
 }

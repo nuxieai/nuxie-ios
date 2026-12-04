@@ -22,7 +22,7 @@ component Marks
     close: action
 
   view
-    column width=100% height=100% padding=20 gap=20 align-items=flex-start background-color=#0d1214
+    column width="100%" height="100%" padding=20 gap=20 align-items="flex-start" background-color=#0d1214
       symbol "close" color=#e8483c label="Dismiss"
       symbol "close" width=48 color=#e8483c label="Dismiss, large"
       symbol "heroicons:heart-solid" color=#30a848 label="Liked"

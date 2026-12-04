@@ -6,7 +6,7 @@
     "experience": "store-call",
     "version": 1
   },
-  "nuxieDevCommit": "e75d8de2d1ed",
+  "nuxieDevCommit": "13c7af056241",
   "files": {
     "main.nux": {
       "sha256": "0c239bc87056cecbb5030e9d58648b3dd8568189e7208f038a8782891f0b33de",
@@ -17,8 +17,8 @@
       "sizeBytes": 253
     },
     "plans.nux": {
-      "sha256": "b4d810627d253debab4d0194bb03ff5f8e288eb66b9f6a4f5967e3d67801ff7a",
-      "sizeBytes": 302
+      "sha256": "90d81c607c4757767c175d4bb1096a54e38c69526f2e8179ce720abcdc2aad5a",
+      "sizeBytes": 306
     }
   }
 }

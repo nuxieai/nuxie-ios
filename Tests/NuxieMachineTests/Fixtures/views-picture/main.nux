@@ -22,7 +22,7 @@ component Fits
     close: action
 
   view
-    column width=100% height=100% padding=20 gap=20 background-color=#0d1214
+    column width="100%" height="100%" padding=20 gap=20 background-color=#0d1214
       image "assets/hero.png" width=200 height=200 fit="fill" label="Four colors"
       image "assets/hero.png" width=200 height=200 fit="cover"
       image "assets/hero.png" width=200 height=200 fit="contain"
