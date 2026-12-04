@@ -597,10 +597,8 @@ final class NuxDevice {
                         return false
                     }
                     try await call(again: false) { session in ((), try session.taken(taken)) }
-                case .notCurrent:
-                    owesAsk = true
-                    return false
-                case .later, .faulted, .refused:
+                case .notCurrent, .later, .faulted, .refused:
+                    // A not-current answer owes the ask ([`send(_:_:)`]).
                     return false
                 }
             }
@@ -709,7 +707,8 @@ final class NuxDevice {
     /// Post one request and say what came of it. A refusal stops every
     /// request for her this launch, a walk already under way included: once
     /// refused, nothing more is posted, and each request is answered as
-    /// refused. Never from inside a lane entry: the lane holds the session
+    /// refused. A not-current answer to any request owes the ask again.
+    /// Never from inside a lane entry: the lane holds the session
     /// for one call, not across a wait on the server.
     private func send(_ kind: NuxRequest.Kind, _ body: Data) async -> NuxReply {
         assert(!NuxDeviceLane.entered, "a request was made from inside a lane entry")
@@ -723,7 +722,11 @@ final class NuxDevice {
             logger.error("nux.server \(self.kept.experience, privacy: .public) refused this device: \(code, privacy: .public)")
         case .faulted(let code):
             logger.error("nux.server \(self.kept.experience, privacy: .public) could not read a \(kind.rawValue, privacy: .public): \(code, privacy: .public)")
-        case .answer, .later, .notCurrent:
+        case .notCurrent:
+            // Whichever request heard it, the copy is to be asked about
+            // again: at the next reconnect at the latest.
+            owesAsk = true
+        case .answer, .later:
             break
         }
         return reply
