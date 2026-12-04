@@ -88,6 +88,9 @@ final class NuxDevice {
     /// Whose it is, which Experience and which plan: the file its disk is
     /// kept in, too.
     let kept: NuxDisk.Kept
+    /// The SHA-256 of the views its session opened over: a publication whose
+    /// views changed with the same plan needs a device of its own.
+    let viewsSHA256: String
     /// The session, the lane's: made again from what the disk keeps when a
     /// fault ended the one before ([`renew()`]).
     private var session: NuxieMachineSession
@@ -174,9 +177,10 @@ final class NuxDevice {
     /// Whether the device asks again at the next reconnect: no answer heard
     /// since one was owed.
     private var owesAsk = true
-    /// The server will not hear this device for this person: nothing more
-    /// is sent this launch.
-    private var refused = false
+    /// The server will not hear this device for this person, with the code
+    /// it said: nothing more is sent this launch.
+    private var refusal: String?
+    private var refused: Bool { refusal != nil }
     /// The device was let go: nothing more is called or written.
     private(set) var ended = false
 
@@ -190,6 +194,7 @@ final class NuxDevice {
          disk: NuxDisk, tracks: NuxTracks?, askWait: TimeInterval, appHere: @escaping @MainActor () -> Bool,
          worldNow: @escaping @MainActor () -> (online: Bool, clear: Bool)) throws {
         self.kept = kept
+        self.viewsSHA256 = viewsSHA256
         self.plan = plan
         self.views = views
         self.transport = transport
@@ -314,19 +319,26 @@ final class NuxDevice {
     }
 
     /// Wait until no edge holds the session, then tell it what is true now,
-    /// so a record may open on it and run on what the phone knows.
-    func free() async {
+    /// so a record that `presenter` runs may open on it and run on what the
+    /// phone knows. From then on, until the session is lent, where she is
+    /// is told to the session here and to `presenter` too, which keeps it
+    /// and tells it again before its start: it starts knowing what the
+    /// session was told, however late she leaves or comes back.
+    func free(for presenter: NuxieMachineSheetPresenter) async {
         while let handingBack {
             await handingBack.value
             if self.handingBack == handingBack { self.handingBack = nil }
         }
+        guard !ended else { return }
+        self.presenter = presenter
+        if session.told.here == false { await presenter.presence(here: false) }
         await reconcile(.hereIfTold)
     }
 
     /// Lend the session to the edge `making` makes of it, the edge of the
     /// record `presenter` runs, until the record is over
-    /// ([`recordOver(of:)`]). Called once [`free()`] has returned, between
-    /// entries: every entry from now runs on that edge.
+    /// ([`recordOver(of:)`]). Called once [`free(for:)`] has returned,
+    /// between entries: every entry from now runs on that edge.
     func lend(to presenter: NuxieMachineSheetPresenter,
               making: (NuxieMachineSession) -> NuxieMachineEdge) -> NuxieMachineEdge {
         let edge = making(session)
@@ -636,7 +648,14 @@ final class NuxDevice {
                 }
                 switch answered {
                 case .offline:
+                    // It never arrived: the session delivered nothing, and
+                    // the device replies to it as to a call made with no
+                    // connection (`nux_machine_asked`).
                     logger.info("nux.asked \(self.kept.experience, privacy: .public): a send never arrived")
+                    let at = nuxieMachineNow()
+                    try await call(again: false) { session in
+                        ((), try session.reply(ask.call, .failure(NuxieMachineEdge.offline), now: at))
+                    }
                 case nil:
                     // Too much unsaid: the answer was handed in, what it
                     // made of it is not known; asked again at the next walk.
@@ -662,17 +681,19 @@ final class NuxDevice {
     }
 
     /// Post one request and say what came of it. A refusal stops every
-    /// request for her this launch. Never from inside a lane entry: the
-    /// lane holds the session for one call, not across a wait on the
-    /// server.
+    /// request for her this launch, a walk already under way included: once
+    /// refused, nothing more is posted, and each request is answered as
+    /// refused. Never from inside a lane entry: the lane holds the session
+    /// for one call, not across a wait on the server.
     private func send(_ kind: NuxRequest.Kind, _ body: Data) async -> NuxReply {
         assert(!NuxDeviceLane.entered, "a request was made from inside a lane entry")
+        if let refusal { return .refused(refusal) }
         let reply = await transport.post(NuxRequest(kind: kind, experienceId: kept.experience,
                                                     planSha256: kept.plan, open: appHere(), body: body),
                                          for: kept.person)
         switch reply {
         case .refused(let code):
-            refused = true
+            refusal = code
             logger.error("nux.server \(self.kept.experience, privacy: .public) refused this device: \(code, privacy: .public)")
         case .faulted(let code):
             logger.error("nux.server \(self.kept.experience, privacy: .public) could not read a \(kind.rawValue, privacy: .public): \(code, privacy: .public)")
@@ -790,7 +811,9 @@ final class NuxDevice {
     /// presenter hears where she is, it is told there, in its lane, and the
     /// host tells it the world; otherwise the session is told the
     /// connection, whether the screen is clear, and, as `telling` says,
-    /// where she is. As it comes back, her clock too.
+    /// where she is. As it comes back, her clock too. A presenter named for
+    /// the session and not yet lent it is told where she is as well
+    /// ([`free(for:)`]).
     private func reconciled(_ telling: Telling) async {
         guard !ended else { return }
         let here = appHere()
@@ -819,6 +842,9 @@ final class NuxDevice {
             }
         } catch {
             fail(error, doing: "telling the session what is true now")
+        }
+        if tellsHere, edge == nil, let presenter, presenter.hearsPresence {
+            await presenter.presence(here: here)
         }
     }
 

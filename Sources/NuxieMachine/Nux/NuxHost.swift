@@ -24,7 +24,9 @@ import UIKit
 ///   connection and whether the screen is clear. The device walks the
 ///   launch with the server at once, and again as she comes back, leaves
 ///   or the connection returns; its disk is written after every call that
-///   delivers something, until it goes.
+///   delivers something, until it goes. A publication whose views change
+///   with the same plan gets a new device on the same disk, once no record
+///   runs on the old one.
 /// - **Records.** Each committed event of the person on the device, whose
 ///   profile is listed, queues a record for her of every open Experience
 ///   whose client starts on it, in the profile's order, with the event's
@@ -522,6 +524,15 @@ package final class NuxHost: NuxExperienceRunner {
             let kept = NuxDisk.Kept(person: person, experience: experience.id,
                                     plan: experience.publication.plan.sha256)
             wantedKeys.insert(kept)
+            // The same plan with other views: the device over the old views
+            // goes once no record runs on it, and one over the new views
+            // opens on the same disk, as at a launch.
+            if let held = devices[kept], held.viewsSHA256 != experience.publication.views.sha256,
+               !records.contains(where: { !$0.closing && $0.kept == kept }) {
+                held.end()
+                devices[kept] = nil
+                logger.info("nux.device \(experience.id, privacy: .public) opened again over new views")
+            }
             guard devices[kept] == nil else { continue }
             do {
                 let device = try NuxDevice(
@@ -660,15 +671,13 @@ package final class NuxHost: NuxExperienceRunner {
             record.downloads += asking ? 1 : -1
             if record.downloads == 0 { self?.settle() }
         }
-        let away = !appHere
         record.start = Task { [weak self] in
             // The session is the device's: an edge of a record before this
             // one gives it back as it closes, and the device tells it what
-            // is true now, so the record runs on what the phone knows.
-            await device.free()
-            // She is away: the presenter is told before its start, as the
-            // session was.
-            if away { await presenter.presence(here: false) }
+            // is true now, so the record runs on what the phone knows. From
+            // then on, where she is reaches this presenter too, so it starts
+            // knowing what the session was told.
+            await device.free(for: presenter)
             await presenter.start(beginning) { onReport in
                 let edge = device.lend(to: presenter) { session in
                     NuxieMachineEdge(session: session, store: store, bytes: bytes, keepDisk: device.keepDisk(),
