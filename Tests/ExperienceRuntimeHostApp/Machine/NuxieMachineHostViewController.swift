@@ -62,7 +62,8 @@ import UIKit
 /// `dev.nuxie.machine.presence.back` stand in for the person leaving the
 /// app and coming back ([`presenceNotifications`]): each calls the
 /// presenter's [`NuxieMachineSheetPresenter.presence(here:)`], the entry
-/// UIKit's background and foreground notices call, with the app still in
+/// the host's own observers of UIKit's background and foreground notices
+/// call, as the SDK's lifecycle tells the Nux host, with the app still in
 /// the foreground. A UI test cannot hold the app in the background across
 /// a move of the clock, so it says away, moves the clock and says back.
 /// Every presence the session took is shown as the element
@@ -394,6 +395,28 @@ public final class NuxieMachineHostViewController: UIViewController {
                     }
                 }
             }, name as CFString, nil, .deliverImmediately)
+        }
+        // The presenter hears where the person is from its host, as the
+        // SDK's lifecycle tells the Nux host: UIKit's background notice is
+        // her leaving, told under a background task so it reaches the
+        // session before the app is suspended, and its foreground notice is
+        // her coming back.
+        let notices = NotificationCenter.default
+        notices.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                guard let presenter = NuxieMachineHostViewController.shown?.presenter else { return }
+                let held = LeavingTask()
+                Task { @MainActor in
+                    await presenter.presence(here: false)
+                    held.end()
+                }
+            }
+        }
+        notices.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                guard let presenter = NuxieMachineHostViewController.shown?.presenter else { return }
+                Task { @MainActor in await presenter.presence(here: true) }
+            }
         }
     }
 
@@ -1197,6 +1220,27 @@ final class NuxieMachineSafeAreaWindow: UIWindow {
             let words = [insets.top, insets.right, insets.bottom, insets.left].map { "\(Double($0))" }
             label.accessibilityLabel = words.joined(separator: " ")
         }
+    }
+}
+
+/// A background task held while the host tells its presenter the person
+/// left, so UIKit lets the app finish that call before it is suspended, as
+/// the Nux device holds one while it tells and posts her leaving. Ended
+/// once: when the call is done, or when UIKit says the time is up.
+@MainActor
+private final class LeavingTask {
+    private var identifier = UIBackgroundTaskIdentifier.invalid
+
+    init() {
+        identifier = UIApplication.shared.beginBackgroundTask(withName: "nuxie.machine.host.presence") { [weak self] in
+            MainActor.assumeIsolated { self?.end() }
+        }
+    }
+
+    func end() {
+        guard identifier != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(identifier)
+        identifier = .invalid
     }
 }
 
