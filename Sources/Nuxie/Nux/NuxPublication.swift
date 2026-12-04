@@ -144,7 +144,8 @@ package struct NuxPublication: Codable, Equatable, Sendable {
     }
 }
 
-private extension Decoder {
+// Shared with `NuxProfileAnswer`, which reads its fields the same way.
+extension Decoder {
     /// A keyed container over an object whose keys are exactly `Key`'s cases.
     func exactContainer<Key: CodingKey & CaseIterable>(
         keyedBy type: Key.Type
@@ -162,7 +163,7 @@ private extension Decoder {
     }
 }
 
-private extension KeyedDecodingContainer {
+extension KeyedDecodingContainer {
     func decodeNonEmpty(forKey key: Key) throws -> String {
         let value = try decode(String.self, forKey: key)
         guard !value.isEmpty else { throw malformed(key, "must not be empty") }

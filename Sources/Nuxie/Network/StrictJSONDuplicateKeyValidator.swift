@@ -12,22 +12,34 @@ enum StrictJSONDuplicateKeyValidator {
     /// still fails the document.
     @discardableResult
     static func validate(_ data: Data, ordinalKeys: Bool = false, isolating rootKey: String? = nil) throws -> Set<Int> {
+        try validate(data, ordinalKeys: ordinalKeys, isolatingEach: rootKey.map { [$0] } ?? [])[rootKey ?? ""] ?? []
+    }
+
+    /// The same check with each key of `rootKeys` isolated as `isolating`
+    /// isolates one: the positions found are returned under the key whose
+    /// value holds them.
+    @discardableResult
+    static func validate(_ data: Data, ordinalKeys: Bool = false,
+                         isolatingEach rootKeys: Set<String>) throws -> [String: Set<Int>] {
         var parser = Parser(bytes: Array(data), ordinalKeys: ordinalKeys,
-                            isolatedRootKey: rootKey.map { Array($0.utf16) })
+                            isolatedRootKeys: Set(rootKeys.map { Array($0.utf16) }))
         try parser.parseDocument()
-        return parser.isolatedDuplicates
+        return Dictionary(uniqueKeysWithValues: parser.isolatedDuplicates.map { key, positions in
+            (String(decoding: key, as: UTF16.self), positions)
+        })
     }
 
     private struct Parser {
         let bytes: [UInt8]
         let ordinalKeys: Bool
-        let isolatedRootKey: [UInt16]?
+        let isolatedRootKeys: Set<[UInt16]>
         var index = 0
-        /// True while parsing the isolated root key's value.
-        var lenient = false
+        /// The isolated root key whose value is being parsed, if any.
+        var isolatedKey: [UInt16]?
+        var lenient: Bool { isolatedKey != nil }
         /// The isolated array element being parsed, if any.
         var isolatedElement: Int?
-        var isolatedDuplicates = Set<Int>()
+        var isolatedDuplicates: [[UInt16]: Set<Int>] = [:]
 
         mutating func parseDocument() throws {
             skipWhitespace()
@@ -62,13 +74,15 @@ enum StrictJSONDuplicateKeyValidator {
                 let inserted = ordinalKeys ? keys.insert(Array(key.utf16)).inserted : legacyKeys.insert(key).inserted
                 if !inserted {
                     guard lenient else { throw Failure.duplicate }
-                    if let isolatedElement { isolatedDuplicates.insert(isolatedElement) }
+                    if let isolatedElement, let isolatedKey {
+                        isolatedDuplicates[isolatedKey, default: []].insert(isolatedElement)
+                    }
                 }
                 skipWhitespace()
                 guard consumeIf(0x3a) else { throw Failure.invalid }
                 skipWhitespace()
-                if depth == 0, let isolatedRootKey, Array(key.utf16) == isolatedRootKey {
-                    try parseIsolatedValue(depth: depth + 1)
+                if depth == 0, isolatedRootKeys.contains(Array(key.utf16)) {
+                    try parseIsolatedValue(depth: depth + 1, key: Array(key.utf16))
                 } else {
                     try parseValue(depth: depth + 1)
                 }
@@ -92,12 +106,12 @@ enum StrictJSONDuplicateKeyValidator {
             }
         }
 
-        /// Parses the isolated root key's value with repeated keys recorded
-        /// per array element instead of failing the document. Syntax errors
-        /// still fail it.
-        mutating func parseIsolatedValue(depth: Int) throws {
-            lenient = true
-            defer { lenient = false; isolatedElement = nil }
+        /// Parses the isolated root key `key`'s value with repeated keys
+        /// recorded per array element instead of failing the document.
+        /// Syntax errors still fail it.
+        mutating func parseIsolatedValue(depth: Int, key: [UInt16]) throws {
+            isolatedKey = key
+            defer { isolatedKey = nil; isolatedElement = nil }
             guard depth <= 128, index < bytes.count else { throw Failure.invalid }
             guard bytes[index] == 0x5b else { return try parseValue(depth: depth) }
             index += 1

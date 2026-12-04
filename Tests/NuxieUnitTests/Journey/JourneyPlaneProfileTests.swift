@@ -298,6 +298,127 @@ final class JourneyPlaneProfileTests: XCTestCase {
         XCTAssertThrowsError(try JourneyPlaneProfile.decode(profileBytes(nux: #"\#(first),"nuxExperiences":\#(second)"#)))
     }
 
+    // MARK: - nuxAnswers (ingest's profile reply: `nuxAnswers`)
+
+    /// A well-formed answer, as ingest writes one: the Experience, the plan
+    /// asked about and the `Answer` bytes in base64.
+    private func nuxAnswer(_ experience: String = "stillwater", body: String = "TlVYQwQDAAEAAAEHAAAAAAAAAAAAAAA=")
+        -> [String: Any] {
+        ["experienceId": experience, "planSha256": String(repeating: "ab", count: 32), "body": body]
+    }
+
+    func testProfileWithoutNuxAnswersHasNone() throws {
+        XCTAssertEqual(try decode(fixture()).nuxAnswers, [])
+    }
+
+    func testWellFormedNuxAnswersReadBackInOrder() throws {
+        var root = try fixture()
+        root["nuxAnswers"] = [nuxAnswer("stillwater"), nuxAnswer("other", body: "AQID")]
+        let profile = try decode(root)
+        XCTAssertEqual(profile.nuxAnswers, [
+            NuxProfileAnswer(experienceId: "stillwater", planSha256: String(repeating: "ab", count: 32),
+                             body: Data(base64Encoded: "TlVYQwQDAAEAAAEHAAAAAAAAAAAAAAA=")!),
+            NuxProfileAnswer(experienceId: "other", planSha256: String(repeating: "ab", count: 32),
+                             body: Data([1, 2, 3])),
+        ])
+        XCTAssertEqual(try otherContent(profile), try otherContent(decode(fixture())))
+    }
+
+    func testAMalformedNuxAnswerIsDroppedAloneAndTheRestKeptInOrder() throws {
+        var missing = nuxAnswer("bad")
+        missing["body"] = nil
+        var extra = nuxAnswer("bad")
+        extra["heardAt"] = 1
+        var upper = nuxAnswer("bad")
+        upper["planSha256"] = String(repeating: "AB", count: 32)
+        var short = nuxAnswer("bad")
+        short["planSha256"] = "ab"
+        var number = nuxAnswer("bad")
+        number["body"] = 7
+        let dropped: [(String, Any)] = [
+            ("a field missing", missing),
+            ("a field ingest does not write", extra),
+            ("an empty Experience", nuxAnswer("")),
+            ("a plan in capitals", upper),
+            ("a plan that is not a SHA-256", short),
+            ("a body that is not base64", nuxAnswer("bad", body: "not base64!")),
+            ("an empty body", nuxAnswer("bad", body: "")),
+            ("a body that is not a text", number),
+            ("not an object", "stillwater"),
+            ("null", NSNull()),
+            ("a second answer for an Experience", nuxAnswer("first", body: "AQID")),
+        ]
+        let expectedOther = try otherContent(decode(fixture()))
+        for (name, entry) in dropped {
+            var root = try fixture()
+            root["nuxAnswers"] = [nuxAnswer("first"), entry, nuxAnswer("last")]
+            let profile = try decode(root)
+            XCTAssertEqual(profile.nuxAnswers.map(\.experienceId), ["first", "last"], name)
+            XCTAssertEqual(profile.nuxAnswers.first?.body,
+                           Data(base64Encoded: "TlVYQwQDAAEAAAEHAAAAAAAAAAAAAAA="), name)
+            XCTAssertEqual(try otherContent(profile), expectedOther, name)
+        }
+    }
+
+    func testNuxAnswersThatIsNotAListGivesNoneAndKeepsTheProfile() throws {
+        let expectedOther = try otherContent(decode(fixture()))
+        for value in [nuxAnswer(), "answers", 1, true, NSNull()] as [Any] {
+            var root = try fixture()
+            root["nuxAnswers"] = value
+            let profile = try decode(root)
+            XCTAssertEqual(profile.nuxAnswers, [], String(describing: value))
+            XCTAssertEqual(try otherContent(profile), expectedOther, String(describing: value))
+        }
+    }
+
+    func testARepeatedKeyInsideANuxAnswerDropsThatAnswerAlone() throws {
+        let good = try [nuxAnswer("first"), nuxAnswer("last")].map {
+            try XCTUnwrap(String(data: JSONSerialization.data(withJSONObject: $0), encoding: .utf8))
+        }
+        let repeated = #"{"experienceId":"bad","experienceId":"bad","planSha256":"\#(String(repeating: "ab", count: 32))","body":"AQID"}"#
+        let profile = try JourneyPlaneProfile.decode(profileBytes(answers: "[\(good[0]),\(repeated),\(good[1])]"))
+        XCTAssertEqual(profile.nuxAnswers.map(\.experienceId), ["first", "last"])
+        // The root's own keys stay strict: a second `nuxAnswers` refuses the
+        // profile.
+        XCTAssertThrowsError(try JourneyPlaneProfile.decode(profileBytes(answers: #"[\#(good[0])],"nuxAnswers":[\#(good[1])]"#)))
+    }
+
+    func testNuxAnswersBesideNuxExperiencesAreEachReadAlone() throws {
+        let valid = try XCTUnwrap(nuxVectors()["valid"] as? [[String: Any]])
+        var root = try fixture()
+        root["nuxExperiences"] = valid
+        root["nuxAnswers"] = [nuxAnswer()]
+        let profile = try decode(root)
+        XCTAssertEqual(profile.nuxExperiences.count, valid.count)
+        XCTAssertEqual(profile.nuxAnswers.map(\.experienceId), ["stillwater"])
+    }
+
+    /// Answers are never written: the disk cache and the catalog's re-check
+    /// re-encode the profile, so neither carries any.
+    func testNuxAnswersAreNeverEncodedSoTheCacheCarriesNone() throws {
+        var root = try fixture()
+        root["nuxAnswers"] = [nuxAnswer()]
+        let profile = try decode(root)
+        XCTAssertEqual(profile.nuxAnswers.count, 1)
+        let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(profile)) as? [String: Any])
+        XCTAssertEqual(Set(encoded.keys), ["schemaVersion", "status", "delivery", "features", "facts", "armedLegs", "releases"])
+        let cached = try JSONDecoder().decode(
+            ProfileResponse.self, from: JSONEncoder().encode(ProfileResponse(planeProfile: profile))
+        ).planeProfile
+        XCTAssertEqual(cached.nuxAnswers, [])
+        XCTAssertEqual(try JourneyPlaneProfile.decode(JSONEncoder().encode(cached)).nuxAnswers, [])
+    }
+
+    /// The fixture profile's bytes with `answers` spliced in as the raw JSON
+    /// text of its `nuxAnswers` value.
+    private func profileBytes(answers: String) throws -> Data {
+        var root = try fixture()
+        root["nuxAnswers"] = "NUX-PLACEHOLDER"
+        let text = try XCTUnwrap(String(data: JSONSerialization.data(withJSONObject: root), encoding: .utf8))
+        XCTAssertEqual(text.components(separatedBy: #""NUX-PLACEHOLDER""#).count, 2)
+        return Data(text.replacingOccurrences(of: #""NUX-PLACEHOLDER""#, with: answers).utf8)
+    }
+
     /// The fixture profile's bytes with `nux` spliced in as the raw JSON text
     /// of its `nuxExperiences` value.
     private func profileBytes(nux: String) throws -> Data {
