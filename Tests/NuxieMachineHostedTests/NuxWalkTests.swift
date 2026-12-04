@@ -62,8 +62,33 @@ final class NuxWalkTests: XCTestCase {
         host.personIs(her)
         let bytes = try bytesFolder("two-starts-first").deletingLastPathComponent()
         let publications = try NuxFixture.publications(["two-starts-first"], under: bytes)
+        experience = try XCTUnwrap(publications.first).experienceId
         await host.profile(publications, assetBase: bytes, person: her, admission: 1)
         return (host, presenting)
+    }
+
+    /// The Experience the host lists, once begun.
+    private var experience = ""
+
+    /// The event that starts a record of the Experience.
+    private func opened() -> NuxEvent {
+        NuxEvent(name: "opened", at: Date().addingTimeInterval(5), values: [:], person: her)
+    }
+
+    /// Wait until the sheet on top of `presenting` is up and its page drawn.
+    private func sheetUp(_ presenting: UIViewController) async throws {
+        try await waitUntil("the sheet is up") {
+            guard let sheet = presenting.presentedViewController as? NuxieMachineSegmentController else { return false }
+            return !sheet.isBeingPresented && sheet.transitionCoordinator == nil && !sheet.modalReasons.contains(.loading)
+        }
+    }
+
+    /// The person swipes down the sheet on top of `presenting`, once it is
+    /// up; its swipe presses Close, which ends that record.
+    private func swipeClosed(_ presenting: UIViewController) async throws {
+        try await sheetUp(presenting)
+        let sheet = try XCTUnwrap(presenting.presentedViewController?.presentationController)
+        sheet.delegate?.presentationControllerDidAttemptToDismiss?(sheet)
     }
 
     /// The launch: the ask before anything runs (step 2, `AsksIfCurrent`),
@@ -179,27 +204,223 @@ final class NuxWalkTests: XCTestCase {
         await host.end()
     }
 
-    /// Leaving cuts short a walk still waiting on the server: the launch's
-    /// ask is out when a record starts (the wait is over) and she leaves,
-    /// and her leaving reaches the server at once, as an app closed, with
-    /// the ask no longer out, not once the ask is answered.
-    func testLeavingCutsShortAnAskStillOut() async throws {
+    /// Leaving cuts nothing short: the launch's ask is out when a record
+    /// starts (the wait is over) and she leaves. Her leaving reaches the
+    /// server at once, as an app closed, while the ask is still out; the
+    /// ask is answered later and its answer handed in, so the next
+    /// reconnect owes no ask.
+    func testLeavingPostsWhileAnAskIsStillOut() async throws {
         let server = FakeServer()
         await server.holdAsks()
         let (host, presenting) = try await begun(server)
         try await waitFor("the launch asks") { await server.waiting == 1 }
-        await host.offer(NuxEvent(name: "opened", at: Date().addingTimeInterval(5), values: [:], person: her))
+        await host.offer(opened())
         try await waitUntil("the record presents once the wait is over") {
             presenting.presentedViewController != nil
         }
         let before = await server.heard.count
 
         host.presence(here: false)
-        try await waitFor("her leaving is posted with the ask still unanswered") {
+        try await waitFor("her leaving is posted with the ask still out") {
             await server.heard.dropFirst(before).contains { $0.kind == .report && !$0.open }
         }
         let waiting = await server.waiting
-        XCTAssertEqual(waiting, 0, "the ask was still out")
+        XCTAssertEqual(waiting, 1, "leaving cut the ask short")
+
+        await server.release()
+        try await Task.sleep(nanoseconds: 500_000_000)
+        let answered = await server.heard.count
+        host.connectionChanged(false)
+        host.connectionChanged(true)
+        try await Task.sleep(nanoseconds: 500_000_000)
+        let asks = await server.heard.dropFirst(answered).filter { $0.kind == .askIfCurrent }
+        XCTAssertTrue(asks.isEmpty, "the ask's answer was not handed in: the reconnect asked again")
+        await host.end()
+    }
+
+    /// A post asked for while another is out is never lost: the record's
+    /// start comes while the launch's ask is out (the wait is over), she
+    /// leaves and comes back, and the ending she makes later, closing the
+    /// sheet, is still posted.
+    func testLeavingWithAPostWaitingStillPostsAfterComingBack() async throws {
+        let server = FakeServer()
+        await server.holdAsks()
+        let (host, presenting) = try await begun(server)
+        try await waitFor("the launch asks") { await server.waiting == 1 }
+        await host.offer(opened())
+        try await sheetUp(presenting)
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        host.presence(here: false)
+        try await waitFor("her leaving is posted") {
+            await server.heard.contains { $0.kind == .report && !$0.open }
+        }
+        await server.release()
+        // Until the server has taken the record's start, the session asks
+        // nothing (`nux_machine_ask_if_current`).
+        try await Task.sleep(nanoseconds: 500_000_000)
+        host.presence(here: true)
+        try await waitFor("coming back asks") {
+            await server.heard.filter { $0.kind == .askIfCurrent }.count >= 2
+        }
+        try await Task.sleep(nanoseconds: 500_000_000)
+
+        let before = await server.heard.count
+        try await swipeClosed(presenting)
+        try await waitFor("the record's ending is posted") {
+            await server.heard.dropFirst(before).contains { $0.kind == .report }
+        }
+        await host.end()
+    }
+
+    /// The host's end reaches every request in flight, not only the last
+    /// walk asked for: the launch's ask, still out after a record started,
+    /// is cancelled.
+    func testEndCancelsTheRequestInFlight() async throws {
+        let server = FakeServer()
+        await server.holdAsks()
+        let (host, presenting) = try await begun(server)
+        try await waitFor("the launch asks") { await server.waiting == 1 }
+        await host.offer(opened())
+        try await waitUntil("the record presents once the wait is over") {
+            presenting.presentedViewController != nil
+        }
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        await host.end()
+        try await waitFor("the ask still out is cancelled") { await server.waiting == 0 }
+    }
+
+    /// While a record's edge is going back to the device, what changes of
+    /// the world still reaches the session. The server answers coming
+    /// back's ask that the copy is not current, so the host ends the record;
+    /// while its page is still going, the connection drops and she leaves.
+    /// Once the edge is back, the session knows both.
+    func testAConnectionChangeDuringAHandBackReachesTheSession() async throws {
+        let server = FakeServer()
+        let presenting = HoldsDismissal()
+        let (host, _) = try await begun(server, presenting: presenting)
+        try await waitFor("the launch takes a copy") { await server.kinds.contains(.takeCopy) }
+        // The record begun from the empty copy is over first.
+        try await Task.sleep(nanoseconds: 500_000_000)
+        await host.offer(opened())
+        try await sheetUp(presenting)
+        try await Task.sleep(nanoseconds: 500_000_000)
+
+        await server.answerAsksNotCurrent()
+        await server.holdAsks()
+        host.presence(here: false)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        host.presence(here: true)
+        try await waitFor("coming back asks") { await server.waiting == 1 }
+        presenting.holding = true
+        await server.release()
+        try await waitUntil("the record's page is going") { presenting.holdsOne }
+
+        host.connectionChanged(false)
+        host.presence(here: false)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        presenting.letGo()
+        try await waitUntil("its page is gone") { presenting.presentedViewController == nil }
+        try await waitFor("the session is told the connection went and she left") {
+            let told = host.told(experience)
+            return told?.online == false && told?.here == false
+        }
+        await host.end()
+    }
+
+    /// A newer ask supersedes one still out: coming back asks again while
+    /// the launch's ask is out. The launch's late answer is dropped, so it
+    /// settles nothing; the event waiting on the launch's ask starts its
+    /// record once the newer ask is answered.
+    func testASupersededAsksLateAnswerIsDroppedAndTheLaunchStillSettles() async throws {
+        let server = FakeServer()
+        await server.holdAsks()
+        await server.answerCancelledRequests()
+        let (host, presenting) = try await begun(server, askWait: Self.untilAnswered)
+        try await waitFor("the launch asks") { await server.waiting == 1 }
+        await host.offer(opened())
+        host.presence(here: false)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        host.presence(here: true)
+        try await waitFor("coming back asks again") { await server.waiting == 2 }
+
+        await server.releaseFirstAsk()
+        try await Task.sleep(nanoseconds: 700_000_000)
+        XCTAssertNil(presenting.presentedViewController, "the superseded ask's late answer settled the launch's ask")
+
+        await server.release()
+        try await waitUntil("the record presents once the newer ask is answered") {
+            presenting.presentedViewController != nil
+        }
+        await host.end()
+    }
+
+    /// A server's reply that lands after the session ended is dropped, and
+    /// the next post repeats what it answered. Her leaving is posted and
+    /// held; a fault ends the session; the reply lands while the record's
+    /// page is still going. Once the device has made its session again, the
+    /// same report is posted again, under the same number: at the step the
+    /// new session makes, or as she comes back.
+    func testAReplyAfterTheSessionEndedIsDroppedAndPostedAgain() async throws {
+        let server = FakeServer()
+        let presenting = HoldsDismissal()
+        let (host, _) = try await begun(server, presenting: presenting)
+        try await waitFor("the launch takes a copy") { await server.kinds.contains(.takeCopy) }
+        // The record begun from the empty copy is over first.
+        try await Task.sleep(nanoseconds: 500_000_000)
+        await host.offer(opened())
+        try await sheetUp(presenting)
+        try await Task.sleep(nanoseconds: 500_000_000)
+
+        await server.holdReports()
+        let before = await server.heard.count
+        host.presence(here: false)
+        try await waitFor("her leaving is posted and held") { await server.reportsWaiting == 1 }
+        let posted = await server.heard.dropFirst(before)
+        let held = try XCTUnwrap(posted.last { $0.kind == .report }?.number)
+
+        presenting.holding = true
+        await host.fault(experience)
+        await server.release(.report)
+        try await waitFor("the reply lands") { await server.reportsWaiting == 0 }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let after = await server.heard.count
+        presenting.letGo()
+        try await waitUntil("its page is gone") { presenting.presentedViewController == nil }
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        host.presence(here: true)
+        try await waitFor("the dropped report is posted again") {
+            await server.heard.dropFirst(after).contains { $0.number == held }
+        }
+        await host.end()
+    }
+
+    /// A reply that lands after the record's edge has gone back to the
+    /// device is handed in on the device's session, once: the record's
+    /// start is posted and held, the sheet is closed, and once the reply
+    /// lands every report is posted once, in order.
+    func testAReplyThatLandsAcrossAHandBackIsTakenOnce() async throws {
+        let server = FakeServer()
+        let (host, presenting) = try await begun(server)
+        try await waitFor("the launch takes a copy") { await server.kinds.contains(.takeCopy) }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        await server.holdReports()
+        let launched = await server.heard.count
+        await host.offer(opened())
+        try await waitFor("the record's start is posted and held") { await server.reportsWaiting == 1 }
+        try await swipeClosed(presenting)
+        try await waitUntil("its page is gone") { presenting.presentedViewController == nil }
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        await server.release(.report)
+        try await Task.sleep(nanoseconds: 500_000_000)
+        host.presence(here: false)
+        try await Task.sleep(nanoseconds: 500_000_000)
+        let numbers = await server.heard.dropFirst(launched).compactMap(\.number)
+        XCTAssertFalse(numbers.isEmpty)
+        XCTAssertEqual(numbers, Array(Set(numbers)).sorted(), "a report the server took was posted again")
         await host.end()
     }
 
@@ -275,6 +496,8 @@ private enum Vectors {
     static let askHoldingNone = hex("4e55584306030000")
     /// `answer-current-has-7`: the copy, none, is current.
     static let answerCurrent = hex("4e55584304030001000001070000000000000000000000")
+    /// `answer-not-current`: the copy is not current; she is elsewhere.
+    static let answerNotCurrent = hex("4e55584304030000010200000000000000010000000000")
     /// `copy-none`: no copy for this device.
     static let copyNone = hex("4e55584308030000")
 
@@ -308,46 +531,87 @@ private actor FakeServer: NuxTransport {
         }
     }
 
+    /// A request held unanswered: its kind, its place among those heard, and
+    /// how it goes on (true: it fails).
+    private struct Held {
+        let kind: NuxRequest.Kind
+        let id: Int
+        let go: CheckedContinuation<Bool, Never>
+    }
+
     private(set) var heard: [Heard] = []
-    private var holding = false
-    private var held: [CheckedContinuation<Void, Never>] = []
+    private var holding: Set<NuxRequest.Kind> = []
+    private var held: [Held] = []
+    /// Requests cancelled before they were held.
+    private var cancelled: Set<Int> = []
     private var takesReports = true
-    private var failingHeld = false
+    private var answersCancelled = false
+    private var askAnswer = Vectors.answerCurrent
 
     var kinds: [NuxRequest.Kind] { heard.map(\.kind) }
-    var waiting: Int { held.count }
+    /// The asks held unanswered.
+    var waiting: Int { held.filter { $0.kind == .askIfCurrent }.count }
+    /// The reports held unanswered.
+    var reportsWaiting: Int { held.filter { $0.kind == .report }.count }
 
     /// Answer no ask until [`release()`].
-    func holdAsks() { holding = true }
+    func holdAsks() { holding.insert(.askIfCurrent) }
+
+    /// Answer no report until [`release(_:failing:)`].
+    func holdReports() { holding.insert(.report) }
 
     /// Answer each held ask, or, `failing`, fail it as a server that could
-    /// not answer.
-    func release(failing: Bool = false) {
-        holding = false
-        failingHeld = failing
-        held.forEach { $0.resume() }
-        held = []
+    /// not answer; hold none from now.
+    func release(failing: Bool = false) { release(.askIfCurrent, failing: failing) }
+
+    /// Answer, or fail, each held request of `kind`; hold none from now.
+    func release(_ kind: NuxRequest.Kind, failing: Bool = false) {
+        holding.remove(kind)
+        let going = held.filter { $0.kind == kind }
+        held.removeAll { $0.kind == kind }
+        going.forEach { $0.go.resume(returning: failing) }
+    }
+
+    /// Answer the oldest held ask alone; the rest stay held.
+    func releaseFirstAsk() {
+        guard let at = held.firstIndex(where: { $0.kind == .askIfCurrent }) else { return }
+        held.remove(at: at).go.resume(returning: false)
     }
 
     /// Answer no report: each stays for the next post.
     func leaveReportsUntaken() { takesReports = false }
 
+    /// A cancelled request still gets its answer, late, as one whose reply
+    /// was already on its way.
+    func answerCancelledRequests() { answersCancelled = true }
+
+    /// Answer each ask from now that the copy the device holds is not
+    /// current (`answer-not-current`).
+    func answerAsksNotCurrent() { askAnswer = Vectors.answerNotCurrent }
+
     func post(_ request: NuxRequest, for person: UInt64) async -> NuxReply {
         let heard = Heard(kind: request.kind, body: request.body, open: request.open)
         self.heard.append(heard)
+        let id = self.heard.count
+        if holding.contains(request.kind) {
+            // A request whose task is cancelled ends at once, as a
+            // URLSession request does: no answer.
+            let fails = await withTaskCancellationHandler {
+                await withCheckedContinuation { go in
+                    if cancelled.contains(id) {
+                        go.resume(returning: true)
+                    } else {
+                        held.append(Held(kind: request.kind, id: id, go: go))
+                    }
+                }
+            } onCancel: {
+                Task { await self.cancel(id) }
+            }
+            if fails { return .later("cancelled_or_status_503") }
+        }
         switch request.kind {
         case .askIfCurrent:
-            if holding {
-                // A request whose task is cancelled ends at once, as a
-                // URLSession request does: no answer.
-                await withTaskCancellationHandler {
-                    await withCheckedContinuation { held.append($0) }
-                } onCancel: {
-                    Task { await self.release(failing: true) }
-                }
-                if failingHeld { return .later("cancelled_or_status_503") }
-            }
-            return .answer(Vectors.answerCurrent)
+            return .answer(askAnswer)
         case .report:
             guard takesReports, let number = heard.number else { return .later("status_503") }
             return .answer(Vectors.taken(number))
@@ -356,6 +620,41 @@ private actor FakeServer: NuxTransport {
         case .askAboutCall:
             return .later("status_503")
         }
+    }
+
+    private func cancel(_ id: Int) {
+        guard !answersCancelled else { return }
+        if let at = held.firstIndex(where: { $0.id == id }) {
+            held.remove(at: at).go.resume(returning: true)
+        } else {
+            cancelled.insert(id)
+        }
+    }
+}
+
+/// A view controller that holds back each dismissal of what it presents
+/// while it is `holding`, until [`letGo()`].
+private final class HoldsDismissal: UIViewController {
+    var holding = false
+    private var held: [() -> Void] = []
+
+    /// A dismissal is held back.
+    var holdsOne: Bool { !held.isEmpty }
+
+    override func dismiss(animated: Bool, completion: (() -> Void)? = nil) {
+        guard holding else { return super.dismiss(animated: animated, completion: completion) }
+        held.append { [weak self] in self?.dismissNow(animated: animated, completion: completion) }
+    }
+
+    private func dismissNow(animated: Bool, completion: (() -> Void)?) {
+        super.dismiss(animated: animated, completion: completion)
+    }
+
+    func letGo() {
+        holding = false
+        let going = held
+        held = []
+        going.forEach { $0() }
     }
 }
 

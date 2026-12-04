@@ -1467,6 +1467,9 @@ final class NuxieMachineBackgroundTask {
         }
     }
 
+    /// Whether it is still held: neither ended nor taken back by the system.
+    var held: Bool { identifier != .invalid }
+
     func end() {
         guard identifier != .invalid else { return }
         UIApplication.shared.endBackgroundTask(identifier)
