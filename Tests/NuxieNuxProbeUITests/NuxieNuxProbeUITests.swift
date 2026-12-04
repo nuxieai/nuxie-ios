@@ -255,10 +255,15 @@ final class NuxieNuxProbeUITests: XCTestCase {
     /// answers the Experience before it ends, so this waits for the line
     /// instead of ordering it against the screen.
     private func waitForPurchaseAccepted(_ app: XCUIApplication) {
+        // The probe's log names a request by its host and path, the host
+        // being NUXIE_NUX_INGEST's, such as localhost or 127.0.0.1.
+        let host = ProcessInfo.processInfo.environment["NUXIE_NUX_INGEST"]
+            .flatMap { URL(string: $0)?.host } ?? "localhost"
+        let report = "POST \(host)/purchase "
         waitUntil(app, "the purchase taken by the server (POST /purchase 200)", timeout: 120) {
-            self.probeLog(app).contains("POST localhost/purchase 200")
+            self.probeLog(app).contains(report + "200")
         }
-        let line = probeLog(app).split(separator: "\n").last { $0.contains("POST localhost/purchase ") }
+        let line = probeLog(app).split(separator: "\n").last { $0.contains(report) }
         print("NUX-PROBE purchase report: \(line.map(String.init) ?? "none")")
     }
 
