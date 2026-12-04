@@ -44,10 +44,28 @@ protocol ProfileFetching: AnyObject, Sendable {
         locale: String?,
         revalidating validator: ProfileCacheValidator?
     ) async throws -> ProfileFetchResult
+    /// The conditional fetch, carrying the Nux fields a runner said
+    /// ([`ProfileRequest.Nux`]); a fetcher that cannot send them fetches
+    /// without them.
+    func fetchProfile(
+        for distinctId: String,
+        locale: String?,
+        revalidating validator: ProfileCacheValidator?,
+        nux: ProfileRequest.Nux?
+    ) async throws -> ProfileFetchResult
     func fetchProfileWithTimeout(for distinctId: String, locale: String?, timeout: TimeInterval) async throws -> ProfileResponse
 }
 
 extension ProfileFetching {
+    func fetchProfile(
+        for distinctId: String,
+        locale: String?,
+        revalidating validator: ProfileCacheValidator?,
+        nux: ProfileRequest.Nux?
+    ) async throws -> ProfileFetchResult {
+        try await fetchProfile(for: distinctId, locale: locale, revalidating: validator)
+    }
+
     func fetchProfile(
         for distinctId: String,
         locale: String?,

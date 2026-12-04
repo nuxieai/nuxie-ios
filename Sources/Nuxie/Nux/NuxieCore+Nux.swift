@@ -10,14 +10,12 @@ extension NuxieCore {
     /// SDK's API with this install's id.
     func nuxExperienceServices() -> NuxExperienceServices {
         let internalConfiguration = configuration.internalConfiguration
-        let base = internalConfiguration.customStoragePath
-            ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        let directory = base.appendingPathComponent("nuxie", isDirectory: true)
-            .appendingPathComponent("nux", isDirectory: true)
+        let directory = NuxInstall.directory(storagePath: internalConfiguration.customStoragePath)
         let files = NuxFiles(directory: directory, session: internalConfiguration.urlSession ?? .shared)
         let store = NuxieStoreService(products: productService, transactions: transactionService)
-        let install = NuxInstall.id(in: directory)
+        // The id the profile channel names too, so both name the same one
+        // even when it could not be kept.
+        let install = nuxInstall ?? NuxInstall.id(in: directory)
         return NuxExperienceServices(directory: directory, files: files, store: store, install: install,
                                      tracks: NuxieTrackService(events: eventLog, identity: identity),
                                      transport: NuxieNuxTransport(api: api, identity: identity, installId: install))
@@ -30,6 +28,21 @@ extension NuxieCore {
 /// `POST /nux` names it as `installId`, and a track's event id is built
 /// over it.
 enum NuxInstall {
+    /// The runner's own folder: `nuxie/nux` under the SDK's Application
+    /// Support folder, or under the storage path a test set.
+    static func directory(storagePath: URL?) -> URL {
+        let base = storagePath
+            ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return base.appendingPathComponent("nuxie", isDirectory: true)
+            .appendingPathComponent("nux", isDirectory: true)
+    }
+
+    /// `id` as a request names it: `POST /nux` and `POST /profile` alike.
+    static func wire(_ id: UUID) -> String {
+        id.uuidString
+    }
+
     /// The id kept in `directory`, made and kept now when there is none or
     /// it cannot be read. One that cannot be kept serves this launch alone,
     /// and that is logged: a track restored in a later launch then has a new

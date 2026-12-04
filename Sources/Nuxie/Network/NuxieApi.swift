@@ -460,7 +460,18 @@ extension NuxieApi {
         locale: String?,
         revalidating validator: ProfileCacheValidator?
     ) async throws -> ProfileFetchResult {
-        let request = ProfileRequest(distinctId: distinctId, locale: locale)
+        try await fetchProfile(for: distinctId, locale: locale, revalidating: validator, nux: nil)
+    }
+
+    /// The conditional profile fetch, carrying `nux`'s fields when a Nux
+    /// runner said them ([`ProfileRequest.Nux`]).
+    func fetchProfile(
+        for distinctId: String,
+        locale: String?,
+        revalidating validator: ProfileCacheValidator?,
+        nux: ProfileRequest.Nux?
+    ) async throws -> ProfileFetchResult {
+        let request = ProfileRequest(distinctId: distinctId, locale: locale, nux: nux)
         let resourceScope = baseURL
             .appendingPathComponent(APIEndpoint.profile(request).path)
             .absoluteString
