@@ -431,17 +431,17 @@ final class CounterAccessibilityTests: XCTestCase {
             return try String(contentsOf: url, encoding: .utf8)
         }
         var lines = try text("paywall").components(separatedBy: "\n")
-        let page = "    scroll width=100% height=100% background-color=night id=\"page\""
+        let page = "    scroll width=\"100%\" height=\"100%\" background-color=\"night\" id=\"page\""
         let at = try XCTUnwrap(lines.firstIndex(of: page), "the paywall's page is a scroll")
         let end = try XCTUnwrap(lines.firstIndex(of: "component Reminder"), "the paywall's Reminder follows it")
         for index in (at + 1)..<end where !lines[index].isEmpty {
             lines[index] = "  " + lines[index]
         }
         lines.replaceSubrange(at...at, with: [
-            "    column width=100% height=100% background-color=night id=\"frame\"",
-            "      button height=480 align-items=center justify-content=center press=remind id=\"header\"",
+            "    column width=\"100%\" height=\"100%\" background-color=\"night\" id=\"frame\"",
+            "      button height=480 align-items=\"center\" justify-content=\"center\" press=remind id=\"header\"",
             "        text \"\(headerLabel)\" class=RemindLabel",
-            "      scroll width=100% flex=1 id=\"page\"",
+            "      scroll width=\"100%\" flex=1 id=\"page\"",
         ])
         return NuxieMachinePlanSource(
             files: [NuxieMachineSourceFile(path: "main.nux", text: try text("main")),

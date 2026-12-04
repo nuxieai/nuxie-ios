@@ -1,5 +1,5 @@
 {
-  "note": "Stillwater for the Nux machine suite and the runtime host app: the paywall and its record, drawn from its .nux source alone. The six .nux files are copied from the stillwater fixture folder of the parent's .nux compiler crate, each named here by its git blob id at parentCommit. The plan is the five program files; main.test.nux holds the folder's tests and is copied for provenance only, never handed to the session or compiled on the device. The plan's views are compiled on the device; nothing else is published.",
+  "note": "Stillwater for the Nux machine suite and the runtime host app: the paywall and its record, drawn from its .nux source alone. The six .nux files are copied from the stillwater fixture folder of the parent's .nux compiler crate, each named here by its git blob id at parentCommit. The plan is the five program files; main.test.nux holds the folder's tests and is copied for provenance only, never handed to the session or compiled on the device. The plan's views are compiled on the device; nothing else is published. paywall.nux and plan-card.nux write their look values in quotes, as the compiler takes them since UNIV-7611: each is byte for byte its copy at the parentCommit its entry names (b311e7ad099, where the parent quoted the look values of every .nux file), and the .nux compiler at 480de8e205e makes exactly these edits to the earlier copies. The other four files are as at the folder's parentCommit; that commit's and the later one's copies of done.nux and screens.nux are the same.",
   "plan": {
     "root": "main",
     "app": "app",
@@ -24,14 +24,16 @@
       "parentBlob": "be72a528d91eb9881950af270f07dae8de12889c"
     },
     "paywall.nux": {
-      "sha256": "d35003604e71c74c650bb4019328de86c9425aa559cd294471b00304a05bf762",
-      "sizeBytes": 3669,
-      "parentBlob": "4a27a1d5661fd0a6449759c480fc26d6a80d9b73"
+      "sha256": "a8bc5e537011618c7bc66e3ab268fa43f5350527517641f612ef7fa05fdd6de8",
+      "sizeBytes": 3777,
+      "parentBlob": "2fe4dc799dadb492d477e0a2f9a9fd170ba9d68e",
+      "parentCommit": "b311e7ad0996005226ce20a2964ab958cfb6dc62"
     },
     "plan-card.nux": {
-      "sha256": "1112e936c280acd466d1d4390567c1536219f8c45259ddcdbf70e96a5990bbb0",
-      "sizeBytes": 789,
-      "parentBlob": "99c3289b85bbc5ab9696674db79268d02fea746b"
+      "sha256": "80544029b69942551809d79512bb26f4fd0f0ddf3e6f210ca519150df1a89b75",
+      "sizeBytes": 817,
+      "parentBlob": "6024a49a626e76d8065589a0ce826ab6e3c2adc9",
+      "parentCommit": "b311e7ad0996005226ce20a2964ab958cfb6dc62"
     },
     "screens.nux": {
       "sha256": "5fa52140886709dcef3b239cf5cffa6bf323629090069e81e6c1d6ee2205136c",
