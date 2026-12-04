@@ -286,11 +286,11 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     package private(set) var wakesDelivered: [Int64] = []
 
     /// The notices that the person left or came back, as received and not
-    /// yet told, oldest first ([`presence(here:)`]).
-    private var received: [NuxieMachinePresence] = []
+    /// yet told, oldest first ([`presence(here:at:)`]).
+    private var received = NuxieMachinePresenceNotices()
 
     /// The notices received and not yet told, oldest first, for checks.
-    package var presencesWaiting: [NuxieMachinePresence] { received }
+    package var presencesWaiting: [NuxieMachinePresence] { received.waiting }
 
     /// Each presence the session was told, with the moment it was told at,
     /// oldest first, for checks.
@@ -514,7 +514,7 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
             // both and its edge reports nothing for them. The start is the
             // lane run for every notice received before it, so its moment
             // is no earlier than any of theirs.
-            let now = max(machineNow(), received.last?.at ?? .min)
+            let now = max(machineNow(), received.waiting.last?.at ?? .min)
             await tellEnvironment(at: now)
             await tellPresences(by: now)
             // Ended while the environment was told: the record never starts.
@@ -1043,12 +1043,26 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     /// The person left the app (`here` false) or came back to it: what the
     /// record's Nux device says as the SDK's lifecycle tells its host
     /// (`NuxDevice`), and a test host's stand-in for it. The notice is kept
-    /// at once, with the clock's moment, after any received before it, and
-    /// told in the loop's lane ([`tellPresences(by:)`]). Before the start it
-    /// is kept, and told before it; once the presenter has let go of its
-    /// edge it is dropped ([`hearsPresence`]).
-    package func presence(here: Bool) async {
-        guard let moment = receive(here: here) else { return }
+    /// at once, with the moment it was received at (`at`, the device's, or
+    /// the clock's now when none is given), after any received before it,
+    /// and told in the loop's lane ([`tellPresences(by:)`]). Before the
+    /// start it is kept, and told before it; once the presenter has let go
+    /// of its edge it is dropped ([`hearsPresence`]).
+    package func presence(here: Bool, at moment: Int64? = nil) async {
+        guard let kept = receivePresence(here: here, at: moment) else { return }
+        await tellPresences(receivedAt: kept)
+    }
+
+    /// The first half of [`presence(here:at:)`], for a caller that keeps
+    /// several notices in order before any is told: keep the notice now.
+    /// Returns the moment it is kept at, or none when it is dropped.
+    package func receivePresence(here: Bool, at moment: Int64? = nil) -> Int64? {
+        receive(here: here, at: moment ?? machineNow())
+    }
+
+    /// The second half of [`presence(here:at:)`]: return once each notice
+    /// kept at or before `moment` is told.
+    package func tellPresences(receivedAt moment: Int64) async {
         await tellReceived(at: moment)
     }
 
@@ -1077,14 +1091,12 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
         }
     }
 
-    /// Keep a notice as it is received: its value and the clock's moment
-    /// now, never earlier than the one before it. Returns that moment, or
+    /// Keep a notice as it is received: its value and `moment`, never
+    /// earlier than the one before it. Returns the moment it is kept at, or
     /// none when the notice is dropped.
-    private func receive(here: Bool) -> Int64? {
+    private func receive(here: Bool, at moment: Int64) -> Int64? {
         guard !started || loop != nil else { return nil }
-        let moment = max(machineNow(), received.last?.at ?? .min)
-        received.append(NuxieMachinePresence(here: here, at: moment))
-        return moment
+        return received.receive(here: here, at: moment)
     }
 
     /// Run the delivery made for the notice received at `moment`, if the
@@ -1112,8 +1124,7 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     /// next wake, give it its next. A value the same as the one last told
     /// is not told again. Runs inside the loop's lane.
     private func tellPresences(by now: Int64) async {
-        while let next = received.first, next.at <= now {
-            received.removeFirst()
+        while let next = received.next(by: now) {
             let moment = next.at
             if !next.here { await deliverWakes(dueBy: moment) }
             guard next.here != here, let edge = loop?.edge else { continue }
@@ -1353,6 +1364,50 @@ package struct NuxieMachinePresence: Equatable, Sendable {
     package init(here: Bool, at: Int64) {
         self.here = here
         self.at = at
+    }
+}
+
+/// The notices that the person left or came back, as received and not yet
+/// told, oldest first: what a presenter keeps for its edge's session, and
+/// what a Nux device keeps for its own (`NuxDevice`). Each is kept with
+/// the moment it was received, never earlier than one still waiting, so
+/// they are told in the order received, each at its own moment.
+package struct NuxieMachinePresenceNotices: Sendable {
+    /// The notices received and not yet told, oldest first.
+    package private(set) var waiting: [NuxieMachinePresence] = []
+
+    package init() {}
+
+    /// Keep a notice received at `moment`, or at the moment of the last one
+    /// waiting if that is later (the clock set back). Returns the moment it
+    /// is kept at.
+    package mutating func receive(here: Bool, at moment: Int64) -> Int64 {
+        let kept = max(moment, waiting.last?.at ?? .min)
+        waiting.append(NuxieMachinePresence(here: here, at: kept))
+        return kept
+    }
+
+    /// The oldest notice received at or before `now`, taken out; none when
+    /// there is none.
+    package mutating func next(by now: Int64) -> NuxieMachinePresence? {
+        guard let first = waiting.first, first.at <= now else { return nil }
+        waiting.removeFirst()
+        return first
+    }
+
+    /// Every notice from her first leave on, taken out, oldest first: those
+    /// that she came back before it are dropped, since she left after them.
+    /// None, and nothing dropped, when no leave waits.
+    package mutating func fromFirstLeave() -> [NuxieMachinePresence] {
+        guard let first = waiting.firstIndex(where: { !$0.here }) else { return [] }
+        defer { waiting.removeAll() }
+        return Array(waiting[first...])
+    }
+
+    /// Every notice, taken out, oldest first.
+    package mutating func all() -> [NuxieMachinePresence] {
+        defer { waiting.removeAll() }
+        return waiting
     }
 }
 
