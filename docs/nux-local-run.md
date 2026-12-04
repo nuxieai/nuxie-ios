@@ -163,11 +163,12 @@ test a variable set as `TEST_RUNNER_<name>`.
    `testScriptedEveningOffer` taps **Send onboarding_completed**, waits for
    the paywall and taps **Not now**, closes the app, waits until 18:00 has
    passed in `TZ`, opens the app again, waits for the offer and taps
-   **Claim the offer**, completes the purchase sheet, and checks the done
-   screen. Each step checks the screen before the next and fails with the
-   probe's log and what was on screen; each step's screenshot is in the
-   result bundle. Give it a new person and a zone where 18:00 comes within
-   three hours:
+   **Claim the offer**, completes the purchase sheet, checks the done
+   screen, taps **Start listening**, and waits for the probe's log to show
+   `POST /purchase 200`: the server took the purchase. Each step checks the
+   screen before the next and fails with the probe's log and what was on
+   screen; each step's screenshot is in the result bundle. Give it a new
+   person and a zone where 18:00 comes within three hours:
 
    ```sh
    TEST_RUNNER_NUXIE_NUX_INGEST=http://localhost:<ingest port> \
@@ -178,6 +179,16 @@ test a variable set as `TEST_RUNNER_<name>`.
      -destination "platform=iOS Simulator,id=$udid" \
      -only-testing:NuxieNuxProbeUITests/NuxieNuxProbeUITests/testScriptedEveningOffer
    ```
+
+   `testScriptedPurchase` checks the purchase alone, in about a minute: it
+   taps **Send onboarding_completed**, waits for the paywall and taps
+   **Continue**, completes the purchase sheet, checks the done screen, taps
+   **Start listening**, and waits for `POST /purchase 200`. It needs a new
+   person whose plan is free and no `TZ`; run it with the same variables and
+   `-only-testing:NuxieNuxProbeUITests/NuxieNuxProbeUITests/testScriptedPurchase`.
+   The server takes the purchase only when the App's published test catalog
+   has an App Store connection for the host app's bundle ID
+   (`com.nuxie.sdk.experience-runtime-host`) that owns purchase state.
 
 6. Delete the Simulator when you are done: `xcrun simctl delete "$udid"`.
 

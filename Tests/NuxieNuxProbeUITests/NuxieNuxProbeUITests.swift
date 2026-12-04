@@ -126,15 +126,7 @@ final class NuxieNuxProbeUITests: XCTestCase {
         session.clearTransactions()
 
         // 1. Opened, with the products and the Experience's files on the phone.
-        let app = launch()
-        _ = try waitForProducts(app)
-        let log = app.textViews["nux-probe-log"]
-        // The plan and views are fetched only when the phone lacks them; the
-        // session has opened once it has asked and taken its copy.
-        waitUntil(app, "the Experience's session opened (asked, then took a copy)", timeout: 60) {
-            let text = log.value as? String ?? ""
-            return text.contains("/nux ask_if_current 200") && text.contains("/nux take_copy 200")
-        }
+        let app = try open()
         step(app, "1-opened")
 
         // 2. The start event shows the paywall.
@@ -167,7 +159,68 @@ final class NuxieNuxProbeUITests: XCTestCase {
         step(app, "5-offer")
 
         // 6. Its purchase completes in StoreKit's test environment.
-        claim.tap()
+        let done = buyThroughSheet(app, pressing: claim, "Claim the offer")
+        step(app, "6-done")
+
+        // 7. Finishing closes the Experience, and the server took the purchase.
+        finish(app, done)
+        step(app, "7-finished")
+        waitForPurchaseAccepted(app)
+        print("NUX-PROBE log at the end:\n\(probeLog(app))")
+    }
+
+    /// Stillwater's paywall bought at once: the start event, the paywall,
+    /// Continue, the StoreKit sheet, and the done screen, which only the
+    /// Experience's `purchased` branch shows. The server must take the
+    /// purchase: the probe logs `POST /purchase 200`. Skipped without
+    /// `NUXIE_NUX_INGEST`; needs a new `NUXIE_NUX_PERSON` whose plan is free.
+    func testScriptedPurchase() throws {
+        guard ProcessInfo.processInfo.environment["NUXIE_NUX_INGEST"].map({ !$0.isEmpty }) == true else {
+            throw XCTSkip("A run against a stack: set TEST_RUNNER_NUXIE_NUX_INGEST and the rest")
+        }
+        let session = try XCTUnwrap(session)
+        session.clearTransactions()
+
+        // 1. Opened, with the products and the Experience's files on the phone.
+        let app = try open()
+        step(app, "1-opened")
+
+        // 2. The start event shows the paywall.
+        app.buttons["nux-probe-send"].tap()
+        let buy = element(app, labeled: "Continue", "the paywall after the start event", timeout: 60)
+        step(app, "2-paywall")
+
+        // 3. Its purchase completes in StoreKit's test environment.
+        let done = buyThroughSheet(app, pressing: buy, "Continue")
+        step(app, "3-done")
+
+        // 4. Finishing closes the Experience, and the server took the purchase.
+        finish(app, done)
+        step(app, "4-finished")
+        waitForPurchaseAccepted(app)
+        print("NUX-PROBE log at the end:\n\(probeLog(app))")
+    }
+
+    /// The app launched against the ingest, with the products and the
+    /// Experience's files on the phone. The plan and views are fetched only
+    /// when the phone lacks them; the session has opened once it has asked
+    /// and taken its copy.
+    private func open() throws -> XCUIApplication {
+        let app = launch()
+        _ = try waitForProducts(app)
+        let log = app.textViews["nux-probe-log"]
+        waitUntil(app, "the Experience's session opened (asked, then took a copy)", timeout: 60) {
+            let text = log.value as? String ?? ""
+            return text.contains("/nux ask_if_current 200") && text.contains("/nux take_copy 200")
+        }
+        return app
+    }
+
+    /// Presses `button` and taps the StoreKit sheet through until the done
+    /// screen shows; answers its "Start listening" button.
+    private func buyThroughSheet(_ app: XCUIApplication, pressing button: XCUIElement,
+                                 _ name: String) -> XCUIElement {
+        button.tap()
         let done = label(app, "Start listening")
         let deadline = Date().addingTimeInterval(120)
         while !done.exists && Date() < deadline {
@@ -175,15 +228,17 @@ final class NuxieNuxProbeUITests: XCTestCase {
             sleep(1)
         }
         if !done.exists {
-            attach(app, "6-purchase-timeout")
-            XCTFail("No done screen 120 s after Claim the offer. Log:\n\(probeLog(app))\nScreen:\n\(app.debugDescription)")
+            attach(app, "purchase-timeout")
+            XCTFail("No done screen 120 s after \(name). Log:\n\(probeLog(app))\nScreen:\n\(app.debugDescription)")
         }
         XCTAssertTrue(label(app, "Welcome to Stillwater Pro.").exists, app.debugDescription)
-        step(app, "6-done")
+        return done
+    }
 
-        // 7. Finishing closes the Experience. The done screen fills the
-        // window and draws its button under the status bar, where XCUITest
-        // finds no hit point; then the tap goes to the button's own frame.
+    /// Taps the done screen's "Start listening", which closes the Experience.
+    /// The done screen fills the window; when XCUITest finds no hit point on
+    /// the button, the tap goes to the button's own frame.
+    private func finish(_ app: XCUIApplication, _ done: XCUIElement) {
         if done.isHittable {
             done.tap()
         } else {
@@ -193,8 +248,18 @@ final class NuxieNuxProbeUITests: XCTestCase {
         waitUntil(app, "the done screen gone after Start listening", timeout: 30) {
             !self.label(app, "Start listening").exists
         }
-        step(app, "7-finished")
-        print("NUX-PROBE log at the end:\n\(probeLog(app))")
+    }
+
+    /// The server took the purchase: the probe logs `POST /purchase 200`.
+    /// Reporting a purchase is background work the SDK retries, and the store
+    /// answers the Experience before it ends, so this waits for the line
+    /// instead of ordering it against the screen.
+    private func waitForPurchaseAccepted(_ app: XCUIApplication) {
+        waitUntil(app, "the purchase taken by the server (POST /purchase 200)", timeout: 120) {
+            self.probeLog(app).contains("POST localhost/purchase 200")
+        }
+        let line = probeLog(app).split(separator: "\n").last { $0.contains("POST localhost/purchase ") }
+        print("NUX-PROBE purchase report: \(line.map(String.init) ?? "none")")
     }
 
     /// The probe's log, or a note when an Experience's screen covers it.
