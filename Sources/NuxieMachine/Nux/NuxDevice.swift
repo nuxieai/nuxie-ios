@@ -115,6 +115,9 @@ final class NuxDevice {
     private let worldNow: @MainActor () -> (online: Bool, clear: Bool)
     /// How long a record waits for the launch's ask before it runs anyway.
     private let askWait: TimeInterval
+    /// The answer her profile request brought for this session, taken once
+    /// her round settles ([`NuxProfileRounds.take(_:)`]).
+    private let profileAnswer: @MainActor (NuxDisk.Kept) async -> NuxProfileRounds.Held?
     private let logger = Logger(subsystem: "io.nuxie.sdk", category: "NuxDevice")
 
     /// Hears the copy the server gave a device that held none: the host
@@ -213,11 +216,14 @@ final class NuxDevice {
     /// whether the screen is clear as they are now. Its disk is written
     /// only once what it is kept for is said beside it, and the tracks its
     /// session lists go to `tracks` after each write. `refusal` is the
-    /// person's, shared with her other devices.
+    /// person's, shared with her other devices. The launch's ask, and
+    /// coming back's, take the answer `profileAnswer` holds for `kept`
+    /// first: none by default.
     init(kept: NuxDisk.Kept, plan: Data, views: Data, viewsSHA256: String, transport: any NuxTransport,
          disk: NuxDisk, tracks: NuxTracks?, refusal: NuxRefusal, askWait: TimeInterval,
          appHere: @escaping @MainActor () -> Bool,
-         worldNow: @escaping @MainActor () -> (online: Bool, clear: Bool)) throws {
+         worldNow: @escaping @MainActor () -> (online: Bool, clear: Bool),
+         profileAnswer: @escaping @MainActor (NuxDisk.Kept) async -> NuxProfileRounds.Held? = { _ in nil }) throws {
         self.kept = kept
         self.viewsSHA256 = viewsSHA256
         self.plan = plan
@@ -230,6 +236,7 @@ final class NuxDevice {
         self.askWait = askWait
         self.appHere = appHere
         self.worldNow = worldNow
+        self.profileAnswer = profileAnswer
         session = try Self.opened(kept: kept, plan: plan, views: views, disk: disk, world: worldNow(),
                                   logger: logger)
     }
@@ -268,7 +275,7 @@ final class NuxDevice {
         // ask settles, and the settle tells it.
         receive(here: appHere())
         walk { device in
-            guard await device.ask() else { return }
+            guard await device.ask(fromProfile: true) else { return }
             await device.serverPart()
         }
     }
@@ -293,7 +300,7 @@ final class NuxDevice {
         if here {
             holdFinish()
             walk { device in
-                guard await device.ask() else { return }
+                guard await device.ask(fromProfile: true) else { return }
                 await device.serverPart()
             }
         } else {
@@ -316,7 +323,7 @@ final class NuxDevice {
         guard !ended else { return }
         walk { device in
             if device.owesAsk {
-                guard !device.askUnderWay, await device.ask() else { return }
+                guard !device.askUnderWay, await device.ask(fromProfile: false) else { return }
             }
             await device.serverPart()
         }
@@ -517,7 +524,13 @@ final class NuxDevice {
     /// none: a copy begun here since was never asked about, and the answer
     /// is dropped. Any other outcome settles the ask ([`askSettled()`]).
     /// The copy is asking from the start until then.
-    private func ask() async -> Bool {
+    ///
+    /// The launch's ask and coming back's (`fromProfile`) first take the
+    /// answer her profile request brought for this session, once that
+    /// request has settled, and hand it in when the hand-in rule lets them
+    /// ([`handIn(_:ticket:)`]): then nothing is posted. Otherwise they post
+    /// the ask, as a reconnect's does.
+    private func ask(fromProfile: Bool) async -> Bool {
         askTicket += 1
         let ticket = askTicket
         askOut?()
@@ -532,6 +545,18 @@ final class NuxDevice {
         // Owed until an answer is handed in: an ask that fails, or is not
         // answered, is asked again at the next reconnect.
         owesAsk = true
+        if fromProfile, let held = await profileAnswer(kept) {
+            guard askTicket == ticket else { return false }
+            if await handIn(held, ticket: ticket) {
+                guard askTicket == ticket else { return false }
+                owesAsk = false
+                await letGoIfDone()
+                askSettled()
+                return true
+            }
+            guard askTicket == ticket else { return false }
+            logger.info("nux.ask \(self.kept.experience, privacy: .public): the profile's answer is not for this ask; asked")
+        }
         do {
             guard let bytes = try await call(again: true, { session in (try session.askIfCurrent(), []) }) else {
                 guard askTicket == ticket else { return false }
@@ -585,6 +610,49 @@ final class NuxDevice {
             guard askTicket == ticket else { return false }
             askSettled()
             return true
+        }
+    }
+
+    /// Hand in `held`, the answer her profile request brought, as the
+    /// answer to the ask with `ticket`, in one entry, if the rule lets it
+    /// ([`NuxProfileRounds.answers(_:plan:asksNow:holdsCopy:)`]): the ask is
+    /// the newest, and the session over this plan asks now, with the copy
+    /// the request named, its bytes unchanged, or with no copy when the
+    /// request named none. False when the rule refuses it or it could not
+    /// be handed in: the device asks the server.
+    private func handIn(_ held: NuxProfileRounds.Held, ticket: Int) async -> Bool {
+        guard !ended else { return false }
+        let plan = kept.plan
+        do {
+            return try await lane { device -> Bool in
+                guard device.admit(.answer(ticket: ticket)) == .now else { return false }
+                return try await device.run(again: false) { session in
+                    let lets = try NuxProfileRounds.answers(held, plan: plan, asksNow: try session.askIfCurrent()) {
+                        try session.recordOpen()
+                    }
+                    guard lets else { return (false, []) }
+                    return (true, try session.answer(held.body))
+                }
+            }
+        } catch {
+            fail(error, doing: "the profile's answer")
+            return false
+        }
+    }
+
+    /// The ask the session would post now, when it asks with a copy: what a
+    /// profile request names for it. None when it asks nothing, asks with
+    /// no copy, or cannot be called.
+    func askingWithCopy() async -> Data? {
+        guard !ended, !refused else { return nil }
+        do {
+            return try await call(again: false) { session -> (Data?, [NuxieMachineRow]) in
+                guard let bytes = try session.askIfCurrent(), try session.recordOpen() else { return (nil, []) }
+                return (bytes, [])
+            }
+        } catch {
+            fail(error, doing: "the ask for a profile request")
+            return nil
         }
     }
 

@@ -275,6 +275,8 @@ package final class NuxHost: NuxExperienceRunner {
     private var timeZoneObserver: NSObjectProtocol?
     /// Where the records' tracks go while the host is begun.
     private var tracks: NuxTracks?
+    /// Her profile requests and the answers they brought, in memory only.
+    private let rounds = NuxProfileRounds()
     private let logger = Logger(subsystem: "io.nuxie.sdk", category: "NuxHost")
 
     /// How long a record waits for its device's launch to hear whether its
@@ -312,6 +314,7 @@ package final class NuxHost: NuxExperienceRunner {
     package func personIs(_ person: UInt64) {
         guard here != person else { return }
         here = person
+        rounds.keepOnly(person)
         // Her profile goes now, as its withdrawal would: nothing of hers is
         // listed or fetched. The withdrawal itself comes later.
         switch wanted {
@@ -348,6 +351,7 @@ package final class NuxHost: NuxExperienceRunner {
             // nothing she kept stays.
             wanted = .withdrawn
             endingAll = true
+            rounds.dropAll()
         case .locale, .signedIn, .refused:
             // The same person: her records run on until they are over, and
             // what she kept stays.
@@ -360,7 +364,28 @@ package final class NuxHost: NuxExperienceRunner {
     package func presence(here: Bool) {
         guard appHere != here else { return }
         appHere = here
+        // What her last profile request brought was for the launch or
+        // return now over.
+        if !here { rounds.dropHeld() }
         for device in devices.values { device.presence(here: here) }
+    }
+
+    package func profileAsks(for person: UInt64) async -> NuxProfileAsks? {
+        guard here == nil || here == person else { return nil }
+        let round = rounds.begin(for: person)
+        let open = services == nil ? UIApplication.shared.applicationState != .background : appHere
+        var copies: [NuxProfileCopy] = []
+        let hers = devices.filter { $0.key.person == person }
+            .sorted { ($0.key.experience, $0.key.plan) < ($1.key.experience, $1.key.plan) }
+        for (kept, device) in hers where !device.ended {
+            guard let body = await device.askingWithCopy() else { continue }
+            copies.append(NuxProfileCopy(experienceId: kept.experience, planSha256: kept.plan, body: body))
+        }
+        return NuxProfileAsks(round: round, person: person, open: open, copies: copies)
+    }
+
+    package func profileAnswered(_ answers: [NuxProfileAnswer], to asks: NuxProfileAsks) async {
+        rounds.answered(here == nil || here == asks.person ? answers : [], to: asks)
     }
 
     package func offer(_ event: NuxEvent) async {
@@ -388,6 +413,7 @@ package final class NuxHost: NuxExperienceRunner {
         admission = 0
         offers = []
         refusals = [:]
+        rounds.dropAll()
         monitor?.cancel()
         monitor = nil
         online = nil
@@ -580,7 +606,8 @@ package final class NuxHost: NuxExperienceRunner {
                         guard let self else { return (online: true, clear: true) }
                         return (online: self.currentlyOnline,
                                 clear: !self.records.contains { $0.presenter?.screenClaim.showing == true })
-                    })
+                    },
+                    profileAnswer: { [rounds] kept in await rounds.take(kept) })
                 device.onAsked = { [weak self] in self?.settle() }
                 device.onCopy = { [weak self, weak device] copy in
                     guard let self, let device else { return }
