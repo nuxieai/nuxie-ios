@@ -186,6 +186,43 @@ final class NuxWalkTests: XCTestCase {
         await host.end()
     }
 
+    /// A not-current answer to any request owes the ask, not only a
+    /// report's: the launch's take is answered that the plan is not
+    /// current, and the next reconnect asks again, though the launch's own
+    /// ask was answered. (A record runs by then, so the path is watched.)
+    func testANotCurrentAnswerToATakeOwesTheAsk() async throws {
+        let server = FakeServer()
+        await server.answerTakesNotCurrent()
+        let (host, _) = try await recordUp(server)
+        let asks: () async -> Int = { await server.heard.filter { $0.kind == .askIfCurrent }.count }
+        let before = await asks()
+        host.connectionChanged(false)
+        host.connectionChanged(true)
+        try await waitFor("the reconnect asks again") { await asks() > before }
+        await host.end()
+    }
+
+    /// An answer is to the copy the device asked about. The launch asks
+    /// holding none; the wait passes, and an event starts a record here, on
+    /// what the phone knows; then the launch's answer comes, that what it
+    /// asked about is not current. That record was never asked about, and
+    /// its start is the server's to decide once said: the late answer does
+    /// not let it go, and its sheet stays up.
+    func testALaunchAnswerDoesNotLetGoARecordStartedAfterTheWait() async throws {
+        let server = FakeServer()
+        await server.holdAsks()
+        await server.answerAsksNotCurrent()
+        let (host, presenting) = try await begun(server)
+        try await waitFor("the launch asks") { await server.waiting == 1 }
+        await host.offer(opened())
+        try await sheetUp(presenting)
+        await server.release()
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        XCTAssertNotNil(presenting.presentedViewController,
+                        "the launch's answer, to no copy, let go of a record it never asked about")
+        await host.end()
+    }
+
     /// Q2: only the launch's ask holds an event. Coming back asks again,
     /// and an event that comes while that ask is out starts its record at
     /// once.
@@ -795,6 +832,11 @@ private actor FakeServer: NuxTransport {
     func refuseAsks() { refusesAsks = true }
     private var refusesAsks = false
 
+    /// Answer each take from now that the device's plan is not the current
+    /// one (`nux.other_version`).
+    func answerTakesNotCurrent() { takesNotCurrent = true }
+    private var takesNotCurrent = false
+
     func post(_ request: NuxRequest, for person: UInt64) async -> NuxReply {
         let heard = Heard(kind: request.kind, body: request.body, open: request.open)
         self.heard.append(heard)
@@ -823,6 +865,7 @@ private actor FakeServer: NuxTransport {
             guard takesReports, let number = heard.number else { return .later("status_503") }
             return .answer(Vectors.taken(number))
         case .takeCopy:
+            if takesNotCurrent { return .notCurrent }
             return .answer(Vectors.copyNone)
         case .askAboutCall:
             return .later("status_503")
