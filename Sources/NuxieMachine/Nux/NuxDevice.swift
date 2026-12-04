@@ -502,6 +502,10 @@ final class NuxDevice {
                 return true
             }
             try await call(again: false) { session in ((), try session.answer(answer)) }
+            // A newer ask that began while the answer waited for the lane
+            // owes its own answer: this one clears nothing and its walk
+            // stops.
+            guard askTicket == ticket else { return false }
             owesAsk = false
             askSettled()
             await letGoIfDone()
