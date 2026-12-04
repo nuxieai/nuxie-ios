@@ -189,6 +189,10 @@ test a variable set as `TEST_RUNNER_<name>`.
    The server takes the purchase only when the App's published test catalog
    has an App Store connection for the host app's bundle ID
    (`com.nuxie.sdk.experience-runtime-host`) that owns purchase state.
+   Give each purchase run its own App as well: a new Simulator's StoreKit
+   test session numbers its transactions from the start again, so a second
+   person buying in the same App repeats the first one's transaction ID, and
+   the server answers `409 app_store_purchase_conflict`.
 
 6. Delete the Simulator when you are done: `xcrun simctl delete "$udid"`.
 
