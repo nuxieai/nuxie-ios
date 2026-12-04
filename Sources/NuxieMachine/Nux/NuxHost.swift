@@ -526,9 +526,10 @@ package final class NuxHost: NuxExperienceRunner {
             wantedKeys.insert(kept)
             // The same plan with other views: the device over the old views
             // goes once no record runs on it, and one over the new views
-            // opens on the same disk, as at a launch.
+            // opens on the same disk, as at a launch. A record still queued
+            // runs on none yet: it starts on the new one.
             if let held = devices[kept], held.viewsSHA256 != experience.publication.views.sha256,
-               !records.contains(where: { !$0.closing && $0.kept == kept }) {
+               !records.contains(where: { !$0.closing && $0.device === held }) {
                 held.end()
                 devices[kept] = nil
                 logger.info("nux.device \(experience.id, privacy: .public) opened again over new views")
