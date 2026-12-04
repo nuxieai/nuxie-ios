@@ -25,6 +25,11 @@ TEST_DESTINATION ?= platform=iOS Simulator,name=$(TEST_SIMULATOR_NAME),OS=$(TEST
 XCODEBUILD_TEST_FLAGS ?=
 STOREKIT_REQUIRE_AVAILABLE ?= 1
 NUXIE_RUNTIME_XCFRAMEWORK ?=
+# 1 stages and checks a local runtime that holds the arm64 iOS simulator slice
+# alone (nuxie-runtime's build-nux-capi-xcframeworks.sh --simulator-only).
+# Unset, the staged runtime must carry all five Apple targets.
+NUXIE_RUNTIME_SIMULATOR_ONLY ?=
+RUNTIME_SLICE_OPTION := $(if $(filter 1,$(NUXIE_RUNTIME_SIMULATOR_ONLY)),--simulator-only,)
 RUNTIME_ARTIFACTS_DIR := .artifacts
 STAGED_RUNTIME_XCFRAMEWORK := $(RUNTIME_ARTIFACTS_DIR)/NuxieRuntime.xcframework
 NUX_MACHINE_XCFRAMEWORK ?=
@@ -86,7 +91,7 @@ help:
 	@echo "  install-reference-app - Install the reference app on the selected simulator"
 	@echo "  fetch-runtime-xcframework - Download, checksum, verify, and stage the released runtime"
 	@echo "  fetch-runtime-xcframework-clean - Re-download and qualify without reusing a cached archive"
-	@echo "  stage-runtime-xcframework - Verify and stage NUXIE_RUNTIME_XCFRAMEWORK for local development"
+	@echo "  stage-runtime-xcframework - Verify and stage NUXIE_RUNTIME_XCFRAMEWORK for local development (NUXIE_RUNTIME_SIMULATOR_ONLY=1 for a simulator-only build)"
 	@echo "  stage-machine-xcframework - Verify and stage the Nux machine's NUX_MACHINE_XCFRAMEWORK (product or tests-only)"
 	@echo "  build-machine    - Build the NuxieMachine module for the simulator (needs a machine library staged)"
 	@echo "  test-machine     - Run the Nux machine suite and its sheet UI test on a simulator (needs the tests-only library staged)"
@@ -193,7 +198,7 @@ stage-runtime-xcframework:
 	trap 'rm -rf "$$temporary"' EXIT; \
 	candidate="$$temporary/NuxieRuntime.xcframework"; \
 	ditto "$$source" "$$candidate"; \
-	scripts/verify-runtime-artifact.sh --xcframework "$$candidate"; \
+	scripts/verify-runtime-artifact.sh --xcframework "$$candidate" $(RUNTIME_SLICE_OPTION); \
 	rm -rf "$(STAGED_RUNTIME_XCFRAMEWORK)"; \
 	mv "$$candidate" "$(STAGED_RUNTIME_XCFRAMEWORK)"; \
 	echo "Staged $(STAGED_RUNTIME_XCFRAMEWORK)"
@@ -273,7 +278,7 @@ check-local-runtime-xcframework:
 		echo '$(UNSTAGED_RUNTIME_MESSAGE)' >&2; \
 		exit 1; \
 	fi
-	@scripts/verify-runtime-artifact.sh --xcframework "$(STAGED_RUNTIME_XCFRAMEWORK)"
+	@scripts/verify-runtime-artifact.sh --xcframework "$(STAGED_RUNTIME_XCFRAMEWORK)" $(RUNTIME_SLICE_OPTION)
 
 # Strict-concurrency warning ratchet (Swift 6 compatibility): clean-builds the
 # iOS framework (SWIFT_STRICT_CONCURRENCY=complete) into a scratch DerivedData
