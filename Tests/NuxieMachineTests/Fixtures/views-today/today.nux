@@ -5,22 +5,22 @@ theme
   rose = light-dark(#d43d51, #ff6b7d)
 
 style Bar
-  flex-direction=row align-items=center justify-content=space-between
+  flex-direction="row" align-items="center" justify-content="space-between"
 
 style Round
-  width=44 height=44 align-items=center justify-content=center
+  width=44 height=44 align-items="center" justify-content="center"
 
 style Title
-  margin-top=20 color=ink font-family="Brand" font-size=1.88rem font-weight=700 line-height=2.24rem
+  margin-top=20 color="ink" font-family="Brand" font-size="1.88rem" font-weight=700 line-height="2.24rem"
 
 style Heart
-  color=quiet
+  color="quiet"
 
 style HeartLiked
-  color=rose
+  color="rose"
 
 style Credit
-  margin-top=6 color=quiet font-size=0.88rem line-height=1.24rem
+  margin-top=6 color="quiet" font-size="0.88rem" line-height="1.24rem"
 
 component Today
   props
@@ -29,15 +29,15 @@ component Today
     close: action
 
   view
-    column width=100% height=100% padding="20 24 34 24" background-color=night
+    column width="100%" height="100%" padding="20 24 34 24" background-color="night"
       row class=Bar
-        text "Today" color=quiet font-family="Brand" font-size=1rem id="day"
+        text "Today" color="quiet" font-family="Brand" font-size="1rem" id="day"
         button class=Round press=close id="close"
-          symbol "close" color=ink label="Close"
-      image "assets/hills.png" width=100% height=320 fit="cover" margin-top=12 border-radius=28 label="A low sun behind three hills" id="picture"
+          symbol "close" color="ink" label="Close"
+      image "assets/hills.png" width="100%" height=320 fit="cover" margin-top=12 border-radius=28 label="A low sun behind three hills" id="picture"
       text "Low sun, three hills" class=Title id="title"
       text "Drawn for the first week of spring." class=Credit id="credit"
-      row align-items=center gap=8 margin-top=24
+      row align-items="center" gap=8 margin-top=24
         button class=Round press=like id="like"
           symbol "heroicons:heart-solid" width=28 class=(liked ? HeartLiked : Heart) label="Like"
-        text (liked ? "You like this" : "Tap the heart to keep it") color=quiet font-size=0.88rem id="note"
+        text (liked ? "You like this" : "Tap the heart to keep it") color="quiet" font-size="0.88rem" id="note"

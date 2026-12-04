@@ -32,5 +32,5 @@ component Home
     send: action
 
   view
-    column width=100% height=100% padding="120 0 0 20" align-items=flex-start
+    column width="100%" height="100%" padding="120 0 0 20" align-items="flex-start"
       input id="name" value=name change=rename submit=send label="Name" maxlength=20 width=280 height=44 padding=12

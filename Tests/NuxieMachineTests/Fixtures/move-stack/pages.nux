@@ -12,7 +12,7 @@ component Plans
     questions: action
 
   view
-    column height=100% padding="calc(env(safe-area-inset-top) + 24) 24 24" gap=16 background-color=#0d1214
+    column height="100%" padding="calc(env(safe-area-inset-top) + 24) 24 24" gap=16 background-color=#0d1214
       Progress id="progress"
       text "Choose your plan" color=#eef3f1 font-size=28 id="heading"
       text "Every plan starts with a free week. Cancel any time in Settings." color=#b4c2bd font-size=16
@@ -33,7 +33,7 @@ component Checkout
     back: action
 
   view
-    column height=100% padding="calc(env(safe-area-inset-top) + 24) 24 24" gap=16 background-color=#0d1214
+    column height="100%" padding="calc(env(safe-area-inset-top) + 24) 24 24" gap=16 background-color=#0d1214
       Progress id="progress"
       column id="card" height=150 padding=20 gap=6 background-color=#2f6f5e
         text "Yearly plan" color=#eef3f1 font-size=28
@@ -55,7 +55,7 @@ component Code
   state applied = 0
 
   view
-    column height=100% padding="calc(env(safe-area-inset-top) + 24) 24 24" gap=16 background-color=#0d1214
+    column height="100%" padding="calc(env(safe-area-inset-top) + 24) 24 24" gap=16 background-color=#0d1214
       column id="card" padding=16 gap=4 border-radius=12 background-color=#2f6f5e
         text "Yearly plan" color=#eef3f1 font-size=17
         text "$59.99 after your free week" color=#d5e6df font-size=14
@@ -72,7 +72,7 @@ component Confirmed
     done: action
 
   view
-    column height=100% padding="calc(env(safe-area-inset-top) + 24) 24 24" gap=16 background-color=#0d1214
+    column height="100%" padding="calc(env(safe-area-inset-top) + 24) 24 24" gap=16 background-color=#0d1214
       column id="card" padding=20 gap=6 border-radius=16 background-color=#2f6f5e
         text "Yearly" color=#eef3f1 font-size=22
         text "Your free week ends on the 7th" color=#d5e6df font-size=15
@@ -86,7 +86,7 @@ component Questions
     back: action
 
   view
-    column height=100% padding="calc(env(safe-area-inset-top) + 24) 24 24" gap=16 background-color=#0d1214
+    column height="100%" padding="calc(env(safe-area-inset-top) + 24) 24 24" gap=16 background-color=#0d1214
       text "Questions about your plan" color=#eef3f1 font-size=28
       text "You can switch between yearly and monthly at any time. The change starts with your next bill." color=#b4c2bd font-size=16
       text "Your plan works on every device signed in to your account." color=#b4c2bd font-size=16

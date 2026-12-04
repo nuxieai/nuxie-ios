@@ -10,9 +10,9 @@ import NuxieRuntime
 
 /// `Fixtures/views-text-styles` on a simulator, with no window: a page of
 /// four lines in the phone's own font, each sized by one of the phone's
-/// text styles. "Quiet hours" is `font=title1`, "Begin at nine"
-/// `font=headline`, "Every evening" `font=caption1`, and "Until seven"
-/// `font-size=caption1`, which takes the style's size and not its weight.
+/// text styles. "Quiet hours" is `font="title1"`, "Begin at nine"
+/// `font="headline"`, "Every evening" `font="caption1"`, and "Until seven"
+/// `font-size="caption1"`, which takes the style's size and not its weight.
 /// The folder has no other file, so nothing is asked of the byte source.
 ///
 /// Each run tells the session the environment the presenter would tell for
@@ -29,7 +29,7 @@ final class TextStyleEdgeTests: XCTestCase {
     /// At the default text size, each line's box is as wide as CoreText
     /// says its letters are in the font UIKit gives its style: Title 1,
     /// Headline and Caption 1 at their own sizes and weights, and the line
-    /// written `font-size=caption1` at Caption 1's size in the regular
+    /// written `font-size="caption1"` at Caption 1's size in the regular
     /// weight.
     ///
     /// The oracle is CoreText on `UIFont.preferredFont(forTextStyle:compatibleWith:)`

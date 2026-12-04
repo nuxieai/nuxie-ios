@@ -29,7 +29,7 @@ component Family transferable
       text "Family plan" color=#eef3f1 font-size=22
       text `${people} people` color=#d5e6df font-size=17 id="people"
       if naming
-        input id="name" value=family_name change=rename label="Family name" placeholder="The Smiths" width=100% height=44 padding=12 color=#eef3f1 background-color=#232c30
+        input id="name" value=family_name change=rename label="Family name" placeholder="The Smiths" width="100%" height=44 padding=12 color=#eef3f1 background-color=#232c30
       else
         button padding=12 background-color=#232c30 press=start_naming id="naming"
           text "Name your family" color=#eef3f1 font-size=16
@@ -41,7 +41,7 @@ component Welcome
     next: action
 
   view
-    column height=100% padding="calc(env(safe-area-inset-top) + 24) 24 24" gap=16 background-color=#0d1214
+    column height="100%" padding="calc(env(safe-area-inset-top) + 24) 24 24" gap=16 background-color=#0d1214
       text "Stillwater for families" color=#eef3f1 font-size=34 id="title"
       text "One subscription for everyone at home, each with their own sessions." color=#b4c2bd font-size=16
       button padding=14 background-color=#eef3f1 press=next id="start"
@@ -52,7 +52,7 @@ component Plans
     next: action
 
   view
-    column height=100% padding="calc(env(safe-area-inset-top) + 24) 24 24" gap=16 background-color=#0d1214
+    column height="100%" padding="calc(env(safe-area-inset-top) + 24) 24 24" gap=16 background-color=#0d1214
       Progress(fill=109) id="progress"
       text "Choose your family plan" color=#eef3f1 font-size=28
       Family id="family"
@@ -67,7 +67,7 @@ component Checkout
     back: action
 
   view
-    column height=100% padding="calc(env(safe-area-inset-top) + 24) 24 24" gap=16 background-color=#0d1214
+    column height="100%" padding="calc(env(safe-area-inset-top) + 24) 24 24" gap=16 background-color=#0d1214
       Progress(fill=218) id="progress"
       text "Review your plan" color=#eef3f1 font-size=28
       text "$99.99 a year after your free week. Due today: $0.00" color=#d5e6df font-size=16
@@ -90,7 +90,7 @@ component Code
   state applied = 0
 
   view
-    column height=100% padding="calc(env(safe-area-inset-top) + 24) 24 24" gap=16 background-color=#0d1214
+    column height="100%" padding="calc(env(safe-area-inset-top) + 24) 24 24" gap=16 background-color=#0d1214
       text "A code for your family plan" color=#eef3f1 font-size=28
       text "Codes come with gift cards and partner offers." color=#b4c2bd font-size=16
       text "Promo applied" color=#8fb8a8 font-size=15 id="discount" height=applied
@@ -103,7 +103,7 @@ component Confirmed
     done: action
 
   view
-    column height=100% padding="calc(env(safe-area-inset-top) + 24) 24 24" gap=16 background-color=#0d1214
+    column height="100%" padding="calc(env(safe-area-inset-top) + 24) 24 24" gap=16 background-color=#0d1214
       Progress(fill=327) id="progress"
       text "You're all set" color=#eef3f1 font-size=28
       text "Everyone you add gets an invite to join." color=#b4c2bd font-size=16

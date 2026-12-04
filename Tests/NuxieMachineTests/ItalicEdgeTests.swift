@@ -10,7 +10,7 @@ import NuxieRuntime
 
 /// `Fixtures/views-italic` on a simulator, with no window: a page whose
 /// first line, "Quiet hours begin at nine" at 17 points, is italic in the
-/// phone's own font (`font-style=italic`, no `font-family`), then the same
+/// phone's own font (`font-style="italic"`, no `font-family`), then the same
 /// words at the same size upright, then a "Close" button, upright. The
 /// folder has no other file, so nothing is asked of the byte source: both
 /// faces are the phone's, leased from the system font cache.
@@ -163,7 +163,7 @@ enum ItalicFolder {
     static func allItalic() throws -> String {
         let upright = "      text \"Quiet hours begin at nine\" font-size=17 color=#eef3f1 id=\"upright\"\n"
         let close = "text \"Close\" font-size=16 color=#eef3f1"
-        return try replacing(close, with: "text \"Close\" font-size=16 font-style=italic color=#eef3f1",
+        return try replacing(close, with: "text \"Close\" font-size=16 font-style=\"italic\" color=#eef3f1",
                              in: replacing(upright, with: "", in: main()))
     }
 
@@ -173,7 +173,7 @@ enum ItalicFolder {
         let font = try replacing("font \"Brand\" = \"assets/brand.ttf\"\n",
                                  with: "font \"Brand\"\n  400 italic = \"assets/brand.ttf\"\n", in: main)
         return try replacing("font-family=\"Brand\" font-size=24 color=#eef3f1 id=\"brand\"",
-                             with: "font-family=\"Brand\" font-size=24 font-style=italic color=#eef3f1 id=\"brand\"",
+                             with: "font-family=\"Brand\" font-size=24 font-style=\"italic\" color=#eef3f1 id=\"brand\"",
                              in: font)
     }
 

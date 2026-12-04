@@ -96,7 +96,7 @@ final class MachineCanvasEdgeTests: XCTestCase {
         let run = try Counter(plan: Self.plan(named: "tint", page: """
             component Tint
               view
-                column width=100% height=100% background-color=#ff000080
+                column width="100%" height="100%" background-color=#ff000080
             """))
         do {
             let drawing = try await Self.opened(run)
