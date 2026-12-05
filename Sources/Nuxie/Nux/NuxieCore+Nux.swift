@@ -18,7 +18,8 @@ extension NuxieCore {
         let install = nuxInstall ?? NuxInstall.id(in: directory)
         return NuxExperienceServices(directory: directory, files: files, store: store, install: install,
                                      tracks: NuxieTrackService(events: eventLog, identity: identity),
-                                     transport: NuxieNuxTransport(api: api, identity: identity, installId: install))
+                                     transport: NuxieNuxTransport(api: api, identity: identity, installId: install),
+                                     sleepProvider: sleepProvider)
     }
 }
 

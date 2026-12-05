@@ -19,34 +19,37 @@ import Nuxie
 ///
 /// Any other extern is a fault ([`NuxieMachineStoreFault.unknownExtern`]).
 package struct NuxStore: NuxieMachineStore {
+    /// How long a `product` read waits on the store before failing with
+    /// `timeout`, so a stuck product request never holds a screen waiting
+    /// on `not pending(product)` forever. Purchases and restores carry no
+    /// timeout here.
+    package static let productReadTimeout: TimeInterval = 5
+
     private let service: any NuxStoreService
     private let person: UInt64
     private let publication: NuxPublication
+    private let sleepProvider: any SleepProviderProtocol
 
-    package init(service: any NuxStoreService, person: UInt64, publication: NuxPublication) {
+    package init(service: any NuxStoreService, person: UInt64, publication: NuxPublication,
+                 sleepProvider: any SleepProviderProtocol = SystemSleepProvider()) {
         self.service = service
         self.person = person
         self.publication = publication
+        self.sleepProvider = sleepProvider
     }
 
     package func perform(_ call: NuxieMachineCall) -> Task<NuxieMachineReply, any Error> {
         let service = service
         let person = person
         let publication = publication
+        let sleepProvider = sleepProvider
         switch call.externName {
         case "product":
             guard case .text(let id)? = call.arguments.first(where: { $0.name == "ios" })?.value else {
                 return Task { .failure(Self.noProduct("no App Store product is named")) }
             }
             return Task {
-                do {
-                    guard let product = try await service.product(id: id) else {
-                        return .failure(Self.noProduct("the App Store has no product \(id)"))
-                    }
-                    return Self.reply(product)
-                } catch {
-                    return .failure(Self.failure(error))
-                }
+                await Self.fetchProduct(id: id, from: service, sleepProvider: sleepProvider)
             }
         case "purchase":
             guard case .shape(let fields)? = call.arguments.first(where: { $0.name == "product" })?.value,
@@ -64,10 +67,115 @@ package struct NuxStore: NuxieMachineStore {
         }
     }
 
+    /// Race `service.product(id:)` against [`productReadTimeout`] using
+    /// unstructured child tasks so a hung store call that ignores task
+    /// cancellation cannot hold back the timeout reply. Whichever finishes
+    /// first settles the reply and cancels the other; any late reply or
+    /// timer completion after settlement is dropped.
+    private static func fetchProduct(
+        id: String,
+        from service: any NuxStoreService,
+        sleepProvider: any SleepProviderProtocol
+    ) async -> NuxieMachineReply {
+        let race = ProductReadRace()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard race.install(continuation) else {
+                    continuation.resume(returning: .failure(Self.failure(NuxStoreFailure.timeout)))
+                    return
+                }
+                let fetchTask = Task {
+                    let reply: NuxieMachineReply
+                    do {
+                        if let product = try await service.product(id: id) {
+                            reply = Self.reply(product)
+                        } else {
+                            reply = .failure(Self.noProduct("the App Store has no product \(id)"))
+                        }
+                    } catch {
+                        reply = .failure(Self.failure(error))
+                    }
+                    race.settle(with: reply)
+                }
+                let timerTask = Task {
+                    do {
+                        try await sleepProvider.sleep(for: Self.productReadTimeout)
+                    } catch {
+                        return
+                    }
+                    guard !Task.isCancelled else { return }
+                    race.settle(with: .failure(Self.failure(NuxStoreFailure.timeout)))
+                }
+                race.attach(fetch: fetchTask, timer: timerTask)
+            }
+        } onCancel: {
+            race.cancel()
+        }
+    }
+
+    /// Single-shot lock-guarded coordinator for one product read and its
+    /// deadline timer.
+    private final class ProductReadRace: @unchecked Sendable {
+        private let lock = NSLock()
+        private var settled = false
+        private var continuation: CheckedContinuation<NuxieMachineReply, Never>?
+        private var fetchTask: Task<Void, Never>?
+        private var timerTask: Task<Void, Never>?
+
+        /// Installs `continuation` if the race has not already been canceled.
+        /// Returns `false` when already settled so the caller resumes at once
+        /// without launching child work.
+        func install(_ continuation: CheckedContinuation<NuxieMachineReply, Never>) -> Bool {
+            lock.withLock {
+                if settled { return false }
+                self.continuation = continuation
+                return true
+            }
+        }
+
+        /// Stores the child tasks, or cancels them immediately if the race
+        /// already settled before attachment.
+        func attach(fetch: Task<Void, Never>, timer: Task<Void, Never>) {
+            let cancelNow = lock.withLock { () -> Bool in
+                if settled { return true }
+                fetchTask = fetch
+                timerTask = timer
+                return false
+            }
+            if cancelNow {
+                fetch.cancel()
+                timer.cancel()
+            }
+        }
+
+        /// Delivers `reply` if this is the first finisher and cancels the
+        /// competing child task. Later calls are dropped.
+        func settle(with reply: NuxieMachineReply) {
+            let taken = lock.withLock { () -> (CheckedContinuation<NuxieMachineReply, Never>?, Task<Void, Never>?, Task<Void, Never>?) in
+                guard !settled else { return (nil, nil, nil) }
+                settled = true
+                defer {
+                    continuation = nil
+                    fetchTask = nil
+                    timerTask = nil
+                }
+                return (continuation, fetchTask, timerTask)
+            }
+            taken.1?.cancel()
+            taken.2?.cancel()
+            taken.0?.resume(returning: reply)
+        }
+
+        /// Cancels both child tasks and releases any waiting continuation.
+        func cancel() {
+            settle(with: .failure(NuxStore.failure(NuxStoreFailure.timeout)))
+        }
+    }
+
     /// `product` as `nuxie/store`'s `Product`: `id`, `title`, `price`,
     /// `period`, `trial_days`, `per_month`, `owned`, in that order, an
     /// optional with nothing in it as none.
-    static func reply(_ product: NuxStoreProduct) -> NuxieMachineReply {
+    package static func reply(_ product: NuxStoreProduct) -> NuxieMachineReply {
         .answer([
             .text(product.id), .text(product.title), .text(product.price), .text(product.period),
             product.trialDays.map(NuxieMachineValue.number) ?? .nothing,

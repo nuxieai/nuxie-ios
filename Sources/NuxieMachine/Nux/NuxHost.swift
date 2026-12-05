@@ -725,7 +725,8 @@ package final class NuxHost: NuxExperienceRunner {
         record.phase = .starting
         recordsStarted += 1
         let store = NuxStore(service: services.store, person: record.person,
-                             publication: record.experience.publication)
+                             publication: record.experience.publication,
+                             sleepProvider: services.sleepProvider)
         // The record owns each file its page asks for until that ask is
         // over: it is not over before then.
         let bytes = NuxByteSource(publication: record.experience.publication, base: record.experience.base,
