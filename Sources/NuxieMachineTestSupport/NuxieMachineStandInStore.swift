@@ -1,5 +1,6 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import Foundation
+import Nuxie
 import NuxieMachine
 
 /// STAND-IN for a store. It buys nothing and talks to no store: it answers
@@ -20,33 +21,47 @@ import NuxieMachine
 /// position only, whatever it asked for, since a call's arguments are not
 /// carried yet ([UNIV-6492](https://universe.basis.dev/issue/UNIV-6492)).
 package final class NuxieMachineStandInStore: NuxieMachineStore, @unchecked Sendable {
-    /// A `Product` as this store answers it: each field of nuxie/store's
-    /// `Product`, in its order.
+    /// A `Product` as this store answers it, encoded through [`NuxStore`]'s
+    /// single [`NuxStore.ProductField`] table.
     package struct Product: Equatable, Sendable {
         package let id: String
         package let title: String
         package let price: String
         package let period: String
-        package let trialDays: Double
-        package let perMonth: String
+        package let perMonth: String?
         package let owned: Bool
+        package let offer: NuxStoreOffer?
 
-        /// The answer's fields: `id`, `title`, `price`, `period`,
-        /// `trial_days`, `per_month`, `owned`.
+        package init(id: String, title: String, price: String, period: String,
+                     perMonth: String?, owned: Bool, offer: NuxStoreOffer? = nil) {
+            self.id = id
+            self.title = title
+            self.price = price
+            self.period = period
+            self.perMonth = perMonth
+            self.owned = owned
+            self.offer = offer
+        }
+
+        package var storeProduct: NuxStoreProduct {
+            NuxStoreProduct(id: id, title: title, price: price, period: period,
+                            perMonth: perMonth, owned: owned, offer: offer)
+        }
+
+        /// The answer's thirteen fields, built through [`NuxStore.reply(_:)`].
         package var reply: NuxieMachineReply {
-            .answer([.text(id), .text(title), .text(price), .text(period),
-                     .number(trialDays), .text(perMonth), .bool(owned)])
+            NuxStore.reply(storeProduct)
         }
     }
 
     /// The three products, in the order the asks are answered.
     package static let products: [Product] = [
         Product(id: "stillwater.pro.yearly", title: "Yearly", price: "$59.99", period: "year",
-                trialDays: 7, perMonth: "$5.00", owned: false),
+                perMonth: "$5.00", owned: false),
         Product(id: "stillwater.pro.monthly", title: "Monthly", price: "$9.99", period: "month",
-                trialDays: 7, perMonth: "$9.99", owned: false),
+                perMonth: "$9.99", owned: false),
         Product(id: "stillwater.pro.yearly.offer", title: "Tonight only", price: "$39.99", period: "year",
-                trialDays: 7, perMonth: "$3.33", owned: false),
+                perMonth: "$3.33", owned: false),
     ]
 
     private let lock = NSLock()

@@ -263,6 +263,39 @@ package enum NuxStoreFailure: Error, Equatable, Sendable {
     case other(String)
 }
 
+/// An introductory offer on a subscription product, as `nuxie/store`'s
+/// `Product` carries it.
+package struct NuxStoreOffer: Equatable, Sendable {
+    /// How the store charges the introductory phase (`StoreKit`'s
+    /// `paymentMode`, matching `nuxie/store`'s `offer` enum).
+    package enum Kind: String, Equatable, Sendable {
+        case freeTrial = "free_trial"
+        case payAsYouGo = "pay_as_you_go"
+        case payUpFront = "pay_up_front"
+    }
+
+    package let kind: Kind
+    /// The introductory price formatted by the store (`offer.displayPrice`).
+    package let price: String?
+    /// The unit of one introductory period (`day`, `week`, `month`, `year`).
+    package let period: String?
+    /// How many units one introductory period lasts (`offer.period.value`).
+    package let units: Double?
+    /// How many introductory periods the offer lasts (`offer.periodCount`).
+    package let periods: Double?
+    /// Whether this person is eligible for the introductory offer.
+    package let eligible: Bool
+
+    package init(kind: Kind, price: String?, period: String?, units: Double?, periods: Double?, eligible: Bool) {
+        self.kind = kind
+        self.price = price
+        self.period = period
+        self.units = units
+        self.periods = periods
+        self.eligible = eligible
+    }
+}
+
 /// A product, as `nuxie/store`'s `Product` holds it.
 package struct NuxStoreProduct: Equatable, Sendable {
     package let id: String
@@ -272,22 +305,23 @@ package struct NuxStoreProduct: Equatable, Sendable {
     /// How often it renews: `day`, `week`, `month` or `year`, and empty for a
     /// product that does not renew.
     package let period: String
-    /// The days of its free trial, when the person can take one.
-    package let trialDays: Double?
     /// Its price for one month, for a product that renews monthly or yearly.
     package let perMonth: String?
     /// Whether the person holds it now.
     package let owned: Bool
+    /// Its introductory offer, when the product carries one (reported with
+    /// `eligible == false` when the person cannot take it).
+    package let offer: NuxStoreOffer?
 
-    package init(id: String, title: String, price: String, period: String, trialDays: Double?,
-                 perMonth: String?, owned: Bool) {
+    package init(id: String, title: String, price: String, period: String,
+                 perMonth: String?, owned: Bool, offer: NuxStoreOffer? = nil) {
         self.id = id
         self.title = title
         self.price = price
         self.period = period
-        self.trialDays = trialDays
         self.perMonth = perMonth
         self.owned = owned
+        self.offer = offer
     }
 }
 

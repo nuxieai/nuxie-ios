@@ -490,6 +490,15 @@ final class NuxProfileAnswerTests: XCTestCase {
         // neither plan, and only that branch sets `offer_ahead`.
         let offerAhead = try await edge.slot("offer_ahead")
         XCTAssertEqual(offerAhead, .bool(true), "start did not take the branch for a free person who is not pro")
+        let fault = await edge.fault
+        XCTAssertNil(fault, "Stillwater paywall faulted after product replies")
+        let answeredPrices = await edge.log.compactMap { entry -> String? in
+            guard case .reply(_, .answer(let values)) = entry, values.count == 13,
+                  case .text(let price) = values[2] else { return nil }
+            return price
+        }
+        XCTAssertTrue(answeredPrices.contains("$59.99"), "paywall did not receive yearly price: \(answeredPrices)")
+        XCTAssertTrue(answeredPrices.contains("$9.99"), "paywall did not receive monthly price: \(answeredPrices)")
         let heard = await server.asks
         if answerInProfile {
             XCTAssertEqual(heard.map(\.body), [], "the launch asked the server")
@@ -1036,10 +1045,7 @@ private struct NoStore: NuxStoreService {
 /// owned.
 private struct StillwaterStore: NuxStoreService {
     func product(id: String) async throws -> NuxStoreProduct? {
-        NuxieMachineStandInStore.products.first { $0.id == id }.map { product in
-            NuxStoreProduct(id: product.id, title: product.title, price: product.price, period: product.period,
-                            trialDays: product.trialDays, perMonth: product.perMonth, owned: false)
-        }
+        NuxieMachineStandInStore.products.first { $0.id == id }?.storeProduct
     }
     func purchase(id: String, for person: UInt64, from publication: NuxPublication) async -> NuxPurchaseStatus {
         .failed

@@ -172,16 +172,50 @@ package struct NuxStore: NuxieMachineStore {
         }
     }
 
-    /// `product` as `nuxie/store`'s `Product`: `id`, `title`, `price`,
-    /// `period`, `trial_days`, `per_month`, `owned`, in that order, an
-    /// optional with nothing in it as none.
+    /// The thirteen fields of `nuxie/store`'s `Product` shape, in the exact
+    /// order `library/nuxie/store.nux` declares them. Both `NuxStore` and
+    /// `NuxieMachineStandInStore` encode a product through this one table so
+    /// the two cannot drift.
+    package enum ProductField: String, CaseIterable, Sendable {
+        case id
+        case title
+        case price
+        case period
+        case trialDays = "trial_days"
+        case perMonth = "per_month"
+        case owned
+        case offer
+        case offerPrice = "offer_price"
+        case offerPeriod = "offer_period"
+        case offerUnits = "offer_units"
+        case offerPeriods = "offer_periods"
+        case offerEligible = "offer_eligible"
+
+        func value(from product: NuxStoreProduct) -> NuxieMachineValue {
+            switch self {
+            case .id: return .text(product.id)
+            case .title: return .text(product.title)
+            case .price: return .text(product.price)
+            case .period: return .text(product.period)
+            case .trialDays:
+                // `trial_days` is going away; always hand `none` instead of computing days.
+                return .nothing
+            case .perMonth: return product.perMonth.map(NuxieMachineValue.text) ?? .nothing
+            case .owned: return .bool(product.owned)
+            case .offer: return product.offer.map { .enumeration($0.kind.rawValue) } ?? .nothing
+            case .offerPrice: return product.offer?.price.map(NuxieMachineValue.text) ?? .nothing
+            case .offerPeriod: return product.offer?.period.map(NuxieMachineValue.text) ?? .nothing
+            case .offerUnits: return product.offer?.units.map(NuxieMachineValue.number) ?? .nothing
+            case .offerPeriods: return product.offer?.periods.map(NuxieMachineValue.number) ?? .nothing
+            case .offerEligible: return product.offer.map { .bool($0.eligible) } ?? .nothing
+            }
+        }
+    }
+
+    /// `product` as `nuxie/store`'s thirteen-field `Product` shape, in
+    /// [`ProductField`] order.
     package static func reply(_ product: NuxStoreProduct) -> NuxieMachineReply {
-        .answer([
-            .text(product.id), .text(product.title), .text(product.price), .text(product.period),
-            product.trialDays.map(NuxieMachineValue.number) ?? .nothing,
-            product.perMonth.map(NuxieMachineValue.text) ?? .nothing,
-            .bool(product.owned),
-        ])
+        .answer(ProductField.allCases.map { $0.value(from: product) })
     }
 
     private static func noProduct(_ message: String) -> NuxieMachineFailure {

@@ -52,10 +52,11 @@ final class NuxStoreTests: XCTestCase {
 
     private static let yearly = NuxStoreProduct(
         id: "com.example.pro.yearly", title: "Pro Yearly", price: "$59.99", period: "year",
-        trialDays: 7, perMonth: "$4.99", owned: false)
+        perMonth: "$4.99", owned: false,
+        offer: NuxStoreOffer(kind: .freeTrial, price: "$0.00", period: "week", units: 1, periods: 1, eligible: true))
     private static let lifetime = NuxStoreProduct(
         id: "com.example.pro.lifetime", title: "Pro Lifetime", price: "$149.99", period: "",
-        trialDays: nil, perMonth: nil, owned: true)
+        perMonth: nil, owned: true, offer: nil)
 
     private static func call(_ extern: String, _ arguments: [NuxieMachineField] = []) -> NuxieMachineCall {
         NuxieMachineCall(id: NuxieMachineCallID(record: 1, generation: 1, counter: 1),
@@ -70,7 +71,8 @@ final class NuxStoreTests: XCTestCase {
         ])).value
         XCTAssertEqual(reply, .answer([
             .text("com.example.pro.yearly"), .text("Pro Yearly"), .text("$59.99"), .text("year"),
-            .number(7), .text("$4.99"), .bool(false),
+            .nothing, .text("$4.99"), .bool(false),
+            .enumeration("free_trial"), .text("$0.00"), .text("week"), .number(1), .number(1), .bool(true),
         ]))
         let asked = await store.asked
         XCTAssertEqual(asked, ["product com.example.pro.yearly"])
@@ -84,6 +86,7 @@ final class NuxStoreTests: XCTestCase {
         XCTAssertEqual(reply, .answer([
             .text("com.example.pro.lifetime"), .text("Pro Lifetime"), .text("$149.99"), .text(""),
             .nothing, .nothing, .bool(true),
+            .nothing, .nothing, .nothing, .nothing, .nothing, .nothing,
         ]))
     }
 
@@ -149,6 +152,204 @@ final class NuxStoreTests: XCTestCase {
             XCTFail("an unknown extern was answered")
         } catch {
             XCTAssertEqual(error as? NuxieMachineStoreFault, .unknownExtern("refund"))
+        }
+    }
+
+    // MARK: Product reply fields (UNIV-7991)
+
+    /// Plan reading every offer field and `trial_days` of `nuxie/store`'s
+    /// thirteen-field `Product` shape into slots so the machine itself
+    /// validates the reply layout and values.
+    private static func offerReadingPlan() -> NuxieMachinePlanSource {
+        let main = """
+        use product from "nuxie/store"
+
+        routes nav
+          card "/"
+
+        event client opened()
+
+        component OfferCheck
+          resource plan = product(ios="com.example.pro", android="pro")
+
+          state asked = false
+          state decided = false
+          state has_trial_days = true
+          state has_offer = false
+          state offer_kind = ""
+          state offer_price = ""
+          state offer_period = ""
+          state offer_units = 0
+          state offer_periods = 0
+          state has_eligible = false
+          state eligible = false
+
+          on opened
+            ask
+
+          action ask
+            asked = true
+
+          task begin  when asked and not pending(plan) and here
+            change(read_plan)
+
+          action read_plan
+            asked = false
+            decided = true
+            has_trial_days = plan.trial_days != none
+            has_offer = plan.offer != none
+            match plan.offer
+              case some(kind)
+                if kind == "free_trial"
+                  offer_kind = "free_trial"
+                else if kind == "pay_as_you_go"
+                  offer_kind = "pay_as_you_go"
+                else if kind == "pay_up_front"
+                  offer_kind = "pay_up_front"
+              case none
+                offer_kind = ""
+            offer_price = match plan.offer_price { case some(value) => value, case none => "" }
+            offer_period = match plan.offer_period { case some(value) => value, case none => "" }
+            offer_units = match plan.offer_units { case some(value) => value, case none => 0 }
+            offer_periods = match plan.offer_periods { case some(value) => value, case none => 0 }
+            has_eligible = plan.offer_eligible != none
+            eligible = plan.offer_eligible == some(true)
+            nav = push(nav, path("card"))
+
+          action close
+            exit
+
+          view
+            for e in stack(nav) key=e.id
+              Card(price=plan.price, close=close)  presentation="cover"
+
+        component Card
+          props
+            price: string
+            close: action
+
+          view
+            column padding=24 gap=12 background-color=#0d1214
+              text price color=#eef3f1 font-size=16 id="price"
+              button padding=12 press=close id="close"
+                text "Close" color=#8a9794 font-size=16
+        """
+        return NuxieMachinePlanSource(
+            files: [NuxieMachineSourceFile(path: "main.nux", text: main + "\n")],
+            assets: [], root: "main", app: "app", experience: "offers", version: 1)
+    }
+
+    /// Every introductory-offer shape (no offer, free trial, pay-as-you-go,
+    /// pay-up-front, and eligibility false) hands in the exact thirteen fields
+    /// of `Product` in `store.nux`'s order (with `trial_days` always `none`)
+    /// and is accepted by the machine with every slot matching.
+    func testProductReplyCarriesThirteenFieldsAndMachineAcceptsEveryOfferCase() async throws {
+        XCTAssertEqual(
+            NuxStore.ProductField.allCases.map(\.rawValue),
+            ["id", "title", "price", "period", "trial_days", "per_month", "owned",
+             "offer", "offer_price", "offer_period", "offer_units", "offer_periods", "offer_eligible"]
+        )
+
+        struct Case {
+            let name: String
+            let offer: NuxStoreOffer?
+            let expectedTail: [NuxieMachineValue]
+            let expectedKind: String
+            let expectedPrice: String
+            let expectedPeriod: String
+            let expectedUnits: Double
+            let expectedPeriods: Double
+            let expectedHasEligible: Bool
+            let expectedEligible: Bool
+        }
+
+        let cases: [Case] = [
+            Case(
+                name: "no offer",
+                offer: nil,
+                expectedTail: [.nothing, .nothing, .nothing, .nothing, .nothing, .nothing],
+                expectedKind: "", expectedPrice: "", expectedPeriod: "",
+                expectedUnits: 0, expectedPeriods: 0, expectedHasEligible: false, expectedEligible: false
+            ),
+            Case(
+                name: "free trial",
+                offer: NuxStoreOffer(kind: .freeTrial, price: "$0.00", period: "week", units: 1, periods: 1, eligible: true),
+                expectedTail: [.enumeration("free_trial"), .text("$0.00"), .text("week"), .number(1), .number(1), .bool(true)],
+                expectedKind: "free_trial", expectedPrice: "$0.00", expectedPeriod: "week",
+                expectedUnits: 1, expectedPeriods: 1, expectedHasEligible: true, expectedEligible: true
+            ),
+            Case(
+                name: "pay as you go",
+                offer: NuxStoreOffer(kind: .payAsYouGo, price: "$0.99", period: "month", units: 1, periods: 3, eligible: true),
+                expectedTail: [.enumeration("pay_as_you_go"), .text("$0.99"), .text("month"), .number(1), .number(3), .bool(true)],
+                expectedKind: "pay_as_you_go", expectedPrice: "$0.99", expectedPeriod: "month",
+                expectedUnits: 1, expectedPeriods: 3, expectedHasEligible: true, expectedEligible: true
+            ),
+            Case(
+                name: "pay up front",
+                offer: NuxStoreOffer(kind: .payUpFront, price: "$9.99", period: "month", units: 6, periods: 1, eligible: true),
+                expectedTail: [.enumeration("pay_up_front"), .text("$9.99"), .text("month"), .number(6), .number(1), .bool(true)],
+                expectedKind: "pay_up_front", expectedPrice: "$9.99", expectedPeriod: "month",
+                expectedUnits: 6, expectedPeriods: 1, expectedHasEligible: true, expectedEligible: true
+            ),
+            Case(
+                name: "eligibility false",
+                offer: NuxStoreOffer(kind: .freeTrial, price: "$0.00", period: "week", units: 1, periods: 1, eligible: false),
+                expectedTail: [.enumeration("free_trial"), .text("$0.00"), .text("week"), .number(1), .number(1), .bool(false)],
+                expectedKind: "free_trial", expectedPrice: "$0.00", expectedPeriod: "week",
+                expectedUnits: 1, expectedPeriods: 1, expectedHasEligible: true, expectedEligible: false
+            ),
+        ]
+
+        let plan = Self.offerReadingPlan()
+        for entry in cases {
+            let product = NuxStoreProduct(
+                id: "com.example.pro", title: "Pro", price: "$59.99", period: "year",
+                perMonth: "$5.00", owned: false, offer: entry.offer)
+            let expected: [NuxieMachineValue] = [
+                .text("com.example.pro"), .text("Pro"), .text("$59.99"), .text("year"),
+                .nothing, .text("$5.00"), .bool(false),
+            ] + entry.expectedTail
+
+            let service = FakeStore(products: [product])
+            let store = NuxStore(service: service, person: Self.her, publication: Self.version)
+            let direct = try await store.perform(Self.call("product", [
+                NuxieMachineField(name: "ios", value: .text("com.example.pro")),
+            ])).value
+            XCTAssertEqual(direct, .answer(expected), entry.name)
+
+            let edge = try NuxieMachineEdge(plan: plan, store: store, bytes: NoFolderFiles(), onReport: { _ in })
+            do {
+                await edge.start(event: "opened", now: Self.nine)
+                await edge.storeAnswered()
+                await edge.frame(elapsedSeconds: 1.0 / 60.0, now: Self.nine + 100)
+                let fault = await edge.fault
+                XCTAssertNil(fault, "\(entry.name): machine refused reply with \(String(describing: fault))")
+                let decided = try await edge.slot("decided")
+                let hasTrialDays = try await edge.slot("has_trial_days")
+                let hasOffer = try await edge.slot("has_offer")
+                let offerKind = try await edge.slot("offer_kind")
+                let offerPrice = try await edge.slot("offer_price")
+                let offerPeriod = try await edge.slot("offer_period")
+                let offerUnits = try await edge.slot("offer_units")
+                let offerPeriods = try await edge.slot("offer_periods")
+                let hasEligible = try await edge.slot("has_eligible")
+                let eligible = try await edge.slot("eligible")
+                XCTAssertEqual(decided, .bool(true), entry.name)
+                XCTAssertEqual(hasTrialDays, .bool(false), "\(entry.name): trial_days must always be none")
+                XCTAssertEqual(hasOffer, .bool(entry.offer != nil), entry.name)
+                XCTAssertEqual(offerKind, .text(entry.expectedKind), entry.name)
+                XCTAssertEqual(offerPrice, .text(entry.expectedPrice), entry.name)
+                XCTAssertEqual(offerPeriod, .text(entry.expectedPeriod), entry.name)
+                XCTAssertEqual(offerUnits, .number(entry.expectedUnits), entry.name)
+                XCTAssertEqual(offerPeriods, .number(entry.expectedPeriods), entry.name)
+                XCTAssertEqual(hasEligible, .bool(entry.expectedHasEligible), entry.name)
+                XCTAssertEqual(eligible, .bool(entry.expectedEligible), entry.name)
+                try await edge.close()
+            } catch {
+                try? await edge.close()
+                throw error
+            }
         }
     }
 

@@ -2582,6 +2582,110 @@ final class TransactionServiceTests: AsyncSpec {
                         expect(mockNativePurchaseAdapter.purchasedProducts).to(beEmpty())
                         expect(eventSink.routedEventIds).to(beEmpty())
                     }
+
+                    it("maps StoreKit introductory offers and eligibility into NuxStoreProduct") {
+                        let noOffer = MockStoreProduct(
+                            id: "com.test.no-offer",
+                            displayName: "No Offer",
+                            price: 59.99,
+                            displayPrice: "$59.99",
+                            productType: .autoRenewable,
+                            subscriptionPeriod: SubscriptionPeriod(value: 1, unit: .year),
+                            introductoryTerms: nil,
+                            eligibleForIntroOffer: false
+                        )
+                        let freeTrial = MockStoreProduct(
+                            id: "com.test.free-trial",
+                            displayName: "Free Trial",
+                            price: 59.99,
+                            displayPrice: "$59.99",
+                            productType: .autoRenewable,
+                            subscriptionPeriod: SubscriptionPeriod(value: 1, unit: .year),
+                            introductoryTerms: StoreProduct.IntroductoryTerms(
+                                price: "$0.00",
+                                period: .week,
+                                periodCount: 1,
+                                cycles: 1,
+                                paymentMode: .freeTrial,
+                                trialPeriodText: "1 week"
+                            ),
+                            eligibleForIntroOffer: true
+                        )
+                        let payAsYouGo = MockStoreProduct(
+                            id: "com.test.pay-as-you-go",
+                            displayName: "Pay As You Go",
+                            price: 9.99,
+                            displayPrice: "$9.99",
+                            productType: .autoRenewable,
+                            subscriptionPeriod: SubscriptionPeriod(value: 1, unit: .month),
+                            introductoryTerms: StoreProduct.IntroductoryTerms(
+                                price: "$0.99",
+                                period: .month,
+                                periodCount: 1,
+                                cycles: 3,
+                                paymentMode: .payAsYouGo,
+                                trialPeriodText: "3 months"
+                            ),
+                            eligibleForIntroOffer: true
+                        )
+                        let payUpFront = MockStoreProduct(
+                            id: "com.test.pay-up-front",
+                            displayName: "Pay Up Front",
+                            price: 59.99,
+                            displayPrice: "$59.99",
+                            productType: .autoRenewable,
+                            subscriptionPeriod: SubscriptionPeriod(value: 1, unit: .year),
+                            introductoryTerms: StoreProduct.IntroductoryTerms(
+                                price: "$9.99",
+                                period: .month,
+                                periodCount: 6,
+                                cycles: 1,
+                                paymentMode: .payUpFront,
+                                trialPeriodText: "6 months"
+                            ),
+                            eligibleForIntroOffer: true
+                        )
+                        let ineligible = MockStoreProduct(
+                            id: "com.test.ineligible",
+                            displayName: "Ineligible Trial",
+                            price: 59.99,
+                            displayPrice: "$59.99",
+                            productType: .autoRenewable,
+                            subscriptionPeriod: SubscriptionPeriod(value: 1, unit: .year),
+                            introductoryTerms: StoreProduct.IntroductoryTerms(
+                                price: "$0.00",
+                                period: .week,
+                                periodCount: 1,
+                                cycles: 1,
+                                paymentMode: .freeTrial,
+                                trialPeriodText: "1 week"
+                            ),
+                            eligibleForIntroOffer: false
+                        )
+
+                        let provider = MockStoreKitProductProvider()
+                        await provider.setProducts([noOffer, freeTrial, payAsYouGo, payUpFront, ineligible])
+                        let store = nuxStore(provider)
+
+                        let gotNoOffer = try await store.product(id: "com.test.no-offer")
+                        expect(gotNoOffer?.offer).to(beNil())
+
+                        let gotFreeTrial = try await store.product(id: "com.test.free-trial")
+                        expect(gotFreeTrial?.offer) == NuxStoreOffer(
+                            kind: .freeTrial, price: "$0.00", period: "week", units: 1, periods: 1, eligible: true)
+
+                        let gotPayAsYouGo = try await store.product(id: "com.test.pay-as-you-go")
+                        expect(gotPayAsYouGo?.offer) == NuxStoreOffer(
+                            kind: .payAsYouGo, price: "$0.99", period: "month", units: 1, periods: 3, eligible: true)
+
+                        let gotPayUpFront = try await store.product(id: "com.test.pay-up-front")
+                        expect(gotPayUpFront?.offer) == NuxStoreOffer(
+                            kind: .payUpFront, price: "$9.99", period: "month", units: 6, periods: 1, eligible: true)
+
+                        let gotIneligible = try await store.product(id: "com.test.ineligible")
+                        expect(gotIneligible?.offer) == NuxStoreOffer(
+                            kind: .freeTrial, price: "$0.00", period: "week", units: 1, periods: 1, eligible: false)
+                    }
                 }
 
                 it("gives Test Store restore precedence over a purchase delegate") {
