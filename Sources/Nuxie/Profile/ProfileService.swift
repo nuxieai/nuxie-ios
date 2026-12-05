@@ -402,6 +402,10 @@ internal actor ProfileService: ProfileServiceProtocol {
             ? cachedProfile
             : nil
         let asks = await nuxProfileAsks(admission: admission)
+        guard isCurrent(admission) else {
+            await nuxProfileAnswered([], to: asks, admission: admission)
+            throw ProfileRefreshCancellationError()
+        }
         var result: ProfileFetchResult
         do {
             result = try await api.fetchProfile(
@@ -411,10 +415,10 @@ internal actor ProfileService: ProfileServiceProtocol {
                 nux: asks.flatMap(nuxRequest)
             )
         } catch {
-            await nuxProfileAnswered([], to: asks)
+            await nuxProfileAnswered([], to: asks, admission: admission)
             throw error
         }
-        // Her Nux answers go to the runner, read off the reply so the
+        // A person's Nux answers go to the runner, read off the reply so the
         // profile kept in memory and on disk never holds one. A 304 carries
         // none, and neither does a reply to an admission since superseded.
         var answers: [NuxProfileAnswer] = []
@@ -422,7 +426,7 @@ internal actor ProfileService: ProfileServiceProtocol {
             answers = response.takeNuxAnswers()
             result = .modified(response, validator: validator)
         }
-        await nuxProfileAnswered(isCurrent(admission) ? answers : [], to: asks)
+        await nuxProfileAnswered(answers, to: asks, admission: admission)
         guard isCurrent(admission) else {
             throw ProfileRefreshCancellationError()
         }
@@ -562,11 +566,17 @@ internal actor ProfileService: ProfileServiceProtocol {
     }
 
     /// What the Nux runner sends with a fetch for `admission`'s person, when
-    /// the app set a runner and the admission is for the person on the
-    /// device.
+    /// the app set a runner and `admission` is still current. Serialized
+    /// through `tellNux` and re-checked once its turn arrives so a superseded
+    /// fetch never begins a round or retires a newer admission's live round.
     private func nuxProfileAsks(admission: Admission) async -> NuxProfileAsks? {
-        guard let nuxExperiences, nuxInstall != nil, let person = admission.person else { return nil }
-        return await nuxExperiences.profileAsks(for: person)
+        guard nuxExperiences != nil, nuxInstall != nil,
+              let person = admission.person, isCurrent(admission) else { return nil }
+        let stillCurrent = sideEffectAdmission(for: admission)
+        return await tellNux { runner in
+            guard stillCurrent() else { return nil }
+            return await runner.profileAsks(for: person)
+        } ?? nil
     }
 
     /// The request's Nux fields for `asks`: this install's id, as `POST /nux`
@@ -578,10 +588,19 @@ internal actor ProfileService: ProfileServiceProtocol {
     }
 
     /// Settle `asks` with the answers its reply carried, in turn with
-    /// everything else the runner is handed.
-    private func nuxProfileAnswered(_ answers: [NuxProfileAnswer], to asks: NuxProfileAsks?) async {
+    /// everything else the runner is handed. A superseded admission still
+    /// settles any round it already began, with empty answers, so every begun
+    /// ask settles once and a retired round holds nothing.
+    private func nuxProfileAnswered(
+        _ answers: [NuxProfileAnswer],
+        to asks: NuxProfileAsks?,
+        admission: Admission
+    ) async {
         guard let asks else { return }
-        await tellNux { await $0.profileAnswered(answers, to: asks) }
+        let stillCurrent = sideEffectAdmission(for: admission)
+        await tellNux { runner in
+            await runner.profileAnswered(stillCurrent() ? answers : [], to: asks)
+        }
     }
 
     /// Hand the Nux runner the Experiences `item` lists, as each fetch that
@@ -600,23 +619,41 @@ internal actor ProfileService: ProfileServiceProtocol {
         }
         let publications = profile.nuxExperiences
         let generation = admission.generation
-        await tellNux { await $0.profile(publications, assetBase: base, person: person, admission: generation) }
+        let stillCurrent = sideEffectAdmission(for: admission)
+        await tellNux { runner in
+            guard stillCurrent() else { return }
+            await runner.profile(publications, assetBase: base, person: person, admission: generation)
+        }
     }
 
     /// Hand the Nux runner `call` once the call handed it before has
-    /// returned, so it hears them in the order they were made. Each
-    /// withdrawal is made as its admission is claimed, before anything the
-    /// admission awaits: no profile of a later admission reaches the runner
-    /// ahead of it.
-    private func tellNux(_ call: @escaping @Sendable (any NuxExperienceRunner) async -> Void) async {
-        guard let nuxExperiences else { return }
+    /// returned, enforcing the service's runner ordering rule:
+    ///
+    /// 1. Every runner message (`profileAsks`, `profileAnswered`, `profile`,
+    ///    and `withdraw`) travels through this one FIFO chain (`nuxTold`),
+    ///    chained synchronously as the admission claims or invalidates its
+    ///    generation, so begin, settled, listed, cleared, and person-changed
+    ///    calls reach the runner in admission order.
+    /// 2. A fetch that is no longer the current admission never calls
+    ///    `profileAsks` (so it cannot begin a round or retire the current
+    ///    admission's live round) and never calls `profile` (so it cannot
+    ///    list a superseded profile).
+    /// 3. A superseded fetch may still settle a round it already began, and
+    ///    only with empty answers (`profileAnswered([], to: asks)`): the
+    ///    runner contract requires every begun ask to settle once, and
+    ///    `NuxProfileRounds` ignores a retired round's settlement.
+    @discardableResult
+    private func tellNux<Value: Sendable>(
+        _ call: @escaping @Sendable (any NuxExperienceRunner) async -> Value
+    ) async -> Value? {
+        guard let nuxExperiences else { return nil }
         let before = nuxTold
         let told = Task {
             await before?.value
-            await call(nuxExperiences)
+            return await call(nuxExperiences)
         }
-        nuxTold = told
-        await told.value
+        nuxTold = Task { _ = await told.value }
+        return await told.value
     }
 
     private func discard(_ item: CachedProfile, admission: Admission) async {
