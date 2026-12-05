@@ -704,6 +704,9 @@ package actor NuxieMachineEdge {
     private var mailbox: [Answer] = []
     /// The store's work in flight, by call, until its answer arrives.
     private var working: [NuxieMachineCallID: Task<Void, Never>] = [:]
+    /// The underlying tasks returned by `store.perform(_:)`, canceled when the
+    /// edge closes so pending deadlines do not outlive a closed session.
+    private var storeTasks: [NuxieMachineCallID: Task<NuxieMachineReply, any Error>] = [:]
 
     /// The folder paths of the files the views draw, faces and pictures,
     /// in the scene's order. Read at the start.
@@ -1541,6 +1544,8 @@ package actor NuxieMachineEdge {
         try await inTurn { _ in
             closedScreen = true
             mailbox = []
+            for task in storeTasks.values { task.cancel() }
+            storeTasks.removeAll()
             stopFetching()
             let players = screens.reversed().compactMap(\.player)
             screens = []
@@ -2196,6 +2201,7 @@ package actor NuxieMachineEdge {
     /// or closed edge is not kept.
     private func arrived(_ call: NuxieMachineCall, _ reply: Result<NuxieMachineReply, any Error>) {
         working[call.id] = nil
+        storeTasks[call.id] = nil
         guard fault == nil, !closedScreen else { return }
         mailbox.append(Answer(call: call, reply: reply))
         askIfWaiting()
@@ -2898,6 +2904,7 @@ package actor NuxieMachineEdge {
         // runs in the task it gives back, beside the others' (the store's
         // `perform`).
         let work = store.perform(call)
+        storeTasks[call.id] = work
         // The task holds the edge weakly: an edge let go of takes no answer.
         // It is recorded before this method returns, and its answer needs
         // the actor, so the answer cannot arrive before it is recorded.

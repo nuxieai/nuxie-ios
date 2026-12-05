@@ -105,15 +105,19 @@ package struct NuxExperienceServices: Sendable {
     package let tracks: any NuxTrackService
     /// How a session reaches the server (`POST /nux`).
     package let transport: any NuxTransport
+    /// Clock used for store read deadlines.
+    package let sleepProvider: any SleepProviderProtocol
 
     package init(directory: URL, files: NuxFiles, store: any NuxStoreService, install: UUID,
-                 tracks: any NuxTrackService, transport: any NuxTransport = NuxNoServer()) {
+                 tracks: any NuxTrackService, transport: any NuxTransport = NuxNoServer(),
+                 sleepProvider: any SleepProviderProtocol = SystemSleepProvider()) {
         self.directory = directory
         self.files = files
         self.store = store
         self.install = install
         self.tracks = tracks
         self.transport = transport
+        self.sleepProvider = sleepProvider
     }
 }
 

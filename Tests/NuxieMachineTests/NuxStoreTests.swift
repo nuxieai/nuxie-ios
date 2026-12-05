@@ -2,6 +2,7 @@
 import Foundation
 import Nuxie
 import NuxieMachine
+import NuxieMachineTestSupport
 import XCTest
 
 /// `nuxie/store`'s calls reach the app's store by what their arguments name,
@@ -150,5 +151,424 @@ final class NuxStoreTests: XCTestCase {
             XCTAssertEqual(error as? NuxieMachineStoreFault, .unknownExtern("refund"))
         }
     }
+
+    // MARK: Product read timeout (UNIV-7986)
+
+    /// A plan whose `begin` task waits on `not pending(plan)` before opening
+    /// `card`, mirroring Stillwater's paywall wait.
+    private static func waitingForProductPlan(exitAfterTwoSeconds: Bool = false) -> NuxieMachinePlanSource {
+        let earlyExit = exitAfterTwoSeconds ? "\n\n  task quit_early  when asked\n    after(2s, close)" : ""
+        let main = """
+        use product from "nuxie/store"
+
+        routes nav
+          card "/"
+
+        event client opened()
+
+        component Waiter
+          resource plan = product(ios="com.example.pro.yearly", android="pro_yearly")
+
+          state asked = false
+          state decided = false
+          state timed_out = false
+          state shown_price = ""
+
+          on opened
+            ask
+
+          action ask
+            asked = true
+
+          task begin  when asked and not pending(plan) and here
+            change(decide)\(earlyExit)
+
+          action decide
+            asked = false
+            decided = true
+            timed_out = failed(plan)
+            if not failed(plan)
+              shown_price = plan.price
+            nav = push(nav, path("card"))
+
+          action close
+            exit
+
+          view
+            for e in stack(nav) key=e.id
+              Card(price=shown_price, close=close)  presentation="cover"
+
+        component Card
+          props
+            price: string
+            close: action
+
+          view
+            column padding=24 gap=12 background-color=#0d1214
+              text price color=#eef3f1 font-size=16 id="price"
+              button padding=12 press=close id="close"
+                text "Close" color=#8a9794 font-size=16
+        """
+        return NuxieMachinePlanSource(
+            files: [NuxieMachineSourceFile(path: "main.nux", text: main + "\n")],
+            assets: [], root: "main", app: "app", experience: "waiter", version: 1)
+    }
+
+    private static let nine: Int64 = 9 * 3_600_000
+
+    /// A product read whose store never answers stays pending just before
+    /// `NuxStore.productReadTimeout` (5 s), fails with `timeout` at 5 s, and
+    /// unblocks a Nux task waiting on `not pending(plan)`. A late store reply
+    /// arriving after 5 s changes nothing and does not answer or fail twice.
+    func testAProductReadThatNeverAnswersTimesOutAtFiveSecondsAndIgnoresALateReply() async throws {
+        XCTAssertEqual(NuxStore.productReadTimeout, 5)
+        let clock = VirtualClock()
+        let service = HoldingStore()
+        let store = NuxStore(service: service, person: Self.her, publication: Self.version, sleepProvider: clock)
+        let edge = try NuxieMachineEdge(plan: Self.waitingForProductPlan(), store: store,
+                                        bytes: NoFolderFiles(), onReport: { _ in })
+        do {
+            await edge.start(event: "opened", now: Self.nine)
+            await service.waitUntilAsked(1)
+            await clock.waitUntilSleepsStarted(1)
+
+            // Just before 5 s: still pending, task has not run.
+            clock.advance(by: NuxStore.productReadTimeout - 0.001)
+            await edge.frame(elapsedSeconds: 1.0 / 60.0, now: Self.nine + 4_999)
+            let beforeDecided = try await edge.slot("decided")
+            XCTAssertEqual(beforeDecided, .bool(false), "product read settled before 5 s")
+            let beforeStack = await edge.stack
+            XCTAssertEqual(beforeStack.map(\.route), [], "screen opened before 5 s")
+
+            // At 5 s: fails with `timeout`, unblocking `task begin`.
+            clock.advance(by: 0.001)
+            await edge.storeAnswered()
+            await edge.frame(elapsedSeconds: 1.0 / 60.0, now: Self.nine + 5_000)
+            let decided = try await edge.slot("decided")
+            let timedOut = try await edge.slot("timed_out")
+            let shownPrice = try await edge.slot("shown_price")
+            let stack = await edge.stack
+            XCTAssertEqual(decided, .bool(true), "task waiting on not pending(plan) did not run after timeout")
+            XCTAssertEqual(timedOut, .bool(true))
+            XCTAssertEqual(shownPrice, .text(""))
+            XCTAssertEqual(stack.map(\.route), ["card"])
+            let replies = await edge.log.compactMap { entry -> NuxieMachineReply? in
+                if case .reply(_, let reply) = entry { return reply }
+                return nil
+            }
+            guard replies.count == 1, case .failure(let failure) = replies[0] else {
+                return XCTFail("expected one timeout failure reply, got \(replies)")
+            }
+            XCTAssertEqual(failure.code, .timeout)
+
+            // Late store reply after 5 s: changes nothing and delivers no second reply.
+            let countBeforeLate = await edge.log.count
+            service.answer(id: "com.example.pro.yearly", with: Self.yearly)
+            await Task.yield()
+            await edge.frame(elapsedSeconds: 1.0 / 60.0, now: Self.nine + 6_000)
+            let afterLate = await Array(edge.log.dropFirst(countBeforeLate))
+            XCTAssertFalse(afterLate.contains { entry in
+                if case .reply = entry { return true }
+                if case .dropped = entry { return true }
+                return false
+            }, "late reply after timeout reached the edge: \(afterLate)")
+            let priceAfterLate = try await edge.slot("shown_price")
+            XCTAssertEqual(priceAfterLate, .text(""))
+            let fault = await edge.fault
+            XCTAssertNil(fault)
+            try await edge.close()
+        } catch {
+            service.answer(id: "com.example.pro.yearly", with: nil)
+            try? await edge.close()
+            throw error
+        }
+    }
+
+    /// A product read that answers before 5 s returns normally, cancels its
+    /// deadline timer, and advancing past 5 s fires no timeout.
+    func testAProductReadBeforeFiveSecondsAnswersAndCancelsItsDeadline() async throws {
+        let clock = VirtualClock()
+        let service = HoldingStore()
+        let store = NuxStore(service: service, person: Self.her, publication: Self.version, sleepProvider: clock)
+        let task = store.perform(Self.call("product", [
+            NuxieMachineField(name: "ios", value: .text("com.example.pro.yearly")),
+        ]))
+        await service.waitUntilAsked(1)
+        await clock.waitUntilSleepsStarted(1)
+
+        clock.advance(by: 2)
+        service.answer(id: "com.example.pro.yearly", with: Self.yearly)
+        let reply = try await task.value
+        XCTAssertEqual(reply, NuxStore.reply(Self.yearly))
+
+        // Wait briefly on cooperative scheduling for timer cancellation to settle.
+        for _ in 0..<20 where clock.activeCount > 0 { await Task.yield() }
+        XCTAssertEqual(clock.activeCount, 0, "deadline sleep stayed active after early reply")
+        XCTAssertEqual(clock.canceledCount, 1, "deadline sleep was not canceled")
+        clock.advance(by: 10)
+    }
+
+    /// Two product reads started at different times carry independent 5 s
+    /// deadlines and time out at their own 5 s marks.
+    func testTwoStaggeredProductReadsTimeOutIndependently() async throws {
+        let clock = VirtualClock()
+        let service = HoldingStore()
+        let store = NuxStore(service: service, person: Self.her, publication: Self.version, sleepProvider: clock)
+
+        let first = store.perform(NuxieMachineCall(
+            id: NuxieMachineCallID(record: 1, generation: 1, counter: 1),
+            externName: "product", awaited: true, place: .client,
+            arguments: [NuxieMachineField(name: "ios", value: .text("com.example.first"))]))
+        await service.waitUntilAsked(1)
+        await clock.waitUntilSleepsStarted(1)
+
+        clock.advance(by: 2)
+        let second = store.perform(NuxieMachineCall(
+            id: NuxieMachineCallID(record: 1, generation: 1, counter: 2),
+            externName: "product", awaited: true, place: .client,
+            arguments: [NuxieMachineField(name: "ios", value: .text("com.example.second"))]))
+        await service.waitUntilAsked(2)
+        await clock.waitUntilSleepsStarted(2)
+
+        let firstDone = Flag()
+        let secondDone = Flag()
+        let watchFirst = Task { () -> NuxieMachineReply in
+            let r = try! await first.value
+            firstDone.set()
+            return r
+        }
+        let watchSecond = Task { () -> NuxieMachineReply in
+            let r = try! await second.value
+            secondDone.set()
+            return r
+        }
+
+        // At t = 4.999: neither has timed out.
+        clock.advance(by: 2.999)
+        for _ in 0..<10 { await Task.yield() }
+        XCTAssertFalse(firstDone.value, "first read timed out before t = 5")
+        XCTAssertFalse(secondDone.value, "second read timed out before t = 7")
+
+        // At t = 5.0: first times out; second stays pending.
+        clock.advance(by: 0.001)
+        let firstReply = await watchFirst.value
+        guard case .failure(let f1) = firstReply else { return XCTFail("first answered \(firstReply)") }
+        XCTAssertEqual(f1.code, .timeout)
+        for _ in 0..<10 { await Task.yield() }
+        XCTAssertFalse(secondDone.value, "second read timed out with the first at t = 5")
+
+        // At t = 6.999: second is still pending.
+        clock.advance(by: 1.999)
+        for _ in 0..<10 { await Task.yield() }
+        XCTAssertFalse(secondDone.value, "second read timed out before t = 7")
+
+        // At t = 7.0: second times out.
+        clock.advance(by: 0.001)
+        let secondReply = await watchSecond.value
+        guard case .failure(let f2) = secondReply else { return XCTFail("second answered \(secondReply)") }
+        XCTAssertEqual(f2.code, .timeout)
+
+        service.answer(id: "com.example.first", with: nil)
+        service.answer(id: "com.example.second", with: nil)
+    }
+
+    /// When a session closes or its record ends before 5 s, advancing past 5 s
+    /// hands no reply into the session and leaves no fault.
+    func testSessionEndingBeforeFiveSecondsHandsInNothingWhenFiveSecondsPass() async throws {
+        // 1. Edge closes before 5 s: deadline is canceled and nothing arrives.
+        do {
+            let clock = VirtualClock()
+            let service = HoldingStore()
+            let store = NuxStore(service: service, person: Self.her, publication: Self.version, sleepProvider: clock)
+            let edge = try NuxieMachineEdge(plan: Self.waitingForProductPlan(), store: store,
+                                            bytes: NoFolderFiles(), onReport: { _ in })
+            await edge.start(event: "opened", now: Self.nine)
+            await service.waitUntilAsked(1)
+            await clock.waitUntilSleepsStarted(1)
+
+            clock.advance(by: 2)
+            try await edge.close()
+            for _ in 0..<20 where clock.activeCount > 0 { await Task.yield() }
+            XCTAssertEqual(clock.activeCount, 0, "closing the edge did not cancel the pending product deadline")
+
+            let countAfterClose = await edge.log.count
+            clock.advance(by: 5)
+            await Task.yield()
+            let afterAdvance = await Array(edge.log.dropFirst(countAfterClose))
+            XCTAssertEqual(afterAdvance, [], "advancing past 5 s after close logged \(afterAdvance)")
+            let fault = await edge.fault
+            XCTAssertNil(fault)
+            service.answer(id: "com.example.pro.yearly", with: nil)
+        }
+
+        // 2. Record ends at 2 s via `exit`: advancing past 5 s hands no reply to the session.
+        do {
+            let clock = VirtualClock()
+            let service = HoldingStore()
+            let store = NuxStore(service: service, person: Self.her, publication: Self.version, sleepProvider: clock)
+            let edge = try NuxieMachineEdge(plan: Self.waitingForProductPlan(exitAfterTwoSeconds: true), store: store,
+                                            bytes: NoFolderFiles(), onReport: { _ in })
+            await edge.start(event: "opened", now: Self.nine)
+            await service.waitUntilAsked(1)
+            await clock.waitUntilSleepsStarted(1)
+
+            clock.advance(by: 2)
+            await edge.wake(now: Self.nine + 2_000)
+            let open = try await edge.recordOpen()
+            XCTAssertFalse(open, "record did not end at 2 s")
+
+            clock.advance(by: 3)
+            await edge.storeAnswered()
+            await edge.frame(elapsedSeconds: 1.0 / 60.0, now: Self.nine + 5_000)
+            let log = await edge.log
+            XCTAssertFalse(log.contains { if case .reply = $0 { return true }; return false },
+                           "timeout after record ended handed a reply to the session: \(log)")
+            let fault = await edge.fault
+            XCTAssertNil(fault)
+            try await edge.close()
+            service.answer(id: "com.example.pro.yearly", with: nil)
+        }
+    }
+}
+
+private final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var flag = false
+    var value: Bool { lock.withLock { flag } }
+    func set() { lock.withLock { flag = true } }
+}
+
+/// Controllable virtual clock implementing `SleepProviderProtocol` for
+/// zero-sleep deadline tests.
+private final class VirtualClock: SleepProviderProtocol, @unchecked Sendable {
+    private struct Waiter {
+        let id: Int
+        let deadline: TimeInterval
+        let continuation: CheckedContinuation<Void, any Error>
+    }
+
+    private let lock = NSLock()
+    private var now: TimeInterval = 0
+    private var nextId = 0
+    private var waiters: [Waiter] = []
+    private var totalStarted = 0
+    private var totalCanceled = 0
+    private var startObservers: [(Int, CheckedContinuation<Void, Never>)] = []
+
+    var activeCount: Int { lock.withLock { waiters.count } }
+    var canceledCount: Int { lock.withLock { totalCanceled } }
+
+    func waitUntilSleepsStarted(_ count: Int) async {
+        await withCheckedContinuation { continuation in
+            let ready = lock.withLock { () -> Bool in
+                if totalStarted >= count { return true }
+                startObservers.append((count, continuation))
+                return false
+            }
+            if ready { continuation.resume() }
+        }
+    }
+
+    func sleep(for duration: TimeInterval) async throws {
+        guard duration > 0 else { return }
+        let id = lock.withLock { () -> Int in
+            nextId += 1
+            return nextId
+        }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                let action = lock.withLock { () -> (Bool, [CheckedContinuation<Void, Never>]) in
+                    if Task.isCancelled {
+                        totalCanceled += 1
+                        return (true, [])
+                    }
+                    totalStarted += 1
+                    waiters.append(Waiter(id: id, deadline: now + duration, continuation: continuation))
+                    var wake: [CheckedContinuation<Void, Never>] = []
+                    startObservers.removeAll { needed, obs in
+                        if totalStarted >= needed { wake.append(obs); return true }
+                        return false
+                    }
+                    return (false, wake)
+                }
+                action.1.forEach { $0.resume() }
+                if action.0 {
+                    continuation.resume(throwing: CancellationError())
+                }
+            }
+        } onCancel: {
+            let canceled = lock.withLock { () -> CheckedContinuation<Void, any Error>? in
+                guard let index = waiters.firstIndex(where: { $0.id == id }) else { return nil }
+                totalCanceled += 1
+                return waiters.remove(at: index).continuation
+            }
+            canceled?.resume(throwing: CancellationError())
+        }
+    }
+
+    func advance(by delta: TimeInterval) {
+        let ready = lock.withLock { () -> [CheckedContinuation<Void, any Error>] in
+            now += delta
+            var fired: [CheckedContinuation<Void, any Error>] = []
+            waiters.removeAll { waiter in
+                if waiter.deadline <= now {
+                    fired.append(waiter.continuation)
+                    return true
+                }
+                return false
+            }
+            return fired
+        }
+        ready.forEach { $0.resume() }
+    }
+}
+
+/// Store service whose `product(id:)` stays pending until answered explicitly,
+/// intentionally ignoring task cancellation to model a hung StoreKit request.
+private final class HoldingStore: NuxStoreService, @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuations: [String: [CheckedContinuation<NuxStoreProduct?, any Error>]] = [:]
+    private var askedIds: [String] = []
+    private var observers: [(Int, CheckedContinuation<Void, Never>)] = []
+
+    func waitUntilAsked(_ count: Int) async {
+        await withCheckedContinuation { continuation in
+            let ready = lock.withLock { () -> Bool in
+                if askedIds.count >= count { return true }
+                observers.append((count, continuation))
+                return false
+            }
+            if ready { continuation.resume() }
+        }
+    }
+
+    func product(id: String) async throws -> NuxStoreProduct? {
+        try await withCheckedThrowingContinuation { continuation in
+            let wake = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+                askedIds.append(id)
+                continuations[id, default: []].append(continuation)
+                var ready: [CheckedContinuation<Void, Never>] = []
+                observers.removeAll { needed, obs in
+                    if askedIds.count >= needed { ready.append(obs); return true }
+                    return false
+                }
+                return ready
+            }
+            wake.forEach { $0.resume() }
+        }
+    }
+
+    func answer(id: String, with product: NuxStoreProduct?) {
+        let next = lock.withLock { () -> CheckedContinuation<NuxStoreProduct?, any Error>? in
+            guard var list = continuations[id], !list.isEmpty else { return nil }
+            let first = list.removeFirst()
+            continuations[id] = list
+            return first
+        }
+        next?.resume(returning: product)
+    }
+
+    func purchase(id: String, for person: UInt64, from publication: NuxPublication) async -> NuxPurchaseStatus { .failed }
+    func restore(for person: UInt64) async -> NuxPurchaseStatus { .failed }
 }
 #endif
