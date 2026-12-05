@@ -15,9 +15,8 @@ struct NuxieStoreService: NuxStoreService {
         self.transactions = transactions
     }
 
-    /// The product `id`, with the trial checkout would offer: its terms
-    /// come from the same eligibility decision a purchase takes
-    /// ([`StoreProductResolver`]).
+    /// The product `id`, with its StoreKit introductory offer and the
+    /// eligibility decision checkout takes ([`StoreProductResolver`]).
     func product(id: String) async throws -> NuxStoreProduct? {
         let fetched: (any AppStoreProduct)?
         let resolved: StoreProduct?
@@ -35,18 +34,23 @@ struct NuxieStoreService: NuxStoreService {
         }
         guard let found = fetched, let resolved else { return nil }
         let renews = found.productType == .autoRenewable
-        let trialDays = resolved.introductoryTerms.flatMap { terms -> Double? in
-            guard terms.paymentMode == .freeTrial else { return nil }
-            return Self.days(in: terms.period, count: terms.periodCount * max(terms.cycles, 1))
+        let offer = found.introductoryTerms(for: .default).map { terms in
+            NuxStoreOffer(
+                kind: Self.offerKind(terms.paymentMode),
+                price: terms.price,
+                period: terms.period == .lifetime ? nil : terms.period.rawValue,
+                units: Double(terms.periodCount),
+                periods: Double(terms.cycles),
+                eligible: resolved.introductoryTerms != nil)
         }
         return NuxStoreProduct(
             id: found.id,
             title: found.displayName,
             price: found.displayPrice,
             period: renews ? (found.subscriptionPeriod.map { $0.unit.rawValue } ?? "") : "",
-            trialDays: trialDays,
             perMonth: renews ? Self.perMonth(found) : nil,
-            owned: await Self.owned(found.id))
+            owned: await Self.owned(found.id),
+            offer: offer)
     }
 
     /// Checkout for the product `id`, offered by `publication`'s version: a
@@ -110,20 +114,13 @@ struct NuxieStoreService: NuxStoreService {
         }
     }
 
-    /// How many days `count` of `period` are from now, on the person's calendar.
-    static func days(in period: ProductPeriod, count: Int, from now: Date = Date(),
-                     calendar: Calendar = .current) -> Double? {
-        let component: Calendar.Component
-        switch period {
-        case .day: component = .day
-        case .week: component = .weekOfYear
-        case .month: component = .month
-        case .year: component = .year
-        case .lifetime: return nil
+    /// StoreKit's introductory payment mode as `nuxie/store`'s offer kind.
+    private static func offerKind(_ mode: StoreProduct.IntroductoryTerms.PaymentMode) -> NuxStoreOffer.Kind {
+        switch mode {
+        case .freeTrial: return .freeTrial
+        case .payAsYouGo: return .payAsYouGo
+        case .payUpFront: return .payUpFront
         }
-        guard let end = calendar.date(byAdding: component, value: count, to: now),
-              let days = calendar.dateComponents([.day], from: now, to: end).day else { return nil }
-        return Double(days)
     }
 
     /// The price of one month of a product that renews monthly or yearly, in

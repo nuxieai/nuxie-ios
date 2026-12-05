@@ -26,20 +26,21 @@ final class StandInStoreTests: XCTestCase {
         }
     }
 
-    /// The SDK carries only the products' ids, in the Stillwater fixture;
-    /// every other field is written here as nux-machine-capi's
-    /// tests/paywall.rs `PRODUCTS` gives it at nuxie-dev
-    /// be66f27b5b32ed9eb56c55431f5b062b3b6971f8, with `owned` false as that
-    /// file answers it ("she owns none"). A fourth ask is answered as the
-    /// first.
+    /// The stand-in answers each `product` ask with the thirteen fields of
+    /// `nuxie/store`'s `Product` (`NuxStore.ProductField` order), `trial_days`
+    /// and the six offer fields as `none`, and wraps back to the first on the
+    /// fourth ask.
     func testTheStandInAnswersEachProductAskWithTheParentsProductsInOrder() async throws {
         let ids = try Self.stillwaterProductIDs()
         XCTAssertEqual(ids, ["stillwater.pro.yearly", "stillwater.pro.monthly", "stillwater.pro.yearly.offer"])
+        let noOffer: [NuxieMachineValue] = [.nothing, .nothing, .nothing, .nothing, .nothing, .nothing]
         let parent: [[NuxieMachineValue]] = [
-            [.text(ids[0]), .text("Yearly"), .text("$59.99"), .text("year"), .number(7), .text("$5.00"), .bool(false)],
-            [.text(ids[1]), .text("Monthly"), .text("$9.99"), .text("month"), .number(7), .text("$9.99"), .bool(false)],
-            [.text(ids[2]), .text("Tonight only"), .text("$39.99"), .text("year"), .number(7), .text("$3.33"),
-             .bool(false)],
+            [.text(ids[0]), .text("Yearly"), .text("$59.99"), .text("year"), .nothing, .text("$5.00"), .bool(false)]
+                + noOffer,
+            [.text(ids[1]), .text("Monthly"), .text("$9.99"), .text("month"), .nothing, .text("$9.99"), .bool(false)]
+                + noOffer,
+            [.text(ids[2]), .text("Tonight only"), .text("$39.99"), .text("year"), .nothing, .text("$3.33"),
+             .bool(false)] + noOffer,
         ]
         let store = NuxieMachineStandInStore()
         var answers: [NuxieMachineReply] = []
