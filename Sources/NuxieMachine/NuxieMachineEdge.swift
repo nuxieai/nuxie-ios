@@ -629,6 +629,8 @@ package actor NuxieMachineEdge {
     /// Where the tracks the session lists go, after every delivery whose
     /// disk was written ([`deliver`]).
     private let tracked: (@Sendable ([NuxieMachineTrack]) -> Void)?
+    /// The engine's scene writer table handed to each page's driver.
+    private let writers: NuxieNativeSceneWriterFunctions
 
     /// Where this edge asks its host for a frame ([`waitsForFrame`]).
     package nonisolated let frameAsks = NuxieMachineFrameAsks()
@@ -900,6 +902,7 @@ package actor NuxieMachineEdge {
         bytes: any NuxieMachineByteSource,
         keepDisk: (@Sendable (Data) -> Bool)? = nil,
         tracked: (@Sendable ([NuxieMachineTrack]) -> Void)? = nil,
+        writers: NuxieNativeSceneWriterFunctions = .engine,
         onReport: @escaping @Sendable (NuxieMachineEdgeReport) -> Void
     ) {
         self.session = session
@@ -907,6 +910,7 @@ package actor NuxieMachineEdge {
         self.bytes = bytes
         self.keepDisk = keepDisk
         self.tracked = tracked
+        self.writers = writers
         self.owner = onReport
     }
 
@@ -2989,7 +2993,7 @@ package actor NuxieMachineEdge {
             return nil
         }
         do {
-            let driver = try session.sceneDriver(for: presented.shown, writers: .engine)
+            let driver = try session.sceneDriver(for: presented.shown, writers: writers)
             try await player.setDriver(driver)
         } catch {
             try? await player.close()

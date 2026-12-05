@@ -1023,7 +1023,11 @@ final class NuxWalkTests: XCTestCase {
             await server.answerTakes(with: verbatim)
             let (host, presenting) = try await begun(server, folder: "stillwater-walk")
             try await sheetUp(presenting)
-            XCTAssertEqual(try keptSession().slot("plan"), .enumeration("annual"))
+            let edge = try XCTUnwrap(host.presenter(experience)?.edge, "no record runs")
+            let top = try await edge.topRoute()
+            XCTAssertEqual(top?.route, "offer")
+            let plan = try await edge.slot("plan")
+            XCTAssertEqual(plan, .enumeration("annual"))
             await host.end()
         }
 
@@ -1037,7 +1041,11 @@ final class NuxWalkTests: XCTestCase {
             await server.answerTakes(with: Data(withMonthly))
             let (host, presenting) = try await begun(server, folder: "stillwater-walk")
             try await sheetUp(presenting)
-            XCTAssertEqual(try keptSession().slot("plan"), .enumeration("monthly"),
+            let edge = try XCTUnwrap(host.presenter(experience)?.edge, "no record runs")
+            let top = try await edge.topRoute()
+            XCTAssertEqual(top?.route, "offer")
+            let plan = try await edge.slot("plan")
+            XCTAssertEqual(plan, .enumeration("monthly"),
                            "the joining device did not apply the given persist value from the take_copy reply")
             await host.end()
         }

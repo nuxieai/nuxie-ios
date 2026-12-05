@@ -776,6 +776,34 @@ package struct NuxieNativeSceneWriterFunctions: @unchecked Sendable {
     package let setRowInputNumber: UnsafeRawPointer
     package let applyCommands: UnsafeRawPointer
 
+    package init(
+        setNumber: UnsafeRawPointer,
+        setUnsigned: UnsafeRawPointer,
+        setBool: UnsafeRawPointer,
+        setColor: UnsafeRawPointer,
+        setText: UnsafeRawPointer,
+        reset: UnsafeRawPointer,
+        mountRow: UnsafeRawPointer,
+        removeRow: UnsafeRawPointer,
+        moveRow: UnsafeRawPointer,
+        mountRowFrom: UnsafeRawPointer,
+        setRowInputNumber: UnsafeRawPointer,
+        applyCommands: UnsafeRawPointer
+    ) {
+        self.setNumber = setNumber
+        self.setUnsigned = setUnsigned
+        self.setBool = setBool
+        self.setColor = setColor
+        self.setText = setText
+        self.reset = reset
+        self.mountRow = mountRow
+        self.removeRow = removeRow
+        self.moveRow = moveRow
+        self.mountRowFrom = mountRowFrom
+        self.setRowInputNumber = setRowInputNumber
+        self.applyCommands = applyCommands
+    }
+
     /// The engine's own twelve.
     package static let engine: NuxieNativeSceneWriterFunctions = {
         typealias Object = UnsafePointer<NuxSceneObject>?
