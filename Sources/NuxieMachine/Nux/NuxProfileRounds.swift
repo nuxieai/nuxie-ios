@@ -4,7 +4,7 @@ import Nuxie
 
 /// The answers a person's profile requests brought for this install's sessions,
 /// held in memory for the process, never on disk, beside the host's devices.
-/// One place holds the hand-in rule ([`answers(_:plan:asksNow:holdsCopy:)`])
+/// One place holds the hand-in rule ([`answers(_:plan:asksNow:)`])
 /// and the round rule below; the host and devices call it.
 ///
 /// The round rule:
@@ -77,18 +77,44 @@ package final class NuxProfileRounds {
 
     package init() {}
 
+    /// Whether `ask` (`ask_if_current` bytes) carries a copy, read from the
+    /// `NUXC` conversation header (4-byte magic `"NUXC"`, kind `6`, 2-byte
+    /// version) and the optional-copy presence byte that follows (`0` with
+    /// no trailing bytes for none; `1` with the copy's bytes for a copy).
+    /// Nil when `ask` is not a well-formed `ask_if_current` message, so
+    /// callers fail closed.
+    package nonisolated static func askCarriesCopy(_ ask: Data) -> Bool? {
+        guard ask.count >= 8 else { return nil }
+        let base = ask.startIndex
+        guard ask[base] == 0x4e,
+              ask[base + 1] == 0x55,
+              ask[base + 2] == 0x58,
+              ask[base + 3] == 0x43,
+              ask[base + 4] == 0x06
+        else {
+            return nil
+        }
+        switch ask[base + 7] {
+        case 0:
+            return ask.count == 8 ? false : nil
+        case 1:
+            return ask.count > 8 ? true : nil
+        default:
+            return nil
+        }
+    }
+
     /// The hand-in rule, beyond what the round holds already (the answer
     /// came from the network, in this process, for them): `held` answers the
     /// ask a session over `plan` would post now when it is for that plan,
     /// the session asks (`asksNow`, its `ask_if_current`, is not none), and
     /// either the request named this session's copy and the bytes are still
-    /// the ones it sent, or it named nothing for it and the session holds no
-    /// copy (`holdsCopy`, read only then).
-    package nonisolated static func answers(_ held: Held, plan: String, asksNow: Data?,
-                                            holdsCopy: () throws -> Bool) rethrows -> Bool {
+    /// the ones it sent, or it named nothing for it and `asksNow` carries no
+    /// copy ([`askCarriesCopy(_:)`]).
+    package nonisolated static func answers(_ held: Held, plan: String, asksNow: Data?) -> Bool {
         guard held.planSha256 == plan, let asksNow else { return false }
         if let sent = held.sent { return asksNow == sent }
-        return try !holdsCopy()
+        return askCarriesCopy(asksNow) == false
     }
 
     /// A request for `person`'s profile is about to leave: its round becomes

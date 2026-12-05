@@ -237,6 +237,113 @@ final class NuxProfileAnswerTests: XCTestCase {
         await begun.host.end()
     }
 
+    /// UNIV-8056: a session whose record has ended still holds its copy
+    /// until the server takes the ending report, even though `recordOpen()`
+    /// is false. While that ending is untaken in the same process:
+    /// - `profileAsks` names the ended copy (its ask carries a copy);
+    /// - a profile reply made for a request that named no copy is not handed
+    ///   in on return, so the session posts `ask_if_current` with the ended
+    ///   copy's own bytes;
+    /// - the ended copy stays held while the ending report remains untaken,
+    ///   and once the server takes reports again the ending report is sent
+    ///   under its number and the ended copy is let go.
+    func testAnEndedCopyWithAnUntakenEndingIsNamedAndRefusesANoCopyProfileAnswer() async throws {
+        let server = WalkServer()
+        let begun = try await make(server, name: "ended-copy-untaken-ending", askWait: Self.untilAnswered)
+        await begun.list()
+        try await waitFor("the launch takes a copy") { await server.kinds.contains(.takeCopy) }
+        // The record begun from the empty copy is over first.
+        try await Task.sleep(nanoseconds: 500_000_000)
+
+        let beforeStart = await server.reports.count
+        await begun.host.offer(opened())
+        try await sheetUp(begun.presenting)
+        try await waitFor("the record's start is reported and taken") {
+            await server.reports.count > beforeStart
+        }
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        // Reports go untaken from here, so closing the sheet ends the record
+        // (`recordOpen() == false`) while the ended copy remains held.
+        await server.leaveReportsUntaken()
+        let beforeClose = await server.reports.count
+        try await swipeClosed(begun.presenting)
+        try await waitUntil("the sheet is gone") { begun.presenting.presentedViewController == nil }
+        try await waitFor("the ending report is posted and untaken") {
+            await server.reports.count > beforeClose
+        }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let untakenReports = await server.reports.dropFirst(beforeClose)
+        let untakenNumbers = Set(untakenReports.compactMap(\.number))
+        XCTAssertFalse(untakenNumbers.isEmpty, "the ending report was not posted")
+
+        begun.host.presence(here: false)
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        // 1. `profileAsks` must still name the ended copy because its ask carries one.
+        let said = await begun.host.profileAsks(for: her)
+        let asks = try XCTUnwrap(said)
+        XCTAssertEqual(asks.copies.map(\.experienceId), [begun.experience],
+                       "an ended copy whose ending is untaken was not named")
+        if let named = asks.copies.first {
+            XCTAssertEqual(named.planSha256, begun.publication.plan.sha256)
+            XCTAssertEqual(NuxProfileRounds.askCarriesCopy(named.body), true,
+                           "the named ask did not carry a copy")
+            XCTAssertNotEqual(named.body, Vectors.askHoldingNone)
+        }
+
+        // 2. A profile reply whose request named no copy (carrying `answerNotCurrent`)
+        //    must be refused on return, so the device posts `ask_if_current` with
+        //    the ended copy's own bytes instead of dropping the copy.
+        let unnamed = NuxProfileAsks(round: asks.round, person: her, open: asks.open, copies: [])
+        let asksBeforeReturn = await server.asks.count
+        begun.host.presence(here: true)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let waited = await server.asks.count
+        XCTAssertEqual(waited, asksBeforeReturn, "the return asked before the profile's reply")
+
+        await begun.host.profileAnswered([begun.answer(Vectors.answerNotCurrent)], to: unnamed)
+        try await waitFor("the return refuses the no-copy answer and posts ask_if_current") {
+            await server.asks.count == asksBeforeReturn + 1
+        }
+        let lastAsk = await server.asks.last
+        let postedAsk = try XCTUnwrap(lastAsk)
+        XCTAssertEqual(NuxProfileRounds.askCarriesCopy(postedAsk.body), true,
+                       "the posted ask did not carry the ended copy")
+        if let named = asks.copies.first {
+            XCTAssertEqual(postedAsk.body, named.body,
+                           "the posted ask did not match the ended copy's bytes")
+        }
+
+        // 3. Because the ending report is still untaken, the ended copy is still held.
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let stillHeldSaid = await begun.host.profileAsks(for: her)
+        let stillHeld = try XCTUnwrap(stillHeldSaid)
+        XCTAssertEqual(stillHeld.copies.map(\.body), [postedAsk.body],
+                       "the ended copy was not still held while its ending remained untaken")
+
+        // 4. Once the server takes reports again, the next return sends and takes
+        //    the untaken ending report under its number and lets the ended copy go.
+        begun.host.presence(here: false)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        await server.takeReportsAgain()
+        let heardBeforeRecovery = await server.heard.count
+        let reportsBeforeRecovery = await server.reports.count
+        begun.host.presence(here: true)
+        try await waitFor("the recovery return posts and takes the ending then takes a copy") {
+            await server.heard.dropFirst(heardBeforeRecovery).contains { $0.kind == .takeCopy }
+        }
+        let recoveryReports = await server.reports.dropFirst(reportsBeforeRecovery)
+        let sentNumbers = Set(recoveryReports.compactMap(\.number))
+        XCTAssertTrue(untakenNumbers.isSubset(of: sentNumbers),
+                      "the untaken ending report was not sent once the server took reports again")
+
+        let afterTakenSaid = await begun.host.profileAsks(for: her)
+        let afterTaken = try XCTUnwrap(afterTakenSaid)
+        XCTAssertEqual(afterTaken.copies, [], "the ended copy was still held after its ending was taken")
+        await begun.host.end()
+    }
+
     /// Finding 1: leaving the app while a profile round is in flight retires
     /// that round, so a reply arriving while away cannot be handed in as the
     /// next return's answer; the return asks the server once instead.
@@ -421,6 +528,14 @@ final class NuxProfileAnswerTests: XCTestCase {
             return !sheet.isBeingPresented && sheet.transitionCoordinator == nil && !sheet.modalReasons.contains(.loading)
         }
     }
+
+    /// The person swipes down the sheet on top of `presenting`, once it is
+    /// up; its swipe presses Close, which ends that record.
+    private func swipeClosed(_ presenting: UIViewController) async throws {
+        try await sheetUp(presenting)
+        let sheet = try XCTUnwrap(presenting.presentedViewController?.presentationController)
+        sheet.delegate?.presentationControllerDidAttemptToDismiss?(sheet)
+    }
 }
 
 // MARK: The host's rounds alone
@@ -433,27 +548,54 @@ final class NuxProfileAnswerTests: XCTestCase {
 final class NuxProfileRoundsTests: XCTestCase {
     private let plan = String(repeating: "a", count: 64)
     private let otherPlan = String(repeating: "b", count: 64)
-    private let copy = Data([0x4e, 0x55, 0x58, 0x43, 0x06, 0x03, 0x01])
+    private let copy = Vectors.askHoldingCopy
+    private let askNone = Vectors.askHoldingNone
     private let body = Data([0x4e, 0x55, 0x58, 0x43, 0x04, 0x03])
 
     func testTheRuleRowByRow() {
         let named = NuxProfileRounds.Held(planSha256: plan, body: body, sent: copy)
+        let namedV4 = NuxProfileRounds.Held(planSha256: plan, body: body, sent: Vectors.askHoldingCopyV4)
         let unnamed = NuxProfileRounds.Held(planSha256: plan, body: body, sent: nil)
-        let rows: [(String, NuxProfileRounds.Held, String, Data?, Bool, Bool)] = [
-            ("named, the copy's bytes unchanged", named, plan, copy, true, true),
-            ("named nothing, and it holds no copy", unnamed, plan, Data([1]), false, true),
-            ("2: another plan", named, otherPlan, copy, true, false),
-            ("2: another plan, named nothing", unnamed, otherPlan, Data([1]), false, false),
-            ("3: the session asks nothing", named, plan, nil, true, false),
-            ("3: the session asks nothing, named nothing", unnamed, plan, nil, false, false),
-            ("4: named, and its bytes changed", named, plan, copy + Data([0]), true, false),
-            ("4: named, and it holds no copy now", named, plan, Data([1]), false, false),
-            ("4: named nothing, and it holds a copy", unnamed, plan, Data([1]), true, false),
+        let rows: [(String, NuxProfileRounds.Held, String, Data?, Bool)] = [
+            ("named, the copy's bytes unchanged", named, plan, copy, true),
+            ("named nothing, and it holds no copy", unnamed, plan, askNone, true),
+            ("named, v4 copy's bytes unchanged", namedV4, plan, Vectors.askHoldingCopyV4, true),
+            ("named nothing, v4 ask holds no copy", unnamed, plan, Vectors.askHoldingNoneV4, true),
+            ("2: another plan", named, otherPlan, copy, false),
+            ("2: another plan, named nothing", unnamed, otherPlan, askNone, false),
+            ("3: the session asks nothing", named, plan, nil, false),
+            ("3: the session asks nothing, named nothing", unnamed, plan, nil, false),
+            ("4: named, and its bytes changed", named, plan, copy + Data([0]), false),
+            ("4: named, and it holds no copy now", named, plan, askNone, false),
+            ("4: named nothing, and it holds a copy", unnamed, plan, copy, false),
+            ("4: named nothing, and v4 ask holds a copy", unnamed, plan, Vectors.askHoldingCopyV4, false),
+            ("4: named nothing, malformed ask fails closed", unnamed, plan, Data([1]), false),
         ]
-        for (name, held, plan, asksNow, holdsCopy, expected) in rows {
-            XCTAssertEqual(NuxProfileRounds.answers(held, plan: plan, asksNow: asksNow, holdsCopy: { holdsCopy }),
-                           expected, name)
+        for (name, held, plan, asksNow, expected) in rows {
+            XCTAssertEqual(NuxProfileRounds.answers(held, plan: plan, asksNow: asksNow), expected, name)
         }
+    }
+
+    func testAskCarriesCopyReadsTheConversationForm() {
+        XCTAssertEqual(NuxProfileRounds.askCarriesCopy(Vectors.askHoldingNone), false)
+        XCTAssertEqual(NuxProfileRounds.askCarriesCopy(Vectors.askHoldingCopy), true)
+        XCTAssertEqual(NuxProfileRounds.askCarriesCopy(Vectors.askHoldingNoneV4), false)
+        XCTAssertEqual(NuxProfileRounds.askCarriesCopy(Vectors.askHoldingCopyV4), true)
+
+        // Sliced Data with a non-zero startIndex.
+        let slicedNone = (Data([0xff]) + Vectors.askHoldingNone).dropFirst(1)
+        let slicedCopy = (Data([0xff, 0xee]) + Vectors.askHoldingCopy).dropFirst(2)
+        XCTAssertEqual(NuxProfileRounds.askCarriesCopy(slicedNone), false)
+        XCTAssertEqual(NuxProfileRounds.askCarriesCopy(slicedCopy), true)
+
+        // Malformed or non-ask messages fail closed with nil.
+        XCTAssertNil(NuxProfileRounds.askCarriesCopy(Data()))
+        XCTAssertNil(NuxProfileRounds.askCarriesCopy(Vectors.askHoldingNone.dropLast()))
+        XCTAssertNil(NuxProfileRounds.askCarriesCopy(Data([0x00, 0x55, 0x58, 0x43, 0x06, 0x03, 0x00, 0x00])))
+        XCTAssertNil(NuxProfileRounds.askCarriesCopy(Vectors.answerCurrent))
+        XCTAssertNil(NuxProfileRounds.askCarriesCopy(Vectors.askHoldingNone + Data([0x00])))
+        XCTAssertNil(NuxProfileRounds.askCarriesCopy(Data([0x4e, 0x55, 0x58, 0x43, 0x06, 0x03, 0x00, 0x01])))
+        XCTAssertNil(NuxProfileRounds.askCarriesCopy(Data([0x4e, 0x55, 0x58, 0x43, 0x06, 0x03, 0x00, 0x02])))
     }
 
     private func kept(_ person: UInt64 = her, _ experience: String = "e") -> NuxDisk.Kept {
@@ -921,6 +1063,13 @@ private struct NoTracks: NuxTrackService {
 private enum Vectors {
     /// `ask-holding-none`: an ask with no copy.
     static let askHoldingNone = hex("4e55584306030000")
+    /// `ask-holding-copy`: an ask with a copy (id 7, generation 2, entry 1;
+    /// `what_a_device_asks_with_is_these_bytes` in `nux-conversation`, v3).
+    static let askHoldingCopy = hex("4e555843060300010700000000000000020000000101000000")
+    /// `ask-holding-none` at conversation version 4.
+    static let askHoldingNoneV4 = hex("4e55584306040000")
+    /// `ask-holding-copy` at conversation version 4.
+    static let askHoldingCopyV4 = hex("4e555843060400010700000000000000020000000101000000")
     /// `answer-current-has-7`: the copy, none, is current.
     static let answerCurrent = hex("4e55584304030001000001070000000000000000000000")
     /// `answer-not-current`: the copy is not current; she is elsewhere.
@@ -965,6 +1114,12 @@ private actor WalkServer: NuxTransport {
         let kind: NuxRequest.Kind
         let body: Data
         let open: Bool
+
+        /// A report's number: the eight bytes after its header.
+        var number: UInt64? {
+            guard kind == .report, body.count >= 15 else { return nil }
+            return body.dropFirst(7).prefix(8).reversed().reduce(0) { $0 << 8 | UInt64($1) }
+        }
     }
 
     private(set) var heard: [Heard] = []
@@ -977,9 +1132,13 @@ private actor WalkServer: NuxTransport {
 
     var kinds: [NuxRequest.Kind] { heard.map(\.kind) }
     var asks: [Heard] { heard.filter { $0.kind == .askIfCurrent } }
+    var reports: [Heard] { heard.filter { $0.kind == .report } }
 
     /// Answer no report from now: each stays for the next post.
     func leaveReportsUntaken() { takesReports = false }
+
+    /// Answer reports again from now.
+    func takeReportsAgain() { takesReports = true }
 
     func post(_ request: NuxRequest, for person: UInt64) async -> NuxReply {
         heard.append(Heard(kind: request.kind, body: request.body, open: request.open))
