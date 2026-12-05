@@ -93,12 +93,19 @@ final class CounterDriverEdgeTests: XCTestCase {
     }
 
     /// 3. A round that fails ends the session by its one fault path: a tap
-    ///    whose write the records cannot carry (a color that is no color)
-    ///    fails the step; the session's rows end in the dismissal and the
-    ///    end in `engine.failed`; the edge stops with that fault, tells its
-    ///    owner once, and closes the Screen.
+    ///    whose color write the engine writer refuses fails the step; the
+    ///    session's rows end in the dismissal and the end in `engine.failed`;
+    ///    the edge stops with that fault, tells its owner once, and closes
+    ///    the Screen.
+    ///
+    ///    (Since UNIV-7901, `nux-scene-driver` passes over an unparseable
+    ///    color string instead of faulting, so the round failure is triggered
+    ///    by a refusing `set_color` writer, as `driver.rs`'s
+    ///    `a_writer_that_refuses_fails_the_round_and_ends_the_session` does.)
     func testAFailedRoundEndsTheSessionByItsOneFaultPathAndTheEdgeClosesTheScreen() async throws {
-        let run = try Counter(plan: Counter.spoilingPlan())
+        RefusingColorWriter.refuse(false)
+        defer { RefusingColorWriter.refuse(false) }
+        let run = try Counter(plan: Counter.spoilingPlan(), writers: RefusingColorWriter.writers)
         do {
             await run.edge.start(event: "opened", now: run.now)
             try await run.layOut()
@@ -106,6 +113,7 @@ final class CounterDriverEdgeTests: XCTestCase {
             let spoil = try first.center(of: "Spoil the color")
             let written = await run.edge.log.count
 
+            RefusingColorWriter.refuse(true)
             let touched = await run.edge.shown
             let stepped = await run.edge.frame(pointers: run.tap(at: spoil), on: touched, elapsedSeconds: Self.tick,
                                                now: run.advance())
@@ -282,10 +290,10 @@ final class Counter {
     /// The edge's asks for a frame, as a Screen's view hears them.
     let asks: FrameAskCount
 
-    init(plan: NuxieMachinePlanSource) throws {
+    init(plan: NuxieMachinePlanSource, writers: NuxieNativeSceneWriterFunctions = .engine) throws {
         let owner = self.owner
-        edge = try NuxieMachineEdge(plan: plan, store: NuxieMachineStandInStore(),
-                                    bytes: NoFolderFiles(), onReport: { owner.heard($0) })
+        edge = try NuxieMachineEdge(session: NuxieMachineSession(compiling: plan), store: NuxieMachineStandInStore(),
+                                    bytes: NoFolderFiles(), writers: writers, onReport: { owner.heard($0) })
         asks = FrameAskCount(edge)
     }
 
@@ -623,7 +631,7 @@ final class Counter {
           state shade = "#232c30"
 
           action spoil
-            shade = "not a color"
+            shade = "#ff0000"
 
           view
             column padding=24 gap=12 background-color=#0d1214
@@ -636,6 +644,50 @@ final class Counter {
             files: [NuxieMachineSourceFile(path: "main.nux", text: main + "\n"),
                     NuxieMachineSourceFile(path: "paint.nux", text: paint + "\n")],
             assets: [], root: "main", app: "app", experience: "spoiled", version: 1)
+    }
+}
+
+/// Engine scene writer table whose `setColor` forwards to the engine until
+/// `refuse(true)` is set, then returns a non-zero `NuxStatus` so the round
+/// fails through `engine.failed`.
+private enum RefusingColorWriter {
+    private final class State: @unchecked Sendable {
+        private let lock = NSLock()
+        private var refusing = false
+        func set(_ flag: Bool) { lock.withLock { refusing = flag } }
+        var isRefusing: Bool { lock.withLock { refusing } }
+    }
+
+    private static let state = State()
+
+    static func refuse(_ flag: Bool) { state.set(flag) }
+
+    static let setColor: @convention(c) (OpaquePointer?, UnsafeRawPointer?, UInt16, UInt32,
+                                         UnsafeMutablePointer<Bool>?) -> UInt32 = { writer, object, key, value, changed in
+        if state.isRefusing {
+            return 1
+        }
+        typealias Fn = @convention(c) (OpaquePointer?, UnsafeRawPointer?, UInt16, UInt32,
+                                       UnsafeMutablePointer<Bool>?) -> UInt32
+        let engine = unsafeBitCast(NuxieNativeSceneWriterFunctions.engine.setColor, to: Fn.self)
+        return engine(writer, object, key, value, changed)
+    }
+
+    static var writers: NuxieNativeSceneWriterFunctions {
+        let base = NuxieNativeSceneWriterFunctions.engine
+        return NuxieNativeSceneWriterFunctions(
+            setNumber: base.setNumber,
+            setUnsigned: base.setUnsigned,
+            setBool: base.setBool,
+            setColor: unsafeBitCast(setColor, to: UnsafeRawPointer.self),
+            setText: base.setText,
+            reset: base.reset,
+            mountRow: base.mountRow,
+            removeRow: base.removeRow,
+            moveRow: base.moveRow,
+            mountRowFrom: base.mountRowFrom,
+            setRowInputNumber: base.setRowInputNumber,
+            applyCommands: base.applyCommands)
     }
 }
 

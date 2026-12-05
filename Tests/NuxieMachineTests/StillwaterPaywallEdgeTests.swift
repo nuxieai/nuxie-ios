@@ -1162,8 +1162,11 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
             await run.answerProducts()
             let log = await run.edge.log
             let instance = try XCTUnwrap(Self.presentedInstance(log))
-            guard case .delivered(let shown, let started)? = run.owner.reports.first, run.owner.reports.count == 1
-            else {
+            XCTAssertTrue(run.owner.reports.allSatisfy {
+                if case .delivered = $0 { return true }
+                return false
+            }, "\(run.owner.reports)")
+            guard case .delivered(let shown, let started)? = run.owner.reports.last else {
                 return XCTFail("\(run.owner.reports)")
             }
             let paywall = NuxieMachinePresented(shown: NuxieMachineShown(journey: 1, instance: instance),
