@@ -38,6 +38,12 @@
       "sha256": "bb89d4a7f80a5c3ec071b3a04dcf3e80eadc90bcdf7e2e5a39f4e1961053db14",
       "sizeBytes": 40,
       "holds": "the server's answer to it"
+    },
+    "25.take-copy-ipad.reply.bin": {
+      "from": "stillwater-walk.25.take-copy-ipad.reply.bin",
+      "sha256": "ae651111c0f2edd1ac7a8886792a1858567d503e7551cb90025d1c579aa83ca9",
+      "sizeBytes": 856,
+      "parentBlob": "7ead0c3b6a8cd047195e883ba84eb51bcf78a0d4"
     }
   }
 }
