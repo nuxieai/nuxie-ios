@@ -237,6 +237,114 @@ final class NuxProfileAnswerTests: XCTestCase {
         await begun.host.end()
     }
 
+    /// Finding 1: leaving the app while a profile round is in flight retires
+    /// that round, so a reply arriving while away cannot be handed in as the
+    /// next return's answer; the return asks the server once instead.
+    func testLeavingRetiresAnInFlightRoundSoItsReplyCannotAnswerTheNextReturn() async throws {
+        let server = WalkServer()
+        let begun = try await recordUp(server, name: "leave-retires-in-flight")
+        let presenter = try XCTUnwrap(begun.host.presenter(begun.experience))
+
+        let said = await begun.host.profileAsks(for: her)
+        let asks = try XCTUnwrap(said)
+        XCTAssertTrue(asks.open, "the person is in the app when the round begins")
+        XCTAssertEqual(asks.copies.map(\.experienceId), [begun.experience])
+
+        begun.host.presence(here: false)
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        await begun.host.profileAnswered([begun.answer(Vectors.answerNotCurrent)], to: asks)
+
+        let before = await server.asks.count
+        begun.host.presence(here: true)
+        try await waitFor("the return asks the server instead of using the pre-leave answer") {
+            await server.asks.count == before + 1
+        }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let after = await server.asks.count
+        XCTAssertEqual(after, before + 1, "expected one ask on return")
+        XCTAssertTrue(begun.host.presenter(begun.experience) === presenter,
+                      "the stale pre-leave answer let the copy go")
+        await begun.host.end()
+    }
+
+    /// Finding 1 (still in flight on return): leaving retires the pre-leave
+    /// round, so returning before that round replies does not wait on it and
+    /// asks the server immediately; the late pre-leave reply is ignored.
+    func testReturningBeforeAPreLeaveRoundSettlesDoesNotWaitForIt() async throws {
+        let server = WalkServer()
+        let begun = try await recordUp(server, name: "leave-retires-still-in-flight")
+        let presenter = try XCTUnwrap(begun.host.presenter(begun.experience))
+
+        let said = await begun.host.profileAsks(for: her)
+        let asks = try XCTUnwrap(said)
+        XCTAssertTrue(asks.open)
+
+        begun.host.presence(here: false)
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        let before = await server.asks.count
+        begun.host.presence(here: true)
+        try await waitFor("the return asks the server without waiting for the retired round") {
+            await server.asks.count == before + 1
+        }
+        await begun.host.profileAnswered([begun.answer(Vectors.answerNotCurrent)], to: asks)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertTrue(begun.host.presenter(begun.experience) === presenter,
+                      "the late pre-leave reply let the copy go")
+        await begun.host.end()
+    }
+
+    /// Finding 2: a launch ask waiting on an in-flight profile round that is
+    /// superseded by a return ask before the round settles must not take and
+    /// discard the single-use held answer the return ask needs.
+    func testSupersededAskWaitingOnProfileRoundCannotStealHeldAnswer() async throws {
+        let folders = [
+            "two-starts-first", "two-starts-second", "store-call",
+            "tracks-its-start", "tracks-on-close", "views-picture", "views-slice-1",
+        ]
+        let server = WalkServer()
+        let presenting = UIViewController()
+        window = try sceneWindow(presenting)
+        let host = NuxHost(presentingFrom: { presenting }, askWait: Self.untilAnswered)
+        let place = directory.appendingPathComponent("superseded-ask", isDirectory: true)
+        await host.begin(NuxExperienceServices(directory: place,
+                                               files: NuxFiles(directory: place.appendingPathComponent("files"),
+                                                               session: .shared),
+                                               store: NoStore(), install: UUID(), tracks: NoTracks(),
+                                               transport: server))
+        host.personIs(her)
+        let base = try bytesFolder(folders[0]).deletingLastPathComponent()
+        let publications = try NuxFixture.publications(folders, under: base)
+
+        host.presence(here: false)
+        let said = await host.profileAsks(for: her)
+        let asks = try XCTUnwrap(said)
+        await host.profile(publications, assetBase: base, person: her, admission: 1)
+        try await waitUntil("every Experience opens") {
+            publications.allSatisfy { host.told($0.experienceId) != nil }
+        }
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        // Return while the round is still out, superseding each launch ask.
+        host.presence(here: true)
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        let answers = publications.map {
+            NuxProfileAnswer(experienceId: $0.experienceId, planSha256: $0.plan.sha256,
+                             body: Vectors.answerCurrent)
+        }
+        await host.profileAnswered(answers, to: asks)
+
+        try await waitFor("every Experience walks on and takes a copy") {
+            await server.kinds.filter { $0 == .takeCopy }.count == publications.count
+        }
+        let postedAsks = await server.asks
+        XCTAssertEqual(postedAsks, [],
+                       "a superseded ask stole the profile answer and forced POST /nux ask_if_current")
+        await host.end()
+    }
+
     // MARK: Stillwater
 
     /// A cold launch of Stillwater whose profile carries her answer (the
@@ -365,9 +473,10 @@ final class NuxProfileRoundsTests: XCTestCase {
     func testAnAskWaitsForTheRoundOutAndTakesItsAnswerOnce() async {
         let rounds = NuxProfileRounds()
         let round = rounds.begin(for: her)
+        let ask = rounds.ask(for: kept())
         let took = Took()
         let taking = Task { @MainActor in
-            let held = await rounds.take(self.kept())
+            let held = await rounds.take(ask)
             took.yet = true
             return held
         }
@@ -377,7 +486,7 @@ final class NuxProfileRoundsTests: XCTestCase {
                                                                              body: copy)]))
         let taken = await taking.value
         XCTAssertEqual(taken, NuxProfileRounds.Held(planSha256: plan, body: body, sent: copy))
-        let again = await rounds.take(kept())
+        let again = await rounds.take(rounds.ask(for: kept()))
         XCTAssertNil(again, "an answer was handed twice")
     }
 
@@ -389,7 +498,7 @@ final class NuxProfileRoundsTests: XCTestCase {
         rounds.answered([answer(plan: plan)], to: asks(round, copies: [
             NuxProfileCopy(experienceId: "e", planSha256: otherPlan, body: copy),
         ]))
-        let taken = await rounds.take(kept())
+        let taken = await rounds.take(rounds.ask(for: kept()))
         XCTAssertNil(taken)
     }
 
@@ -401,19 +510,19 @@ final class NuxProfileRoundsTests: XCTestCase {
         let newer = rounds.begin(for: her)
         rounds.answered([answer("new")], to: asks(newer))
         rounds.answered([answer("old")], to: asks(older))
-        let new = await rounds.take(kept(her, "new"))
-        let old = await rounds.take(kept(her, "old"))
+        let new = await rounds.take(rounds.ask(for: kept(her, "new")))
+        let old = await rounds.take(rounds.ask(for: kept(her, "old")))
         XCTAssertNotNil(new)
         XCTAssertNil(old, "an older reply was held")
 
         rounds.answered([answer("late")], to: asks(newer))
-        let late = await rounds.take(kept(her, "late"))
+        let late = await rounds.take(rounds.ask(for: kept(her, "late")))
         XCTAssertNil(late, "a round settled twice")
 
         let his = rounds.begin(for: him)
         rounds.keepOnly(her)
         rounds.answered([answer("his")], to: asks(his, him))
-        let heldForHim = await rounds.take(kept(him, "his"))
+        let heldForHim = await rounds.take(rounds.ask(for: kept(him, "his")))
         XCTAssertNil(heldForHim, "a round of someone no longer here held an answer")
     }
 
@@ -422,22 +531,352 @@ final class NuxProfileRoundsTests: XCTestCase {
     func testWhatIsHeldGoesWhenItsLaunchOrReturnIsOver() async {
         let rounds = NuxProfileRounds()
         rounds.answered([answer()], to: asks(rounds.begin(for: her)))
-        rounds.dropHeld()
-        let afterLeaving = await rounds.take(kept())
-        XCTAssertNil(afterLeaving, "held past her leaving")
+        rounds.leave()
+        let afterLeaving = await rounds.take(rounds.ask(for: kept()))
+        XCTAssertNil(afterLeaving, "held past leaving")
 
         rounds.answered([answer()], to: asks(rounds.begin(for: her)))
         let next = rounds.begin(for: her)
         rounds.answered([], to: asks(next))
-        let afterNewer = await rounds.take(kept())
+        let afterNewer = await rounds.take(rounds.ask(for: kept()))
         XCTAssertNil(afterNewer, "held past a newer round")
 
         _ = rounds.begin(for: her)
-        let waiting = Task { @MainActor in await rounds.take(self.kept()) }
+        let ask = rounds.ask(for: kept())
+        let waiting = Task { @MainActor in await rounds.take(ask) }
         try? await Task.sleep(nanoseconds: 100_000_000)
         rounds.dropAll()
         let cleared = await waiting.value
         XCTAssertNil(cleared)
+    }
+
+    /// Finding 1 (rounds level): leaving retires live rounds, releases
+    /// waiting asks with nothing, and prevents pre-leave asks from taking
+    /// answers brought by a post-leave round; a round begun after leaving
+    /// still answers a post-leave ask.
+    func testLeavingRetiresAnInFlightRoundAndReleasesWaiters() async {
+        let rounds = NuxProfileRounds()
+        let preLeaveRound = rounds.begin(for: her)
+        let preLeaveAsk = rounds.ask(for: kept())
+        let took = Took()
+        let waiting = Task { @MainActor in
+            let held = await rounds.take(preLeaveAsk)
+            took.yet = true
+            return held
+        }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertFalse(took.yet)
+
+        rounds.leave()
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertTrue(took.yet, "leaving did not release waiting ask")
+        let preLeaveResult = await waiting.value
+        XCTAssertNil(preLeaveResult)
+
+        // Pre-leave round settling late holds nothing.
+        rounds.answered([answer()], to: asks(preLeaveRound))
+        let afterLateReply = await rounds.take(rounds.ask(for: kept()))
+        XCTAssertNil(afterLateReply, "retired pre-leave round held an answer")
+
+        // A round begun after leaving answers the next return's ask, and a
+        // retired pre-leave ask cannot take that answer.
+        let postLeaveRound = rounds.begin(for: her)
+        rounds.answered([answer()], to: asks(postLeaveRound))
+        let stolenByRetiredAsk = await rounds.take(preLeaveAsk)
+        XCTAssertNil(stolenByRetiredAsk, "retired pre-leave ask took a post-leave answer")
+        let returnResult = await rounds.take(rounds.ask(for: kept()))
+        XCTAssertEqual(returnResult, NuxProfileRounds.Held(planSha256: plan, body: body, sent: nil))
+    }
+
+    /// Finding 2 (rounds level): starting a newer ask for the same session
+    /// immediately releases an older waiting ask with nothing, and a
+    /// superseded ask can never take or discard a held answer.
+    func testASupersededAskReleasesImmediatelyAndCannotTakeAHeldAnswer() async {
+        let rounds = NuxProfileRounds()
+        let round = rounds.begin(for: her)
+        let first = rounds.ask(for: kept())
+        let firstTook = Took()
+        let firstTask = Task { @MainActor in
+            let held = await rounds.take(first)
+            firstTook.yet = true
+            return held
+        }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertFalse(firstTook.yet)
+
+        // Supersede while round is still out: first ask wakes at once.
+        let second = rounds.ask(for: kept())
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertTrue(firstTook.yet, "superseded ask did not release immediately")
+        let firstResult = await firstTask.value
+        XCTAssertNil(firstResult)
+
+        let secondTask = Task { @MainActor in await rounds.take(second) }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        rounds.answered([answer()], to: asks(round))
+        let secondResult = await secondTask.value
+        XCTAssertEqual(secondResult, NuxProfileRounds.Held(planSha256: plan, body: body, sent: nil))
+
+        // Even when an answer is already held with no round out, a superseded
+        // ask takes nothing and leaves the held answer for the newest ask.
+        let round2 = rounds.begin(for: her)
+        rounds.answered([answer()], to: asks(round2))
+        let staleAsk = rounds.ask(for: kept())
+        let activeAsk = rounds.ask(for: kept())
+        let staleResult = await rounds.take(staleAsk)
+        XCTAssertNil(staleResult, "superseded ask took a held answer")
+        let activeResult = await rounds.take(activeAsk)
+        XCTAssertEqual(activeResult, NuxProfileRounds.Held(planSha256: plan, body: body, sent: nil))
+    }
+
+    /// Finding 3: when a newer round for the same person settles while an
+    /// older round is still out, waiting and new takes go on immediately
+    /// without waiting for the superseded older round.
+    func testANewerRoundSettlingReleasesWaitersWithoutWaitingForAnOlderRound() async {
+        let rounds = NuxProfileRounds()
+        let older = rounds.begin(for: her)
+        let newer = rounds.begin(for: her)
+        let ask = rounds.ask(for: kept(her, "e1"))
+        let took = Took()
+        let taking = Task { @MainActor in
+            let held = await rounds.take(ask)
+            took.yet = true
+            return held
+        }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertFalse(took.yet, "the ask did not wait for the newer round")
+
+        rounds.answered([answer("e1"), answer("e2")], to: asks(newer))
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        if !took.yet {
+            taking.cancel()
+            XCTFail("waiter stayed blocked on the superseded older round after the newer round settled")
+            _ = await taking.value
+            return
+        }
+        let taken = await taking.value
+        XCTAssertEqual(taken, NuxProfileRounds.Held(planSha256: plan, body: body, sent: nil))
+
+        // A fresh ask started after the newer round settled also proceeds
+        // immediately without blocking on the stalled older round.
+        let secondTook = Took()
+        let secondAsk = rounds.ask(for: kept(her, "e2"))
+        let secondTask = Task { @MainActor in
+            let held = await rounds.take(secondAsk)
+            secondTook.yet = true
+            return held
+        }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        if !secondTook.yet {
+            secondTask.cancel()
+            XCTFail("new take blocked on superseded older round")
+            _ = await secondTask.value
+            return
+        }
+        let secondTaken = await secondTask.value
+        XCTAssertEqual(secondTaken, NuxProfileRounds.Held(planSha256: plan, body: body, sent: nil))
+
+        // When the stalled older round eventually settles, it holds nothing.
+        rounds.answered([answer("late")], to: asks(older))
+        let late = await rounds.take(rounds.ask(for: kept(her, "late")))
+        XCTAssertNil(late)
+    }
+
+    /// Finding 4: an older round settling after a newer round begins must not
+    /// hold answers that survive the newer round's empty settlement.
+    func testAnOlderRoundSettlingAfterANewerRoundBeginsCannotSurviveItsEmptySettlement() async {
+        let rounds = NuxProfileRounds()
+        let older = rounds.begin(for: her)
+        let newer = rounds.begin(for: her)
+        rounds.answered([answer()], to: asks(older))
+        rounds.answered([], to: asks(newer))
+        let taken = await rounds.take(rounds.ask(for: kept()))
+        XCTAssertNil(taken, "superseded round's answer survived the newer round's empty settlement")
+    }
+
+    /// Changing the person on the device mid-round retires the departing
+    /// person's live round and releases their waiters immediately, while
+    /// preserving the arriving person's live round and waiters.
+    func testChangingPersonMidRoundRetiresDepartingRoundAndKeepsArrivingPerson() async {
+        let rounds = NuxProfileRounds()
+        let herRound = rounds.begin(for: her)
+        let hisRound = rounds.begin(for: him)
+        let herAsk = rounds.ask(for: kept(her, "e"))
+        let hisAsk = rounds.ask(for: kept(him, "e"))
+        let herTook = Took()
+        let hisTook = Took()
+        let herTask = Task { @MainActor in
+            let held = await rounds.take(herAsk)
+            herTook.yet = true
+            return held
+        }
+        let hisTask = Task { @MainActor in
+            let held = await rounds.take(hisAsk)
+            hisTook.yet = true
+            return held
+        }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertFalse(herTook.yet)
+        XCTAssertFalse(hisTook.yet)
+
+        rounds.keepOnly(him)
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertTrue(herTook.yet, "departing person's waiter stayed blocked after person change")
+        XCTAssertFalse(hisTook.yet, "arriving person's waiter was released early")
+        let herResult = await herTask.value
+        XCTAssertNil(herResult)
+
+        // Departing person's round settling late holds nothing.
+        rounds.answered([answer("e")], to: asks(herRound, her))
+        let herLate = await rounds.take(rounds.ask(for: kept(her, "e")))
+        XCTAssertNil(herLate, "departing person's retired round held an answer")
+
+        // Arriving person's round settles normally.
+        rounds.answered([answer("e")], to: asks(hisRound, him))
+        let hisResult = await hisTask.value
+        XCTAssertEqual(hisResult, NuxProfileRounds.Held(planSha256: plan, body: body, sent: nil))
+    }
+
+    /// A sign-out or clear mid-round retires the live round, releases waiters
+    /// immediately with nothing, and ignores the retired round's late reply.
+    func testClearingProfilesMidRoundRetiresLiveRoundAndIgnoresLateReply() async {
+        let rounds = NuxProfileRounds()
+        let round = rounds.begin(for: her)
+        let ask = rounds.ask(for: kept())
+        let took = Took()
+        let waiting = Task { @MainActor in
+            let held = await rounds.take(ask)
+            took.yet = true
+            return held
+        }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertFalse(took.yet)
+
+        rounds.dropAll()
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertTrue(took.yet, "dropAll did not release waiting ask")
+        let result = await waiting.value
+        XCTAssertNil(result)
+
+        rounds.answered([answer()], to: asks(round))
+        let afterLate = await rounds.take(rounds.ask(for: kept()))
+        XCTAssertNil(afterLate, "round retired by dropAll held an answer")
+    }
+
+    /// A round that fails or returns 304 settles with empty answers, dropping
+    /// any prior held answers for that person and releasing waiting asks with
+    /// nothing.
+    func testAFailedOrNotModifiedRoundClearsPriorHeldAnswersAndReleasesWaiters() async {
+        let rounds = NuxProfileRounds()
+        let first = rounds.begin(for: her)
+        rounds.answered([answer()], to: asks(first))
+
+        let second = rounds.begin(for: her)
+        let ask = rounds.ask(for: kept())
+        let took = Took()
+        let waiting = Task { @MainActor in
+            let held = await rounds.take(ask)
+            took.yet = true
+            return held
+        }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertFalse(took.yet)
+
+        rounds.answered([], to: asks(second))
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertTrue(took.yet, "empty settlement did not release waiter")
+        let result = await waiting.value
+        XCTAssertNil(result)
+        let followUp = await rounds.take(rounds.ask(for: kept()))
+        XCTAssertNil(followUp)
+    }
+
+    /// Several kept Experiences for the same person wait on one round and
+    /// each takes its own answer; superseding an ask for one Experience does
+    /// not release or affect another Experience's waiting ask.
+    func testSeveralKeptExperiencesEachTakeTheirOwnAnswerIndependently() async {
+        let rounds = NuxProfileRounds()
+        let round1 = rounds.begin(for: her)
+        let ask1a = rounds.ask(for: kept(her, "e1"))
+        let ask2 = rounds.ask(for: kept(her, "e2"))
+        let took1a = Took()
+        let took2 = Took()
+        let task1a = Task { @MainActor in
+            let held = await rounds.take(ask1a)
+            took1a.yet = true
+            return held
+        }
+        let task2 = Task { @MainActor in
+            let held = await rounds.take(ask2)
+            took2.yet = true
+            return held
+        }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertFalse(took1a.yet)
+        XCTAssertFalse(took2.yet)
+
+        // Superseding e1's ask releases only e1's old ask, not e2's.
+        let ask1b = rounds.ask(for: kept(her, "e1"))
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertTrue(took1a.yet, "superseded e1 ask did not release")
+        XCTAssertFalse(took2.yet, "superseding e1 released e2's ask")
+        let result1a = await task1a.value
+        XCTAssertNil(result1a)
+
+        let task1b = Task { @MainActor in await rounds.take(ask1b) }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        let body2 = Data([0x4e, 0x55, 0x58, 0x43, 0x04, 0x03, 0x01])
+        rounds.answered([
+            answer("e1"),
+            NuxProfileAnswer(experienceId: "e2", planSha256: plan, body: body2),
+        ], to: asks(round1))
+
+        let result1b = await task1b.value
+        let result2 = await task2.value
+        XCTAssertEqual(result1b, NuxProfileRounds.Held(planSha256: plan, body: body, sent: nil))
+        XCTAssertEqual(result2, NuxProfileRounds.Held(planSha256: plan, body: body2, sent: nil))
+
+        // When a round answers only one of two Experiences, the other wakes
+        // with nothing and does not receive the first Experience's answer.
+        let round2 = rounds.begin(for: her)
+        let next1 = rounds.ask(for: kept(her, "e1"))
+        let next2 = rounds.ask(for: kept(her, "e2"))
+        let nextTask1 = Task { @MainActor in await rounds.take(next1) }
+        let nextTask2 = Task { @MainActor in await rounds.take(next2) }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        rounds.answered([answer("e1")], to: asks(round2))
+        let nextResult1 = await nextTask1.value
+        let nextResult2 = await nextTask2.value
+        XCTAssertEqual(nextResult1, NuxProfileRounds.Held(planSha256: plan, body: body, sent: nil))
+        XCTAssertNil(nextResult2)
+    }
+
+    /// A waiter canceled mid-wait resumes immediately with nothing while the
+    /// round is still out, and never consumes the held answer when the round
+    /// settles.
+    func testAWaiterCanceledMidWaitResumesWithNothingAndLeavesTheAnswerHeld() async {
+        let rounds = NuxProfileRounds()
+        let round = rounds.begin(for: her)
+        let ask1 = rounds.ask(for: kept())
+        let took = Took()
+        let canceledTask = Task { @MainActor in
+            let held = await rounds.take(ask1)
+            took.yet = true
+            return held
+        }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertFalse(took.yet)
+
+        canceledTask.cancel()
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertTrue(took.yet, "canceled waiter stayed blocked until round settled")
+        let canceledResult = await canceledTask.value
+        XCTAssertNil(canceledResult)
+
+        // When the round settles, the answer is still available for the next ask.
+        rounds.answered([answer()], to: asks(round))
+        let taken = await rounds.take(rounds.ask(for: kept()))
+        XCTAssertEqual(taken, NuxProfileRounds.Held(planSha256: plan, body: body, sent: nil))
     }
 }
 

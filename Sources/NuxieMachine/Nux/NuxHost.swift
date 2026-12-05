@@ -364,9 +364,9 @@ package final class NuxHost: NuxExperienceRunner {
     package func presence(here: Bool) {
         guard appHere != here else { return }
         appHere = here
-        // What her last profile request brought was for the launch or
+        // What profile requests brought or have in flight was for the launch or
         // return now over.
-        if !here { rounds.dropHeld() }
+        if !here { rounds.leave() }
         for device in devices.values { device.presence(here: here) }
     }
 
@@ -607,7 +607,7 @@ package final class NuxHost: NuxExperienceRunner {
                         return (online: self.currentlyOnline,
                                 clear: !self.records.contains { $0.presenter?.screenClaim.showing == true })
                     },
-                    profileAnswer: { [rounds] kept in await rounds.take(kept) })
+                    rounds: rounds)
                 device.onAsked = { [weak self] in self?.settle() }
                 device.onCopy = { [weak self, weak device] copy in
                     guard let self, let device else { return }
