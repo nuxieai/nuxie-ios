@@ -258,6 +258,9 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     /// presenter's.
     private let scheduled = NuxieMachineSheetSchedule()
     private var started = false
+    /// Opening its edge inside [`start(_:open:)`], before `loop` is installed:
+    /// notices handed over by the device while lending are kept for the start.
+    private var opening = false
     /// Its host ended it ([`end()`]): it moves no more.
     private var ended = false
     private let logger = Logger(subsystem: "io.nuxie.sdk", category: "NuxieMachine")
@@ -472,6 +475,8 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
             let inbox = reports
             // Made where the edge's own session is, so an opened link is
             // answered without opening anything.
+            opening = true
+            defer { opening = false }
             let opened = try open { inbox.post($0) }
             edge = opened.edge
             addressSession = opened.addresses
@@ -1070,7 +1075,7 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
 
     /// Whether a notice of where the person is reaches the session through
     /// this presenter ([`presence(here:)`]): until it has let go of its edge.
-    package var hearsPresence: Bool { !ended && (!started || loop != nil) }
+    package var hearsPresence: Bool { !ended && (!started || opening || loop != nil) }
 
     /// Whether a wake that came due may be delivered now: the record's Nux
     /// device's gate (`NuxDevice.admit`), which holds wakes while the
@@ -1105,7 +1110,7 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     /// earlier than the one before it. Returns the moment it is kept at, or
     /// none when the notice is dropped.
     private func receive(here: Bool, at moment: Int64) -> Int64? {
-        guard !started || loop != nil else { return nil }
+        guard !started || opening || loop != nil else { return nil }
         return received.receive(here: here, at: moment)
     }
 

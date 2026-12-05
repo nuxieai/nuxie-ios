@@ -2,7 +2,7 @@
 import CryptoKit
 import Foundation
 import Nuxie
-import NuxieMachine
+@testable import NuxieMachine
 import NuxieMachineTestSupport
 import UIKit
 import XCTest
@@ -366,6 +366,193 @@ final class NuxWalkTests: XCTestCase {
         XCTAssertEqual(waiting, 1, "the ask was answered before the record started")
         await server.release()
         await host.end()
+    }
+
+    /// Start a device directly over `two-starts-first` and wait until its
+    /// launch ask has settled and taken a copy, with no sleeps.
+    private func launchedDevice(_ server: FakeServer) async throws
+        -> (device: NuxDevice, plan: Data, views: Data, publication: NuxPublication, base: URL,
+            presenting: UIViewController, setHere: @MainActor (Bool) -> Void) {
+        let presenting = UIViewController()
+        window = try sceneWindow(presenting)
+        let folder = try bytesFolder("two-starts-first")
+        let base = folder.deletingLastPathComponent()
+        let publication = try XCTUnwrap(NuxFixture.publications(["two-starts-first"], under: base).first)
+        let plan = try Data(contentsOf: folder.appendingPathComponent("plan.bin"))
+        let views = try Data(contentsOf: folder.appendingPathComponent("views.bin"))
+        let kept = NuxDisk.Kept(person: her, experience: publication.experienceId, plan: publication.plan.sha256)
+        let disk = NuxDisk(directory: directory.appendingPathComponent("disk", isDirectory: true))
+        var appHere = true
+        let device = try NuxDevice(
+            kept: kept, plan: plan, views: views, viewsSHA256: publication.views.sha256,
+            transport: server, disk: disk, tracks: nil, refusal: NuxRefusal(),
+            askWait: Self.untilAnswered, appHere: { appHere }, worldNow: { (true, true) }
+        )
+        device.launch()
+        try await waitFor("the launch settles and takes a copy") {
+            let took = await server.kinds.contains(.takeCopy)
+            return took && device.asked && device.told.here == true
+        }
+        return (device, plan, views, publication, base, presenting, { appHere = $0 })
+    }
+
+    /// A presenter is never started with presence the device already knows to
+    /// be stale: after a return with asks held, lending the session hands over
+    /// `here == true` synchronously before `presenter.start` can enter its
+    /// lane, without relying on an asynchronous release task.
+    func testReturnWithAsksHeldHandsOverHereBeforePresenterStarts() async throws {
+        let server = FakeServer()
+        let launched = try await launchedDevice(server)
+        launched.setHere(false)
+        launched.device.presence(here: false)
+        try await waitUntil("the leave reaches the session") { launched.device.told.here == false }
+
+        await server.holdAsks()
+        launched.setHere(true)
+        launched.device.presence(here: true)
+        try await waitFor("coming back asks") { await server.waiting == 1 }
+
+        let presenter = NuxieMachineSheetPresenter(host: launched.presenting) { _ in }
+        let store = NuxStore(service: NoStore(), person: her, publication: launched.publication)
+        let bytes = NuxByteSource(publication: launched.publication, base: launched.base, files: files) { _ in }
+
+        await launched.device.free(for: presenter)
+        var toldAtLend: Bool?
+        var waitingAtLend: [Bool] = []
+        await presenter.start(.event("opened", values: [])) { onReport in
+            let edge = launched.device.lend(to: presenter) { session in
+                NuxieMachineEdge(session: session, store: store, bytes: bytes,
+                                 keepDisk: launched.device.keepDisk(), tracked: launched.device.tracked(),
+                                 onReport: onReport)
+            }
+            toldAtLend = launched.device.told.here
+            waitingAtLend = presenter.presencesWaiting.map(\.here)
+            return (edge, try NuxieMachineSession(plan: launched.plan, views: launched.views))
+        }
+
+        let effectiveHereAtLend = waitingAtLend.last ?? toldAtLend ?? true
+        XCTAssertTrue(
+            effectiveHereAtLend,
+            "presenter started with stale presence (told=\(String(describing: toldAtLend)), waiting=\(waitingAtLend))"
+        )
+        if case .open = presenter.status.record {} else {
+            XCTFail("record did not open with return held behind ask: \(presenter.status.record)")
+        }
+        XCTAssertNotNil(launched.presenting.presentedViewController, "record did not present")
+        let waiting = await server.waiting
+        XCTAssertEqual(waiting, 1, "the return ask should still be out")
+
+        presenter.end()
+        launched.device.recordOver(of: presenter)
+        await server.release()
+        launched.device.end()
+    }
+
+    /// Deterministic ordering proof: when the device's lane is held across
+    /// `lend` and `presenter.start` (so any asynchronous lane release cannot
+    /// run before `edge.start`), a return with asks held still opens and
+    /// presents the record instead of declining with `NUX_MACHINE_DECLINED_NOT_HERE`.
+    func testReturnWithDeviceLaneHeldStillOpensRecordInsteadOfDecliningNotHere() async throws {
+        let server = FakeServer()
+        let launched = try await launchedDevice(server)
+        launched.setHere(false)
+        launched.device.presence(here: false)
+        try await waitUntil("the leave reaches the session") { launched.device.told.here == false }
+
+        await server.holdAsks()
+        launched.setHere(true)
+        launched.device.presence(here: true)
+        try await waitFor("coming back asks") { await server.waiting == 1 }
+
+        let presenter = NuxieMachineSheetPresenter(host: launched.presenting) { _ in }
+        let store = NuxStore(service: NoStore(), person: her, publication: launched.publication)
+        let bytes = NuxByteSource(publication: launched.publication, base: launched.base, files: files) { _ in }
+
+        await launched.device.free(for: presenter)
+
+        let laneGate = Gate()
+        let holdTask = Task { await launched.device.holdingLane { await laneGate.wait() } }
+        try await waitUntil("the device lane is held") { laneGate.holding }
+
+        await presenter.start(.event("opened", values: [])) { onReport in
+            let edge = launched.device.lend(to: presenter) { session in
+                NuxieMachineEdge(session: session, store: store, bytes: bytes,
+                                 keepDisk: launched.device.keepDisk(), tracked: launched.device.tracked(),
+                                 onReport: onReport)
+            }
+            return (edge, try NuxieMachineSession(plan: launched.plan, views: launched.views))
+        }
+
+        if case .open = presenter.status.record {} else {
+            XCTFail("record declined while device lane was held: \(presenter.status.record)")
+        }
+        XCTAssertNotNil(launched.presenting.presentedViewController,
+                        "record did not present while device lane was held")
+        let waiting = await server.waiting
+        XCTAssertEqual(waiting, 1, "the return ask should still be out")
+
+        laneGate.open()
+        await holdTask.value
+        presenter.end()
+        launched.device.recordOver(of: presenter)
+        await server.release()
+        launched.device.end()
+    }
+
+    /// Even if a return with asks held arrives after `free(for:)` returns and
+    /// before `lend(to:making:)` runs while the device lane is held, `lend`
+    /// hands over the held return synchronously so `presenter.start` opens and
+    /// presents the record instead of declining with `not_here`.
+    func testReturnBetweenFreeAndLendWithDeviceLaneHeldStillOpensRecord() async throws {
+        let server = FakeServer()
+        let launched = try await launchedDevice(server)
+        launched.setHere(false)
+        launched.device.presence(here: false)
+        try await waitUntil("the leave reaches the session") { launched.device.told.here == false }
+
+        let presenter = NuxieMachineSheetPresenter(host: launched.presenting) { _ in }
+        let store = NuxStore(service: NoStore(), person: her, publication: launched.publication)
+        let bytes = NuxByteSource(publication: launched.publication, base: launched.base, files: files) { _ in }
+
+        await launched.device.free(for: presenter)
+
+        // Return arrives after `free(for:)` returned, with asks held.
+        await server.holdAsks()
+        launched.setHere(true)
+        launched.device.presence(here: true)
+        try await waitFor("coming back asks") { await server.waiting == 1 }
+
+        let laneGate = Gate()
+        let holdTask = Task { await launched.device.holdingLane { await laneGate.wait() } }
+        try await waitUntil("the device lane is held") { laneGate.holding }
+
+        var waitingAtLend: [Bool] = []
+        await presenter.start(.event("opened", values: [])) { onReport in
+            let edge = launched.device.lend(to: presenter) { session in
+                NuxieMachineEdge(session: session, store: store, bytes: bytes,
+                                 keepDisk: launched.device.keepDisk(), tracked: launched.device.tracked(),
+                                 onReport: onReport)
+            }
+            waitingAtLend = presenter.presencesWaiting.map(\.here)
+            return (edge, try NuxieMachineSession(plan: launched.plan, views: launched.views))
+        }
+
+        XCTAssertEqual(waitingAtLend.last, true,
+                       "lend did not hand over the return synchronously: waiting=\(waitingAtLend)")
+        if case .open = presenter.status.record {} else {
+            XCTFail("record declined after return between free and lend: \(presenter.status.record)")
+        }
+        XCTAssertNotNil(launched.presenting.presentedViewController,
+                        "record did not present after return between free and lend")
+        let waiting = await server.waiting
+        XCTAssertEqual(waiting, 1, "the return ask should still be out")
+
+        laneGate.open()
+        await holdTask.value
+        presenter.end()
+        launched.device.recordOver(of: presenter)
+        await server.release()
+        launched.device.end()
     }
 
     /// Leaving cuts nothing short: the launch's ask is out when she leaves.
