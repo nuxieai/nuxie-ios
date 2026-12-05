@@ -55,7 +55,7 @@ final class NuxieMachineSheetPresenterTests: XCTestCase {
             await presenter.start(plan: plan, store: store, bytes: NoFolderFiles(), event: "onboarding_completed")
         }
 
-        XCTAssertEqual(presenter.status.record, .fault("edge.no-host"))
+        try await waitUntil("the fault with no host") { presenter.status.record == .fault("edge.no-host") }
         try await waitUntil("the edge is freed") { edgeStore == nil }
         XCTAssertNil(presenter.scheduledWake)
         XCTAssertEqual(presenter.status.record, .fault("edge.no-host"))

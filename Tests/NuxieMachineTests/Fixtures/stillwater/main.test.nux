@@ -188,3 +188,62 @@ test "a paywall first opened after 18:00 has no offer tonight"
   expect state offer_live == false
   expect text "buy" == "Continue"
   expect route paywall
+
+test "a new person with no plan yet sees the paywall"
+  given pro = false
+  given headline = "calm"
+  given annual_product.id = "stillwater.pro.yearly"
+  given monthly_product.id = "stillwater.pro.monthly"
+  given offer_product.id = "stillwater.pro.yearly.offer"
+  event onboarding_completed
+  expect route none
+  customer answers plan=none
+  expect route paywall
+
+test "the paywall waits for her answers"
+  given headline = "calm"
+  given annual_product.id = "stillwater.pro.yearly"
+  given monthly_product.id = "stillwater.pro.monthly"
+  given offer_product.id = "stillwater.pro.yearly.offer"
+  event onboarding_completed
+  expect route none
+  customer answers plan="free"
+  expect route none
+  access answers false
+  expect route paywall
+
+test "someone who paid is shown nothing, though her answers come late"
+  given headline = "calm"
+  given annual_product.id = "stillwater.pro.yearly"
+  given monthly_product.id = "stillwater.pro.monthly"
+  given offer_product.id = "stillwater.pro.yearly.offer"
+  event onboarding_completed
+  expect route none
+  customer answers plan="pro"
+  access answers true
+  expect route none
+  expect ended
+
+test "the paywall waits for the store's answer"
+  given who.plan = "free"
+  given pro = false
+  given headline = "calm"
+  given offer_product.id = "stillwater.pro.yearly.offer"
+  event onboarding_completed
+  expect route none
+  product answers id="stillwater.pro.yearly" title="Yearly" price="$59.99" period="year" trial_days=none per_month=none owned=false offer=none offer_price=none offer_period=none offer_units=none offer_periods=none offer_eligible=none
+  expect route none
+  product answers id="stillwater.pro.monthly" title="Monthly" price="$9.99" period="month" trial_days=none per_month=none owned=false offer=none offer_price=none offer_period=none offer_units=none offer_periods=none offer_eligible=none
+  expect route paywall
+
+test "the start still decides when the store fails"
+  given who.plan = "free"
+  given pro = false
+  given headline = "calm"
+  given offer_product.id = "stillwater.pro.yearly.offer"
+  event onboarding_completed
+  expect route none
+  product fails "offline"
+  expect route none
+  product fails "offline"
+  expect route paywall

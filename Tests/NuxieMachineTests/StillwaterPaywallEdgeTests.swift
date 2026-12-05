@@ -393,9 +393,11 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
                 send restored = restore()
 
               action restored_purchases
-                if restored != none
-                  if restored.status == "completed"
-                    exit
+                match restored
+                  case some(restored)
+                    if restored.status == "completed"
+                      exit
+                  case none
 
               action leave
                 exit
@@ -1533,8 +1535,8 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
         let run = try Run(holdingStore: true)
         do {
             await run.edge.start(event: "onboarding_completed", now: run.now)
-            XCTAssertTrue(run.asks.take(), "the start's writes wait for the paywall's first step")
             await run.answerProducts()
+            XCTAssertTrue(run.asks.take(), "the paywall's writes wait for its first step")
             try await run.layOut()
             try await run.settle()
             let open = try await run.look("open")
@@ -1903,12 +1905,12 @@ private final class Run {
     }
 
     /// Stillwater's three `product` reads, asked of the store as the start
-    /// runs, answered before anything else happens, as the script of
-    /// nux-machine-capi's `paywall.rs` answers them after the event. A
-    /// holding store lets the three go; the next frame delivers the answers.
+    /// runs, answered and delivered before anything else happens, so `begin`
+    /// pushes the paywall with its prices in place.
     func answerProducts() async {
         for _ in 0..<3 { store.release() }
         await edge.storeAnswered()
+        await edge.frame(elapsedSeconds: StillwaterPaywallEdgeTests.tick, now: now)
     }
 
     /// Move the clock to `moment`, as a host does before delivering a wake:

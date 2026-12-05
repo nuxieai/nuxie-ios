@@ -15,7 +15,7 @@ routes nav
 event client onboarding_completed()
 
 shape Customer
-  plan: string?
+  plan: option<string>
 
 component Stillwater
   resource who: Customer = customer()
@@ -25,6 +25,7 @@ component Stillwater
   resource offer_product = product(ios="stillwater.pro.yearly.offer", android="pro:yearly-offer")
 
   state plan: enum<"annual", "monthly", "annual_offer"> = "annual"  persist
+  state asked = false
   state offer_due = false
   state ready = false
   state offer_ahead = false
@@ -47,7 +48,14 @@ component Stillwater
     once(start)
 
   action start
-    if who.plan == "free" and not pro
+    asked = true
+
+  task begin  when asked and not pending(who) and not pending(pro) and not pending(annual_product) and not pending(monthly_product) and here
+    change(decide)
+
+  action decide
+    asked = false
+    if (who.plan == none or who.plan == some("free")) and not pro
       goal("purchased", event="$purchase_completed", within=14d)
       if annual_product.owned or monthly_product.owned
         nav = push(nav, path("thanks"))
@@ -55,6 +63,8 @@ component Stillwater
         exposed("headline")
         offer_ahead = true
         nav = push(nav, path("paywall"))
+    else
+      exit
 
   action choose(picked: enum<"annual", "monthly", "annual_offer">)
     plan = picked
@@ -70,13 +80,15 @@ component Stillwater
     send bought = restore()
 
   action purchased
-    if bought != none
-      if bought.status == "completed"
-        offer_ahead = false
-        offer_live = false
-        nav = replace(nav, path("done"))
-      else if bought.status == "failed"
-        purchase_failed = true
+    match bought
+      case some(bought)
+        if bought.status == "completed"
+          offer_ahead = false
+          offer_live = false
+          nav = replace(nav, path("done"))
+        else if bought.status == "failed"
+          purchase_failed = true
+      case none
 
   action close
     offer_ahead = false

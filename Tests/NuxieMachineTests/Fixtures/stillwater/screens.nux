@@ -8,7 +8,7 @@ component Offer
     close: action
 
   view
-    column
+    column padding-top="calc(env(safe-area-inset-top) + 64)" padding-bottom="calc(env(safe-area-inset-bottom) + 34)"
       text "A year of quiet minutes, for less."
       text product.price id="price"
       button id="buy" disabled=busy press=buy
@@ -21,7 +21,7 @@ component Thanks
     close: action
 
   view
-    column
+    column padding-top="calc(env(safe-area-inset-top) + 64)" padding-bottom="calc(env(safe-area-inset-bottom) + 34)"
       text "Stillwater Pro is already yours."
       button id="close" press=close
         text "Done"

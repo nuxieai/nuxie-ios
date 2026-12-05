@@ -3,7 +3,7 @@ component Done
     close: action
 
   view
-    column
+    column padding-top="calc(env(safe-area-inset-top) + 64)" padding-bottom="calc(env(safe-area-inset-bottom) + 34)"
       text "Welcome to Stillwater Pro."
       button id="close" press=close
         text "Start listening"

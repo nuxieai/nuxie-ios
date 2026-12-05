@@ -302,7 +302,7 @@ final class JourneyPlaneProfileTests: XCTestCase {
 
     /// A well-formed answer, as ingest writes one: the Experience, the plan
     /// asked about and the `Answer` bytes in base64.
-    private func nuxAnswer(_ experience: String = "stillwater", body: String = "TlVYQwQDAAEAAAEHAAAAAAAAAAAAAAA=")
+    private func nuxAnswer(_ experience: String = "stillwater", body: String = "TlVYQwQFAAEAAAEHAAAAAAAAAAAAAAA=")
         -> [String: Any] {
         ["experienceId": experience, "planSha256": String(repeating: "ab", count: 32), "body": body]
     }
@@ -317,7 +317,7 @@ final class JourneyPlaneProfileTests: XCTestCase {
         let profile = try decode(root)
         XCTAssertEqual(profile.nuxAnswers, [
             NuxProfileAnswer(experienceId: "stillwater", planSha256: String(repeating: "ab", count: 32),
-                             body: Data(base64Encoded: "TlVYQwQDAAEAAAEHAAAAAAAAAAAAAAA=")!),
+                             body: Data(base64Encoded: "TlVYQwQFAAEAAAEHAAAAAAAAAAAAAAA=")!),
             NuxProfileAnswer(experienceId: "other", planSha256: String(repeating: "ab", count: 32),
                              body: Data([1, 2, 3])),
         ])
@@ -355,7 +355,7 @@ final class JourneyPlaneProfileTests: XCTestCase {
             let profile = try decode(root)
             XCTAssertEqual(profile.nuxAnswers.map(\.experienceId), ["first", "last"], name)
             XCTAssertEqual(profile.nuxAnswers.first?.body,
-                           Data(base64Encoded: "TlVYQwQDAAEAAAEHAAAAAAAAAAAAAAA="), name)
+                           Data(base64Encoded: "TlVYQwQFAAEAAAEHAAAAAAAAAAAAAAA="), name)
             XCTAssertEqual(try otherContent(profile), expectedOther, name)
         }
     }

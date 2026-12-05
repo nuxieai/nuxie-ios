@@ -1036,18 +1036,18 @@ private final class SwitchingTracks: NuxTrackService, @unchecked Sendable {
 /// `Fixtures/conversation/vectors.json`, with its provenance).
 private enum Vectors {
     /// `ask-holding-none`: an ask with no copy.
-    static let askHoldingNone = hex("4e55584306030000")
+    static let askHoldingNone = hex("4e55584306050000")
     /// `answer-current-has-7`: the copy, none, is current.
-    static let answerCurrent = hex("4e55584304030001000001070000000000000000000000")
+    static let answerCurrent = hex("4e55584304050001000001070000000000000000000000")
     /// `answer-not-current`: the copy is not current; she is elsewhere.
-    static let answerNotCurrent = hex("4e55584304030000010200000000000000010000000000")
+    static let answerNotCurrent = hex("4e55584304050000010200000000000000010000000000")
     /// `copy-none`: no copy for this device.
-    static let copyNone = hex("4e55584308030000")
+    static let copyNone = hex("4e55584308050000")
 
     /// The answer that the server took every item up to `number`: taken-5's
     /// header, then the number, as the form writes a `u64`.
     static func taken(_ number: UInt64) -> Data {
-        hex("4e555843030300") + withUnsafeBytes(of: number.littleEndian) { Data($0) }
+        hex("4e555843030500") + withUnsafeBytes(of: number.littleEndian) { Data($0) }
     }
 
     static func hex(_ text: String) -> Data {

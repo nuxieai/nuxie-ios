@@ -1,32 +1,32 @@
 {
-  "note": "The server's answers, as the bytes the device and the server share (nux-conversation's form, version 3). Each is pinned in the parent by nux-conversation's tests/bytes.rs at parentCommit (provenance.json), under the test named beside it; asked-waits is not pinned there and is written from that file's form (encode_asked: the header, then the tag 2).",
+  "note": "The server's answers, as the bytes the device and the server share (nux-conversation's form, version 5). Each is pinned in the parent by nux-conversation's tests/bytes.rs at parentCommit (provenance.json), under the test named beside it; asked-waits is not pinned there and is written from that file's form (encode_asked: the header, then the tag 2).",
   "taken-5": {
-    "hex": "4e5558430303000500000000000000",
+    "hex": "4e5558430305000500000000000000",
     "pinnedBy": "two_small_items_are_these_bytes",
     "holds": "ItemTaken { taken: 5 }"
   },
   "answer-current-has-7": {
-    "hex": "4e55584304030001000001070000000000000000000000",
+    "hex": "4e55584304050001000001070000000000000000000000",
     "pinnedBy": "an_answer_is_these_bytes",
     "holds": "Answer { current: true, heard: None, elsewhere: false, has: Some(7), held: none }"
   },
   "answer-not-current": {
-    "hex": "4e55584304030000010200000000000000010000000000",
+    "hex": "4e55584304050000010200000000000000010000000000",
     "pinnedBy": "an_answer_is_these_bytes",
     "holds": "Answer { current: false, heard: Some(2), elsewhere: true, has: None, held: none }"
   },
   "copy-none": {
-    "hex": "4e55584308030000",
+    "hex": "4e55584308050000",
     "pinnedBy": "what_a_device_asks_with_is_these_bytes",
     "holds": "no copy"
   },
   "ask-holding-none": {
-    "hex": "4e55584306030000",
+    "hex": "4e55584306050000",
     "pinnedBy": "what_a_device_asks_with_is_these_bytes",
     "holds": "an ask with no copy"
   },
   "asked-waits": {
-    "hex": "4e55584305030002",
+    "hex": "4e55584305050002",
     "pinnedBy": null,
     "holds": "Asked::Wait"
   }

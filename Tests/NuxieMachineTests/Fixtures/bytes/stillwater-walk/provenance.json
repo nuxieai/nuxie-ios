@@ -1,6 +1,6 @@
 {
-  "note": "Stillwater's plan and views, and the first exchange of the walk the parent's person authority keeps: the first launch's ask_if_current, with no copy, and the server's reply, her answers as a free person who is not pro. Copied byte for byte from the parent's person authority fixtures at nuxieDevCommit, the commit whose SDK pointer is this SDK's base, so the plan format and conversation version match the staged machine library. manifest.json names the plan and views; the identity fields are what a server adds when it publishes; the tests read the manifest with them as a profile's publication, the folder as the asset base.",
-  "nuxieDevCommit": "480de8e205e9b87bece25e6fe1ac1bb52002e977",
+  "note": "Copied byte for byte from the parent's person authority fixtures at nuxieDevCommit (nuxie-dev f43644c21a8, whose machine library and runtime 014ffd6 this SDK is built against), so the plan format (18) and conversation version (5) match the staged machine library. The manifest names plan.bin and views.bin with their SHA-256 and size for NuxHost's publication loader.",
+  "nuxieDevCommit": "f43644c21a8695b83090b761036d8b0f5697a231",
   "source": "the parent's apps/nuxie-person-authority/tests/fixtures",
   "identity": {
     "experienceId": "stillwater",
@@ -13,29 +13,29 @@
   "files": {
     "plan.bin": {
       "from": "stillwater-walk.plan.bin",
-      "parentBlob": "ca7d2d87c48c30fb50d3ab0dd70d5f87a293e20f",
-      "sha256": "ae94cefd81b92743402cbea089ea29cde5eccb5ac686c165fcc324130780cc18",
-      "sizeBytes": 11380,
+      "parentBlob": "c43d807a871d81651552c1289c294bb61692cc06",
+      "sha256": "63cb07d245843d6c640691b5c394304867d93c18bd6b97e5a45fef1ab9bd9f4e",
+      "sizeBytes": 12086,
       "holds": "Stillwater's plan"
     },
     "views.bin": {
       "from": "stillwater-walk.views.bin",
-      "parentBlob": "52c7e8ac5118f87e7d873ad75d149a06e450cf9c",
-      "sha256": "0b27be52d9f9fcd5112e2eb88dff6596c5c9d200406179ec1c2bc84d7565d46b",
+      "parentBlob": "b77099d1096dfa43a917daf0b2655efd63533a24",
+      "sha256": "17472261cdb749fa5d245487aca2ab9f95263709883aa23b9c15bb248dafd8db",
       "sizeBytes": 11381,
       "holds": "Stillwater's views"
     },
     "01.ask-if-current.bin": {
       "from": "stillwater-walk.01.ask-if-current.bin",
-      "parentBlob": "67d9bdb76cdad6fde8a4c15224960360d43cd648",
-      "sha256": "8568853f27ae4a6037a233d64a8d1d2799e52cae855a84e43521d1fc29bb9d2b",
+      "parentBlob": "dd194269e336ff46a812854675bef14a85b12ec7",
+      "sha256": "990233bf851c6263a5bcfbb19ca217c07d5c13b9c7fb4b907374bf94f54086e6",
       "sizeBytes": 8,
       "holds": "the first launch's ask, with no copy"
     },
     "01.ask-if-current.reply.bin": {
       "from": "stillwater-walk.01.ask-if-current.reply.bin",
-      "parentBlob": "853edbb35c3f6618d85fe850fb68cd84d385d67e",
-      "sha256": "71b0c900ebdf48d06bee4a574a2d27476571f4ec0f3550d84321c870451fe64b",
+      "parentBlob": "68ba0d1028fa5323b8191e4f182b94da0524dac6",
+      "sha256": "bb89d4a7f80a5c3ec071b3a04dcf3e80eadc90bcdf7e2e5a39f4e1961053db14",
       "sizeBytes": 40,
       "holds": "the server's answer to it"
     }

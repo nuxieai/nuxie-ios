@@ -550,17 +550,14 @@ final class NuxProfileRoundsTests: XCTestCase {
     private let otherPlan = String(repeating: "b", count: 64)
     private let copy = Vectors.askHoldingCopy
     private let askNone = Vectors.askHoldingNone
-    private let body = Data([0x4e, 0x55, 0x58, 0x43, 0x04, 0x03])
+    private let body = Data([0x4e, 0x55, 0x58, 0x43, 0x04, 0x05])
 
     func testTheRuleRowByRow() {
         let named = NuxProfileRounds.Held(planSha256: plan, body: body, sent: copy)
-        let namedV4 = NuxProfileRounds.Held(planSha256: plan, body: body, sent: Vectors.askHoldingCopyV4)
         let unnamed = NuxProfileRounds.Held(planSha256: plan, body: body, sent: nil)
         let rows: [(String, NuxProfileRounds.Held, String, Data?, Bool)] = [
             ("named, the copy's bytes unchanged", named, plan, copy, true),
             ("named nothing, and it holds no copy", unnamed, plan, askNone, true),
-            ("named, v4 copy's bytes unchanged", namedV4, plan, Vectors.askHoldingCopyV4, true),
-            ("named nothing, v4 ask holds no copy", unnamed, plan, Vectors.askHoldingNoneV4, true),
             ("2: another plan", named, otherPlan, copy, false),
             ("2: another plan, named nothing", unnamed, otherPlan, askNone, false),
             ("3: the session asks nothing", named, plan, nil, false),
@@ -568,7 +565,6 @@ final class NuxProfileRoundsTests: XCTestCase {
             ("4: named, and its bytes changed", named, plan, copy + Data([0]), false),
             ("4: named, and it holds no copy now", named, plan, askNone, false),
             ("4: named nothing, and it holds a copy", unnamed, plan, copy, false),
-            ("4: named nothing, and v4 ask holds a copy", unnamed, plan, Vectors.askHoldingCopyV4, false),
             ("4: named nothing, malformed ask fails closed", unnamed, plan, Data([1]), false),
         ]
         for (name, held, plan, asksNow, expected) in rows {
@@ -579,8 +575,6 @@ final class NuxProfileRoundsTests: XCTestCase {
     func testAskCarriesCopyReadsTheConversationForm() {
         XCTAssertEqual(NuxProfileRounds.askCarriesCopy(Vectors.askHoldingNone), false)
         XCTAssertEqual(NuxProfileRounds.askCarriesCopy(Vectors.askHoldingCopy), true)
-        XCTAssertEqual(NuxProfileRounds.askCarriesCopy(Vectors.askHoldingNoneV4), false)
-        XCTAssertEqual(NuxProfileRounds.askCarriesCopy(Vectors.askHoldingCopyV4), true)
 
         // Sliced Data with a non-zero startIndex.
         let slicedNone = (Data([0xff]) + Vectors.askHoldingNone).dropFirst(1)
@@ -591,11 +585,11 @@ final class NuxProfileRoundsTests: XCTestCase {
         // Malformed or non-ask messages fail closed with nil.
         XCTAssertNil(NuxProfileRounds.askCarriesCopy(Data()))
         XCTAssertNil(NuxProfileRounds.askCarriesCopy(Vectors.askHoldingNone.dropLast()))
-        XCTAssertNil(NuxProfileRounds.askCarriesCopy(Data([0x00, 0x55, 0x58, 0x43, 0x06, 0x03, 0x00, 0x00])))
+        XCTAssertNil(NuxProfileRounds.askCarriesCopy(Data([0x00, 0x55, 0x58, 0x43, 0x06, 0x05, 0x00, 0x00])))
         XCTAssertNil(NuxProfileRounds.askCarriesCopy(Vectors.answerCurrent))
         XCTAssertNil(NuxProfileRounds.askCarriesCopy(Vectors.askHoldingNone + Data([0x00])))
-        XCTAssertNil(NuxProfileRounds.askCarriesCopy(Data([0x4e, 0x55, 0x58, 0x43, 0x06, 0x03, 0x00, 0x01])))
-        XCTAssertNil(NuxProfileRounds.askCarriesCopy(Data([0x4e, 0x55, 0x58, 0x43, 0x06, 0x03, 0x00, 0x02])))
+        XCTAssertNil(NuxProfileRounds.askCarriesCopy(Data([0x4e, 0x55, 0x58, 0x43, 0x06, 0x05, 0x00, 0x01])))
+        XCTAssertNil(NuxProfileRounds.askCarriesCopy(Data([0x4e, 0x55, 0x58, 0x43, 0x06, 0x05, 0x00, 0x02])))
     }
 
     private func kept(_ person: UInt64 = her, _ experience: String = "e") -> NuxDisk.Kept {
@@ -967,7 +961,7 @@ final class NuxProfileRoundsTests: XCTestCase {
 
         let task1b = Task { @MainActor in await rounds.take(ask1b) }
         try? await Task.sleep(nanoseconds: 50_000_000)
-        let body2 = Data([0x4e, 0x55, 0x58, 0x43, 0x04, 0x03, 0x01])
+        let body2 = Data([0x4e, 0x55, 0x58, 0x43, 0x04, 0x05, 0x01])
         rounds.answered([
             answer("e1"),
             NuxProfileAnswer(experienceId: "e2", planSha256: plan, body: body2),
@@ -1062,25 +1056,21 @@ private struct NoTracks: NuxTrackService {
 /// `Fixtures/conversation/vectors.json`, with its provenance).
 private enum Vectors {
     /// `ask-holding-none`: an ask with no copy.
-    static let askHoldingNone = hex("4e55584306030000")
+    static let askHoldingNone = hex("4e55584306050000")
     /// `ask-holding-copy`: an ask with a copy (id 7, generation 2, entry 1;
-    /// `what_a_device_asks_with_is_these_bytes` in `nux-conversation`, v3).
-    static let askHoldingCopy = hex("4e555843060300010700000000000000020000000101000000")
-    /// `ask-holding-none` at conversation version 4.
-    static let askHoldingNoneV4 = hex("4e55584306040000")
-    /// `ask-holding-copy` at conversation version 4.
-    static let askHoldingCopyV4 = hex("4e555843060400010700000000000000020000000101000000")
+    /// `what_a_device_asks_with_is_these_bytes` in `nux-conversation`, v5).
+    static let askHoldingCopy = hex("4e555843060500010700000000000000020000000101000000")
     /// `answer-current-has-7`: the copy, none, is current.
-    static let answerCurrent = hex("4e55584304030001000001070000000000000000000000")
+    static let answerCurrent = hex("4e55584304050001000001070000000000000000000000")
     /// `answer-not-current`: the copy is not current; she is elsewhere.
-    static let answerNotCurrent = hex("4e55584304030000010200000000000000010000000000")
+    static let answerNotCurrent = hex("4e55584304050000010200000000000000010000000000")
     /// `copy-none`: no copy for this device.
-    static let copyNone = hex("4e55584308030000")
+    static let copyNone = hex("4e55584308050000")
 
     /// The answer that the server took every item up to `number`: taken-5's
     /// header, then the number, as the form writes a `u64`.
     static func taken(_ number: UInt64) -> Data {
-        hex("4e555843030300") + withUnsafeBytes(of: number.littleEndian) { Data($0) }
+        hex("4e555843030500") + withUnsafeBytes(of: number.littleEndian) { Data($0) }
     }
 
     static func hex(_ text: String) -> Data {
