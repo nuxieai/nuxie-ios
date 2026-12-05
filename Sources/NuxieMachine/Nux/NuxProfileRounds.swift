@@ -2,25 +2,37 @@
 import Foundation
 import Nuxie
 
-/// The answers her profile requests brought for this install's sessions,
-/// held in memory for the process, never on disk, beside the host's
-/// devices. One place holds the hand-in rule ([`answers(_:plan:asksNow:holdsCopy:)`]);
-/// the device applies it as its launch or return asks.
+/// The answers a person's profile requests brought for this install's sessions,
+/// held in memory for the process, never on disk, beside the host's devices.
+/// One place holds the hand-in rule ([`answers(_:plan:asksNow:holdsCopy:)`])
+/// and the round rule below; the host and devices call it.
 ///
-/// A request is a round: it begins just before the profile request leaves
-/// ([`begin(for:)`]) and settles with the answers its reply carried, or
-/// none ([`answered(_:to:)`]). While a round of hers is out, the ask of
-/// each of her sessions that launches or comes back waits for it
-/// ([`take(_:)`]), and takes the answer held for its Experience and plan,
-/// once. An answer is held:
+/// The round rule:
 ///
-/// - only from a round still out, for the person it asked for, and newer
-///   than any round of hers that settled before it;
-/// - until a session takes it, a newer round of hers begins, she leaves the
-///   app, someone else is on the device, or her profiles are cleared.
-///
-/// So an answer is for the launch or return it came with: a session that
-/// asked the server before its round began never takes it later.
+/// 1. At most one live round per person. Each person has at most one live
+///    round: the newest begun ([`begin(for:)`]) and neither settled nor
+///    retired. A live round is retired the moment a newer round for the same
+///    person begins, they leave the app ([`leave()`]), another person is on
+///    the device ([`keepOnly(_:)`]), or profiles are cleared or the host ends
+///    ([`dropAll()`]). A retired round's settlement holds nothing and wakes
+///    nobody.
+/// 2. Only the live round holds answers, replacing prior ones. When a
+///    person's live round settles ([`answered(_:to:)`]), it is no longer live
+///    and its answers replace everything previously held for that person (an
+///    empty settlement leaves nothing held for them). Everything held for a
+///    person also goes on the same four events that retire a live round.
+/// 3. Asks wait only on their person's live round. An ask waits
+///    ([`take(_:)`]) only while its person has a live round and the ask is
+///    still the newest uncanceled ask for its session. When that live round
+///    settles or is retired (unless replaced by a newer live round for the
+///    same person), or when the ask is superseded or canceled, the waiter
+///    resumes immediately.
+/// 4. Each held answer belongs to the newest ask of its session. Starting an
+///    ask ([`ask(for:)`]) immediately supersedes and releases every earlier
+///    waiting ask for that session, and leaving, switching people, or
+///    clearing retires earlier asks too. Only the newest uncanceled ask for
+///    a session may take its held answer, at most once; a superseded or
+///    canceled ask takes nothing and leaves the held answer untouched.
 @MainActor
 package final class NuxProfileRounds {
     /// One answer held for a session: the plan it is for, its `Answer`
@@ -38,20 +50,35 @@ package final class NuxProfileRounds {
         }
     }
 
-    private var made: UInt64 = 0
-    /// The rounds out, and whose profile each asks for.
-    private var out: [UInt64: UInt64] = [:]
-    /// The newest round of each person that has settled.
-    private var newest: [UInt64: UInt64] = [:]
+    /// One ask of a session, numbered across the rounds so a newer ask
+    /// (including one on a renewed device for the same session) supersedes
+    /// every earlier ask for that session.
+    package struct Ask: Equatable, Sendable {
+        package let kept: NuxDisk.Kept
+        fileprivate let id: UInt64
+    }
+
+    private struct Waiter {
+        let kept: NuxDisk.Kept
+        let ask: UInt64
+        let go: CheckedContinuation<Void, Never>
+    }
+
+    private var madeRounds: UInt64 = 0
+    private var madeAsks: UInt64 = 0
+    /// Each person's single live round, if one is out.
+    private var live: [UInt64: UInt64] = [:]
     private var held: [NuxDisk.Kept: Held] = [:]
-    /// The asks waiting for a round of their person to settle.
-    private var waiting: [Int: (person: UInt64, go: CheckedContinuation<Void, Never>)] = [:]
+    /// The newest active ask id for each session.
+    private var newestAsk: [NuxDisk.Kept: UInt64] = [:]
+    /// The asks waiting for their person's live round to settle.
+    private var waiting: [Int: Waiter] = [:]
     private var waiters = 0
 
     package init() {}
 
     /// The hand-in rule, beyond what the round holds already (the answer
-    /// came from the network, in this process, for her): `held` answers the
+    /// came from the network, in this process, for them): `held` answers the
     /// ask a session over `plan` would post now when it is for that plan,
     /// the session asks (`asksNow`, its `ask_if_current`, is not none), and
     /// either the request named this session's copy and the bytes are still
@@ -64,27 +91,27 @@ package final class NuxProfileRounds {
         return try !holdsCopy()
     }
 
-    /// A request for `person`'s profile is about to leave: its round is out
-    /// from now, and what was held for her goes, since its answers are
-    /// newer.
+    /// A request for `person`'s profile is about to leave: its round becomes
+    /// their sole live round, retiring any earlier live round of theirs, and
+    /// what was held for them goes. Waiters for `person` keep waiting for
+    /// this new live round.
     package func begin(for person: UInt64) -> UInt64 {
-        made += 1
-        out[made] = person
+        madeRounds += 1
+        live[person] = madeRounds
         held = held.filter { $0.key.person != person }
-        return made
+        return madeRounds
     }
 
     /// The round `asks` settled with `answers`: none when the request
-    /// failed, its reply carried none, or it was not heard from the network
-    /// in this process. A round no longer out, or older than one of hers
-    /// that settled already, holds nothing. An answer for an Experience
-    /// whose copy the request named on another plan is not the answer to
-    /// that copy's ask, and is not held.
+    /// failed, returned 304, carried none, or was not heard from the network
+    /// in this process. Only the person's live round settles: a retired round
+    /// holds nothing and wakes nobody. What it holds replaces everything
+    /// previously held for that person. An answer for an Experience whose
+    /// copy the request named on another plan is not held.
     package func answered(_ answers: [NuxProfileAnswer], to asks: NuxProfileAsks) {
-        guard out.removeValue(forKey: asks.round) == asks.person else { return }
-        defer { wake(asks.person) }
-        guard asks.round > newest[asks.person, default: 0] else { return }
-        newest[asks.person] = asks.round
+        guard live[asks.person] == asks.round else { return }
+        live.removeValue(forKey: asks.person)
+        held = held.filter { $0.key.person != asks.person }
         var named: [String: NuxProfileCopy] = [:]
         for copy in asks.copies where named[copy.experienceId] == nil { named[copy.experienceId] = copy }
         for answer in answers {
@@ -93,54 +120,74 @@ package final class NuxProfileRounds {
             held[NuxDisk.Kept(person: asks.person, experience: answer.experienceId, plan: answer.planSha256)] =
                 Held(planSha256: answer.planSha256, body: answer.body, sent: copy?.body)
         }
+        wake { $0.kept.person == asks.person }
     }
 
-    /// The answer held for the session `kept`, taken, so it is never handed
-    /// twice: once no round of hers is out. None when nothing is held for
-    /// it. A task cancelled while it waits takes nothing.
-    package func take(_ kept: NuxDisk.Kept) async -> Held? {
-        while out.values.contains(kept.person) {
-            guard !Task.isCancelled else { return nil }
+    /// Begin a new ask for `kept`, superseding and releasing any earlier
+    /// waiting ask for that session.
+    package func ask(for kept: NuxDisk.Kept) -> Ask {
+        madeAsks += 1
+        let id = madeAsks
+        newestAsk[kept] = id
+        wake { $0.kept == kept && $0.ask != id }
+        return Ask(kept: kept, id: id)
+    }
+
+    /// The answer held for `ask`'s session, taken once, after its person's
+    /// live round settles. None when nothing is held, or when `ask` is
+    /// superseded, retired, or canceled; in those cases any held answer is
+    /// left untouched.
+    package func take(_ ask: Ask) async -> Held? {
+        while live[ask.kept.person] != nil, newestAsk[ask.kept] == ask.id, !Task.isCancelled {
             waiters += 1
             let id = waiters
             await withTaskCancellationHandler {
-                await withCheckedContinuation { go in waiting[id] = (kept.person, go) }
+                await withCheckedContinuation { go in
+                    if Task.isCancelled || live[ask.kept.person] == nil || newestAsk[ask.kept] != ask.id {
+                        go.resume()
+                        return
+                    }
+                    waiting[id] = Waiter(kept: ask.kept, ask: ask.id, go: go)
+                }
             } onCancel: {
                 Task { @MainActor [weak self] in self?.resume(id) }
             }
         }
-        guard !Task.isCancelled else { return nil }
-        return held.removeValue(forKey: kept)
+        guard !Task.isCancelled, newestAsk[ask.kept] == ask.id else { return nil }
+        return held.removeValue(forKey: ask.kept)
     }
 
-    /// She left the app: what is held was for the launch or return that is
-    /// over.
-    package func dropHeld() {
-        held = [:]
+    /// The person left the app: every live round is retired, held answers and
+    /// active asks go, and every waiting ask resumes with nothing.
+    package func leave() {
+        clearAll()
     }
 
-    /// `person` is on the device: every round and answer of anyone else
-    /// goes, and whatever waited for one goes on.
+    /// `person` is on the device: every live round, held answer, and active
+    /// ask of anyone else goes, and whatever waited for one resumes.
     package func keepOnly(_ person: UInt64) {
-        out = out.filter { $0.value == person }
+        live = live.filter { $0.key == person }
         held = held.filter { $0.key.person == person }
-        newest = newest.filter { $0.key == person }
-        for (id, waiter) in waiting where waiter.person != person { resume(id) }
+        newestAsk = newestAsk.filter { $0.key.person == person }
+        wake { $0.kept.person != person }
     }
 
-    /// Her profiles were cleared, or the host ends: every round and answer
-    /// goes, and whatever waited goes on.
+    /// Profiles were cleared, or the host ends: every live round, held
+    /// answer, and active ask goes, and whatever waited resumes.
     package func dropAll() {
-        out = [:]
-        held = [:]
-        newest = [:]
-        for id in waiting.keys { resume(id) }
+        clearAll()
     }
 
-    /// Each ask of `person` waiting goes on, once none of her rounds is out.
-    private func wake(_ person: UInt64) {
-        guard !out.values.contains(person) else { return }
-        for (id, waiter) in waiting where waiter.person == person { resume(id) }
+    private func clearAll() {
+        live = [:]
+        held = [:]
+        newestAsk = [:]
+        wake { _ in true }
+    }
+
+    private func wake(_ matching: (Waiter) -> Bool) {
+        let ids = waiting.compactMap { id, waiter in matching(waiter) ? id : nil }
+        for id in ids { resume(id) }
     }
 
     private func resume(_ id: Int) {

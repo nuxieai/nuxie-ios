@@ -115,9 +115,9 @@ final class NuxDevice {
     private let worldNow: @MainActor () -> (online: Bool, clear: Bool)
     /// How long a record waits for the launch's ask before it runs anyway.
     private let askWait: TimeInterval
-    /// The answer her profile request brought for this session, taken once
-    /// her round settles ([`NuxProfileRounds.take(_:)`]).
-    private let profileAnswer: @MainActor (NuxDisk.Kept) async -> NuxProfileRounds.Held?
+    /// The host's profile rounds, whose round rule decides which ask may wait
+    /// on and take a held profile answer.
+    private let rounds: NuxProfileRounds?
     private let logger = Logger(subsystem: "io.nuxie.sdk", category: "NuxDevice")
 
     /// Hears the copy the server gave a device that held none: the host
@@ -217,13 +217,13 @@ final class NuxDevice {
     /// only once what it is kept for is said beside it, and the tracks its
     /// session lists go to `tracks` after each write. `refusal` is the
     /// person's, shared with her other devices. The launch's ask, and
-    /// coming back's, take the answer `profileAnswer` holds for `kept`
+    /// coming back's, take the answer `rounds` holds for `kept`
     /// first: none by default.
     init(kept: NuxDisk.Kept, plan: Data, views: Data, viewsSHA256: String, transport: any NuxTransport,
          disk: NuxDisk, tracks: NuxTracks?, refusal: NuxRefusal, askWait: TimeInterval,
          appHere: @escaping @MainActor () -> Bool,
          worldNow: @escaping @MainActor () -> (online: Bool, clear: Bool),
-         profileAnswer: @escaping @MainActor (NuxDisk.Kept) async -> NuxProfileRounds.Held? = { _ in nil }) throws {
+         rounds: NuxProfileRounds? = nil) throws {
         self.kept = kept
         self.viewsSHA256 = viewsSHA256
         self.plan = plan
@@ -236,7 +236,7 @@ final class NuxDevice {
         self.askWait = askWait
         self.appHere = appHere
         self.worldNow = worldNow
-        self.profileAnswer = profileAnswer
+        self.rounds = rounds
         session = try Self.opened(kept: kept, plan: plan, views: views, disk: disk, world: worldNow(),
                                   logger: logger)
     }
@@ -274,8 +274,9 @@ final class NuxDevice {
         // when. The copy is asking already, so the gate holds it until the
         // ask settles, and the settle tells it.
         receive(here: appHere())
+        let claimed = claimAsk()
         walk { device in
-            guard await device.ask(fromProfile: true) else { return }
+            guard await device.ask(claimed, fromProfile: true) else { return }
             await device.serverPart()
         }
     }
@@ -299,8 +300,9 @@ final class NuxDevice {
         }
         if here {
             holdFinish()
+            let claimed = claimAsk()
             walk { device in
-                guard await device.ask(fromProfile: true) else { return }
+                guard await device.ask(claimed, fromProfile: true) else { return }
                 await device.serverPart()
             }
         } else {
@@ -323,7 +325,7 @@ final class NuxDevice {
         guard !ended else { return }
         walk { device in
             if device.owesAsk {
-                guard !device.askUnderWay, await device.ask(fromProfile: false) else { return }
+                guard !device.askUnderWay, await device.ask(device.claimAsk(), fromProfile: false) else { return }
             }
             await device.serverPart()
         }
@@ -530,12 +532,27 @@ final class NuxDevice {
     /// request has settled, and hand it in when the hand-in rule lets them
     /// ([`handIn(_:ticket:)`]): then nothing is posted. Otherwise they post
     /// the ask, as a reconnect's does.
-    private func ask(fromProfile: Bool) async -> Bool {
+    private struct ClaimedAsk: Sendable {
+        let ticket: Int
+        let round: NuxProfileRounds.Ask?
+    }
+
+    /// Claim the next ask ticket, cancel any earlier ask request in flight,
+    /// and register a new ask in `rounds` so any earlier waiting profile ask
+    /// for this session is superseded immediately.
+    private func claimAsk() -> ClaimedAsk {
         askTicket += 1
         let ticket = askTicket
         askOut?()
         askOut = nil
         askUnderWay = true
+        let round = rounds?.ask(for: kept)
+        return ClaimedAsk(ticket: ticket, round: round)
+    }
+
+    private func ask(_ claimed: ClaimedAsk, fromProfile: Bool) async -> Bool {
+        let ticket = claimed.ticket
+        guard askTicket == ticket else { return false }
         defer { if askTicket == ticket { askUnderWay = false } }
         beginAsking()
         guard !refused else {
@@ -545,17 +562,20 @@ final class NuxDevice {
         // Owed until an answer is handed in: an ask that fails, or is not
         // answered, is asked again at the next reconnect.
         owesAsk = true
-        if fromProfile, let held = await profileAnswer(kept) {
-            guard askTicket == ticket else { return false }
-            if await handIn(held, ticket: ticket) {
+        if fromProfile, let roundAsk = claimed.round, let rounds {
+            let held = await rounds.take(roundAsk)
+            guard askTicket == ticket, !ended else { return false }
+            if let held {
+                if await handIn(held, ticket: ticket) {
+                    guard askTicket == ticket else { return false }
+                    owesAsk = false
+                    await letGoIfDone()
+                    askSettled()
+                    return true
+                }
                 guard askTicket == ticket else { return false }
-                owesAsk = false
-                await letGoIfDone()
-                askSettled()
-                return true
+                logger.info("nux.ask \(self.kept.experience, privacy: .public): the profile's answer is not for this ask; asked")
             }
-            guard askTicket == ticket else { return false }
-            logger.info("nux.ask \(self.kept.experience, privacy: .public): the profile's answer is not for this ask; asked")
         }
         do {
             guard let bytes = try await call(again: true, { session in (try session.askIfCurrent(), []) }) else {
