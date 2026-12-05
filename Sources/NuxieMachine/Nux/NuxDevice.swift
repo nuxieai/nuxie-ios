@@ -359,12 +359,12 @@ final class NuxDevice {
         }
     }
 
-    /// Wait until no edge holds the session, then tell it what is true now,
-    /// so a record that `presenter` runs may open on it and run on what the
-    /// phone knows. From then on, until the session is lent, where she is
-    /// is told to the session here and to `presenter` too, which keeps it
-    /// and tells it again before its start: it starts knowing what the
-    /// session was told, however late she leaves or comes back.
+    /// Wait until no edge holds the session, then settle the copy's gate and
+    /// tell the session what is true now, so a record that `presenter` runs
+    /// never starts with presence the device already knows to be stale. Any
+    /// notice received after this and before [`lend(to:making:)`] is handed
+    /// directly to `presenter` in [`lend(to:making:)`] before its start can
+    /// run.
     func free(for presenter: NuxieMachineSheetPresenter) async {
         while let handingBack {
             await handingBack.value
@@ -372,14 +372,22 @@ final class NuxDevice {
         }
         guard !ended else { return }
         self.presenter = presenter
-        if session.told.here == false { await presenter.presence(here: false) }
-        await reconcile(.received)
+        await reconcile(.lending)
+        guard !ended, self.presenter === presenter else { return }
+        if session.told.here == false, presenter.presencesWaiting.last?.here != false {
+            _ = presenter.receivePresence(here: false)
+        }
     }
 
     /// Lend the session to the edge `making` makes of it, the edge of the
     /// record `presenter` runs, until the record is over
     /// ([`recordOver(of:)`]). Called once [`free(for:)`] has returned,
     /// between entries: every entry from now runs on that edge.
+    ///
+    /// A presenter is never started with presence the device already knows to
+    /// be stale: what the device holds for it is handed over before its start
+    /// can run, in one ordered step, instead of queued asynchronously behind
+    /// the device's lane.
     func lend(to presenter: NuxieMachineSheetPresenter,
               making: (NuxieMachineSession) -> NuxieMachineEdge) -> NuxieMachineEdge {
         let edge = making(session)
@@ -389,12 +397,11 @@ final class NuxDevice {
         // A record lent the session now runs on a copy begun since any ask
         // still out was made: that ask's answer is bound to the copy it
         // asked about and never reaches this one ([`ask()`]), and no copy
-        // let go is held. The gate holds nothing for it, and lets through
-        // what it held.
-        if standing != .settled {
-            standing = .settled
-            release()
-        }
+        // let go is held. Settle the gate and hand every held notice directly
+        // to `presenter` now so `tellPresences` applies them in order before
+        // `edge.start` runs.
+        settleGateForStart()
+        _ = hand(takeNotices(), to: presenter)
         return edge
     }
 
@@ -482,6 +489,12 @@ final class NuxDevice {
         } catch {
             fail(error, doing: "a fault")
         }
+    }
+
+    /// Run `body` holding the device's lane, so entries queued after it wait
+    /// until `body` returns: for tests.
+    func holdingLane(_ body: @escaping @Sendable @MainActor () async -> Void) async {
+        try? await lane { _ in await body() }
     }
 
     // MARK: Walks
@@ -715,6 +728,16 @@ final class NuxDevice {
     private func release() {
         guard !ended else { return }
         _ = queued { device in await device.reconciled(.released) }
+    }
+
+    /// Settle the copy's gate for a record starting on this device without
+    /// canceling a launch ask's wait timer if the launch has not settled yet.
+    private func settleGateForStart() {
+        if standing != .settled { standing = .settled }
+        if asked {
+            waited?.cancel()
+            waited = nil
+        }
     }
 
     /// Say everything the device has still to say, after `reached` when it
@@ -1020,14 +1043,14 @@ final class NuxDevice {
     }
 
     /// What [`reconcile(_:)`] tells the session: the notices of where she
-    /// is that the gate lets through ([`takeNotices()`]), as she leaves and
-    /// before a record opens (`received`); the same once an ask settles,
-    /// and the record's presenter runs a delivery for the wakes it held
-    /// (`released`); the same as the session comes back, with her clock too
-    /// (`handedBack`). `world` tells only the connection and whether the
-    /// screen is clear.
+    /// is that the gate lets through ([`takeNotices()`]), as she leaves
+    /// (`received`); the same once an ask settles, and the record's presenter
+    /// runs a delivery for the wakes it held (`released`); settling the gate
+    /// and telling every waiting notice before a record opens (`lending`);
+    /// the same as the session comes back, with her clock too (`handedBack`).
+    /// `world` tells only the connection and whether the screen is clear.
     private enum Telling {
-        case received, released, handedBack, world
+        case received, released, lending, handedBack, world
     }
 
     /// Where the copy the session holds stands with the server, for the
@@ -1177,6 +1200,7 @@ final class NuxDevice {
     /// ([`free(for:)`]).
     private func reconciled(_ telling: Telling) async {
         guard !ended else { return }
+        if telling == .lending { settleGateForStart() }
         if edge != nil, let presenter, presenter.hearsPresence {
             guard standing != .letGo else { return }
             let presences = telling == .world ? [] : takeNotices()
