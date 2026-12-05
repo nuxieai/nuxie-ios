@@ -72,6 +72,8 @@ final class MachinePlaceTests: XCTestCase {
         let edge = try Self.edge()
         var now = Self.nine
         await edge.start(event: "onboarding_completed", now: now)
+        await edge.storeAnswered()
+        await edge.frame(elapsedSeconds: StillwaterPaywallEdgeTests.tick, now: now)
         let shown = try await Self.top(edge)
         await edge.place(Self.upright, for: shown, now: now)
         try await Self.layOut(edge)
@@ -120,6 +122,8 @@ final class MachinePlaceTests: XCTestCase {
         var now = Self.nine
         await edge.environment(NuxieMachineEnvironment(dark: true, textSize: 17), now: now)
         await edge.start(event: "onboarding_completed", now: now)
+        await edge.storeAnswered()
+        await edge.frame(elapsedSeconds: StillwaterPaywallEdgeTests.tick, now: now)
         let shown = try await Self.top(edge)
         await edge.place(Self.upright, for: shown, now: now)
         try await Self.layOut(edge)
@@ -145,6 +149,8 @@ final class MachinePlaceTests: XCTestCase {
         let edge = try Self.edge()
         var now = Self.nine
         await edge.start(event: "onboarding_completed", now: now)
+        await edge.storeAnswered()
+        await edge.frame(elapsedSeconds: StillwaterPaywallEdgeTests.tick, now: now)
         let shown = try await Self.top(edge)
         await edge.place(Self.upright, for: shown, now: now)
         now += 1000
@@ -276,6 +282,8 @@ final class MachinePlaceTests: XCTestCase {
     private static func firstFrame(told: NuxieMachineScreenPlace?) async throws -> Look {
         let edge = try edge()
         await edge.start(event: "onboarding_completed", now: nine)
+        await edge.storeAnswered()
+        await edge.frame(elapsedSeconds: StillwaterPaywallEdgeTests.tick, now: nine)
         if let told {
             let shown = try await top(edge)
             await edge.place(told, for: shown, now: nine)

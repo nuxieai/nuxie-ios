@@ -40,7 +40,7 @@ final class NuxTransportTests: XCTestCase {
     /// request's bytes go as base64.
     func testTheBodyIsTheOneIngestDocuments() async throws {
         let sent = expectation(description: "POST /nux")
-        let bytes = Data([0x4e, 0x55, 0x58, 0x43, 0x06, 0x03, 0x00, 0x00])
+        let bytes = Data([0x4e, 0x55, 0x58, 0x43, 0x06, 0x05, 0x00, 0x00])
         StubURLProtocol.register(matcher: RequestMatchers.post("/nux"), handler: { request in
             let body = try XCTUnwrap(request.httpBody)
             let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
@@ -57,7 +57,7 @@ final class NuxTransportTests: XCTestCase {
             XCTAssertEqual(json["open"] as? Bool, true)
             XCTAssertEqual((json["body"] as? String).flatMap { Data(base64Encoded: $0) }, bytes)
             sent.fulfill()
-            return Self.reply(request, 200, #"{"body":"TlVYQwQDAAEAAAEHAAAAAAAAAAAAAAA="}"#)
+            return Self.reply(request, 200, #"{"body":"TlVYQwQFAAEAAAEHAAAAAAAAAAAAAAA="}"#)
         })
         let identity = MockIdentityService()
         let person = try XCTUnwrap(identity.distinctIdAndPerson().person)
@@ -67,7 +67,7 @@ final class NuxTransportTests: XCTestCase {
                                                     planSha256: String(repeating: "ab", count: 32),
                                                     open: true, body: bytes), for: person)
         await fulfillment(of: [sent], timeout: 2)
-        XCTAssertEqual(reply, .answer(Data(base64Encoded: "TlVYQwQDAAEAAAEHAAAAAAAAAAAAAAA=")!))
+        XCTAssertEqual(reply, .answer(Data(base64Encoded: "TlVYQwQFAAEAAAEHAAAAAAAAAAAAAAA=")!))
     }
 
     /// Each kind is spelled as ingest's `kind` reads it.

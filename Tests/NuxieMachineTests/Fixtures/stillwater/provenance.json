@@ -1,44 +1,42 @@
 {
-  "note": "Stillwater for the Nux machine suite and the runtime host app: the paywall and its record, drawn from its .nux source alone. The six .nux files are copied from the stillwater fixture folder of the parent's .nux compiler crate, each named here by its git blob id at parentCommit. The plan is the five program files; main.test.nux holds the folder's tests and is copied for provenance only, never handed to the session or compiled on the device. The plan's views are compiled on the device; nothing else is published. paywall.nux and plan-card.nux write their look values in quotes, as the compiler takes them since UNIV-7611: each is byte for byte its copy at the parentCommit its entry names (b311e7ad099, where the parent quoted the look values of every .nux file), and the .nux compiler at 480de8e205e makes exactly these edits to the earlier copies. The other four files are as at the folder's parentCommit; that commit's and the later one's copies of done.nux and screens.nux are the same.",
+  "note": "Stillwater for the Nux machine suite and the runtime host app: the paywall and its record, drawn from its .nux source alone. The six .nux files are copied byte for byte from the stillwater fixture folder of the parent's .nux compiler crate at parentCommit, each named here by its git blob id. The plan is the five program files; main.test.nux holds the folder's tests and is copied for provenance only, never handed to the session or compiled on the device. The plan's views are compiled on the device; nothing else is published.",
   "plan": {
     "root": "main",
     "app": "app",
     "experience": "stillwater",
     "version": 1
   },
-  "parentCommit": "13c7af056241186fde247d49b969f9bdda3954a5",
+  "parentCommit": "f43644c21a8695b83090b761036d8b0f5697a231",
   "files": {
     "done.nux": {
-      "sha256": "c230d3dc279f84e71cf47e064a418d8655542c00f50f0e1da9ed720c7b35d17a",
-      "sizeBytes": 167,
-      "parentBlob": "92ed4db27ec2043ca7c22afa46aa9113f5b95c7e"
+      "sha256": "d6ceb7869b9e26abeb73f55c8c8232f1c5da5ed8c157c004b219bae74b988240",
+      "sizeBytes": 273,
+      "parentBlob": "76603e14d7797ce5afc2add3e77013b364cbaea9"
     },
     "main.nux": {
-      "sha256": "b444d8ec1c212c7d237be655540e3507b6825d6bbafc4d2b86a711487a14028a",
-      "sizeBytes": 4316,
-      "parentBlob": "4ce281b04cccff9333dec5f5b999afe02270e15f"
+      "sha256": "0d195d19dcddea4eb2fe192b25fd41150448211e663533dd09f4f148a94bfa89",
+      "sizeBytes": 4653,
+      "parentBlob": "3cbf4e010f875991ceb1d6319ee4916315825cfa"
     },
     "main.test.nux": {
-      "sha256": "fe3a816565ab1bd59eb1555e1ac63328dd5f6c28e536f613c8f0df48b4b0a515",
-      "sizeBytes": 5866,
-      "parentBlob": "be72a528d91eb9881950af270f07dae8de12889c"
+      "sha256": "a92bb41f71652eb8baf4ae1c0081bad42cc66d33e54b2694a2c12e96aaa75ab0",
+      "sizeBytes": 8071,
+      "parentBlob": "d302d4343a1655af4cfb4d3bb92197e5f0f1e23c"
     },
     "paywall.nux": {
       "sha256": "a8bc5e537011618c7bc66e3ab268fa43f5350527517641f612ef7fa05fdd6de8",
       "sizeBytes": 3777,
-      "parentBlob": "2fe4dc799dadb492d477e0a2f9a9fd170ba9d68e",
-      "parentCommit": "b311e7ad0996005226ce20a2964ab958cfb6dc62"
+      "parentBlob": "2fe4dc799dadb492d477e0a2f9a9fd170ba9d68e"
     },
     "plan-card.nux": {
       "sha256": "80544029b69942551809d79512bb26f4fd0f0ddf3e6f210ca519150df1a89b75",
       "sizeBytes": 817,
-      "parentBlob": "6024a49a626e76d8065589a0ce826ab6e3c2adc9",
-      "parentCommit": "b311e7ad0996005226ce20a2964ab958cfb6dc62"
+      "parentBlob": "6024a49a626e76d8065589a0ce826ab6e3c2adc9"
     },
     "screens.nux": {
-      "sha256": "5fa52140886709dcef3b239cf5cffa6bf323629090069e81e6c1d6ee2205136c",
-      "sizeBytes": 535,
-      "parentBlob": "1b0bd772f5a0366a74a1b0e814c05e2757a2799d"
+      "sha256": "0d5aa7bbda0f50a7f92ba313b1138686a63f879bcc7f8029be6427924cde9a80",
+      "sizeBytes": 747,
+      "parentBlob": "429e66e482e6b57b4f90b3b7e4480a50ba95e854"
     }
   },
   "palette": {

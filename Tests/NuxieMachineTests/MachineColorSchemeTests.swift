@@ -55,6 +55,8 @@ final class MachineColorSchemeTests: XCTestCase {
                                "before the start the session keeps the environment and leaves no rows")
             }
             await edge.start(event: "onboarding_completed", now: Self.nine)
+            await edge.storeAnswered()
+            await edge.frame(elapsedSeconds: StillwaterPaywallEdgeTests.tick, now: Self.nine)
             try await Self.layOut(edge)
             await edge.frame(elapsedSeconds: StillwaterPaywallEdgeTests.tick, now: Self.nine)
             let first = try await Self.look(edge, "first-frame-told-\(told.map { "\($0)" } ?? "nothing")")
@@ -74,6 +76,8 @@ final class MachineColorSchemeTests: XCTestCase {
         var now = Self.nine
         await edge.environment(NuxieMachineEnvironment(dark: false, textSize: 17), now: now)
         await edge.start(event: "onboarding_completed", now: now)
+        await edge.storeAnswered()
+        await edge.frame(elapsedSeconds: StillwaterPaywallEdgeTests.tick, now: now)
         try await Self.layOut(edge)
         try await Self.settle(edge, now: now)
         let light = try await Self.look(edge, "open-light")
@@ -311,6 +315,8 @@ final class MachineColorSchemeTests: XCTestCase {
                                             bytes: NoFolderFiles(), onReport: { _ in })
             await edge.environment(NuxieMachineEnvironment(dark: false, textSize: points), now: Self.nine)
             await edge.start(event: "onboarding_completed", now: Self.nine)
+            await edge.storeAnswered()
+            await edge.frame(elapsedSeconds: StillwaterPaywallEdgeTests.tick, now: Self.nine)
             try await Self.layOut(edge)
             await edge.frame(elapsedSeconds: StillwaterPaywallEdgeTests.tick, now: Self.nine)
             let first = try await Self.look(edge, "text-size-first-frame-\(Int(points))")
@@ -334,6 +340,8 @@ final class MachineColorSchemeTests: XCTestCase {
         var now = Self.nine
         await edge.environment(NuxieMachineEnvironment(dark: false, textSize: 17), now: now)
         await edge.start(event: "onboarding_completed", now: now)
+        await edge.storeAnswered()
+        await edge.frame(elapsedSeconds: StillwaterPaywallEdgeTests.tick, now: now)
         try await Self.layOut(edge)
         try await Self.settle(edge, now: now)
         let at17 = try await Self.look(edge, "text-size-open-17")

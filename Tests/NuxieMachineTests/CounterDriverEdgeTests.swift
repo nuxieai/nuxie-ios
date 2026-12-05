@@ -421,11 +421,13 @@ final class Counter {
             send bought = purchase(annual_product)
 
           action purchased
-            if bought != none
-              if bought.status == "completed"
-                exit
-              else if bought.status == "failed"
-                purchase_failed = true
+            match bought
+              case some(bought)
+                if bought.status == "completed"
+                  exit
+                else if bought.status == "failed"
+                  purchase_failed = true
+              case none
 
           action close
             exit
@@ -555,13 +557,15 @@ final class Counter {
             send bought = purchase(annual_product)
 
           action purchased
-            if bought != none
-              if bought.status == "completed"
-                exit
-              else if bought.status == "failed"
-                purchase_failed = true
-                line = "The purchase did not go through."
-        \(presentsFirst ? "" : "        nav = push(nav, path(\"clock\"))\n")
+            match bought
+              case some(bought)
+                if bought.status == "completed"
+                  exit
+                else if bought.status == "failed"
+                  purchase_failed = true
+                  line = "The purchase did not go through."
+        \(presentsFirst ? "" : "          nav = push(nav, path(\"clock\"))\n")
+              case none
           action close
             exit
 

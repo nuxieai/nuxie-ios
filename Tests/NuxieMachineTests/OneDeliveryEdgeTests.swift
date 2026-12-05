@@ -81,6 +81,8 @@ final class OneDeliveryEdgeTests: XCTestCase {
     func testASecondStartOnAOnceStartIsQuietAndLeavesTheOpenRecordAsItWas() async throws {
         let run = try OneDelivery(compiled: Fixture.load())
         await run.edge.start(event: "onboarding_completed", now: run.now)
+        await run.edge.storeAnswered()
+        await run.edge.frame(elapsedSeconds: StillwaterPaywallEdgeTests.tick, now: run.now)
         let stack = await run.edge.stack
         XCTAssertEqual(stack.map(\.route), ["paywall"], "the first start presents the paywall")
         let firstScreen = await run.edge.screen()

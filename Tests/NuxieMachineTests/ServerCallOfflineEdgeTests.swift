@@ -142,9 +142,15 @@ final class ServerCallOfflineEdgeTests: XCTestCase {
                 change(say_why)
 
               action say_why
-                cut_off = failure(booked)?.code == "offline"
-                reason = failure(booked)?.reason ?? ""
-                message = failure(booked)?.message ?? ""
+                match failure(booked)
+                  case some(problem)
+                    cut_off = problem.code == "offline"
+                    reason = problem.reason
+                    message = problem.message
+                  case none
+                    cut_off = false
+                    reason = ""
+                    message = ""
 
               action close
                 exit

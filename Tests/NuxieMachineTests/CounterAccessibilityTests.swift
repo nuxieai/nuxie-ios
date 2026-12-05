@@ -1255,7 +1255,12 @@ private final class Reader {
             await run.edge.environment(NuxieMachineEnvironment(dark: false, textSize: textSize), now: run.now)
         }
         await run.edge.start(event: event, now: run.now)
-        let stack = await run.edge.stack
+        var stack = await run.edge.stack
+        if stack.isEmpty {
+            await run.edge.storeAnswered()
+            await run.edge.frame(elapsedSeconds: CounterDriverEdgeTests.tick, now: run.now)
+            stack = await run.edge.stack
+        }
         let presented = try XCTUnwrap(stack.last, "the start presents a Screen")
         let loop = NuxieMachineScreenLoop(edge: run.edge)
         let controller = NuxieMachineScreenViewController(presenting: presented, loop: loop)
