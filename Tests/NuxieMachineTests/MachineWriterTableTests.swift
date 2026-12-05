@@ -1,6 +1,7 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import XCTest
 import NuxMachineC
+import NuxieRuntime
 @testable import NuxieMachine
 
 /// The scene writer table the SDK hands the machine for a page's driver,
@@ -24,6 +25,18 @@ final class MachineWriterTableTests: XCTestCase {
             return field.label ?? "an unnamed field"
         }
         XCTAssertEqual(unfilled, [], "the SDK leaves these writer functions NULL")
+    }
+
+    /// `apply_commands` carries the runtime's own `nux_scene_writer_apply_commands`
+    /// address, not NULL and not another writer's address.
+    ///
+    /// Oracle: `NuxieNativeSceneWriterFunctions.engine.applyCommands`, taken
+    /// directly from the C symbol `nux_scene_writer_apply_commands`.
+    func test_apply_commands_carries_the_engines_function() {
+        let writers = NuxieNativeSceneWriterFunctions.engine
+        let calls = NuxieMachineSession.writerCalls(writers)
+        let filled = unsafeBitCast(calls.apply_commands, to: UnsafeRawPointer?.self)
+        XCTAssertEqual(filled, writers.applyCommands)
     }
 }
 #endif

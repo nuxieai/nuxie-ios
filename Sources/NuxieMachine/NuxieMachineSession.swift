@@ -669,7 +669,7 @@ package final class NuxieMachineSession: @unchecked Sendable {
     }
 
     /// A driver for the native page whose bottom entry is `shown`, whose
-    /// rounds write through the engine's eleven functions `writers`. One per
+    /// rounds write through the engine's twelve functions `writers`. One per
     /// player, and a new one for each native page; the page's rows are
     /// driven by it too. Throws `inAPage` for a row.
     package func sceneDriver(for shown: NuxieMachineShown, writers: NuxieNativeSceneWriterFunctions) throws
@@ -703,6 +703,8 @@ package final class NuxieMachineSession: @unchecked Sendable {
             writers.mountRowFrom, to: type(of: calls.mount_row_from))
         calls.set_row_input_number = unsafeBitCast(
             writers.setRowInputNumber, to: type(of: calls.set_row_input_number))
+        calls.apply_commands = unsafeBitCast(
+            writers.applyCommands, to: type(of: calls.apply_commands))
         return calls
     }
 

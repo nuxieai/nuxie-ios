@@ -755,12 +755,13 @@ package struct NuxieNativeTextFieldLook: Equatable, Sendable {
     }
 }
 
-/// The addresses of the engine's eleven scene writer functions
+/// The addresses of the engine's twelve scene writer functions
 /// (`nux_scene_writer_set_number`, `_set_unsigned`, `_set_bool`,
-/// `_set_color`, `_set_text`, `_reset`, and the keyed list's `_mount_row`,
+/// `_set_color`, `_set_text`, `_reset`, the keyed list's `_mount_row`,
 /// `_remove_row`, `_move_row`, `_mount_row_from` and
-/// `_set_row_input_number`), for a driver that writes through the writer
-/// its round is handed. Each is the C function itself.
+/// `_set_row_input_number`, and the command buffer's `_apply_commands`),
+/// for a driver that writes through the writer its round is handed. Each is
+/// the C function itself.
 package struct NuxieNativeSceneWriterFunctions: @unchecked Sendable {
     package let setNumber: UnsafeRawPointer
     package let setUnsigned: UnsafeRawPointer
@@ -773,8 +774,9 @@ package struct NuxieNativeSceneWriterFunctions: @unchecked Sendable {
     package let moveRow: UnsafeRawPointer
     package let mountRowFrom: UnsafeRawPointer
     package let setRowInputNumber: UnsafeRawPointer
+    package let applyCommands: UnsafeRawPointer
 
-    /// The engine's own eleven.
+    /// The engine's own twelve.
     package static let engine: NuxieNativeSceneWriterFunctions = {
         typealias Object = UnsafePointer<NuxSceneObject>?
         typealias Changed = UnsafeMutablePointer<Bool>?
@@ -799,6 +801,9 @@ package struct NuxieNativeSceneWriterFunctions: @unchecked Sendable {
             = nux_scene_writer_mount_row_from
         let setRowInputNumber: @convention(c) (OpaquePointer?, Object, NuxByteView, NuxStringView, Float, Changed)
             -> UInt32 = nux_scene_writer_set_row_input_number
+        let applyCommands: @convention(c) (OpaquePointer?, Object, UnsafePointer<UInt8>?, Int,
+                                           UnsafeMutablePointer<NuxSceneCommandOutcome>?) -> UInt32
+            = nux_scene_writer_apply_commands
         return NuxieNativeSceneWriterFunctions(
             setNumber: unsafeBitCast(setNumber, to: UnsafeRawPointer.self),
             setUnsigned: unsafeBitCast(setUnsigned, to: UnsafeRawPointer.self),
@@ -810,7 +815,8 @@ package struct NuxieNativeSceneWriterFunctions: @unchecked Sendable {
             removeRow: unsafeBitCast(removeRow, to: UnsafeRawPointer.self),
             moveRow: unsafeBitCast(moveRow, to: UnsafeRawPointer.self),
             mountRowFrom: unsafeBitCast(mountRowFrom, to: UnsafeRawPointer.self),
-            setRowInputNumber: unsafeBitCast(setRowInputNumber, to: UnsafeRawPointer.self))
+            setRowInputNumber: unsafeBitCast(setRowInputNumber, to: UnsafeRawPointer.self),
+            applyCommands: unsafeBitCast(applyCommands, to: UnsafeRawPointer.self))
     }()
 }
 
