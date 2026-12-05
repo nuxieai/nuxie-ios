@@ -995,9 +995,56 @@ final class NuxWalkTests: XCTestCase {
         await host.end()
     }
 
-    /// The tracks the disk of the listed publication holds for her, read
-    /// back by a session of its own plan and views.
-    private func tracksKept() throws -> [NuxieMachineTrack] {
+    /// Conversation 5 carries `persist` values beside a `take_copy` reply
+    /// (`given` list after the record). The SDK hands the reply bytes to the
+    /// session untouched (`NuxDevice` -> `NuxHost` -> `NuxieMachineSession.copy`),
+    /// where the machine decodes and applies them:
+    ///
+    /// 1. With the verbatim `stillwater-walk/25.take-copy-ipad.reply.bin`
+    ///    made at nuxie-dev `f43644c21a8`, the joining device presents the
+    ///    evening offer sheet and keeps `plan == "annual"`.
+    /// 2. With the trailing `given` entry in that reply carrying `"monthly"`
+    ///    instead of the record's own `"annual"`, the joining device presents
+    ///    the sheet and its `persist` slot `plan` holds `"monthly"`.
+    func testAJoiningDeviceTakesAConversation5CopyWithItsGivenPersistValue() async throws {
+        let folder = try bytesFolder("stillwater-walk")
+        let verbatim = try Data(contentsOf: folder.appendingPathComponent("25.take-copy-ipad.reply.bin"))
+        // Trailing conversation-5 `given` list: count 1, slot 1 (`plan`),
+        // text `"annual"` (tag 3, len 6), moment 0.
+        let annualTail = Vectors.hex("01000000010000000306000000616e6e75616c0000000000000000")
+        XCTAssertEqual(verbatim.suffix(annualTail.count), annualTail,
+                       "the kept iPad copy carries plan=\"annual\" as its given value")
+        let monthlyTail = Vectors.hex("010000000100000003070000006d6f6e74686c790000000000000000")
+        let withMonthly = verbatim.dropLast(annualTail.count) + monthlyTail
+
+        // 1. Verbatim copy from the parent's person authority fixtures.
+        do {
+            let server = FakeServer()
+            await server.answerTakes(with: verbatim)
+            let (host, presenting) = try await begun(server, folder: "stillwater-walk")
+            try await sheetUp(presenting)
+            XCTAssertEqual(try keptSession().slot("plan"), .enumeration("annual"))
+            await host.end()
+        }
+
+        // 2. Fresh joining device whose server gives a non-default `persist` value.
+        window?.isHidden = true
+        window = nil
+        try? FileManager.default.removeItem(at: directory)
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        do {
+            let server = FakeServer()
+            await server.answerTakes(with: Data(withMonthly))
+            let (host, presenting) = try await begun(server, folder: "stillwater-walk")
+            try await sheetUp(presenting)
+            XCTAssertEqual(try keptSession().slot("plan"), .enumeration("monthly"),
+                           "the joining device did not apply the given persist value from the take_copy reply")
+            await host.end()
+        }
+    }
+
+    /// The session restored from the disk of the listed publication for her.
+    private func keptSession() throws -> NuxieMachineSession {
         let publication = try XCTUnwrap(publication)
         let folder = try bytesFolder(String(publication.plan.key.prefix { $0 != "/" }))
         let session = try NuxieMachineSession(plan: Data(contentsOf: folder.appendingPathComponent("plan.bin")),
@@ -1005,7 +1052,13 @@ final class NuxWalkTests: XCTestCase {
         let id = SHA256.hash(data: Data(publication.experienceId.utf8)).map { String(format: "%02x", $0) }.joined()
         let disk = directory.appendingPathComponent("disk").appendingPathComponent("\(her)-\(id)-\(publication.plan.sha256)")
         try session.restore(Data(contentsOf: disk))
-        return try session.tracks()
+        return session
+    }
+
+    /// The tracks the disk of the listed publication holds for her, read
+    /// back by a session of its own plan and views.
+    private func tracksKept() throws -> [NuxieMachineTrack] {
+        try keptSession().tracks()
     }
 }
 
@@ -1152,6 +1205,10 @@ private actor FakeServer: NuxTransport {
     func answerTakesNotCurrent() { takesNotCurrent = true }
     private var takesNotCurrent = false
 
+    /// Answer each take from now with `body` (by default `copy-none`).
+    func answerTakes(with body: Data) { takeAnswer = body }
+    private var takeAnswer = Vectors.copyNone
+
     func post(_ request: NuxRequest, for person: UInt64) async -> NuxReply {
         let heard = Heard(kind: request.kind, body: request.body, open: request.open,
                           experience: request.experienceId)
@@ -1182,7 +1239,7 @@ private actor FakeServer: NuxTransport {
             return .answer(Vectors.taken(number))
         case .takeCopy:
             if takesNotCurrent { return .notCurrent }
-            return .answer(Vectors.copyNone)
+            return .answer(takeAnswer)
         case .askAboutCall:
             return .later("status_503")
         }
