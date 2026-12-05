@@ -648,7 +648,7 @@ final class NuxDevice {
 
     /// Hand in `held`, the answer her profile request brought, as the
     /// answer to the ask with `ticket`, in one entry, if the rule lets it
-    /// ([`NuxProfileRounds.answers(_:plan:asksNow:holdsCopy:)`]): the ask is
+    /// ([`NuxProfileRounds.answers(_:plan:asksNow:)`]): the ask is
     /// the newest, and the session over this plan asks now, with the copy
     /// the request named, its bytes unchanged, or with no copy when the
     /// request named none. False when the rule refuses it or it could not
@@ -660,10 +660,8 @@ final class NuxDevice {
             return try await lane { device -> Bool in
                 guard device.admit(.answer(ticket: ticket)) == .now else { return false }
                 return try await device.run(again: false) { session in
-                    let lets = try NuxProfileRounds.answers(held, plan: plan, asksNow: try session.askIfCurrent()) {
-                        try session.recordOpen()
-                    }
-                    guard lets else { return (false, []) }
+                    let asksNow = try session.askIfCurrent()
+                    guard NuxProfileRounds.answers(held, plan: plan, asksNow: asksNow) else { return (false, []) }
                     return (true, try session.answer(held.body))
                 }
             }
@@ -680,7 +678,11 @@ final class NuxDevice {
         guard !ended, !refused else { return nil }
         do {
             return try await call(again: false) { session -> (Data?, [NuxieMachineRow]) in
-                guard let bytes = try session.askIfCurrent(), try session.recordOpen() else { return (nil, []) }
+                guard let bytes = try session.askIfCurrent(),
+                      NuxProfileRounds.askCarriesCopy(bytes) == true
+                else {
+                    return (nil, [])
+                }
                 return (bytes, [])
             }
         } catch {
