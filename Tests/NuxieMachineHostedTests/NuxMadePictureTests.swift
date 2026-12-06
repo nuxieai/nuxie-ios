@@ -273,8 +273,8 @@ final class NuxMadePictureTests: XCTestCase {
     private func readRenderedPage(page: NuxieMachineScreenViewController, loop: NuxieMachineScreenLoop,
                                   attachmentName: String) async throws -> RenderedPage {
         try await loop.lane.inLane {
-            let drawing = try XCTUnwrap(await loop.edge.drawing(for: page.shown),
-                                        "edge has no drawing for the presented page")
+            let fetched = await loop.edge.drawing(for: page.shown)
+            let drawing = try XCTUnwrap(fetched, "edge has no drawing for the presented page")
             let facts = page.surfaceFacts
             let drawn = try XCTUnwrap(facts.drawn, "surface has not recorded a drawn size")
             let width = Int(drawn.width)
