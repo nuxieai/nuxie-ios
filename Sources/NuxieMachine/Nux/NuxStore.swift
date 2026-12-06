@@ -172,7 +172,7 @@ package struct NuxStore: NuxieMachineStore {
         }
     }
 
-    /// The thirteen fields of `nuxie/store`'s `Product` shape, in the exact
+    /// The twelve fields of `nuxie/store`'s `Product` shape, in the exact
     /// order `library/nuxie/store.nux` declares them. Both `NuxStore` and
     /// `NuxieMachineStandInStore` encode a product through this one table so
     /// the two cannot drift.
@@ -181,7 +181,6 @@ package struct NuxStore: NuxieMachineStore {
         case title
         case price
         case period
-        case trialDays = "trial_days"
         case perMonth = "per_month"
         case owned
         case offer
@@ -197,9 +196,6 @@ package struct NuxStore: NuxieMachineStore {
             case .title: return .text(product.title)
             case .price: return .text(product.price)
             case .period: return .text(product.period)
-            case .trialDays:
-                // `trial_days` is going away; always hand `none` instead of computing days.
-                return .nothing
             case .perMonth: return product.perMonth.map(NuxieMachineValue.text) ?? .nothing
             case .owned: return .bool(product.owned)
             case .offer: return product.offer.map { .enumeration($0.kind.rawValue) } ?? .nothing
@@ -212,7 +208,7 @@ package struct NuxStore: NuxieMachineStore {
         }
     }
 
-    /// `product` as `nuxie/store`'s thirteen-field `Product` shape, in
+    /// `product` as `nuxie/store`'s twelve-field `Product` shape, in
     /// [`ProductField`] order.
     package static func reply(_ product: NuxStoreProduct) -> NuxieMachineReply {
         .answer(ProductField.allCases.map { $0.value(from: product) })

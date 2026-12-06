@@ -48,7 +48,7 @@ package final class NuxieMachineStandInStore: NuxieMachineStore, @unchecked Send
                             perMonth: perMonth, owned: owned, offer: offer)
         }
 
-        /// The answer's thirteen fields, built through [`NuxStore.reply(_:)`].
+        /// The answer's twelve fields, built through [`NuxStore.reply(_:)`].
         package var reply: NuxieMachineReply {
             NuxStore.reply(storeProduct)
         }
