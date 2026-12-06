@@ -493,7 +493,7 @@ final class NuxProfileAnswerTests: XCTestCase {
         let fault = await edge.fault
         XCTAssertNil(fault, "Stillwater paywall faulted after product replies")
         let answeredPrices = await edge.log.compactMap { entry -> String? in
-            guard case .reply(_, .answer(let values)) = entry, values.count == 13,
+            guard case .reply(_, .answer(let values)) = entry, values.count == 12,
                   case .text(let price) = values[2] else { return nil }
             return price
         }
