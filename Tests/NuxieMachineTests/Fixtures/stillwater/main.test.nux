@@ -231,9 +231,9 @@ test "the paywall waits for the store's answer"
   given offer_product.id = "stillwater.pro.yearly.offer"
   event onboarding_completed
   expect route none
-  product answers id="stillwater.pro.yearly" title="Yearly" price="$59.99" period="year" trial_days=none per_month=none owned=false offer=none offer_price=none offer_period=none offer_units=none offer_periods=none offer_eligible=none
+  product answers id="stillwater.pro.yearly" title="Yearly" price="$59.99" period="year" per_month=none owned=false offer=none offer_price=none offer_period=none offer_units=none offer_periods=none offer_eligible=none
   expect route none
-  product answers id="stillwater.pro.monthly" title="Monthly" price="$9.99" period="month" trial_days=none per_month=none owned=false offer=none offer_price=none offer_period=none offer_units=none offer_periods=none offer_eligible=none
+  product answers id="stillwater.pro.monthly" title="Monthly" price="$9.99" period="month" per_month=none owned=false offer=none offer_price=none offer_period=none offer_units=none offer_periods=none offer_eligible=none
   expect route paywall
 
 test "the start still decides when the store fails"
