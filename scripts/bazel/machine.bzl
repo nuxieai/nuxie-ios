@@ -117,6 +117,7 @@ def nuxie_machine_hosted_tests(name):
         strict_concurrency = True,
         deps = [
             "//:Nuxie",
+            "//:NuxieRuntime",
             "//Sources/NuxieMachine",
             "//Sources/NuxieMachineTestSupport",
         ],
