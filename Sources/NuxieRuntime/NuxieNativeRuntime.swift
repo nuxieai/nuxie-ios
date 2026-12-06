@@ -604,8 +604,9 @@ package struct NuxieNativePlayerDriver: @unchecked Sendable {
 
 /// One object of a player's artboard, or of an artboard nested in it, as
 /// the engine's `NuxSceneObject` names one, copied into Swift memory: its
-/// local id in the artboard `path` leads to, and the key of each row of a
-/// keyed list the path goes through, in path order.
+/// local id (or `createdID` when `objectKind` is `NUX_SCENE_COMMAND_OBJECT_ID`)
+/// in the artboard `path` leads to, and the key of each row of a keyed list
+/// the path goes through, in path order.
 package struct NuxieNativeSceneObject: Hashable, Sendable {
     /// One nested artboard on the way: the host's local id in the artboard
     /// reached so far, and that artboard's id in the file.
@@ -636,11 +637,21 @@ package struct NuxieNativeSceneObject: Hashable, Sendable {
     package let localID: Int
     package let path: [PathSegment]
     package let rowKeys: [RowKey]
+    package let createdID: UInt64
+    package let objectKind: UInt32
 
-    package init(localID: Int, path: [PathSegment], rowKeys: [RowKey]) {
+    package init(
+        localID: Int,
+        path: [PathSegment],
+        rowKeys: [RowKey],
+        createdID: UInt64 = 0,
+        objectKind: UInt32 = 0
+    ) {
         self.localID = localID
         self.path = path
         self.rowKeys = rowKeys
+        self.createdID = createdID
+        self.objectKind = objectKind
     }
 }
 
@@ -4663,6 +4674,8 @@ private final class NuxieNativeBorrowedStorage {
                            key: byteView($0.key))
         })
         native.row_key_count = object.rowKeys.count
+        native.created_id = object.createdID
+        native.object_kind = object.objectKind
         return native
     }
 

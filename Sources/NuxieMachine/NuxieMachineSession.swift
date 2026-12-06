@@ -1648,8 +1648,9 @@ package enum NuxieMachineControl: Equatable, Sendable {
 }
 
 /// Scene objects across the interface: copied out of what the session
-/// lends, and lent in for the length of one call.
-private enum NuxieMachineSceneObjects {
+/// lends, and lent in for the length of one call. Internal, not private, so
+/// the machine suite can check the bridge directly.
+enum NuxieMachineSceneObjects {
     /// A borrowed object, copied.
     static func copy(_ object: NuxMachineSceneObject) throws -> NuxieNativeSceneObject {
         guard object.path_len == 0 || object.path != nil, object.row_key_count == 0 || object.row_keys != nil else {
@@ -1665,7 +1666,13 @@ private enum NuxieMachineSceneObjects {
             let key = row.key.data.map { Data(bytes: $0, count: row.key.len) } ?? Data()
             return .init(artboardGlobalID: row.artboard_global_id, hostLocalID: row.host_local_id, key: key)
         }
-        return NuxieNativeSceneObject(localID: object.local_id, path: path, rowKeys: rowKeys)
+        return NuxieNativeSceneObject(
+            localID: object.local_id,
+            path: path,
+            rowKeys: rowKeys,
+            createdID: object.created_id,
+            objectKind: object.object_kind
+        )
     }
 
     /// `object` as a `NuxMachineSceneObject`, alive while `body` runs.
@@ -1688,9 +1695,15 @@ private enum NuxieMachineSceneObjects {
         return try path.withUnsafeBufferPointer { path in
             try rowKeys.withUnsafeBufferPointer { rowKeys in
                 var lent = NuxMachineSceneObject(
-                    struct_size: UInt32(MemoryLayout<NuxMachineSceneObject>.size), local_id: object.localID,
-                    path: path.baseAddress, path_len: path.count, row_keys: rowKeys.baseAddress,
-                    row_key_count: rowKeys.count)
+                    struct_size: UInt32(MemoryLayout<NuxMachineSceneObject>.size),
+                    local_id: object.localID,
+                    path: path.baseAddress,
+                    path_len: path.count,
+                    row_keys: rowKeys.baseAddress,
+                    row_key_count: rowKeys.count,
+                    created_id: object.createdID,
+                    object_kind: object.objectKind
+                )
                 return try withUnsafePointer(to: &lent) { try body($0) }
             }
         }
