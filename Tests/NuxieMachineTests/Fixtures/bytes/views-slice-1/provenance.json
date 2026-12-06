@@ -1,6 +1,6 @@
 {
   "note": "A counter with no picture: the client starts on `opened` and presents `counter`. Built by `nux build` from the source folder at nuxieDevCommit: plan.bin, views.bin, each drawn file under sha256/, and manifest.json, which names them. The identity fields are what a server adds when it publishes the build; the tests read the manifest with them as a profile's publication, the folder as the asset base.",
-  "nuxieDevCommit": "3086af37805da9ee78cd03d6795a0c380eb75090",
+  "nuxieDevCommit": "9043b1b2a024c2ada7ac95e77215d7cdf16edb58",
   "source": "the views-slice-1 fixture folder of the parent's .nux compiler crate",
   "command": "nux build <source> <output>, with nux built from the parent at nuxieDevCommit",
   "identity": {
@@ -13,15 +13,15 @@
   },
   "files": {
     "manifest.json": {
-      "sha256": "1331ba480b18fe4e5339e003a9fb2ed17b28209d460f831041637b494a8b4daf",
+      "sha256": "b2bf1120b900c1a30bf587942dd0707b7d06b0995d2fa332592ff67a694e4414",
       "sizeBytes": 290
     },
     "plan.bin": {
-      "sha256": "c3e19f6651559585fe8564e15b07447a9573fc190d5dc72233673e32cd526173",
-      "sizeBytes": 2790
+      "sha256": "056e51f06bc9a726077102c1fafc55521d093715e77f4dceb01dbbac4d9c7758",
+      "sizeBytes": 2806
     },
     "views.bin": {
-      "sha256": "e3681d6cf251400a038b32c364478538f34f473f86a2b91967e1090d090a1599",
+      "sha256": "86e6bd30c83b70fa45c23cd0c5c2d9dc07ef09668ec9cbc9caac3471b098c29e",
       "sizeBytes": 4975
     }
   }
