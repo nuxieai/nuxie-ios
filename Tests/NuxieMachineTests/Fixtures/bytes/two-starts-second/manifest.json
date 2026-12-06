@@ -1,1 +1,1 @@
-{"schema":"nuxie.nux-publication.v1","plan":{"key":"plan.bin","sha256":"b67a13c024b94e3bb11a6f61082551106a526d70479e96d84d8d6d02a015bbe2","sizeBytes":1172},"views":{"key":"views.bin","sha256":"4c21b3a8fbdb5aa179c7789aba77f5791a84fd47e06d65cc134be75ffb9a6200","sizeBytes":1695},"assets":[]}
+{"schema":"nuxie.nux-publication.v1","plan":{"key":"plan.bin","sha256":"b67a13c024b94e3bb11a6f61082551106a526d70479e96d84d8d6d02a015bbe2","sizeBytes":1172},"views":{"key":"views.bin","sha256":"f9cdbb6820843d4965672c20123d6f133938ab1e2fab3a91d6f8d0a00492fd8e","sizeBytes":1703},"assets":[]}

@@ -1,6 +1,6 @@
 {
   "note": "What a phone posts to the server and what the server answers, as the bytes the device and the server share (nux-conversation's form). The .bin files are copied from the parent's apps/nuxie-person-authority/tests/fixtures (see its README.md): bodies a phone made playing phone-starts, which the person authority's Workers test sends. vectors.json holds the server's answers pinned by the parent's nux-conversation tests. Copy again from the parent at a newer commit when the form's version moves.",
-  "parentCommit": "f43644c21a8695b83090b761036d8b0f5697a231",
+  "parentCommit": "3086af37805da9ee78cd03d6795a0c380eb75090",
   "files": {
     "phone-starts.ask-if-current.bin": {
       "from": "apps/nuxie-person-authority/tests/fixtures/phone-starts.ask-if-current.bin",

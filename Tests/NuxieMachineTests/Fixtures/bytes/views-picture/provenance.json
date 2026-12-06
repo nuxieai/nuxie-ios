@@ -1,6 +1,6 @@
 {
   "note": "A page that draws one picture. Built by `nux build` from the source folder at nuxieDevCommit: plan.bin, views.bin, each drawn file under sha256/, and manifest.json, which names them. The identity fields are what a server adds when it publishes the build; the tests read the manifest with them as a profile's publication, the folder as the asset base.",
-  "nuxieDevCommit": "f43644c21a8695b83090b761036d8b0f5697a231",
+  "nuxieDevCommit": "3086af37805da9ee78cd03d6795a0c380eb75090",
   "source": "this suite's Fixtures/views-picture",
   "command": "nux build <source> <output>, with nux built from the parent at nuxieDevCommit",
   "identity": {
@@ -13,7 +13,7 @@
   },
   "files": {
     "manifest.json": {
-      "sha256": "c8098ded27ce4d5b8f6e676eb102172fe20a3b91c82ea1f873d8651c8f4e35e3",
+      "sha256": "065cb95158befafaac0afd84c7c6d36294042fa4ea834b69a8c4079ef8424d34",
       "sizeBytes": 530
     },
     "plan.bin": {
@@ -21,8 +21,8 @@
       "sizeBytes": 873
     },
     "views.bin": {
-      "sha256": "77e6cebfc6b667bde94b6201bee3cd49b1d7354403af39d7c289d07fae79882d",
-      "sizeBytes": 1818
+      "sha256": "fb4355a527a6ee9630856c68e4e873ecf2fdf3654c8b3d4b18d4c87837c717e4",
+      "sizeBytes": 1826
     },
     "sha256/bbd19cd88f82bd05a2d5b1f9f0e414f0ae0099eed91b335e25446cadffbb0a1f": {
       "sha256": "bbd19cd88f82bd05a2d5b1f9f0e414f0ae0099eed91b335e25446cadffbb0a1f",
