@@ -1001,7 +1001,7 @@ final class NuxWalkTests: XCTestCase {
     /// where the machine decodes and applies them:
     ///
     /// 1. With the verbatim `stillwater-walk/25.take-copy-ipad.reply.bin`
-    ///    made at nuxie-dev `9043b1b2a024`, the joining device presents the
+    ///    made at nuxie-dev `fe2d98889a5`, the joining device presents the
     ///    evening offer sheet and keeps `plan == "annual"`.
     /// 2. With the trailing `given` entry in that reply carrying `"monthly"`
     ///    instead of the record's own `"annual"`, the joining device presents

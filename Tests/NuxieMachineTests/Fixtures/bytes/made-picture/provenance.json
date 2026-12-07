@@ -1,8 +1,8 @@
 {
-  "note": "A published Experience whose start component shows one made picture from .nuxie/media/<sha256>.png. plan.bin and views.bin were built by `nux build` from Fixtures/made-picture at nuxieDevCommit (plan format 19, matching the staged machine library at nuxie-dev 9043b1b2a024). The picture bytes are placed under nux/assets/sha256/<sha256> and manifest.json lists that server publication key, matching apps/nuxie-experience-authority/src/repo/nux.rs. The identity fields are what a server adds when it publishes the build.",
-  "nuxieDevCommit": "2012cfaa9f5e31c4672ddb38ec5b1264f63fff62",
+  "note": "A published Experience whose start component shows one made picture from .nuxie/media/<sha256>.png. plan.bin and views.bin were built by `nux build` from Fixtures/made-picture at nuxieDevCommit (plan format 19, matching the staged machine library at nuxie-dev fe2d98889a5). The picture bytes are placed under nux/assets/sha256/<sha256> and manifest.json lists that server publication key, matching apps/nuxie-experience-authority/src/repo/nux.rs. The identity fields are what a server adds when it publishes the build.",
+  "nuxieDevCommit": "fe2d98889a5d12ffdcb5e3678db1c557798aa1b4",
   "source": "this suite's Fixtures/made-picture",
-  "command": "nux build Tests/NuxieMachineTests/Fixtures/made-picture <output> --experience made-picture, with nux built from the parent at nuxieDevCommit (nuxie-dev main 9d34ac3890a plus refusal text only; that nux rebuilt views-picture byte for byte the same as this repository's format 19 fixture from 9043b1b2a024), then the asset moved from sha256/<h> to nux/assets/sha256/<h> and its manifest key set to match",
+  "command": "nux build Tests/NuxieMachineTests/Fixtures/made-picture <output> --experience made-picture, with nux built from the parent at nuxieDevCommit, then the asset moved from sha256/<h> to nux/assets/sha256/<h> and its manifest key set to match",
   "identity": {
     "experienceId": "exp_made_picture",
     "experienceVersionId": "expv_made_picture_1",
