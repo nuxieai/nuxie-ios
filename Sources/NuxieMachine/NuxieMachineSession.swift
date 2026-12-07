@@ -235,6 +235,21 @@ package final class NuxieMachineSession: @unchecked Sendable {
         }
     }
 
+    /// The arrival bytes for a server-placed send into a mutation that this
+    /// device's copy made and still has out (`nux_machine_call_arrival`): the
+    /// call's id, the Experience plan's extern and its arguments. Reading
+    /// changes nothing in the session and leaves its effect rows intact.
+    /// Throws `noRecord` with no copy, `unknownCall` when the copy has no such
+    /// unanswered server send out, and `bytesRefused` if the arrival does not
+    /// encode.
+    package func callArrival(for call: NuxieMachineCallID) throws -> Data {
+        let id = NuxMachineCallId(record: call.record, generation: call.generation, counter: call.counter)
+        var bytes: UnsafePointer<UInt8>?
+        var length = 0
+        try NuxieMachineError.check(nux_machine_call_arrival(handle, id, &bytes, &length))
+        return Self.copied(bytes, length)
+    }
+
     /// The server's answer about the send `call`, at `now`
     /// (`nux_machine_asked`): what the session made of it, and the rows. A
     /// send that settled delivered its kept reply; one still out, or one that

@@ -745,7 +745,7 @@ package final class NuxHost: NuxExperienceRunner {
             await presenter.start(beginning) { onReport in
                 let edge = device.lend(to: presenter) { session in
                     NuxieMachineEdge(session: session, store: store, bytes: bytes, keepDisk: device.keepDisk(),
-                                     tracked: device.tracked(), onReport: onReport)
+                                     tracked: device.tracked(), serverCall: device.postServerCall(), onReport: onReport)
                 }
                 return (edge, try NuxieMachineSession(plan: opened.plan, views: opened.views))
             }
