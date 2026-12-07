@@ -1,12 +1,12 @@
 {
-  "note": "A page that shows one made picture from .nuxie/media/<sha256>.png (the same 120 by 60 four-quadrant PNG as views-picture/assets/hero.png) in a 200 by 200 fill box over #0d1214. Built with nux build at nuxieDevCommit (plan format 18, matching the staged machine library). At publish, nuxie-experience-authority compiles `image made.address` via `ResolvedMedia` to the same `.nuxie/media/<sha256>.png` views path and publishes the picture under key `nux/assets/sha256/<sha256>`.",
+  "note": "A page that shows one made picture from .nuxie/media/<sha256>.png (the same 120 by 60 four-quadrant PNG as views-picture/assets/hero.png) in a 200 by 200 fill box over #0d1214. Built with nux build at nuxieDevCommit (plan format 19, matching the staged machine library). At publish, nuxie-experience-authority compiles `image made.address` via `ResolvedMedia` to the same `.nuxie/media/<sha256>.png` views path and publishes the picture under key `nux/assets/sha256/<sha256>`.",
   "plan": {
     "root": "main",
     "app": "app",
     "experience": "made-picture",
     "version": 1
   },
-  "nuxieDevCommit": "f43644c21a8695b83090b761036d8b0f5697a231",
+  "nuxieDevCommit": "2012cfaa9f5e31c4672ddb38ec5b1264f63fff62",
   "files": {
     "main.nux": {
       "sha256": "26543a765c7d3644855aa3f44a2a03141ec9c3f27b7c01533754f51817426b3e",
