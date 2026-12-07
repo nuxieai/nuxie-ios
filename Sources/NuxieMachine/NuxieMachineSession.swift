@@ -882,6 +882,32 @@ package final class NuxieMachineSession: @unchecked Sendable {
         return try delivered(status)
     }
 
+    /// Forward a committed CSS `DragSource` swipe from the engine's step result
+    /// (`nux_player_step_result_swipe`) on the native page whose bottom entry
+    /// is `shown`, at `now` (`nux_machine_scene_swipe`). It is a call that
+    /// delivers: it clears and replaces the session's effect rows, passes over
+    /// an unarmed direction, a leaving row, or a row removed in the same step
+    /// with `NUX_MACHINE_OK`, and holds any scene writes the swipe's action
+    /// produces for the page's next round.
+    package func sceneSwipe(
+        _ object: NuxieNativeSceneObject,
+        direction: NuxieNativeSwipeDirection,
+        on shown: NuxieMachineShown,
+        now: Int64
+    ) throws -> [NuxieMachineRow] {
+        let carriedDirection: UInt32
+        switch direction {
+        case .right: carriedDirection = UInt32(NUX_MACHINE_SCENE_SWIPE_RIGHT)
+        case .left: carriedDirection = UInt32(NUX_MACHINE_SCENE_SWIPE_LEFT)
+        case .down: carriedDirection = UInt32(NUX_MACHINE_SCENE_SWIPE_DOWN)
+        case .up: carriedDirection = UInt32(NUX_MACHINE_SCENE_SWIPE_UP)
+        }
+        let status: UInt32 = NuxieMachineSceneObjects.lend(object) { carried in
+            nux_machine_scene_swipe(handle, shown.journey, shown.instance, carried, carriedDirection, now)
+        }
+        return try delivered(status)
+    }
+
     // MARK: Rows
 
     /// The rows of a call that delivered something. A call that ended the
