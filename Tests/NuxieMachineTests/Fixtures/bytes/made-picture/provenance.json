@@ -1,8 +1,8 @@
 {
-  "note": "A published Experience whose start component shows one made picture from .nuxie/media/<sha256>.png. plan.bin and views.bin were built by `nux build` from Fixtures/made-picture at nuxieDevCommit (plan format 18, matching the staged machine library). The picture bytes are placed under nux/assets/sha256/<sha256> and manifest.json lists that server publication key, matching apps/nuxie-experience-authority/src/repo/nux.rs. The identity fields are what a server adds when it publishes the build.",
-  "nuxieDevCommit": "f43644c21a8695b83090b761036d8b0f5697a231",
+  "note": "A published Experience whose start component shows one made picture from .nuxie/media/<sha256>.png. plan.bin and views.bin were built by `nux build` from Fixtures/made-picture at nuxieDevCommit (plan format 19, matching the staged machine library at nuxie-dev 9043b1b2a024). The picture bytes are placed under nux/assets/sha256/<sha256> and manifest.json lists that server publication key, matching apps/nuxie-experience-authority/src/repo/nux.rs. The identity fields are what a server adds when it publishes the build.",
+  "nuxieDevCommit": "2012cfaa9f5e31c4672ddb38ec5b1264f63fff62",
   "source": "this suite's Fixtures/made-picture",
-  "command": "nux build Tests/NuxieMachineTests/Fixtures/made-picture <output> --experience made-picture, with nux built from the parent at nuxieDevCommit, then asset moved from sha256/<h> to nux/assets/sha256/<h> in manifest.json",
+  "command": "nux build Tests/NuxieMachineTests/Fixtures/made-picture <output> --experience made-picture, with nux built from the parent at nuxieDevCommit (nuxie-dev main 9d34ac3890a plus refusal text only; that nux rebuilt views-picture byte for byte the same as this repository's format 19 fixture from 9043b1b2a024), then the asset moved from sha256/<h> to nux/assets/sha256/<h> and its manifest key set to match",
   "identity": {
     "experienceId": "exp_made_picture",
     "experienceVersionId": "expv_made_picture_1",
@@ -13,16 +13,16 @@
   },
   "files": {
     "manifest.json": {
-      "sha256": "7b933d5eab6e7b3dfb545b01b2f905b0c2c0a16d527bd0f63041110382a24708",
+      "sha256": "1adadbbbe12d2737ec19739719885e8a6e89e10b90ea7450287cb1dd8707443d",
       "sizeBytes": 607
     },
     "plan.bin": {
-      "sha256": "c6998b907cb77824e4e750b49e21db20997a176a184da57eeabc032d7f878c27",
-      "sizeBytes": 872
+      "sha256": "0be0d0d676890397961dda2c3854c2d26b876c99f2e5ecc214ff33875dd6df47",
+      "sizeBytes": 880
     },
     "views.bin": {
-      "sha256": "b0223eae07d6d716dad88512623ebf9aeb347f6407efbec6b3abc6a594ec4789",
-      "sizeBytes": 1683
+      "sha256": "bc60b293f5bbeff7eb4a5b284bda420692f199d0024b86bd16dd479e4abef02d",
+      "sizeBytes": 1691
     },
     "nux/assets/sha256/bbd19cd88f82bd05a2d5b1f9f0e414f0ae0099eed91b335e25446cadffbb0a1f": {
       "sha256": "bbd19cd88f82bd05a2d5b1f9f0e414f0ae0099eed91b335e25446cadffbb0a1f",
