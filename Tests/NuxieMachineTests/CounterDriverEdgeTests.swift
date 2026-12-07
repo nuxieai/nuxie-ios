@@ -3,6 +3,7 @@ import CoreGraphics
 import Foundation
 import Vision
 import XCTest
+import Nuxie
 import NuxieMachine
 import NuxieMachineTestSupport
 import NuxieRuntime
@@ -290,10 +291,15 @@ final class Counter {
     /// The edge's asks for a frame, as a Screen's view hears them.
     let asks: FrameAskCount
 
-    init(plan: NuxieMachinePlanSource, writers: NuxieNativeSceneWriterFunctions = .engine) throws {
+    init(
+        plan: NuxieMachinePlanSource,
+        writers: NuxieNativeSceneWriterFunctions = .engine,
+        serverCall: (@Sendable (NuxieMachineCallID, Data) async -> NuxReply)? = nil
+    ) throws {
         let owner = self.owner
         edge = try NuxieMachineEdge(session: NuxieMachineSession(compiling: plan), store: NuxieMachineStandInStore(),
-                                    bytes: NoFolderFiles(), writers: writers, onReport: { owner.heard($0) })
+                                    bytes: NoFolderFiles(), serverCall: serverCall, writers: writers,
+                                    onReport: { owner.heard($0) })
         asks = FrameAskCount(edge)
     }
 

@@ -49,6 +49,12 @@ final class NuxWalkTests: XCTestCase {
         func capture(_ track: NuxTrack) async -> Bool { true }
     }
 
+    private struct EmptyByteSource: NuxieMachineByteSource {
+        func bytes(for path: String) async throws -> Data {
+            throw NuxieMachineByteSourceFault.noFile(path)
+        }
+    }
+
     private var files: NuxFiles { NuxFiles(directory: directory.appendingPathComponent("files"), session: .shared) }
 
     /// A host over `folder`, by default `two-starts-first`, that reaches
@@ -1051,6 +1057,198 @@ final class NuxWalkTests: XCTestCase {
         }
     }
 
+    /// A server-placed send with an answer posts `call_arrival` through
+    /// `NuxDevice` and `NuxTransport`; when the server answers `Asked::Reply`,
+    /// the call settles with that value and no `ask_about_call` is sent.
+    func testAServerSendPostsCallArrivalAndSettlesWithReply() async throws {
+        let server = FakeServer()
+        await server.answerCallArrivals(with: .answer(Vectors.askedBookingReply(id: "bk_host_1")))
+        let (device, presenter, edge) = try await startedBookingDevice(server)
+        defer {
+            presenter.end()
+            device.recordOver(of: presenter)
+            device.end()
+        }
+
+        try await waitFor("the server send settles with the reply value") {
+            (try? await edge.slot("booked_id")) == .text("bk_host_1")
+        }
+        let heard = await server.heard
+        let arrivals = heard.filter { $0.kind == .callArrival }
+        XCTAssertEqual(arrivals.count, 1, "expected one call_arrival post: \(heard.map(\.kind))")
+        XCTAssertEqual(arrivals.first?.body.prefix(7), Data([0x4e, 0x55, 0x58, 0x43, 0x09, 0x05, 0x00]))
+        XCTAssertFalse(heard.contains { $0.kind == .askAboutCall },
+                       "a call settled by call_arrival must not post ask_about_call")
+        XCTAssertEqual(try await edge.slot("cut_off"), .bool(false))
+        let fault = await edge.fault
+        XCTAssertNil(fault)
+    }
+
+    /// Order rule (`Outcomes::asked`): while `call_arrival` has not been taken
+    /// by the server yet, `NuxDevice.reconnected()` (`askAboutCallsNow`) must
+    /// never post `ask_about_call` and instead posts `call_arrival` again
+    /// (`Arrived::Again`). Once `call_arrival` answers `Asked::Wait`, the call
+    /// stays out and the next reconnect walk posts `ask_about_call` and settles
+    /// the call with `Asked::Reply`.
+    func testAServerSendAnsweredWaitIsSettledByAskAboutCallAndNeverAskedBeforeArrivalTaken() async throws {
+        let server = FakeServer()
+        await server.holdCallArrivals()
+        await server.answerCallArrivals(with: .answer(Vectors.askedWaits))
+        await server.answerAskAboutCalls(with: .answer(Vectors.askedBookingReply(id: "bk_host_wait")))
+        let (device, presenter, edge) = try await startedBookingDevice(server)
+        defer {
+            presenter.end()
+            device.recordOver(of: presenter)
+            device.end()
+        }
+
+        // Wait until the edge's initial `call_arrival` post is held in flight.
+        try await waitFor("the initial call_arrival is held in flight") {
+            await server.callArrivalsWaiting == 1
+        }
+
+        // Reconnect while `call_arrival` has not been taken yet: the walk must
+        // NOT post `ask_about_call` and instead posts `call_arrival` again.
+        device.reconnected()
+        try await waitFor("the reconnect walk retries call_arrival instead of ask_about_call") {
+            await server.callArrivalsWaiting == 2
+        }
+        let kindsBeforeTaken = await server.kinds
+        XCTAssertFalse(kindsBeforeTaken.contains(.askAboutCall),
+                       "ask_about_call was sent before call_arrival was taken: \(kindsBeforeTaken)")
+
+        // Release the held `call_arrival` requests with `Asked::Wait`.
+        await server.release(.callArrival)
+        try await waitFor("all held call_arrival requests finish") {
+            await server.callArrivalsWaiting == 0
+        }
+        try await Task.sleep(nanoseconds: 250_000_000)
+        XCTAssertEqual(try await edge.slot("booked_id"), .text(""), "Asked::Wait must leave the call out")
+        XCTAssertEqual(try await edge.slot("cut_off"), .bool(false), "Asked::Wait must not fail offline")
+        let kindsAfterWait = await server.kinds
+        XCTAssertFalse(kindsAfterWait.contains(.askAboutCall),
+                       "no ask_about_call before the next walk: \(kindsAfterWait)")
+
+        // Now that the arrival has been taken, the next reconnect walk posts
+        // `ask_about_call`, reads `Asked::Reply`, and settles the call.
+        device.reconnected()
+        try await waitFor("ask_about_call settles the call with Reply") {
+            (try? await edge.slot("booked_id")) == .text("bk_host_wait")
+        }
+        let kindsFinal = await server.kinds
+        let firstArrival = try XCTUnwrap(kindsFinal.firstIndex(of: .callArrival))
+        let firstAsk = try XCTUnwrap(kindsFinal.firstIndex(of: .askAboutCall),
+                                     "expected ask_about_call after Wait: \(kindsFinal)")
+        XCTAssertLessThan(firstArrival, firstAsk, "call_arrival must precede ask_about_call")
+        XCTAssertEqual(try await edge.slot("cut_off"), .bool(false))
+        let fault = await edge.fault
+        XCTAssertNil(fault)
+    }
+
+    /// Start a `NuxDevice`, presenter, and edge over the compiled server-call
+    /// booking plan, wired with `device.postServerCall()`.
+    private func startedBookingDevice(_ server: FakeServer) async throws
+        -> (device: NuxDevice, presenter: NuxieMachineSheetPresenter, edge: NuxieMachineEdge) {
+        let presenting = UIViewController()
+        window = try sceneWindow(presenting)
+        let plan = Self.bookingPlan
+        let kept = NuxDisk.Kept(person: her, experience: "exp_booking", plan: String(repeating: "ab", count: 32))
+        let disk = NuxDisk(directory: directory.appendingPathComponent("disk", isDirectory: true))
+        let device = try NuxDevice(
+            kept: kept,
+            viewsSHA256: String(repeating: "cd", count: 32),
+            openSession: { try NuxieMachineSession(compiling: plan) },
+            transport: server,
+            disk: disk,
+            tracks: nil,
+            refusal: NuxRefusal(),
+            askWait: NuxHost.launchAskWait,
+            appHere: { true },
+            worldNow: { (online: true, clear: true) }
+        )
+        device.launch()
+        try await waitFor("the booking device finishes its launch walk") {
+            await server.kinds.contains(.takeCopy)
+        }
+        let presenter = NuxieMachineSheetPresenter(host: presenting) { _ in }
+        await device.free(for: presenter)
+        var createdEdge: NuxieMachineEdge?
+        await presenter.start(.event("opened", values: [])) { onReport in
+            let edge = device.lend(to: presenter) { session in
+                NuxieMachineEdge(
+                    session: session,
+                    store: NuxieMachineStandInStore(),
+                    bytes: EmptyByteSource(),
+                    keepDisk: device.keepDisk(),
+                    tracked: device.tracked(),
+                    serverCall: device.postServerCall(),
+                    onReport: onReport
+                )
+            }
+            createdEdge = edge
+            return (edge, try NuxieMachineSession(compiling: plan))
+        }
+        let edge = try XCTUnwrap(createdEdge, "booking edge was not created")
+        return (device, presenter, edge)
+    }
+
+    private static let bookingPlan = NuxieMachinePlanSource(
+        files: [NuxieMachineSourceFile(path: "main.nux", text: """
+            routes nav
+              page "/"
+
+            shape Booking
+              id: string
+
+            send server book(email: string): Booking
+
+            event client opened()
+
+            component Booker
+              state booked_id = ""
+              state cut_off = false
+
+              mutation booked: Booking  then confirmed
+
+              on opened
+                open
+
+              action open
+                nav = push(nav, path("page"))
+                send booked = book(email="ana@example.com")
+
+              action confirmed
+                match booked
+                  case some(done)
+                    booked_id = done.id
+                  case none
+                    booked_id = ""
+
+              task missed  when failed(booked) and here
+                change(mark_missed)
+
+              action mark_missed
+                cut_off = true
+
+              view
+                for e in stack(nav) key=e.id
+                  Page(booked_id=booked_id, missed=failed(booked))  presentation="cover"
+
+            component Page
+              props
+                booked_id: string
+                missed: boolean
+
+              view
+                column padding=24 gap=12 background-color=#0d1214
+                  text "Booking" color=#eef3f1 font-size=24 id="title"
+                  if booked_id != ""
+                    text `Booked ${booked_id}` color=#9fcdb9 font-size=20 id="booked"
+                  if missed
+                    text "Offline" color=#e8a598 font-size=16 id="missed"
+            """)],
+        assets: [], root: "main", app: "app", experience: "booking", version: 1)
+
     /// The session restored from the disk of the listed publication for her.
     private func keptSession() throws -> NuxieMachineSession {
         let publication = try XCTUnwrap(publication)
@@ -1104,6 +1302,21 @@ private enum Vectors {
     static let answerNotCurrent = hex("4e55584304050000010200000000000000010000000000")
     /// `copy-none`: no copy for this device.
     static let copyNone = hex("4e55584308050000")
+    /// `asked-waits`: `Asked::Wait`.
+    static let askedWaits = hex("4e55584305050002")
+    /// `asked-offline`: `Asked::Offline`.
+    static let askedOffline = hex("4e55584305050003")
+
+    /// Conversation v5 `Asked::Reply(Reply::Value([Value::Text(id)]))` for
+    /// `shape Booking { id: string }`.
+    static func askedBookingReply(id: String) -> Data {
+        var bytes = hex("4e55584305050001010100000003")
+        let utf8 = Data(id.utf8)
+        var length = UInt32(utf8.count).littleEndian
+        bytes.append(Data(bytes: &length, count: 4))
+        bytes.append(utf8)
+        return bytes
+    }
 
     /// The answer that the server took every item up to `number`: taken-5's
     /// header, then the number, as the form writes a `u64`.
@@ -1158,6 +1371,8 @@ private actor FakeServer: NuxTransport {
     var waiting: Int { held.filter { $0.kind == .askIfCurrent }.count }
     /// The reports held unanswered.
     var reportsWaiting: Int { held.filter { $0.kind == .report }.count }
+    /// The call arrivals held unanswered.
+    var callArrivalsWaiting: Int { held.filter { $0.kind == .callArrival }.count }
 
     /// Answer no ask until [`release()`].
     func holdAsks() { holding.insert(.askIfCurrent) }
@@ -1167,6 +1382,9 @@ private actor FakeServer: NuxTransport {
 
     /// Answer no take until [`release(_:failing:)`].
     func holdTakes() { holding.insert(.takeCopy) }
+
+    /// Answer no call arrival until [`release(_:failing:)`].
+    func holdCallArrivals() { holding.insert(.callArrival) }
 
     /// Answer each held ask, or, `failing`, fail it as a server that could
     /// not answer; hold none from now.
@@ -1217,6 +1435,14 @@ private actor FakeServer: NuxTransport {
     func answerTakes(with body: Data) { takeAnswer = body }
     private var takeAnswer = Vectors.copyNone
 
+    /// Answer each `call_arrival` from now with `reply` (by default `.later("status_503")`).
+    func answerCallArrivals(with reply: NuxReply) { callArrivalReply = reply }
+    private var callArrivalReply: NuxReply = .later("status_503")
+
+    /// Answer each `ask_about_call` from now with `reply` (by default `.later("status_503")`).
+    func answerAskAboutCalls(with reply: NuxReply) { askAboutCallReply = reply }
+    private var askAboutCallReply: NuxReply = .later("status_503")
+
     func post(_ request: NuxRequest, for person: UInt64) async -> NuxReply {
         let heard = Heard(kind: request.kind, body: request.body, open: request.open,
                           experience: request.experienceId)
@@ -1249,7 +1475,9 @@ private actor FakeServer: NuxTransport {
             if takesNotCurrent { return .notCurrent }
             return .answer(takeAnswer)
         case .askAboutCall:
-            return .later("status_503")
+            return askAboutCallReply
+        case .callArrival:
+            return callArrivalReply
         }
     }
 
