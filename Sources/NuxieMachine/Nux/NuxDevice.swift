@@ -100,8 +100,7 @@ final class NuxDevice {
     /// The session, the lane's: made again from what the disk keeps when a
     /// fault ended the one before ([`renew()`]).
     private var session: NuxieMachineSession
-    private let plan: Data
-    private let views: Data
+    private let openSession: @MainActor () throws -> NuxieMachineSession
     private let transport: any NuxTransport
     private let disk: NuxDisk
     private let fence: NuxDiskFence
@@ -228,10 +227,21 @@ final class NuxDevice {
          appHere: @escaping @MainActor () -> Bool,
          worldNow: @escaping @MainActor () -> (online: Bool, clear: Bool),
          rounds: NuxProfileRounds? = nil) throws {
+        try self.init(kept: kept, viewsSHA256: viewsSHA256,
+                      openSession: { try NuxieMachineSession(plan: plan, views: views) },
+                      transport: transport, disk: disk, tracks: tracks, refusal: refusal, askWait: askWait,
+                      appHere: appHere, worldNow: worldNow, rounds: rounds)
+    }
+
+    init(kept: NuxDisk.Kept, viewsSHA256: String,
+         openSession: @escaping @MainActor () throws -> NuxieMachineSession,
+         transport: any NuxTransport, disk: NuxDisk, tracks: NuxTracks?, refusal: NuxRefusal,
+         askWait: TimeInterval, appHere: @escaping @MainActor () -> Bool,
+         worldNow: @escaping @MainActor () -> (online: Bool, clear: Bool),
+         rounds: NuxProfileRounds? = nil) throws {
         self.kept = kept
         self.viewsSHA256 = viewsSHA256
-        self.plan = plan
-        self.views = views
+        self.openSession = openSession
         self.transport = transport
         self.disk = disk
         fence = NuxDiskFence(views: viewsSHA256)
@@ -241,15 +251,15 @@ final class NuxDevice {
         self.appHere = appHere
         self.worldNow = worldNow
         self.rounds = rounds
-        session = try Self.opened(kept: kept, plan: plan, views: views, disk: disk, world: worldNow(),
+        session = try Self.opened(kept: kept, openSession: openSession, disk: disk, world: worldNow(),
                                   logger: logger)
     }
 
-    /// A session over `plan` and `views`, given back what the disk keeps
+    /// A session opened by `openSession`, given back what the disk keeps
     /// for `kept`, and told the clock and `world`.
-    private static func opened(kept: NuxDisk.Kept, plan: Data, views: Data, disk: NuxDisk,
+    private static func opened(kept: NuxDisk.Kept, openSession: () throws -> NuxieMachineSession, disk: NuxDisk,
                                world: (online: Bool, clear: Bool), logger: Logger) throws -> NuxieMachineSession {
-        let session = try NuxieMachineSession(plan: plan, views: views)
+        let session = try openSession()
         if let bytes = disk.read(kept) {
             do {
                 try session.restore(bytes)
@@ -1341,7 +1351,7 @@ final class NuxDevice {
             // Where the ended session was last told she is; a notice still
             // waiting is told after, at its own moment.
             let here = session.told.here ?? appHere()
-            session = try Self.opened(kept: kept, plan: plan, views: views, disk: disk, world: worldNow(),
+            session = try Self.opened(kept: kept, openSession: openSession, disk: disk, world: worldNow(),
                                       logger: logger)
             arrivalsTaken.removeAll()
             let now = nuxieMachineNow()

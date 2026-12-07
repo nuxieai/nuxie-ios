@@ -1148,7 +1148,7 @@ private actor WalkServer: NuxTransport {
             return .answer(Vectors.taken(number))
         case .takeCopy:
             return .answer(Vectors.copyNone)
-        case .askAboutCall:
+        case .askAboutCall, .callArrival:
             return .later("status_503")
         }
     }

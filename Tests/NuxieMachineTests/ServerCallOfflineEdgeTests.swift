@@ -1,26 +1,46 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
+import Foundation
 import XCTest
+import Nuxie
 import NuxieMachine
 import NuxieMachineTestSupport
 import NuxieRuntime
 
-/// A call that runs on the server, made by an edge that has no connection
-/// to one. `specs/experience-machine.md` says a client makes a `server`
-/// call at once and, with no connection, its host replies at once with the
-/// `offline` failure (the `call` row of its effects table, and its Sends
-/// row). The reply arrives as a store's does and is delivered at a frame's
-/// turn. The failure is the parent harness's own, the one its client host
-/// gives.
+/// Server-placed calls (`NuxieMachineEdge.perform` and `nux_machine_call_arrival`
+/// / `nux_machine_asked`). Oracles:
+/// - `nux_machine.h` (THE DEVICE AND THE SERVER item 5, `nux_machine_call_arrival`,
+///   `nux_machine_asked`, `NUX_MACHINE_ASKED_*`).
+/// - `nux-conversation/src/bytes.rs` (`CONVERSATION_VERSION = 5`, `Kind::Asked = 5`,
+///   `Kind::CallArrival = 9`, `encode_asked`, `encode_call_arrival`).
+/// - `nux-wire/src/codes.rs` (`reply::VALUE = 1`) and `nux-plan/src/bytes/value.rs`
+///   (`tag::TEXT = 3`).
+/// - `specs/experience-machine.md` (offline failure without a connection).
 final class ServerCallOfflineEdgeTests: XCTestCase {
     /// The parent machine harness's `offline_failure()`.
     private static let offline = NuxieMachineFailure(
         code: .offline, reason: "offline", message: "You're offline. Try again when you're connected.")
 
-    /// A `server` send into a mutation is answered `offline`: the call is
-    /// logged as the server's, its reply is the offline failure, and the
-    /// author's failure branch, a task on `failed(booked)`, runs and reads
-    /// the failure's code, reason and message. Nothing faults, and the
-    /// record stays open.
+    /// Conversation v5 `Asked::Wait` (`NUXC`, kind 5, version 5, tag 2).
+    private static let askedWaits = Data([0x4e, 0x55, 0x58, 0x43, 0x05, 0x05, 0x00, 0x02])
+    /// Conversation v5 `Asked::Offline` (`NUXC`, kind 5, version 5, tag 3).
+    private static let askedOffline = Data([0x4e, 0x55, 0x58, 0x43, 0x05, 0x05, 0x00, 0x03])
+
+    /// Conversation v5 `Asked::Reply(Reply::Value([Value::Text(id)]))` for
+    /// `shape Booking { id: string }`.
+    private static func askedBookingReply(id: String) -> Data {
+        var bytes = Data([0x4e, 0x55, 0x58, 0x43, 0x05, 0x05, 0x00, 0x01, 0x01])
+        var fieldCount = UInt32(1).littleEndian
+        bytes.append(Data(bytes: &fieldCount, count: 4))
+        bytes.append(0x03) // value::tag::TEXT
+        let utf8 = Data(id.utf8)
+        var length = UInt32(utf8.count).littleEndian
+        bytes.append(Data(bytes: &length, count: 4))
+        bytes.append(utf8)
+        return bytes
+    }
+
+    /// Without a server connection (`serverCall == nil`), a `server` send into
+    /// a mutation is answered `offline` at once and the failure branch runs.
     func testAServerSendIntoAMutationIsAnsweredOfflineAndTheFailureBranchRuns() async throws {
         let run = try Counter(plan: Self.booking)
         do {
@@ -41,6 +61,7 @@ final class ServerCallOfflineEdgeTests: XCTestCase {
                 return nil
             }
             XCTAssertEqual(replies, [.failure(Self.offline)], "\(log)")
+            XCTAssertEqual(try await run.edge.slot("booked_id"), .text(""))
             let cutOff = try await run.edge.slot("cut_off")
             XCTAssertEqual(cutOff, .bool(true), "the failure branch did not see the offline code")
             let reason = try await run.edge.slot("reason")
@@ -58,20 +79,138 @@ final class ServerCallOfflineEdgeTests: XCTestCase {
         }
     }
 
+    /// With a server connection answering `call_arrival` with `Asked::Reply`,
+    /// the edge posts the `nux_machine_call_arrival` bytes (conversation v5,
+    /// kind 9) and settles the call with that value.
+    func testAServerSendPostedAsCallArrivalAndAnsweredWithReplySettlesWithThatValue() async throws {
+        let posted = RecordedArrivals()
+        let run = try Counter(plan: Self.booking) { call, body in
+            await posted.record(call: call, body: body)
+            return .answer(Self.askedBookingReply(id: "bk_42"))
+        }
+        do {
+            await run.edge.start(event: "opened", now: run.now)
+            try await run.layOut()
+            await run.edge.storeAnswered()
+            _ = try await run.frame(after: [], name: "reply-booking-deliver")
+            let settled = try await run.frame(after: [], name: "reply-booking-drawn")
+
+            let arrivals = await posted.all
+            XCTAssertEqual(arrivals.count, 1)
+            let arrival = try XCTUnwrap(arrivals.first)
+            // Kind 9, conversation version 5 header ("NUXC", 9, 5 LE).
+            XCTAssertEqual(arrival.body.prefix(7), Data([0x4e, 0x55, 0x58, 0x43, 0x09, 0x05, 0x00]))
+            XCTAssertGreaterThan(arrival.body.count, 35)
+
+            XCTAssertEqual(try await run.edge.slot("booked_id"), .text("bk_42"))
+            XCTAssertEqual(try await run.edge.slot("cut_off"), .bool(false))
+            XCTAssertTrue(settled.text.contains("Booked bk_42"), "drawn frame: \(settled.text)")
+            let fault = await run.edge.fault
+            XCTAssertNil(fault)
+            XCTAssertTrue(try await run.edge.recordOpen())
+            try await run.close()
+        } catch {
+            try? await run.close()
+            throw error
+        }
+    }
+
+    /// An `Asked::Offline` answer, a refused post, or no connection (`.later`)
+    /// each settle the call with today's `offline` failure and run the failure
+    /// branch.
+    func testAServerSendAnsweredOfflineOrRefusedOrDisconnectedSettlesOffline() async throws {
+        let cases: [(name: String, reply: NuxReply)] = [
+            ("asked-offline", .answer(Self.askedOffline)),
+            ("post-refused", .refused("nux.device_refused")),
+            ("no-connection", .later("url_-1009")),
+        ]
+        for testCase in cases {
+            let run = try Counter(plan: Self.booking) { _, _ in testCase.reply }
+            do {
+                await run.edge.start(event: "opened", now: run.now)
+                try await run.layOut()
+                await run.edge.storeAnswered()
+                _ = try await run.frame(after: [], name: "offline-\(testCase.name)")
+
+                XCTAssertEqual(try await run.edge.slot("booked_id"), .text(""), testCase.name)
+                XCTAssertEqual(try await run.edge.slot("cut_off"), .bool(true), testCase.name)
+                XCTAssertEqual(try await run.edge.slot("reason"), .text(Self.offline.reason), testCase.name)
+                XCTAssertEqual(try await run.edge.slot("message"), .text(Self.offline.message), testCase.name)
+                let fault = await run.edge.fault
+                XCTAssertNil(fault, testCase.name)
+                XCTAssertTrue(try await run.edge.recordOpen(), testCase.name)
+                try await run.close()
+            } catch {
+                try? await run.close()
+                throw error
+            }
+        }
+    }
+
+    /// `Asked::Wait` leaves the call out on `session.callAsks()` without
+    /// failing; delivering `Asked::Reply` later settles the call with that
+    /// value.
+    func testAServerSendAnsweredWaitLeavesTheCallOutUntilAskedSettlesIt() async throws {
+        let posted = RecordedArrivals()
+        let run = try Counter(plan: Self.booking) { call, body in
+            await posted.record(call: call, body: body)
+            return .answer(Self.askedWaits)
+        }
+        do {
+            await run.edge.start(event: "opened", now: run.now)
+            try await run.layOut()
+            await run.edge.storeAnswered()
+            _ = try await run.frame(after: [], name: "wait-booking")
+
+            let arrival = try XCTUnwrap(await posted.all.first)
+            XCTAssertEqual(try await run.edge.slot("booked_id"), .text(""))
+            XCTAssertEqual(try await run.edge.slot("cut_off"), .bool(false))
+            let asksBefore = try await run.edge.server(now: run.advance()) { session in
+                (try session.callAsks(), [])
+            }
+            XCTAssertEqual(asksBefore.map(\.call), [arrival.call], "call must stay out after Asked::Wait")
+
+            let answered = try await run.edge.server(now: run.advance()) { session in
+                let outcome = try session.asked(arrival.call, answer: Self.askedBookingReply(id: "bk_wait_99"),
+                                                now: run.now)
+                return (outcome.answered, outcome.rows)
+            }
+            XCTAssertEqual(answered, .replied)
+            let afterReply = try await run.frame(after: [], name: "wait-booking-settled")
+            XCTAssertEqual(try await run.edge.slot("booked_id"), .text("bk_wait_99"))
+            XCTAssertEqual(try await run.edge.slot("cut_off"), .bool(false))
+            XCTAssertTrue(afterReply.text.contains("Booked bk_wait_99"), "drawn frame: \(afterReply.text)")
+            let asksAfter = try await run.edge.server(now: run.advance()) { session in
+                (try session.callAsks(), [])
+            }
+            XCTAssertEqual(asksAfter, [], "settled call leaves callAsks")
+            let fault = await run.edge.fault
+            XCTAssertNil(fault)
+            try await run.close()
+        } catch {
+            try? await run.close()
+            throw error
+        }
+    }
+
     /// A prepared read of a `server` source, with no answer held at the
-    /// start, is asked, and the ask is answered `offline`. The read then
-    /// shows what it holds before any answer, its enum's first case. With
-    /// the ask answered, the Experience can still end: the page's "Close"
-    /// empties the router, nothing is left owed, and the record ends
-    /// normally.
+    /// start, has no arrival bytes and is answered `offline` even when a server
+    /// call connection is wired. The read shows its enum's first case, and the
+    /// Experience can still end normally.
     func testAPreparedServerReadWithNoHeldAnswerIsAnsweredOfflineAndTheExperienceCanEnd() async throws {
-        let run = try Counter(plan: Self.headlines)
+        let posted = RecordedArrivals()
+        let run = try Counter(plan: Self.headlines) { call, body in
+            await posted.record(call: call, body: body)
+            return .answer(Self.askedWaits)
+        }
         do {
             await run.edge.start(event: "opened", now: run.now)
             try await run.layOut()
             await run.edge.storeAnswered()
             let first = try await run.frame(after: [], name: "offline-headline")
 
+            let arrivals = await posted.all
+            XCTAssertEqual(arrivals.count, 0, "a server source read must not post call_arrival")
             let log = await run.edge.log
             let calls = log.compactMap { entry -> NuxieMachineCall? in
                 if case .call(let call) = entry { return call }
@@ -107,11 +246,24 @@ final class ServerCallOfflineEdgeTests: XCTestCase {
         }
     }
 
+    private actor RecordedArrivals {
+        struct Entry: Equatable {
+            let call: NuxieMachineCallID
+            let body: Data
+        }
+
+        private(set) var all: [Entry] = []
+
+        func record(call: NuxieMachineCallID, body: Data) {
+            all.append(Entry(call: call, body: body))
+        }
+    }
+
     // MARK: Plans
 
-    /// A page whose start sends `book`, a `server` send with an answer
-    /// type, into `booked`. A failed send runs no `then`; the task on
-    /// `failed(booked)` is the failure branch, and keeps what it read.
+    /// A page whose start sends `book`, a `server` send with an answer type,
+    /// into `booked`. A settled reply runs `confirmed` and records `booked_id`;
+    /// a failed send runs the `failed(booked)` task and records its failure.
     private static let booking = NuxieMachinePlanSource(
         files: [NuxieMachineSourceFile(path: "main.nux", text: """
             routes nav
@@ -125,11 +277,12 @@ final class ServerCallOfflineEdgeTests: XCTestCase {
             event client opened()
 
             component Booker
+              state booked_id = ""
               state cut_off = false
               state reason = ""
               state message = ""
 
-              mutation booked: Booking
+              mutation booked: Booking  then confirmed
 
               on opened
                 open
@@ -137,6 +290,13 @@ final class ServerCallOfflineEdgeTests: XCTestCase {
               action open
                 nav = push(nav, path("page"))
                 send booked = book(email="ana@example.com")
+
+              action confirmed
+                match booked
+                  case some(done)
+                    booked_id = done.id
+                  case none
+                    booked_id = ""
 
               task missed  when failed(booked) and here
                 change(say_why)
@@ -157,10 +317,11 @@ final class ServerCallOfflineEdgeTests: XCTestCase {
 
               view
                 for e in stack(nav) key=e.id
-                  Page(missed=failed(booked), message=message, close=close)  presentation="cover"
+                  Page(booked_id=booked_id, missed=failed(booked), message=message, close=close)  presentation="cover"
 
             component Page
               props
+                booked_id: string
                 missed: boolean
                 message: string
                 close: action
@@ -168,6 +329,8 @@ final class ServerCallOfflineEdgeTests: XCTestCase {
               view
                 column padding=24 gap=12 background-color=#0d1214
                   text "Booking a call" color=#eef3f1 font-size=24 id="title"
+                  if booked_id != ""
+                    text `Booked ${booked_id}` color=#9fcdb9 font-size=20 id="booked"
                   if missed
                     text message color=#e8a598 font-size=16 id="missed"
                   button padding=12 press=close id="close"

@@ -12,7 +12,7 @@ import XCTest
 /// ```json
 /// { "apiKey": "...", "distinct_id": "...", "installId": "...",
 ///   "experienceId": "...", "planSha256": "<hex>",
-///   "kind": "ask_if_current" | "report" | "take_copy" | "ask_about_call",
+///   "kind": "ask_if_current" | "report" | "take_copy" | "ask_about_call" | "call_arrival",
 ///   "open": true, "body": "<base64>" }
 /// ```
 ///
@@ -76,6 +76,7 @@ final class NuxTransportTests: XCTestCase {
         XCTAssertEqual(NuxRequest.Kind.report.rawValue, "report")
         XCTAssertEqual(NuxRequest.Kind.takeCopy.rawValue, "take_copy")
         XCTAssertEqual(NuxRequest.Kind.askAboutCall.rawValue, "ask_about_call")
+        XCTAssertEqual(NuxRequest.Kind.callArrival.rawValue, "call_arrival")
     }
 
     /// A request for someone who is no longer on the device is never sent.
