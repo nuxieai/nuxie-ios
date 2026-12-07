@@ -1,5 +1,6 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import Foundation
+import Nuxie
 import NuxieRuntime
 import os
 
@@ -629,6 +630,10 @@ package actor NuxieMachineEdge {
     /// Where the tracks the session lists go, after every delivery whose
     /// disk was written ([`deliver`]).
     private let tracked: (@Sendable ([NuxieMachineTrack]) -> Void)?
+    /// Where a server-placed send into a mutation posts its arrival bytes
+    /// (`POST /nux`, kind `call_arrival`); none for an edge with no connection
+    /// to a server, which answers every server call `offline` at once.
+    private let serverCall: (@Sendable (NuxieMachineCallID, Data) async -> NuxReply)?
     /// The engine's scene writer table handed to each page's driver.
     private let writers: NuxieNativeSceneWriterFunctions
 
@@ -709,6 +714,8 @@ package actor NuxieMachineEdge {
     /// The underlying tasks returned by `store.perform(_:)`, canceled when the
     /// edge closes so pending deadlines do not outlive a closed session.
     private var storeTasks: [NuxieMachineCallID: Task<NuxieMachineReply, any Error>] = [:]
+    /// In-flight `call_arrival` posts, canceled when the edge closes.
+    private var serverTasks: [NuxieMachineCallID: Task<Void, Never>] = [:]
 
     /// The folder paths of the files the views draw, faces and pictures,
     /// in the scene's order. Read at the start.
@@ -805,11 +812,17 @@ package actor NuxieMachineEdge {
         }
     }
 
-    /// The store's answer to one call: its reply, or why it could not
-    /// perform the call.
+    /// The store's or server's answer to one call: a direct reply (or why the
+    /// store could not perform the call), or the server's `Asked` bytes to a
+    /// `call_arrival` post.
     private struct Answer {
+        enum Outcome {
+            case reply(Result<NuxieMachineReply, any Error>)
+            case asked(Data)
+        }
+
         let call: NuxieMachineCall
-        let reply: Result<NuxieMachineReply, any Error>
+        let outcome: Outcome
     }
 
     /// Proof that the holder is inside a turn. Only [`inTurn`] makes one,
@@ -902,6 +915,7 @@ package actor NuxieMachineEdge {
         bytes: any NuxieMachineByteSource,
         keepDisk: (@Sendable (Data) -> Bool)? = nil,
         tracked: (@Sendable ([NuxieMachineTrack]) -> Void)? = nil,
+        serverCall: (@Sendable (NuxieMachineCallID, Data) async -> NuxReply)? = nil,
         writers: NuxieNativeSceneWriterFunctions = .engine,
         onReport: @escaping @Sendable (NuxieMachineEdgeReport) -> Void
     ) {
@@ -910,6 +924,7 @@ package actor NuxieMachineEdge {
         self.bytes = bytes
         self.keepDisk = keepDisk
         self.tracked = tracked
+        self.serverCall = serverCall
         self.writers = writers
         self.owner = onReport
     }
@@ -1550,6 +1565,8 @@ package actor NuxieMachineEdge {
             mailbox = []
             for task in storeTasks.values { task.cancel() }
             storeTasks.removeAll()
+            for task in serverTasks.values { task.cancel() }
+            serverTasks.removeAll()
             stopFetching()
             let players = screens.reversed().compactMap(\.player)
             screens = []
@@ -2181,49 +2198,100 @@ package actor NuxieMachineEdge {
     private func answer(_ answer: Answer, now: Int64, _ delivery: inout Delivery) async {
         let call = answer.call
         guard unanswered.remove(call.id) != nil else {
-            log.append(.dropped(call.id, reply: try? answer.reply.get()))
+            let reply: NuxieMachineReply?
+            if case .reply(let result) = answer.outcome { reply = try? result.get() } else { reply = nil }
+            log.append(.dropped(call.id, reply: reply))
             return
         }
-        let reply: NuxieMachineReply
-        switch answer.reply {
-        case .success(let given):
-            reply = given
-        case .failure(NuxieMachineStoreFault.unknownExtern(let name)):
-            fail(NuxieMachineEdgeFault(code: "store.unknown-extern",
-                detail: "the store cannot perform \(name)"), &delivery)
-            return
-        case .failure(let error):
-            fail(NuxieMachineEdgeFault(code: "store.failed", detail: "\(call.externName): \(error)"), &delivery)
-            return
-        }
-        guard call.awaited else {
+        switch answer.outcome {
+        case .reply(let result):
+            let reply: NuxieMachineReply
+            switch result {
+            case .success(let given):
+                reply = given
+            case .failure(NuxieMachineStoreFault.unknownExtern(let name)):
+                fail(NuxieMachineEdgeFault(code: "store.unknown-extern",
+                    detail: "the store cannot perform \(name)"), &delivery)
+                return
+            case .failure(let error):
+                fail(NuxieMachineEdgeFault(code: "store.failed", detail: "\(call.externName): \(error)"), &delivery)
+                return
+            }
+            guard call.awaited else {
+                log.append(.reply(call.id, reply))
+                return
+            }
+            let rows: [NuxieMachineRow]
+            do {
+                rows = try session.reply(call.id, reply, now: now)
+            } catch NuxieMachineError.unknownCall, NuxieMachineError.noRecord {
+                log.append(.dropped(call.id, reply: reply))
+                return
+            } catch {
+                log.append(.reply(call.id, reply))
+                await refused(error, doing: "the reply \(reply)", now: now, &delivery)
+                return
+            }
             log.append(.reply(call.id, reply))
-            return
+            await apply(rows, now: now, &delivery)
+        case .asked(let bytes):
+            guard call.awaited else { return }
+            let outcome: (answered: NuxieMachineAsked?, rows: [NuxieMachineRow])
+            do {
+                outcome = try session.asked(call.id, answer: bytes, now: now)
+            } catch NuxieMachineError.unknownCall, NuxieMachineError.noRecord {
+                log.append(.dropped(call.id, reply: nil))
+                return
+            } catch NuxieMachineError.bytesRefused {
+                await replyOffline(call, now: now, &delivery)
+                return
+            } catch {
+                await refused(error, doing: "the server's answer to \(call.externName)", now: now, &delivery)
+                return
+            }
+            switch outcome.answered {
+            case .replied:
+                await apply(outcome.rows, now: now, &delivery)
+            case .waits:
+                // The server took the arrival and is still running it. Leave
+                // the call out for the ask-about-call walk to ask later.
+                break
+            case .offline:
+                await replyOffline(call, now: now, &delivery)
+            case nil:
+                // Too much unsaid: apply any rows and let the next walk ask again.
+                await apply(outcome.rows, now: now, &delivery)
+            }
         }
+    }
+
+    private func replyOffline(_ call: NuxieMachineCall, now: Int64, _ delivery: inout Delivery) async {
+        let reply = NuxieMachineReply.failure(Self.offline)
         let rows: [NuxieMachineRow]
         do {
             rows = try session.reply(call.id, reply, now: now)
-        } catch NuxieMachineError.unknownCall {
+        } catch NuxieMachineError.unknownCall, NuxieMachineError.noRecord {
             log.append(.dropped(call.id, reply: reply))
             return
         } catch {
             log.append(.reply(call.id, reply))
-            await refused(error, doing: "the reply \(reply)", now: now, &delivery)
+            await refused(error, doing: "the offline reply to \(call.externName)", now: now, &delivery)
             return
         }
         log.append(.reply(call.id, reply))
         await apply(rows, now: now, &delivery)
     }
 
-    /// The store answered `call`: the answer waits for the next frame's
-    /// turn, and the host is asked for that frame. It applies nothing and
-    /// tells the owner nothing, so it needs no turn. An answer for a stopped
-    /// or closed edge is not kept.
-    private func arrived(_ call: NuxieMachineCall, _ reply: Result<NuxieMachineReply, any Error>) {
+    /// The store or server answered `call`: the answer waits for the next
+    /// frame's turn, and the host is asked for that frame. It applies nothing
+    /// and tells the owner nothing, so it needs no turn. An answer for a
+    /// stopped or closed edge is not kept.
+    private func arrived(_ call: NuxieMachineCall, _ outcome: Answer.Outcome) {
         working[call.id] = nil
         storeTasks[call.id] = nil
+        serverTasks[call.id] = nil
         guard fault == nil, !closedScreen else { return }
-        mailbox.append(Answer(call: call, reply: reply))
+        mailbox.append(Answer(call: call, outcome: outcome))
         askIfWaiting()
     }
 
@@ -2901,22 +2969,44 @@ package actor NuxieMachineEdge {
         if let after { fail(after, &delivery) }
     }
 
-    /// A `call` row: the store takes the call at once, in row order, its
-    /// work runs in a task of its own, and the delivery goes on. Its answer
-    /// arrives later ([`arrived`]) and is delivered at a frame's turn.
-    ///
-    /// A call that runs on the server is made at once, and this edge has no
-    /// connection to a server, so it is answered at once with the `offline`
-    /// failure, as a client with no connection answers one
-    /// (`specs/experience-machine.md`, the `call` row of its effects table).
-    /// The answer arrives as a store's does, at a frame's turn.
+    /// A `call` row: client calls go to the store in row order; server-placed
+    /// sends with an answer post their arrival bytes (`nux_machine_call_arrival`)
+    /// through `serverCall` and read the server's `Asked` reply (`nux_machine_asked`).
+    /// Without a server connection, for a server source read that has no arrival
+    /// bytes, or when the arrival post is refused or cannot reach the server,
+    /// the call is answered with `Self.offline`.
     private func perform(_ call: NuxieMachineCall, _ delivery: inout Delivery) {
         log.append(.call(call))
         unanswered.insert(call.id)
         guard call.place == .client else {
-            working[call.id] = Task { [weak self] in
-                await self?.arrived(call, .success(.failure(Self.offline)))
+            guard call.awaited, let serverCall else {
+                working[call.id] = Task { [weak self] in
+                    await self?.arrived(call, .reply(.success(.failure(Self.offline))))
+                }
+                return
             }
+            let arrival: Data
+            do {
+                arrival = try session.callArrival(for: call.id)
+            } catch {
+                // Prepared server source reads (such as `assigned`) and calls
+                // with no arrival bytes settle offline at once.
+                working[call.id] = Task { [weak self] in
+                    await self?.arrived(call, .reply(.success(.failure(Self.offline))))
+                }
+                return
+            }
+            let task = Task { [weak self] in
+                let posted = await serverCall(call.id, arrival)
+                switch posted {
+                case .answer(let bytes):
+                    await self?.arrived(call, .asked(bytes))
+                case .later, .notCurrent, .faulted, .refused:
+                    await self?.arrived(call, .reply(.success(.failure(Self.offline))))
+                }
+            }
+            serverTasks[call.id] = task
+            working[call.id] = task
             return
         }
         // The store takes the call here, on the actor, as the delivery's rows
@@ -2935,7 +3025,7 @@ package actor NuxieMachineEdge {
             } catch {
                 reply = .failure(error)
             }
-            await self?.arrived(call, reply)
+            await self?.arrived(call, .reply(reply))
         }
     }
 

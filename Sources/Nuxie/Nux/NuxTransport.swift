@@ -3,11 +3,11 @@ import Foundation
 /// One request a Nux Experience's session makes of the server (`POST /nux`):
 /// what kind it is, for which Experience and plan, whether the app is open,
 /// and the bytes the session wrote for it (`nux_machine_report`,
-/// `nux_machine_ask_if_current`, `nux_machine_call_ask`; none for a
-/// `takeCopy`). It names no person: the transport adds whose it is as it
-/// posts ([`NuxTransport`]).
+/// `nux_machine_ask_if_current`, `nux_machine_call_ask`,
+/// `nux_machine_call_arrival`; none for a `takeCopy`). It names no person: the
+/// transport adds whose it is as it posts ([`NuxTransport`]).
 package struct NuxRequest: Equatable, Sendable {
-    /// The four kinds the person's object answers.
+    /// The five kinds the person's object answers.
     package enum Kind: String, Equatable, Sendable {
         /// Whether the copy the device holds, or none, is current.
         case askIfCurrent = "ask_if_current"
@@ -17,6 +17,8 @@ package struct NuxRequest: Equatable, Sendable {
         case takeCopy = "take_copy"
         /// What became of a send into a mutation the copy made at the server.
         case askAboutCall = "ask_about_call"
+        /// A server-placed send into a mutation that this device's copy made.
+        case callArrival = "call_arrival"
     }
 
     package let kind: Kind

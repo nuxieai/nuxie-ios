@@ -192,6 +192,10 @@ final class NuxDevice {
     private var finish: NuxieMachineBackgroundTask?
     private var copyTail: Task<Void?, Never>?
     private var callsTail: Task<Void?, Never>?
+    /// Server-placed sends whose `call_arrival` post the server has answered
+    /// (taken): only calls in this set may be asked about with
+    /// `ask_about_call` (`Outcomes::asked` order rule).
+    private var arrivalsTaken: Set<NuxieMachineCallID> = []
 
     /// Whether the launch's ask has settled: answered, not asked (a start
     /// it made is still unsaid, or the server refused this device), failed
@@ -427,6 +431,7 @@ final class NuxDevice {
                     if device.standing == .letGo { device.standing = .settled }
                     guard !device.ended else { return }
                     device.renewIfEnded()
+                    if (try? device.session.recordOpen()) != true { device.arrivalsTaken.removeAll() }
                     await device.reconciled(.handedBack)
                 }
             }
@@ -445,6 +450,7 @@ final class NuxDevice {
         waited?.cancel()
         askOut = nil
         postQueued = nil
+        arrivalsTaken.removeAll()
         finish?.end()
         finish = nil
         onCopy = nil
@@ -475,6 +481,46 @@ final class NuxDevice {
         let tracks = tracks
         let kept = kept
         return { listed in tracks?.hand(listed, experience: kept.experience, person: kept.person) }
+    }
+
+    /// Where an edge over this device's session posts a server-placed send's
+    /// arrival bytes (`POST /nux`, kind `call_arrival`).
+    nonisolated func postServerCall() -> @Sendable (NuxieMachineCallID, Data) async -> NuxReply {
+        { [weak self] call, body in
+            guard let device = await MainActor.run(body: { self }) else { return .later("nux.device_gone") }
+            return await device.postCallArrival(call, body: body)
+        }
+    }
+
+    /// Conversation v5 `Asked::Wait` bytes, returned when a concurrent walk
+    /// already had `call_arrival` taken by the server while an earlier attempt
+    /// failed transiently, so the edge leaves the call out instead of settling
+    /// it offline.
+    private static let askedWaits = Data([0x4e, 0x55, 0x58, 0x43, 0x05, 0x05, 0x00, 0x02])
+
+    /// Post `call`'s arrival bytes (`nux_machine_call_arrival`) to `POST /nux`
+    /// as kind `call_arrival`. With no connection, once ended or refused,
+    /// answers without posting so the edge settles the call `offline`. Once the
+    /// server answers, marks `call`'s arrival as taken so `askAboutCallsNow`
+    /// may later post `ask_about_call`.
+    private func postCallArrival(_ call: NuxieMachineCallID, body: Data) async -> NuxReply {
+        guard !ended else { return .later("nux.device_gone") }
+        guard !refused else { return .refused(refusal.code ?? "nux.refused") }
+        guard worldNow().online else { return .later("nux.offline") }
+        let request = spawn { device in await device.send(.callArrival, body) }
+        let reply = await withTaskCancellationHandler {
+            await request.value
+        } onCancel: {
+            request.cancel()
+        } ?? .later("nux.device_gone")
+        if case .answer = reply {
+            arrivalsTaken.insert(call)
+            return reply
+        }
+        if case .later = reply, arrivalsTaken.contains(call) {
+            return .answer(Self.askedWaits)
+        }
+        return reply
     }
 
     /// What its session was last told of where she is and the world.
@@ -860,15 +906,42 @@ final class NuxDevice {
         do {
             let asks = try await call(again: true) { session in (try session.callAsks(), []) }
             for ask in asks {
-                guard case .answer(let answer) = await send(.askAboutCall, ask.bytes) else { return }
+                let posted: NuxReply
+                let wasArrival: Bool
+                if arrivalsTaken.contains(ask.call) {
+                    wasArrival = false
+                    posted = await send(.askAboutCall, ask.bytes)
+                } else {
+                    // Order rule (`Outcomes::asked` on the server): never post
+                    // `ask_about_call` before `call_arrival` has been taken by
+                    // the server, or the server marks the call refused
+                    // permanently. Posting `call_arrival` again is safe
+                    // (`Arrived::Again`).
+                    let arrival: Data? = try await call(again: false) { session in
+                        do {
+                            return (try session.callArrival(for: ask.call), [])
+                        } catch NuxieMachineError.unknownCall, NuxieMachineError.noRecord {
+                            return (nil, [])
+                        }
+                    }
+                    guard let arrival else { continue }
+                    wasArrival = true
+                    posted = await send(.callArrival, arrival)
+                }
+                guard case .answer(let answer) = posted else { return }
+                if wasArrival { arrivalsTaken.insert(ask.call) }
                 // While the copy is asking, the answer is dropped: the call
                 // stays out, and the next walk asks about it again.
                 let handed = try await lane { device -> (Bool, NuxieMachineAsked?) in
                     guard device.admit(.askedReply) == .now else { return (false, nil) }
                     let now = nuxieMachineNow()
                     return (true, try await device.run(again: false) { session in
-                        let asked = try session.asked(ask.call, answer: answer, now: now)
-                        return (asked.answered, asked.rows)
+                        do {
+                            let asked = try session.asked(ask.call, answer: answer, now: now)
+                            return (asked.answered, asked.rows)
+                        } catch NuxieMachineError.unknownCall, NuxieMachineError.noRecord {
+                            return (.replied, [])
+                        }
                     })
                 }
                 guard handed.0 else {
@@ -876,7 +949,10 @@ final class NuxDevice {
                     return
                 }
                 switch handed.1 {
+                case .replied:
+                    arrivalsTaken.remove(ask.call)
                 case .offline:
+                    arrivalsTaken.remove(ask.call)
                     // It never arrived: the session delivered nothing, and
                     // the device replies to it as to a call made with no
                     // connection (`nux_machine_asked`), unless the copy is
@@ -887,14 +963,18 @@ final class NuxDevice {
                     try await lane { device in
                         guard device.admit(.askedReply) == .now else { return }
                         try await device.run(again: false) { session in
-                            ((), try session.reply(ask.call, .failure(NuxieMachineEdge.offline), now: at))
+                            do {
+                                return ((), try session.reply(ask.call, .failure(NuxieMachineEdge.offline), now: at))
+                            } catch NuxieMachineError.unknownCall, NuxieMachineError.noRecord {
+                                return ((), [])
+                            }
                         }
                     }
                 case nil:
                     // Too much unsaid: the answer was handed in, what it
                     // made of it is not known; asked again at the next walk.
                     logger.info("nux.asked \(self.kept.experience, privacy: .public): outcome unknown, too much unsaid")
-                case .replied, .waits:
+                case .waits:
                     break
                 }
             }
@@ -1263,6 +1343,7 @@ final class NuxDevice {
             let here = session.told.here ?? appHere()
             session = try Self.opened(kept: kept, plan: plan, views: views, disk: disk, world: worldNow(),
                                       logger: logger)
+            arrivalsTaken.removeAll()
             let now = nuxieMachineNow()
             try direct { session in ((), try session.presence(here: here, now: now)) }
             hereTold = true
