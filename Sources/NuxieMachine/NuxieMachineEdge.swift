@@ -2143,6 +2143,22 @@ package actor NuxieMachineEdge {
             return nil
         }
         await apply(rows, now: now, &delivery)
+        // Forward each committed CSS `DragSource` swipe from this step. Each
+        // `nux_machine_scene_swipe` call delivers and replaces the session's
+        // effect rows, so read and apply its rows after every call rather than
+        // once after the loop. Any scene writes held by the swipe's action are
+        // applied in this same frame by `stepPlayers`'s `holdsWrites` loop.
+        for swipe in step.swipes {
+            guard fault == nil, showing().contains(where: { $0.shown == shown }) else { break }
+            let swipeRows: [NuxieMachineRow]
+            do {
+                swipeRows = try session.sceneSwipe(swipe.object, direction: swipe.direction, on: shown, now: now)
+            } catch {
+                await refused(error, doing: "a scene swipe on \(shown.instance)", now: now, &delivery)
+                return nil
+            }
+            await apply(swipeRows, now: now, &delivery)
+        }
         return step
     }
 

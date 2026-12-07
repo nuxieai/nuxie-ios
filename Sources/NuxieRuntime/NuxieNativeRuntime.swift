@@ -385,6 +385,27 @@ package struct NuxieNativeFocusState: Equatable, Sendable {
     }
 }
 
+/// The direction a CSS `DragSource` swipe committed in, matching
+/// `NUX_PLAYER_SWIPE_DIRECTION_*`.
+package enum NuxieNativeSwipeDirection: UInt32, Equatable, Sendable {
+    case right = 0
+    case left = 1
+    case down = 2
+    case up = 3
+}
+
+/// One swipe a CSS `DragSource` element committed during a player step, copied
+/// out of `NuxPlayerSwipe` before the step result is freed.
+package struct NuxieNativeSwipe: Equatable, Sendable {
+    package let direction: NuxieNativeSwipeDirection
+    package let object: NuxieNativeSceneObject
+
+    package init(direction: NuxieNativeSwipeDirection, object: NuxieNativeSceneObject) {
+        self.direction = direction
+        self.object = object
+    }
+}
+
 package struct NuxieNativePlayerStepResult: Equatable, Sendable {
     package var keepGoing: Bool
     /// Whether the step left nothing in the player that needs another step
@@ -405,6 +426,10 @@ package struct NuxieNativePlayerStepResult: Equatable, Sendable {
     /// pointer is listed in the step whose move started the scroll, and not
     /// again before it lifts. Content made in Rive lists none.
     package let takenPointers: [Int32]
+    /// Committed CSS `DragSource` swipes reported by this step, in engine
+    /// order, with borrowed path and row key bytes copied before the step
+    /// result is freed.
+    package let swipes: [NuxieNativeSwipe]
 
     package init(
         keepGoing: Bool,
@@ -417,7 +442,8 @@ package struct NuxieNativePlayerStepResult: Equatable, Sendable {
         textGeometry: NuxieNativeTextGeometryCapture = .notRequested,
         focusResults: [Bool] = [],
         focusState: NuxieNativeFocusState? = nil,
-        takenPointers: [Int32] = []
+        takenPointers: [Int32] = [],
+        swipes: [NuxieNativeSwipe] = []
     ) {
         self.keepGoing = keepGoing
         self.settled = settled
@@ -430,6 +456,7 @@ package struct NuxieNativePlayerStepResult: Equatable, Sendable {
         self.focusResults = focusResults
         self.focusState = focusState
         self.takenPointers = takenPointers
+        self.swipes = swipes
     }
 
     package static func == (lhs: Self, rhs: Self) -> Bool {
@@ -448,6 +475,7 @@ package struct NuxieNativePlayerStepResult: Equatable, Sendable {
             && lhs.viewModelChanges == rhs.viewModelChanges
             && lhs.textGeometry == rhs.textGeometry
             && lhs.takenPointers == rhs.takenPointers
+            && lhs.swipes == rhs.swipes
     }
 }
 
@@ -2246,6 +2274,7 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
         var focusState: NuxieNativeFocusState?
         var pointerHits = Array(repeating: NuxieNativePointerHit.none, count: pointers.count)
         var takenPointers: [Int32] = []
+        var swipes: [NuxieNativeSwipe] = []
         var stateChanges: [(layerIndex: Int, coreType: UInt32, globalID: UInt32?)] = []
         var events: [NuxieNativeEvent] = []
         var hostCommands: [NuxieNativeHostCommand] = []
@@ -2294,6 +2323,7 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
             for pointer in result.takenPointers where !takenPointers.contains(pointer) {
                 takenPointers.append(pointer)
             }
+            swipes.append(contentsOf: result.swipes)
             stateChanges.append(contentsOf: result.stateChanges)
             events.append(contentsOf: result.events)
             hostCommands.append(contentsOf: result.hostCommands)
@@ -2316,7 +2346,8 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
             textGeometry: textGeometry,
             focusResults: focusResults,
             focusState: focusState,
-            takenPointers: takenPointers
+            takenPointers: takenPointers,
+            swipes: swipes
         )
     }
 
@@ -4035,6 +4066,46 @@ private final class NuxieNativePlayerStepResultHandle {
                           operation: "read taken pointer")
             return pointer
         }
+        let swipes = try (0..<info.swipe_count).map { index -> NuxieNativeSwipe in
+            var swipe = NuxPlayerSwipe()
+            swipe.struct_size = UInt32(MemoryLayout<NuxPlayerSwipe>.size)
+            try requireOK(nux_player_step_result_swipe(result, index, &swipe),
+                          operation: "read player swipe")
+            let direction: NuxieNativeSwipeDirection
+            switch swipe.direction {
+            case UInt32(NUX_PLAYER_SWIPE_DIRECTION_RIGHT): direction = .right
+            case UInt32(NUX_PLAYER_SWIPE_DIRECTION_LEFT): direction = .left
+            case UInt32(NUX_PLAYER_SWIPE_DIRECTION_DOWN): direction = .down
+            case UInt32(NUX_PLAYER_SWIPE_DIRECTION_UP): direction = .up
+            default:
+                throw NuxieNativeRuntimeError.invalidNativeValue("unknown swipe direction \(swipe.direction)")
+            }
+            guard swipe.path_len == 0 || swipe.path != nil else {
+                throw NuxieNativeRuntimeError.invalidNativeValue("null swipe path with nonzero length")
+            }
+            let path: [NuxieNativeSceneObject.PathSegment] = (0..<swipe.path_len).map { at in
+                let segment = swipe.path![at]
+                return .init(artboardGlobalID: segment.artboard_global_id, localID: segment.local_id)
+            }
+            guard swipe.row_key_count == 0 || swipe.row_keys != nil else {
+                throw NuxieNativeRuntimeError.invalidNativeValue("null swipe row keys with nonzero length")
+            }
+            let rowKeys: [NuxieNativeSceneObject.RowKey] = try (0..<swipe.row_key_count).map { at in
+                let row = swipe.row_keys![at]
+                let key = try copyData(row.key, label: "swipe row key")
+                return .init(artboardGlobalID: row.artboard_global_id, hostLocalID: row.host_local_id, key: key)
+            }
+            let objectKind = swipe.object.kind
+            let createdID = objectKind == UInt32(NUX_SCENE_COMMAND_OBJECT_ID) ? swipe.object.value : 0
+            let object = NuxieNativeSceneObject(
+                localID: Int(truncatingIfNeeded: swipe.object.value),
+                path: path,
+                rowKeys: rowKeys,
+                createdID: createdID,
+                objectKind: objectKind
+            )
+            return NuxieNativeSwipe(direction: direction, object: object)
+        }
         // Whether nothing in the player needs another step, apart from
         // `keep_going`. A runtime that cannot say is read as not settled.
         var scheduling = NuxPlayerSchedulingInfo()
@@ -4051,7 +4122,8 @@ private final class NuxieNativePlayerStepResultHandle {
             viewModelChanges: viewModelChanges,
             textGeometry: copyTextGeometry(player: player, names: textRunNames),
             focusResults: focusResults,
-            takenPointers: takenPointers
+            takenPointers: takenPointers,
+            swipes: swipes
         )
     }
 
