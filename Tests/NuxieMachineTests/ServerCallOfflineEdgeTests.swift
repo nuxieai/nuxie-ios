@@ -369,7 +369,8 @@ final class ServerCallOfflineEdgeTests: XCTestCase {
         }
 
         // Arrival `.answer` moves to `.answered` (`ask_about_call` next) and
-        // `.settled` ignores late replies.
+        // settling while another attempt is in flight returns `.handled` for the
+        // late reply and then prunes the entry.
         do {
             var attempts = NuxServerCallAttempts()
             attempts.beginAttempt(for: call)
@@ -379,13 +380,109 @@ final class ServerCallOfflineEdgeTests: XCTestCase {
                 .answer(Self.askedWaits)
             )
             XCTAssertEqual(attempts.nextRequestKind(for: call), .askAboutCall)
-            XCTAssertEqual(attempts.finishAttempt(for: call, outcome: .offline, wasArrival: true), .keepOut)
             attempts.settled(call)
             XCTAssertTrue(attempts.isSettled(call))
+            XCTAssertEqual(attempts.count, 1)
             XCTAssertEqual(
                 attempts.finishAttempt(for: call, outcome: .answer(Self.askedWaits), wasArrival: true),
-                .keepOut
+                .handled
             )
+            XCTAssertEqual(attempts.count, 0)
+            XCTAssertFalse(attempts.isSettled(call))
+        }
+    }
+
+    /// Settled entries are kept only as tombstones while attempts remain in
+    /// flight: settling with `inFlight == 0` prunes immediately, every late
+    /// outcome (`.answer`, `.keepOut`, `.offline`) on a settled call returns
+    /// `.handled` without triggering redelivery or offline settlement, and the
+    /// last finish or abandon prunes the tombstone.
+    func testServerCallAttemptsPrunesSettledEntriesAndReturnsHandledForLateOutcomes() {
+        let call = NuxieMachineCallID(record: 2, generation: 0, counter: 1)
+
+        // Settling with `inFlight == 0` leaves zero tombstones.
+        do {
+            var attempts = NuxServerCallAttempts()
+            attempts.settled(call)
+            XCTAssertEqual(attempts.count, 0)
+
+            attempts.beginAttempt(for: call)
+            XCTAssertEqual(
+                attempts.finishAttempt(for: call, outcome: .answer(Self.askedWaits), wasArrival: true),
+                .answer(Self.askedWaits)
+            )
+            XCTAssertEqual(attempts.count, 1)
+            attempts.settled(call)
+            XCTAssertEqual(attempts.count, 0, "settling with inFlight == 0 must prune immediately")
+            XCTAssertFalse(attempts.isSettled(call))
+        }
+
+        // Settling while 3 attempts remain in flight: `.answer`, `.keepOut`,
+        // and `.offline` all return `.handled` and the last one prunes.
+        do {
+            var attempts = NuxServerCallAttempts()
+            attempts.beginAttempt(for: call)
+            attempts.beginAttempt(for: call)
+            attempts.beginAttempt(for: call)
+            attempts.beginAttempt(for: call)
+            XCTAssertEqual(
+                attempts.finishAttempt(for: call, outcome: .answer(Self.askedWaits), wasArrival: true),
+                .answer(Self.askedWaits)
+            )
+            attempts.settled(call)
+            XCTAssertEqual(attempts.count, 1)
+            XCTAssertTrue(attempts.isSettled(call))
+
+            XCTAssertEqual(
+                attempts.finishAttempt(for: call, outcome: .answer(Self.askedWaits), wasArrival: true),
+                .handled
+            )
+            XCTAssertEqual(attempts.count, 1)
+            XCTAssertEqual(
+                attempts.finishAttempt(for: call, outcome: .keepOut, wasArrival: true),
+                .handled
+            )
+            XCTAssertEqual(attempts.count, 1)
+            XCTAssertEqual(
+                attempts.finishAttempt(for: call, outcome: .offline, wasArrival: true),
+                .handled
+            )
+            XCTAssertEqual(attempts.count, 0, "last late finish must prune the settled tombstone")
+            XCTAssertFalse(attempts.isSettled(call))
+        }
+
+        // Abandoning the last in-flight attempt of a settled call also prunes.
+        do {
+            var attempts = NuxServerCallAttempts()
+            attempts.beginAttempt(for: call)
+            attempts.beginAttempt(for: call)
+            XCTAssertEqual(
+                attempts.finishAttempt(for: call, outcome: .answer(Self.askedWaits), wasArrival: true),
+                .answer(Self.askedWaits)
+            )
+            attempts.settled(call)
+            XCTAssertEqual(attempts.count, 1)
+            attempts.abandonAttempt(for: call)
+            XCTAssertEqual(attempts.count, 0, "abandoning the last in-flight attempt must prune the tombstone")
+            XCTAssertFalse(attempts.isSettled(call))
+        }
+
+        // Single proven offline refusal and `reopen` with `inFlight == 0` leave
+        // no stale `.unproven` entry behind.
+        do {
+            var attempts = NuxServerCallAttempts()
+            attempts.beginAttempt(for: call)
+            XCTAssertEqual(attempts.finishAttempt(for: call, outcome: .offline, wasArrival: true), .offline)
+            XCTAssertEqual(attempts.count, 0)
+
+            attempts.beginAttempt(for: call)
+            XCTAssertEqual(
+                attempts.finishAttempt(for: call, outcome: .answer(Self.askedWaits), wasArrival: true),
+                .answer(Self.askedWaits)
+            )
+            XCTAssertEqual(attempts.count, 1)
+            attempts.reopen(call)
+            XCTAssertEqual(attempts.count, 0)
         }
     }
 
