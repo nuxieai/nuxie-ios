@@ -1813,6 +1813,77 @@ final class NuxWalkTests: XCTestCase {
             (try session.callAsks(), [])
         }
         XCTAssertEqual(asksFinal, [], "both settled calls must leave session.callAsks()")
+        XCTAssertEqual(device.trackedCallAttemptsCount, 0, "settled calls must leave zero tracked attempt entries")
+        let fault = await edge.fault
+        XCTAssertNil(fault)
+    }
+
+    /// UNIV-8223 round 4, P2: when a walk snapshots `[A, B]` and `B` settles
+    /// via its edge post while the walk is still polling `A`, advancing to `B`
+    /// must not post a stale `call_arrival` for `B` or leak an attempt entry
+    /// for `A` or `B`.
+    func testWalkSkipsSecondCallSettledWhileFirstCallIsPolledAndLeavesNoTrackedEntries() async throws {
+        let server = FakeServer()
+        await server.holdCallArrivals()
+        let (device, presenter, edge) = try await startedBookingDevice(server, plan: Self.twoBookingsPlan)
+        defer {
+            presenter.end()
+            device.recordOver(of: presenter)
+            device.end()
+        }
+
+        try await waitFor("both initial call_arrival posts are held in flight") {
+            await server.callArrivalsWaiting == 2
+        }
+
+        let pair: (bodyA: Data, bodyB: Data) = try await edge.server(now: nuxieMachineNow()) { session in
+            let asks = try session.callAsks()
+            guard asks.count == 2 else { return ((Data(), Data()), []) }
+            return ((try session.callArrival(for: asks[0].call), try session.callArrival(for: asks[1].call)), [])
+        }
+        XCTAssertFalse(pair.bodyA.isEmpty)
+        XCTAssertFalse(pair.bodyB.isEmpty)
+        XCTAssertNotEqual(pair.bodyA, pair.bodyB)
+
+        // Start a reconnect walk: it snapshots [A, B] and holds its repost for A.
+        device.reconnected()
+        try await waitFor("the walk's repost for A is held alongside both edge posts") {
+            await server.callArrivalsWaiting == 3
+        }
+
+        // While the walk is parked on A, settle B through its edge post so B
+        // settles and prunes before the walk loop advances to B.
+        await server.releaseCallArrival(matchingBody: pair.bodyB,
+                                        with: .answer(Vectors.askedBookingReply(id: "bk_second_early")))
+        try await waitFor("B settles while the walk is still polling A") {
+            let settledSecond = (try? await edge.slot("second_id")) == .text("bk_second_early")
+            let inFlight = await edge.serverCallsInFlight
+            return settledSecond && inFlight == 1
+        }
+
+        // Fail A's edge post with `.later` and settle A via the walk's repost.
+        await server.stopHolding(.callArrival)
+        await server.releaseCallArrival(matchingBody: pair.bodyA, with: .later("timeout"))
+        try await waitFor("A's edge post finishes") {
+            await edge.serverCallsInFlight == 0
+        }
+        await server.releaseCallArrival(matchingBody: pair.bodyA,
+                                        with: .answer(Vectors.askedBookingReply(id: "bk_first_walk")))
+        await device.waitForCallsWalk()
+
+        let firstFinal = try await edge.slot("first_id")
+        XCTAssertEqual(firstFinal, .text("bk_first_walk"))
+        let secondFinal = try await edge.slot("second_id")
+        XCTAssertEqual(secondFinal, .text("bk_second_early"))
+        let postsForB = await server.heard.filter { $0.kind == .callArrival && $0.body == pair.bodyB }
+        XCTAssertEqual(postsForB.count, 1,
+                       "walk must not post a stale call_arrival for B after B settled while A was polled")
+        let asksFinal = try await edge.server(now: nuxieMachineNow()) { session in
+            (try session.callAsks(), [])
+        }
+        XCTAssertEqual(asksFinal, [])
+        XCTAssertEqual(device.trackedCallAttemptsCount, 0,
+                       "neither A nor B may leave a leaked attempt entry after settling")
         let fault = await edge.fault
         XCTAssertNil(fault)
     }

@@ -575,6 +575,9 @@ final class NuxDevice {
     /// Number of report posts currently wanted or in flight: for tests.
     var postsInFlight: Int { postsOut }
 
+    /// Number of call-attempt entries currently tracked: for tests.
+    var trackedCallAttemptsCount: Int { callAttempts.count }
+
     // MARK: Walks
 
     /// Walk `body`, and `then` once it is over or will not run. Under way
@@ -941,6 +944,8 @@ final class NuxDevice {
         do {
             let asks = try await call(again: true) { session in (try session.callAsks(), []) }
             for ask in asks {
+                guard !ended, !refused else { return }
+                guard !callAttempts.isSettled(ask.call) else { continue }
                 let wasArrival = callAttempts.nextRequestKind(for: ask.call) == .callArrival
                 let posted: NuxReply
                 if !wasArrival {
@@ -952,6 +957,15 @@ final class NuxDevice {
                     // the server, or the server marks the call refused
                     // permanently. Posting `call_arrival` again is safe
                     // (`Arrived::Again`).
+                    //
+                    // Reserve before awaiting `callArrival` so a concurrent
+                    // settlement keeps a `.settled` tombstone across the await
+                    // instead of pruning and letting this walk resurrect the call.
+                    callAttempts.reserveAttempt(for: ask.call)
+                    var reserved = true
+                    defer {
+                        if reserved { callAttempts.cancelReservation(for: ask.call) }
+                    }
                     let arrival: Data? = try await call(again: false) { session in
                         do {
                             return (try session.callArrival(for: ask.call), [])
@@ -959,8 +973,10 @@ final class NuxDevice {
                             return (nil, [])
                         }
                     }
+                    guard !ended, !refused else { return }
                     guard let arrival else { continue }
-                    callAttempts.beginAttempt(for: ask.call)
+                    reserved = false
+                    guard callAttempts.promoteReservation(for: ask.call) else { continue }
                     posted = await send(.callArrival, arrival)
                 }
                 guard !ended else {
@@ -1642,11 +1658,15 @@ package struct NuxServerCallAttempts: Equatable, Sendable {
     package struct Entry: Equatable, Sendable {
         package var state: State = .unproven
         package var inFlight = 0
+        package var preparing = 0
 
-        package init(state: State = .unproven, inFlight: Int = 0) {
+        package init(state: State = .unproven, inFlight: Int = 0, preparing: Int = 0) {
             self.state = state
             self.inFlight = inFlight
+            self.preparing = preparing
         }
+
+        var hasHolders: Bool { inFlight > 0 || preparing > 0 }
     }
 
     private var entries: [NuxieMachineCallID: Entry] = [:]
@@ -1677,6 +1697,39 @@ package struct NuxServerCallAttempts: Equatable, Sendable {
         return .offline
     }
 
+    /// Reserve a pending attempt before an `await` (such as reading
+    /// `session.callArrival(for:)`), so a concurrent `settled(call)` retains a
+    /// `.settled` tombstone across the suspension without treating the
+    /// un-posted reservation as an in-flight network request.
+    package mutating func reserveAttempt(for call: NuxieMachineCallID) {
+        var current = entry(for: call)
+        current.preparing += 1
+        entries[call] = current
+    }
+
+    /// Promote a reservation to an in-flight attempt right before sending.
+    /// Returns `false` (and prunes the tombstone if no holders remain) when
+    /// `call` settled during the reservation, so the caller skips posting.
+    package mutating func promoteReservation(for call: NuxieMachineCallID) -> Bool {
+        var current = entry(for: call)
+        current.preparing = max(0, current.preparing - 1)
+        if current.state == .settled {
+            storeOrPrune(current, for: call)
+            return false
+        }
+        current.inFlight += 1
+        entries[call] = current
+        return true
+    }
+
+    /// Release a reservation that will not be sent (no arrival bytes, error, or
+    /// shutdown), without promoting `.unproven` to `.keepOut`.
+    package mutating func cancelReservation(for call: NuxieMachineCallID) {
+        guard var current = entries[call] else { return }
+        current.preparing = max(0, current.preparing - 1)
+        storeOrPrune(current, for: call)
+    }
+
     package mutating func beginAttempt(for call: NuxieMachineCallID) {
         var current = entry(for: call)
         current.inFlight += 1
@@ -1684,18 +1737,14 @@ package struct NuxServerCallAttempts: Equatable, Sendable {
     }
 
     /// An in-flight attempt ended without a reply (cancelled or device ended):
-    /// if the call already settled, prune the tombstone once no attempts remain
-    /// in flight; otherwise move `.unproven` to `.keepOut` because the post may
-    /// have reached the server.
+    /// if the call already settled, prune the tombstone once no holders remain;
+    /// otherwise move `.unproven` to `.keepOut` because the post may have
+    /// reached the server.
     package mutating func abandonAttempt(for call: NuxieMachineCallID) {
         guard var current = entries[call] else { return }
         current.inFlight = max(0, current.inFlight - 1)
         if current.state == .settled {
-            if current.inFlight == 0 {
-                entries.removeValue(forKey: call)
-            } else {
-                entries[call] = current
-            }
+            storeOrPrune(current, for: call)
             return
         }
         if current.state == .unproven { current.state = .keepOut }
@@ -1705,7 +1754,7 @@ package struct NuxServerCallAttempts: Equatable, Sendable {
     /// Decide the outcome of a finished attempt against the call's shared state.
     /// Every outcome for an already-settled call returns `.handled` (never
     /// redelivering or settling offline, and allowing a walk to continue to
-    /// subsequent calls) and prunes the tombstone once `inFlight` hits zero.
+    /// subsequent calls) and prunes the tombstone once no holders remain.
     package mutating func finishAttempt(
         for call: NuxieMachineCallID,
         outcome: NuxieMachineServerCallOutcome,
@@ -1714,21 +1763,13 @@ package struct NuxServerCallAttempts: Equatable, Sendable {
         var current = entry(for: call)
         current.inFlight = max(0, current.inFlight - 1)
         if current.state == .settled {
-            if current.inFlight == 0 {
-                entries.removeValue(forKey: call)
-            } else {
-                entries[call] = current
-            }
+            storeOrPrune(current, for: call)
             return .handled
         }
         switch outcome {
         case .answer(let bytes):
             if wasArrival { current.state = .answered }
-            if current.state == .unproven, current.inFlight == 0 {
-                entries.removeValue(forKey: call)
-            } else {
-                entries[call] = current
-            }
+            storeOrPrune(current, for: call)
             return .answer(bytes)
         case .keepOut, .handled:
             if current.state == .unproven { current.state = .keepOut }
@@ -1736,7 +1777,7 @@ package struct NuxServerCallAttempts: Equatable, Sendable {
             return .keepOut
         case .offline:
             if current.state == .unproven, current.inFlight == 0 {
-                entries.removeValue(forKey: call)
+                storeOrPrune(current, for: call)
                 return .offline
             }
             entries[call] = current
@@ -1745,10 +1786,10 @@ package struct NuxServerCallAttempts: Equatable, Sendable {
     }
 
     /// Mark `call` settled: keep a `.settled` tombstone only while other
-    /// attempts remain in flight; prune immediately when `inFlight == 0`.
+    /// attempts are in flight or being prepared; prune immediately otherwise.
     package mutating func settled(_ call: NuxieMachineCallID) {
         guard var current = entries[call] else { return }
-        if current.inFlight == 0 {
+        if !current.hasHolders {
             entries.removeValue(forKey: call)
         } else {
             current.state = .settled
@@ -1761,17 +1802,21 @@ package struct NuxServerCallAttempts: Equatable, Sendable {
     package mutating func reopen(_ call: NuxieMachineCallID) {
         guard var current = entries[call] else { return }
         if current.state == .answered {
-            if current.inFlight == 0 {
-                entries.removeValue(forKey: call)
-            } else {
-                current.state = .unproven
-                entries[call] = current
-            }
+            current.state = .unproven
+            storeOrPrune(current, for: call)
         }
     }
 
     package mutating func removeAll() {
         entries.removeAll()
+    }
+
+    private mutating func storeOrPrune(_ current: Entry, for call: NuxieMachineCallID) {
+        if !current.hasHolders, current.state == .unproven || current.state == .settled {
+            entries.removeValue(forKey: call)
+        } else {
+            entries[call] = current
+        }
     }
 }
 
