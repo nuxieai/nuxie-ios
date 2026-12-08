@@ -486,6 +486,79 @@ final class ServerCallOfflineEdgeTests: XCTestCase {
         }
     }
 
+    /// Reserving an attempt before awaiting `session.callArrival(for:)` keeps a
+    /// `.settled` tombstone across the await so promoting after settlement
+    /// returns `false` and prunes without resurrecting the call, while a
+    /// reservation neither blocks `.offline` on an in-flight post nor moves
+    /// `.unproven` to `.keepOut` if cancelled.
+    func testServerCallAttemptsReservationPreventsResurrectionAcrossSettlement() {
+        let call = NuxieMachineCallID(record: 3, generation: 0, counter: 1)
+
+        // Settling during a reservation (with `inFlight == 0`) retains a
+        // `.settled` tombstone until `promoteReservation` declines and prunes.
+        do {
+            var attempts = NuxServerCallAttempts()
+            attempts.beginAttempt(for: call)
+            XCTAssertEqual(
+                attempts.finishAttempt(for: call, outcome: .answer(Self.askedWaits), wasArrival: true),
+                .answer(Self.askedWaits)
+            )
+            attempts.reserveAttempt(for: call)
+            XCTAssertEqual(attempts.entry(for: call), .init(state: .answered, inFlight: 0, preparing: 1))
+            attempts.settled(call)
+            XCTAssertTrue(attempts.isSettled(call))
+            XCTAssertEqual(attempts.count, 1)
+            XCTAssertFalse(
+                attempts.promoteReservation(for: call),
+                "promoting after settlement during reservation must decline posting"
+            )
+            XCTAssertEqual(attempts.count, 0, "declined promotion must prune the tombstone")
+            XCTAssertFalse(attempts.isSettled(call))
+        }
+
+        // Cancelling a reservation (`callArrival` returned nil or threw) prunes
+        // without promoting `.unproven` to `.keepOut`.
+        do {
+            var attempts = NuxServerCallAttempts()
+            attempts.reserveAttempt(for: call)
+            XCTAssertEqual(attempts.count, 1)
+            attempts.cancelReservation(for: call)
+            XCTAssertEqual(attempts.count, 0)
+            XCTAssertEqual(attempts.entry(for: call), .init(state: .unproven, inFlight: 0, preparing: 0))
+            XCTAssertEqual(attempts.notPosted(for: call), .offline)
+        }
+
+        // A reservation (`preparing == 1`) has not posted over the wire, so it
+        // must not block a proven `.offline` refusal on a real in-flight post;
+        // once that offline delivery settles the call, promoting the
+        // reservation declines and prunes to zero entries.
+        do {
+            var attempts = NuxServerCallAttempts()
+            attempts.beginAttempt(for: call)
+            attempts.reserveAttempt(for: call)
+            XCTAssertEqual(attempts.finishAttempt(for: call, outcome: .offline, wasArrival: true), .offline)
+            XCTAssertEqual(attempts.count, 1)
+            attempts.settled(call)
+            XCTAssertTrue(attempts.isSettled(call))
+            XCTAssertFalse(attempts.promoteReservation(for: call))
+            XCTAssertEqual(attempts.count, 0)
+        }
+
+        // Normal promotion moves `preparing` -> `inFlight` and settles cleanly.
+        do {
+            var attempts = NuxServerCallAttempts()
+            attempts.reserveAttempt(for: call)
+            XCTAssertTrue(attempts.promoteReservation(for: call))
+            XCTAssertEqual(attempts.entry(for: call), .init(state: .unproven, inFlight: 1, preparing: 0))
+            XCTAssertEqual(
+                attempts.finishAttempt(for: call, outcome: .answer(Self.askedWaits), wasArrival: true),
+                .answer(Self.askedWaits)
+            )
+            attempts.settled(call)
+            XCTAssertEqual(attempts.count, 0)
+        }
+    }
+
     /// `NuxieMachineEdge.server(now:when:_:)` evaluates `when` inside the
     /// edge's turn right before calling the session: if admission flips to
     /// `false` while waiting for a held turn, neither `session.asked` nor
