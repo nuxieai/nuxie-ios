@@ -297,8 +297,10 @@ final class Counter {
         serverCall: (@Sendable (NuxieMachineCallID, Data) async -> NuxReply)? = nil
     ) throws {
         let owner = self.owner
+        let mappedServerCall: (@Sendable (NuxieMachineCallID, Data) async -> NuxieMachineServerCallOutcome)? =
+            serverCall.map { call in { id, body in NuxieMachineServerCallOutcome(await call(id, body)) } }
         edge = try NuxieMachineEdge(session: NuxieMachineSession(compiling: plan), store: NuxieMachineStandInStore(),
-                                    bytes: NoFolderFiles(), serverCall: serverCall, writers: writers,
+                                    bytes: NoFolderFiles(), serverCall: mappedServerCall, writers: writers,
                                     onReport: { owner.heard($0) })
         asks = FrameAskCount(edge)
     }
