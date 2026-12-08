@@ -47,9 +47,11 @@ final class PressForwardingEdgeTests: XCTestCase {
                 elapsedSeconds: Self.tick,
                 now: now
             )
-            XCTAssertNil(await edge.fault)
+            let fault1 = await edge.fault
+            XCTAssertNil(fault1)
             XCTAssertTrue(bumpFrame.reported.contains("tap"))
-            XCTAssertEqual(try await edge.slot("count"), .number(1))
+            let count1 = try await edge.slot("count")
+            XCTAssertEqual(count1, .number(1))
 
             let createdPress = try XCTUnwrap(recorded.last?.press)
             XCTAssertEqual(createdPress.kind, .tap)
@@ -62,7 +64,8 @@ final class PressForwardingEdgeTests: XCTestCase {
             let togglePoint = try await Self.center(of: "Toggle", in: edge)
             now += 1000
             await edge.frame(pointers: Self.tap(at: togglePoint), on: shown, elapsedSeconds: Self.tick, now: now)
-            XCTAssertNil(await edge.fault)
+            let fault2 = await edge.fault
+            XCTAssertNil(fault2)
             let loadedPress = try XCTUnwrap(recorded.last?.press)
             XCTAssertEqual(loadedPress.kind, .tap)
             XCTAssertEqual(loadedPress.object.kind, NuxieNativeCommandObject.loaded)
@@ -71,14 +74,17 @@ final class PressForwardingEdgeTests: XCTestCase {
 
             now += 1000
             await edge.frame(pointers: Self.tap(at: togglePoint), on: shown, elapsedSeconds: Self.tick, now: now)
-            XCTAssertNil(await edge.fault)
+            let fault3 = await edge.fault
+            XCTAssertNil(fault3)
 
             // Rebuilt `if` arm gets a fresh, higher created ID and still works.
             let rebuiltPoint = try await Self.center(of: "Bump", in: edge)
             now += 1000
             await edge.frame(pointers: Self.tap(at: rebuiltPoint), on: shown, elapsedSeconds: Self.tick, now: now)
-            XCTAssertNil(await edge.fault)
-            XCTAssertEqual(try await edge.slot("count"), .number(2))
+            let fault4 = await edge.fault
+            XCTAssertNil(fault4)
+            let count2 = try await edge.slot("count")
+            XCTAssertEqual(count2, .number(2))
             let rebuiltPress = try XCTUnwrap(recorded.last?.press)
             XCTAssertEqual(rebuiltPress.object.kind, NuxieNativeCommandObject.createdID)
             XCTAssertGreaterThan(rebuiltPress.object.value, createdPress.object.value)
@@ -87,8 +93,10 @@ final class PressForwardingEdgeTests: XCTestCase {
             let pickPoint = try await Self.center(of: "Pick Monthly", in: edge)
             now += 1000
             await edge.frame(pointers: Self.tap(at: pickPoint), on: shown, elapsedSeconds: Self.tick, now: now)
-            XCTAssertNil(await edge.fault)
-            XCTAssertEqual(try await edge.slot("chosen"), .text("Monthly"))
+            let fault5 = await edge.fault
+            XCTAssertNil(fault5)
+            let chosen = try await edge.slot("chosen")
+            XCTAssertEqual(chosen, .text("Monthly"))
             let rowPress = try XCTUnwrap(recorded.last?.press)
             XCTAssertEqual(rowPress.kind, .tap)
             XCTAssertGreaterThanOrEqual(rowPress.path.count, 2, "expected page host and keyed list host in path")
@@ -144,7 +152,8 @@ final class PressForwardingEdgeTests: XCTestCase {
                 elapsedSeconds: Self.tick,
                 now: now
             )
-            XCTAssertNil(await edge.fault)
+            let fault = await edge.fault
+            XCTAssertNil(fault)
             XCTAssertEqual(recorded.count, 2, "both taps must be forwarded from the single step")
             XCTAssertEqual(stepped.reported.filter { $0 == "tap" }.count, 2)
 
@@ -157,8 +166,10 @@ final class PressForwardingEdgeTests: XCTestCase {
                 ["purchase", "restore"],
                 "each press call's effect rows must be handled before the next call replaces them"
             )
-            XCTAssertEqual(try await edge.slot("buy_taps"), .number(1))
-            XCTAssertEqual(try await edge.slot("restore_taps"), .number(1))
+            let buyTaps = try await edge.slot("buy_taps")
+            XCTAssertEqual(buyTaps, .number(1))
+            let restoreTaps = try await edge.slot("restore_taps")
+            XCTAssertEqual(restoreTaps, .number(1))
 
             await edge.storeAnswered()
             try await edge.close()
@@ -194,7 +205,8 @@ final class PressForwardingEdgeTests: XCTestCase {
 
             let closePoint = try await Self.center(of: "Close", in: edge)
             let countPoint = try await Self.center(of: "Count", in: edge)
-            let shown = try XCTUnwrap(await edge.shown)
+            let currentShown = await edge.shown
+            let shown = try XCTUnwrap(currentShown)
             recorded.clear()
 
             // Tap Close (exits the record and ends the page) and Count in one step.
@@ -205,10 +217,13 @@ final class PressForwardingEdgeTests: XCTestCase {
                 elapsedSeconds: Self.tick,
                 now: now
             )
-            XCTAssertNil(await edge.fault, "a press on an ended page must be passed over without faulting")
+            let fault = await edge.fault
+            XCTAssertNil(fault, "a press on an ended page must be passed over without faulting")
             XCTAssertEqual(recorded.count, 2)
-            XCTAssertNil(await edge.shown, "the Close tap ended the page")
-            XCTAssertEqual(try await edge.slot("count"), .number(0), "the second press on the ended page must not run")
+            let shownAfter = await edge.shown
+            XCTAssertNil(shownAfter, "the Close tap ended the page")
+            let count = try await edge.slot("count")
+            XCTAssertEqual(count, .number(0), "the second press on the ended page must not run")
 
             let endedPress = try XCTUnwrap(recorded.last?.press)
             XCTAssertThrowsError(try session.scenePress(endedPress, on: shown, now: now + 1000)) { error in
@@ -261,7 +276,8 @@ final class PressForwardingEdgeTests: XCTestCase {
             )
 
             await edge.forwardStepPresses([loadedTap, fieldChange, fieldSubmit, createdTap], on: page, now: 1000)
-            XCTAssertNil(await edge.fault)
+            let fault1 = await edge.fault
+            XCTAssertNil(fault1)
 
             let wakes = await edge.log.compactMap { entry -> Int64? in
                 if case .wakeAt(let moment?) = entry { return moment }
@@ -277,7 +293,8 @@ final class PressForwardingEdgeTests: XCTestCase {
             // remaining press is passed over with no fault.
             harness.reset(throwUnknownInstance: true)
             await edge.forwardStepPresses([loadedTap, createdTap], on: page, now: 2000)
-            XCTAssertNil(await edge.fault)
+            let fault2 = await edge.fault
+            XCTAssertNil(fault2)
             XCTAssertEqual(harness.snapshot(), ["deliver:1:10"])
 
             try await edge.close()
@@ -290,7 +307,8 @@ final class PressForwardingEdgeTests: XCTestCase {
     // MARK: Helpers
 
     private static func layOut(_ edge: NuxieMachineEdge) async throws {
-        let player = try XCTUnwrap(await edge.screen(), "nothing is presented")
+        let screen = await edge.screen()
+        let player = try XCTUnwrap(screen, "nothing is presented")
         try await player.setLayoutSize(width: Float(size.width), height: Float(size.height))
         _ = try await player.resize(pixelWidth: UInt32(2 * size.width), pixelHeight: UInt32(2 * size.height))
     }
@@ -300,7 +318,8 @@ final class PressForwardingEdgeTests: XCTestCase {
     }
 
     private static func center(of label: String, in edge: NuxieMachineEdge) async throws -> CGPoint {
-        let player = try XCTUnwrap(await edge.screen(), "nothing is presented")
+        let screen = await edge.screen()
+        let player = try XCTUnwrap(screen, "nothing is presented")
         let (_, semantics) = try await Pixels.render(
             player,
             width: Int(size.width) * 2,
