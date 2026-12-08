@@ -1106,6 +1106,26 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
         }
     }
 
+    /// Like [`server(_:)`], but checks `admitted` after waiting on the
+    /// presenter's lane and again inside the edge's turn before invoking
+    /// `body`. Returns `.success(nil)` when dropped by `admitted()`, and `nil`
+    /// only while the presenter holds no loop.
+    package func server<Value: Sendable>(
+        when admitted: @escaping @Sendable () -> Bool,
+        _ body: @escaping @Sendable (NuxieMachineSession, Int64) throws -> (Value, [NuxieMachineRow])
+    ) async -> Result<Value?, any Error>? {
+        guard let loop else { return nil }
+        let edge = loop.edge
+        return await loop.delivery.inLane { now in
+            guard admitted() else { return .success(nil) }
+            do {
+                return .success(try await edge.server(now: now, when: admitted) { session in try body(session, now) })
+            } catch {
+                return .failure(error)
+            }
+        }
+    }
+
     /// Keep a notice as it is received: its value and `moment`, never
     /// earlier than the one before it. Returns the moment it is kept at, or
     /// none when the notice is dropped.

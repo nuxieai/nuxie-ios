@@ -389,6 +389,115 @@ final class ServerCallOfflineEdgeTests: XCTestCase {
         }
     }
 
+    /// `NuxieMachineEdge.server(now:when:_:)` evaluates `when` inside the
+    /// edge's turn right before calling the session: if admission flips to
+    /// `false` while waiting for a held turn, neither `session.asked` nor
+    /// `session.reply` runs and the call stays out on `session.callAsks()`.
+    func testEdgeServerChecksAdmissionInsideTheTurnAfterWaitingForAHeldTurn() async throws {
+        let posted = RecordedArrivals()
+        let run = try Counter(plan: Self.booking) { call, body in
+            await posted.record(call: call, body: body)
+            return .later("timeout")
+        }
+        do {
+            await run.edge.start(event: "opened", now: run.now)
+            try await run.layOut()
+            await run.edge.storeAnswered()
+            _ = try await run.frame(after: [], name: "edge-admit-setup")
+
+            let arrivals = await posted.all
+            let arrival = try XCTUnwrap(arrivals.first)
+            let gate = TurnGate()
+            let admitted = AtomicFlag(true)
+            let holder = Task { await run.edge.holdingTurn { await gate.wait() } }
+            defer { gate.open() }
+            while !gate.isHolding { await Task.yield() }
+
+            // Queue both an `asked` delivery and an `offline` delivery while
+            // the edge turn is held, then flip admission to `false` before
+            // opening the turn gate.
+            let deliveryNow = run.advance()
+            let askedTask = Task {
+                try await run.edge.server(now: deliveryNow, when: { admitted.value }) { session in
+                    let outcome = try session.asked(
+                        arrival.call,
+                        answer: Self.askedBookingReply(id: "bk_should_drop"),
+                        now: deliveryNow
+                    )
+                    return (outcome.answered, outcome.rows)
+                }
+            }
+            let offlineTask = Task {
+                try await run.edge.server(now: deliveryNow, when: { admitted.value }) { session in
+                    ((), try session.reply(arrival.call, .failure(Self.offline), now: deliveryNow))
+                }
+            }
+            // Wait until both tasks are enqueued on the edge actor, then drop admission.
+            await Task.yield()
+            admitted.value = false
+            gate.open()
+            await holder.value
+
+            let askedResult = try await askedTask.value
+            let offlineResult = try await offlineTask.value
+            XCTAssertNil(askedResult, "session.asked must not run when admission flipped false before the turn")
+            XCTAssertNil(offlineResult, "session.reply must not run when admission flipped false before the turn")
+
+            let booked = try await run.edge.slot("booked_id")
+            let cutOff = try await run.edge.slot("cut_off")
+            XCTAssertEqual(booked, .text(""))
+            XCTAssertEqual(cutOff, .bool(false))
+            let asks = try await run.edge.server(now: run.advance()) { session in (try session.callAsks(), []) }
+            XCTAssertEqual(asks.map(\.call), [arrival.call], "call must remain out after dropped deliveries")
+            try await run.close()
+        } catch {
+            try? await run.close()
+            throw error
+        }
+    }
+
+    private final class AtomicFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var flag: Bool
+
+        init(_ initial: Bool) { flag = initial }
+
+        var value: Bool {
+            get { lock.withLock { flag } }
+            set { lock.withLock { flag = newValue } }
+        }
+    }
+
+    private final class TurnGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var holding = false
+        private var opened = false
+        private var waiting: CheckedContinuation<Void, Never>?
+
+        var isHolding: Bool { lock.withLock { holding } }
+
+        func wait() async {
+            await withCheckedContinuation { continuation in
+                let resumeNow: Bool = lock.withLock {
+                    holding = true
+                    if opened { return true }
+                    waiting = continuation
+                    return false
+                }
+                if resumeNow { continuation.resume() }
+            }
+        }
+
+        func open() {
+            let continuation: CheckedContinuation<Void, Never>? = lock.withLock {
+                opened = true
+                defer { waiting = nil }
+                return waiting
+            }
+            continuation?.resume()
+        }
+    }
+
     private actor RecordedArrivals {
         struct Entry: Equatable {
             let call: NuxieMachineCallID

@@ -1128,7 +1128,23 @@ package actor NuxieMachineEdge {
     package func server<Value: Sendable>(
         now: Int64, _ body: @Sendable (NuxieMachineSession) throws -> (Value, [NuxieMachineRow])
     ) async throws -> Value {
+        guard let value = try await server(now: now, when: { true }, body) else {
+            throw CancellationError()
+        }
+        return value
+    }
+
+    /// Like [`server(now:_:)`], but checks `admitted` inside the edge's turn
+    /// right before invoking `body`: when `admitted()` returns `false`, nothing
+    /// runs on the session and `nil` is returned without writing the disk or
+    /// syncing.
+    package func server<Value: Sendable>(
+        now: Int64,
+        when admitted: @Sendable () -> Bool,
+        _ body: @Sendable (NuxieMachineSession) throws -> (Value, [NuxieMachineRow])
+    ) async throws -> Value? {
         try await inTurn { turn in
+            guard admitted() else { return nil }
             guard fault == nil, !closedScreen else {
                 let (value, rows) = try body(session)
                 if !rows.isEmpty {
