@@ -175,7 +175,13 @@ final class NuxDevice {
     private var waited: Task<Void, Never>?
     /// Where the copy stands with the server ([`admit(_:)`]). Asking from
     /// the launch on, since its ask is the first thing the launch walks.
-    private var standing = CopyStanding.asking
+    /// Backed by a lock-protected box so delivery-point admission inside the
+    /// edge turn reads the current standing synchronously without a hop.
+    private let standingBox = NuxStandingBox()
+    private var standing: CopyStanding {
+        get { standingBox.standing }
+        set { standingBox.standing = newValue }
+    }
     /// The last post asked for, and the one that has not begun yet, which a
     /// post asked for now joins.
     private var postTail: Task<Bool?, Never>?
@@ -976,14 +982,19 @@ final class NuxDevice {
 
     /// Deliver `Asked` bytes for `call` to the session through the copy's
     /// admission gate (`admit(.askedReply)`). Used by both `postCallArrival`
-    /// and `askAboutCallsNow` so admission is decided the same way at delivery
-    /// time on both paths. Returns `false` when the copy is asking (the answer
-    /// is dropped and the call stays out for the next walk) or on failure.
+    /// and `askAboutCallsNow` so admission is checked at the point of delivery,
+    /// after waiting on the presenter lane and inside the edge turn right
+    /// before calling `session.asked`. Returns `false` when the copy is asking
+    /// (the answer is dropped and the call stays out for the next walk) or on
+    /// failure.
     private func handInAsked(_ call: NuxieMachineCallID, answer: Data) async -> Bool {
         do {
-            let handed = try await lane { device -> (Bool, NuxieMachineAsked?) in
-                guard device.admit(.askedReply) == .now else { return (false, nil) }
-                return (true, try await device.run(again: false) { session, now in
+            let handed = try await lane { device -> NuxieMachineAsked?? in
+                guard device.admit(.askedReply) == .now else { return nil }
+                let standingBox = device.standingBox
+                return try await device.run(again: false, when: {
+                    Self.admit(.askedReply, standing: standingBox.standing, askTicket: 0) == .now
+                }) { session, now in
                     do {
                         let asked = try session.asked(call, answer: answer, now: now)
                         return (asked.answered, asked.rows)
@@ -992,13 +1003,13 @@ final class NuxDevice {
                     } catch NuxieMachineError.bytesRefused {
                         return (.offline, [])
                     }
-                })
+                }
             }
-            guard handed.0 else {
+            guard let outcome = handed else {
                 logger.info("nux.asked \(self.kept.experience, privacy: .public): the copy is asking; asked again later")
                 return false
             }
-            switch handed.1 {
+            switch outcome {
             case .replied:
                 callAttempts.settled(call)
             case .offline:
@@ -1027,23 +1038,32 @@ final class NuxDevice {
     }
 
     /// Deliver `NuxieMachineEdge.offline` for `call` through the copy's
-    /// admission gate (`admit(.askedReply)`). Returns `true` when delivered to
-    /// the session, `false` when dropped or failed.
+    /// admission gate (`admit(.askedReply)`), checked at the point of delivery
+    /// after waiting on the presenter lane and inside the edge turn right
+    /// before calling `session.reply`. Returns `true` when delivered to the
+    /// session, `false` when dropped or failed.
     @discardableResult
     private func handInOffline(_ call: NuxieMachineCallID) async -> Bool {
         do {
             let delivered = try await lane { device -> Bool in
                 guard device.admit(.askedReply) == .now else { return false }
-                try await device.run(again: false) { session, now in
+                let standingBox = device.standingBox
+                let ran: Void? = try await device.run(again: false, when: {
+                    Self.admit(.askedReply, standing: standingBox.standing, askTicket: 0) == .now
+                }) { session, now in
                     do {
                         return ((), try session.reply(call, .failure(NuxieMachineEdge.offline), now: now))
                     } catch NuxieMachineError.unknownCall, NuxieMachineError.noRecord {
                         return ((), [])
                     }
                 }
-                return true
+                return ran != nil
             }
-            if delivered { callAttempts.settled(call) }
+            if delivered {
+                callAttempts.settled(call)
+            } else {
+                logger.info("nux.asked \(self.kept.experience, privacy: .public): the copy is asking; offline reply dropped")
+            }
             return delivered
         } catch is CancellationError {
             return false
@@ -1186,12 +1206,29 @@ final class NuxDevice {
     private func run<Value: Sendable>(
         again: Bool, _ body: @escaping @Sendable (NuxieMachineSession, Int64) throws -> (Value, [NuxieMachineRow])
     ) async throws -> Value {
+        guard let value = try await run(again: again, when: { true }, body) else {
+            throw CancellationError()
+        }
+        return value
+    }
+
+    /// Like [`run(again:_:)`], but checks `admitted` at the point of delivery:
+    /// after waiting on the presenter lane, inside the edge turn before calling
+    /// the session, and before direct session calls. Returns `nil` when dropped.
+    private func run<Value: Sendable>(
+        again: Bool,
+        when admitted: @escaping @Sendable () -> Bool,
+        _ body: @escaping @Sendable (NuxieMachineSession, Int64) throws -> (Value, [NuxieMachineRow])
+    ) async throws -> Value? {
         guard !ended else { throw CancellationError() }
         if let edge {
-            if let presenter, let answered = await presenter.server(body) { return try answered.get() }
+            if let presenter, let answered = await presenter.server(when: admitted, body) {
+                return try answered.get()
+            }
             let now = nuxieMachineNow()
-            return try await edge.server(now: now) { session in try body(session, now) }
+            return try await edge.server(now: now, when: admitted) { session in try body(session, now) }
         }
+        guard admitted() else { return nil }
         do {
             return try direct { session in try body(session, nuxieMachineNow()) }
         } catch NuxieMachineError.ended {
@@ -1200,6 +1237,7 @@ final class NuxDevice {
                 logger.info("nux.device \(self.kept.experience, privacy: .public): the session had ended; the answer is dropped")
                 throw NuxieMachineError.ended
             }
+            guard admitted() else { return nil }
             return try direct { session in try body(session, nuxieMachineNow()) }
         }
     }
@@ -1217,7 +1255,7 @@ final class NuxDevice {
 
     /// Where the copy the session holds stands with the server, for the
     /// gate ([`admit(_:)`]).
-    enum CopyStanding {
+    enum CopyStanding: Equatable, Sendable {
         /// An ask whether it is current is under way and has not settled.
         case asking
         /// The last ask settled: answered, failed, not asked, or not
@@ -1230,7 +1268,7 @@ final class NuxDevice {
 
     /// What comes for the copy the session holds, or for the presenter of
     /// the record that runs on it.
-    enum Inbound {
+    enum Inbound: Equatable, Sendable {
         /// She left the app, or came back to it.
         case leave, `return`
         /// A wake the record asked for came due.
@@ -1249,7 +1287,7 @@ final class NuxDevice {
     }
 
     /// What the gate does with something that comes for the copy.
-    enum Admission {
+    enum Admission: Equatable, Sendable {
         /// Applied now.
         case now
         /// Held, in the order it came, until the ask settles.
@@ -1287,6 +1325,16 @@ final class NuxDevice {
     /// asked, which is new product behavior no one has decided; a copy
     /// already runs unasked once `askWait` passes (Q2).
     func admit(_ inbound: Inbound) -> Admission {
+        Self.admit(inbound, standing: standing, askTicket: askTicket)
+    }
+
+    /// The one admission rule shared by `@MainActor` callers and the
+    /// delivery-point check inside the edge's turn.
+    private nonisolated static func admit(
+        _ inbound: Inbound,
+        standing: CopyStanding,
+        askTicket: Int
+    ) -> Admission {
         switch inbound {
         case .leave, .fact, .fault, .taken:
             return .now
@@ -1473,6 +1521,19 @@ final class NuxDevice {
         return await withCheckedContinuation { settled in
             tracks.hand(listed, experience: kept.experience, person: kept.person) { settled.resume(returning: $0) }
         }
+    }
+}
+
+/// Lock-protected storage for `NuxDevice.CopyStanding` so delivery-point
+/// admission inside `NuxieMachineEdge.server(now:when:_:)` reads the current
+/// standing synchronously inside the edge's turn without suspending.
+private final class NuxStandingBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: NuxDevice.CopyStanding = .asking
+
+    var standing: NuxDevice.CopyStanding {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
     }
 }
 
