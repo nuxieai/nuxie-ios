@@ -1300,6 +1300,378 @@ final class NuxWalkTests: XCTestCase {
         XCTAssertNil(fault)
     }
 
+    /// UNIV-8223 round 2, P2 (1): a walk's repost of `call_arrival` times out
+    /// (`.later`) after the server may have taken and run the call, then the
+    /// edge's first post answers `.refused` (401). Because an attempt already
+    /// came back `.later`, the later refusal must not settle the call offline:
+    /// the call stays out in `session.callAsks()`, and delivering `Asked::Reply`
+    /// on a later ask settles the call with that value.
+    ///
+    /// Oracles: `NuxieMachineServerCallOutcome` (`.later` -> `.keepOut`,
+    /// `.refused` -> `.offline`), `Arrived::Again`, and `nux_machine_asked`.
+    func testAWalkRepostTimingOutThenInitialPostRefusedDoesNotSettleCallOffline() async throws {
+        let server = FakeServer()
+        await server.holdCallArrivals()
+        let (device, presenter, edge) = try await startedBookingDevice(server)
+        defer {
+            presenter.end()
+            device.recordOver(of: presenter)
+            device.end()
+        }
+
+        try await waitFor("the edge's initial call_arrival is held in flight") {
+            await server.callArrivalsWaiting == 1
+        }
+        device.reconnected()
+        try await waitFor("the reconnect walk's repost call_arrival is held in flight") {
+            await server.callArrivalsWaiting == 2
+        }
+
+        // The walk's repost (newest held) times out after the server took it.
+        await server.releaseCallArrival(at: 1, with: .later("timeout"))
+        await device.waitForCallsWalk()
+
+        // The edge's first post (oldest held) then answers `.refused` (401).
+        await server.releaseCallArrival(at: 0, with: .refused("authentication_failed"))
+        try await waitFor("the edge's initial call_arrival finishes") {
+            await edge.serverCallsInFlight == 0
+        }
+
+        let bookedAfterRefused = try await edge.slot("booked_id")
+        XCTAssertEqual(bookedAfterRefused, .text(""))
+        let cutOffAfterRefused = try await edge.slot("cut_off")
+        XCTAssertEqual(cutOffAfterRefused, .bool(false),
+                       "a refusal after a walk repost returned .later must not settle the call offline")
+        let asksAfterRefused = try await edge.server(now: nuxieMachineNow()) { session in
+            (try session.callAsks(), [])
+        }
+        XCTAssertEqual(asksAfterRefused.count, 1,
+                       "call must stay out in session.callAsks() after .later followed by .refused")
+
+        // A later ask answering `Asked::Reply` settles the call with that value.
+        let call = try XCTUnwrap(asksAfterRefused.first?.call)
+        let delivered = await presenter.server { session, now -> (NuxieMachineAsked?, [NuxieMachineRow]) in
+            let outcome = try session.asked(call, answer: Vectors.askedBookingReply(id: "bk_later_then_refused"),
+                                            now: now)
+            return (outcome.answered, outcome.rows)
+        }
+        let answered = try XCTUnwrap(delivered).get()
+        XCTAssertEqual(answered, .replied)
+        let bookedFinal = try await edge.slot("booked_id")
+        XCTAssertEqual(bookedFinal, .text("bk_later_then_refused"))
+        let cutOffFinal = try await edge.slot("cut_off")
+        XCTAssertEqual(cutOffFinal, .bool(false))
+        let asksFinal = try await edge.server(now: nuxieMachineNow()) { session in
+            (try session.callAsks(), [])
+        }
+        XCTAssertEqual(asksFinal, [], "settled call must leave session.callAsks()")
+        let fault = await edge.fault
+        XCTAssertNil(fault)
+    }
+
+    /// UNIV-8223 round 2, P2 (1): same race as above with `.faulted` (which
+    /// maps to `.offline` without tripping `NuxRefusal` for the launch), proving
+    /// the call stays out and a real subsequent walk on `NuxDevice` reposts
+    /// `call_arrival` and settles the call with `Asked::Reply`.
+    ///
+    /// Oracles: `NuxieMachineServerCallOutcome` (`.later` -> `.keepOut`,
+    /// `.faulted` -> `.offline`), `Arrived::Again`, and `Outcomes::asked`.
+    func testAWalkRepostTimingOutThenInitialPostFaultedKeepsCallOutAndNextWalkSettlesWithReply() async throws {
+        let server = FakeServer()
+        await server.holdCallArrivals()
+        let (device, presenter, edge) = try await startedBookingDevice(server)
+        defer {
+            presenter.end()
+            device.recordOver(of: presenter)
+            device.end()
+        }
+
+        try await waitFor("the edge's initial call_arrival is held in flight") {
+            await server.callArrivalsWaiting == 1
+        }
+        device.reconnected()
+        try await waitFor("the reconnect walk's repost call_arrival is held in flight") {
+            await server.callArrivalsWaiting == 2
+        }
+
+        await server.releaseCallArrival(at: 1, with: .later("timeout"))
+        await device.waitForCallsWalk()
+
+        await server.stopHolding(.callArrival)
+        await server.releaseCallArrival(at: 0, with: .faulted("nux.bad_request"))
+        try await waitFor("the edge's initial call_arrival finishes") {
+            await edge.serverCallsInFlight == 0
+        }
+
+        let bookedAfterFaulted = try await edge.slot("booked_id")
+        XCTAssertEqual(bookedAfterFaulted, .text(""))
+        let cutOffAfterFaulted = try await edge.slot("cut_off")
+        XCTAssertEqual(cutOffAfterFaulted, .bool(false),
+                       "a .faulted refusal after .later must not settle the call offline")
+        let asksAfterFaulted = try await edge.server(now: nuxieMachineNow()) { session in
+            (try session.callAsks(), [])
+        }
+        XCTAssertEqual(asksAfterFaulted.count, 1,
+                       "call must remain in session.callAsks() after .later followed by .faulted")
+
+        await server.answerCallArrivals(with: .answer(Vectors.askedBookingReply(id: "bk_walk_after_later")))
+        device.reconnected()
+        try await waitFor("the next walk settles the call with Reply") {
+            (try? await edge.slot("booked_id")) == .text("bk_walk_after_later")
+        }
+
+        let arrivalsFinal = await server.heard.filter { $0.kind == .callArrival }
+        XCTAssertEqual(arrivalsFinal.count, 3,
+                       "arrival was never answered, so the next walk must repost call_arrival")
+        let kindsFinal = await server.kinds
+        XCTAssertFalse(kindsFinal.contains(.askAboutCall),
+                       "must not post ask_about_call before a call_arrival answer: \(kindsFinal)")
+        let cutOffFinal = try await edge.slot("cut_off")
+        XCTAssertEqual(cutOffFinal, .bool(false))
+        let asksFinal = try await edge.server(now: nuxieMachineNow()) { session in
+            (try session.callAsks(), [])
+        }
+        XCTAssertEqual(asksFinal, [])
+        let fault = await edge.fault
+        XCTAssertNil(fault)
+    }
+
+    /// UNIV-8223 round 2, P2 (1): two `call_arrival` attempts are in flight at
+    /// once. When the first attempt answers `.faulted` while the walk's repost
+    /// is still in flight, the call must not settle offline because the in-flight
+    /// attempt may have reached the server; when the in-flight repost answers
+    /// `Asked::Reply`, the call settles with that value.
+    ///
+    /// Oracles: `NuxieMachineServerCallOutcome`, `Arrived::Again`.
+    func testInitialPostFaultedWhileWalkRepostIsInFlightDoesNotSettleCallOffline() async throws {
+        let server = FakeServer()
+        await server.holdCallArrivals()
+        let (device, presenter, edge) = try await startedBookingDevice(server)
+        defer {
+            presenter.end()
+            device.recordOver(of: presenter)
+            device.end()
+        }
+
+        try await waitFor("the edge's initial call_arrival is held in flight") {
+            await server.callArrivalsWaiting == 1
+        }
+        device.reconnected()
+        try await waitFor("the reconnect walk's repost call_arrival is held in flight") {
+            await server.callArrivalsWaiting == 2
+        }
+
+        // First post answers `.faulted` while the walk's repost is still out.
+        await server.releaseCallArrival(at: 0, with: .faulted("nux.bad_request"))
+        try await waitFor("the edge's initial call_arrival finishes") {
+            await edge.serverCallsInFlight == 0
+        }
+
+        let bookedWhileInFlight = try await edge.slot("booked_id")
+        XCTAssertEqual(bookedWhileInFlight, .text(""))
+        let cutOffWhileInFlight = try await edge.slot("cut_off")
+        XCTAssertEqual(cutOffWhileInFlight, .bool(false),
+                       "a refusal while another attempt is still in flight must not settle the call offline")
+        let asksWhileInFlight = try await edge.server(now: nuxieMachineNow()) { session in
+            (try session.callAsks(), [])
+        }
+        XCTAssertEqual(asksWhileInFlight.count, 1,
+                       "call must stay out while the second call_arrival attempt is in flight")
+
+        // Now the in-flight repost answers Reply and settles the call.
+        await server.releaseCallArrival(at: 0, with: .answer(Vectors.askedBookingReply(id: "bk_inflight_reply")))
+        await device.waitForCallsWalk()
+
+        let bookedFinal = try await edge.slot("booked_id")
+        XCTAssertEqual(bookedFinal, .text("bk_inflight_reply"))
+        let cutOffFinal = try await edge.slot("cut_off")
+        XCTAssertEqual(cutOffFinal, .bool(false))
+        let asksFinal = try await edge.server(now: nuxieMachineNow()) { session in
+            (try session.callAsks(), [])
+        }
+        XCTAssertEqual(asksFinal, [])
+        let fault = await edge.fault
+        XCTAssertNil(fault)
+    }
+
+    /// UNIV-8223 round 2, P2 (2): a foreground sets `.asking` while a
+    /// `call_arrival` `Asked::Reply` delivery (`handInAsked`) is waiting on the
+    /// presenter lane after passing any pre-wait check. Admission at the point
+    /// of delivery must drop the answer so `session.asked` does not run while
+    /// `.asking` (the call stays out), and the call settles once the foreground
+    /// ask finishes.
+    ///
+    /// Oracle: `NuxDevice.admit(.askedReply)` (`standing == .asking -> .dropped`).
+    func testForegroundSettingAskingWhileCallArrivalReplyWaitsOnPresenterLaneDropsDeliveryAndSettlesAfterAsk() async throws {
+        let server = FakeServer()
+        await server.holdCallArrivals()
+        await server.answerCallArrivals(with: .answer(Vectors.askedBookingReply(id: "bk_lane_reply")))
+        await server.answerAskAboutCalls(with: .answer(Vectors.askedBookingReply(id: "bk_lane_reply")))
+        let (device, presenter, edge) = try await startedBookingDevice(server, askWait: Self.untilAnswered)
+        defer {
+            presenter.end()
+            device.recordOver(of: presenter)
+            device.end()
+        }
+
+        try await waitFor("the initial call_arrival is held in flight") {
+            await server.callArrivalsWaiting == 1
+        }
+
+        // Background so the start report is posted and taken (`askIfCurrent()`
+        // returns bytes once the start is taken, so the upcoming foreground asks).
+        device.presence(here: false)
+        try await waitUntil("the leave is told to the presenter") {
+            presenter.presencesTold.last?.here == false
+        }
+        try await waitFor("the start report is taken so the session will ask on foreground") {
+            guard device.postsInFlight == 0 else { return false }
+            return (try? await edge.server(now: nuxieMachineNow()) { session in (try session.askIfCurrent() != nil, []) })
+                == true
+        }
+        XCTAssertEqual(device.admit(.askedReply), .now, "device must be settled before releasing call_arrival")
+
+        // Hold the presenter lane, then release `call_arrival` so `handInAsked`
+        // passes the pre-wait check and parks on the presenter lane.
+        let laneGate = try await holdTheLane(of: presenter)
+        defer { laneGate.open() }
+        let loop = try XCTUnwrap(presenter.screenLoop)
+        let beforeWaiting = loop.lane.waitingCount
+        await server.release(.callArrival)
+        try await waitUntil("handInAsked is waiting on the presenter lane") {
+            loop.lane.waitingCount > beforeWaiting
+        }
+
+        // Foreground sets `.asking` while `handInAsked` is waiting on the lane.
+        await server.holdAsks()
+        device.presence(here: true)
+        XCTAssertEqual(device.admit(.askedReply), .dropped,
+                       "foreground must set .asking while delivery waits on presenter lane")
+
+        // Unblock the presenter lane. `device.ask` waits behind `handInAsked`
+        // on `device.lane`, so `server.waiting == 1` proves `handInAsked` finished.
+        laneGate.open()
+        try await waitFor("the foreground ask_if_current is held in flight") {
+            await server.waiting == 1
+        }
+
+        let bookedWhileAsking = try await edge.slot("booked_id")
+        XCTAssertEqual(bookedWhileAsking, .text(""),
+                       "session.asked must not run when foreground set .asking during presenter lane wait")
+        let cutOffWhileAsking = try await edge.slot("cut_off")
+        XCTAssertEqual(cutOffWhileAsking, .bool(false))
+        let asksWhileAsking = try await edge.server(now: nuxieMachineNow()) { session in
+            (try session.callAsks(), [])
+        }
+        XCTAssertEqual(asksWhileAsking.count, 1,
+                       "call must stay out when delivery is dropped after presenter lane wait")
+
+        // Release the foreground ask: the walk asks about the call and settles it.
+        await server.release()
+        try await waitFor("the call settles after the foreground ask finishes") {
+            (try? await edge.slot("booked_id")) == .text("bk_lane_reply")
+        }
+
+        let kindsFinal = await server.kinds
+        XCTAssertTrue(kindsFinal.contains(.askAboutCall),
+                      "expected ask_about_call after foreground ask settled: \(kindsFinal)")
+        let cutOffFinal = try await edge.slot("cut_off")
+        XCTAssertEqual(cutOffFinal, .bool(false))
+        let asksFinal = try await edge.server(now: nuxieMachineNow()) { session in
+            (try session.callAsks(), [])
+        }
+        XCTAssertEqual(asksFinal, [])
+        let fault = await edge.fault
+        XCTAssertNil(fault)
+    }
+
+    /// UNIV-8223 round 2, P2 (2): same presenter-lane wait race for an offline
+    /// delivery (`handInOffline`). While `handInOffline` waits on the presenter
+    /// lane, a foreground sets `.asking`; `session.reply(..., .failure(.offline))`
+    /// must not run (the call stays out), and after the foreground ask settles,
+    /// the walk reposts `call_arrival` and settles the call with `Asked::Reply`.
+    ///
+    /// Oracle: `NuxDevice.admit(.askedReply)` (`standing == .asking -> .dropped`).
+    func testForegroundSettingAskingWhileOfflineDeliveryWaitsOnPresenterLaneDropsDeliveryAndSettlesAfterAsk() async throws {
+        let server = FakeServer()
+        await server.holdCallArrivals()
+        await server.answerCallArrivals(with: .faulted("nux.bad_request"))
+        let (device, presenter, edge) = try await startedBookingDevice(server, askWait: Self.untilAnswered)
+        defer {
+            presenter.end()
+            device.recordOver(of: presenter)
+            device.end()
+        }
+
+        try await waitFor("the initial call_arrival is held in flight") {
+            await server.callArrivalsWaiting == 1
+        }
+
+        // Background so the start report is taken and the upcoming foreground asks.
+        device.presence(here: false)
+        try await waitUntil("the leave is told to the presenter") {
+            presenter.presencesTold.last?.here == false
+        }
+        try await waitFor("the start report is taken so the session will ask on foreground") {
+            guard device.postsInFlight == 0 else { return false }
+            return (try? await edge.server(now: nuxieMachineNow()) { session in (try session.askIfCurrent() != nil, []) })
+                == true
+        }
+        XCTAssertEqual(device.admit(.askedReply), .now, "device must be settled before releasing call_arrival")
+
+        // Hold the presenter lane, then release `call_arrival` with `.faulted`
+        // so `handInOffline` passes the pre-wait check and parks on the lane.
+        let laneGate = try await holdTheLane(of: presenter)
+        defer { laneGate.open() }
+        let loop = try XCTUnwrap(presenter.screenLoop)
+        let beforeWaiting = loop.lane.waitingCount
+        await server.release(.callArrival)
+        try await waitUntil("handInOffline is waiting on the presenter lane") {
+            loop.lane.waitingCount > beforeWaiting
+        }
+
+        // Foreground sets `.asking` while `handInOffline` waits on the lane.
+        await server.holdAsks()
+        await server.answerCallArrivals(with: .answer(Vectors.askedBookingReply(id: "bk_after_offline_drop")))
+        device.presence(here: true)
+        XCTAssertEqual(device.admit(.askedReply), .dropped,
+                       "foreground must set .asking while offline delivery waits on presenter lane")
+
+        // Unblock the presenter lane. `server.waiting == 1` proves `handInOffline`
+        // finished and released `device.lane`.
+        laneGate.open()
+        try await waitFor("the foreground ask_if_current is held in flight") {
+            await server.waiting == 1
+        }
+
+        let cutOffWhileAsking = try await edge.slot("cut_off")
+        XCTAssertEqual(cutOffWhileAsking, .bool(false),
+                       "offline delivery must not run when foreground set .asking during presenter lane wait")
+        let bookedWhileAsking = try await edge.slot("booked_id")
+        XCTAssertEqual(bookedWhileAsking, .text(""))
+        let asksWhileAsking = try await edge.server(now: nuxieMachineNow()) { session in
+            (try session.callAsks(), [])
+        }
+        XCTAssertEqual(asksWhileAsking.count, 1,
+                       "call must stay out when offline delivery is dropped after presenter lane wait")
+
+        // Release the foreground ask: the walk reposts `call_arrival` and settles
+        // the call with Reply.
+        await server.release()
+        try await waitFor("the call settles with Reply after the foreground ask finishes") {
+            (try? await edge.slot("booked_id")) == .text("bk_after_offline_drop")
+        }
+
+        let cutOffFinal = try await edge.slot("cut_off")
+        XCTAssertEqual(cutOffFinal, .bool(false))
+        let asksFinal = try await edge.server(now: nuxieMachineNow()) { session in
+            (try session.callAsks(), [])
+        }
+        XCTAssertEqual(asksFinal, [])
+        let fault = await edge.fault
+        XCTAssertNil(fault)
+    }
+
     /// Start a `NuxDevice`, presenter, and edge over the compiled server-call
     /// booking plan, wired with `device.postServerCall()`.
     private func startedBookingDevice(
@@ -1511,11 +1883,11 @@ private actor FakeServer: NuxTransport {
     }
 
     /// A request held unanswered: its kind, its place among those heard, and
-    /// how it goes on (true: it fails).
+    /// how it goes on (nil uses the configured reply; a `NuxReply` overrides it).
     private struct Held {
         let kind: NuxRequest.Kind
         let id: Int
-        let go: CheckedContinuation<Bool, Never>
+        let go: CheckedContinuation<NuxReply?, Never>
     }
 
     private(set) var heard: [Heard] = []
@@ -1556,13 +1928,27 @@ private actor FakeServer: NuxTransport {
         holding.remove(kind)
         let going = held.filter { $0.kind == kind }
         held.removeAll { $0.kind == kind }
-        going.forEach { $0.go.resume(returning: failing) }
+        let overrideReply: NuxReply? = failing ? .later("cancelled_or_status_503") : nil
+        going.forEach { $0.go.resume(returning: overrideReply) }
+    }
+
+    /// Stop holding future requests of `kind` without releasing requests already held.
+    func stopHolding(_ kind: NuxRequest.Kind) {
+        holding.remove(kind)
+    }
+
+    /// Resume the `index`-th currently held `call_arrival` request (0 = oldest)
+    /// with `reply`, leaving all other held requests untouched.
+    func releaseCallArrival(at index: Int, with reply: NuxReply) {
+        let matching = held.indices.filter { held[$0].kind == .callArrival }
+        guard index < matching.count else { return }
+        held.remove(at: matching[index]).go.resume(returning: reply)
     }
 
     /// Answer the oldest held ask alone; the rest stay held.
     func releaseFirstAsk() {
         guard let at = held.firstIndex(where: { $0.kind == .askIfCurrent }) else { return }
-        held.remove(at: at).go.resume(returning: false)
+        held.remove(at: at).go.resume(returning: nil)
     }
 
     /// Answer no report: each stays for the next post.
@@ -1612,10 +1998,10 @@ private actor FakeServer: NuxTransport {
         if holding.contains(request.kind) {
             // A request whose task is cancelled ends at once, as a
             // URLSession request does: no answer.
-            let fails = await withTaskCancellationHandler {
-                await withCheckedContinuation { go in
+            let overrideReply = await withTaskCancellationHandler {
+                await withCheckedContinuation { (go: CheckedContinuation<NuxReply?, Never>) in
                     if cancelled.contains(id) {
-                        go.resume(returning: true)
+                        go.resume(returning: .later("cancelled_or_status_503"))
                     } else {
                         held.append(Held(kind: request.kind, id: id, go: go))
                     }
@@ -1623,7 +2009,7 @@ private actor FakeServer: NuxTransport {
             } onCancel: {
                 Task { await self.cancel(id) }
             }
-            if fails { return .later("cancelled_or_status_503") }
+            if let overrideReply { return overrideReply }
         }
         switch request.kind {
         case .askIfCurrent:
@@ -1645,7 +2031,7 @@ private actor FakeServer: NuxTransport {
     private func cancel(_ id: Int) {
         guard !answersCancelled else { return }
         if let at = held.firstIndex(where: { $0.id == id }) {
-            held.remove(at: at).go.resume(returning: true)
+            held.remove(at: at).go.resume(returning: .later("cancelled_or_status_503"))
         } else {
             cancelled.insert(id)
         }
