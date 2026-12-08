@@ -200,6 +200,10 @@ final class NuxDevice {
     /// Per-call arrival attempt state, shared by the edge's first post
     /// (`postCallArrival`) and every walk (`askAboutCallsNow`).
     private var callAttempts = NuxServerCallAttempts()
+    /// Calls whose proven offline settlement was dropped while `.asking` after
+    /// the launch was refused: because `refused` stops further server walks,
+    /// these are delivered locally once admission reopens (`.settled`).
+    private var refusedOfflinePending: [NuxieMachineCallID] = []
 
     /// Whether the launch's ask has settled: answered, not asked (a start
     /// it made is still unsaid, or the server refused this device), failed
@@ -446,7 +450,10 @@ final class NuxDevice {
                     if device.standing == .letGo { device.standing = .settled }
                     guard !device.ended else { return }
                     device.renewIfEnded()
-                    if (try? device.session.recordOpen()) != true { device.callAttempts.removeAll() }
+                    if (try? device.session.recordOpen()) != true {
+                        device.callAttempts.removeAll()
+                        device.refusedOfflinePending.removeAll()
+                    }
                     await device.reconciled(.handedBack)
                 }
             }
@@ -466,6 +473,7 @@ final class NuxDevice {
         askOut = nil
         postQueued = nil
         callAttempts.removeAll()
+        refusedOfflinePending.removeAll()
         finish?.end()
         finish = nil
         onCopy = nil
@@ -800,6 +808,9 @@ final class NuxDevice {
     private func release() {
         guard !ended else { return }
         _ = queued { device in await device.reconciled(.released) }
+        if standing == .settled, !refusedOfflinePending.isEmpty {
+            spawn { device in await device.drainRefusedOffline() }
+        }
     }
 
     /// Settle the copy's gate for a record starting on this device without
@@ -1061,8 +1072,17 @@ final class NuxDevice {
             }
             if delivered {
                 callAttempts.settled(call)
+                refusedOfflinePending.removeAll { $0 == call }
             } else {
                 logger.info("nux.asked \(self.kept.experience, privacy: .public): the copy is asking; offline reply dropped")
+                if refused, !ended, callAttempts.notPosted(for: call) == .offline {
+                    if !refusedOfflinePending.contains(call) {
+                        refusedOfflinePending.append(call)
+                    }
+                    if standing == .settled {
+                        spawn { device in await device.drainRefusedOffline() }
+                    }
+                }
             }
             return delivered
         } catch is CancellationError {
@@ -1070,6 +1090,35 @@ final class NuxDevice {
         } catch {
             fail(error, doing: "an offline reply to a call")
             return false
+        }
+    }
+
+    /// Deliver retained local offline settlements once admission reopens after
+    /// an ask settles on a refused launch.
+    private func drainRefusedOffline() async {
+        while !ended, standing == .settled, !refusedOfflinePending.isEmpty {
+            let pending = refusedOfflinePending
+            refusedOfflinePending.removeAll()
+            for (index, call) in pending.enumerated() {
+                guard !ended, standing == .settled else {
+                    for remaining in pending[index...]
+                        where callAttempts.notPosted(for: remaining) == .offline
+                        && !refusedOfflinePending.contains(remaining) {
+                        refusedOfflinePending.append(remaining)
+                    }
+                    return
+                }
+                guard callAttempts.notPosted(for: call) == .offline else { continue }
+                let delivered = await handInOffline(call)
+                if !delivered, standing != .settled {
+                    for remaining in pending[(index + 1)...]
+                        where callAttempts.notPosted(for: remaining) == .offline
+                        && !refusedOfflinePending.contains(remaining) {
+                        refusedOfflinePending.append(remaining)
+                    }
+                    return
+                }
+            }
         }
     }
 
@@ -1472,6 +1521,7 @@ final class NuxDevice {
             session = try Self.opened(kept: kept, openSession: openSession, disk: disk, world: worldNow(),
                                       logger: logger)
             callAttempts.removeAll()
+            refusedOfflinePending.removeAll()
             let now = nuxieMachineNow()
             try direct { session in ((), try session.presence(here: here, now: now)) }
             hereTold = true
