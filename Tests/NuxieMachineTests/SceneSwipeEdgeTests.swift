@@ -126,13 +126,16 @@ final class SceneSwipeEdgeTests: XCTestCase {
             let openCenter = try initial.center(of: "Open")
             now += 16
             try session.setNow(now)
-            _ = try await player.step(
+            let openStep = try await player.step(
                 pointers: [
                     NuxieNativePointerEvent(kind: .down, x: Float(openCenter.x), y: Float(openCenter.y), pointerID: 1),
                     NuxieNativePointerEvent(kind: .up, x: Float(openCenter.x), y: Float(openCenter.y), pointerID: 1),
                 ],
                 elapsedSeconds: Self.tick)
-            let rows = try session.rows()
+            var rows = try session.rows()
+            for press in openStep.presses where press.kind == .tap {
+                rows += try session.scenePress(press, on: base, now: now)
+            }
             let due = try XCTUnwrap(rows.compactMap { row -> Int64? in
                 if case .wakeAt(let at?) = row { return at }
                 return nil

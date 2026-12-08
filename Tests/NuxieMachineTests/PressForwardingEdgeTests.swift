@@ -89,7 +89,7 @@ final class PressForwardingEdgeTests: XCTestCase {
             XCTAssertEqual(rebuiltPress.object.kind, NuxieNativeCommandObject.createdID)
             XCTAssertGreaterThan(rebuiltPress.object.value, createdPress.object.value)
 
-            // 3. Tap a button inside a `for` keyed list row: carries both page and list row keys.
+            // 3. Tap buttons inside `for` keyed list rows: each carries both page and list row keys.
             let pickPoint = try await Self.center(of: "Pick Monthly", in: edge)
             now += 1000
             await edge.frame(pointers: Self.tap(at: pickPoint), on: shown, elapsedSeconds: Self.tick, now: now)
@@ -97,13 +97,25 @@ final class PressForwardingEdgeTests: XCTestCase {
             XCTAssertNil(fault5)
             let chosen = try await edge.slot("chosen")
             XCTAssertEqual(chosen, .text("Monthly"))
-            let rowPress = try XCTUnwrap(recorded.last?.press)
-            XCTAssertEqual(rowPress.kind, .tap)
-            XCTAssertGreaterThanOrEqual(rowPress.path.count, 2, "expected page host and keyed list host in path")
-            XCTAssertGreaterThanOrEqual(rowPress.rowKeys.count, 2, "expected page row key and keyed list row key")
-            XCTAssertTrue(
-                rowPress.rowKeys.contains { String(data: $0.key, encoding: .utf8) == "Monthly" },
-                "expected Monthly row key in \(rowPress.rowKeys)"
+            let monthlyPress = try XCTUnwrap(recorded.last?.press)
+            XCTAssertEqual(monthlyPress.kind, .tap)
+            XCTAssertGreaterThanOrEqual(monthlyPress.path.count, 2, "expected page host and keyed list host in path")
+            XCTAssertGreaterThanOrEqual(monthlyPress.rowKeys.count, 2, "expected page row key and keyed list row key")
+            XCTAssertFalse(monthlyPress.rowKeys[1].key.isEmpty, "expected non-empty list row key")
+
+            let pickYearlyPoint = try await Self.center(of: "Pick Yearly", in: edge)
+            now += 1000
+            await edge.frame(pointers: Self.tap(at: pickYearlyPoint), on: shown, elapsedSeconds: Self.tick, now: now)
+            let fault6 = await edge.fault
+            XCTAssertNil(fault6)
+            let chosenYearly = try await edge.slot("chosen")
+            XCTAssertEqual(chosenYearly, .text("Yearly"))
+            let yearlyPress = try XCTUnwrap(recorded.last?.press)
+            XCTAssertGreaterThanOrEqual(yearlyPress.rowKeys.count, 2)
+            XCTAssertNotEqual(
+                yearlyPress.rowKeys[1].key,
+                monthlyPress.rowKeys[1].key,
+                "distinct keyed list rows must carry distinct row keys"
             )
 
             try await edge.close()
