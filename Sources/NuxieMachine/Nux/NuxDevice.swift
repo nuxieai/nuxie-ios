@@ -983,7 +983,9 @@ final class NuxDevice {
                                           wasArrival: wasArrival) {
         case .answer(let bytes):
             return await handInAsked(call, answer: bytes)
-        case .keepOut, .handled:
+        case .handled:
+            return !refused
+        case .keepOut:
             return false
         case .offline:
             await handInOffline(call)
@@ -1625,7 +1627,10 @@ final class NuxRefusal {
 /// - `answered`: at least one `call_arrival` returned `.answer` (arrival taken).
 ///   Later `.offline` replies must not settle offline; the next walk posts
 ///   `ask_about_call` (`Outcomes::asked`).
-/// - `settled`: the call settled on the session; late replies do nothing.
+/// - `settled`: the call settled on the session while other attempts were still
+///   in flight; late replies return `.handled` (never redelivering or settling
+///   offline, and never aborting a walk over other calls), and the tombstone is
+///   pruned once `inFlight` returns to zero.
 package struct NuxServerCallAttempts: Equatable, Sendable {
     package enum State: Equatable, Sendable {
         case unproven
@@ -1647,6 +1652,9 @@ package struct NuxServerCallAttempts: Equatable, Sendable {
     private var entries: [NuxieMachineCallID: Entry] = [:]
 
     package init() {}
+
+    /// Number of tracked entries currently retained (for tests).
+    package var count: Int { entries.count }
 
     package func entry(for call: NuxieMachineCallID) -> Entry {
         entries[call] ?? Entry()
@@ -1676,15 +1684,28 @@ package struct NuxServerCallAttempts: Equatable, Sendable {
     }
 
     /// An in-flight attempt ended without a reply (cancelled or device ended):
-    /// because the post may have reached the server, move `.unproven` to `.keepOut`.
+    /// if the call already settled, prune the tombstone once no attempts remain
+    /// in flight; otherwise move `.unproven` to `.keepOut` because the post may
+    /// have reached the server.
     package mutating func abandonAttempt(for call: NuxieMachineCallID) {
-        var current = entry(for: call)
+        guard var current = entries[call] else { return }
         current.inFlight = max(0, current.inFlight - 1)
+        if current.state == .settled {
+            if current.inFlight == 0 {
+                entries.removeValue(forKey: call)
+            } else {
+                entries[call] = current
+            }
+            return
+        }
         if current.state == .unproven { current.state = .keepOut }
         entries[call] = current
     }
 
     /// Decide the outcome of a finished attempt against the call's shared state.
+    /// Every outcome for an already-settled call returns `.handled` (never
+    /// redelivering or settling offline, and allowing a walk to continue to
+    /// subsequent calls) and prunes the tombstone once `inFlight` hits zero.
     package mutating func finishAttempt(
         for call: NuxieMachineCallID,
         outcome: NuxieMachineServerCallOutcome,
@@ -1692,36 +1713,61 @@ package struct NuxServerCallAttempts: Equatable, Sendable {
     ) -> NuxieMachineServerCallOutcome {
         var current = entry(for: call)
         current.inFlight = max(0, current.inFlight - 1)
+        if current.state == .settled {
+            if current.inFlight == 0 {
+                entries.removeValue(forKey: call)
+            } else {
+                entries[call] = current
+            }
+            return .handled
+        }
         switch outcome {
         case .answer(let bytes):
-            if wasArrival, current.state != .settled { current.state = .answered }
-            entries[call] = current
-            return current.state == .settled ? .keepOut : .answer(bytes)
+            if wasArrival { current.state = .answered }
+            if current.state == .unproven, current.inFlight == 0 {
+                entries.removeValue(forKey: call)
+            } else {
+                entries[call] = current
+            }
+            return .answer(bytes)
         case .keepOut, .handled:
             if current.state == .unproven { current.state = .keepOut }
             entries[call] = current
             return .keepOut
         case .offline:
-            entries[call] = current
             if current.state == .unproven, current.inFlight == 0 {
+                entries.removeValue(forKey: call)
                 return .offline
             }
+            entries[call] = current
             return .keepOut
         }
     }
 
+    /// Mark `call` settled: keep a `.settled` tombstone only while other
+    /// attempts remain in flight; prune immediately when `inFlight == 0`.
     package mutating func settled(_ call: NuxieMachineCallID) {
-        var current = entry(for: call)
-        current.state = .settled
-        entries[call] = current
+        guard var current = entries[call] else { return }
+        if current.inFlight == 0 {
+            entries.removeValue(forKey: call)
+        } else {
+            current.state = .settled
+            entries[call] = current
+        }
     }
 
     /// Clear `.answered` when an `Asked::Offline` follow-up reply was dropped
     /// by admission, so the next walk after the ask settles reposts `call_arrival`.
     package mutating func reopen(_ call: NuxieMachineCallID) {
         guard var current = entries[call] else { return }
-        if current.state == .answered { current.state = .unproven }
-        entries[call] = current
+        if current.state == .answered {
+            if current.inFlight == 0 {
+                entries.removeValue(forKey: call)
+            } else {
+                current.state = .unproven
+                entries[call] = current
+            }
+        }
     }
 
     package mutating func removeAll() {

@@ -1744,10 +1744,84 @@ final class NuxWalkTests: XCTestCase {
         XCTAssertNil(fault)
     }
 
+    /// UNIV-8223 round 3, P2 (1): when a walk snapshots `[A, B]` and `A`
+    /// settles via an earlier edge `postCallArrival` while the walk's repost
+    /// for `A` is in flight, the late reply for `A` returns `.handled` rather
+    /// than `.keepOut`, so `askAboutCallsNow` does not redeliver `A` and
+    /// continues polling and settling `B`.
+    func testWalkContinuesToSecondCallWhenLateReplyTargetsAlreadySettledFirstCall() async throws {
+        let server = FakeServer()
+        await server.holdCallArrivals()
+        let (device, presenter, edge) = try await startedBookingDevice(server, plan: Self.twoBookingsPlan)
+        defer {
+            presenter.end()
+            device.recordOver(of: presenter)
+            device.end()
+        }
+
+        try await waitFor("both initial call_arrival posts are held in flight") {
+            await server.callArrivalsWaiting == 2
+        }
+
+        let pair: (bodyA: Data, bodyB: Data) = try await edge.server(now: nuxieMachineNow()) { session in
+            let asks = try session.callAsks()
+            guard asks.count == 2 else { return ((Data(), Data()), []) }
+            return ((try session.callArrival(for: asks[0].call), try session.callArrival(for: asks[1].call)), [])
+        }
+        XCTAssertFalse(pair.bodyA.isEmpty)
+        XCTAssertFalse(pair.bodyB.isEmpty)
+        XCTAssertNotEqual(pair.bodyA, pair.bodyB)
+
+        // Fail B's initial edge post with `.later` so B stays out for the walk
+        // while A's initial edge post stays held in flight.
+        await server.releaseCallArrival(matchingBody: pair.bodyB, with: .later("timeout"))
+        try await waitFor("only A's initial call_arrival remains in flight at the edge") {
+            await edge.serverCallsInFlight == 1
+        }
+
+        // Start a reconnect walk: it snapshots [A, B] and reposts A first.
+        device.reconnected()
+        try await waitFor("the walk's repost for A is held beside the edge's initial post") {
+            await server.callArrivalsWaiting == 2
+        }
+
+        // Settle A through the edge's initial post while the walk's repost for
+        // A is still in flight.
+        await server.releaseCallArrival(matchingBody: pair.bodyA,
+                                        with: .answer(Vectors.askedBookingReply(id: "bk_first")))
+        try await waitFor("A settles from the edge's initial post") {
+            let settledFirst = (try? await edge.slot("first_id")) == .text("bk_first")
+            let inFlight = await edge.serverCallsInFlight
+            return settledFirst && inFlight == 0
+        }
+
+        // Unblock future call_arrivals to answer B, then release the walk's
+        // late reply for the already-settled A.
+        await server.stopHolding(.callArrival)
+        await server.answerCallArrivals(with: .answer(Vectors.askedBookingReply(id: "bk_second")))
+        await server.releaseCallArrival(matchingBody: pair.bodyA,
+                                        with: .answer(Vectors.askedBookingReply(id: "bk_first_late")))
+        await device.waitForCallsWalk()
+
+        let firstFinal = try await edge.slot("first_id")
+        XCTAssertEqual(firstFinal, .text("bk_first"),
+                       "late reply for already-settled A must not redeliver A")
+        let secondFinal = try await edge.slot("second_id")
+        XCTAssertEqual(secondFinal, .text("bk_second"),
+                       "walk must continue past already-settled A and settle B")
+        let asksFinal = try await edge.server(now: nuxieMachineNow()) { session in
+            (try session.callAsks(), [])
+        }
+        XCTAssertEqual(asksFinal, [], "both settled calls must leave session.callAsks()")
+        let fault = await edge.fault
+        XCTAssertNil(fault)
+    }
+
     /// Start a `NuxDevice`, presenter, and edge over the compiled server-call
     /// booking plan, wired with `device.postServerCall()`.
     private func startedBookingDevice(
         _ server: FakeServer,
+        plan: NuxieMachinePlanSource = NuxWalkTests.bookingPlan,
         askWait: TimeInterval = NuxHost.launchAskWait,
         worldNow: @escaping @Sendable @MainActor () -> (online: Bool, clear: Bool) = { (online: true, clear: true) },
         beforeStart: () -> Void = {}
@@ -1755,7 +1829,6 @@ final class NuxWalkTests: XCTestCase {
         -> (device: NuxDevice, presenter: NuxieMachineSheetPresenter, edge: NuxieMachineEdge) {
         let presenting = UIViewController()
         window = try sceneWindow(presenting)
-        let plan = Self.bookingPlan
         let kept = NuxDisk.Kept(person: her, experience: "exp_booking", plan: String(repeating: "ab", count: 32))
         let disk = NuxDisk(directory: directory.appendingPathComponent("disk", isDirectory: true))
         let device = try NuxDevice(
@@ -1853,6 +1926,66 @@ final class NuxWalkTests: XCTestCase {
                     text "Offline" color=#e8a598 font-size=16 id="missed"
             """)],
         assets: [], root: "main", app: "app", experience: "booking", version: 1)
+
+    private static let twoBookingsPlan = NuxieMachinePlanSource(
+        files: [NuxieMachineSourceFile(path: "main.nux", text: """
+            routes nav
+              page "/"
+
+            shape Booking
+              id: string
+
+            send server book(email: string): Booking
+
+            event client opened()
+
+            component Booker
+              state first_id = ""
+              state second_id = ""
+
+              mutation first_booking: Booking  then confirmed_first
+              mutation second_booking: Booking  then confirmed_second
+
+              on opened
+                open
+
+              action open
+                nav = push(nav, path("page"))
+                send first_booking = book(email="first@example.com")
+                send second_booking = book(email="second@example.com")
+
+              action confirmed_first
+                match first_booking
+                  case some(done)
+                    first_id = done.id
+                  case none
+                    first_id = ""
+
+              action confirmed_second
+                match second_booking
+                  case some(done)
+                    second_id = done.id
+                  case none
+                    second_id = ""
+
+              view
+                for e in stack(nav) key=e.id
+                  Page(first_id=first_id, second_id=second_id)  presentation="cover"
+
+            component Page
+              props
+                first_id: string
+                second_id: string
+
+              view
+                column padding=24 gap=12 background-color=#0d1214
+                  text "Two Bookings" color=#eef3f1 font-size=24 id="title"
+                  if first_id != ""
+                    text `First ${first_id}` color=#9fcdb9 font-size=20 id="first"
+                  if second_id != ""
+                    text `Second ${second_id}` color=#9fcdb9 font-size=20 id="second"
+            """)],
+        assets: [], root: "main", app: "app", experience: "two_bookings", version: 1)
 
     /// The session restored from the disk of the listed publication for her.
     private func keptSession() throws -> NuxieMachineSession {
@@ -2015,6 +2148,15 @@ private actor FakeServer: NuxTransport {
         let matching = held.indices.filter { held[$0].kind == .callArrival }
         guard index < matching.count else { return }
         held.remove(at: matching[index]).go.resume(returning: reply)
+    }
+
+    /// Resume the oldest currently held `call_arrival` request whose body
+    /// matches `body` with `reply`, leaving all other held requests untouched.
+    func releaseCallArrival(matchingBody body: Data, with reply: NuxReply) {
+        guard let at = held.firstIndex(where: { $0.kind == .callArrival && heard[$0.id - 1].body == body }) else {
+            return
+        }
+        held.remove(at: at).go.resume(returning: reply)
     }
 
     /// Answer the oldest held ask alone; the rest stay held.
