@@ -1,6 +1,6 @@
 {
   "note": "A sheet that shows \"A note that tracks its close\"; its close tracks note_closed with {\"plan\":\"monthly\"}. Built by `nux build` from the source folder at nuxieDevCommit: plan.bin, views.bin and manifest.json, which names them. The identity fields are what a server adds when it publishes the build; the tests read the manifest with them as a profile's publication, the folder as the asset base.",
-  "nuxieDevCommit": "fe2d98889a5d12ffdcb5e3678db1c557798aa1b4",
+  "nuxieDevCommit": "795de0b6e66f2c8eb1ecdde89da78366d13bf1d9",
   "source": "this suite's Fixtures/tracks-on-close",
   "command": "nux build <source> <output>, with nux built from the parent at nuxieDevCommit",
   "identity": {
@@ -13,7 +13,7 @@
   },
   "files": {
     "manifest.json": {
-      "sha256": "e1a5b9d8d92b838c1127a04f0504f3f5f8d6e098483398f5b2792c21173f5920",
+      "sha256": "66fccb746e711075c37dcbf27964d25629809ac3dcc47c04a0b58d98a552c04d",
       "sizeBytes": 290
     },
     "plan.bin": {
@@ -21,8 +21,9 @@
       "sizeBytes": 1394
     },
     "views.bin": {
-      "sha256": "9e372d9b4eff669696dc1d8a803f0e230b27d6a9eb5eba8bde5992743d44bd4d",
-      "sizeBytes": 1710
+      "sha256": "a5470112a6950154b09d3d0c45a62ffd1fd0ab38f295cb1c6e16d883830384e2",
+      "sizeBytes": 1659
     }
-  }
+  },
+  "nuxieRuntimeCommit": "4c59a5f06caa8ebad09fc76de5cede9e4f45da7e"
 }
