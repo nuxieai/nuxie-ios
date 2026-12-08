@@ -561,6 +561,14 @@ final class NuxDevice {
         try? await lane { _ in await body() }
     }
 
+    /// Wait until any in-flight `askAboutCalls` walk finishes: for tests.
+    func waitForCallsWalk() async {
+        _ = await callsTail?.value
+    }
+
+    /// Number of report posts currently wanted or in flight: for tests.
+    var postsInFlight: Int { postsOut }
+
     // MARK: Walks
 
     /// Walk `body`, and `then` once it is over or will not run. Under way

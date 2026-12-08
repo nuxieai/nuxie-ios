@@ -1668,6 +1668,9 @@ package final class NuxieMachineLane {
     private var held = false
     private var waiting: [Entry] = []
 
+    /// Number of entries currently waiting behind the lane holder, for tests.
+    package var waitingCount: Int { waiting.count }
+
     package init() {}
 
     /// Run `work` in the lane after everything that took its place before
