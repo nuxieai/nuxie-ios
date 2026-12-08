@@ -512,6 +512,37 @@ package final class NuxieMachineFrameAsks: @unchecked Sendable {
     }
 }
 
+/// What a `call_arrival` post came to for the call it carried: the one rule
+/// shared by `NuxieMachineEdge` and `NuxDevice`.
+///
+/// - `answer`: the server answered with conversation `Asked` bytes to hand to
+///   `nux_machine_asked`.
+/// - `keepOut`: nothing proved a refusal (`.later`: timeout, disconnect
+///   mid-request, 404, 409 merge, 429, 5xx, malformed 200). Keep the call out
+///   without marking its arrival taken so the next walk posts `call_arrival`
+///   again (`NuxReply.later`, `Arrived::Again`).
+/// - `offline`: a proven refusal (`.refused`, `.faulted`, `.notCurrent`) or
+///   never posted (no connection before any post). Settle `offline` at once.
+/// - `handled`: the host (`NuxDevice`) already applied the outcome through its
+///   own admission gate (`admit(.askedReply)`) and lane.
+package enum NuxieMachineServerCallOutcome: Equatable, Sendable {
+    case answer(Data)
+    case keepOut
+    case offline
+    case handled
+
+    package init(_ reply: NuxReply) {
+        switch reply {
+        case .answer(let bytes):
+            self = .answer(bytes)
+        case .later:
+            self = .keepOut
+        case .notCurrent, .faulted, .refused:
+            self = .offline
+        }
+    }
+}
+
 /// The edge between one session of the Nux machine and the engine, with no
 /// window. Each presentation the session shows is drawn from the plan's own
 /// compiled views: a player of its own on the compiled records, at the
@@ -633,7 +664,7 @@ package actor NuxieMachineEdge {
     /// Where a server-placed send into a mutation posts its arrival bytes
     /// (`POST /nux`, kind `call_arrival`); none for an edge with no connection
     /// to a server, which answers every server call `offline` at once.
-    private let serverCall: (@Sendable (NuxieMachineCallID, Data) async -> NuxReply)?
+    private let serverCall: (@Sendable (NuxieMachineCallID, Data) async -> NuxieMachineServerCallOutcome)?
     /// The engine's scene writer table handed to each page's driver.
     private let writers: NuxieNativeSceneWriterFunctions
 
@@ -915,7 +946,7 @@ package actor NuxieMachineEdge {
         bytes: any NuxieMachineByteSource,
         keepDisk: (@Sendable (Data) -> Bool)? = nil,
         tracked: (@Sendable ([NuxieMachineTrack]) -> Void)? = nil,
-        serverCall: (@Sendable (NuxieMachineCallID, Data) async -> NuxReply)? = nil,
+        serverCall: (@Sendable (NuxieMachineCallID, Data) async -> NuxieMachineServerCallOutcome)? = nil,
         writers: NuxieNativeSceneWriterFunctions = .engine,
         onReport: @escaping @Sendable (NuxieMachineEdgeReport) -> Void
     ) {
@@ -2282,6 +2313,15 @@ package actor NuxieMachineEdge {
         await apply(rows, now: now, &delivery)
     }
 
+    /// The server call was either left out (`.later`) or handled by the host
+    /// (`NuxDevice`) through its own admission gate: clear the edge's pending
+    /// task state without settling the call offline.
+    private func serverCallFinished(_ id: NuxieMachineCallID) {
+        working[id] = nil
+        serverTasks[id] = nil
+        unanswered.remove(id)
+    }
+
     /// The store or server answered `call`: the answer waits for the next
     /// frame's turn, and the host is asked for that frame. It applies nothing
     /// and tells the owner nothing, so it needs no turn. An answer for a
@@ -2973,8 +3013,9 @@ package actor NuxieMachineEdge {
     /// sends with an answer post their arrival bytes (`nux_machine_call_arrival`)
     /// through `serverCall` and read the server's `Asked` reply (`nux_machine_asked`).
     /// Without a server connection, for a server source read that has no arrival
-    /// bytes, or when the arrival post is refused or cannot reach the server,
-    /// the call is answered with `Self.offline`.
+    /// bytes, or on a proven refusal (`NuxieMachineServerCallOutcome.offline`),
+    /// the call is answered with `Self.offline`. On `.keepOut` (`.later`) or
+    /// `.handled`, the edge leaves the call out without settling it offline.
     private func perform(_ call: NuxieMachineCall, _ delivery: inout Delivery) {
         log.append(.call(call))
         unanswered.insert(call.id)
@@ -2997,11 +3038,13 @@ package actor NuxieMachineEdge {
                 return
             }
             let task = Task { [weak self] in
-                let posted = await serverCall(call.id, arrival)
-                switch posted {
+                let outcome = await serverCall(call.id, arrival)
+                switch outcome {
                 case .answer(let bytes):
                     await self?.arrived(call, .asked(bytes))
-                case .later, .notCurrent, .faulted, .refused:
+                case .keepOut, .handled:
+                    await self?.serverCallFinished(call.id)
+                case .offline:
                     await self?.arrived(call, .reply(.success(.failure(Self.offline))))
                 }
             }

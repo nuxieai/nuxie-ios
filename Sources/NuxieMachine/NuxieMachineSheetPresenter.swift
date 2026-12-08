@@ -1093,13 +1093,13 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
     /// presenter holds no loop (before its start, or once it has let go):
     /// the device calls the edge itself.
     package func server<Value: Sendable>(
-        _ body: @escaping @Sendable (NuxieMachineSession) throws -> (Value, [NuxieMachineRow])
+        _ body: @escaping @Sendable (NuxieMachineSession, Int64) throws -> (Value, [NuxieMachineRow])
     ) async -> Result<Value, any Error>? {
         guard let loop else { return nil }
         let edge = loop.edge
         return await loop.delivery.inLane { now in
             do {
-                return .success(try await edge.server(now: now, body))
+                return .success(try await edge.server(now: now) { session in try body(session, now) })
             } catch {
                 return .failure(error)
             }
