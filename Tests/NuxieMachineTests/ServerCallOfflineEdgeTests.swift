@@ -119,14 +119,16 @@ final class ServerCallOfflineEdgeTests: XCTestCase {
         }
     }
 
-    /// An `Asked::Offline` answer, a refused post, or no connection (`.later`)
-    /// each settle the call with today's `offline` failure and run the failure
-    /// branch.
+    /// `Asked::Offline` or a post outcome that proves a refusal (`.refused`,
+    /// `.faulted`, `.notCurrent`) each settle the call with today's `offline`
+    /// failure and run the failure branch. `.later` is not in this list: it
+    /// does not prove a refusal and keeps the call out (`NuxReply.later`).
     func testAServerSendAnsweredOfflineOrRefusedOrDisconnectedSettlesOffline() async throws {
         let cases: [(name: String, reply: NuxReply)] = [
             ("asked-offline", .answer(Self.askedOffline)),
             ("post-refused", .refused("nux.device_refused")),
-            ("no-connection", .later("url_-1009")),
+            ("post-faulted", .faulted("nux.bad_request")),
+            ("post-not-current", .notCurrent),
         ]
         for testCase in cases {
             let run = try Counter(plan: Self.booking) { _, _ in testCase.reply }
@@ -153,6 +155,58 @@ final class ServerCallOfflineEdgeTests: XCTestCase {
                 try? await run.close()
                 throw error
             }
+        }
+    }
+
+    /// `.later` (timeout, disconnect mid-request, 503) does not prove a
+    /// refusal (`NuxReply.later`, `Arrived::Again`): it keeps the call out on
+    /// `session.callAsks()` without running the failure branch until a later
+    /// delivery settles it.
+    func testAServerSendAnsweredLaterKeepsTheCallOutUntilAskedSettlesIt() async throws {
+        let posted = RecordedArrivals()
+        let run = try Counter(plan: Self.booking) { call, body in
+            await posted.record(call: call, body: body)
+            return .later("timeout")
+        }
+        do {
+            await run.edge.start(event: "opened", now: run.now)
+            try await run.layOut()
+            await run.edge.storeAnswered()
+            _ = try await run.frame(after: [], name: "later-booking")
+
+            let arrivals = await posted.all
+            let arrival = try XCTUnwrap(arrivals.first)
+            let bookedBefore = try await run.edge.slot("booked_id")
+            let cutOffBefore = try await run.edge.slot("cut_off")
+            XCTAssertEqual(bookedBefore, .text(""))
+            XCTAssertEqual(cutOffBefore, .bool(false), ".later must not run the offline failure branch")
+            let asksBefore = try await run.edge.server(now: run.advance()) { session in
+                (try session.callAsks(), [])
+            }
+            XCTAssertEqual(asksBefore.map(\.call), [arrival.call], "call must stay out after .later")
+
+            let answered = try await run.edge.server(now: run.advance()) { session in
+                let outcome = try session.asked(arrival.call, answer: Self.askedBookingReply(id: "bk_later_7"),
+                                                now: run.now)
+                return (outcome.answered, outcome.rows)
+            }
+            XCTAssertEqual(answered, .replied)
+            let afterReply = try await run.frame(after: [], name: "later-booking-settled")
+            let bookedAfter = try await run.edge.slot("booked_id")
+            let cutOffAfter = try await run.edge.slot("cut_off")
+            XCTAssertEqual(bookedAfter, .text("bk_later_7"))
+            XCTAssertEqual(cutOffAfter, .bool(false))
+            XCTAssertTrue(afterReply.text.contains("Booked bk_later_7"), "drawn frame: \(afterReply.text)")
+            let asksAfter = try await run.edge.server(now: run.advance()) { session in
+                (try session.callAsks(), [])
+            }
+            XCTAssertEqual(asksAfter, [], "settled call leaves callAsks")
+            let fault = await run.edge.fault
+            XCTAssertNil(fault)
+            try await run.close()
+        } catch {
+            try? await run.close()
+            throw error
         }
     }
 

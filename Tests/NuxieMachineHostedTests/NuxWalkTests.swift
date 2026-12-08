@@ -1149,9 +1149,165 @@ final class NuxWalkTests: XCTestCase {
         XCTAssertNil(fault)
     }
 
+    /// UNIV-8223 (P1): a `call_arrival` post that comes back `.later` (timeout,
+    /// disconnect mid-request, 503) does not prove a refusal (`NuxReply.later`,
+    /// `Arrived::Again`): the call stays out (not settled offline, failure
+    /// branch not run) without marking its arrival taken; the next walk posts
+    /// `call_arrival` again, and when that post answers `Asked::Reply`, the
+    /// call settles with that value.
+    func testAServerSendAnsweredLaterKeepsTheCallOutAndNextWalkRetriesCallArrivalAndSettlesWithReply() async throws {
+        let server = FakeServer()
+        await server.answerCallArrivals(with: .later("timeout"))
+        await server.answerAskAboutCalls(with: .later("unexpected_ask"))
+        let (device, presenter, edge) = try await startedBookingDevice(server)
+        defer {
+            presenter.end()
+            device.recordOver(of: presenter)
+            device.end()
+        }
+
+        try await waitFor("the initial call_arrival is posted and answered .later") {
+            await server.heard.filter { $0.kind == .callArrival }.count == 1
+        }
+        try await Task.sleep(nanoseconds: 250_000_000)
+
+        let bookedAfterLater = try await edge.slot("booked_id")
+        XCTAssertEqual(bookedAfterLater, .text(""), ".later must leave the call out")
+        let cutOffAfterLater = try await edge.slot("cut_off")
+        XCTAssertEqual(cutOffAfterLater, .bool(false), ".later must not settle offline or run the failure branch")
+        let asksAfterLater = try await edge.server(now: nuxieMachineNow()) { session in
+            (try session.callAsks(), [])
+        }
+        XCTAssertEqual(asksAfterLater.count, 1, "call must remain in session.callAsks after .later")
+        let kindsAfterLater = await server.kinds
+        XCTAssertFalse(kindsAfterLater.contains(.askAboutCall),
+                       "must not post ask_about_call after .later: \(kindsAfterLater)")
+
+        await server.answerCallArrivals(with: .answer(Vectors.askedBookingReply(id: "bk_after_later")))
+        device.reconnected()
+        try await waitFor("the next walk retries call_arrival and settles with Reply") {
+            (try? await edge.slot("booked_id")) == .text("bk_after_later")
+        }
+
+        let arrivalsFinal = await server.heard.filter { $0.kind == .callArrival }
+        XCTAssertEqual(arrivalsFinal.count, 2, "expected call_arrival to be posted again on the next walk")
+        let kindsFinal = await server.kinds
+        XCTAssertFalse(kindsFinal.contains(.askAboutCall),
+                       "arrival was not marked taken after .later, so the retry must be call_arrival: \(kindsFinal)")
+        let cutOffFinal = try await edge.slot("cut_off")
+        XCTAssertEqual(cutOffFinal, .bool(false))
+        let fault = await edge.fault
+        XCTAssertNil(fault)
+    }
+
+    /// No connection before any post (never posted) still settles offline at
+    /// once without sending a `call_arrival` request.
+    func testAServerSendWithNoConnectionBeforePostSettlesOfflineWithoutPosting() async throws {
+        let server = FakeServer()
+        await server.answerCallArrivals(with: .answer(Vectors.askedBookingReply(id: "bk_never_posted")))
+        var isOnline = true
+        let (device, presenter, edge) = try await startedBookingDevice(
+            server,
+            worldNow: { (online: isOnline, clear: true) },
+            beforeStart: { isOnline = false }
+        )
+        defer {
+            presenter.end()
+            device.recordOver(of: presenter)
+            device.end()
+        }
+
+        try await waitFor("the offline failure branch runs at once") {
+            (try? await edge.slot("cut_off")) == .bool(true)
+        }
+        let booked = try await edge.slot("booked_id")
+        XCTAssertEqual(booked, .text(""))
+        let arrivals = await server.heard.filter { $0.kind == .callArrival }
+        XCTAssertEqual(arrivals.count, 0, "must not post call_arrival when offline before posting")
+        let fault = await edge.fault
+        XCTAssertNil(fault)
+    }
+
+    /// P2: a `call_arrival` post held in flight across backgrounding and
+    /// foregrounding that returns `Asked::Reply` while the foreground ask is
+    /// still in flight (`standing == .asking`) must go through `admit(.askedReply)`:
+    /// the reply is dropped while asking (call stays out), and once the
+    /// foreground ask settles current, the walk's `ask_about_call` settles it.
+    func testACallArrivalReplyArrivingWhileForegroundAskIsInFlightIsDroppedByAdmissionAndSettledAfterAsk() async throws {
+        let server = FakeServer()
+        await server.holdCallArrivals()
+        await server.answerCallArrivals(with: .answer(Vectors.askedBookingReply(id: "bk_bg_reply")))
+        await server.answerAskAboutCalls(with: .answer(Vectors.askedBookingReply(id: "bk_bg_reply")))
+        let (device, presenter, edge) = try await startedBookingDevice(server, askWait: Self.untilAnswered)
+        defer {
+            presenter.end()
+            device.recordOver(of: presenter)
+            device.end()
+        }
+
+        try await waitFor("the initial call_arrival is held in flight") {
+            await server.callArrivalsWaiting == 1
+        }
+
+        // Background the app so the start report is posted and taken while
+        // `call_arrival` remains in flight.
+        device.presence(here: false)
+        try await waitUntil("the leave is told to the presenter") {
+            presenter.presencesTold.last?.here == false
+        }
+        try await waitFor("the start report is taken by the server") {
+            await server.heard.contains { $0.kind == .report }
+        }
+
+        // Foreground the app with `ask_if_current` held so the device stays in
+        // `.asking` (`admit(.askedReply) == .dropped`).
+        await server.holdAsks()
+        device.presence(here: true)
+        try await waitFor("the foreground ask_if_current is held in flight") {
+            await server.waiting == 1
+        }
+        XCTAssertEqual(device.admit(.askedReply), .dropped, "expected .asking gate while foreground ask is out")
+
+        // Release `call_arrival` with `Asked::Reply` while `.asking`: admission
+        // must drop the delivery and keep the call out.
+        await server.release(.callArrival)
+        try await waitFor("the held call_arrival finishes") {
+            await server.callArrivalsWaiting == 0
+        }
+        try await Task.sleep(nanoseconds: 250_000_000)
+
+        let bookedWhileAsking = try await edge.slot("booked_id")
+        XCTAssertEqual(bookedWhileAsking, .text(""),
+                       "call_arrival Reply arriving while asking must be dropped by admit(.askedReply)")
+        let cutOffWhileAsking = try await edge.slot("cut_off")
+        XCTAssertEqual(cutOffWhileAsking, .bool(false))
+
+        // Release the foreground ask as current: the walk now posts
+        // `ask_about_call` (arrival was already taken) and settles the call.
+        await server.release()
+        try await waitFor("the foreground walk settles the call after ask_if_current settles") {
+            (try? await edge.slot("booked_id")) == .text("bk_bg_reply")
+        }
+
+        let arrivalsFinal = await server.heard.filter { $0.kind == .callArrival }
+        XCTAssertEqual(arrivalsFinal.count, 1, "arrival was already taken; walk must ask instead of reposting arrival")
+        let kindsFinal = await server.kinds
+        XCTAssertTrue(kindsFinal.contains(.askAboutCall),
+                      "expected ask_about_call after foreground ask settled: \(kindsFinal)")
+        let cutOffFinal = try await edge.slot("cut_off")
+        XCTAssertEqual(cutOffFinal, .bool(false))
+        let fault = await edge.fault
+        XCTAssertNil(fault)
+    }
+
     /// Start a `NuxDevice`, presenter, and edge over the compiled server-call
     /// booking plan, wired with `device.postServerCall()`.
-    private func startedBookingDevice(_ server: FakeServer) async throws
+    private func startedBookingDevice(
+        _ server: FakeServer,
+        askWait: TimeInterval = NuxHost.launchAskWait,
+        worldNow: @escaping @Sendable @MainActor () -> (online: Bool, clear: Bool) = { (online: true, clear: true) },
+        beforeStart: () -> Void = {}
+    ) async throws
         -> (device: NuxDevice, presenter: NuxieMachineSheetPresenter, edge: NuxieMachineEdge) {
         let presenting = UIViewController()
         window = try sceneWindow(presenting)
@@ -1166,14 +1322,15 @@ final class NuxWalkTests: XCTestCase {
             disk: disk,
             tracks: nil,
             refusal: NuxRefusal(),
-            askWait: NuxHost.launchAskWait,
+            askWait: askWait,
             appHere: { true },
-            worldNow: { (online: true, clear: true) }
+            worldNow: worldNow
         )
         device.launch()
         try await waitFor("the booking device finishes its launch walk") {
             await server.kinds.contains(.takeCopy)
         }
+        beforeStart()
         let presenter = NuxieMachineSheetPresenter(host: presenting) { _ in }
         await device.free(for: presenter)
         var createdEdge: NuxieMachineEdge?
