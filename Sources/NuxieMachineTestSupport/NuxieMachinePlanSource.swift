@@ -22,10 +22,12 @@ package struct NuxieMachineAsset: Equatable, Sendable {
     package enum Kind: Equatable, Sendable {
         /// A PNG, JPEG or WebP file whose header gives its size in pixels.
         case picture(width: UInt32, height: UInt32)
-        /// A TTF file: a face a `font` line names.
+        /// A TTF or OTF file: a face a `font` line names.
         case font
-        /// Any other file, a file named as a picture whose header gives no
-        /// size among them.
+        /// An MP4, MOV, or WebM file whose header gives its size in pixels.
+        case video(width: UInt32, height: UInt32)
+        /// Any other file, a file named as a picture or video whose header
+        /// gives no size among them.
         case other
     }
 

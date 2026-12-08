@@ -116,6 +116,9 @@ extension NuxieMachineAsset {
                             width: width, height: height)
         case .font:
             NuxMachineAsset(path: lent, kind: UInt32(NUX_MACHINE_ASSET_FONT), bytes: byteCount, width: 0, height: 0)
+        case .video(let width, let height):
+            NuxMachineAsset(path: lent, kind: UInt32(NUX_MACHINE_ASSET_VIDEO), bytes: byteCount,
+                            width: width, height: height)
         case .other:
             NuxMachineAsset(path: lent, kind: UInt32(NUX_MACHINE_ASSET_OTHER), bytes: byteCount, width: 0, height: 0)
         }

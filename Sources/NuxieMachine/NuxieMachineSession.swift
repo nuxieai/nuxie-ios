@@ -638,9 +638,9 @@ package final class NuxieMachineSession: @unchecked Sendable {
     /// first when some upright text has no face of its own, and its italic
     /// font next when some italic text has none; then each face a text
     /// draws in, once, by its file's path in the folder; then each picture
-    /// once, by its path. Empty when no view shows text or a picture. A kind
-    /// this module does not know is an answer it does not know, naming the
-    /// kind: the header grew.
+    /// once, by its path; then each video once, by its path. Empty when no
+    /// view shows text, a picture, or a video. A kind this module does not
+    /// know is an answer it does not know, naming the kind: the header grew.
     package func sceneAssets() throws -> [NuxieMachineSceneAsset] {
         var count = 0
         try NuxieMachineError.check(nux_machine_scene_asset_count(handle, &count))
@@ -659,6 +659,9 @@ package final class NuxieMachineSession: @unchecked Sendable {
             case NuxieMachineStatus.assetPicture:
                 guard let path = NuxieMachineStrings.copy(path) else { throw NuxieMachineError.assetDoesNotFit }
                 return .picture(path: path)
+            case NuxieMachineStatus.assetVideo:
+                guard let path = NuxieMachineStrings.copy(path) else { throw NuxieMachineError.assetDoesNotFit }
+                return .video(path: path)
             default:
                 throw NuxieMachineError.unknownAnswer(kind)
             }
@@ -1668,6 +1671,8 @@ package enum NuxieMachineSceneAsset: Equatable, Sendable {
     case font(path: String)
     /// A picture: the bytes of the folder's file at `path`.
     case picture(path: String)
+    /// A video: the bytes of the folder's file at `path`.
+    case video(path: String)
 }
 
 /// The two words `font-style` takes, as the system font cache takes them.
@@ -2023,6 +2028,7 @@ private enum NuxieMachineStatus {
     static let assetFont = UInt32(NUX_MACHINE_ASSET_FONT)
     static let assetPlatformFont = UInt32(NUX_MACHINE_ASSET_PLATFORM_FONT)
     static let assetPlatformFontItalic = UInt32(NUX_MACHINE_ASSET_PLATFORM_FONT_ITALIC)
+    static let assetVideo = UInt32(NUX_MACHINE_ASSET_VIDEO)
     static let outOfRange = UInt32(NUX_MACHINE_OUT_OF_RANGE)
     static let phaseIdle = UInt32(NUX_MACHINE_PHASE_IDLE)
     static let phaseEntering = UInt32(NUX_MACHINE_PHASE_ENTERING)

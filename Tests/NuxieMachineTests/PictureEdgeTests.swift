@@ -191,6 +191,45 @@ final class PictureEdgeTests: XCTestCase {
         }
     }
 
+    /// A folder with a video and its poster compiles with `NUX_MACHINE_ASSET_VIDEO`
+    /// and reports both in `sceneAssets()`, matching the C header order (pictures
+    /// before videos).
+    func testVideoAndPosterAssetsRoundTripThroughSceneAssets() throws {
+        let source = """
+        routes nav
+          home "/"
+
+        event client opened()
+
+        component App
+          on opened
+            open
+          action open
+            nav = push(nav, path("home"))
+          view
+            for e in stack(nav) key=e.id
+              Home
+
+        component Home
+          view
+            column
+              video "assets/intro.mp4" poster="assets/intro.jpg" autoplay=true muted=true loop=true width=320 height=180
+        """
+        let plan = NuxieMachinePlanSource(
+            files: [NuxieMachineSourceFile(path: "main.nux", text: source)],
+            assets: [
+                NuxieMachineAsset(path: "assets/intro.jpg", kind: .picture(width: 1280, height: 720), byteCount: 4096),
+                NuxieMachineAsset(path: "assets/intro.mp4", kind: .video(width: 1280, height: 720), byteCount: 65_536),
+            ],
+            root: "main",
+            app: "app",
+            experience: "video",
+            version: 1
+        )
+        let session = try NuxieMachineSession(compiling: plan)
+        XCTAssertEqual(try session.sceneAssets(), [.picture(path: "assets/intro.jpg"), .video(path: "assets/intro.mp4")])
+    }
+
     /// The point `x`, `y` points from `box`'s top left.
     static func point(_ box: CGRect, _ x: CGFloat, _ y: CGFloat) -> CGPoint {
         CGPoint(x: box.minX + x, y: box.minY + y)
