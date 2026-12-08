@@ -314,6 +314,81 @@ final class ServerCallOfflineEdgeTests: XCTestCase {
         }
     }
 
+    /// `NuxServerCallAttempts` is the one state machine deciding whether a
+    /// server call may settle offline or must stay out across concurrent and
+    /// sequential attempts (`postCallArrival` and `askAboutCallsNow`).
+    func testServerCallAttemptsStateMachineProtectsUncertainAndInFlightAttempts() {
+        let call = NuxieMachineCallID(record: 1, generation: 0, counter: 1)
+
+        // Single attempt refused -> settles offline.
+        do {
+            var attempts = NuxServerCallAttempts()
+            XCTAssertEqual(attempts.notPosted(for: call), .offline)
+            attempts.beginAttempt(for: call)
+            let decision = attempts.finishAttempt(for: call, outcome: .offline, wasArrival: true)
+            XCTAssertEqual(decision, .offline)
+            XCTAssertEqual(attempts.nextRequestKind(for: call), .callArrival)
+        }
+
+        // Walk repost returns `.keepOut` (`.later`), then edge post returns
+        // `.offline` (`.refused`): must stay `.keepOut` and repost `call_arrival`.
+        do {
+            var attempts = NuxServerCallAttempts()
+            attempts.beginAttempt(for: call) // edge post
+            attempts.beginAttempt(for: call) // walk repost
+            XCTAssertEqual(attempts.finishAttempt(for: call, outcome: .keepOut, wasArrival: true), .keepOut)
+            XCTAssertEqual(attempts.entry(for: call), .init(state: .keepOut, inFlight: 1))
+            XCTAssertEqual(attempts.finishAttempt(for: call, outcome: .offline, wasArrival: true), .keepOut)
+            XCTAssertEqual(attempts.entry(for: call), .init(state: .keepOut, inFlight: 0))
+            XCTAssertEqual(attempts.nextRequestKind(for: call), .callArrival)
+            XCTAssertEqual(attempts.notPosted(for: call), .keepOut)
+        }
+
+        // Two attempts in flight: first returns `.offline` while second is out
+        // -> must stay `.keepOut`; if second also returns `.offline` -> settles `.offline`.
+        do {
+            var attempts = NuxServerCallAttempts()
+            attempts.beginAttempt(for: call)
+            attempts.beginAttempt(for: call)
+            XCTAssertEqual(attempts.finishAttempt(for: call, outcome: .offline, wasArrival: true), .keepOut)
+            XCTAssertEqual(attempts.entry(for: call), .init(state: .unproven, inFlight: 1))
+            XCTAssertEqual(attempts.notPosted(for: call), .keepOut)
+            XCTAssertEqual(attempts.finishAttempt(for: call, outcome: .offline, wasArrival: true), .offline)
+            XCTAssertEqual(attempts.entry(for: call), .init(state: .unproven, inFlight: 0))
+        }
+
+        // Abandoned in-flight attempt moves `.unproven` -> `.keepOut` so a later
+        // refusal cannot settle offline.
+        do {
+            var attempts = NuxServerCallAttempts()
+            attempts.beginAttempt(for: call)
+            attempts.abandonAttempt(for: call)
+            XCTAssertEqual(attempts.entry(for: call), .init(state: .keepOut, inFlight: 0))
+            attempts.beginAttempt(for: call)
+            XCTAssertEqual(attempts.finishAttempt(for: call, outcome: .offline, wasArrival: true), .keepOut)
+        }
+
+        // Arrival `.answer` moves to `.answered` (`ask_about_call` next) and
+        // `.settled` ignores late replies.
+        do {
+            var attempts = NuxServerCallAttempts()
+            attempts.beginAttempt(for: call)
+            attempts.beginAttempt(for: call)
+            XCTAssertEqual(
+                attempts.finishAttempt(for: call, outcome: .answer(Self.askedWaits), wasArrival: true),
+                .answer(Self.askedWaits)
+            )
+            XCTAssertEqual(attempts.nextRequestKind(for: call), .askAboutCall)
+            XCTAssertEqual(attempts.finishAttempt(for: call, outcome: .offline, wasArrival: true), .keepOut)
+            attempts.settled(call)
+            XCTAssertTrue(attempts.isSettled(call))
+            XCTAssertEqual(
+                attempts.finishAttempt(for: call, outcome: .answer(Self.askedWaits), wasArrival: true),
+                .keepOut
+            )
+        }
+    }
+
     private actor RecordedArrivals {
         struct Entry: Equatable {
             let call: NuxieMachineCallID

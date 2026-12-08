@@ -191,10 +191,9 @@ final class NuxDevice {
     private var finish: NuxieMachineBackgroundTask?
     private var copyTail: Task<Void?, Never>?
     private var callsTail: Task<Void?, Never>?
-    /// Server-placed sends whose `call_arrival` post the server has answered
-    /// (taken): only calls in this set may be asked about with
-    /// `ask_about_call` (`Outcomes::asked` order rule).
-    private var arrivalsTaken: Set<NuxieMachineCallID> = []
+    /// Per-call arrival attempt state, shared by the edge's first post
+    /// (`postCallArrival`) and every walk (`askAboutCallsNow`).
+    private var callAttempts = NuxServerCallAttempts()
 
     /// Whether the launch's ask has settled: answered, not asked (a start
     /// it made is still unsaid, or the server refused this device), failed
@@ -441,7 +440,7 @@ final class NuxDevice {
                     if device.standing == .letGo { device.standing = .settled }
                     guard !device.ended else { return }
                     device.renewIfEnded()
-                    if (try? device.session.recordOpen()) != true { device.arrivalsTaken.removeAll() }
+                    if (try? device.session.recordOpen()) != true { device.callAttempts.removeAll() }
                     await device.reconciled(.handedBack)
                 }
             }
@@ -460,7 +459,7 @@ final class NuxDevice {
         waited?.cancel()
         askOut = nil
         postQueued = nil
-        arrivalsTaken.removeAll()
+        callAttempts.removeAll()
         finish?.end()
         finish = nil
         onCopy = nil
@@ -504,41 +503,34 @@ final class NuxDevice {
     }
 
     /// Post `call`'s arrival bytes (`nux_machine_call_arrival`) to `POST /nux`
-    /// as kind `call_arrival`, applying the same outcome rule
-    /// (`NuxieMachineServerCallOutcome`) and admission gate
-    /// (`admit(.askedReply)`) as `askAboutCallsNow`.
+    /// as kind `call_arrival`, sharing one per-call attempt state
+    /// (`callAttempts`) with `askAboutCallsNow`.
     ///
     /// - No connection before any post, or already refused this launch: never
-    ///   posted, settles `offline` at once.
-    /// - `.answer(bytes)`: marks `call`'s arrival taken and delivers through
-    ///   `handInAsked` (gated by `admit(.askedReply)`).
-    /// - `.keepOut` (`.later`): keeps the call out without marking its arrival
-    ///   taken so the next walk posts `call_arrival` again (`Arrived::Again`).
-    /// - `.offline` (`.refused`, `.faulted`, `.notCurrent`): settles `offline`
-    ///   unless a concurrent walk already had `call_arrival` taken.
+    ///   posted; settles `offline` only if no other attempt is in flight and
+    ///   none has answered or may have reached the server.
+    /// - Otherwise starts an attempt in `callAttempts`, posts `call_arrival`,
+    ///   and feeds the reply through `applyCallOutcome`.
     private func postCallArrival(_ call: NuxieMachineCallID, body: Data) async {
-        guard !ended else { return }
+        guard !ended, !callAttempts.isSettled(call) else { return }
         if refused || !worldNow().online {
-            await handInOffline(call)
+            if callAttempts.notPosted(for: call) == .offline {
+                await handInOffline(call)
+            }
             return
         }
+        callAttempts.beginAttempt(for: call)
         let request = spawn { device in await device.send(.callArrival, body) }
         let reply = await withTaskCancellationHandler {
             await request.value
         } onCancel: {
             request.cancel()
         }
-        guard let reply, !ended else { return }
-        switch NuxieMachineServerCallOutcome(reply) {
-        case .answer(let bytes):
-            arrivalsTaken.insert(call)
-            _ = await handInAsked(call, answer: bytes)
-        case .keepOut, .handled:
-            break
-        case .offline:
-            guard !arrivalsTaken.contains(call) else { return }
-            await handInOffline(call)
+        guard let reply, !ended else {
+            callAttempts.abandonAttempt(for: call)
+            return
         }
+        _ = await applyCallOutcome(call, reply: reply, wasArrival: true)
     }
 
     /// What its session was last told of where she is and the world.
@@ -932,10 +924,10 @@ final class NuxDevice {
         do {
             let asks = try await call(again: true) { session in (try session.callAsks(), []) }
             for ask in asks {
+                let wasArrival = callAttempts.nextRequestKind(for: ask.call) == .callArrival
                 let posted: NuxReply
-                let wasArrival: Bool
-                if arrivalsTaken.contains(ask.call) {
-                    wasArrival = false
+                if !wasArrival {
+                    callAttempts.beginAttempt(for: ask.call)
                     posted = await send(.askAboutCall, ask.bytes)
                 } else {
                     // Order rule (`Outcomes::asked` on the server): never post
@@ -951,15 +943,34 @@ final class NuxDevice {
                         }
                     }
                     guard let arrival else { continue }
-                    wasArrival = true
+                    callAttempts.beginAttempt(for: ask.call)
                     posted = await send(.callArrival, arrival)
                 }
-                guard case .answer(let answer) = posted else { return }
-                if wasArrival { arrivalsTaken.insert(ask.call) }
-                guard await handInAsked(ask.call, answer: answer) else { return }
+                guard !ended else {
+                    callAttempts.abandonAttempt(for: ask.call)
+                    return
+                }
+                guard await applyCallOutcome(ask.call, reply: posted, wasArrival: wasArrival) else { return }
             }
         } catch {
             fail(error, doing: "the calls out")
+        }
+    }
+
+    /// Apply one attempt's reply through `callAttempts` (the one decision rule
+    /// shared by `postCallArrival` and `askAboutCallsNow`). Returns `true` to
+    /// continue a walk to the next call, or `false` to stop the walk.
+    @discardableResult
+    private func applyCallOutcome(_ call: NuxieMachineCallID, reply: NuxReply, wasArrival: Bool) async -> Bool {
+        switch callAttempts.finishAttempt(for: call, outcome: NuxieMachineServerCallOutcome(reply),
+                                          wasArrival: wasArrival) {
+        case .answer(let bytes):
+            return await handInAsked(call, answer: bytes)
+        case .keepOut, .handled:
+            return false
+        case .offline:
+            await handInOffline(call)
+            return false
         }
     }
 
@@ -989,15 +1000,16 @@ final class NuxDevice {
             }
             switch handed.1 {
             case .replied:
-                arrivalsTaken.remove(call)
+                callAttempts.settled(call)
             case .offline:
-                arrivalsTaken.remove(call)
                 // It never arrived: the session delivered nothing, and the
                 // device replies to it as to a call made with no connection
                 // (`nux_machine_asked`), unless the copy is asking by now: then
                 // the call stays out, asked about again at the next walk.
                 logger.info("nux.asked \(self.kept.experience, privacy: .public): a send never arrived")
-                await handInOffline(call)
+                if await !handInOffline(call) {
+                    callAttempts.reopen(call)
+                }
             case nil:
                 // Too much unsaid: the answer was handed in, what it made of it
                 // is not known; asked again at the next walk.
@@ -1015,11 +1027,13 @@ final class NuxDevice {
     }
 
     /// Deliver `NuxieMachineEdge.offline` for `call` through the copy's
-    /// admission gate (`admit(.askedReply)`).
-    private func handInOffline(_ call: NuxieMachineCallID) async {
+    /// admission gate (`admit(.askedReply)`). Returns `true` when delivered to
+    /// the session, `false` when dropped or failed.
+    @discardableResult
+    private func handInOffline(_ call: NuxieMachineCallID) async -> Bool {
         do {
-            try await lane { device in
-                guard device.admit(.askedReply) == .now else { return }
+            let delivered = try await lane { device -> Bool in
+                guard device.admit(.askedReply) == .now else { return false }
                 try await device.run(again: false) { session, now in
                     do {
                         return ((), try session.reply(call, .failure(NuxieMachineEdge.offline), now: now))
@@ -1027,11 +1041,15 @@ final class NuxDevice {
                         return ((), [])
                     }
                 }
+                return true
             }
+            if delivered { callAttempts.settled(call) }
+            return delivered
         } catch is CancellationError {
-            return
+            return false
         } catch {
             fail(error, doing: "an offline reply to a call")
+            return false
         }
     }
 
@@ -1405,7 +1423,7 @@ final class NuxDevice {
             let here = session.told.here ?? appHere()
             session = try Self.opened(kept: kept, openSession: openSession, disk: disk, world: worldNow(),
                                       logger: logger)
-            arrivalsTaken.removeAll()
+            callAttempts.removeAll()
             let now = nuxieMachineNow()
             try direct { session in ((), try session.presence(here: here, now: now)) }
             hereTold = true
@@ -1476,6 +1494,127 @@ final class NuxRefusal {
     /// The server refused her with `code`: the first refusal is kept.
     func refuse(_ code: String) {
         if self.code == nil { self.code = code }
+    }
+}
+
+/// Shared per-call arrival-attempt state for server-placed sends on the open
+/// copy, used by both the edge's initial post (`postCallArrival`) and every
+/// walk (`askAboutCallsNow`) so one place decides whether a call may settle
+/// offline or must stay out.
+///
+/// States follow `NuxieMachineServerCallOutcome` (`.answer`, `.keepOut`,
+/// `.offline`):
+/// - `unproven`: no attempt has returned `.answer`, returned `.keepOut`, or
+///   been abandoned while in flight. An `.offline` outcome (or never-posted
+///   check) may settle the call offline only here with `inFlight == 0`.
+/// - `keepOut`: at least one attempt may have reached the server (`.keepOut` or
+///   abandoned in flight), and no `call_arrival` has returned `.answer` yet.
+///   Later `.offline` replies must not settle offline; the next walk reposts
+///   `call_arrival` (`Arrived::Again`).
+/// - `answered`: at least one `call_arrival` returned `.answer` (arrival taken).
+///   Later `.offline` replies must not settle offline; the next walk posts
+///   `ask_about_call` (`Outcomes::asked`).
+/// - `settled`: the call settled on the session; late replies do nothing.
+package struct NuxServerCallAttempts: Equatable, Sendable {
+    package enum State: Equatable, Sendable {
+        case unproven
+        case keepOut
+        case answered
+        case settled
+    }
+
+    package struct Entry: Equatable, Sendable {
+        package var state: State = .unproven
+        package var inFlight = 0
+
+        package init(state: State = .unproven, inFlight: Int = 0) {
+            self.state = state
+            self.inFlight = inFlight
+        }
+    }
+
+    private var entries: [NuxieMachineCallID: Entry] = [:]
+
+    package init() {}
+
+    package func entry(for call: NuxieMachineCallID) -> Entry {
+        entries[call] ?? Entry()
+    }
+
+    /// The request kind the next walk should post for `call`: `ask_about_call`
+    /// only after `call_arrival` returned `.answer`; otherwise `call_arrival`.
+    package func nextRequestKind(for call: NuxieMachineCallID) -> NuxRequest.Kind {
+        entry(for: call).state == .answered ? .askAboutCall : .callArrival
+    }
+
+    package func isSettled(_ call: NuxieMachineCallID) -> Bool {
+        entry(for: call).state == .settled
+    }
+
+    /// Outcome when `call` was never posted (offline or refused before sending).
+    package func notPosted(for call: NuxieMachineCallID) -> NuxieMachineServerCallOutcome {
+        let current = entry(for: call)
+        guard current.state == .unproven, current.inFlight == 0 else { return .keepOut }
+        return .offline
+    }
+
+    package mutating func beginAttempt(for call: NuxieMachineCallID) {
+        var current = entry(for: call)
+        current.inFlight += 1
+        entries[call] = current
+    }
+
+    /// An in-flight attempt ended without a reply (cancelled or device ended):
+    /// because the post may have reached the server, move `.unproven` to `.keepOut`.
+    package mutating func abandonAttempt(for call: NuxieMachineCallID) {
+        var current = entry(for: call)
+        current.inFlight = max(0, current.inFlight - 1)
+        if current.state == .unproven { current.state = .keepOut }
+        entries[call] = current
+    }
+
+    /// Decide the outcome of a finished attempt against the call's shared state.
+    package mutating func finishAttempt(
+        for call: NuxieMachineCallID,
+        outcome: NuxieMachineServerCallOutcome,
+        wasArrival: Bool
+    ) -> NuxieMachineServerCallOutcome {
+        var current = entry(for: call)
+        current.inFlight = max(0, current.inFlight - 1)
+        switch outcome {
+        case .answer(let bytes):
+            if wasArrival, current.state != .settled { current.state = .answered }
+            entries[call] = current
+            return current.state == .settled ? .keepOut : .answer(bytes)
+        case .keepOut, .handled:
+            if current.state == .unproven { current.state = .keepOut }
+            entries[call] = current
+            return .keepOut
+        case .offline:
+            entries[call] = current
+            if current.state == .unproven, current.inFlight == 0 {
+                return .offline
+            }
+            return .keepOut
+        }
+    }
+
+    package mutating func settled(_ call: NuxieMachineCallID) {
+        var current = entry(for: call)
+        current.state = .settled
+        entries[call] = current
+    }
+
+    /// Clear `.answered` when an `Asked::Offline` follow-up reply was dropped
+    /// by admission, so the next walk after the ask settles reposts `call_arrival`.
+    package mutating func reopen(_ call: NuxieMachineCallID) {
+        guard var current = entries[call] else { return }
+        if current.state == .answered { current.state = .unproven }
+        entries[call] = current
+    }
+
+    package mutating func removeAll() {
+        entries.removeAll()
     }
 }
 
