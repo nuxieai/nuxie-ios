@@ -222,11 +222,11 @@ final class NuxDevice {
     /// person's, shared with her other devices. The launch's ask, and
     /// coming back's, take the answer `rounds` holds for `kept`
     /// first: none by default.
-    init(kept: NuxDisk.Kept, plan: Data, views: Data, viewsSHA256: String, transport: any NuxTransport,
-         disk: NuxDisk, tracks: NuxTracks?, refusal: NuxRefusal, askWait: TimeInterval,
-         appHere: @escaping @MainActor () -> Bool,
-         worldNow: @escaping @MainActor () -> (online: Bool, clear: Bool),
-         rounds: NuxProfileRounds? = nil) throws {
+    convenience init(kept: NuxDisk.Kept, plan: Data, views: Data, viewsSHA256: String, transport: any NuxTransport,
+                     disk: NuxDisk, tracks: NuxTracks?, refusal: NuxRefusal, askWait: TimeInterval,
+                     appHere: @escaping @MainActor () -> Bool,
+                     worldNow: @escaping @MainActor () -> (online: Bool, clear: Bool),
+                     rounds: NuxProfileRounds? = nil) throws {
         try self.init(kept: kept, viewsSHA256: viewsSHA256,
                       openSession: { try NuxieMachineSession(plan: plan, views: views) },
                       transport: transport, disk: disk, tracks: tracks, refusal: refusal, askWait: askWait,
@@ -497,8 +497,8 @@ final class NuxDevice {
     /// arrival bytes (`POST /nux`, kind `call_arrival`).
     nonisolated func postServerCall() -> @Sendable (NuxieMachineCallID, Data) async -> NuxReply {
         { [weak self] call, body in
-            guard let device = await MainActor.run(body: { self }) else { return .later("nux.device_gone") }
-            return await device.postCallArrival(call, body: body)
+            guard let self else { return .later("nux.device_gone") }
+            return await self.postCallArrival(call, body: body)
         }
     }
 
