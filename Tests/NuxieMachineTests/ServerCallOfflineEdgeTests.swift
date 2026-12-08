@@ -61,7 +61,8 @@ final class ServerCallOfflineEdgeTests: XCTestCase {
                 return nil
             }
             XCTAssertEqual(replies, [.failure(Self.offline)], "\(log)")
-            XCTAssertEqual(try await run.edge.slot("booked_id"), .text(""))
+            let bookedId = try await run.edge.slot("booked_id")
+            XCTAssertEqual(bookedId, .text(""))
             let cutOff = try await run.edge.slot("cut_off")
             XCTAssertEqual(cutOff, .bool(true), "the failure branch did not see the offline code")
             let reason = try await run.edge.slot("reason")
@@ -102,12 +103,15 @@ final class ServerCallOfflineEdgeTests: XCTestCase {
             XCTAssertEqual(arrival.body.prefix(7), Data([0x4e, 0x55, 0x58, 0x43, 0x09, 0x05, 0x00]))
             XCTAssertGreaterThan(arrival.body.count, 35)
 
-            XCTAssertEqual(try await run.edge.slot("booked_id"), .text("bk_42"))
-            XCTAssertEqual(try await run.edge.slot("cut_off"), .bool(false))
+            let bookedId = try await run.edge.slot("booked_id")
+            let cutOff = try await run.edge.slot("cut_off")
+            XCTAssertEqual(bookedId, .text("bk_42"))
+            XCTAssertEqual(cutOff, .bool(false))
             XCTAssertTrue(settled.text.contains("Booked bk_42"), "drawn frame: \(settled.text)")
             let fault = await run.edge.fault
             XCTAssertNil(fault)
-            XCTAssertTrue(try await run.edge.recordOpen())
+            let open = try await run.edge.recordOpen()
+            XCTAssertTrue(open)
             try await run.close()
         } catch {
             try? await run.close()
@@ -132,13 +136,18 @@ final class ServerCallOfflineEdgeTests: XCTestCase {
                 await run.edge.storeAnswered()
                 _ = try await run.frame(after: [], name: "offline-\(testCase.name)")
 
-                XCTAssertEqual(try await run.edge.slot("booked_id"), .text(""), testCase.name)
-                XCTAssertEqual(try await run.edge.slot("cut_off"), .bool(true), testCase.name)
-                XCTAssertEqual(try await run.edge.slot("reason"), .text(Self.offline.reason), testCase.name)
-                XCTAssertEqual(try await run.edge.slot("message"), .text(Self.offline.message), testCase.name)
+                let bookedId = try await run.edge.slot("booked_id")
+                let cutOff = try await run.edge.slot("cut_off")
+                let reason = try await run.edge.slot("reason")
+                let message = try await run.edge.slot("message")
+                XCTAssertEqual(bookedId, .text(""), testCase.name)
+                XCTAssertEqual(cutOff, .bool(true), testCase.name)
+                XCTAssertEqual(reason, .text(Self.offline.reason), testCase.name)
+                XCTAssertEqual(message, .text(Self.offline.message), testCase.name)
                 let fault = await run.edge.fault
                 XCTAssertNil(fault, testCase.name)
-                XCTAssertTrue(try await run.edge.recordOpen(), testCase.name)
+                let open = try await run.edge.recordOpen()
+                XCTAssertTrue(open, testCase.name)
                 try await run.close()
             } catch {
                 try? await run.close()
@@ -162,9 +171,12 @@ final class ServerCallOfflineEdgeTests: XCTestCase {
             await run.edge.storeAnswered()
             _ = try await run.frame(after: [], name: "wait-booking")
 
-            let arrival = try XCTUnwrap(await posted.all.first)
-            XCTAssertEqual(try await run.edge.slot("booked_id"), .text(""))
-            XCTAssertEqual(try await run.edge.slot("cut_off"), .bool(false))
+            let arrivals = await posted.all
+            let arrival = try XCTUnwrap(arrivals.first)
+            let bookedBefore = try await run.edge.slot("booked_id")
+            let cutOffBefore = try await run.edge.slot("cut_off")
+            XCTAssertEqual(bookedBefore, .text(""))
+            XCTAssertEqual(cutOffBefore, .bool(false))
             let asksBefore = try await run.edge.server(now: run.advance()) { session in
                 (try session.callAsks(), [])
             }
@@ -177,8 +189,10 @@ final class ServerCallOfflineEdgeTests: XCTestCase {
             }
             XCTAssertEqual(answered, .replied)
             let afterReply = try await run.frame(after: [], name: "wait-booking-settled")
-            XCTAssertEqual(try await run.edge.slot("booked_id"), .text("bk_wait_99"))
-            XCTAssertEqual(try await run.edge.slot("cut_off"), .bool(false))
+            let bookedAfter = try await run.edge.slot("booked_id")
+            let cutOffAfter = try await run.edge.slot("cut_off")
+            XCTAssertEqual(bookedAfter, .text("bk_wait_99"))
+            XCTAssertEqual(cutOffAfter, .bool(false))
             XCTAssertTrue(afterReply.text.contains("Booked bk_wait_99"), "drawn frame: \(afterReply.text)")
             let asksAfter = try await run.edge.server(now: run.advance()) { session in
                 (try session.callAsks(), [])

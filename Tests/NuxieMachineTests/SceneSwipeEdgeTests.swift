@@ -24,8 +24,10 @@ final class SceneSwipeEdgeTests: XCTestCase {
             await run.edge.start(event: "opened", now: run.now)
             try await run.layOut()
             let first = try await run.frame(after: [], name: "swipe-initial")
-            XCTAssertEqual(try await run.edge.slot("accepted"), .text("none"))
-            XCTAssertEqual(try await run.edge.slot("skipped"), .text("none"))
+            let initialAccepted = try await run.edge.slot("accepted")
+            let initialSkipped = try await run.edge.slot("skipped")
+            XCTAssertEqual(initialAccepted, .text("none"))
+            XCTAssertEqual(initialSkipped, .text("none"))
             XCTAssertTrue(first.text.contains("Accepted none"), "initial text: \(first.text)")
             XCTAssertTrue(first.text.contains("Skipped none"), "initial text: \(first.text)")
 
@@ -39,8 +41,10 @@ final class SceneSwipeEdgeTests: XCTestCase {
             _ = try await run.frame(after: [moveRight], name: "swipe-root-move")
             let afterRoot = try await run.frame(after: [upRight], name: "swipe-root-up")
 
-            XCTAssertEqual(try await run.edge.slot("accepted"), .text("root"))
-            XCTAssertEqual(try await run.edge.slot("skipped"), .text("none"))
+            let rootAccepted = try await run.edge.slot("accepted")
+            let rootSkipped = try await run.edge.slot("skipped")
+            XCTAssertEqual(rootAccepted, .text("root"))
+            XCTAssertEqual(rootSkipped, .text("none"))
             XCTAssertTrue(afterRoot.text.contains("Accepted root"),
                           "root swiperight writes did not apply in the same frame: \(afterRoot.text)")
 
@@ -54,8 +58,10 @@ final class SceneSwipeEdgeTests: XCTestCase {
             _ = try await run.frame(after: [betaMove], name: "swipe-beta-move")
             let afterBeta = try await run.frame(after: [betaUp], name: "swipe-beta-up")
 
-            XCTAssertEqual(try await run.edge.slot("accepted"), .text("root"))
-            XCTAssertEqual(try await run.edge.slot("skipped"), .text("beta"))
+            let betaAccepted = try await run.edge.slot("accepted")
+            let betaSkipped = try await run.edge.slot("skipped")
+            XCTAssertEqual(betaAccepted, .text("root"))
+            XCTAssertEqual(betaSkipped, .text("beta"))
             XCTAssertTrue(afterBeta.text.contains("Skipped beta"),
                           "for-row swipeleft writes did not apply in the same frame: \(afterBeta.text)")
             let fault = await run.edge.fault

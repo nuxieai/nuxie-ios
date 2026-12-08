@@ -1079,7 +1079,8 @@ final class NuxWalkTests: XCTestCase {
         XCTAssertEqual(arrivals.first?.body.prefix(7), Data([0x4e, 0x55, 0x58, 0x43, 0x09, 0x05, 0x00]))
         XCTAssertFalse(heard.contains { $0.kind == .askAboutCall },
                        "a call settled by call_arrival must not post ask_about_call")
-        XCTAssertEqual(try await edge.slot("cut_off"), .bool(false))
+        let cutOff = try await edge.slot("cut_off")
+        XCTAssertEqual(cutOff, .bool(false))
         let fault = await edge.fault
         XCTAssertNil(fault)
     }
@@ -1123,8 +1124,10 @@ final class NuxWalkTests: XCTestCase {
             await server.callArrivalsWaiting == 0
         }
         try await Task.sleep(nanoseconds: 250_000_000)
-        XCTAssertEqual(try await edge.slot("booked_id"), .text(""), "Asked::Wait must leave the call out")
-        XCTAssertEqual(try await edge.slot("cut_off"), .bool(false), "Asked::Wait must not fail offline")
+        let bookedAfterWait = try await edge.slot("booked_id")
+        XCTAssertEqual(bookedAfterWait, .text(""), "Asked::Wait must leave the call out")
+        let cutOffAfterWait = try await edge.slot("cut_off")
+        XCTAssertEqual(cutOffAfterWait, .bool(false), "Asked::Wait must not fail offline")
         let kindsAfterWait = await server.kinds
         XCTAssertFalse(kindsAfterWait.contains(.askAboutCall),
                        "no ask_about_call before the next walk: \(kindsAfterWait)")
@@ -1140,7 +1143,8 @@ final class NuxWalkTests: XCTestCase {
         let firstAsk = try XCTUnwrap(kindsFinal.firstIndex(of: .askAboutCall),
                                      "expected ask_about_call after Wait: \(kindsFinal)")
         XCTAssertLessThan(firstArrival, firstAsk, "call_arrival must precede ask_about_call")
-        XCTAssertEqual(try await edge.slot("cut_off"), .bool(false))
+        let cutOff = try await edge.slot("cut_off")
+        XCTAssertEqual(cutOff, .bool(false))
         let fault = await edge.fault
         XCTAssertNil(fault)
     }
