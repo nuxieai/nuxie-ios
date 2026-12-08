@@ -413,8 +413,8 @@ package struct NuxieMachineSemanticTap: Equatable, Sendable {
 
 /// What one frame did.
 package struct NuxieMachineFrame: Equatable, Sendable {
-    /// The engine events the Screen reported in this frame, in order,
-    /// reserved ones included.
+    /// The engine events and press taps the Screen reported in this frame, in
+    /// order, reserved events included.
     package let reported: [String]
     /// The engine's step: whether the engine itself needs another frame (an
     /// animation still running). Whatever the edge has waiting for a frame
@@ -550,10 +550,10 @@ package enum NuxieMachineServerCallOutcome: Equatable, Sendable {
 /// driver's first round, with the platform's own font loaded into the
 /// records' font asset and the session's driver for that presentation set
 /// on it once, when the sync opens it. From then on the step itself carries
-/// the machine: the engine's reports go to the driver and its writes land
-/// inside the same step, so the frame drawn after a step shows them. Swift
-/// carries no scene write and no tap. The sync frees a presentation's
-/// player when the session no longer shows it.
+/// the machine: the engine's reports go to the driver, tap presses from the
+/// step result go to `nux_machine_scene_press`, and held writes land in the
+/// frame's settling passes, so the frame drawn after a step shows them. The
+/// sync frees a presentation's player when the session no longer shows it.
 ///
 /// One frame: step each presentation's player with the pointers that
 /// arrived; start each `call` at the store; record `wake at`, `end` and
@@ -667,6 +667,8 @@ package actor NuxieMachineEdge {
     private let serverCall: (@Sendable (NuxieMachineCallID, Data) async -> NuxieMachineServerCallOutcome)?
     /// The engine's scene writer table handed to each page's driver.
     private let writers: NuxieNativeSceneWriterFunctions
+    /// Delivers one tap press from a step result to `nux_machine_scene_press`.
+    private let deliverPress: @Sendable (NuxieNativePress, NuxieMachineShown, Int64) throws -> [NuxieMachineRow]
 
     /// Where this edge asks its host for a frame ([`waitsForFrame`]).
     package nonisolated let frameAsks = NuxieMachineFrameAsks()
@@ -950,6 +952,30 @@ package actor NuxieMachineEdge {
         writers: NuxieNativeSceneWriterFunctions = .engine,
         onReport: @escaping @Sendable (NuxieMachineEdgeReport) -> Void
     ) {
+        self.init(
+            session: session,
+            store: store,
+            bytes: bytes,
+            keepDisk: keepDisk,
+            tracked: tracked,
+            serverCall: serverCall,
+            writers: writers,
+            deliverPress: { try session.scenePress($0, on: $1, now: $2) },
+            onReport: onReport
+        )
+    }
+
+    init(
+        session: NuxieMachineSession,
+        store: any NuxieMachineStore,
+        bytes: any NuxieMachineByteSource,
+        keepDisk: (@Sendable (Data) -> Bool)? = nil,
+        tracked: (@Sendable ([NuxieMachineTrack]) -> Void)? = nil,
+        serverCall: (@Sendable (NuxieMachineCallID, Data) async -> NuxieMachineServerCallOutcome)? = nil,
+        writers: NuxieNativeSceneWriterFunctions = .engine,
+        deliverPress: @escaping @Sendable (NuxieNativePress, NuxieMachineShown, Int64) throws -> [NuxieMachineRow],
+        onReport: @escaping @Sendable (NuxieMachineEdgeReport) -> Void
+    ) {
         self.session = session
         self.store = store
         self.bytes = bytes
@@ -957,6 +983,7 @@ package actor NuxieMachineEdge {
         self.tracked = tracked
         self.serverCall = serverCall
         self.writers = writers
+        self.deliverPress = deliverPress
         self.owner = onReport
     }
 
@@ -1966,6 +1993,7 @@ package actor NuxieMachineEdge {
             guard let step = await stepPlayer(player, of: shown, forwarded, elapsedSeconds: elapsedSeconds,
                                               now: now, scrolled: &scrolled, &delivery) else { continue }
             reported += step.events.map(\.name)
+            reported += step.presses.compactMap { $0.kind == .tap ? "tap" : nil }
             keepGoing = keepGoing || step.keepGoing
             settled[shown] = step.settled
             if shown == touched {
@@ -1994,6 +2022,7 @@ package actor NuxieMachineEdge {
                 guard let step = await stepPlayer(player, of: shown, Input(), elapsedSeconds: 0, now: now,
                                                   scrolled: &scrolled, &delivery) else { continue }
                 reported += step.events.map(\.name)
+                reported += step.presses.compactMap { $0.kind == .tap ? "tap" : nil }
                 keepGoing = keepGoing || step.keepGoing
                 settled[shown] = step.settled
                 if shown == touched {
@@ -2207,7 +2236,44 @@ package actor NuxieMachineEdge {
             }
             await apply(swipeRows, now: now, &delivery)
         }
+        guard await forwardPresses(step.presses, on: shown, now: now, &delivery) else { return nil }
         return step
+    }
+
+    /// Forward each tap press from a step result to `nux_machine_scene_press`,
+    /// handling each call's effect rows before the next. Field change and
+    /// submit kinds are left for the field islands. A press on a page that has
+    /// ended (`unknownInstance`) is passed over with no fault.
+    private func forwardPresses(
+        _ presses: [NuxieNativePress],
+        on shown: NuxieMachineShown,
+        now: Int64,
+        _ delivery: inout Delivery
+    ) async -> Bool {
+        for press in presses where press.kind == .tap {
+            guard fault == nil else { return false }
+            let rows: [NuxieMachineRow]
+            do {
+                rows = try deliverPress(press, shown, now)
+            } catch NuxieMachineError.unknownInstance {
+                return true
+            } catch {
+                await refused(error, doing: "a press on \(shown.instance)", now: now, &delivery)
+                return false
+            }
+            await apply(rows, now: now, &delivery)
+        }
+        return fault == nil
+    }
+
+    /// Test seam: forward synthetic step presses through `forwardPresses` in a
+    /// delivery turn.
+    func forwardStepPresses(_ presses: [NuxieNativePress], on shown: NuxieMachineShown, now: Int64) async {
+        await inTurn { turn in
+            await deliver(turn, stopped: ()) { delivery in
+                _ = await forwardPresses(presses, on: shown, now: now, &delivery)
+            }
+        }
     }
 
     /// A store's answer, as its own delivery. An answer to a retired call

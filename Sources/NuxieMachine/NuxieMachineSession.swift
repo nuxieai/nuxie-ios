@@ -923,6 +923,33 @@ package final class NuxieMachineSession: @unchecked Sendable {
         return try delivered(status)
     }
 
+    /// Deliver a tap on a pressable element from the engine's step result
+    /// (`nux_machine_scene_press`), on the native page whose bottom entry is
+    /// `shown`, at `now` (milliseconds since the Unix epoch).
+    ///
+    /// This call delivers: it clears and replaces the session's effect rows,
+    /// so read and handle its returned rows before forwarding the next press.
+    /// Any scene writes the press's action produces are held for the page's
+    /// next round. Throws `unknownInstance` when the page is no longer shown
+    /// and `faulted` with its rows when the press ends the session.
+    package func scenePress(_ press: NuxieNativePress, on shown: NuxieMachineShown, now: Int64) throws
+        -> [NuxieMachineRow]
+    {
+        let object = try NuxieMachineSceneObjects.sceneObject(for: press)
+        return try scenePress(object, on: shown, now: now)
+    }
+
+    /// Deliver a tap on `object` on the native page whose bottom entry is
+    /// `shown`, at `now` (`nux_machine_scene_press`).
+    package func scenePress(_ object: NuxieNativeSceneObject, on shown: NuxieMachineShown, now: Int64) throws
+        -> [NuxieMachineRow]
+    {
+        let status = NuxieMachineSceneObjects.lend(object) { lent in
+            nux_machine_scene_press(handle, shown.journey, shown.instance, lent, now)
+        }
+        return try delivered(status)
+    }
+
     // MARK: Rows
 
     /// The rows of a call that delivered something. A call that ended the
@@ -1692,6 +1719,42 @@ package enum NuxieMachineControl: Equatable, Sendable {
 /// lends, and lent in for the length of one call. Internal, not private, so
 /// the machine suite can check the bridge directly.
 enum NuxieMachineSceneObjects {
+    /// Build a scene object from an engine press report as `nux_machine.h`
+    /// (`nux_machine_scene_press`) requires: `localID` for a loaded object
+    /// (`object_kind` 0 or 1), `createdID` for a command-created object
+    /// (`object_kind` 2), and `path` and `rowKeys` copied verbatim.
+    static func sceneObject(for press: NuxieNativePress) throws -> NuxieNativeSceneObject {
+        switch press.object.kind {
+        case NuxieNativeCommandObject.none, NuxieNativeCommandObject.loaded:
+            guard let localID = Int(exactly: press.object.value) else {
+                throw NuxieMachineError.wrongKind
+            }
+            return NuxieNativeSceneObject(
+                localID: localID,
+                path: press.path,
+                rowKeys: press.rowKeys,
+                createdID: 0,
+                objectKind: press.object.kind
+            )
+        case NuxieNativeCommandObject.createdID:
+            return NuxieNativeSceneObject(
+                localID: 0,
+                path: press.path,
+                rowKeys: press.rowKeys,
+                createdID: press.object.value,
+                objectKind: press.object.kind
+            )
+        default:
+            return NuxieNativeSceneObject(
+                localID: 0,
+                path: press.path,
+                rowKeys: press.rowKeys,
+                createdID: 0,
+                objectKind: press.object.kind
+            )
+        }
+    }
+
     /// A borrowed object, copied.
     static func copy(_ object: NuxMachineSceneObject) throws -> NuxieNativeSceneObject {
         guard object.path_len == 0 || object.path != nil, object.row_key_count == 0 || object.row_keys != nil else {

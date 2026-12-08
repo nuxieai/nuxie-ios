@@ -406,6 +406,54 @@ package struct NuxieNativeSwipe: Equatable, Sendable {
     }
 }
 
+/// Press kinds reported by `NuxPlayerPress.kind` (`NUX_PLAYER_PRESS_*`).
+package enum NuxieNativePressKind: UInt32, Equatable, Sendable {
+    case tap = 0
+    case change = 1
+    case submit = 2
+}
+
+/// An object reference from a command receipt or press report
+/// (`NuxSceneCommandObject`): `kind` is `loaded` (1) with its table index in
+/// `value`, or `createdID` (2) with the id its create gave it.
+package struct NuxieNativeCommandObject: Hashable, Sendable {
+    package static let none = UInt32(NUX_SCENE_COMMAND_OBJECT_NONE)
+    package static let loaded = UInt32(NUX_SCENE_COMMAND_OBJECT_LOADED)
+    package static let createdID = UInt32(NUX_SCENE_COMMAND_OBJECT_ID)
+
+    package let kind: UInt32
+    package let value: UInt64
+
+    package init(kind: UInt32, value: UInt64) {
+        self.kind = kind
+        self.value = value
+    }
+}
+
+/// One press a pressable element took in a step (`NuxPlayerPress`), copied out
+/// before the native step result is freed.
+package struct NuxieNativePress: Equatable, Sendable {
+    package let kind: NuxieNativePressKind
+    package let object: NuxieNativeCommandObject
+    package let text: String?
+    package let path: [NuxieNativeSceneObject.PathSegment]
+    package let rowKeys: [NuxieNativeSceneObject.RowKey]
+
+    package init(
+        kind: NuxieNativePressKind,
+        object: NuxieNativeCommandObject,
+        text: String? = nil,
+        path: [NuxieNativeSceneObject.PathSegment] = [],
+        rowKeys: [NuxieNativeSceneObject.RowKey] = []
+    ) {
+        self.kind = kind
+        self.object = object
+        self.text = text
+        self.path = path
+        self.rowKeys = rowKeys
+    }
+}
+
 package struct NuxieNativePlayerStepResult: Equatable, Sendable {
     package var keepGoing: Bool
     /// Whether the step left nothing in the player that needs another step
@@ -418,6 +466,9 @@ package struct NuxieNativePlayerStepResult: Equatable, Sendable {
     package let focusState: NuxieNativeFocusState?
     package let stateChanges: [(layerIndex: Int, coreType: UInt32, globalID: UInt32?)]
     package let events: [NuxieNativeEvent]
+    /// Presses pressable elements took in this step, in the order they were
+    /// taken (`NuxPlayerStepInfo.press_count`, `nux_player_step_result_press`).
+    package let presses: [NuxieNativePress]
     package let hostCommands: [NuxieNativeHostCommand]
     package let viewModelChanges: [NuxieNativeViewModelChange]
     package let textGeometry: NuxieNativeTextGeometryCapture
@@ -437,6 +488,7 @@ package struct NuxieNativePlayerStepResult: Equatable, Sendable {
         pointerHits: [NuxieNativePointerHit],
         stateChanges: [(layerIndex: Int, coreType: UInt32, globalID: UInt32?)],
         events: [NuxieNativeEvent],
+        presses: [NuxieNativePress] = [],
         hostCommands: [NuxieNativeHostCommand],
         viewModelChanges: [NuxieNativeViewModelChange],
         textGeometry: NuxieNativeTextGeometryCapture = .notRequested,
@@ -450,6 +502,7 @@ package struct NuxieNativePlayerStepResult: Equatable, Sendable {
         self.pointerHits = pointerHits
         self.stateChanges = stateChanges
         self.events = events
+        self.presses = presses
         self.hostCommands = hostCommands
         self.viewModelChanges = viewModelChanges
         self.textGeometry = textGeometry
@@ -471,6 +524,7 @@ package struct NuxieNativePlayerStepResult: Equatable, Sendable {
                     && $0.globalID == $1.globalID
             }
             && lhs.events == rhs.events
+            && lhs.presses == rhs.presses
             && lhs.hostCommands == rhs.hostCommands
             && lhs.viewModelChanges == rhs.viewModelChanges
             && lhs.textGeometry == rhs.textGeometry
@@ -2277,6 +2331,7 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
         var swipes: [NuxieNativeSwipe] = []
         var stateChanges: [(layerIndex: Int, coreType: UInt32, globalID: UInt32?)] = []
         var events: [NuxieNativeEvent] = []
+        var presses: [NuxieNativePress] = []
         var hostCommands: [NuxieNativeHostCommand] = []
         var viewModelChanges: [NuxieNativeViewModelChange] = []
         var textGeometry = NuxieNativeTextGeometryCapture.notRequested
@@ -2326,6 +2381,7 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
             swipes.append(contentsOf: result.swipes)
             stateChanges.append(contentsOf: result.stateChanges)
             events.append(contentsOf: result.events)
+            presses.append(contentsOf: result.presses)
             hostCommands.append(contentsOf: result.hostCommands)
             viewModelChanges.append(contentsOf: result.viewModelChanges)
         }
@@ -2341,6 +2397,7 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
             pointerHits: pointerHits,
             stateChanges: stateChanges,
             events: events,
+            presses: presses,
             hostCommands: hostCommands,
             viewModelChanges: viewModelChanges,
             textGeometry: textGeometry,
@@ -4106,6 +4163,55 @@ private final class NuxieNativePlayerStepResultHandle {
             )
             return NuxieNativeSwipe(direction: direction, object: object)
         }
+        let presses = try (0..<info.press_count).map { index -> NuxieNativePress in
+            var view = NuxPlayerPress()
+            view.struct_size = UInt32(MemoryLayout<NuxPlayerPress>.size)
+            try requireOK(nux_player_step_result_press(result, index, &view),
+                          operation: "read player press")
+            let kind: NuxieNativePressKind
+            switch view.kind {
+            case UInt32(NUX_PLAYER_PRESS_TAP):
+                kind = .tap
+            case UInt32(NUX_PLAYER_PRESS_CHANGE):
+                kind = .change
+            case UInt32(NUX_PLAYER_PRESS_SUBMIT):
+                kind = .submit
+            default:
+                throw NuxieNativeRuntimeError.invalidNativeValue(
+                    "unknown player press kind \(view.kind)"
+                )
+            }
+            let text = view.has_text ? try copyString(view.text, label: "press text") : nil
+            guard view.path_len == 0 || view.path != nil else {
+                throw NuxieNativeRuntimeError.invalidNativeValue("null press path with nonzero length")
+            }
+            let path = (0..<view.path_len).map { segmentIndex -> NuxieNativeSceneObject.PathSegment in
+                let segment = view.path![segmentIndex]
+                return NuxieNativeSceneObject.PathSegment(
+                    artboardGlobalID: segment.artboard_global_id,
+                    localID: segment.local_id
+                )
+            }
+            guard view.row_key_count == 0 || view.row_keys != nil else {
+                throw NuxieNativeRuntimeError.invalidNativeValue("null press row keys with nonzero count")
+            }
+            let rowKeys = try (0..<view.row_key_count).map { rowIndex -> NuxieNativeSceneObject.RowKey in
+                let row = view.row_keys![rowIndex]
+                let key = try copyData(row.key, label: "press row key")
+                return NuxieNativeSceneObject.RowKey(
+                    artboardGlobalID: row.artboard_global_id,
+                    hostLocalID: row.host_local_id,
+                    key: key
+                )
+            }
+            return NuxieNativePress(
+                kind: kind,
+                object: NuxieNativeCommandObject(kind: view.object.kind, value: view.object.value),
+                text: text,
+                path: path,
+                rowKeys: rowKeys
+            )
+        }
         // Whether nothing in the player needs another step, apart from
         // `keep_going`. A runtime that cannot say is read as not settled.
         var scheduling = NuxPlayerSchedulingInfo()
@@ -4118,6 +4224,7 @@ private final class NuxieNativePlayerStepResultHandle {
             pointerHits: pointerHits,
             stateChanges: stateChanges,
             events: events,
+            presses: presses,
             hostCommands: hostCommands,
             viewModelChanges: viewModelChanges,
             textGeometry: copyTextGeometry(player: player, names: textRunNames),
