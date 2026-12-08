@@ -749,6 +749,8 @@ package actor NuxieMachineEdge {
     private var storeTasks: [NuxieMachineCallID: Task<NuxieMachineReply, any Error>] = [:]
     /// In-flight `call_arrival` posts, canceled when the edge closes.
     private var serverTasks: [NuxieMachineCallID: Task<Void, Never>] = [:]
+    /// Number of in-flight `call_arrival` posts, for tests.
+    package var serverCallsInFlight: Int { serverTasks.count }
 
     /// The folder paths of the files the views draw, faces and pictures,
     /// in the scene's order. Read at the start.
