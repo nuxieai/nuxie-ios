@@ -1,6 +1,6 @@
 {
-  "note": "Copied from apps/nuxie-person-authority/tests/fixtures at nuxieDevCommit (nuxie-dev fe2d98889a5, verified by nux-machine-capi-compile__test_device, whose tests-only machine library and runtime 255a30bf73c0 this SDK is built against), so plan format 19, views format 2, conversation version 5, and the 12-field Product shape match the staged machine library. The manifest names plan.bin and views.bin with their SHA-256 and size for NuxHost's publication loader.",
-  "nuxieDevCommit": "fe2d98889a5d12ffdcb5e3678db1c557798aa1b4",
+  "note": "Copied from apps/nuxie-person-authority/tests/fixtures at nuxieDevCommit (nuxie-dev 795de0b6e66, runtime 4c59a5f06ca, verified by nux-machine-capi-compile__test_device), so plan format 19, views format 2, wire format 4, conversation version 5, and the 12-field Product shape match the staged machine library. The manifest names plan.bin and views.bin with their SHA-256 and size for NuxHost's publication loader.",
+  "nuxieDevCommit": "795de0b6e66f2c8eb1ecdde89da78366d13bf1d9",
   "source": "the parent's apps/nuxie-person-authority/tests/fixtures",
   "identity": {
     "experienceId": "stillwater",
@@ -13,16 +13,16 @@
   "files": {
     "plan.bin": {
       "from": "stillwater-walk.plan.bin",
-      "parentBlob": "6532e5f9585bfa94c325a7129abff1f22a956bed",
-      "sha256": "c07615a6684d4106f96fcab2b422896e4d5a43e55e2da5b91dc05c8ba5fb8498",
-      "sizeBytes": 12136,
+      "parentBlob": "7a3f1896d6b73c04d4e2497d5fa349669da74f4a",
+      "sha256": "e03b803b5914f9ecfca2bd6cfe5f4bede1f17959afdaa9650796ecfb805bbdcb",
+      "sizeBytes": 13253,
       "holds": "Stillwater's plan"
     },
     "views.bin": {
       "from": "stillwater-walk.views.bin",
-      "parentBlob": "e847fef3cc9b4f295ef5f3bf69686a9a9625313a",
-      "sha256": "4dfd4ef4e46b8a023cb898c03ad93f2554d2cbdf6b23ae51a9e3039d53574808",
-      "sizeBytes": 11421,
+      "parentBlob": "49cd93a7b9e1522c134cebe2c3f8f054c1441321",
+      "sha256": "54eedd76e08a22564d0b1247499f5f2cbaff3fba549e5a6eaa112ccf73a41617",
+      "sizeBytes": 10301,
       "holds": "Stillwater's views"
     },
     "01.ask-if-current.bin": {
@@ -41,9 +41,10 @@
     },
     "25.take-copy-ipad.reply.bin": {
       "from": "stillwater-walk.25.take-copy-ipad.reply.bin",
-      "sha256": "0a5d01cc097ba9400a8dc20c5f3ba720a0e0d0467210c791bb89e81b7074d075",
-      "sizeBytes": 990,
-      "parentBlob": "802c8f4bd9f0c77cf08b9651e8d4b3d8e8bf2b76"
+      "sha256": "40df8093df047229cc06b7d6b09d9f8d135da18d834de3dd22bfc42015f95b16",
+      "sizeBytes": 994,
+      "parentBlob": "6e1d071ebfc783b1c31ab70016ead0ea190f6aa5"
     }
-  }
+  },
+  "nuxieRuntimeCommit": "4c59a5f06caa8ebad09fc76de5cede9e4f45da7e"
 }
