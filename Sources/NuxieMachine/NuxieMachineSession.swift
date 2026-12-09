@@ -864,20 +864,27 @@ package final class NuxieMachineSession: @unchecked Sendable {
     /// The island at `index` of the presentation `shown`. Its addresses are
     /// copied out at once, since the session lends them only until its next
     /// call that steps or reports.
+    ///
+    /// Passes an extended `NuxMachineIsland` buffer large enough to receive
+    /// Stage 4e's trailing `field_created_id` and `placeholder_created_id`
+    /// fields (for command-created `input` elements where `box.object_kind == 2`),
+    /// while staying ABI-compatible with libraries built against the earlier
+    /// struct size through `kind`.
     package func island(at index: Int, for shown: NuxieMachineShown) throws -> NuxieMachineIsland {
-        var island = NuxMachineIsland()
-        island.struct_size = UInt32(MemoryLayout<NuxMachineIsland>.size)
-        try NuxieMachineError.check(nux_machine_scene_island(handle, shown.journey, shown.instance, index, &island))
-        guard let kind = NuxieMachineFieldKind(rawValue: island.kind) else {
-            throw NuxieMachineError.unknownAnswer(island.kind)
+        let layout = NuxieMachineSceneObjects.islandLayout
+        return try withUnsafeTemporaryAllocation(byteCount: layout.bufferSize, alignment: layout.alignment) { raw in
+            raw.initializeMemory(as: UInt8.self, repeating: 0)
+            raw.storeBytes(of: UInt32(layout.bufferSize), as: UInt32.self)
+            let status = nux_machine_scene_island(
+                handle,
+                shown.journey,
+                shown.instance,
+                index,
+                raw.baseAddress!.assumingMemoryBound(to: NuxMachineIsland.self)
+            )
+            try NuxieMachineError.check(status)
+            return try NuxieMachineSceneObjects.decodeIsland(from: UnsafeRawBufferPointer(raw))
         }
-        let box = try NuxieMachineSceneObjects.copy(island.box)
-        func object(_ localID: UInt32) -> NuxieNativeSceneObject {
-            NuxieNativeSceneObject(localID: Int(localID), path: box.path, rowKeys: box.rowKeys)
-        }
-        return NuxieMachineIsland(box: box, field: object(island.field),
-                                  placeholder: island.has_placeholder == 1 ? object(island.placeholder) : nil,
-                                  kind: kind)
     }
 
     /// Hands the person's edit, or Return, in the field over an island to
@@ -1724,6 +1731,172 @@ package enum NuxieMachineControl: Equatable, Sendable {
 /// lends, and lent in for the length of one call. Internal, not private, so
 /// the machine suite can check the bridge directly.
 enum NuxieMachineSceneObjects {
+    /// C ABI layout of `NuxMachineIsland` through Stage 4e's trailing
+    /// `field_created_id` and `placeholder_created_id` (`uint64_t`) fields,
+    /// compatible with both the original header (through `kind`) and the
+    /// extended Stage 4e header.
+    struct IslandLayout {
+        let minSize: Int
+        let fieldCreatedIDOffset: Int
+        let placeholderCreatedIDOffset: Int
+        let extendedSize: Int
+        let bufferSize: Int
+        let alignment: Int
+    }
+
+    static let islandLayout: IslandLayout = {
+        let kindOffset = MemoryLayout<NuxMachineIsland>.offset(of: \.kind)!
+        let minSize = kindOffset + MemoryLayout<UInt32>.size
+        let u64Align = MemoryLayout<UInt64>.alignment
+        let fieldCreatedIDOffset = (minSize + u64Align - 1) & ~(u64Align - 1)
+        let placeholderCreatedIDOffset = fieldCreatedIDOffset + MemoryLayout<UInt64>.size
+        let extendedSize = placeholderCreatedIDOffset + MemoryLayout<UInt64>.size
+        let bufferSize = max(MemoryLayout<NuxMachineIsland>.size, extendedSize)
+        let alignment = max(MemoryLayout<NuxMachineIsland>.alignment, u64Align)
+        return IslandLayout(
+            minSize: minSize,
+            fieldCreatedIDOffset: fieldCreatedIDOffset,
+            placeholderCreatedIDOffset: placeholderCreatedIDOffset,
+            extendedSize: extendedSize,
+            bufferSize: bufferSize,
+            alignment: alignment
+        )
+    }()
+
+    /// Decode a `NuxMachineIsland` written by `nux_machine_scene_island` into
+    /// Swift `NuxieMachineIsland`, resolving command-created `field_created_id`
+    /// and `placeholder_created_id` when `box.object_kind == 2`.
+    static func decodeIsland(from raw: UnsafeRawBufferPointer) throws -> NuxieMachineIsland {
+        let layout = islandLayout
+        guard raw.count >= layout.bufferSize else {
+            throw NuxieMachineError.islandDoesNotFit
+        }
+        let header = raw.load(as: NuxMachineIsland.self)
+        let writtenSize = Int(header.struct_size)
+        guard writtenSize >= layout.minSize else {
+            throw NuxieMachineError.islandDoesNotFit
+        }
+        guard let kind = NuxieMachineFieldKind(rawValue: header.kind) else {
+            throw NuxieMachineError.unknownAnswer(header.kind)
+        }
+        let hasPlaceholder: Bool
+        switch header.has_placeholder {
+        case 0: hasPlaceholder = false
+        case 1: hasPlaceholder = true
+        default: throw NuxieMachineError.unknownAnswer(header.has_placeholder)
+        }
+        let box = try copy(header.box)
+        let hasCreatedIDs = writtenSize >= layout.extendedSize
+        let fieldCreatedID = hasCreatedIDs
+            ? raw.load(fromByteOffset: layout.fieldCreatedIDOffset, as: UInt64.self)
+            : 0
+        let placeholderCreatedID = hasCreatedIDs
+            ? raw.load(fromByteOffset: layout.placeholderCreatedIDOffset, as: UInt64.self)
+            : 0
+        return try makeIsland(
+            box: box,
+            fieldLocalID: header.field,
+            hasPlaceholder: hasPlaceholder,
+            placeholderLocalID: header.placeholder,
+            kind: kind,
+            hasCreatedIDs: hasCreatedIDs,
+            fieldCreatedID: fieldCreatedID,
+            placeholderCreatedID: placeholderCreatedID
+        )
+    }
+
+    static func makeIsland(
+        box: NuxieNativeSceneObject,
+        fieldLocalID: UInt32,
+        hasPlaceholder: Bool,
+        placeholderLocalID: UInt32,
+        kind: NuxieMachineFieldKind,
+        hasCreatedIDs: Bool,
+        fieldCreatedID: UInt64,
+        placeholderCreatedID: UInt64
+    ) throws -> NuxieMachineIsland {
+        if box.objectKind == NuxieNativeCommandObject.createdID {
+            guard hasCreatedIDs, fieldCreatedID != 0 else {
+                throw NuxieMachineError.islandDoesNotFit
+            }
+            if hasPlaceholder, placeholderCreatedID == 0 {
+                throw NuxieMachineError.islandDoesNotFit
+            }
+            let field = NuxieNativeSceneObject(
+                localID: 0,
+                path: box.path,
+                rowKeys: box.rowKeys,
+                createdID: fieldCreatedID,
+                objectKind: NuxieNativeCommandObject.createdID
+            )
+            let placeholder = hasPlaceholder
+                ? NuxieNativeSceneObject(
+                    localID: 0,
+                    path: box.path,
+                    rowKeys: box.rowKeys,
+                    createdID: placeholderCreatedID,
+                    objectKind: NuxieNativeCommandObject.createdID
+                )
+                : nil
+            return NuxieMachineIsland(box: box, field: field, placeholder: placeholder, kind: kind)
+        }
+        let field = NuxieNativeSceneObject(
+            localID: Int(fieldLocalID),
+            path: box.path,
+            rowKeys: box.rowKeys,
+            createdID: 0,
+            objectKind: box.objectKind
+        )
+        let placeholder = hasPlaceholder
+            ? NuxieNativeSceneObject(
+                localID: Int(placeholderLocalID),
+                path: box.path,
+                rowKeys: box.rowKeys,
+                createdID: 0,
+                objectKind: box.objectKind
+            )
+            : nil
+        return NuxieMachineIsland(box: box, field: field, placeholder: placeholder, kind: kind)
+    }
+
+    /// Test helper: populates an actual `NuxMachineIsland` raw C buffer (at
+    /// `structSize` bytes) and runs `decodeIsland(from:)` over it.
+    static func decodeIslandForTesting(
+        structSize: Int,
+        box: NuxieNativeSceneObject,
+        fieldLocalID: UInt32,
+        hasPlaceholder: UInt32,
+        placeholderLocalID: UInt32,
+        kind: UInt32,
+        fieldCreatedID: UInt64,
+        placeholderCreatedID: UInt64
+    ) throws -> NuxieMachineIsland {
+        let layout = islandLayout
+        return try lend(box) { lentBox in
+            try withUnsafeTemporaryAllocation(byteCount: layout.bufferSize, alignment: layout.alignment) { raw in
+                raw.initializeMemory(as: UInt8.self, repeating: 0)
+                var header = NuxMachineIsland()
+                header.struct_size = UInt32(structSize)
+                header.box = lentBox.pointee
+                header.field = fieldLocalID
+                header.has_placeholder = hasPlaceholder
+                header.placeholder = placeholderLocalID
+                header.kind = kind
+                raw.storeBytes(of: header, as: NuxMachineIsland.self)
+                if structSize >= layout.extendedSize {
+                    raw.storeBytes(of: fieldCreatedID, toByteOffset: layout.fieldCreatedIDOffset, as: UInt64.self)
+                    raw.storeBytes(of: placeholderCreatedID, toByteOffset: layout.placeholderCreatedIDOffset, as: UInt64.self)
+                }
+                return try decodeIsland(from: UnsafeRawBufferPointer(raw))
+            }
+        }
+    }
+
+    /// Test helper: lends `object` as `NuxMachineSceneObject` and copies it back.
+    static func roundTripLendForTesting(_ object: NuxieNativeSceneObject) throws -> NuxieNativeSceneObject {
+        try lend(object) { try copy($0.pointee) }
+    }
+
     /// Build a scene object from an engine press report as `nux_machine.h`
     /// (`nux_machine_scene_press`) requires: `localID` for a loaded object
     /// (`object_kind` 0 or 1), `createdID` for a command-created object

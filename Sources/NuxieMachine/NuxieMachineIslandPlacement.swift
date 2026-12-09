@@ -326,9 +326,11 @@ package final class NuxieMachineIslandsView: UIView, UIGestureRecognizerDelegate
 
     /// The report for `box`, an island of `shown`: the presentation, then
     /// the box's path, each nested artboard as `<artboardGlobalID>:<localID>`,
-    /// then the box's own local id, joined by `/`.
+    /// then the box's own local id (or `c<createdID>` for a command-created
+    /// box), joined by `/`.
     private static func unplaced(_ box: NuxieNativeSceneObject, of shown: NuxieMachineShown) -> String {
-        let path = (box.path.map { "\($0.artboardGlobalID):\($0.localID)" } + ["\(box.localID)"])
+        let leaf = box.objectKind == NuxieNativeCommandObject.createdID ? "c\(box.createdID)" : "\(box.localID)"
+        let path = (box.path.map { "\($0.artboardGlobalID):\($0.localID)" } + [leaf])
             .joined(separator: "/")
         return "machine.island.unplaced \(shown.journey).\(shown.instance) \(path)"
     }
