@@ -662,6 +662,12 @@ package final class NuxieMachineSession: @unchecked Sendable {
             case NuxieMachineStatus.assetVideo:
                 guard let path = NuxieMachineStrings.copy(path) else { throw NuxieMachineError.assetDoesNotFit }
                 return .video(path: path)
+            case NuxieMachineStatus.assetScript:
+                guard let path = NuxieMachineStrings.copy(path) else { throw NuxieMachineError.assetDoesNotFit }
+                return .script(path: path)
+            case NuxieMachineStatus.assetShader:
+                guard let path = NuxieMachineStrings.copy(path) else { throw NuxieMachineError.assetDoesNotFit }
+                return .shader(path: path)
             default:
                 throw NuxieMachineError.unknownAnswer(kind)
             }
@@ -1680,6 +1686,10 @@ package enum NuxieMachineSceneAsset: Equatable, Sendable {
     case picture(path: String)
     /// A video: the bytes of the folder's MP4, MOV or WebM file at `path`.
     case video(path: String)
+    /// A compiled Luau script payload for a canvas element at `path`.
+    case script(path: String)
+    /// A compiled shader payload loaded by a canvas script at `path`.
+    case shader(path: String)
 }
 
 /// The two words `font-style` takes, as the system font cache takes them.
@@ -2201,8 +2211,9 @@ private enum NuxieMachineStatus {
     static let assetFont = UInt32(NUX_MACHINE_ASSET_FONT)
     static let assetPlatformFont = UInt32(NUX_MACHINE_ASSET_PLATFORM_FONT)
     static let assetPlatformFontItalic = UInt32(NUX_MACHINE_ASSET_PLATFORM_FONT_ITALIC)
-    /// Matches `NUX_MACHINE_ASSET_VIDEO = 6` in `nux_machine.h` (`SceneAsset::Video { path }`).
-    static let assetVideo: UInt32 = 6
+    static let assetVideo = UInt32(NUX_MACHINE_ASSET_VIDEO)
+    static let assetScript = UInt32(NUX_MACHINE_ASSET_SCRIPT)
+    static let assetShader = UInt32(NUX_MACHINE_ASSET_SHADER)
     static let outOfRange = UInt32(NUX_MACHINE_OUT_OF_RANGE)
     static let phaseIdle = UInt32(NUX_MACHINE_PHASE_IDLE)
     static let phaseEntering = UInt32(NUX_MACHINE_PHASE_ENTERING)

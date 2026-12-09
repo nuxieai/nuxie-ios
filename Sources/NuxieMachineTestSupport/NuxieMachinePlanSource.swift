@@ -26,6 +26,8 @@ package struct NuxieMachineAsset: Equatable, Sendable {
         case font
         /// An MP4, MOV or WebM file whose header gives its size in pixels.
         case video(width: UInt32, height: UInt32)
+        /// A WGSL shader file loaded by a canvas script.
+        case shader
         /// Any other file, a file named as a picture or video whose header
         /// gives no size among them.
         case other

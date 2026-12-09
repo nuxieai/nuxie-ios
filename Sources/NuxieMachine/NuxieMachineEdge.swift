@@ -1120,7 +1120,7 @@ package actor NuxieMachineEdge {
             for asset in try session.sceneAssets() {
                 switch asset {
                 case .platformFont: break
-                case .font(let path), .picture(let path): required.append(path)
+                case .font(let path), .picture(let path), .script(let path), .shader(let path): required.append(path)
                 case .video(let path): videos.append(path)
                 }
             }
@@ -3430,7 +3430,7 @@ package actor NuxieMachineEdge {
             switch asset {
             case .platformFont(let style):
                 platformFont.append((position, style))
-            case .font(let path), .picture(let path):
+            case .font(let path), .picture(let path), .script(let path), .shader(let path):
                 guard let given = supplied[path] else {
                     throw NuxieMachineEdgeFault(code: "edge.unsupplied-asset",
                         detail: "no bytes for \(path), which a view shows")
@@ -3482,7 +3482,7 @@ package actor NuxieMachineEdge {
                     if let bytes = external[position], let face = NuxieMachineFace(bytes) {
                         faces[UInt32(position)] = face
                     }
-                case .picture, .video:
+                case .picture, .video, .script, .shader:
                     break
                 }
             }
