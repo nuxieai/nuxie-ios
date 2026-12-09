@@ -1,7 +1,7 @@
 use product, purchase, restore, Purchase from "nuxie/store"
 use customer, access, track from "nuxie/person"
 use assigned, exposed from "nuxie/experiments"
-use goal from "nuxie/goals"
+goal "$purchase_completed" within 14d
 use Paywall, Choice from "paywall"
 use Offer, Thanks from "screens"
 use Done from "done"
@@ -56,7 +56,6 @@ component Stillwater
   action decide
     asked = false
     if (who.plan == none or who.plan == some("free")) and not pro
-      goal("purchased", event="$purchase_completed", within=14d)
       if annual_product.owned or monthly_product.owned
         nav = push(nav, path("thanks"))
       else
