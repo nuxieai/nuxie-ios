@@ -1232,6 +1232,169 @@ final class VideoEdgeTests: XCTestCase {
         XCTAssertEqual(rateAfterDrain, 0, "drained Seek must stay paused after audio block")
         XCTAssertEqual(runtimeAfterPartB.state, 3,
                        "runtime must remain Paused (state 3) after drained Seek on audio block")
+
+        // Part C: already-playing muted decoder at generation `g` while runtime
+        // has already advanced to `g + 1` (`wants_play == true`) and emitted
+        // `[Volume(1.0, gen: g), Seek(0.0, gen: g + 1), Play(gen: g + 1)]`.
+        // `Volume(1.0)` fails audio activation while `decoder.generation == g`
+        // (so `PlayBlocked(g)` is ignored by the runtime at `g + 1`). When
+        // outer `Seek(g + 1)` advances `decoder.generation`, the host must
+        // re-send `PlayBlocked(g + 1)` before suppressing trailing `Play`,
+        // leaving both runtime (`state == 3`, `wants_play == false`) and
+        // decoder (`rate == 0`) synchronized.
+        let genBeforePartC = runtimeAfterPartB.generation
+        recorder.resetEvents()
+        await playback.applyActionsForTesting(
+            [
+                NuxieNativeVideoAction(kind: 4, value: 0.0, generation: genBeforePartC),
+                NuxieNativeVideoAction(kind: 0, value: 0.0, generation: genBeforePartC),
+            ],
+            componentID: runtimeAfterPartB.componentID
+        )
+        let rateMutedPartC = await MainActor.run {
+            playback.decoderRateForTesting(componentID: runtimeAfterPartB.componentID)
+        }
+        XCTAssertGreaterThan(rateMutedPartC ?? 0, 0)
+
+        try await harness.runtime.videoCommand(componentID: runtimeAfterPartB.componentID, kind: 7, value: 0)
+        _ = try await harness.runtime.videoStep(
+            componentID: runtimeAfterPartB.componentID,
+            observation: 0,
+            generation: genBeforePartC
+        )
+        let prePartCVideos = try await harness.runtime.videos()
+        let runtimePrePartC = try XCTUnwrap(prePartCVideos.first)
+        XCTAssertEqual(runtimePrePartC.generation, genBeforePartC + 1)
+        XCTAssertEqual(runtimePrePartC.state, 4, "expected runtime Seeking (state 4) with wants_play=true before outer batch")
+
+        recorder.resetEvents()
+        recorder.setFailNextAudible(true)
+        await playback.applyActionsForTesting(
+            [
+                NuxieNativeVideoAction(kind: 4, value: 1.0, generation: genBeforePartC),
+                NuxieNativeVideoAction(kind: 2, value: 0.0, generation: genBeforePartC + 1),
+                NuxieNativeVideoAction(kind: 0, value: 0.0, generation: genBeforePartC + 1),
+            ],
+            componentID: runtimeAfterPartB.componentID
+        )
+
+        let partCSeekDeadline = Date().addingTimeInterval(5)
+        while Date() < partCSeekDeadline {
+            let seeking = await MainActor.run {
+                playback.decoderIsSeekingForTesting(componentID: runtimeAfterPartB.componentID)
+            }
+            if seeking == false { break }
+            try await Task.sleep(nanoseconds: 15_000_000)
+        }
+
+        let decoderGenPartC = await MainActor.run {
+            playback.decoderGenerationForTesting(componentID: runtimeAfterPartB.componentID)
+        }
+        let ratePartC = await MainActor.run {
+            playback.decoderRateForTesting(componentID: runtimeAfterPartB.componentID)
+        }
+        let partCVideos = try await harness.runtime.videos()
+        let runtimeAfterPartC = try XCTUnwrap(partCVideos.first)
+        XCTAssertEqual(decoderGenPartC, genBeforePartC + 1)
+        XCTAssertEqual(ratePartC, 0, "decoder must stay paused after outer [Volume, Seek(g+1), Play]")
+        XCTAssertEqual(recorder.recordedEvents, [true, false],
+                       "trailing Play after outer Seek must not retry audio activation: \(recorder.recordedEvents)")
+        XCTAssertEqual(runtimeAfterPartC.generation, genBeforePartC + 1)
+        XCTAssertEqual(runtimeAfterPartC.state, 3,
+                       "runtime must synchronize to Paused (state 3) via PlayBlocked(g+1)")
+
+        let postSeekActions = try await harness.runtime.videoStep(
+            componentID: runtimeAfterPartC.componentID,
+            observation: 0,
+            generation: runtimeAfterPartC.generation
+        )
+        XCTAssertFalse(postSeekActions.contains(where: { $0.kind == 0 }),
+                       "runtime must have wants_play=false after PlayBlocked(g+1): \(postSeekActions)")
+    }
+
+    /// `ExperienceVideoDecoderPool.update` must be atomic when allocation
+    /// throws: no partial demand entries are left behind to starve sibling
+    /// hosts, and an existing owner's prior entries remain intact.
+    func testDecoderPoolUpdateIsAtomicWhenAllocatorThrows() async throws {
+        struct SyntheticAllocatorFailure: Error {}
+
+        final class AllocatorToggle: @unchecked Sendable {
+            private let lock = NSLock()
+            private var shouldThrow = false
+            func set(_ value: Bool) { lock.withLock { shouldThrow = value } }
+            var fails: Bool { lock.withLock { shouldThrow } }
+        }
+
+        let toggle = AllocatorToggle()
+        let singleSlotBudget = NuxieNativeVideoDecoderBudget(
+            maxPlayers: 1,
+            managedPlayers: 1,
+            hardwarePlayers: 0,
+            managedPixelsPerSecond: 3840 * 2160 * 61,
+            softwarePixelsPerSecond: 0
+        )
+        let pool = await MainActor.run {
+            ExperienceVideoDecoderPool(
+                budget: { singleSlotBudget },
+                allocator: { requests, budget in
+                    if toggle.fails {
+                        throw SyntheticAllocatorFailure()
+                    }
+                    return try NuxieNativeRuntime.allocateVideoDecoders(requests, budget: budget)
+                }
+            )
+        }
+
+        let ownerA = UUID()
+        let ownerB = UUID()
+        let highPriority = ExperienceVideoDecoderPool.Request(
+            pixelsPerSecond: 64 * 32 * 30,
+            priority: 10,
+            visible: true
+        )
+        let lowPriority = ExperienceVideoDecoderPool.Request(
+            pixelsPerSecond: 64 * 32 * 30,
+            priority: 0,
+            visible: true
+        )
+
+        // 1) A throwing update for a new owner leaves zero entries/claims so a
+        // lower-priority sibling host is not starved.
+        toggle.set(true)
+        await MainActor.run {
+            do {
+                _ = try pool.update(owner: ownerA, requests: [1: highPriority])
+                XCTFail("expected pool.update to throw")
+            } catch {}
+            XCTAssertEqual(pool.entryCount(for: ownerA), 0, "throwing update leaked demand entry")
+            XCTAssertEqual(pool.claimCount(for: ownerA), 0, "throwing update leaked claim")
+            XCTAssertEqual(pool.totalClaimCount, 0)
+        }
+
+        toggle.set(false)
+        let siblingAdmitted = try await MainActor.run {
+            try pool.update(owner: ownerB, requests: [1: lowPriority])
+        }
+        XCTAssertEqual(siblingAdmitted, [1],
+                       "sibling host was starved by leftover entry after throwing update()")
+
+        // 2) A throwing update for an existing owner restores its prior entries.
+        toggle.set(true)
+        await MainActor.run {
+            do {
+                _ = try pool.update(owner: ownerB, requests: [2: lowPriority, 3: lowPriority])
+                XCTFail("expected pool.update to throw")
+            } catch {}
+            XCTAssertEqual(pool.entryCount(for: ownerB), 1,
+                           "throwing update must restore existing owner's prior entries")
+            XCTAssertEqual(pool.claimCount(for: ownerB), 1)
+        }
+
+        toggle.set(false)
+        let retained = try await MainActor.run {
+            try pool.update(owner: ownerB, requests: [1: lowPriority])
+        }
+        XCTAssertEqual(retained, [1], "existing claim must stay intact after rolled-back update")
     }
 
     /// A video track with a 90° clockwise `preferredTransform` (64×32 raw
