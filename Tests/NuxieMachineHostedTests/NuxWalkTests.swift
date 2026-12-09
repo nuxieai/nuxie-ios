@@ -2067,6 +2067,50 @@ final class NuxWalkTests: XCTestCase {
         XCTAssertEqual(device.trackedCallAttemptsCount, 0)
     }
 
+    /// UNIV-8223 round 7, P2: when a concurrent attempt returns `.refused`
+    /// while a second `postCallArrival` is cancelled before sending, the call
+    /// settles offline instead of being stranded by the latched launch refusal,
+    /// leaving zero tracked entries.
+    func testRefusedAttemptWithCancelledConcurrentPostSettlesOfflineAndLeavesZeroTrackedEntries() async throws {
+        let server = FakeServer()
+        await server.holdCallArrivals()
+        let (device, presenter, edge) = try await startedBookingDevice(server)
+        defer {
+            presenter.end()
+            device.recordOver(of: presenter)
+            device.end()
+        }
+
+        try await waitFor("the edge's initial call_arrival is held in flight") {
+            await server.callArrivalsWaiting == 1
+        }
+        let info: (call: NuxieMachineCallID, body: Data) = try await edge.server(now: nuxieMachineNow()) { session in
+            let ask = try XCTUnwrap(try session.callAsks().first)
+            return ((ask.call, try session.callArrival(for: ask.call)), [])
+        }
+        let extraPost = device.postServerCall()
+
+        // Start a second post and cancel it right as the first attempt returns
+        // `.refused`, proving the call still settles offline cleanly.
+        let cancelledTask = Task { await extraPost(info.call, info.body) }
+        cancelledTask.cancel()
+        await server.releaseCallArrival(at: 0, with: .refused("authentication_failed"))
+        _ = await cancelledTask.value
+
+        try await waitFor("the call settles offline after refusal and cancelled concurrent post") {
+            let cutOff = (try? await edge.slot("cut_off")) == .bool(true)
+            let inFlight = await edge.serverCallsInFlight
+            return cutOff && inFlight == 0
+        }
+        let asksFinal = try await edge.server(now: nuxieMachineNow()) { session in
+            (try session.callAsks(), [])
+        }
+        XCTAssertEqual(asksFinal, [])
+        XCTAssertEqual(device.trackedCallAttemptsCount, 0)
+        let fault = await edge.fault
+        XCTAssertNil(fault)
+    }
+
     /// Start a `NuxDevice`, presenter, and edge over the compiled server-call
     /// booking plan, wired with `device.postServerCall()`.
     private func startedBookingDevice(

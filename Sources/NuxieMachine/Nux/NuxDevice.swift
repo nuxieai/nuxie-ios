@@ -575,7 +575,11 @@ final class NuxDevice {
         }
         guard case .replied(let reply) = result else {
             if case .skippedBeforeSend = result {
-                deliveryGate.cancelUnstartedAttempt(for: call, epoch: epoch)
+                let outcome = deliveryGate.cancelUnstartedAttempt(for: call, epoch: epoch)
+                if !ended, deliveryGate.isCurrent(epoch: epoch),
+                   outcome == .offline || (refused && deliveryGate.notPosted(for: call, epoch: epoch) == .offline) {
+                    spawn { device in await device.handInOffline(call, epoch: epoch) }
+                }
             } else {
                 deliveryGate.abandonAttempt(for: call, epoch: epoch)
             }
@@ -1792,10 +1796,11 @@ package final class NuxCallDeliveryGate: @unchecked Sendable {
         }
     }
 
-    package func cancelUnstartedAttempt(for call: NuxieMachineCallID, epoch: UInt64) {
+    @discardableResult
+    package func cancelUnstartedAttempt(for call: NuxieMachineCallID, epoch: UInt64) -> NuxieMachineServerCallOutcome {
         lock.withLock {
-            guard _recordEpoch == epoch else { return }
-            _attempts.cancelUnstartedAttempt(for: call)
+            guard _recordEpoch == epoch else { return .handled }
+            return _attempts.cancelUnstartedAttempt(for: call)
         }
     }
 
@@ -1880,11 +1885,18 @@ package struct NuxServerCallAttempts: Equatable, Sendable {
         package var state: State = .unproven
         package var inFlight = 0
         package var preparing = 0
+        package var sawOfflineRefusal = false
 
-        package init(state: State = .unproven, inFlight: Int = 0, preparing: Int = 0) {
+        package init(
+            state: State = .unproven,
+            inFlight: Int = 0,
+            preparing: Int = 0,
+            sawOfflineRefusal: Bool = false
+        ) {
             self.state = state
             self.inFlight = inFlight
             self.preparing = preparing
+            self.sawOfflineRefusal = sawOfflineRefusal
         }
 
         var hasHolders: Bool { inFlight > 0 || preparing > 0 }
@@ -1959,11 +1971,24 @@ package struct NuxServerCallAttempts: Equatable, Sendable {
 
     /// Release an in-flight slot that was skipped before `device.send` ran
     /// (cancelled or stale epoch): decrements `inFlight` and prunes without
-    /// promoting `.unproven` to `.keepOut`.
-    package mutating func cancelUnstartedAttempt(for call: NuxieMachineCallID) {
-        guard var current = entries[call] else { return }
+    /// promoting `.unproven` to `.keepOut`. Returns `.offline` if another
+    /// attempt already proved an offline refusal while this unstarted attempt
+    /// was the last remaining in-flight slot, or `.handled` if already settled.
+    @discardableResult
+    package mutating func cancelUnstartedAttempt(for call: NuxieMachineCallID) -> NuxieMachineServerCallOutcome {
+        guard var current = entries[call] else { return .keepOut }
         current.inFlight = max(0, current.inFlight - 1)
+        if current.state == .settled {
+            storeOrPrune(current, for: call)
+            return .handled
+        }
+        if current.state == .unproven, current.inFlight == 0, current.sawOfflineRefusal {
+            current.sawOfflineRefusal = false
+            storeOrPrune(current, for: call)
+            return .offline
+        }
         storeOrPrune(current, for: call)
+        return .keepOut
     }
 
     /// An in-flight attempt ended without a reply (cancelled or device ended):
@@ -1978,6 +2003,7 @@ package struct NuxServerCallAttempts: Equatable, Sendable {
             return
         }
         if current.state == .unproven { current.state = .keepOut }
+        current.sawOfflineRefusal = false
         entries[call] = current
     }
 
@@ -1999,16 +2025,22 @@ package struct NuxServerCallAttempts: Equatable, Sendable {
         switch outcome {
         case .answer(let bytes):
             if wasArrival { current.state = .answered }
+            current.sawOfflineRefusal = false
             storeOrPrune(current, for: call)
             return .answer(bytes)
         case .keepOut, .handled:
             if current.state == .unproven { current.state = .keepOut }
+            current.sawOfflineRefusal = false
             entries[call] = current
             return .keepOut
         case .offline:
             if current.state == .unproven, current.inFlight == 0 {
+                current.sawOfflineRefusal = false
                 storeOrPrune(current, for: call)
                 return .offline
+            }
+            if current.state == .unproven {
+                current.sawOfflineRefusal = true
             }
             entries[call] = current
             return .keepOut
@@ -2023,6 +2055,7 @@ package struct NuxServerCallAttempts: Equatable, Sendable {
             entries.removeValue(forKey: call)
         } else {
             current.state = .settled
+            current.sawOfflineRefusal = false
             entries[call] = current
         }
     }
