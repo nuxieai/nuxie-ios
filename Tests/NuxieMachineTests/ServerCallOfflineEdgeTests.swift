@@ -559,6 +559,95 @@ final class ServerCallOfflineEdgeTests: XCTestCase {
         }
     }
 
+    /// `NuxCallDeliveryGate` atomically guards delivery-point offline
+    /// eligibility, `Asked::Offline` reopening under refusal, and monotonic
+    /// `recordEpoch` invalidation across record close/renewal.
+    func testDeliveryGateRevalidatesOfflineEligibilityAndRecordEpochAtomically() {
+        let call = NuxieMachineCallID(record: 4, generation: 0, counter: 1)
+
+        // P2 #1: a queued `handInOffline` rechecks `canDeliverOffline` at
+        // delivery; if a walk promotes an attempt (`inFlight == 1`) or records
+        // `.keepOut` / `.answered` meanwhile, delivery is rejected atomically.
+        do {
+            let gate = NuxCallDeliveryGate()
+            gate.standing = .settled
+            let epoch = gate.recordEpoch
+            XCTAssertTrue(gate.canDeliverOffline(call: call, epoch: epoch))
+
+            XCTAssertTrue(gate.reserveAttempt(for: call, epoch: epoch))
+            // Un-posted reservation does not block proven offline delivery yet.
+            XCTAssertTrue(gate.canDeliverOffline(call: call, epoch: epoch))
+            // Once promoted to in-flight, queued offline delivery must abort.
+            XCTAssertTrue(gate.promoteReservation(for: call, epoch: epoch))
+            XCTAssertFalse(gate.canDeliverOffline(call: call, epoch: epoch))
+
+            // Even after that attempt finishes `.keepOut` (`inFlight == 0`),
+            // offline delivery stays blocked.
+            XCTAssertEqual(
+                gate.finishAttempt(for: call, outcome: .keepOut, wasArrival: true, epoch: epoch),
+                .keepOut
+            )
+            XCTAssertFalse(gate.canDeliverOffline(call: call, epoch: epoch))
+        }
+
+        // P2 #2: reopening `.answered` -> `.unproven` BEFORE `handInOffline`
+        // makes `notPosted == .offline` even while `standing == .asking`, so a
+        // refused launch retains the call in `refusedOfflinePending` and
+        // delivers once `standing` returns to `.settled`.
+        do {
+            let gate = NuxCallDeliveryGate()
+            gate.standing = .settled
+            let epoch = gate.recordEpoch
+            XCTAssertTrue(gate.beginAttempt(for: call, epoch: epoch))
+            XCTAssertEqual(
+                gate.finishAttempt(for: call, outcome: .answer(Self.askedOffline), wasArrival: true, epoch: epoch),
+                .answer(Self.askedOffline)
+            )
+            XCTAssertEqual(gate.notPosted(for: call, epoch: epoch), .keepOut)
+            XCTAssertFalse(gate.canDeliverOffline(call: call, epoch: epoch))
+
+            gate.reopen(call, epoch: epoch)
+            gate.standing = .asking
+            XCTAssertFalse(gate.canDeliverOffline(call: call, epoch: epoch), "must drop while .asking")
+            XCTAssertEqual(
+                gate.notPosted(for: call, epoch: epoch),
+                .offline,
+                "reopened call must qualify for refusedOfflinePending while .asking"
+            )
+            gate.standing = .settled
+            XCTAssertTrue(gate.canDeliverOffline(call: call, epoch: epoch))
+            XCTAssertEqual(gate.trackedAttemptsCount, 0)
+        }
+
+        // P2 #3: `resetForNewEpoch()` invalidates every reservation, delivery
+        // predicate, and finish/abandon from the older epoch without leaking
+        // any entry into the new epoch.
+        do {
+            let gate = NuxCallDeliveryGate()
+            gate.standing = .settled
+            let oldEpoch = gate.recordEpoch
+            XCTAssertTrue(gate.reserveAttempt(for: call, epoch: oldEpoch))
+            XCTAssertTrue(gate.beginAttempt(for: call, epoch: oldEpoch))
+            XCTAssertEqual(gate.trackedAttemptsCount, 1)
+
+            let newEpoch = gate.resetForNewEpoch()
+            XCTAssertGreaterThan(newEpoch, oldEpoch)
+            XCTAssertEqual(gate.trackedAttemptsCount, 0)
+
+            XCTAssertFalse(gate.promoteReservation(for: call, epoch: oldEpoch))
+            XCTAssertFalse(gate.canDeliverAsked(epoch: oldEpoch))
+            XCTAssertFalse(gate.canDeliverOffline(call: call, epoch: oldEpoch))
+            XCTAssertEqual(
+                gate.finishAttempt(for: call, outcome: .keepOut, wasArrival: true, epoch: oldEpoch),
+                .handled
+            )
+            gate.abandonAttempt(for: call, epoch: oldEpoch)
+            XCTAssertEqual(gate.trackedAttemptsCount, 0, "stale epoch operations must never leak entries")
+            XCTAssertTrue(gate.canDeliverAsked(epoch: newEpoch))
+            XCTAssertTrue(gate.canDeliverOffline(call: call, epoch: newEpoch))
+        }
+    }
+
     /// `NuxieMachineEdge.server(now:when:_:)` evaluates `when` inside the
     /// edge's turn right before calling the session: if admission flips to
     /// `false` while waiting for a held turn, neither `session.asked` nor

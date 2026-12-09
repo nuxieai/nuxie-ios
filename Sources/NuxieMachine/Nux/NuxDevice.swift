@@ -173,14 +173,14 @@ final class NuxDevice {
     /// The timer that settles the ask after `askWait`, while the copy is
     /// asking: one for the launch's ask and every ask after it.
     private var waited: Task<Void, Never>?
-    /// Where the copy stands with the server ([`admit(_:)`]). Asking from
-    /// the launch on, since its ask is the first thing the launch walks.
-    /// Backed by a lock-protected box so delivery-point admission inside the
-    /// edge turn reads the current standing synchronously without a hop.
-    private let standingBox = NuxStandingBox()
+    /// Lock-protected delivery gate shared between `@MainActor` `NuxDevice` and
+    /// synchronous delivery-point checks inside `NuxieMachineSheetPresenter`
+    /// and `NuxieMachineEdge` turns: holds `CopyStanding`, the monotonic
+    /// `recordEpoch`, and the per-call `NuxServerCallAttempts` state.
+    private let deliveryGate = NuxCallDeliveryGate()
     private var standing: CopyStanding {
-        get { standingBox.standing }
-        set { standingBox.standing = newValue }
+        get { deliveryGate.standing }
+        set { deliveryGate.standing = newValue }
     }
     /// The last post asked for, and the one that has not begun yet, which a
     /// post asked for now joins.
@@ -197,9 +197,6 @@ final class NuxDevice {
     private var finish: NuxieMachineBackgroundTask?
     private var copyTail: Task<Void?, Never>?
     private var callsTail: Task<Void?, Never>?
-    /// Per-call arrival attempt state, shared by the edge's first post
-    /// (`postCallArrival`) and every walk (`askAboutCallsNow`).
-    private var callAttempts = NuxServerCallAttempts()
     /// Calls whose proven offline settlement was dropped while `.asking` after
     /// the launch was refused: because `refused` stops further server walks,
     /// these are delivered locally once admission reopens (`.settled`).
@@ -451,8 +448,7 @@ final class NuxDevice {
                     guard !device.ended else { return }
                     device.renewIfEnded()
                     if (try? device.session.recordOpen()) != true {
-                        device.callAttempts.removeAll()
-                        device.refusedOfflinePending.removeAll()
+                        device.resetCallAttempts()
                     }
                     await device.reconciled(.handedBack)
                 }
@@ -472,8 +468,7 @@ final class NuxDevice {
         waited?.cancel()
         askOut = nil
         postQueued = nil
-        callAttempts.removeAll()
-        refusedOfflinePending.removeAll()
+        resetCallAttempts()
         finish?.end()
         finish = nil
         onCopy = nil
@@ -508,43 +503,79 @@ final class NuxDevice {
 
     /// Where an edge over this device's session posts a server-placed send's
     /// arrival bytes (`POST /nux`, kind `call_arrival`) and hands the answer
-    /// through this device's admission gate (`admit(.askedReply)`).
+    /// through this device's admission gate (`admit(.askedReply)`). Captures
+    /// the current `recordEpoch` so tasks queued from a closed or renewed
+    /// record bail immediately without posting or mutating the new epoch.
     nonisolated func postServerCall() -> @Sendable (NuxieMachineCallID, Data) async -> NuxieMachineServerCallOutcome {
-        { [weak self] call, body in
-            await self?.postCallArrival(call, body: body)
+        let epoch = deliveryGate.recordEpoch
+        return { [weak self] call, body in
+            await self?.postCallArrival(call, body: body, epoch: epoch)
             return .handled
         }
     }
 
     /// Post `call`'s arrival bytes (`nux_machine_call_arrival`) to `POST /nux`
-    /// as kind `call_arrival`, sharing one per-call attempt state
-    /// (`callAttempts`) with `askAboutCallsNow`.
+    /// as kind `call_arrival`, sharing one epoch-scoped per-call attempt state
+    /// (`deliveryGate`) with `askAboutCallsNow`.
     ///
+    /// - Reserves `call` and confirms it is still open on the session before
+    ///   posting so a queued edge task that runs after a walk already settled
+    ///   `call` (or after the record ended/renewed) posts nothing and leaves
+    ///   zero entries behind.
     /// - No connection before any post, or already refused this launch: never
     ///   posted; settles `offline` only if no other attempt is in flight and
     ///   none has answered or may have reached the server.
-    /// - Otherwise starts an attempt in `callAttempts`, posts `call_arrival`,
+    /// - Otherwise promotes the reservation to in-flight, posts `call_arrival`,
     ///   and feeds the reply through `applyCallOutcome`.
-    private func postCallArrival(_ call: NuxieMachineCallID, body: Data) async {
-        guard !ended, !callAttempts.isSettled(call) else { return }
+    private func postCallArrival(_ call: NuxieMachineCallID, body: Data, epoch: UInt64) async {
+        guard !ended, deliveryGate.reserveAttempt(for: call, epoch: epoch) else { return }
+        var reserved = true
+        defer {
+            if reserved { deliveryGate.cancelReservation(for: call, epoch: epoch) }
+        }
+        let stillOpen: Bool
+        do {
+            stillOpen = try await self.call(again: false) { session in
+                do {
+                    _ = try session.callArrival(for: call)
+                    return (true, [])
+                } catch NuxieMachineError.unknownCall, NuxieMachineError.noRecord {
+                    return (false, [])
+                }
+            }
+        } catch {
+            return
+        }
+        guard stillOpen, !ended, deliveryGate.recordEpoch == epoch,
+              !deliveryGate.isSettled(call, epoch: epoch) else { return }
         if refused || !worldNow().online {
-            if callAttempts.notPosted(for: call) == .offline {
-                await handInOffline(call)
+            reserved = false
+            deliveryGate.cancelReservation(for: call, epoch: epoch)
+            if deliveryGate.notPosted(for: call, epoch: epoch) == .offline {
+                await handInOffline(call, epoch: epoch)
             }
             return
         }
-        callAttempts.beginAttempt(for: call)
+        reserved = false
+        guard deliveryGate.promoteReservation(for: call, epoch: epoch) else { return }
         let request = spawn { device in await device.send(.callArrival, body) }
         let reply = await withTaskCancellationHandler {
             await request.value
         } onCancel: {
             request.cancel()
         }
-        guard let reply, !ended else {
-            callAttempts.abandonAttempt(for: call)
+        guard let reply, !ended, deliveryGate.recordEpoch == epoch else {
+            deliveryGate.abandonAttempt(for: call, epoch: epoch)
             return
         }
-        _ = await applyCallOutcome(call, reply: reply, wasArrival: true)
+        _ = await applyCallOutcome(call, reply: reply, wasArrival: true, epoch: epoch)
+    }
+
+    /// Increment `recordEpoch` and clear all tracked call-attempt state and
+    /// pending refused-offline deliveries when a record closes, renews, or ends.
+    private func resetCallAttempts() {
+        deliveryGate.resetForNewEpoch()
+        refusedOfflinePending.removeAll()
     }
 
     /// What its session was last told of where she is and the world.
@@ -576,7 +607,10 @@ final class NuxDevice {
     var postsInFlight: Int { postsOut }
 
     /// Number of call-attempt entries currently tracked: for tests.
-    var trackedCallAttemptsCount: Int { callAttempts.count }
+    var trackedCallAttemptsCount: Int { deliveryGate.trackedAttemptsCount }
+
+    /// Current monotonic record epoch for server-call attempt tracking: for tests.
+    var currentRecordEpoch: UInt64 { deliveryGate.recordEpoch }
 
     // MARK: Walks
 
@@ -941,15 +975,16 @@ final class NuxDevice {
 
     private func askAboutCallsNow() async {
         guard !refused else { return }
+        let epoch = deliveryGate.recordEpoch
         do {
             let asks = try await call(again: true) { session in (try session.callAsks(), []) }
             for ask in asks {
-                guard !ended, !refused else { return }
-                guard !callAttempts.isSettled(ask.call) else { continue }
-                let wasArrival = callAttempts.nextRequestKind(for: ask.call) == .callArrival
+                guard !ended, !refused, deliveryGate.recordEpoch == epoch else { return }
+                guard !deliveryGate.isSettled(ask.call, epoch: epoch) else { continue }
+                let wasArrival = deliveryGate.nextRequestKind(for: ask.call) == .callArrival
                 let posted: NuxReply
                 if !wasArrival {
-                    callAttempts.beginAttempt(for: ask.call)
+                    guard deliveryGate.beginAttempt(for: ask.call, epoch: epoch) else { continue }
                     posted = await send(.askAboutCall, ask.bytes)
                 } else {
                     // Order rule (`Outcomes::asked` on the server): never post
@@ -961,10 +996,10 @@ final class NuxDevice {
                     // Reserve before awaiting `callArrival` so a concurrent
                     // settlement keeps a `.settled` tombstone across the await
                     // instead of pruning and letting this walk resurrect the call.
-                    callAttempts.reserveAttempt(for: ask.call)
+                    guard deliveryGate.reserveAttempt(for: ask.call, epoch: epoch) else { continue }
                     var reserved = true
                     defer {
-                        if reserved { callAttempts.cancelReservation(for: ask.call) }
+                        if reserved { deliveryGate.cancelReservation(for: ask.call, epoch: epoch) }
                     }
                     let arrival: Data? = try await call(again: false) { session in
                         do {
@@ -973,56 +1008,63 @@ final class NuxDevice {
                             return (nil, [])
                         }
                     }
-                    guard !ended, !refused else { return }
+                    guard !ended, !refused, deliveryGate.recordEpoch == epoch else { return }
                     guard let arrival else { continue }
                     reserved = false
-                    guard callAttempts.promoteReservation(for: ask.call) else { continue }
+                    guard deliveryGate.promoteReservation(for: ask.call, epoch: epoch) else { continue }
                     posted = await send(.callArrival, arrival)
                 }
-                guard !ended else {
-                    callAttempts.abandonAttempt(for: ask.call)
+                guard !ended, deliveryGate.recordEpoch == epoch else {
+                    deliveryGate.abandonAttempt(for: ask.call, epoch: epoch)
                     return
                 }
-                guard await applyCallOutcome(ask.call, reply: posted, wasArrival: wasArrival) else { return }
+                guard await applyCallOutcome(ask.call, reply: posted, wasArrival: wasArrival, epoch: epoch) else {
+                    return
+                }
             }
         } catch {
             fail(error, doing: "the calls out")
         }
     }
 
-    /// Apply one attempt's reply through `callAttempts` (the one decision rule
+    /// Apply one attempt's reply through `deliveryGate` (the one decision rule
     /// shared by `postCallArrival` and `askAboutCallsNow`). Returns `true` to
     /// continue a walk to the next call, or `false` to stop the walk.
     @discardableResult
-    private func applyCallOutcome(_ call: NuxieMachineCallID, reply: NuxReply, wasArrival: Bool) async -> Bool {
-        switch callAttempts.finishAttempt(for: call, outcome: NuxieMachineServerCallOutcome(reply),
-                                          wasArrival: wasArrival) {
+    private func applyCallOutcome(
+        _ call: NuxieMachineCallID,
+        reply: NuxReply,
+        wasArrival: Bool,
+        epoch: UInt64
+    ) async -> Bool {
+        guard !ended, deliveryGate.recordEpoch == epoch else { return false }
+        switch deliveryGate.finishAttempt(for: call, outcome: NuxieMachineServerCallOutcome(reply),
+                                          wasArrival: wasArrival, epoch: epoch) {
         case .answer(let bytes):
-            return await handInAsked(call, answer: bytes)
+            return await handInAsked(call, answer: bytes, epoch: epoch)
         case .handled:
-            return !refused
+            return !refused && deliveryGate.recordEpoch == epoch
         case .keepOut:
             return false
         case .offline:
-            await handInOffline(call)
+            await handInOffline(call, epoch: epoch)
             return false
         }
     }
 
     /// Deliver `Asked` bytes for `call` to the session through the copy's
-    /// admission gate (`admit(.askedReply)`). Used by both `postCallArrival`
-    /// and `askAboutCallsNow` so admission is checked at the point of delivery,
-    /// after waiting on the presenter lane and inside the edge turn right
-    /// before calling `session.asked`. Returns `false` when the copy is asking
-    /// (the answer is dropped and the call stays out for the next walk) or on
-    /// failure.
-    private func handInAsked(_ call: NuxieMachineCallID, answer: Data) async -> Bool {
+    /// admission gate (`admit(.askedReply)`) and epoch guard. Used by both
+    /// `postCallArrival` and `askAboutCallsNow` so admission and epoch are
+    /// checked at the point of delivery, after waiting on the presenter lane
+    /// and inside the edge turn right before calling `session.asked`. Returns
+    /// `false` when dropped or on failure.
+    private func handInAsked(_ call: NuxieMachineCallID, answer: Data, epoch: UInt64) async -> Bool {
         do {
             let handed = try await lane { device -> NuxieMachineAsked?? in
-                guard device.admit(.askedReply) == .now else { return nil }
-                let standingBox = device.standingBox
+                guard device.deliveryGate.canDeliverAsked(epoch: epoch) else { return nil }
+                let gate = device.deliveryGate
                 return try await device.run(again: false, when: {
-                    Self.admit(.askedReply, standing: standingBox.standing, askTicket: 0) == .now
+                    gate.canDeliverAsked(epoch: epoch)
                 }) { session, now in
                     do {
                         let asked = try session.asked(call, answer: answer, now: now)
@@ -1034,22 +1076,22 @@ final class NuxDevice {
                     }
                 }
             }
+            guard !ended, deliveryGate.recordEpoch == epoch else { return false }
             guard let outcome = handed else {
                 logger.info("nux.asked \(self.kept.experience, privacy: .public): the copy is asking; asked again later")
                 return false
             }
             switch outcome {
             case .replied:
-                callAttempts.settled(call)
+                deliveryGate.settled(call, epoch: epoch)
             case .offline:
-                // It never arrived: the session delivered nothing, and the
-                // device replies to it as to a call made with no connection
-                // (`nux_machine_asked`), unless the copy is asking by now: then
-                // the call stays out, asked about again at the next walk.
+                // It never arrived: reopen `.answered` -> `.unproven` BEFORE
+                // calling `handInOffline` so that if `.asking` drops the
+                // delivery while `refused` is latched, `handInOffline` sees
+                // the call as eligible and retains it in `refusedOfflinePending`.
                 logger.info("nux.asked \(self.kept.experience, privacy: .public): a send never arrived")
-                if await !handInOffline(call) {
-                    callAttempts.reopen(call)
-                }
+                deliveryGate.reopen(call, epoch: epoch)
+                await handInOffline(call, epoch: epoch)
             case nil:
                 // Too much unsaid: the answer was handed in, what it made of it
                 // is not known; asked again at the next walk.
@@ -1066,19 +1108,20 @@ final class NuxDevice {
         }
     }
 
-    /// Deliver `NuxieMachineEdge.offline` for `call` through the copy's
-    /// admission gate (`admit(.askedReply)`), checked at the point of delivery
-    /// after waiting on the presenter lane and inside the edge turn right
-    /// before calling `session.reply`. Returns `true` when delivered to the
-    /// session, `false` when dropped or failed.
+    /// Deliver `NuxieMachineEdge.offline` for `call` through the delivery gate:
+    /// checks `admit(.askedReply)`, `recordEpoch`, and that `call` is still
+    /// eligible for offline settlement (`notPosted == .offline`) synchronously
+    /// before `run`, after waiting on the presenter lane, and inside the edge
+    /// turn right before calling `session.reply`. Returns `true` when delivered
+    /// to the session, `false` when dropped or failed.
     @discardableResult
-    private func handInOffline(_ call: NuxieMachineCallID) async -> Bool {
+    private func handInOffline(_ call: NuxieMachineCallID, epoch: UInt64) async -> Bool {
         do {
             let delivered = try await lane { device -> Bool in
-                guard device.admit(.askedReply) == .now else { return false }
-                let standingBox = device.standingBox
+                guard device.deliveryGate.canDeliverOffline(call: call, epoch: epoch) else { return false }
+                let gate = device.deliveryGate
                 let ran: Void? = try await device.run(again: false, when: {
-                    Self.admit(.askedReply, standing: standingBox.standing, askTicket: 0) == .now
+                    gate.canDeliverOffline(call: call, epoch: epoch)
                 }) { session, now in
                     do {
                         return ((), try session.reply(call, .failure(NuxieMachineEdge.offline), now: now))
@@ -1088,12 +1131,13 @@ final class NuxDevice {
                 }
                 return ran != nil
             }
+            guard !ended, deliveryGate.recordEpoch == epoch else { return false }
             if delivered {
-                callAttempts.settled(call)
+                deliveryGate.settled(call, epoch: epoch)
                 refusedOfflinePending.removeAll { $0 == call }
             } else {
-                logger.info("nux.asked \(self.kept.experience, privacy: .public): the copy is asking; offline reply dropped")
-                if refused, !ended, callAttempts.notPosted(for: call) == .offline {
+                logger.info("nux.asked \(self.kept.experience, privacy: .public): offline reply dropped at delivery gate")
+                if refused, deliveryGate.notPosted(for: call, epoch: epoch) == .offline {
                     if !refusedOfflinePending.contains(call) {
                         refusedOfflinePending.append(call)
                     }
@@ -1114,23 +1158,26 @@ final class NuxDevice {
     /// Deliver retained local offline settlements once admission reopens after
     /// an ask settles on a refused launch.
     private func drainRefusedOffline() async {
-        while !ended, standing == .settled, !refusedOfflinePending.isEmpty {
+        let epoch = deliveryGate.recordEpoch
+        while !ended, deliveryGate.recordEpoch == epoch, standing == .settled, !refusedOfflinePending.isEmpty {
             let pending = refusedOfflinePending
             refusedOfflinePending.removeAll()
             for (index, call) in pending.enumerated() {
-                guard !ended, standing == .settled else {
-                    for remaining in pending[index...]
-                        where callAttempts.notPosted(for: remaining) == .offline
-                        && !refusedOfflinePending.contains(remaining) {
-                        refusedOfflinePending.append(remaining)
+                guard !ended, deliveryGate.recordEpoch == epoch, standing == .settled else {
+                    if deliveryGate.recordEpoch == epoch {
+                        for remaining in pending[index...]
+                            where deliveryGate.notPosted(for: remaining, epoch: epoch) == .offline
+                            && !refusedOfflinePending.contains(remaining) {
+                            refusedOfflinePending.append(remaining)
+                        }
                     }
                     return
                 }
-                guard callAttempts.notPosted(for: call) == .offline else { continue }
-                let delivered = await handInOffline(call)
-                if !delivered, standing != .settled {
+                guard deliveryGate.notPosted(for: call, epoch: epoch) == .offline else { continue }
+                let delivered = await handInOffline(call, epoch: epoch)
+                if !delivered, deliveryGate.recordEpoch == epoch, standing != .settled {
                     for remaining in pending[(index + 1)...]
-                        where callAttempts.notPosted(for: remaining) == .offline
+                        where deliveryGate.notPosted(for: remaining, epoch: epoch) == .offline
                         && !refusedOfflinePending.contains(remaining) {
                         refusedOfflinePending.append(remaining)
                     }
@@ -1322,16 +1369,7 @@ final class NuxDevice {
 
     /// Where the copy the session holds stands with the server, for the
     /// gate ([`admit(_:)`]).
-    enum CopyStanding: Equatable, Sendable {
-        /// An ask whether it is current is under way and has not settled.
-        case asking
-        /// The last ask settled: answered, failed, not asked, or not
-        /// answered within `askWait`.
-        case settled
-        /// The server heard its ending, or said it is not current: the
-        /// record on it ends, and its edge goes back.
-        case letGo
-    }
+    typealias CopyStanding = NuxCallDeliveryGate.Standing
 
     /// What comes for the copy the session holds, or for the presenter of
     /// the record that runs on it.
@@ -1397,7 +1435,7 @@ final class NuxDevice {
 
     /// The one admission rule shared by `@MainActor` callers and the
     /// delivery-point check inside the edge's turn.
-    private nonisolated static func admit(
+    nonisolated static func admit(
         _ inbound: Inbound,
         standing: CopyStanding,
         askTicket: Int
@@ -1538,8 +1576,7 @@ final class NuxDevice {
             let here = session.told.here ?? appHere()
             session = try Self.opened(kept: kept, openSession: openSession, disk: disk, world: worldNow(),
                                       logger: logger)
-            callAttempts.removeAll()
-            refusedOfflinePending.removeAll()
+            resetCallAttempts()
             let now = nuxieMachineNow()
             try direct { session in ((), try session.presence(here: here, now: now)) }
             hereTold = true
@@ -1592,16 +1629,152 @@ final class NuxDevice {
     }
 }
 
-/// Lock-protected storage for `NuxDevice.CopyStanding` so delivery-point
-/// admission inside `NuxieMachineEdge.server(now:when:_:)` reads the current
-/// standing synchronously inside the edge's turn without suspending.
-private final class NuxStandingBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: NuxDevice.CopyStanding = .asking
+/// Lock-protected delivery gate shared between `@MainActor` `NuxDevice` and
+/// synchronous delivery-point checks inside `NuxieMachineSheetPresenter` and
+/// `NuxieMachineEdge` turns:
+/// - `standing`: where the copy stands with the server (`Standing`).
+/// - `recordEpoch`: monotonic epoch incremented atomically with clearing
+///   `NuxServerCallAttempts` on record close, renewal, or device end so stale
+///   tasks from an older epoch can never post, deliver, or leak entries.
+/// - `attempts`: per-call attempt state, revalidated at delivery time so a
+///   queued offline reply can never settle a call after a newer server attempt
+///   has started or succeeded.
+package final class NuxCallDeliveryGate: @unchecked Sendable {
+    package enum Standing: Equatable, Sendable {
+        /// An ask whether it is current is under way and has not settled.
+        case asking
+        /// The last ask settled: answered, failed, not asked, or not
+        /// answered within `askWait`.
+        case settled
+        /// The server heard its ending, or said it is not current: the
+        /// record on it ends, and its edge goes back.
+        case letGo
+    }
 
-    var standing: NuxDevice.CopyStanding {
-        get { lock.withLock { value } }
-        set { lock.withLock { value = newValue } }
+    private let lock = NSLock()
+    private var _standing: Standing = .asking
+    private var _recordEpoch: UInt64 = 0
+    private var _attempts = NuxServerCallAttempts()
+
+    package init() {}
+
+    package var standing: Standing {
+        get { lock.withLock { _standing } }
+        set { lock.withLock { _standing = newValue } }
+    }
+
+    package var recordEpoch: UInt64 {
+        lock.withLock { _recordEpoch }
+    }
+
+    package var trackedAttemptsCount: Int {
+        lock.withLock { _attempts.count }
+    }
+
+    @discardableResult
+    package func resetForNewEpoch() -> UInt64 {
+        lock.withLock {
+            _recordEpoch &+= 1
+            _attempts.removeAll()
+            return _recordEpoch
+        }
+    }
+
+    package func canDeliverAsked(epoch: UInt64) -> Bool {
+        lock.withLock {
+            _recordEpoch == epoch
+                && NuxDevice.admit(.askedReply, standing: _standing, askTicket: 0) == .now
+        }
+    }
+
+    package func canDeliverOffline(call: NuxieMachineCallID, epoch: UInt64) -> Bool {
+        lock.withLock {
+            _recordEpoch == epoch
+                && NuxDevice.admit(.askedReply, standing: _standing, askTicket: 0) == .now
+                && _attempts.notPosted(for: call) == .offline
+        }
+    }
+
+    package func isSettled(_ call: NuxieMachineCallID, epoch: UInt64) -> Bool {
+        lock.withLock {
+            _recordEpoch != epoch || _attempts.isSettled(call)
+        }
+    }
+
+    package func nextRequestKind(for call: NuxieMachineCallID) -> NuxRequest.Kind {
+        lock.withLock { _attempts.nextRequestKind(for: call) }
+    }
+
+    package func notPosted(for call: NuxieMachineCallID, epoch: UInt64) -> NuxieMachineServerCallOutcome {
+        lock.withLock {
+            guard _recordEpoch == epoch else { return .keepOut }
+            return _attempts.notPosted(for: call)
+        }
+    }
+
+    @discardableResult
+    package func reserveAttempt(for call: NuxieMachineCallID, epoch: UInt64) -> Bool {
+        lock.withLock {
+            guard _recordEpoch == epoch, !_attempts.isSettled(call) else { return false }
+            _attempts.reserveAttempt(for: call)
+            return true
+        }
+    }
+
+    package func promoteReservation(for call: NuxieMachineCallID, epoch: UInt64) -> Bool {
+        lock.withLock {
+            guard _recordEpoch == epoch else { return false }
+            return _attempts.promoteReservation(for: call)
+        }
+    }
+
+    package func cancelReservation(for call: NuxieMachineCallID, epoch: UInt64) {
+        lock.withLock {
+            guard _recordEpoch == epoch else { return }
+            _attempts.cancelReservation(for: call)
+        }
+    }
+
+    @discardableResult
+    package func beginAttempt(for call: NuxieMachineCallID, epoch: UInt64) -> Bool {
+        lock.withLock {
+            guard _recordEpoch == epoch, !_attempts.isSettled(call) else { return false }
+            _attempts.beginAttempt(for: call)
+            return true
+        }
+    }
+
+    package func abandonAttempt(for call: NuxieMachineCallID, epoch: UInt64) {
+        lock.withLock {
+            guard _recordEpoch == epoch else { return }
+            _attempts.abandonAttempt(for: call)
+        }
+    }
+
+    package func finishAttempt(
+        for call: NuxieMachineCallID,
+        outcome: NuxieMachineServerCallOutcome,
+        wasArrival: Bool,
+        epoch: UInt64
+    ) -> NuxieMachineServerCallOutcome {
+        lock.withLock {
+            guard _recordEpoch == epoch else { return .handled }
+            return _attempts.finishAttempt(for: call, outcome: outcome, wasArrival: wasArrival)
+        }
+    }
+
+    package func settled(_ call: NuxieMachineCallID, epoch: UInt64) {
+        lock.withLock {
+            guard _recordEpoch == epoch else { return }
+            _attempts.settled(call)
+        }
+    }
+
+    package func reopen(_ call: NuxieMachineCallID, epoch: UInt64) {
+        lock.withLock {
+            guard _recordEpoch == epoch else { return }
+            _attempts.reopen(call)
+        }
     }
 }
 
