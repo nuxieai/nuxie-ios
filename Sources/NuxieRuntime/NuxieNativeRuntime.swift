@@ -5131,6 +5131,12 @@ package struct NuxieNativeVideoAction: Sendable {
     package let kind: UInt32
     package let value: Double
     package let generation: UInt64
+
+    package init(kind: UInt32, value: Double, generation: UInt64) {
+        self.kind = kind
+        self.value = value
+        self.generation = generation
+    }
 }
 
 package struct NuxieNativeVideoCaptionCue: Sendable {

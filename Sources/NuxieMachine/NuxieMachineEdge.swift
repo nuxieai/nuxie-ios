@@ -1665,6 +1665,9 @@ package actor NuxieMachineEdge {
             var failedIDs: Set<UInt32> = []
             var suspensions: Set<UInt32> = []
             var observers = 0
+            var blocked = 0
+            var lastPixelSize: CGSize?
+            var lastFailure: String?
             for screen in screens {
                 guard let video = screen.videoPlayback else { continue }
                 let s = await video.stats
@@ -1675,6 +1678,13 @@ package actor NuxieMachineEdge {
                 failedIDs.formUnion(s.failedAssetIDs)
                 suspensions.formUnion(s.suspensionReasons)
                 observers += s.observerCount
+                blocked += s.resourceBlockedCount
+                if let size = s.lastPresentedPixelSize {
+                    lastPixelSize = size
+                }
+                if let reason = s.lastFailureReason {
+                    lastFailure = reason
+                }
             }
             return NuxieMachineVideoStats(
                 activeDecoderCount: activeDecoders,
@@ -1683,7 +1693,10 @@ package actor NuxieMachineEdge {
                 deliveredFrames: delivered,
                 failedAssetIDs: failedIDs,
                 suspensionReasons: suspensions,
-                observerCount: observers
+                observerCount: observers,
+                resourceBlockedCount: blocked,
+                lastPresentedPixelSize: lastPixelSize,
+                lastFailureReason: lastFailure
             )
         }
     }
