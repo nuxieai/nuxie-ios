@@ -1007,8 +1007,9 @@ final class NuxWalkTests: XCTestCase {
     /// where the machine decodes and applies them:
     ///
     /// 1. With the verbatim `stillwater-walk/25.take-copy-ipad.reply.bin`
-    ///    made at nuxie-dev `fe2d98889a5`, the joining device presents the
-    ///    evening offer sheet and keeps `plan == "annual"`.
+    ///    at nuxie-dev `f59e5874d23` (plan format 25, wire format 5), the
+    ///    joining device presents the evening offer sheet and keeps
+    ///    `plan == "annual"`.
     /// 2. With the trailing `given` entry in that reply carrying `"monthly"`
     ///    instead of the record's own `"annual"`, the joining device presents
     ///    the sheet and its `persist` slot `plan` holds `"monthly"`.
@@ -2109,6 +2110,110 @@ final class NuxWalkTests: XCTestCase {
         XCTAssertEqual(device.trackedCallAttemptsCount, 0)
         let fault = await edge.fault
         XCTAssertNil(fault)
+    }
+
+    /// Regression test for UNIV-8158 (disk format 2): a server-placed mutation
+    /// call made before an app kill (while its initial `call_arrival` is still
+    /// in flight and unanswered) survives `nux_machine_disk` ->
+    /// `nux_machine_restore`. On relaunch with no open record, `NuxDevice`'s
+    /// launch walk posts the exact same `call_arrival` bytes, keeps the call
+    /// persisted across a second kill after `Asked::Wait`, and clears it from
+    /// disk once settled by `Asked::Reply`.
+    func testPendingServerCallArrivalSurvivesAppKillAndSettlesOnRelaunch() async throws {
+        let firstServer = FakeServer()
+        await firstServer.holdCallArrivals()
+        let (firstDevice, presenter, edge) = try await startedBookingDevice(firstServer)
+
+        try await waitFor("the initial call_arrival is held in flight before app kill") {
+            await firstServer.callArrivalsWaiting == 1
+        }
+        let initialArrivals = await firstServer.heard.filter { $0.kind == .callArrival }
+        let expectedBody = try XCTUnwrap(initialArrivals.first?.body)
+        XCTAssertEqual(expectedBody.prefix(7), Data([0x4e, 0x55, 0x58, 0x43, 0x09, 0x05, 0x00]))
+        // Ensure the edge's disk write containing the pending call arrival has landed.
+        let kept = NuxDisk.Kept(person: her, experience: "exp_booking", plan: String(repeating: "ab", count: 32))
+        let disk = NuxDisk(directory: directory.appendingPathComponent("disk", isDirectory: true))
+        try await waitFor("disk holds the pending call arrival before kill") {
+            guard let saved = disk.read(kept) else { return false }
+            let probe = try? NuxieMachineSession(compiling: Self.bookingPlan)
+            guard let probe else { return false }
+            try? probe.restore(saved)
+            return ((try? probe.callAsks().count) ?? 0) == 1
+        }
+
+        // Simulate app kill while the initial call_arrival is still unanswered.
+        presenter.end()
+        firstDevice.recordOver(of: presenter)
+        firstDevice.end()
+        await firstServer.releaseCallArrival(at: 0, with: .later("killed"))
+        _ = edge
+
+        // First relaunch (no open record): launch walk posts the persisted
+        // call_arrival; server answers Wait, so it stays persisted across a
+        // second kill.
+        let secondServer = FakeServer()
+        await secondServer.answerCallArrivals(with: .answer(Vectors.askedWaits))
+        let secondDevice = try NuxDevice(
+            kept: kept,
+            viewsSHA256: String(repeating: "cd", count: 32),
+            openSession: { try NuxieMachineSession(compiling: Self.bookingPlan) },
+            transport: secondServer,
+            disk: disk,
+            tracks: nil,
+            refusal: NuxRefusal(),
+            askWait: NuxHost.launchAskWait,
+            appHere: { true },
+            worldNow: { (online: true, clear: true) }
+        )
+        secondDevice.launch()
+        try await waitFor("relaunch after kill reposts the persisted call_arrival") {
+            await secondServer.heard.contains { $0.kind == .callArrival }
+        }
+        await secondDevice.waitForCallsWalk()
+        let secondArrivals = await secondServer.heard.filter { $0.kind == .callArrival }
+        XCTAssertEqual(secondArrivals.count, 1)
+        XCTAssertEqual(secondArrivals.first?.body, expectedBody,
+                       "restored call_arrival bytes must match the pre-kill arrival")
+        let secondKinds = await secondServer.kinds
+        XCTAssertFalse(secondKinds.contains(.askAboutCall),
+                       "must post call_arrival before ask_about_call after relaunch")
+        secondDevice.end()
+
+        // Second relaunch: still persisted on disk after Wait; server answers
+        // Reply, settling and clearing the persisted call from disk.
+        let thirdServer = FakeServer()
+        await thirdServer.answerCallArrivals(with: .answer(Vectors.askedBookingReply(id: "bk_after_kill")))
+        let thirdDevice = try NuxDevice(
+            kept: kept,
+            viewsSHA256: String(repeating: "cd", count: 32),
+            openSession: { try NuxieMachineSession(compiling: Self.bookingPlan) },
+            transport: thirdServer,
+            disk: disk,
+            tracks: nil,
+            refusal: NuxRefusal(),
+            askWait: NuxHost.launchAskWait,
+            appHere: { true },
+            worldNow: { (online: true, clear: true) }
+        )
+        defer { thirdDevice.end() }
+        thirdDevice.launch()
+        try await waitFor("second relaunch posts the persisted call_arrival and settles it") {
+            await thirdServer.heard.contains { $0.kind == .callArrival }
+        }
+        await thirdDevice.waitForCallsWalk()
+        let thirdArrivals = await thirdServer.heard.filter { $0.kind == .callArrival }
+        XCTAssertEqual(thirdArrivals.count, 1)
+        XCTAssertEqual(thirdArrivals.first?.body, expectedBody)
+
+        // Verify disk no longer holds the settled call.
+        try await waitFor("settled call clears from disk") {
+            guard let saved = disk.read(kept) else { return false }
+            let probe = try? NuxieMachineSession(compiling: Self.bookingPlan)
+            guard let probe else { return false }
+            try? probe.restore(saved)
+            return ((try? probe.callAsks()) ?? nil) == []
+        }
+        XCTAssertEqual(thirdDevice.trackedCallAttemptsCount, 0)
     }
 
     /// Start a `NuxDevice`, presenter, and edge over the compiled server-call
