@@ -39,9 +39,20 @@ package final class ExperienceVideoDecoderPool {
     private var nextID: UInt64 = 0
     private var entries: [Key: Entry] = [:]
     private var claims: [Key: UInt64] = [:]
+    private var capacityListeners: [UUID: @MainActor () -> Void] = [:]
 
     package init(budget: @escaping () -> NuxieNativeVideoDecoderBudget) {
         self.budget = budget
+    }
+
+    /// Registers a callback invoked when another owner releases decoder
+    /// capacity. Automatically removed when `remove(owner:)` is called.
+    package func setCapacityListener(owner: UUID, listener: (@MainActor () -> Void)?) {
+        if let listener {
+            capacityListeners[owner] = listener
+        } else {
+            capacityListeners.removeValue(forKey: owner)
+        }
     }
 
     /// Replaces one owner's demand and reserves admissions against *all* live
@@ -91,18 +102,42 @@ package final class ExperienceVideoDecoderPool {
 
     /// Call only after the actual decoder has relinquished its media resources.
     package func release(owner: UUID, componentID: Int) {
-        claims.removeValue(forKey: Key(owner: owner, componentID: componentID))
+        if claims.removeValue(forKey: Key(owner: owner, componentID: componentID)) != nil {
+            notifyCapacityFreed(excluding: owner)
+        }
     }
 
     /// Call only after every decoder belonging to the owner is disposed.
     package func remove(owner: UUID) {
+        capacityListeners.removeValue(forKey: owner)
         entries = entries.filter { $0.key.owner != owner }
+        let before = claims.count
         claims = claims.filter { $0.key.owner != owner }
+        if claims.count < before {
+            notifyCapacityFreed(excluding: owner)
+        }
     }
 
     /// Number of active reservations held for `owner`, for tests.
     package func claimCount(for owner: UUID) -> Int {
         claims.keys.filter { $0.owner == owner }.count
+    }
+
+    /// Total active reservations across all owners, for tests.
+    package var totalClaimCount: Int {
+        claims.count
+    }
+
+    /// Number of registered capacity listeners, for tests.
+    package var capacityListenerCount: Int {
+        capacityListeners.count
+    }
+
+    private func notifyCapacityFreed(excluding owner: UUID) {
+        let listeners = capacityListeners.compactMap { $0.key == owner ? nil : $0.value }
+        for listener in listeners {
+            listener()
+        }
     }
 }
 #endif

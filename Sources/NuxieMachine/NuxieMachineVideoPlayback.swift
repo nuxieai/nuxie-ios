@@ -1,5 +1,6 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import AVFoundation
+import CoreImage
 import CoreVideo
 import Foundation
 import NuxieRuntime
@@ -33,6 +34,9 @@ package struct NuxieMachineVideoStats: Equatable, Sendable {
     package let failedAssetIDs: Set<UInt32>
     package let suspensionReasons: Set<UInt32>
     package let observerCount: Int
+    package let resourceBlockedCount: Int
+    package let lastPresentedPixelSize: CGSize?
+    package let lastFailureReason: String?
 
     package static let empty = NuxieMachineVideoStats(
         activeDecoderCount: 0,
@@ -41,7 +45,10 @@ package struct NuxieMachineVideoStats: Equatable, Sendable {
         deliveredFrames: 0,
         failedAssetIDs: [],
         suspensionReasons: [],
-        observerCount: 0
+        observerCount: 0,
+        resourceBlockedCount: 0,
+        lastPresentedPixelSize: nil,
+        lastFailureReason: nil
     )
 }
 
@@ -50,11 +57,95 @@ package struct NuxieMachineVideoStats: Equatable, Sendable {
 ///
 /// Reuses the shared process-wide `ExperienceVideoDecoderPool`,
 /// `ExperienceVideoDecodeCost`, and `ExperienceVideoAudioSession` from
-/// `NuxieRuntime`. All temporary disk files created for `AVURLAsset` are
-/// deterministically deleted when an occurrence disappears, fails, or the
+/// `NuxieRuntime`. All temporary disk files created for `AVURLAsset`, pool
+/// reservations, capacity listeners, and audio-session claims are
+/// deterministically released when an occurrence disappears, fails, or the
 /// host closes or deallocates.
 @MainActor
-final class NuxieMachineVideoPlayback {
+package final class NuxieMachineVideoPlayback {
+    /// Applies a non-identity video track `preferredTransform` to decoded
+    /// `CVPixelBuffer`s before Metal presentation, using a reused IOSurface +
+    /// Metal-compatible `CVPixelBufferPool` and pass-through `CIContext`.
+    @MainActor
+    private final class PixelBufferOrientator {
+        private static let sharedContext = CIContext(options: [
+            .workingColorSpace: NSNull(),
+            .outputColorSpace: NSNull(),
+        ])
+
+        private let preferredTransform: CGAffineTransform
+        private var pool: CVPixelBufferPool?
+        private var poolSize: (width: Int, height: Int) = (0, 0)
+
+        init(preferredTransform: CGAffineTransform) {
+            self.preferredTransform = preferredTransform
+        }
+
+        func orient(_ buffer: CVPixelBuffer) -> CVPixelBuffer? {
+            let srcWidth = CVPixelBufferGetWidth(buffer)
+            let srcHeight = CVPixelBufferGetHeight(buffer)
+            guard srcWidth > 0, srcHeight > 0 else { return nil }
+
+            let transformedRect = CGRect(x: 0, y: 0, width: srcWidth, height: srcHeight)
+                .applying(preferredTransform)
+            let dstWidth = Int(abs(transformedRect.width).rounded())
+            let dstHeight = Int(abs(transformedRect.height).rounded())
+            guard (1...8192).contains(dstWidth),
+                  (1...8192).contains(dstHeight),
+                  dstWidth * dstHeight <= 16_777_216 else {
+                return nil
+            }
+
+            if pool == nil || poolSize.width != dstWidth || poolSize.height != dstHeight {
+                var newPool: CVPixelBufferPool?
+                let attributes: [String: Any] = [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                    kCVPixelBufferWidthKey as String: dstWidth,
+                    kCVPixelBufferHeightKey as String: dstHeight,
+                    kCVPixelBufferIOSurfacePropertiesKey as String: [String: Bool](),
+                    kCVPixelBufferMetalCompatibilityKey as String: true,
+                ]
+                let status = CVPixelBufferPoolCreate(
+                    kCFAllocatorDefault,
+                    nil,
+                    attributes as CFDictionary,
+                    &newPool
+                )
+                guard status == kCVReturnSuccess, let createdPool = newPool else {
+                    return nil
+                }
+                pool = createdPool
+                poolSize = (dstWidth, dstHeight)
+            }
+            guard let pool else { return nil }
+
+            var destination: CVPixelBuffer?
+            let allocStatus = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &destination)
+            guard allocStatus == kCVReturnSuccess, let outBuffer = destination else {
+                return nil
+            }
+
+            // Convert top-left-origin `preferredTransform` (CoreVideo/AVFoundation)
+            // into bottom-left-origin `CIImage` coordinates via Y-flip conjugation:
+            // T_ci = F_in ∘ T_topLeft ∘ F_out.
+            let topLeftNormalized = preferredTransform.concatenating(
+                CGAffineTransform(translationX: -transformedRect.origin.x, y: -transformedRect.origin.y)
+            )
+            let flipIn = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: CGFloat(srcHeight))
+            let flipOut = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: CGFloat(dstHeight))
+            let ciTransform = flipIn.concatenating(topLeftNormalized).concatenating(flipOut)
+
+            let image = CIImage(cvPixelBuffer: buffer).transformed(by: ciTransform)
+            Self.sharedContext.render(
+                image,
+                to: outBuffer,
+                bounds: CGRect(x: 0, y: 0, width: dstWidth, height: dstHeight),
+                colorSpace: nil
+            )
+            return outBuffer
+        }
+    }
+
     @MainActor
     private final class Decoder {
         let componentID: Int
@@ -64,6 +155,7 @@ final class NuxieMachineVideoPlayback {
         let player: AVPlayer
         let output: AVPlayerItemVideoOutput
         let duration: Double
+        var orientator: PixelBufferOrientator?
         var generation: UInt64
         var requestedRate: Float = 1
         var ready = false
@@ -76,12 +168,13 @@ final class NuxieMachineVideoPlayback {
         var disposed = false
 
         init(componentID: Int, assetID: UInt32, generation: UInt64, audioPolicy: UInt32,
-             asset: AVURLAsset, duration: Double) {
+             asset: AVURLAsset, preferredTransform: CGAffineTransform?, duration: Double) {
             self.componentID = componentID
             self.assetID = assetID
             self.audioPolicy = audioPolicy
             self.generation = generation
             self.duration = duration
+            self.orientator = preferredTransform.map(PixelBufferOrientator.init(preferredTransform:))
             output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
                 kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
                 kCVPixelBufferIOSurfacePropertiesKey as String: [String: Bool](),
@@ -152,13 +245,29 @@ final class NuxieMachineVideoPlayback {
     }
 
     /// Thread-safe resource tracker drained deterministically by `close()` and
-    /// `deinit`, ensuring zero leaked tasks, observers, or temp directories.
+    /// `deinit`, ensuring zero leaked tasks, observers, temp directories,
+    /// decoder pool reservations, capacity listeners, or audio-session claims.
     private final class CleanupBag: @unchecked Sendable {
         private let lock = NSLock()
+        private let decoderPool: ExperienceVideoDecoderPool
+        private let decoderOwner: UUID
+        private let audioSessionUpdater: @MainActor @Sendable (UUID, UInt32, Bool) throws -> Void
         private var closed = false
+        private var poolRemoved = false
         private var tempFiles: [ObjectIdentifier: TempMediaFile] = [:]
-        private var tasks: [UInt32: Task<Void, Never>] = [:]
+        private var tasks: [UInt32: (token: UInt64, task: Task<Void, Never>)] = [:]
         private var observers: [NSObjectProtocol] = []
+        private var audioEntries: [UUID: UInt32] = [:]
+
+        init(
+            decoderPool: ExperienceVideoDecoderPool,
+            decoderOwner: UUID,
+            audioSessionUpdater: @escaping @MainActor @Sendable (UUID, UInt32, Bool) throws -> Void
+        ) {
+            self.decoderPool = decoderPool
+            self.decoderOwner = decoderOwner
+            self.audioSessionUpdater = audioSessionUpdater
+        }
 
         func register(_ file: TempMediaFile) -> Bool {
             let accepted = lock.withLock { () -> Bool in
@@ -176,23 +285,31 @@ final class NuxieMachineVideoPlayback {
             }
         }
 
-        func setTask(_ task: Task<Void, Never>?, for assetID: UInt32) {
+        func setTask(_ task: Task<Void, Never>, token: UInt64, for assetID: UInt32) {
             let (old, rejected) = lock.withLock { () -> (Task<Void, Never>?, Task<Void, Never>?) in
                 if closed {
                     return (nil, task)
                 }
-                let previous = tasks.removeValue(forKey: assetID)
-                if let task { tasks[assetID] = task }
+                let previous = tasks.removeValue(forKey: assetID)?.task
+                tasks[assetID] = (token: token, task: task)
                 return (previous, nil)
             }
             old?.cancel()
             rejected?.cancel()
         }
 
-        /// Removes a completed task without cancelling it.
-        func finishTask(for assetID: UInt32) {
+        func cancelTask(for assetID: UInt32) {
+            let old = lock.withLock { tasks.removeValue(forKey: assetID)?.task }
+            old?.cancel()
+        }
+
+        /// Removes a completed task without cancelling it, only if its token
+        /// still matches the active task for `assetID`.
+        func finishTask(for assetID: UInt32, token: UInt64) {
             lock.withLock {
-                _ = tasks.removeValue(forKey: assetID)
+                if tasks[assetID]?.token == token {
+                    _ = tasks.removeValue(forKey: assetID)
+                }
             }
         }
 
@@ -207,6 +324,19 @@ final class NuxieMachineVideoPlayback {
             }
         }
 
+        func trackAudio(id: UUID, policy: UInt32) {
+            lock.withLock {
+                guard !closed else { return }
+                audioEntries[id] = policy
+            }
+        }
+
+        func untrackAudio(id: UUID) {
+            lock.withLock {
+                _ = audioEntries.removeValue(forKey: id)
+            }
+        }
+
         var activeTempFileURLs: [URL] {
             lock.withLock {
                 tempFiles.values.filter(\.isActive).map(\.url).sorted { $0.path < $1.path }
@@ -218,20 +348,46 @@ final class NuxieMachineVideoPlayback {
         }
 
         func drain() {
-            let (filesToClean, tasksToCancel, observersToRemove) = lock.withLock {
-                () -> ([TempMediaFile], [Task<Void, Never>], [NSObjectProtocol]) in
+            let (filesToClean, tasksToCancel, observersToRemove, audioToRelease, shouldRemovePool) = lock.withLock {
+                () -> ([TempMediaFile], [Task<Void, Never>], [NSObjectProtocol], [(UUID, UInt32)], Bool) in
                 closed = true
                 let files = Array(tempFiles.values)
-                let running = Array(tasks.values)
+                let running = tasks.values.map(\.task)
                 let tokens = observers
+                let audio = audioEntries.map { ($0.key, $0.value) }
+                let removePool = !poolRemoved
+                poolRemoved = true
                 tempFiles.removeAll()
                 tasks.removeAll()
                 observers.removeAll()
-                return (files, running, tokens)
+                audioEntries.removeAll()
+                return (files, running, tokens, audio, removePool)
             }
             for task in tasksToCancel { task.cancel() }
             for observer in observersToRemove { NotificationCenter.default.removeObserver(observer) }
             for file in filesToClean { file.cleanup() }
+            if shouldRemovePool || !audioToRelease.isEmpty {
+                let pool = decoderPool
+                let owner = decoderOwner
+                let updater = audioSessionUpdater
+                let releaseSharedResources: @MainActor () -> Void = {
+                    if shouldRemovePool {
+                        pool.remove(owner: owner)
+                    }
+                    for (audioID, policy) in audioToRelease {
+                        try? updater(audioID, policy, false)
+                    }
+                }
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated {
+                        releaseSharedResources()
+                    }
+                } else {
+                    Task { @MainActor in
+                        releaseSharedResources()
+                    }
+                }
+            }
         }
 
         deinit {
@@ -242,30 +398,42 @@ final class NuxieMachineVideoPlayback {
     private final class PreparedMedia: @unchecked Sendable {
         let file: TempMediaFile
         let asset: AVURLAsset
+        let preferredTransform: CGAffineTransform?
         let duration: Double
         let decodeCost: UInt64
 
-        init(file: TempMediaFile, asset: AVURLAsset, duration: Double, decodeCost: UInt64) {
+        init(file: TempMediaFile, asset: AVURLAsset, preferredTransform: CGAffineTransform?,
+             duration: Double, decodeCost: UInt64) {
             self.file = file
             self.asset = asset
+            self.preferredTransform = preferredTransform
             self.duration = duration
             self.decodeCost = decodeCost
         }
     }
 
+    private struct PendingPrepare {
+        let token: UInt64
+        let task: Task<Void, Never>
+    }
+
     private let runtime: NuxieNativeRuntime
-    private let decoderOwner = UUID()
+    package let decoderOwner = UUID()
     private let decoderPool: ExperienceVideoDecoderPool
+    private let audioSessionUpdater: @MainActor @Sendable (UUID, UInt32, Bool) throws -> Void
+    private let prepareHook: (@Sendable (UInt32) async -> Void)?
     private let onNeedsFrame: @Sendable () -> Void
-    private let cleanupBag = CleanupBag()
+    private let cleanupBag: CleanupBag
 
     private var viewport: CGRect
     private var visibleOccurrences: Set<Int> = []
     private var liveAssetIDs: Set<UInt32> = []
+    private var assetIDByComponentID: [Int: UInt32] = [:]
     private var sourcesByAssetID: [UInt32: NuxieMachineVideoSource] = [:]
     private var assetIDByPath: [String: UInt32] = [:]
     private var preparedMedia: [UInt32: PreparedMedia] = [:]
-    private var prepareTasks: [UInt32: Task<Void, Never>] = [:]
+    private var prepareTasks: [UInt32: PendingPrepare] = [:]
+    private var nextPrepareToken: UInt64 = 0
     private var failedAssets: Set<UInt32> = []
     private var reportedFailures: Set<Int> = []
     private var resourceBlocked: Set<Int> = []
@@ -275,27 +443,44 @@ final class NuxieMachineVideoPlayback {
     private var epoch: UInt64 = 0
     private var closed = false
     private(set) var deliveredFrames: UInt64 = 0
+    private var lastPresentedPixelSize: CGSize?
+    private var lastFailureReason: String?
 
-    init(
+    package init(
         runtime: NuxieNativeRuntime,
         sources: [NuxieMachineVideoSource],
         viewport: CGRect,
         decoderPool: ExperienceVideoDecoderPool = .shared,
+        audioSessionUpdater: @escaping @MainActor @Sendable (UUID, UInt32, Bool) throws -> Void = {
+            try ExperienceVideoAudioSession.update(id: $0, policy: $1, audible: $2)
+        },
+        prepareHook: (@Sendable (UInt32) async -> Void)? = nil,
         onNeedsFrame: @escaping @Sendable () -> Void
     ) {
         self.runtime = runtime
         self.viewport = viewport
         self.decoderPool = decoderPool
+        self.audioSessionUpdater = audioSessionUpdater
+        self.prepareHook = prepareHook
         self.onNeedsFrame = onNeedsFrame
+        self.cleanupBag = CleanupBag(
+            decoderPool: decoderPool,
+            decoderOwner: decoderOwner,
+            audioSessionUpdater: audioSessionUpdater
+        )
         for source in sources {
             sourcesByAssetID[source.assetID] = source
             assetIDByPath[source.path] = source.assetID
+        }
+        decoderPool.setCapacityListener(owner: decoderOwner) { [weak self] in
+            guard let self, !self.closed, self.suspensionReasons.isEmpty, !self.resourceBlocked.isEmpty else { return }
+            self.onNeedsFrame()
         }
         observeLifecycle()
     }
 
     /// Snapshot of current decoder, temp-file, task, and suspension state.
-    var stats: NuxieMachineVideoStats {
+    package var stats: NuxieMachineVideoStats {
         NuxieMachineVideoStats(
             activeDecoderCount: decoders.filter { !$0.disposed }.count,
             activeTempFileURLs: cleanupBag.activeTempFileURLs,
@@ -303,12 +488,15 @@ final class NuxieMachineVideoPlayback {
             deliveredFrames: deliveredFrames,
             failedAssetIDs: failedAssets,
             suspensionReasons: suspensionReasons,
-            observerCount: cleanupBag.observerCount
+            observerCount: cleanupBag.observerCount,
+            resourceBlockedCount: resourceBlocked.count,
+            lastPresentedPixelSize: lastPresentedPixelSize,
+            lastFailureReason: lastFailureReason
         )
     }
 
     /// Updates a video source once the edge's byte source answers for `path`.
-    func updateSource(path: String, bytes: Data?, failed: Bool) {
+    package func updateSource(path: String, bytes: Data?, failed: Bool) {
         guard !closed, let assetID = assetIDByPath[path], var source = sourcesByAssetID[assetID] else { return }
         let changed = (source.bytes == nil && bytes != nil) || (source.fetchFailed != failed)
         source.bytes = bytes ?? source.bytes
@@ -319,6 +507,9 @@ final class NuxieMachineVideoPlayback {
             cleanupAsset(assetID)
         } else if bytes != nil {
             failedAssets.remove(assetID)
+            for (componentID, mappedAssetID) in assetIDByComponentID where mappedAssetID == assetID {
+                reportedFailures.remove(componentID)
+            }
         }
         if changed, suspensionReasons.isEmpty {
             onNeedsFrame()
@@ -333,7 +524,7 @@ final class NuxieMachineVideoPlayback {
     /// Reconciles live `Video` occurrences, steps each decoder, reports clocks,
     /// and presents newly decoded pixel buffers before the frame renders.
     /// Returns `true` only while at least one video needs another frame tick.
-    func tick() async -> Bool {
+    package func tick() async -> Bool {
         guard !closed else { return false }
         let tickEpoch = epoch
         do {
@@ -382,6 +573,11 @@ final class NuxieMachineVideoPlayback {
             guard !closed, epoch == tickEpoch else { return false }
 
             if observation == 6 {
+                if let err = item?.error {
+                    lastFailureReason = "playerItem: \(err)"
+                } else if decoder.failed {
+                    lastFailureReason = "decoder.failed"
+                }
                 await apply(actions, to: decoder)
                 if !decoder.disposed { dispose(decoder) }
                 failedAssets.insert(decoder.assetID)
@@ -417,27 +613,42 @@ final class NuxieMachineVideoPlayback {
                     : decoder.output.itemTime(forHostTime: CACurrentMediaTime())
                 if decoder.frameRequestedAfterSeek || decoder.output.hasNewPixelBuffer(forItemTime: time) {
                     var displayTime = CMTime.invalid
-                    if let buffer = decoder.output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: &displayTime) {
+                    if let rawBuffer = decoder.output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: &displayTime) {
                         let generation = decoder.generation
                         decoder.frameRequestedAfterSeek = false
-                        let width = CVPixelBufferGetWidth(buffer)
-                        let height = CVPixelBufferGetHeight(buffer)
-                        if width > 0, height > 0, width <= 8192, height <= 8192, width * height <= 16_777_216 {
-                            let presentationSeconds = displayTime.seconds.isFinite ? displayTime.seconds : (clock.isFinite ? clock : 0)
-                            do {
-                                try await runtime.videoPresent(
-                                    componentID: decoder.componentID,
-                                    generation: generation,
-                                    seconds: presentationSeconds,
-                                    pixelBuffer: NuxieNativeVideoPixelBuffer(buffer)
-                                )
-                                decoder.lastPresentedTime = presentationSeconds
-                                deliveredFrames += 1
-                            } catch {
-                                // Stale generation or removed occurrence; do not crash.
+                        let orientedBuffer: CVPixelBuffer? = if let orientator = decoder.orientator {
+                            orientator.orient(rawBuffer)
+                        } else {
+                            rawBuffer
+                        }
+                        if let buffer = orientedBuffer {
+                            let width = CVPixelBufferGetWidth(buffer)
+                            let height = CVPixelBufferGetHeight(buffer)
+                            if width > 0, height > 0, width <= 8192, height <= 8192, width * height <= 16_777_216 {
+                                let presentationSeconds = displayTime.seconds.isFinite ? displayTime.seconds : (clock.isFinite ? clock : 0)
+                                do {
+                                    try await runtime.videoPresent(
+                                        componentID: decoder.componentID,
+                                        generation: generation,
+                                        seconds: presentationSeconds,
+                                        pixelBuffer: NuxieNativeVideoPixelBuffer(buffer)
+                                    )
+                                    decoder.lastPresentedTime = presentationSeconds
+                                    lastPresentedPixelSize = CGSize(width: width, height: height)
+                                    deliveredFrames += 1
+                                } catch {
+                                    // Stale generation or removed occurrence; do not crash.
+                                }
+                            } else {
+                                decoder.failed = true
+                                dispose(decoder)
+                                failedAssets.insert(decoder.assetID)
+                                cleanupAssetIfUnused(decoder.assetID)
+                                continue
                             }
                         } else {
                             decoder.failed = true
+                            lastFailureReason = "orientPixelBuffer returned nil"
                             dispose(decoder)
                             failedAssets.insert(decoder.assetID)
                             cleanupAssetIfUnused(decoder.assetID)
@@ -468,14 +679,14 @@ final class NuxieMachineVideoPlayback {
     /// Suspends or resumes playback for a given reason (1 = covered/occluded,
     /// 2 = backgrounded, 4 = audio interruption). Resuming one reason never
     /// clears other active reasons.
-    func setSuspended(reason: UInt32, enabled: Bool) async {
+    package func setSuspended(reason: UInt32, enabled: Bool) async {
         guard !closed else { return }
         let changed = enabled ? suspensionReasons.insert(reason).inserted : suspensionReasons.remove(reason) != nil
         guard changed else { return }
         if enabled {
             for decoder in decoders where !decoder.disposed {
                 decoder.player.pause()
-                try? ExperienceVideoAudioSession.update(id: decoder.audioID, policy: decoder.audioPolicy, audible: false)
+                try? updateAudioSession(for: decoder, audible: false)
             }
         }
         let capturedEpoch = epoch
@@ -521,9 +732,10 @@ final class NuxieMachineVideoPlayback {
     }
 
     /// Deterministically releases every decoder, cancels in-flight asset loads,
-    /// removes notification observers, releases decoder pool reservations, and
-    /// deletes all temporary files on disk.
-    func close() {
+    /// removes notification observers, releases decoder pool reservations and
+    /// capacity listeners, releases audio-session claims, and deletes all
+    /// temporary files on disk.
+    package func close() {
         guard !closed else { return }
         closed = true
         epoch &+= 1
@@ -532,10 +744,10 @@ final class NuxieMachineVideoPlayback {
             dispose(decoder)
         }
         decoders.removeAll()
-        decoderPool.remove(owner: decoderOwner)
         preparedMedia.removeAll()
         sourcesByAssetID.removeAll()
         assetIDByPath.removeAll()
+        assetIDByComponentID.removeAll()
         failedAssets.removeAll()
         reportedFailures.removeAll()
         resourceBlocked.removeAll()
@@ -568,9 +780,15 @@ final class NuxieMachineVideoPlayback {
         guard !closed, epoch == capturedEpoch else { return }
 
         let liveComponentIDs = Set(occurrences.map(\.componentID))
+        assetIDByComponentID = Dictionary(uniqueKeysWithValues: occurrences.map { ($0.componentID, $0.assetID) })
         let activeVisibleAssets = Set(
             occurrences
-                .filter { visibleOccurrences.contains($0.componentID) && $0.state != 7 && $0.state != 8 }
+                .filter {
+                    visibleOccurrences.contains($0.componentID)
+                        && $0.state != 7
+                        && $0.state != 8
+                        && !failedAssets.contains($0.assetID)
+                }
                 .map(\.assetID)
         )
         liveAssetIDs = activeVisibleAssets
@@ -585,8 +803,8 @@ final class NuxieMachineVideoPlayback {
 
         // Cancel async loads and delete temp files for assets with no live visible occurrence.
         for assetID in Array(prepareTasks.keys) where !activeVisibleAssets.contains(assetID) {
-            prepareTasks.removeValue(forKey: assetID)?.cancel()
-            cleanupBag.setTask(nil, for: assetID)
+            prepareTasks.removeValue(forKey: assetID)?.task.cancel()
+            cleanupBag.cancelTask(for: assetID)
         }
         for assetID in Array(preparedMedia.keys) where !activeVisibleAssets.contains(assetID) {
             cleanupAsset(assetID)
@@ -604,17 +822,19 @@ final class NuxieMachineVideoPlayback {
             if preparedMedia[occurrence.assetID] != nil {
                 continue
             }
-            if failedAssets.contains(occurrence.assetID) {
-                await reportFailureOnce(for: occurrence)
-                continue
-            }
             guard let source = source(for: occurrence) else {
                 failedAssets.insert(occurrence.assetID)
                 await reportFailureOnce(for: occurrence)
                 continue
             }
             if source.fetchFailed {
+                // Keep retryable fetch failures out of terminal runtime state 7
+                // (`PlaybackState::Failed`) so `refreshAssets()` / `updateSource`
+                // with valid bytes can still recover and play cleanly.
                 failedAssets.insert(occurrence.assetID)
+                continue
+            }
+            if failedAssets.contains(occurrence.assetID) {
                 await reportFailureOnce(for: occurrence)
                 continue
             }
@@ -636,13 +856,24 @@ final class NuxieMachineVideoPlayback {
         }
 
         guard !closed, epoch == capturedEpoch else { return }
-        occurrences = try await admit(occurrences)
-        guard !closed, epoch == capturedEpoch else { return }
+        let admission = try await admit(occurrences)
+        guard !closed, epoch == capturedEpoch else {
+            for componentID in admission.admitted
+            where !decoders.contains(where: { $0.componentID == componentID && !$0.disposed }) {
+                decoderPool.release(owner: decoderOwner, componentID: componentID)
+            }
+            return
+        }
+        occurrences = admission.occurrences
+        let admittedIDs = admission.admitted
+        let liveAfterAdmit = Set(occurrences.map(\.componentID))
 
-        // Open AVPlayer decoders for newly admitted occurrences.
+        // Open AVPlayer decoders ONLY for occurrences explicitly admitted by `decoderPool`.
         for occurrence in occurrences {
-            guard !closed, epoch == capturedEpoch else { return }
-            guard !resourceBlocked.contains(occurrence.componentID),
+            guard !closed, epoch == capturedEpoch else { break }
+            guard admittedIDs.contains(occurrence.componentID),
+                  !resourceBlocked.contains(occurrence.componentID),
+                  suspensionReasons.isEmpty,
                   occurrence.state != 7, occurrence.state != 8,
                   !decoders.contains(where: { $0.componentID == occurrence.componentID && !$0.disposed }),
                   let media = preparedMedia[occurrence.assetID] else { continue }
@@ -653,6 +884,7 @@ final class NuxieMachineVideoPlayback {
                 generation: occurrence.generation,
                 audioPolicy: occurrence.audioPolicy,
                 asset: media.asset,
+                preferredTransform: media.preferredTransform,
                 duration: media.duration
             )
             // Publish ownership before any await so close() or reentrant ticks see it.
@@ -664,12 +896,22 @@ final class NuxieMachineVideoPlayback {
                     value: suspensionReasons.contains(reason) ? 1 : 0,
                     reason: reason
                 )
-                guard !closed, epoch == capturedEpoch else { return }
+                guard !closed, epoch == capturedEpoch else { break }
+            }
+        }
+
+        // Release any pool admission that did not end up owning a live decoder
+        // (e.g., occurrence vanished, suspended, or closed across an await).
+        for componentID in admittedIDs {
+            let ownsDecoder = decoders.contains { $0.componentID == componentID && !$0.disposed }
+            if !ownsDecoder || !liveAfterAdmit.contains(componentID) {
+                decoderPool.release(owner: decoderOwner, componentID: componentID)
             }
         }
     }
 
-    private func admit(_ occurrences: [NuxieNativeVideoOccurrence]) async throws -> [NuxieNativeVideoOccurrence] {
+    private func admit(_ occurrences: [NuxieNativeVideoOccurrence]) async throws
+        -> (occurrences: [NuxieNativeVideoOccurrence], admitted: Set<Int>) {
         let capturedEpoch = epoch
         for video in occurrences where video.state != 7 && video.state != 8 {
             let actions = (try? await runtime.videoStep(
@@ -677,15 +919,15 @@ final class NuxieMachineVideoPlayback {
                 observation: 0,
                 generation: video.generation
             )) ?? []
-            guard !closed, epoch == capturedEpoch else { return [] }
+            guard !closed, epoch == capturedEpoch else { return ([], []) }
             if let decoder = decoders.first(where: { $0.componentID == video.componentID && !$0.disposed }) {
                 await apply(actions, to: decoder)
             }
         }
         let current = try await runtime.videos()
-        guard !closed, epoch == capturedEpoch else { return [] }
+        guard !closed, epoch == capturedEpoch else { return ([], []) }
         visibleOccurrences = try await runtime.visibleVideoIDs(current.map(\.componentID), viewport: viewport)
-        guard !closed, epoch == capturedEpoch else { return [] }
+        guard !closed, epoch == capturedEpoch else { return ([], []) }
 
         let demands: [Int: ExperienceVideoDecoderPool.Request] = Dictionary(uniqueKeysWithValues: current.map { video in
             let cost = preparedMedia[video.assetID]?.decodeCost ?? 0
@@ -720,7 +962,7 @@ final class NuxieMachineVideoPlayback {
                 decoderPool.release(owner: decoderOwner, componentID: video.componentID)
                 if resourceBlocked.insert(video.componentID).inserted {
                     _ = try? await runtime.reclaimVideoDecoder(componentID: video.componentID, blocked: true)
-                    guard !closed, epoch == capturedEpoch else { return [] }
+                    guard !closed, epoch == capturedEpoch else { return ([], admitted) }
                 }
             }
         }
@@ -728,19 +970,25 @@ final class NuxieMachineVideoPlayback {
         for (index, video) in current.enumerated()
         where choices[index] == .platformManaged && resourceBlocked.contains(video.componentID) {
             _ = try? await runtime.reclaimVideoDecoder(componentID: video.componentID, blocked: false)
-            guard !closed, epoch == capturedEpoch else { return [] }
+            guard !closed, epoch == capturedEpoch else { return ([], admitted) }
             resourceBlocked.remove(video.componentID)
         }
 
-        return try await runtime.videos()
+        return (try await runtime.videos(), admitted)
     }
 
     // MARK: - Media Preparation
 
     private func startPrepare(assetID: UInt32, path: String, contentType: String, bytes: Data) {
         let capturedEpoch = epoch
+        nextPrepareToken &+= 1
+        let token = nextPrepareToken
         let bag = cleanupBag
+        let hook = prepareHook
         let task = Task<Void, Never>.detached(priority: .userInitiated) { [weak self] in
+            if let hook {
+                await hook(assetID)
+            }
             let result = await Self.prepareOnBackground(
                 bytes: bytes,
                 path: path,
@@ -753,9 +1001,12 @@ final class NuxieMachineVideoPlayback {
                     if case .success(let prepared) = result { prepared.file.cleanup() }
                     return
                 }
-                self.prepareTasks.removeValue(forKey: assetID)
-                self.cleanupBag.finishTask(for: assetID)
-                guard !self.closed, self.epoch == capturedEpoch, !cancelled else {
+                let isCurrent = self.prepareTasks[assetID]?.token == token
+                if isCurrent {
+                    self.prepareTasks.removeValue(forKey: assetID)
+                    self.cleanupBag.finishTask(for: assetID, token: token)
+                }
+                guard isCurrent, !self.closed, self.epoch == capturedEpoch, !cancelled else {
                     if case .success(let prepared) = result {
                         prepared.file.cleanup()
                         self.cleanupBag.unregister(prepared.file)
@@ -775,6 +1026,7 @@ final class NuxieMachineVideoPlayback {
                     }
                 case .failure(let error):
                     if error is CancellationError { return }
+                    self.lastFailureReason = "prepare: \(error)"
                     self.failedAssets.insert(assetID)
                     if self.suspensionReasons.isEmpty {
                         self.onNeedsFrame()
@@ -782,8 +1034,8 @@ final class NuxieMachineVideoPlayback {
                 }
             }
         }
-        prepareTasks[assetID] = task
-        cleanupBag.setTask(task, for: assetID)
+        prepareTasks[assetID] = PendingPrepare(token: token, task: task)
+        cleanupBag.setTask(task, token: token, for: assetID)
     }
 
     private nonisolated static func prepareOnBackground(
@@ -804,13 +1056,16 @@ final class NuxieMachineVideoPlayback {
                 let asset = AVURLAsset(url: file.url)
                 let playable = try await asset.load(.isPlayable)
                 try Task.checkCancellation()
-                let duration = try await asset.load(.duration).seconds
+                let cmDuration = try await asset.load(.duration)
+                let duration = cmDuration.seconds
                 try Task.checkCancellation()
                 let tracks = try await asset.loadTracks(withMediaType: .video)
                 try Task.checkCancellation()
                 guard playable, duration.isFinite, duration > 0, let track = tracks.first else {
                     throw NuxieNativeRuntimeError.invalidNativeValue("video is not playable on this device")
                 }
+                let preferredTransform = try await readNonIdentityTransform(for: track)
+                try Task.checkCancellation()
                 let decodeCost: UInt64
                 if let exact = try? await ExperienceVideoDecodeCost.read(url: file.url), exact > 0 {
                     decodeCost = exact
@@ -818,7 +1073,13 @@ final class NuxieMachineVideoPlayback {
                     decodeCost = try await fallbackDecodeCost(for: track)
                 }
                 try Task.checkCancellation()
-                return .success(PreparedMedia(file: file, asset: asset, duration: duration, decodeCost: decodeCost))
+                return .success(PreparedMedia(
+                    file: file,
+                    asset: asset,
+                    preferredTransform: preferredTransform,
+                    duration: duration,
+                    decodeCost: decodeCost
+                ))
             } catch {
                 file.cleanup()
                 bag.unregister(file)
@@ -827,6 +1088,28 @@ final class NuxieMachineVideoPlayback {
         } catch {
             return .failure(error)
         }
+    }
+
+    private nonisolated static func readNonIdentityTransform(for track: AVAssetTrack) async throws -> CGAffineTransform? {
+        let naturalSize = try await track.load(.naturalSize)
+        let preferredTransform = try await track.load(.preferredTransform)
+        guard !isEffectivelyIdentity(preferredTransform) else {
+            return nil
+        }
+        let transformedRect = CGRect(origin: .zero, size: naturalSize).applying(preferredTransform)
+        let renderWidth = Int(abs(transformedRect.width).rounded())
+        let renderHeight = Int(abs(transformedRect.height).rounded())
+        guard (1...8192).contains(renderWidth),
+              (1...8192).contains(renderHeight),
+              renderWidth * renderHeight <= 16_777_216 else {
+            throw NuxieNativeRuntimeError.invalidNativeValue("video dimensions exceed limits")
+        }
+        return preferredTransform
+    }
+
+    private nonisolated static func isEffectivelyIdentity(_ t: CGAffineTransform) -> Bool {
+        abs(t.a - 1) < 1e-4 && abs(t.b) < 1e-4 && abs(t.c) < 1e-4 && abs(t.d - 1) < 1e-4
+            && abs(t.tx) < 1e-3 && abs(t.ty) < 1e-3
     }
 
     private nonisolated static func fallbackDecodeCost(for track: AVAssetTrack) async throws -> UInt64 {
@@ -843,46 +1126,70 @@ final class NuxieMachineVideoPlayback {
 
     // MARK: - Actions & Cleanup
 
+    /// Test helper to apply a sequence of runtime video actions to a live decoder.
+    package func applyActionsForTesting(_ actions: [NuxieNativeVideoAction], componentID: Int) async {
+        guard let decoder = decoders.first(where: { $0.componentID == componentID && !$0.disposed }) else { return }
+        await apply(actions, to: decoder)
+    }
+
+    /// Test helper to inspect whether the live decoder's AVPlayer is currently playing.
+    package func decoderRateForTesting(componentID: Int) -> Float? {
+        decoders.first(where: { $0.componentID == componentID && !$0.disposed })?.player.rate
+    }
+
+    /// Test helper to inspect whether the live decoder is currently seeking.
+    package func decoderIsSeekingForTesting(componentID: Int) -> Bool? {
+        decoders.first(where: { $0.componentID == componentID && !$0.disposed })?.seeking
+    }
+
+    private func updateAudioSession(for decoder: Decoder, audible: Bool) throws {
+        if audible {
+            cleanupBag.trackAudio(id: decoder.audioID, policy: decoder.audioPolicy)
+            do {
+                try audioSessionUpdater(decoder.audioID, decoder.audioPolicy, true)
+            } catch {
+                cleanupBag.untrackAudio(id: decoder.audioID)
+                throw error
+            }
+        } else {
+            cleanupBag.untrackAudio(id: decoder.audioID)
+            try audioSessionUpdater(decoder.audioID, decoder.audioPolicy, false)
+        }
+    }
+
+    private func startOrResumePlayback(for decoder: Decoder) async {
+        guard !closed, !decoder.disposed else { return }
+        guard suspensionReasons.isEmpty else {
+            decoder.player.pause()
+            return
+        }
+        do {
+            try updateAudioSession(for: decoder, audible: decoder.player.volume > 0)
+            if !decoder.seeking {
+                decoder.player.playImmediately(atRate: decoder.requestedRate)
+            }
+        } catch {
+            decoder.player.pause()
+            try? updateAudioSession(for: decoder, audible: false)
+            _ = try? await runtime.videoStep(
+                componentID: decoder.componentID,
+                observation: 5,
+                generation: decoder.generation
+            )
+        }
+    }
+
     private func apply(_ actions: [NuxieNativeVideoAction], to decoder: Decoder) async {
         for action in actions {
             guard !closed, !decoder.disposed else { return }
             switch action.kind {
             case 0: // play
                 decoder.wantsPlay = true
-                guard suspensionReasons.isEmpty else {
-                    decoder.player.pause()
-                    continue
-                }
-                do {
-                    try ExperienceVideoAudioSession.update(
-                        id: decoder.audioID,
-                        policy: decoder.audioPolicy,
-                        audible: decoder.player.volume > 0
-                    )
-                    if !decoder.seeking {
-                        decoder.player.playImmediately(atRate: decoder.requestedRate)
-                    }
-                } catch {
-                    decoder.player.pause()
-                    try? ExperienceVideoAudioSession.update(
-                        id: decoder.audioID,
-                        policy: decoder.audioPolicy,
-                        audible: false
-                    )
-                    _ = try? await runtime.videoStep(
-                        componentID: decoder.componentID,
-                        observation: 5,
-                        generation: decoder.generation
-                    )
-                }
+                await startOrResumePlayback(for: decoder)
             case 1: // pause
                 decoder.wantsPlay = false
                 decoder.player.pause()
-                try? ExperienceVideoAudioSession.update(
-                    id: decoder.audioID,
-                    policy: decoder.audioPolicy,
-                    audible: false
-                )
+                try? updateAudioSession(for: decoder, audible: false)
             case 2: // seek
                 decoder.generation = action.generation
                 decoder.ended = false
@@ -904,8 +1211,12 @@ final class NuxieMachineVideoPlayback {
                         decoder.frameRequestedAfterSeek = finished
                         decoder.failed = !finished
                         if finished && decoder.wantsPlay && self.suspensionReasons.isEmpty {
-                            decoder.player.playImmediately(atRate: decoder.requestedRate)
+                            await self.startOrResumePlayback(for: decoder)
+                        } else if !finished {
+                            try? self.updateAudioSession(for: decoder, audible: false)
                         }
+                        guard !self.closed, self.epoch == seekEpoch,
+                              decoder.generation == generation, !decoder.disposed else { return }
                         if self.suspensionReasons.isEmpty {
                             self.onNeedsFrame()
                         }
@@ -918,11 +1229,18 @@ final class NuxieMachineVideoPlayback {
                 }
             case 4: // volume
                 decoder.player.volume = Float(action.value)
-                try? ExperienceVideoAudioSession.update(
-                    id: decoder.audioID,
-                    policy: decoder.audioPolicy,
-                    audible: decoder.player.volume > 0 && decoder.player.rate != 0
-                )
+                let audible = decoder.player.volume > 0 && decoder.player.rate != 0
+                do {
+                    try updateAudioSession(for: decoder, audible: audible)
+                } catch {
+                    decoder.player.pause()
+                    try? updateAudioSession(for: decoder, audible: false)
+                    _ = try? await runtime.videoStep(
+                        componentID: decoder.componentID,
+                        observation: 5,
+                        generation: decoder.generation
+                    )
+                }
             case 5: // dispose
                 dispose(decoder)
             default:
@@ -934,15 +1252,16 @@ final class NuxieMachineVideoPlayback {
     private func dispose(_ decoder: Decoder) {
         guard !decoder.disposed else { return }
         decoder.disposed = true
+        decoder.orientator = nil
         decoder.player.pause()
         decoder.player.replaceCurrentItem(with: nil)
         decoderPool.release(owner: decoderOwner, componentID: decoder.componentID)
-        try? ExperienceVideoAudioSession.update(id: decoder.audioID, policy: decoder.audioPolicy, audible: false)
+        try? updateAudioSession(for: decoder, audible: false)
     }
 
     private func cleanupAsset(_ assetID: UInt32) {
-        prepareTasks.removeValue(forKey: assetID)?.cancel()
-        cleanupBag.setTask(nil, for: assetID)
+        prepareTasks.removeValue(forKey: assetID)?.task.cancel()
+        cleanupBag.cancelTask(for: assetID)
         if let media = preparedMedia.removeValue(forKey: assetID) {
             media.file.cleanup()
             cleanupBag.unregister(media.file)

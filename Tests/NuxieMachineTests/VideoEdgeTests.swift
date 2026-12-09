@@ -1,5 +1,8 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
+import AVFoundation
 import CoreGraphics
+import CoreMedia
+import CoreVideo
 import CryptoKit
 import Foundation
 import Nuxie
@@ -459,19 +462,571 @@ final class VideoEdgeTests: XCTestCase {
         }
     }
 
+    // MARK: - 6. Round-2 Regression Tests (Pool, Audio, Races, Retry & Orientation)
+
+    /// Releasing `NuxieMachineVideoPlayback` without calling `close()` must
+    /// still release its decoder pool reservations, remove its pool capacity
+    /// listener, unregister active audio-session claims, and delete temp files.
+    func testDeinitWithoutCloseReleasesPoolClaimsCapacityListenerAndAudioSession() async throws {
+        let harness = try await DirectVideoRuntime.open()
+        defer { Task { try? await harness.runtime.close() } }
+
+        let pool = await MainActor.run {
+            ExperienceVideoDecoderPool(budget: { ExperienceVideoDecoderPool.productionBudget })
+        }
+        let clipBytes = try VideoFolder.clipBytes()
+
+        // Drive playback to active audible state, then drop reference WITHOUT close().
+        @MainActor
+        func runAndDropWithoutClose() async throws -> (ownerID: UUID, tempFiles: [URL]) {
+            let playback = NuxieMachineVideoPlayback(
+                runtime: harness.runtime,
+                sources: [NuxieMachineVideoSource(assetID: harness.videoAssetID, path: "assets/clip.mp4", bytes: clipBytes)],
+                viewport: CGRect(origin: .zero, size: Look.size),
+                decoderPool: pool,
+                onNeedsFrame: {}
+            )
+            let ownerID = playback.decoderOwner
+            let deadline = Date().addingTimeInterval(6)
+            while Date() < deadline {
+                _ = await playback.tick()
+                if playback.stats.activeDecoderCount == 1 && playback.stats.deliveredFrames > 0 {
+                    break
+                }
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            XCTAssertEqual(playback.stats.activeDecoderCount, 1)
+            XCTAssertEqual(pool.claimCount(for: ownerID), 1)
+            XCTAssertEqual(pool.capacityListenerCount, 1)
+            let tempFiles = playback.stats.activeTempFileURLs
+            XCTAssertEqual(tempFiles.count, 1)
+
+            // Make the playing decoder audible so it registers with ExperienceVideoAudioSession.
+            let occurrences = try await harness.runtime.videos()
+            let occurrence = try XCTUnwrap(occurrences.first)
+            await playback.applyActionsForTesting(
+                [NuxieNativeVideoAction(kind: 4, value: 1.0, generation: occurrence.generation)],
+                componentID: occurrence.componentID
+            )
+            XCTAssertGreaterThan(ExperienceVideoAudioSession.activePlayerCount, 0,
+                                 "expected audible decoder to register in ExperienceVideoAudioSession")
+            // Returning releases `playback` on @MainActor WITHOUT calling close().
+            return (ownerID, tempFiles)
+        }
+
+        let (createdOwner, tempFiles) = try await runAndDropWithoutClose()
+
+        let afterDeinit = await MainActor.run {
+            (
+                ownerClaims: pool.claimCount(for: createdOwner),
+                totalClaims: pool.totalClaimCount,
+                listeners: pool.capacityListenerCount,
+                audioCount: ExperienceVideoAudioSession.activePlayerCount
+            )
+        }
+        XCTAssertEqual(afterDeinit.ownerClaims, 0, "deinit leaked owner's decoder pool claims")
+        XCTAssertEqual(afterDeinit.totalClaims, 0, "deinit leaked total decoder pool claims")
+        XCTAssertEqual(afterDeinit.listeners, 0, "deinit leaked pool capacity listener")
+        XCTAssertEqual(afterDeinit.audioCount, 0, "deinit leaked ExperienceVideoAudioSession claim")
+        for file in tempFiles {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: file.path),
+                           "deinit leaked temp file: \(file.path)")
+        }
+    }
+
+    /// Even if media preparation completes concurrently while `admit()` is
+    /// awaiting, a video must NEVER open an `AVPlayer` without an explicit
+    /// reservation from `ExperienceVideoDecoderPool`.
+    func testConcurrentPrepareCompletionNeverOpensDecoderWhenPoolIsFull() async throws {
+        let harness = try await DirectVideoRuntime.open()
+        defer { Task { try? await harness.runtime.close() } }
+
+        let singleSlotPool = await MainActor.run {
+            ExperienceVideoDecoderPool(budget: {
+                NuxieNativeVideoDecoderBudget(
+                    maxPlayers: 1,
+                    managedPlayers: 1,
+                    hardwarePlayers: 0,
+                    managedPixelsPerSecond: 3840 * 2160 * 61,
+                    softwarePixelsPerSecond: 0
+                )
+            })
+        }
+        let blockerOwner = UUID()
+        try await MainActor.run {
+            let admitted = try singleSlotPool.update(
+                owner: blockerOwner,
+                requests: [1: ExperienceVideoDecoderPool.Request(pixelsPerSecond: 64 * 32 * 30, priority: 100, visible: true)]
+            )
+            XCTAssertEqual(admitted, [1])
+            XCTAssertEqual(singleSlotPool.totalClaimCount, 1)
+        }
+        defer {
+            Task { @MainActor in singleSlotPool.remove(owner: blockerOwner) }
+        }
+
+        let prepareEntered = AsyncGate()
+        let allowPrepareFinish = AsyncGate()
+        let clipBytes = try VideoFolder.clipBytes()
+
+        let playback = await MainActor.run {
+            NuxieMachineVideoPlayback(
+                runtime: harness.runtime,
+                sources: [NuxieMachineVideoSource(assetID: harness.videoAssetID, path: "assets/clip.mp4", bytes: clipBytes)],
+                viewport: CGRect(origin: .zero, size: Look.size),
+                decoderPool: singleSlotPool,
+                prepareHook: { _ in
+                    await prepareEntered.open()
+                    await allowPrepareFinish.wait()
+                },
+                onNeedsFrame: {}
+            )
+        }
+        defer { Task { @MainActor in playback.close() } }
+
+        // First tick starts async prepare; admit() sees cost == 0 and grants no slot.
+        _ = await playback.tick()
+        await prepareEntered.wait()
+
+        // Release prepare concurrently with a second tick so preparedMedia arrives mid-admit.
+        let tickTask = Task { @MainActor in await playback.tick() }
+        await allowPrepareFinish.open()
+        _ = await tickTask.value
+
+        // Wait for prepare to finish and run several follow-up ticks while pool stays full.
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            _ = await playback.tick()
+            let stats = await MainActor.run { playback.stats }
+            if stats.pendingPrepareCount == 0 && stats.resourceBlockedCount == 1 {
+                break
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+
+        let finalState = await MainActor.run {
+            (
+                stats: playback.stats,
+                ownerClaims: singleSlotPool.claimCount(for: playback.decoderOwner),
+                totalClaims: singleSlotPool.totalClaimCount
+            )
+        }
+        XCTAssertEqual(finalState.stats.activeDecoderCount, 0, "unadmitted video opened an AVPlayer on a full pool")
+        XCTAssertEqual(finalState.ownerClaims, 0, "denied owner must hold zero pool claims")
+        XCTAssertEqual(finalState.totalClaims, 1, "pool must remain strictly within maxPlayers = 1")
+        XCTAssertEqual(finalState.stats.resourceBlockedCount, 1)
+    }
+
+    /// When a prepare task is cancelled and replaced by a newer prepare task
+    /// for the same `assetID`, the superseded task's completion must NOT clear
+    /// the replacement task from `prepareTasks` or `cleanupBag`.
+    func testSupersededPrepareCompletionDoesNotClearReplacementTask() async throws {
+        let harness = try await DirectVideoRuntime.open()
+        defer { Task { try? await harness.runtime.close() } }
+
+        let firstStarted = AsyncGate()
+        let releaseFirst = AsyncGate()
+        let secondStarted = AsyncGate()
+        let releaseSecond = AsyncGate()
+        let callCounter = AtomicCounter()
+        let clipBytes = try VideoFolder.clipBytes()
+
+        let playback = await MainActor.run {
+            NuxieMachineVideoPlayback(
+                runtime: harness.runtime,
+                sources: [NuxieMachineVideoSource(assetID: harness.videoAssetID, path: "assets/clip.mp4", bytes: clipBytes)],
+                viewport: CGRect(origin: .zero, size: Look.size),
+                decoderPool: ExperienceVideoDecoderPool(budget: { ExperienceVideoDecoderPool.productionBudget }),
+                prepareHook: { _ in
+                    let call = callCounter.increment()
+                    if call == 1 {
+                        await firstStarted.open()
+                        await releaseFirst.wait()
+                    } else if call == 2 {
+                        await secondStarted.open()
+                        await releaseSecond.wait()
+                    }
+                },
+                onNeedsFrame: {}
+            )
+        }
+        defer { Task { @MainActor in playback.close() } }
+
+        // Start prepare #1.
+        _ = await playback.tick()
+        await firstStarted.wait()
+        let pending1 = await MainActor.run { playback.stats.pendingPrepareCount }
+        XCTAssertEqual(pending1, 1)
+
+        // Cancel prepare #1 by failing the source, then immediately recover so prepare #2 starts.
+        await MainActor.run {
+            playback.updateSource(path: "assets/clip.mp4", bytes: nil, failed: true)
+            playback.updateSource(path: "assets/clip.mp4", bytes: clipBytes, failed: false)
+        }
+        _ = await playback.tick()
+        await secondStarted.wait()
+
+        // Allow superseded prepare #1 to finish its MainActor.run while prepare #2 is still running.
+        await releaseFirst.open()
+        try await Task.sleep(nanoseconds: 60_000_000)
+
+        let pendingWhileSecondRunning = await MainActor.run { playback.stats.pendingPrepareCount }
+        XCTAssertEqual(pendingWhileSecondRunning, 1,
+                       "cancelled prepare #1 cleared replacement prepare #2 from pendingPrepareCount")
+
+        // Now release prepare #2 and verify it completes cleanly and plays frames.
+        await releaseSecond.open()
+        let deadline = Date().addingTimeInterval(6)
+        var played = false
+        while Date() < deadline {
+            _ = await playback.tick()
+            let stats = await MainActor.run { playback.stats }
+            if stats.activeDecoderCount == 1 && stats.deliveredFrames > 0 {
+                played = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(played, "replacement prepare #2 did not produce a playing decoder")
+        let activeFiles = await MainActor.run { playback.stats.activeTempFileURLs }
+        XCTAssertEqual(activeFiles.count, 1, "expected only prepare #2's temp file to remain")
+        await MainActor.run { playback.close() }
+        for file in activeFiles {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        }
+    }
+
+    /// A video whose initial byte fetch fails shows its poster without latching
+    /// terminal runtime state 7; when a subsequent `refreshAssets()` delivers
+    /// valid bytes, the video prepares, decodes, and presents live frames.
+    func testFailedVideoFetchRecoversAndPlaysWhenRetriedBytesArrive() async throws {
+        let posterBytes = try VideoFolder.posterBytes()
+        let clipBytes = try VideoFolder.clipBytes()
+        let source = RetryableByteSource(files: ["assets/poster.png": posterBytes])
+        let run = try VideoRun(bytes: source)
+        do {
+            await run.edge.start(event: "opened", now: run.now)
+            let screen = try await run.openSizedScreen()
+
+            // Initial fetch failed: poster renders, zero decoders, loop settles idle.
+            await run.edge.frame(elapsedSeconds: Self.tick, now: run.now)
+            run.now += 16
+            let idleFrame = await run.edge.frame(elapsedSeconds: Self.tick, now: run.now)
+            let failedStats = await run.edge.videoStats()
+            XCTAssertFalse(failedStats.failedAssetIDs.isEmpty)
+            XCTAssertEqual(failedStats.activeDecoderCount, 0)
+            XCTAssertFalse(idleFrame.keepGoing)
+            let posterLook = try await run.render(screen, name: "retry-poster")
+            Self.assertNear(posterLook.color(at: CGPoint(x: 120, y: 70)), Self.posterGreen,
+                            message: "poster must render while video fetch is failed")
+
+            // Retry with valid bytes: the occurrence must recover and play live frames.
+            source.setFile(clipBytes, for: "assets/clip.mp4")
+            await run.edge.refreshAssets()
+            await run.edge.assetsAnswered()
+
+            let recovered = try await run.stepUntil("retried video recovers and presents live frames") { stats in
+                stats.failedAssetIDs.isEmpty && stats.activeDecoderCount == 1 && stats.deliveredFrames > 0
+            }
+            XCTAssertTrue(recovered.failedAssetIDs.isEmpty)
+            let liveLook = try await run.render(screen, name: "retry-live")
+            let liveColor = liveLook.color(at: CGPoint(x: 120, y: 70))
+            XCTAssertTrue(Self.isRedOrBlue(liveColor),
+                          "expected red or blue live video after retry, got #\(String(format: "%06x", liveColor))")
+            try await run.close()
+        } catch {
+            try? await run.close()
+            throw error
+        }
+    }
+
+    /// When a resource-blocked host's display loop rests because another owner
+    /// holds the sole pool slot, releasing that other owner's capacity wakes
+    /// the blocked host via `onNeedsFrame` so it retries admission and plays.
+    func testResourceBlockedHostWakesAndPlaysWhenPoolCapacityFrees() async throws {
+        let harness = try await DirectVideoRuntime.open()
+        defer { Task { try? await harness.runtime.close() } }
+
+        let singleSlotPool = await MainActor.run {
+            ExperienceVideoDecoderPool(budget: {
+                NuxieNativeVideoDecoderBudget(
+                    maxPlayers: 1,
+                    managedPlayers: 1,
+                    hardwarePlayers: 0,
+                    managedPixelsPerSecond: 3840 * 2160 * 61,
+                    softwarePixelsPerSecond: 0
+                )
+            })
+        }
+        let otherOwner = UUID()
+        try await MainActor.run {
+            let admitted = try singleSlotPool.update(
+                owner: otherOwner,
+                requests: [1: ExperienceVideoDecoderPool.Request(pixelsPerSecond: 64 * 32 * 30, priority: 100, visible: true)]
+            )
+            XCTAssertEqual(admitted, [1])
+        }
+
+        let wakeCounter = AtomicCounter()
+        let clipBytes = try VideoFolder.clipBytes()
+        let playback = await MainActor.run {
+            NuxieMachineVideoPlayback(
+                runtime: harness.runtime,
+                sources: [NuxieMachineVideoSource(assetID: harness.videoAssetID, path: "assets/clip.mp4", bytes: clipBytes)],
+                viewport: CGRect(origin: .zero, size: Look.size),
+                decoderPool: singleSlotPool,
+                onNeedsFrame: { _ = wakeCounter.increment() }
+            )
+        }
+        defer { Task { @MainActor in playback.close() } }
+
+        // Wait until prepare completes and the occurrence settles as resource-blocked + idle.
+        let blockDeadline = Date().addingTimeInterval(6)
+        var blockedIdle = false
+        while Date() < blockDeadline {
+            let active = await playback.tick()
+            let stats = await MainActor.run { playback.stats }
+            if stats.pendingPrepareCount == 0 && stats.resourceBlockedCount == 1 && !active {
+                blockedIdle = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(blockedIdle, "host never settled into resource-blocked idle state")
+
+        // Reset wake counter, then release the other owner's pool slot.
+        wakeCounter.reset()
+        await MainActor.run {
+            singleSlotPool.remove(owner: otherOwner)
+        }
+        XCTAssertGreaterThanOrEqual(wakeCounter.value, 1,
+                                    "freeing pool capacity did not wake the resource-blocked host")
+
+        // Tick on the woken host and verify it acquires the slot and delivers live frames.
+        let resumeDeadline = Date().addingTimeInterval(6)
+        var resumed = false
+        while Date() < resumeDeadline {
+            _ = await playback.tick()
+            let stats = await MainActor.run { playback.stats }
+            if stats.resourceBlockedCount == 0 && stats.activeDecoderCount == 1 && stats.deliveredFrames > 0 {
+                resumed = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(resumed, "woken host did not acquire freed slot and start playing")
+    }
+
+    /// Unmuting while a playing video is paused for a seek (`player.rate == 0`)
+    /// must reacquire `ExperienceVideoAudioSession` on seek completion, and an
+    /// activation failure on seek resume must pause playback and send
+    /// `observation: 5` (`PlayBlocked`) to the runtime.
+    func testSeekResumeReacquiresAudioSessionAndHandlesActivationFailure() async throws {
+        let harness = try await DirectVideoRuntime.open()
+        defer { Task { try? await harness.runtime.close() } }
+
+        final class AudioRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var events: [Bool] = []
+            private var failNextAudible = false
+
+            func record(audible: Bool) throws {
+                let shouldFail = lock.withLock { () -> Bool in
+                    events.append(audible)
+                    if audible && failNextAudible {
+                        failNextAudible = false
+                        return true
+                    }
+                    return false
+                }
+                if shouldFail {
+                    throw NSError(domain: "AudioSessionTest", code: 1)
+                }
+            }
+
+            func setFailNextAudible(_ value: Bool) {
+                lock.withLock { failNextAudible = value }
+            }
+
+            func resetEvents() {
+                lock.withLock { events.removeAll() }
+            }
+
+            var recordedEvents: [Bool] {
+                lock.withLock { events }
+            }
+        }
+
+        let recorder = AudioRecorder()
+        let clipBytes = try VideoFolder.clipBytes()
+        let playback = await MainActor.run {
+            NuxieMachineVideoPlayback(
+                runtime: harness.runtime,
+                sources: [NuxieMachineVideoSource(assetID: harness.videoAssetID, path: "assets/clip.mp4", bytes: clipBytes)],
+                viewport: CGRect(origin: .zero, size: Look.size),
+                decoderPool: ExperienceVideoDecoderPool(budget: { ExperienceVideoDecoderPool.productionBudget }),
+                audioSessionUpdater: { _, _, audible in
+                    try recorder.record(audible: audible)
+                },
+                onNeedsFrame: {}
+            )
+        }
+        defer { Task { @MainActor in playback.close() } }
+
+        let deadline = Date().addingTimeInterval(6)
+        while Date() < deadline {
+            _ = await playback.tick()
+            let stats = await MainActor.run { playback.stats }
+            if stats.activeDecoderCount == 1 && stats.deliveredFrames > 0 {
+                break
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let occurrences = try await harness.runtime.videos()
+        let occurrence = try XCTUnwrap(occurrences.first)
+
+        // Part A: seek (pausing AVPlayer so rate == 0) + unmute while seeking.
+        // Volume action sees rate == 0 (audible == false); seek completion must
+        // reacquire audio session with audible == true before resuming playback.
+        recorder.resetEvents()
+        await playback.applyActionsForTesting(
+            [
+                NuxieNativeVideoAction(kind: 2, value: 0.2, generation: occurrence.generation),
+                NuxieNativeVideoAction(kind: 4, value: 1.0, generation: occurrence.generation),
+            ],
+            componentID: occurrence.componentID
+        )
+        let seekADeadline = Date().addingTimeInterval(5)
+        while Date() < seekADeadline {
+            let seeking = await MainActor.run { playback.decoderIsSeekingForTesting(componentID: occurrence.componentID) }
+            if seeking == false { break }
+            try await Task.sleep(nanoseconds: 15_000_000)
+        }
+        let rateAfterSeekA = await MainActor.run { playback.decoderRateForTesting(componentID: occurrence.componentID) }
+        XCTAssertEqual(recorder.recordedEvents.last, true,
+                       "seek completion did not reacquire audio session with audible=true: \(recorder.recordedEvents)")
+        XCTAssertGreaterThan(rateAfterSeekA ?? 0, 0, "decoder did not resume playing after seek")
+
+        // Part B: audio session activation throws on seek resume -> must stay
+        // paused, clear audible state, and report observation 5 (PlayBlocked -> state 3 Paused).
+        recorder.resetEvents()
+        recorder.setFailNextAudible(true)
+        await playback.applyActionsForTesting(
+            [NuxieNativeVideoAction(kind: 2, value: 0.1, generation: occurrence.generation)],
+            componentID: occurrence.componentID
+        )
+        let seekBDeadline = Date().addingTimeInterval(5)
+        while Date() < seekBDeadline {
+            let seeking = await MainActor.run { playback.decoderIsSeekingForTesting(componentID: occurrence.componentID) }
+            let events = recorder.recordedEvents
+            if seeking == false && events.count >= 2 { break }
+            try await Task.sleep(nanoseconds: 15_000_000)
+        }
+        let rateAfterSeekB = await MainActor.run { playback.decoderRateForTesting(componentID: occurrence.componentID) }
+        XCTAssertEqual(rateAfterSeekB, 0, "decoder must stay paused when audio session activation fails on seek resume")
+        XCTAssertEqual(recorder.recordedEvents, [true, false],
+                       "expected audible activation attempt followed by audible=false rollback")
+        let updatedOccurrences = try await harness.runtime.videos()
+        let updated = try XCTUnwrap(updatedOccurrences.first)
+        XCTAssertEqual(updated.state, 3, "expected runtime state 3 (Paused) after PlayBlocked observation")
+    }
+
+    /// A video track with a 90° clockwise `preferredTransform` (64×32 raw
+    /// left=red / right=blue rotated to 32×64 portrait top=red / bottom=blue)
+    /// must present an oriented 32×64 pixel buffer with red on top and blue on
+    /// the bottom, not sideways.
+    func testRotatedTrackAppliesPreferredTransformBeforePresenting() async throws {
+        let rotatedMP4 = try await RotatedVideoBuilder.make90DegreeClockwiseLeftRedRightBlueMP4()
+        let posterBytes = try VideoFolder.posterBytes()
+        let rotatedMain = """
+        routes nav
+          home "/"
+
+        event client opened()
+
+        component Show
+          on opened
+            open
+          action open
+            nav = push(nav, path("home"))
+          view
+            for e in stack(nav) key=e.id
+              PlayerPage  presentation="cover"
+
+        component PlayerPage
+          view
+            column width="100%" height="100%" padding=20 background-color=#0d1214
+              video "assets/clip.mp4" poster="assets/poster.png" autoplay=true muted=true loop=true fit="fill" width=200 height=200
+        """
+        let plan = NuxieMachinePlanSource(
+            files: [NuxieMachineSourceFile(path: "main.nux", text: rotatedMain)],
+            assets: [
+                NuxieMachineAsset(path: "assets/poster.png", kind: .picture(width: 64, height: 32),
+                                  byteCount: UInt64(posterBytes.count)),
+                NuxieMachineAsset(path: "assets/clip.mp4", kind: .video(width: 64, height: 128),
+                                  byteCount: UInt64(rotatedMP4.count)),
+            ],
+            root: "main",
+            app: "app",
+            experience: "rotated-cinema",
+            version: 1
+        )
+        let source = StaticByteSource(files: [
+            "assets/poster.png": posterBytes,
+            "assets/clip.mp4": rotatedMP4,
+        ])
+        let run = try VideoRun(plan: plan, bytes: source)
+        do {
+            await run.edge.start(event: "opened", now: run.now)
+            let screen = try await run.openSizedScreen()
+            let stats = try await run.stepUntil("rotated video presents oriented frame") { stats in
+                stats.deliveredFrames > 0 && stats.lastPresentedPixelSize != nil
+            }
+            XCTAssertEqual(stats.lastPresentedPixelSize, CGSize(width: 64, height: 128),
+                           "expected 90°-rotated 64x128 display dimensions, got \(String(describing: stats.lastPresentedPixelSize))")
+
+            let look = try await run.render(screen, name: "rotated-90-cw")
+            // Video box is width=200 height=200 inside padded column (x starts at 20 or centered around 195).
+            // x=120 sits inside both flex-start (20..220) and centered (95..295); y=20..220.
+            // 90° clockwise rotates left=red -> top=red, right=blue -> bottom=blue.
+            let topColor = look.color(at: CGPoint(x: 120, y: 60))
+            let bottomLeftColor = look.color(at: CGPoint(x: 120, y: 180))
+            let bottomRightColor = look.color(at: CGPoint(x: 180, y: 180))
+            XCTAssertTrue(Self.isRed(topColor),
+                          "expected red at top of rotated frame, got #\(String(format: "%06x", topColor))")
+            XCTAssertTrue(Self.isBlue(bottomLeftColor),
+                          "expected blue at bottom-left of rotated frame (proving rotation, not raw left/right split), got #\(String(format: "%06x", bottomLeftColor))")
+            XCTAssertTrue(Self.isBlue(bottomRightColor),
+                          "expected blue at bottom-right of rotated frame, got #\(String(format: "%06x", bottomRightColor))")
+            try await run.close()
+        } catch {
+            try? await run.close()
+            throw error
+        }
+    }
+
     // MARK: - Helpers
 
     private static func sha256Hex(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func isRedOrBlue(_ rgb: UInt32) -> Bool {
+    private static func isRed(_ rgb: UInt32) -> Bool {
         let r = Int((rgb >> 16) & 0xFF)
         let g = Int((rgb >> 8) & 0xFF)
         let b = Int(rgb & 0xFF)
-        let isRed = r > 150 && g < 80 && b < 80
-        let isBlue = b > 150 && r < 80 && g < 80
-        return isRed || isBlue
+        return r > 150 && g < 80 && b < 80
+    }
+
+    private static func isBlue(_ rgb: UInt32) -> Bool {
+        let r = Int((rgb >> 16) & 0xFF)
+        let g = Int((rgb >> 8) & 0xFF)
+        let b = Int(rgb & 0xFF)
+        return b > 150 && r < 80 && g < 80
+    }
+
+    private static func isRedOrBlue(_ rgb: UInt32) -> Bool {
+        isRed(rgb) || isBlue(rgb)
     }
 
     private static func assertNear(_ got: UInt32, _ want: UInt32, message: String,
@@ -625,6 +1180,266 @@ private final class VideoRun {
 
     func close() async throws {
         try await edge.close()
+    }
+}
+
+private final class RetryableByteSource: NuxieMachineByteSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private var files: [String: Data]
+
+    init(files: [String: Data]) {
+        self.files = files
+    }
+
+    func setFile(_ data: Data, for path: String) {
+        lock.withLock { files[path] = data }
+    }
+
+    func bytes(for path: String) async throws -> Data {
+        let data = lock.withLock { files[path] }
+        guard let data else {
+            throw NuxieMachineByteSourceFault.noFile(path)
+        }
+        return data
+    }
+}
+
+private actor AsyncGate {
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func open() {
+        guard !isOpen else { return }
+        isOpen = true
+        let pending = waiters
+        waiters.removeAll()
+        for waiter in pending {
+            waiter.resume()
+        }
+    }
+
+    func wait(timeoutSeconds: Double = 5.0) async {
+        if isOpen { return }
+        let gate = self
+        let timeoutTask = Task {
+            try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+            await gate.open()
+        }
+        await withCheckedContinuation { continuation in
+            if isOpen {
+                continuation.resume()
+            } else {
+                waiters.append(continuation)
+            }
+        }
+        timeoutTask.cancel()
+    }
+}
+
+private final class AtomicCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    @discardableResult
+    func increment() -> Int {
+        lock.withLock {
+            count += 1
+            return count
+        }
+    }
+
+    func reset() {
+        lock.withLock { count = 0 }
+    }
+
+    var value: Int {
+        lock.withLock { count }
+    }
+}
+
+private struct DirectVideoRuntime {
+    let runtime: NuxieNativeRuntime
+    let videoAssetID: UInt32
+
+    static func open() async throws -> DirectVideoRuntime {
+        let unconditionalMain = """
+        routes nav
+          player "/"
+
+        event client opened()
+
+        component Cinema
+          on opened
+            open
+
+          action open
+            nav = push(nav, path("player"))
+
+          view
+            for e in stack(nav) key=e.id
+              PlayerPage  presentation="cover"
+
+        component PlayerPage
+          view
+            column width="100%" height="100%" padding=20 background-color=#0d1214
+              video "assets/clip.mp4" poster="assets/poster.png" autoplay=true muted=true loop=true fit="fill" width=200 height=100
+        """
+        let session = try NuxieMachineSession(compiling: VideoFolder.plan(main: unconditionalMain))
+        _ = try session.start(event: "opened", now: 9 * 3_600_000)
+        let presentedShown = try XCTUnwrap(try session.presented().first?.shown,
+                                           "start produced no presented screen")
+        let artboard = try session.sceneArtboard(for: presentedShown)
+        let records = try session.sceneRecords()
+        let assets = try session.sceneAssets()
+        let posterBytes = try VideoFolder.posterBytes()
+
+        var leases: [ExperienceRuntimeSystemFontCache.Lease] = []
+        var external: [Int: Data] = [:]
+        var videoAssetID: UInt32?
+        for (position, asset) in assets.enumerated() {
+            switch asset {
+            case .platformFont(let style):
+                let lease = try ExperienceRuntimeSystemFontCache.shared.prepare(weight: "400", style: style.rawValue)
+                leases.append(lease)
+                external[position] = lease.candidate.bytes
+            case .picture:
+                external[position] = posterBytes
+            case .video:
+                videoAssetID = UInt32(position)
+            case .font:
+                break
+            }
+        }
+        let expected = try await NuxieNativeRuntime.inspectAssets(bytes: records)
+        let runtime: NuxieNativeRuntime
+        do {
+            runtime = try await NuxieNativeRuntime.open(
+                bytes: records,
+                artboardIndex: artboard,
+                player: .defaultScene,
+                pixelWidth: UInt32(Look.scale) * UInt32(Look.size.width),
+                pixelHeight: UInt32(Look.scale) * UInt32(Look.size.height),
+                importMode: .configured(
+                    moduleName: "nuxie",
+                    expectedAssets: expected,
+                    externalAssets: external,
+                    videoEnabled: true
+                )
+            )
+            ExperienceRuntimeSystemFontCache.shared.didImport(leases)
+        } catch {
+            ExperienceRuntimeSystemFontCache.shared.didFailImport(leases)
+            throw error
+        }
+        let driver = try session.sceneDriver(for: presentedShown, writers: .engine)
+        try await runtime.setDriver(driver)
+        try await runtime.setLayoutSize(width: Float(Look.size.width), height: Float(Look.size.height))
+        _ = try await runtime.resize(
+            pixelWidth: UInt32(Look.scale) * UInt32(Look.size.width),
+            pixelHeight: UInt32(Look.scale) * UInt32(Look.size.height)
+        )
+        _ = try await runtime.step(elapsedSeconds: 0)
+        let resolvedVideoID = try XCTUnwrap(videoAssetID, "no video asset in views-video")
+        return DirectVideoRuntime(runtime: runtime, videoAssetID: resolvedVideoID)
+    }
+}
+
+private enum RotatedVideoBuilder {
+    /// Synthesizes a 64×32 H.264 MP4 whose left half is solid red (`#ff0000`)
+    /// and right half is solid blue (`#0000ff`), tagged with a 90° clockwise
+    /// `preferredTransform` so its display orientation is 32×64 with red on
+    /// top and blue on the bottom.
+    static func make90DegreeClockwiseLeftRedRightBlueMP4() async throws -> Data {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rotated-video-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let url = dir.appendingPathComponent("rotated.mp4")
+        let width = 128
+        let height = 64
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        let settings: [String: Any] = [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height,
+        ]
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+        input.expectsMediaDataInRealTime = false
+        // 90° clockwise rotation: (x, y) -> (-y, x), normalized by AVVideoComposition to 32×64.
+        input.transform = CGAffineTransform(rotationAngle: .pi / 2)
+
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: input,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: width,
+                kCVPixelBufferHeightKey as String: height,
+            ]
+        )
+        writer.add(input)
+        guard writer.startWriting() else {
+            throw writer.error ?? NSError(domain: "RotatedVideoBuilder", code: 1)
+        }
+        writer.startSession(atSourceTime: .zero)
+
+        for frameIndex in 0..<15 {
+            while !input.isReadyForMoreMediaData {
+                try await Task.sleep(nanoseconds: 5_000_000)
+            }
+            var buffer: CVPixelBuffer?
+            let status = CVPixelBufferCreate(
+                kCFAllocatorDefault,
+                width,
+                height,
+                kCVPixelFormatType_32BGRA,
+                nil,
+                &buffer
+            )
+            guard status == kCVReturnSuccess, let pixelBuffer = buffer else {
+                throw NSError(domain: "RotatedVideoBuilder", code: Int(status))
+            }
+            CVPixelBufferLockBaseAddress(pixelBuffer, [])
+            if let base = CVPixelBufferGetBaseAddress(pixelBuffer) {
+                let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+                let ptr = base.assumingMemoryBound(to: UInt8.self)
+                for y in 0..<height {
+                    let row = ptr.advanced(by: y * bytesPerRow)
+                    for x in 0..<width {
+                        let px = row.advanced(by: x * 4)
+                        if x < width / 2 {
+                            // Left half: RED (BGRA: B=0, G=0, R=255, A=255)
+                            px[0] = 0
+                            px[1] = 0
+                            px[2] = 255
+                            px[3] = 255
+                        } else {
+                            // Right half: BLUE (BGRA: B=255, G=0, R=0, A=255)
+                            px[0] = 255
+                            px[1] = 0
+                            px[2] = 0
+                            px[3] = 255
+                        }
+                    }
+                }
+            }
+            CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
+            let pts = CMTime(value: CMTimeValue(frameIndex), timescale: 30)
+            guard adaptor.append(pixelBuffer, withPresentationTime: pts) else {
+                throw writer.error ?? NSError(domain: "RotatedVideoBuilder", code: 2)
+            }
+        }
+
+        input.markAsFinished()
+        await withCheckedContinuation { continuation in
+            writer.finishWriting {
+                continuation.resume()
+            }
+        }
+        guard writer.status == .completed else {
+            throw writer.error ?? NSError(domain: "RotatedVideoBuilder", code: 3)
+        }
+        return try Data(contentsOf: url)
     }
 }
 #endif

@@ -12,6 +12,22 @@ package enum ExperienceVideoAudioSession {
     private static var installed: AVAudioSession.CategoryOptions?
     #endif
 
+    package static var activePlayerCount: Int {
+        #if canImport(UIKit)
+        players.count
+        #else
+        0
+        #endif
+    }
+
+    package static func isActive(id: UUID) -> Bool {
+        #if canImport(UIKit)
+        players[id] != nil
+        #else
+        false
+        #endif
+    }
+
     package static func update(id: UUID, policy: UInt32, audible: Bool) throws {
         #if canImport(UIKit)
         if audible { players[id] = policy } else { players.removeValue(forKey: id) }
