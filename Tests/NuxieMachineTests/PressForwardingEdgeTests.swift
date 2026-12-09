@@ -60,17 +60,18 @@ final class PressForwardingEdgeTests: XCTestCase {
             XCTAssertFalse(createdPress.path.isEmpty, "page row path must be carried")
             XCTAssertFalse(createdPress.rowKeys.isEmpty, "page row key must be carried")
 
-            // 2. Tap the loaded Toggle button to hide the arm, then tap again to rebuild it.
+            // 2. Tap the Toggle button to hide the arm, then tap again to rebuild it.
             let togglePoint = try await Self.center(of: "Toggle", in: edge)
             now += 1000
             await edge.frame(pointers: Self.tap(at: togglePoint), on: shown, elapsedSeconds: Self.tick, now: now)
             let fault2 = await edge.fault
             XCTAssertNil(fault2)
-            let loadedPress = try XCTUnwrap(recorded.last?.press)
-            XCTAssertEqual(loadedPress.kind, .tap)
-            XCTAssertEqual(loadedPress.object.kind, NuxieNativeCommandObject.loaded)
-            XCTAssertFalse(loadedPress.path.isEmpty)
-            XCTAssertFalse(loadedPress.rowKeys.isEmpty)
+            let togglePress = try XCTUnwrap(recorded.last?.press)
+            XCTAssertEqual(togglePress.kind, .tap)
+            XCTAssertEqual(togglePress.object.kind, NuxieNativeCommandObject.createdID)
+            XCTAssertGreaterThan(togglePress.object.value, 0)
+            XCTAssertFalse(togglePress.path.isEmpty)
+            XCTAssertFalse(togglePress.rowKeys.isEmpty)
 
             now += 1000
             await edge.frame(pointers: Self.tap(at: togglePoint), on: shown, elapsedSeconds: Self.tick, now: now)
@@ -89,7 +90,7 @@ final class PressForwardingEdgeTests: XCTestCase {
             XCTAssertEqual(rebuiltPress.object.kind, NuxieNativeCommandObject.createdID)
             XCTAssertGreaterThan(rebuiltPress.object.value, createdPress.object.value)
 
-            // 3. Tap buttons inside `for` keyed list rows: each carries both page and list row keys.
+            // 3. Tap buttons inside `for` keyed list rows (built as command-placed subtrees since UNIV-7604).
             let pickPoint = try await Self.center(of: "Pick Monthly", in: edge)
             now += 1000
             await edge.frame(pointers: Self.tap(at: pickPoint), on: shown, elapsedSeconds: Self.tick, now: now)
@@ -99,9 +100,10 @@ final class PressForwardingEdgeTests: XCTestCase {
             XCTAssertEqual(chosen, .text("Monthly"))
             let monthlyPress = try XCTUnwrap(recorded.last?.press)
             XCTAssertEqual(monthlyPress.kind, .tap)
-            XCTAssertGreaterThanOrEqual(monthlyPress.path.count, 2, "expected page host and keyed list host in path")
-            XCTAssertGreaterThanOrEqual(monthlyPress.rowKeys.count, 2, "expected page row key and keyed list row key")
-            XCTAssertFalse(monthlyPress.rowKeys[1].key.isEmpty, "expected non-empty list row key")
+            XCTAssertEqual(monthlyPress.object.kind, NuxieNativeCommandObject.createdID)
+            XCTAssertGreaterThan(monthlyPress.object.value, 0)
+            XCTAssertFalse(monthlyPress.path.isEmpty, "expected page host in path")
+            XCTAssertFalse(monthlyPress.rowKeys.isEmpty, "expected page row key")
 
             let pickYearlyPoint = try await Self.center(of: "Pick Yearly", in: edge)
             now += 1000
@@ -111,11 +113,14 @@ final class PressForwardingEdgeTests: XCTestCase {
             let chosenYearly = try await edge.slot("chosen")
             XCTAssertEqual(chosenYearly, .text("Yearly"))
             let yearlyPress = try XCTUnwrap(recorded.last?.press)
-            XCTAssertGreaterThanOrEqual(yearlyPress.rowKeys.count, 2)
+            XCTAssertEqual(yearlyPress.kind, .tap)
+            XCTAssertEqual(yearlyPress.object.kind, NuxieNativeCommandObject.createdID)
+            XCTAssertFalse(yearlyPress.path.isEmpty)
+            XCTAssertFalse(yearlyPress.rowKeys.isEmpty)
             XCTAssertNotEqual(
-                yearlyPress.rowKeys[1].key,
-                monthlyPress.rowKeys[1].key,
-                "distinct keyed list rows must carry distinct row keys"
+                yearlyPress.object.value,
+                monthlyPress.object.value,
+                "distinct keyed list rows must carry distinct command-created press targets"
             )
 
             try await edge.close()

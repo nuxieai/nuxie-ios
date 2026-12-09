@@ -1,6 +1,6 @@
 {
-  "note": "A published Experience whose start component shows one made picture from .nuxie/media/<sha256>.png. plan.bin and views.bin were built by `nux build` from Fixtures/made-picture at nuxieDevCommit (plan format 19, matching the staged machine library at nuxie-dev fe2d98889a5). The picture bytes are placed under nux/assets/sha256/<sha256> and manifest.json lists that server publication key, matching apps/nuxie-experience-authority/src/repo/nux.rs. The identity fields are what a server adds when it publishes the build.",
-  "nuxieDevCommit": "fe2d98889a5d12ffdcb5e3678db1c557798aa1b4",
+  "note": "A published Experience whose start component shows one made picture from .nuxie/media/<sha256>.png. plan.bin and views.bin were built by `nux build` from Fixtures/made-picture at nuxieDevCommit (plan format 25, views format 2, matching the staged machine library at nuxie-dev f59e5874d23 and runtime aa397fb69f3). The picture bytes are placed under nux/assets/sha256/<sha256> and manifest.json lists that server publication key, matching apps/nuxie-experience-authority/src/repo/nux.rs. The identity fields are what a server adds when it publishes the build.",
+  "nuxieDevCommit": "f59e5874d235c101507db8311341391c72123121",
   "source": "this suite's Fixtures/made-picture",
   "command": "nux build Tests/NuxieMachineTests/Fixtures/made-picture <output> --experience made-picture, with nux built from the parent at nuxieDevCommit, then the asset moved from sha256/<h> to nux/assets/sha256/<h> and its manifest key set to match",
   "identity": {
@@ -13,20 +13,21 @@
   },
   "files": {
     "manifest.json": {
-      "sha256": "1adadbbbe12d2737ec19739719885e8a6e89e10b90ea7450287cb1dd8707443d",
+      "sha256": "ab3196ee24357e407e33e463e3338258b0f826d327b28c1dc1a17e6b8445b1fe",
       "sizeBytes": 607
     },
     "plan.bin": {
-      "sha256": "0be0d0d676890397961dda2c3854c2d26b876c99f2e5ecc214ff33875dd6df47",
-      "sizeBytes": 880
+      "sha256": "4236cd9bf52e6a6eb9e49b6467f27f22897b94ebff2645d5078e21a302dfd414",
+      "sizeBytes": 2064
     },
     "views.bin": {
-      "sha256": "bc60b293f5bbeff7eb4a5b284bda420692f199d0024b86bd16dd479e4abef02d",
-      "sizeBytes": 1691
+      "sha256": "effa1e79b43c5ffd1fb72c2a7415d8d3e049b7f1305da42d36b8e5c6245b3e72",
+      "sizeBytes": 506
     },
     "nux/assets/sha256/bbd19cd88f82bd05a2d5b1f9f0e414f0ae0099eed91b335e25446cadffbb0a1f": {
       "sha256": "bbd19cd88f82bd05a2d5b1f9f0e414f0ae0099eed91b335e25446cadffbb0a1f",
       "sizeBytes": 197
     }
-  }
+  },
+  "nuxieRuntimeCommit": "aa397fb69f35a0cd12736774419c0f4a63268e3b"
 }
