@@ -36,13 +36,18 @@ package final class ExperienceVideoDecoderPool {
         var request: Request
     }
     private let budget: () -> NuxieNativeVideoDecoderBudget
+    private let allocator: ([NuxieNativeVideoDecoderRequest], NuxieNativeVideoDecoderBudget) throws -> [NuxieNativeVideoAllocation]
     private var nextID: UInt64 = 0
     private var entries: [Key: Entry] = [:]
     private var claims: [Key: UInt64] = [:]
     private var capacityListeners: [UUID: @MainActor () -> Void] = [:]
 
-    package init(budget: @escaping () -> NuxieNativeVideoDecoderBudget) {
+    package init(
+        budget: @escaping () -> NuxieNativeVideoDecoderBudget,
+        allocator: @escaping ([NuxieNativeVideoDecoderRequest], NuxieNativeVideoDecoderBudget) throws -> [NuxieNativeVideoAllocation] = NuxieNativeRuntime.allocateVideoDecoders
+    ) {
         self.budget = budget
+        self.allocator = allocator
     }
 
     /// Registers a callback invoked when another owner releases decoder
@@ -59,26 +64,36 @@ package final class ExperienceVideoDecoderPool {
     /// claims. An owner must dispose denied or removed decoders before release.
     package func update(owner: UUID, requests: [Int: Request]) throws -> Set<Int> {
         let limits = budget()
-        entries = entries.filter { $0.key.owner != owner || requests[$0.key.componentID] != nil }
-        for componentID in requests.keys.sorted() {
-            let key = Key(owner: owner, componentID: componentID)
-            guard let request = requests[componentID] else { continue }
-            if var entry = entries[key] {
-                entry.request = request
-                entries[key] = entry
-            } else {
-                guard nextID < UInt64.max else {
-                    throw NuxieNativeRuntimeError.invalidNativeValue("video decoder identity exhausted")
+        let previousEntries = entries
+        let previousNextID = nextID
+        let ordered: [(key: Key, value: Entry)]
+        let choices: [NuxieNativeVideoAllocation]
+        do {
+            entries = entries.filter { $0.key.owner != owner || requests[$0.key.componentID] != nil }
+            for componentID in requests.keys.sorted() {
+                let key = Key(owner: owner, componentID: componentID)
+                guard let request = requests[componentID] else { continue }
+                if var entry = entries[key] {
+                    entry.request = request
+                    entries[key] = entry
+                } else {
+                    guard nextID < UInt64.max else {
+                        throw NuxieNativeRuntimeError.invalidNativeValue("video decoder identity exhausted")
+                    }
+                    entries[key] = Entry(id: nextID, request: request)
+                    nextID += 1
                 }
-                entries[key] = Entry(id: nextID, request: request)
-                nextID += 1
             }
+            ordered = entries.sorted { $0.value.id < $1.value.id }
+            choices = try allocator(ordered.map { _, entry in
+                NuxieNativeVideoDecoderRequest(id: entry.id, pixelsPerSecond: entry.request.pixelsPerSecond,
+                    priority: entry.request.priority, visible: entry.request.visible)
+            }, limits)
+        } catch {
+            entries = previousEntries
+            nextID = previousNextID
+            throw error
         }
-        let ordered = entries.sorted { $0.value.id < $1.value.id }
-        let choices = try NuxieNativeRuntime.allocateVideoDecoders(ordered.map { _, entry in
-            NuxieNativeVideoDecoderRequest(id: entry.id, pixelsPerSecond: entry.request.pixelsPerSecond,
-                priority: entry.request.priority, visible: entry.request.visible)
-        }, budget: limits)
         let selected = Set(zip(ordered, choices).compactMap { pair, choice in
             choice == .platformManaged ? pair.key : nil
         })

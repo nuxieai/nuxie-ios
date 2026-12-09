@@ -948,13 +948,13 @@ package final class NuxieMachineVideoPlayback {
             ))
         })
 
-        let admitted = try decoderPool.update(owner: decoderOwner, requests: demands)
         var returnedAdmitted = false
         defer {
             if !returnedAdmitted {
                 withdrawUnownedDemands(Set(demands.keys))
             }
         }
+        let admitted = try decoderPool.update(owner: decoderOwner, requests: demands)
         let choices: [NuxieNativeVideoAllocation] = current.map {
             admitted.contains($0.componentID) ? .platformManaged : .poster
         }
@@ -1186,38 +1186,36 @@ package final class NuxieMachineVideoPlayback {
         }
     }
 
+    private func syncPlayBlockedGeneration(for decoder: Decoder) async {
+        // Bound retries in case the runtime keeps advancing generations while
+        // still handling chained seek/reenter drains cleanly.
+        for _ in 0..<4 {
+            guard !closed, !decoder.disposed else { return }
+            let sentGeneration = decoder.generation
+            let drained = (try? await runtime.videoStep(
+                componentID: decoder.componentID,
+                observation: 5,
+                generation: sentGeneration
+            )) ?? []
+            guard !closed, !decoder.disposed else { return }
+            // Apply non-play actions drained before `observed_play_blocked` (such as
+            // queued seeks or disposes) while dropping stale pre-block `Play` actions.
+            let nonPlayActions = drained.filter { $0.kind != 0 }
+            if !nonPlayActions.isEmpty {
+                await apply(nonPlayActions, to: decoder)
+            }
+            guard !closed, !decoder.disposed else { return }
+            if decoder.generation == sentGeneration {
+                return
+            }
+        }
+    }
+
     private func handleAudioActivationBlocked(for decoder: Decoder) async {
         decoder.wantsPlay = false
         decoder.player.pause()
         try? updateAudioSession(for: decoder, audible: false)
-        let initialGeneration = decoder.generation
-        let drained = (try? await runtime.videoStep(
-            componentID: decoder.componentID,
-            observation: 5,
-            generation: initialGeneration
-        )) ?? []
-        guard !closed, !decoder.disposed else { return }
-        // Apply non-play actions drained before `observed_play_blocked` (such as
-        // queued seeks or disposes) while dropping stale pre-block `Play` actions.
-        let nonPlayActions = drained.filter { $0.kind != 0 }
-        if !nonPlayActions.isEmpty {
-            await apply(nonPlayActions, to: decoder)
-        }
-        // If a drained seek/reenter bumped the generation before `observation: 5`
-        // matched it, deliver `PlayBlocked` on the updated generation so the
-        // runtime also transitions to `Paused` (`wants_play = false`).
-        if !closed, !decoder.disposed, decoder.generation != initialGeneration {
-            let followUp = (try? await runtime.videoStep(
-                componentID: decoder.componentID,
-                observation: 5,
-                generation: decoder.generation
-            )) ?? []
-            guard !closed, !decoder.disposed else { return }
-            let followUpNonPlay = followUp.filter { $0.kind != 0 }
-            if !followUpNonPlay.isEmpty {
-                await apply(followUpNonPlay, to: decoder)
-            }
-        }
+        await syncPlayBlockedGeneration(for: decoder)
     }
 
     @discardableResult
@@ -1240,15 +1238,15 @@ package final class NuxieMachineVideoPlayback {
     }
 
     private func apply(_ actions: [NuxieNativeVideoAction], to decoder: Decoder) async {
-        var audioBlockedInBatch = false
+        var audioBlockedGeneration: UInt64?
         for action in actions {
             guard !closed, !decoder.disposed else { return }
             switch action.kind {
             case 0: // play
-                if audioBlockedInBatch { continue }
+                if audioBlockedGeneration != nil { continue }
                 decoder.wantsPlay = true
                 if await startOrResumePlayback(for: decoder) {
-                    audioBlockedInBatch = true
+                    audioBlockedGeneration = decoder.generation
                 }
             case 1: // pause
                 decoder.wantsPlay = false
@@ -1286,6 +1284,11 @@ package final class NuxieMachineVideoPlayback {
                         }
                     }
                 }
+                if let blockedGeneration = audioBlockedGeneration,
+                   decoder.generation != blockedGeneration {
+                    await syncPlayBlockedGeneration(for: decoder)
+                    audioBlockedGeneration = decoder.generation
+                }
             case 3: // rate
                 decoder.requestedRate = Float(action.value)
                 if decoder.player.rate != 0 {
@@ -1297,8 +1300,8 @@ package final class NuxieMachineVideoPlayback {
                 do {
                     try updateAudioSession(for: decoder, audible: audible)
                 } catch {
-                    audioBlockedInBatch = true
                     await handleAudioActivationBlocked(for: decoder)
+                    audioBlockedGeneration = decoder.generation
                 }
             case 5: // dispose
                 dispose(decoder)
