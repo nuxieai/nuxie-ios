@@ -1888,6 +1888,125 @@ final class NuxWalkTests: XCTestCase {
         XCTAssertNil(fault)
     }
 
+    /// UNIV-8223 round 5, P2 #4: a queued edge `postServerCall()` task that
+    /// runs after a walk already settled the call in the same record epoch
+    /// confirms the call is no longer open on the session, posts nothing, and
+    /// leaves zero tracked attempt entries.
+    func testStaleEdgeServerCallAfterWalkSettledPostsNothingAndLeaksNoEntry() async throws {
+        let server = FakeServer()
+        await server.holdCallArrivals()
+        let (device, presenter, edge) = try await startedBookingDevice(server)
+        defer {
+            presenter.end()
+            device.recordOver(of: presenter)
+            device.end()
+        }
+
+        try await waitFor("the edge's initial call_arrival is held in flight") {
+            await server.callArrivalsWaiting == 1
+        }
+        let info: (call: NuxieMachineCallID, body: Data) = try await edge.server(now: nuxieMachineNow()) { session in
+            let ask = try XCTUnwrap(try session.callAsks().first)
+            return ((ask.call, try session.callArrival(for: ask.call)), [])
+        }
+        let stalePost = device.postServerCall()
+
+        // Settle the call via its in-flight arrival and wait for pruning.
+        await server.stopHolding(.callArrival)
+        await server.releaseCallArrival(at: 0, with: .answer(Vectors.askedBookingReply(id: "bk_done")))
+        try await waitFor("the call settles with Reply") {
+            let booked = (try? await edge.slot("booked_id")) == .text("bk_done")
+            let inFlight = await edge.serverCallsInFlight
+            return booked && inFlight == 0
+        }
+        XCTAssertEqual(device.trackedCallAttemptsCount, 0)
+        let arrivalsBefore = await server.heard.filter { $0.kind == .callArrival }.count
+
+        // Simulate a late queued edge task waking up on @MainActor after the
+        // call has already settled and pruned.
+        await server.answerCallArrivals(with: .later("timeout"))
+        let outcome = await stalePost(info.call, info.body)
+        XCTAssertEqual(outcome, .handled)
+
+        let arrivalsAfter = await server.heard.filter { $0.kind == .callArrival }.count
+        XCTAssertEqual(arrivalsAfter, arrivalsBefore,
+                       "stale edge task after settlement must not repost call_arrival")
+        XCTAssertEqual(device.trackedCallAttemptsCount, 0,
+                       "stale edge task after settlement must not leak an attempt entry")
+        let fault = await edge.fault
+        XCTAssertNil(fault)
+    }
+
+    /// UNIV-8223 round 5, P2 #3: once a record closes and hands back (advancing
+    /// `recordEpoch`), any stale `postServerCall()` captured from the previous
+    /// epoch bails immediately with zero network posts and zero leaked entries.
+    func testStaleEdgeServerCallFromPreviousEpochPostsNothingAndLeaksNoEntry() async throws {
+        let server = FakeServer()
+        await server.holdCallArrivals()
+        let (device, presenter, edge) = try await startedBookingDevice(server)
+        defer {
+            presenter.end()
+            device.recordOver(of: presenter)
+            device.end()
+        }
+
+        try await waitFor("the edge's initial call_arrival is held in flight") {
+            await server.callArrivalsWaiting == 1
+        }
+        let info: (call: NuxieMachineCallID, body: Data) = try await edge.server(now: nuxieMachineNow()) { session in
+            let ask = try XCTUnwrap(try session.callAsks().first)
+            return ((ask.call, try session.callArrival(for: ask.call)), [])
+        }
+        let stalePost = device.postServerCall()
+        let epochBefore = device.currentRecordEpoch
+
+        // End the open session record and hand the edge back so `recordEpoch`
+        // advances and tracked attempts reset.
+        await server.releaseCallArrival(at: 0, with: .later("timeout"))
+        await device.fault()
+        presenter.end()
+        device.recordOver(of: presenter)
+        try await waitUntil("recordEpoch advances after recordOver and renewal") {
+            device.currentRecordEpoch > epochBefore
+        }
+
+        let arrivalsBefore = await server.heard.filter { $0.kind == .callArrival }.count
+        let outcome = await stalePost(info.call, info.body)
+        XCTAssertEqual(outcome, .handled)
+        let arrivalsAfter = await server.heard.filter { $0.kind == .callArrival }.count
+        XCTAssertEqual(arrivalsAfter, arrivalsBefore,
+                       "stale edge task from an old recordEpoch must not post call_arrival")
+        XCTAssertEqual(device.trackedCallAttemptsCount, 0,
+                       "stale edge task from an old recordEpoch must not leak an attempt entry")
+    }
+
+    /// UNIV-8223 round 5, P2 #2: an `Asked::Offline` answer reopens the call
+    /// before delivering `handInOffline`, settles offline cleanly, and leaves
+    /// zero tracked attempt entries behind.
+    func testAskedOfflineResponseSettlesCallOfflineAndLeavesZeroTrackedEntries() async throws {
+        let server = FakeServer()
+        await server.answerCallArrivals(with: .answer(Vectors.askedOffline))
+        let (device, presenter, edge) = try await startedBookingDevice(server)
+        defer {
+            presenter.end()
+            device.recordOver(of: presenter)
+            device.end()
+        }
+
+        try await waitFor("Asked::Offline runs the offline failure branch") {
+            let cutOff = (try? await edge.slot("cut_off")) == .bool(true)
+            let inFlight = await edge.serverCallsInFlight
+            return cutOff && inFlight == 0
+        }
+        let asksFinal = try await edge.server(now: nuxieMachineNow()) { session in
+            (try session.callAsks(), [])
+        }
+        XCTAssertEqual(asksFinal, [])
+        XCTAssertEqual(device.trackedCallAttemptsCount, 0)
+        let fault = await edge.fault
+        XCTAssertNil(fault)
+    }
+
     /// Start a `NuxDevice`, presenter, and edge over the compiled server-call
     /// booking plan, wired with `device.postServerCall()`.
     private func startedBookingDevice(
