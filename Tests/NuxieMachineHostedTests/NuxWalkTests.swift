@@ -2007,6 +2007,66 @@ final class NuxWalkTests: XCTestCase {
         XCTAssertNil(fault)
     }
 
+    /// UNIV-8223 round 6, P2 #2: when a record closes/renews (advancing
+    /// `recordEpoch`) while a `postCallArrival` call is paused on the lane or
+    /// before its spawned send runs, the spawned task rechecks `recordEpoch`
+    /// and `!Task.isCancelled` right before `send(.callArrival, body)` and
+    /// sends zero network requests.
+    func testEpochBumpBeforeSpawnedCallArrivalRunsSendsNoNetworkRequest() async throws {
+        let server = FakeServer()
+        await server.holdCallArrivals()
+        let (device, presenter, edge) = try await startedBookingDevice(server)
+        defer {
+            presenter.end()
+            device.recordOver(of: presenter)
+            device.end()
+        }
+
+        try await waitFor("the edge's initial call_arrival is held in flight") {
+            await server.callArrivalsWaiting == 1
+        }
+        let info: (call: NuxieMachineCallID, body: Data) = try await edge.server(now: nuxieMachineNow()) { session in
+            let ask = try XCTUnwrap(try session.callAsks().first)
+            return ((ask.call, try session.callArrival(for: ask.call)), [])
+        }
+        let capturedPost = device.postServerCall()
+        let epochBefore = device.currentRecordEpoch
+
+        // Finish the initial arrival with `.later` so the call stays open, then
+        // hold the device lane while queuing `capturedPost` and closing/handing
+        // back the record so `recordEpoch` bumps before `capturedPost` can send.
+        await server.releaseCallArrival(at: 0, with: .later("timeout"))
+        try await waitFor("initial call_arrival finishes") {
+            await edge.serverCallsInFlight == 0
+        }
+        let arrivalsBefore = await server.heard.filter { $0.kind == .callArrival }.count
+
+        let laneGate = Gate()
+        let holder = Task { await device.holdingLane { await laneGate.wait() } }
+        defer { laneGate.open() }
+        try await waitUntil("device lane is held") { laneGate.holding }
+
+        // Queue fault + recordOver behind `laneGate`, and start `staleTask`
+        // (which enters `postCallArrival` and reserves `epochBefore` before
+        // queueing on `device.lane`), then release `laneGate`.
+        let faultTask = Task { await device.fault() }
+        let staleTask = Task { await capturedPost(info.call, info.body) }
+        presenter.end()
+        device.recordOver(of: presenter)
+        laneGate.open()
+        await holder.value
+        await faultTask.value
+        _ = await staleTask.value
+
+        try await waitUntil("recordEpoch advances after recordOver and renewal") {
+            device.currentRecordEpoch > epochBefore
+        }
+        let arrivalsAfter = await server.heard.filter { $0.kind == .callArrival }.count
+        XCTAssertEqual(arrivalsAfter, arrivalsBefore,
+                       "epoch bump before spawned call_arrival runs must send zero network requests")
+        XCTAssertEqual(device.trackedCallAttemptsCount, 0)
+    }
+
     /// Start a `NuxDevice`, presenter, and edge over the compiled server-call
     /// booking plan, wired with `device.postServerCall()`.
     private func startedBookingDevice(

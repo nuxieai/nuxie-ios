@@ -558,13 +558,30 @@ final class NuxDevice {
         }
         reserved = false
         guard deliveryGate.promoteReservation(for: call, epoch: epoch) else { return }
-        let request = spawn { device in await device.send(.callArrival, body) }
-        let reply = await withTaskCancellationHandler {
+        enum PostedArrival: Sendable {
+            case skippedBeforeSend
+            case replied(NuxReply)
+        }
+        let request = spawn { device -> PostedArrival in
+            guard !Task.isCancelled, !device.ended, device.deliveryGate.isCurrent(epoch: epoch) else {
+                return .skippedBeforeSend
+            }
+            return .replied(await device.send(.callArrival, body))
+        }
+        let result = await withTaskCancellationHandler {
             await request.value
         } onCancel: {
             request.cancel()
         }
-        guard let reply, !ended, deliveryGate.recordEpoch == epoch else {
+        guard case .replied(let reply) = result else {
+            if case .skippedBeforeSend = result {
+                deliveryGate.cancelUnstartedAttempt(for: call, epoch: epoch)
+            } else {
+                deliveryGate.abandonAttempt(for: call, epoch: epoch)
+            }
+            return
+        }
+        guard !ended, deliveryGate.recordEpoch == epoch else {
             deliveryGate.abandonAttempt(for: call, epoch: epoch)
             return
         }
@@ -1068,8 +1085,12 @@ final class NuxDevice {
                 }) { session, now in
                     do {
                         let asked = try session.asked(call, answer: answer, now: now)
+                        if asked.answered == .replied {
+                            gate.settled(call, epoch: epoch)
+                        }
                         return (asked.answered, asked.rows)
                     } catch NuxieMachineError.unknownCall, NuxieMachineError.noRecord {
+                        gate.settled(call, epoch: epoch)
                         return (.replied, [])
                     } catch NuxieMachineError.bytesRefused {
                         return (.offline, [])
@@ -1110,30 +1131,31 @@ final class NuxDevice {
 
     /// Deliver `NuxieMachineEdge.offline` for `call` through the delivery gate:
     /// checks `admit(.askedReply)`, `recordEpoch`, and that `call` is still
-    /// eligible for offline settlement (`notPosted == .offline`) synchronously
-    /// before `run`, after waiting on the presenter lane, and inside the edge
-    /// turn right before calling `session.reply`. Returns `true` when delivered
-    /// to the session, `false` when dropped or failed.
+    /// eligible for offline settlement (`notPosted == .offline`) before waiting
+    /// on the presenter lane and edge turn, then atomically claims settlement
+    /// under the lock via `claimOfflineDelivery` right before `session.reply`
+    /// so no concurrent `promoteReservation` can race past it. Returns `true`
+    /// when delivered to the session, `false` when dropped or failed.
     @discardableResult
     private func handInOffline(_ call: NuxieMachineCallID, epoch: UInt64) async -> Bool {
         do {
             let delivered = try await lane { device -> Bool in
                 guard device.deliveryGate.canDeliverOffline(call: call, epoch: epoch) else { return false }
                 let gate = device.deliveryGate
-                let ran: Void? = try await device.run(again: false, when: {
+                let ran: Bool? = try await device.run(again: false, when: {
                     gate.canDeliverOffline(call: call, epoch: epoch)
                 }) { session, now in
+                    guard gate.claimOfflineDelivery(for: call, epoch: epoch) else { return (false, []) }
                     do {
-                        return ((), try session.reply(call, .failure(NuxieMachineEdge.offline), now: now))
+                        return (true, try session.reply(call, .failure(NuxieMachineEdge.offline), now: now))
                     } catch NuxieMachineError.unknownCall, NuxieMachineError.noRecord {
-                        return ((), [])
+                        return (true, [])
                     }
                 }
-                return ran != nil
+                return ran == true
             }
             guard !ended, deliveryGate.recordEpoch == epoch else { return false }
             if delivered {
-                deliveryGate.settled(call, epoch: epoch)
                 refusedOfflinePending.removeAll { $0 == call }
             } else {
                 logger.info("nux.asked \(self.kept.experience, privacy: .public): offline reply dropped at delivery gate")
@@ -1667,6 +1689,10 @@ package final class NuxCallDeliveryGate: @unchecked Sendable {
         lock.withLock { _recordEpoch }
     }
 
+    package func isCurrent(epoch: UInt64) -> Bool {
+        lock.withLock { _recordEpoch == epoch }
+    }
+
     package var trackedAttemptsCount: Int {
         lock.withLock { _attempts.count }
     }
@@ -1692,6 +1718,21 @@ package final class NuxCallDeliveryGate: @unchecked Sendable {
             _recordEpoch == epoch
                 && NuxDevice.admit(.askedReply, standing: _standing, askTicket: 0) == .now
                 && _attempts.notPosted(for: call) == .offline
+        }
+    }
+
+    /// Atomically verify epoch, admission, and offline eligibility right before
+    /// `session.reply(call, .failure(.offline))` and mark `call` settled under
+    /// the same lock so no concurrent `promoteReservation` can start a server
+    /// post between `session.reply` and `MainActor` resumption.
+    package func claimOfflineDelivery(for call: NuxieMachineCallID, epoch: UInt64) -> Bool {
+        lock.withLock {
+            guard _recordEpoch == epoch,
+                  NuxDevice.admit(.askedReply, standing: _standing, askTicket: 0) == .now,
+                  _attempts.notPosted(for: call) == .offline
+            else { return false }
+            _attempts.settled(call)
+            return true
         }
     }
 
@@ -1748,6 +1789,13 @@ package final class NuxCallDeliveryGate: @unchecked Sendable {
         lock.withLock {
             guard _recordEpoch == epoch else { return }
             _attempts.abandonAttempt(for: call)
+        }
+    }
+
+    package func cancelUnstartedAttempt(for call: NuxieMachineCallID, epoch: UInt64) {
+        lock.withLock {
+            guard _recordEpoch == epoch else { return }
+            _attempts.cancelUnstartedAttempt(for: call)
         }
     }
 
@@ -1907,6 +1955,15 @@ package struct NuxServerCallAttempts: Equatable, Sendable {
         var current = entry(for: call)
         current.inFlight += 1
         entries[call] = current
+    }
+
+    /// Release an in-flight slot that was skipped before `device.send` ran
+    /// (cancelled or stale epoch): decrements `inFlight` and prunes without
+    /// promoting `.unproven` to `.keepOut`.
+    package mutating func cancelUnstartedAttempt(for call: NuxieMachineCallID) {
+        guard var current = entries[call] else { return }
+        current.inFlight = max(0, current.inFlight - 1)
+        storeOrPrune(current, for: call)
     }
 
     /// An in-flight attempt ended without a reply (cancelled or device ended):
