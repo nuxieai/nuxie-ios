@@ -1,0 +1,59 @@
+routes nav
+  player "/"
+  detail "/detail"
+
+event client opened()
+
+component Cinema
+  on opened
+    open
+
+  action open
+    nav = push(nav, path("player"))
+
+  action push_detail
+    nav = push(nav, path("detail"))
+
+  action retreat
+    nav = back(nav)
+
+  action close
+    exit
+
+  view
+    for e in stack(nav) key=e.id
+      if e.name == "player"
+        PlayerPage(push_detail=push_detail, close=close)  presentation="cover"
+      if e.name == "detail"
+        DetailPage(retreat=retreat)  presentation="push"
+
+component PlayerPage
+  props
+    push_detail: action
+    close: action
+
+  state show_video = true
+
+  action toggle_video
+    show_video = not show_video
+
+  view
+    column width="100%" height="100%" padding=20 gap=16 background-color=#0d1214
+      if show_video
+        video "assets/clip.mp4" poster="assets/poster.png" autoplay=true muted=true loop=true fit="fill" width=200 height=100 label="Hero video"
+      button id="toggle" press=toggle_video padding=10
+        text "Toggle" color=#eef3f1 font-size=16
+      button id="detail" press=push_detail padding=10
+        text "Detail" color=#eef3f1 font-size=16
+      button id="close" press=close padding=10
+        text "Close" color=#eef3f1 font-size=16
+
+component DetailPage
+  props
+    retreat: action
+
+  view
+    column width="100%" height="100%" padding=20 gap=16 background-color=#0d1214
+      video "assets/clip.mp4" poster="assets/poster.png" autoplay=true muted=true loop=true fit="fill" width=200 height=100
+      button id="back" press=retreat padding=10
+        text "Back" color=#eef3f1 font-size=16

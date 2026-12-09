@@ -711,6 +711,10 @@ package actor NuxieMachineEdge {
         var rows: [NuxieMachinePresented] = []
         /// The step playing inside the page, if one is.
         var step: RowStep?
+        /// The video playback host for `Video` occurrences in `player`, or
+        /// `nil` when the records declare no video assets or the page is held
+        /// for its required files.
+        var videoPlayback: NuxieMachineVideoPlayback?
     }
 
     /// The native pages the edge holds, bottom first: after every
@@ -752,9 +756,18 @@ package actor NuxieMachineEdge {
     /// Number of in-flight `call_arrival` posts, for tests.
     package var serverCallsInFlight: Int { serverTasks.count }
 
-    /// The folder paths of the files the views draw, faces and pictures,
-    /// in the scene's order. Read at the start.
+    /// The folder paths of the required files the views draw, faces and
+    /// pictures, in the scene's order. Read at the start.
     private var paths: [String] = []
+    /// The folder paths of the videos the views declare, in the scene's order.
+    /// Videos fetch in parallel with required files and never block opening a
+    /// page or showing its poster.
+    private var videoPaths: [String] = []
+    /// Whether the person is currently in the app (`presence(here:)`).
+    private var isHere = true
+    /// Shared decoder pool governing live video decoders across all screens, or
+    /// `nil` to use `ExperienceVideoDecoderPool.shared` on the main actor.
+    private let videoDecoderPool: ExperienceVideoDecoderPool?
     /// The bytes the source gave, by path.
     private var supplied: [String: Data] = [:]
     /// The paths the source could not give, and why.
@@ -952,6 +965,7 @@ package actor NuxieMachineEdge {
         tracked: (@Sendable ([NuxieMachineTrack]) -> Void)? = nil,
         serverCall: (@Sendable (NuxieMachineCallID, Data) async -> NuxieMachineServerCallOutcome)? = nil,
         writers: NuxieNativeSceneWriterFunctions = .engine,
+        videoDecoderPool: ExperienceVideoDecoderPool? = nil,
         onReport: @escaping @Sendable (NuxieMachineEdgeReport) -> Void
     ) {
         self.init(
@@ -962,6 +976,7 @@ package actor NuxieMachineEdge {
             tracked: tracked,
             serverCall: serverCall,
             writers: writers,
+            videoDecoderPool: videoDecoderPool,
             deliverPress: { try session.scenePress($0, on: $1, now: $2) },
             onReport: onReport
         )
@@ -975,6 +990,7 @@ package actor NuxieMachineEdge {
         tracked: (@Sendable ([NuxieMachineTrack]) -> Void)? = nil,
         serverCall: (@Sendable (NuxieMachineCallID, Data) async -> NuxieMachineServerCallOutcome)? = nil,
         writers: NuxieNativeSceneWriterFunctions = .engine,
+        videoDecoderPool: ExperienceVideoDecoderPool? = nil,
         deliverPress: @escaping @Sendable (NuxieNativePress, NuxieMachineShown, Int64) throws -> [NuxieMachineRow],
         onReport: @escaping @Sendable (NuxieMachineEdgeReport) -> Void
     ) {
@@ -985,6 +1001,7 @@ package actor NuxieMachineEdge {
         self.tracked = tracked
         self.serverCall = serverCall
         self.writers = writers
+        self.videoDecoderPool = videoDecoderPool
         self.deliverPress = deliverPress
         self.owner = onReport
     }
@@ -1098,17 +1115,22 @@ package actor NuxieMachineEdge {
     /// of a start. False once a refusal has faulted the delivery.
     private func askForFiles(now: Int64, _ delivery: inout Delivery) async -> Bool {
         do {
-            paths = try session.sceneAssets().compactMap { asset -> String? in
+            var required: [String] = []
+            var videos: [String] = []
+            for asset in try session.sceneAssets() {
                 switch asset {
-                case .platformFont: return nil
-                case .font(let path), .picture(let path): return path
+                case .platformFont: break
+                case .font(let path), .picture(let path): required.append(path)
+                case .video(let path): videos.append(path)
                 }
             }
+            paths = required
+            videoPaths = videos
         } catch {
             await refused(error, doing: "the scene's assets", now: now, &delivery)
             return false
         }
-        for path in paths where supplied[path] == nil && failed[path] == nil && fetching[path] == nil {
+        for path in paths + videoPaths where supplied[path] == nil && failed[path] == nil && fetching[path] == nil {
             ask(path)
         }
         return true
@@ -1318,6 +1340,7 @@ package actor NuxieMachineEdge {
                     await refused(error, doing: "presence", now: now, &delivery)
                     return
                 }
+                isHere = here
                 log.append(.presence(here: here))
                 await apply(rows, now: now, &delivery)
             }
@@ -1437,7 +1460,7 @@ package actor NuxieMachineEdge {
     package func refreshAssets() async {
         await inTurn { turn in
             await deliver(turn, stopped: ()) { _ in
-                for path in paths where failed[path] != nil {
+                for path in paths + videoPaths where failed[path] != nil {
                     failed[path] = nil
                     ask(path)
                 }
@@ -1630,6 +1653,51 @@ package actor NuxieMachineEdge {
         }
     }
 
+    /// Snapshot of video playback state across all open screens, for tests and
+    /// diagnostics.
+    package func videoStats() async -> NuxieMachineVideoStats {
+        await inTurn { _ in
+            guard !closedScreen else { return .empty }
+            var activeDecoders = 0
+            var tempURLs: [URL] = []
+            var pending = 0
+            var delivered: UInt64 = 0
+            var failedIDs: Set<UInt32> = []
+            var suspensions: Set<UInt32> = []
+            var observers = 0
+            for screen in screens {
+                guard let video = screen.videoPlayback else { continue }
+                let s = await video.stats
+                activeDecoders += s.activeDecoderCount
+                tempURLs += s.activeTempFileURLs
+                pending += s.pendingPrepareCount
+                delivered += s.deliveredFrames
+                failedIDs.formUnion(s.failedAssetIDs)
+                suspensions.formUnion(s.suspensionReasons)
+                observers += s.observerCount
+            }
+            return NuxieMachineVideoStats(
+                activeDecoderCount: activeDecoders,
+                activeTempFileURLs: tempURLs.sorted { $0.path < $1.path },
+                pendingPrepareCount: pending,
+                deliveredFrames: delivered,
+                failedAssetIDs: failedIDs,
+                suspensionReasons: suspensions,
+                observerCount: observers
+            )
+        }
+    }
+
+    /// Snapshot of video playback state for one presentation, for tests.
+    package func videoStats(for shown: NuxieMachineShown) async -> NuxieMachineVideoStats? {
+        await inTurn { _ in
+            guard !closedScreen,
+                  let video = screens.first(where: { $0.presented.shown == shown })?.videoPlayback
+            else { return nil }
+            return await video.stats
+        }
+    }
+
     /// Close the Screen on the engine, after the delivery in progress. The
     /// edge delivers nothing more, and answers that arrive later are not
     /// delivered. Each presentation's player is freed here, from the top,
@@ -1644,9 +1712,12 @@ package actor NuxieMachineEdge {
             for task in serverTasks.values { task.cancel() }
             serverTasks.removeAll()
             stopFetching()
-            let players = screens.reversed().compactMap(\.player)
+            let closing = screens.reversed()
             screens = []
-            for player in players { try await player.close() }
+            for screen in closing {
+                await screen.videoPlayback?.close()
+                try await screen.player?.close()
+            }
         }
     }
 
@@ -1801,7 +1872,22 @@ package actor NuxieMachineEdge {
                 return
             }
         }
+        await syncVideoSuspension()
         tellAssets(&delivery)
+    }
+
+    /// Keep every open screen's video host aligned with cover and app-presence
+    /// suspension: covered pages below the top pause with reason 1, the top
+    /// page clears reason 1, and every page mirrors `!isHere` on reason 2.
+    private func syncVideoSuspension() async {
+        guard fault == nil, !closedScreen else { return }
+        let topIndex = screens.count - 1
+        for (index, screen) in screens.enumerated() {
+            guard let video = screen.videoPlayback else { continue }
+            let covered = index < topIndex
+            await video.setSuspended(reason: 1, enabled: covered)
+            await video.setSuspended(reason: 2, enabled: !isHere)
+        }
     }
 
     /// Tell the owner where the files stand, when that changed since it was
@@ -1859,16 +1945,29 @@ package actor NuxieMachineEdge {
         }
         guard let opened = await openPlayer(for: presented, &delivery) else { return }
         screens.append(Screen(presented: presented, player: opened.player, canvas: opened.canvas,
-                              faces: opened.faces, undrawn: true))
+                              faces: opened.faces, undrawn: true, videoPlayback: opened.videoPlayback))
         log.append(.opened(presented.shown))
     }
 
-    /// A frame's delivery for the byte source's answers: once every file is
-    /// in, each presentation held for them opens its player, bottom first.
-    /// Opening that fails is a fault, as in the sync. The sync after it
-    /// tells the owner where the files stand: ready, still coming, or the
-    /// paths that failed.
+    /// A frame's delivery for the byte source's answers: supplies newly
+    /// arrived video bytes (or failures) to already-open video hosts, and once
+    /// every required file is in, opens each presentation held for them,
+    /// bottom first. Opening that fails is a fault, as in the sync. The sync
+    /// after it tells the owner where the files stand: ready, still coming, or
+    /// the paths that failed.
     private func settleAssets(_ delivery: inout Delivery) async {
+        if !videoPaths.isEmpty {
+            for screen in screens {
+                guard let video = screen.videoPlayback else { continue }
+                for path in videoPaths {
+                    if let data = supplied[path] {
+                        await video.updateSource(path: path, bytes: data, failed: false)
+                    } else if failed[path] != nil {
+                        await video.updateSource(path: path, bytes: nil, failed: true)
+                    }
+                }
+            }
+        }
         guard paths.allSatisfy({ supplied[$0] != nil }) else { return }
         for index in screens.indices where screens[index].player == nil {
             let presented = screens[index].presented
@@ -1876,17 +1975,19 @@ package actor NuxieMachineEdge {
             screens[index].player = opened.player
             screens[index].canvas = opened.canvas
             screens[index].faces = opened.faces
+            screens[index].videoPlayback = opened.videoPlayback
             log.append(.opened(presented.shown))
         }
     }
 
     /// Close every presentation the edge holds above the first `keep`, from
-    /// the top: each goes whole, its player freed, which releases its
-    /// driver; the session outlives them.
+    /// the top: each goes whole, its video decoders and player freed, which
+    /// releases its driver; the session outlives them.
     private func closeScreens(keeping keep: Int, _ delivery: inout Delivery) async {
         while screens.count > keep {
             let gone = screens.removeLast()
             log.append(.gone(gone.presented.shown))
+            await gone.videoPlayback?.close()
             do {
                 try await gone.player?.close()
             } catch {
@@ -2048,6 +2149,14 @@ package actor NuxieMachineEdge {
                 }
                 await followRows(of: shown, now: now, &delivery)
             }
+        }
+        guard fault == nil else { return Stepped(reported: [], keepGoing: false, scrolled: scrolled, covered: [:]) }
+        // Step video decoders after all scene steps and row transitions settle,
+        // right before the host renders the frame.
+        for screen in screens {
+            guard fault == nil, let video = screen.videoPlayback else { continue }
+            let videoActive = await video.tick()
+            keepGoing = keepGoing || videoActive
         }
         guard fault == nil else { return Stepped(reported: [], keepGoing: false, scrolled: scrolled, covered: [:]) }
         var islands: [NuxieMachineShown: [NuxieMachineIslandRead]] = [:]
@@ -3204,19 +3313,24 @@ package actor NuxieMachineEdge {
     /// that driver and land in the player's first step. None, with the edge
     /// stopped, when any of it fails.
     private func openPlayer(for presented: NuxieMachinePresented, _ delivery: inout Delivery) async
-        -> (player: NuxieNativeRuntime, canvas: UInt32, faces: [UInt32: NuxieMachineFace])? {
+        -> (player: NuxieNativeRuntime, canvas: UInt32, faces: [UInt32: NuxieMachineFace],
+            videoPlayback: NuxieMachineVideoPlayback?)? {
         let route = presented.route
         let player: NuxieNativeRuntime
         let faces: [UInt32: NuxieMachineFace]
+        let videoSources: [NuxieMachineVideoSource]
         let canvas: UInt32
         do {
             let records = try session.sceneRecords()
             let artboard = try session.sceneArtboard(for: presented.shown)
             canvas = session.sceneCanvas(for: presented)
             let assets = try session.sceneAssets()
-            let opened = try await Self.openRecords(records, artboard: artboard, assets: assets, supplied: supplied)
+            let opened = try await Self.openRecords(
+                records, artboard: artboard, assets: assets, supplied: supplied, failed: failed
+            )
             player = opened.player
             faces = opened.faces
+            videoSources = opened.videos
         } catch NuxieMachineError.noArtboard {
             fail(NuxieMachineEdgeFault(code: "edge.no-view",
                 detail: "present \(route) as \(presented.shown.instance); its component has no view"), &delivery)
@@ -3242,7 +3356,23 @@ package actor NuxieMachineEdge {
             fail(Self.openFault(error, doing: "read \(route) aloud"), &delivery)
             return nil
         }
-        return (player, canvas, faces)
+        let videoPlayback: NuxieMachineVideoPlayback?
+        if videoSources.isEmpty {
+            videoPlayback = nil
+        } else {
+            let asks = frameAsks
+            let customPool = videoDecoderPool
+            videoPlayback = await MainActor.run {
+                NuxieMachineVideoPlayback(
+                    runtime: player,
+                    sources: videoSources,
+                    viewport: CGRect(x: 0, y: 0, width: 390, height: 844),
+                    decoderPool: customPool ?? .shared,
+                    onNeedsFrame: { asks.ask() }
+                )
+            }
+        }
+        return (player, canvas, faces, videoPlayback)
     }
 
     private static func openFault(_ error: any Error, doing what: String) -> NuxieMachineEdgeFault {
@@ -3277,10 +3407,12 @@ package actor NuxieMachineEdge {
     /// field draws with when its look names that font. A face whose bytes
     /// hold none is left out, and its field draws in the system font.
     private static func openRecords(_ records: Data, artboard: Int, assets: [NuxieMachineSceneAsset],
-                                    supplied: [String: Data]) async throws
-        -> (player: NuxieNativeRuntime, faces: [UInt32: NuxieMachineFace]) {
+                                    supplied: [String: Data],
+                                    failed: [String: ExperienceShellRecoveryReason]) async throws
+        -> (player: NuxieNativeRuntime, faces: [UInt32: NuxieMachineFace], videos: [NuxieMachineVideoSource]) {
         var external: [Int: Data] = [:]
         var platformFont: [(position: Int, style: NuxieMachineFontStyle)] = []
+        var videos: [NuxieMachineVideoSource] = []
         for (position, asset) in assets.enumerated() {
             switch asset {
             case .platformFont(let style):
@@ -3291,6 +3423,13 @@ package actor NuxieMachineEdge {
                         detail: "no bytes for \(path), which a view shows")
                 }
                 external[position] = given
+            case .video(let path):
+                videos.append(NuxieMachineVideoSource(
+                    assetID: UInt32(position),
+                    path: path,
+                    bytes: supplied[path],
+                    fetchFailed: failed[path] != nil
+                ))
             }
         }
         let expected = try await NuxieNativeRuntime.inspectAssets(bytes: records)
@@ -3316,7 +3455,12 @@ package actor NuxieMachineEdge {
             // view's size, before the first step.
             let player = try await NuxieNativeRuntime.open(
                 bytes: records, artboardIndex: artboard, player: .defaultScene, pixelWidth: 390, pixelHeight: 844,
-                importMode: .configured(moduleName: "nuxie", expectedAssets: expected, externalAssets: external))
+                importMode: .configured(
+                    moduleName: "nuxie",
+                    expectedAssets: expected,
+                    externalAssets: external,
+                    videoEnabled: !videos.isEmpty
+                ))
             ExperienceRuntimeSystemFontCache.shared.didImport(leases)
             var faces: [UInt32: NuxieMachineFace] = [:]
             for (position, asset) in assets.enumerated() {
@@ -3325,11 +3469,11 @@ package actor NuxieMachineEdge {
                     if let bytes = external[position], let face = NuxieMachineFace(bytes) {
                         faces[UInt32(position)] = face
                     }
-                case .picture:
+                case .picture, .video:
                     break
                 }
             }
-            return (player, faces)
+            return (player, faces, videos)
         } catch {
             ExperienceRuntimeSystemFontCache.shared.didFailImport(leases)
             throw error

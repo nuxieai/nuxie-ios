@@ -3,8 +3,8 @@ import AVFoundation
 import Foundation
 
 /// Reads bounded sample timing from the acquired file without opening a decoder.
-enum ExperienceVideoDecodeCost {
-    static func read(url: URL) async throws -> UInt64 {
+package enum ExperienceVideoDecodeCost {
+    package static func read(url: URL) async throws -> UInt64 {
         guard url.isFileURL else { throw invalid() }
         let asset = AVURLAsset(url: url)
         let tracks = try await asset.loadTracks(withMediaType: .video)
@@ -42,7 +42,7 @@ enum ExperienceVideoDecodeCost {
             durationUs: durationUs, timestamps: timestamps)
     }
 
-    static func pixelsPerSecond(width: Int, height: Int, durationUs: Int64, timestamps: [Int64]) throws -> UInt64 {
+    package static func pixelsPerSecond(width: Int, height: Int, durationUs: Int64, timestamps: [Int64]) throws -> UInt64 {
         guard (1...16384).contains(width), (1...16384).contains(height), durationUs > 0,
               !timestamps.isEmpty, timestamps.count <= 100_000, timestamps.allSatisfy({ $0 >= 0 }) else { throw invalid() }
         let sorted = timestamps.sorted()
@@ -59,8 +59,8 @@ enum ExperienceVideoDecodeCost {
         return UInt64(width) * UInt64(height) * rate
     }
 
-    private static func invalid() -> ExperienceInteractiveScreenError {
-        .assetContract("video decode cost is unavailable or exceeds limits")
+    private static func invalid() -> NuxieNativeRuntimeError {
+        .invalidNativeValue("video decode cost is unavailable or exceeds limits")
     }
 }
 #endif
