@@ -60,7 +60,7 @@ package final class NuxFolderNetwork: URLProtocol {
                     throw URLError(.notConnectedToInternet)
                 }
                 bytes = try Data(contentsOf: file)
-                headers["Content-Type"] = "application/octet-stream"
+                headers["Content-Type"] = Self.contentType(for: file)
             }
             headers["Content-Length"] = String(bytes.count)
             guard let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers) else {
@@ -71,6 +71,20 @@ package final class NuxFolderNetwork: URLProtocol {
             client?.urlProtocolDidFinishLoading(self)
         } catch {
             client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+
+    private static func contentType(for file: URL) -> String {
+        switch file.pathExtension.lowercased() {
+        case "mp4": "video/mp4"
+        case "mov": "video/quicktime"
+        case "webm": "video/webm"
+        case "png": "image/png"
+        case "jpg", "jpeg": "image/jpeg"
+        case "webp": "image/webp"
+        case "ttf": "font/ttf"
+        case "otf": "font/otf"
+        default: "application/octet-stream"
         }
     }
 }

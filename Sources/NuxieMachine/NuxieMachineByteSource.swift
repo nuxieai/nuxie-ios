@@ -25,6 +25,9 @@ package enum NuxieMachineByteSourceFault: Error, Equatable, Sendable {
     /// The path names no file inside the folder: a part of it is empty,
     /// `.` or `..`.
     case outsideFolder(String)
+    /// The publication listed a media type this host does not accept for the
+    /// asset kind (for example, a `video` asset with a non-video media type).
+    case unsupportedMediaType(path: String, contentType: String)
 }
 
 #endif
