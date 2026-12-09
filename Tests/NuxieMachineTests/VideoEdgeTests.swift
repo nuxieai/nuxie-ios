@@ -929,6 +929,143 @@ final class VideoEdgeTests: XCTestCase {
         let updatedOccurrences = try await harness.runtime.videos()
         let updated = try XCTUnwrap(updatedOccurrences.first)
         XCTAssertEqual(updated.state, 3, "expected runtime state 3 (Paused) after PlayBlocked observation")
+
+        // Part C (Finding 2 / P2): a subsequent seek while paused after
+        // audio activation failure must NOT auto-resume playback without a
+        // fresh `play` command (decoder.wantsPlay must have been cleared).
+        recorder.resetEvents()
+        await playback.applyActionsForTesting(
+            [NuxieNativeVideoAction(kind: 2, value: 0.25, generation: updated.generation)],
+            componentID: updated.componentID
+        )
+        let seekCDeadline = Date().addingTimeInterval(5)
+        while Date() < seekCDeadline {
+            let seeking = await MainActor.run { playback.decoderIsSeekingForTesting(componentID: updated.componentID) }
+            if seeking == false { break }
+            try await Task.sleep(nanoseconds: 15_000_000)
+        }
+        let rateAfterSeekC = await MainActor.run { playback.decoderRateForTesting(componentID: updated.componentID) }
+        XCTAssertEqual(rateAfterSeekC, 0,
+                       "subsequent seek after PlayBlocked must stay paused without a play command")
+        XCTAssertTrue(recorder.recordedEvents.isEmpty,
+                      "subsequent seek while paused must not reactivate audio session: \(recorder.recordedEvents)")
+
+        // Part D (Finding 2 / P2): audio activation failure during `volume`
+        // (unmuting while playing) must ALSO clear `wantsPlay` so a later seek
+        // stays paused.
+        recorder.resetEvents()
+        await playback.applyActionsForTesting(
+            [
+                NuxieNativeVideoAction(kind: 4, value: 0.0, generation: updated.generation),
+                NuxieNativeVideoAction(kind: 0, value: 0.0, generation: updated.generation),
+            ],
+            componentID: updated.componentID
+        )
+        let rateMutedPlay = await MainActor.run { playback.decoderRateForTesting(componentID: updated.componentID) }
+        XCTAssertGreaterThan(rateMutedPlay ?? 0, 0, "expected muted playback to resume after explicit play")
+
+        recorder.resetEvents()
+        recorder.setFailNextAudible(true)
+        await playback.applyActionsForTesting(
+            [NuxieNativeVideoAction(kind: 4, value: 1.0, generation: updated.generation)],
+            componentID: updated.componentID
+        )
+        let rateAfterVolumeFail = await MainActor.run { playback.decoderRateForTesting(componentID: updated.componentID) }
+        XCTAssertEqual(rateAfterVolumeFail, 0, "decoder must pause when unmuting fails audio activation")
+        XCTAssertEqual(recorder.recordedEvents, [true, false])
+
+        recorder.resetEvents()
+        await playback.applyActionsForTesting(
+            [NuxieNativeVideoAction(kind: 2, value: 0.15, generation: updated.generation)],
+            componentID: updated.componentID
+        )
+        let seekDDeadline = Date().addingTimeInterval(5)
+        while Date() < seekDDeadline {
+            let seeking = await MainActor.run { playback.decoderIsSeekingForTesting(componentID: updated.componentID) }
+            if seeking == false { break }
+            try await Task.sleep(nanoseconds: 15_000_000)
+        }
+        let rateAfterSeekD = await MainActor.run { playback.decoderRateForTesting(componentID: updated.componentID) }
+        XCTAssertEqual(rateAfterSeekD, 0,
+                       "subsequent seek after volume-triggered PlayBlocked must stay paused")
+        XCTAssertTrue(recorder.recordedEvents.isEmpty,
+                      "subsequent seek after volume-triggered PlayBlocked must not reactivate audio")
+    }
+
+    /// If the final `runtime.videos()` refresh in `admit()` throws after
+    /// `decoderPool.update(...)` granted reservations, `admit()` must roll back
+    /// all newly reserved admissions not owned by a live decoder and notify
+    /// waiting pool listeners instead of leaking pool capacity.
+    func testAdmitRollsBackUnusedPoolAdmissionsWhenFinalVideosQueryThrows() async throws {
+        let harness = try await DirectVideoRuntime.open()
+        defer { Task { try? await harness.runtime.close() } }
+
+        let pool = await MainActor.run {
+            ExperienceVideoDecoderPool(budget: { ExperienceVideoDecoderPool.productionBudget })
+        }
+        let siblingOwner = UUID()
+        let siblingWakeCount = AtomicCounter()
+        await MainActor.run {
+            pool.setCapacityListener(owner: siblingOwner) {
+                _ = siblingWakeCount.increment()
+            }
+        }
+        defer { Task { @MainActor in pool.remove(owner: siblingOwner) } }
+
+        let clipBytes = try VideoFolder.clipBytes()
+        let shouldCloseRuntime = AtomicCounter()
+        let sawAdmissionBeforeThrow = AtomicCounter()
+
+        let playback = await MainActor.run {
+            NuxieMachineVideoPlayback(
+                runtime: harness.runtime,
+                sources: [NuxieMachineVideoSource(assetID: harness.videoAssetID, path: "assets/clip.mp4", bytes: clipBytes)],
+                viewport: CGRect(origin: .zero, size: Look.size),
+                decoderPool: pool,
+                postAdmitHook: { [weak pool] in
+                    guard shouldCloseRuntime.value > 0 else { return }
+                    if let pool, pool.totalClaimCount == 1 {
+                        _ = sawAdmissionBeforeThrow.increment()
+                    }
+                    // Closing the runtime causes the immediately following
+                    // `try await runtime.videos()` in `admit()` to throw.
+                    try? await harness.runtime.close()
+                },
+                onNeedsFrame: {}
+            )
+        }
+        defer { Task { @MainActor in playback.close() } }
+
+        // First tick starts async prepare; wait for prepare to finish BEFORE arming hook.
+        _ = await playback.tick()
+        let prepareDeadline = Date().addingTimeInterval(6)
+        while Date() < prepareDeadline {
+            let pending = await MainActor.run { playback.stats.pendingPrepareCount }
+            if pending == 0 { break }
+            try await Task.sleep(nanoseconds: 15_000_000)
+        }
+
+        // Arm the post-admit hook and tick: pool admits 1 slot, then runtime closes
+        // right before `try await runtime.videos()` at the end of `admit()`.
+        _ = shouldCloseRuntime.increment()
+        siblingWakeCount.reset()
+        let active = await playback.tick()
+        XCTAssertFalse(active)
+        XCTAssertEqual(sawAdmissionBeforeThrow.value, 1,
+                       "expected pool to grant an admission before runtime.videos() threw")
+
+        let afterThrow = await MainActor.run {
+            (
+                activeDecoders: playback.stats.activeDecoderCount,
+                ownerClaims: pool.claimCount(for: playback.decoderOwner),
+                totalClaims: pool.totalClaimCount
+            )
+        }
+        XCTAssertEqual(afterThrow.activeDecoders, 0)
+        XCTAssertEqual(afterThrow.ownerClaims, 0, "admit() throw leaked owner pool claim")
+        XCTAssertEqual(afterThrow.totalClaims, 0, "admit() throw leaked total pool claims")
+        XCTAssertGreaterThanOrEqual(siblingWakeCount.value, 1,
+                                    "rolling back leaked pool claim must notify waiting sibling hosts")
     }
 
     /// A video track with a 90° clockwise `preferredTransform` (64×32 raw
