@@ -351,7 +351,7 @@ final class ServerCallOfflineEdgeTests: XCTestCase {
             attempts.beginAttempt(for: call)
             attempts.beginAttempt(for: call)
             XCTAssertEqual(attempts.finishAttempt(for: call, outcome: .offline, wasArrival: true), .keepOut)
-            XCTAssertEqual(attempts.entry(for: call), .init(state: .unproven, inFlight: 1))
+            XCTAssertEqual(attempts.entry(for: call), .init(state: .unproven, inFlight: 1, sawOfflineRefusal: true))
             XCTAssertEqual(attempts.notPosted(for: call), .keepOut)
             XCTAssertEqual(attempts.finishAttempt(for: call, outcome: .offline, wasArrival: true), .offline)
             XCTAssertEqual(attempts.entry(for: call), .init(state: .unproven, inFlight: 0))
@@ -705,6 +705,68 @@ final class ServerCallOfflineEdgeTests: XCTestCase {
             XCTAssertFalse(gate.isCurrent(epoch: epoch))
             XCTAssertTrue(gate.isCurrent(epoch: nextEpoch))
             gate.cancelUnstartedAttempt(for: call, epoch: epoch)
+            XCTAssertEqual(gate.trackedAttemptsCount, 0)
+        }
+    }
+
+    /// When attempt A proves an offline refusal while attempt B is still in
+    /// flight (`inFlight == 2` -> `1`), cancelling B before it ever sends
+    /// (`cancelUnstartedAttempt`) returns `.offline` so `postCallArrival`
+    /// settles the call offline instead of stranding it; if B actually sent
+    /// and returned `.keepOut` or was abandoned mid-flight, it stays `.keepOut`.
+    func testCancelUnstartedAttemptSettlesOfflineWhenConcurrentAttemptAlreadyProvedRefusal() {
+        let call = NuxieMachineCallID(record: 6, generation: 0, counter: 1)
+
+        // Exact round-7 P2: A proves refusal while B is in flight, then B is
+        // cancelled before sending (`skippedBeforeSend`) -> returns `.offline`
+        // and prunes, allowing `claimOfflineDelivery` to settle the call.
+        do {
+            let gate = NuxCallDeliveryGate()
+            gate.standing = .settled
+            let epoch = gate.recordEpoch
+            XCTAssertTrue(gate.beginAttempt(for: call, epoch: epoch)) // A (walk)
+            XCTAssertTrue(gate.beginAttempt(for: call, epoch: epoch)) // B (edge post)
+            XCTAssertEqual(
+                gate.finishAttempt(for: call, outcome: .offline, wasArrival: true, epoch: epoch),
+                .keepOut
+            )
+            XCTAssertEqual(
+                gate.cancelUnstartedAttempt(for: call, epoch: epoch),
+                .offline,
+                "cancelling the last unstarted attempt after a proven refusal must return .offline"
+            )
+            XCTAssertEqual(gate.trackedAttemptsCount, 0)
+            XCTAssertTrue(gate.claimOfflineDelivery(for: call, epoch: epoch))
+        }
+
+        // Symmetric safety: A proves refusal while B is in flight, and B
+        // actually sent and returns `.keepOut` (or is abandoned mid-flight) ->
+        // stays `.keepOut` and blocks offline delivery.
+        do {
+            let gate = NuxCallDeliveryGate()
+            gate.standing = .settled
+            let epoch = gate.recordEpoch
+            XCTAssertTrue(gate.beginAttempt(for: call, epoch: epoch))
+            XCTAssertTrue(gate.beginAttempt(for: call, epoch: epoch))
+            XCTAssertEqual(
+                gate.finishAttempt(for: call, outcome: .offline, wasArrival: true, epoch: epoch),
+                .keepOut
+            )
+            XCTAssertEqual(
+                gate.finishAttempt(for: call, outcome: .keepOut, wasArrival: true, epoch: epoch),
+                .keepOut
+            )
+            XCTAssertFalse(gate.canDeliverOffline(call: call, epoch: epoch))
+        }
+
+        // Sole unstarted attempt cancelled without any prior refusal -> returns
+        // `.keepOut` (does not settle offline) and prunes cleanly.
+        do {
+            let gate = NuxCallDeliveryGate()
+            gate.standing = .settled
+            let epoch = gate.recordEpoch
+            XCTAssertTrue(gate.beginAttempt(for: call, epoch: epoch))
+            XCTAssertEqual(gate.cancelUnstartedAttempt(for: call, epoch: epoch), .keepOut)
             XCTAssertEqual(gate.trackedAttemptsCount, 0)
         }
     }
