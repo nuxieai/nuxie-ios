@@ -1,7 +1,7 @@
 {
-  "note": "plan.bin and views.bin were built by `nux build --experience stillwater` from tools/nuxie-editor/crates/nux-compile/fixtures/stillwater at nuxieDevCommit (nuxie-dev f59e5874d23, runtime aa397fb69f3, plan format 25, views format 2, wire format 5, conversation version 5, disk version 2, and the 12-field Product shape matching the staged machine library). 25.take-copy-ipad.reply.bin is taken from parent apps/nuxie-person-authority/tests/fixtures/stillwater-walk.24.take-copy-ipad.reply.bin (NUXW v5) with its NUXW plan_name and version 0 bound to plan.bin. The manifest names plan.bin and views.bin with their SHA-256 and size for NuxHost's publication loader.",
+  "note": "plan.bin and views.bin were built by `nux build --experience stillwater` from Tests/NuxieMachineTests/Fixtures/stillwater (byte-for-byte copy of the parent's stillwater fixture folder) at nuxieDevCommit (nuxie-dev f59e5874d23, runtime aa397fb69f3, plan format 25, views format 2, wire format 5, conversation version 5, disk version 2, and the 12-field Product shape matching the staged machine library). 25.take-copy-ipad.reply.bin is taken from parent apps/nuxie-person-authority/tests/fixtures/stillwater-walk.24.take-copy-ipad.reply.bin (NUXW v5) with its NUXW plan_name and version 0 bound to plan.bin. The manifest names plan.bin and views.bin with their SHA-256 and size for NuxHost's publication loader.",
   "nuxieDevCommit": "f59e5874d235c101507db8311341391c72123121",
-  "source": "the parent's apps/nuxie-person-authority/tests/fixtures",
+  "source": "the parent's apps/nuxie-person-authority/tests/fixtures and Tests/NuxieMachineTests/Fixtures/stillwater",
   "identity": {
     "experienceId": "stillwater",
     "experienceVersionId": "expv_stillwater_1",
@@ -12,13 +12,13 @@
   },
   "files": {
     "plan.bin": {
-      "from": "nux build tools/nuxie-editor/crates/nux-compile/fixtures/stillwater --experience stillwater",
+      "from": "nux build Tests/NuxieMachineTests/Fixtures/stillwater --experience stillwater",
       "sha256": "29a8bd12125b813a7e51fae0e69ac0d6b3cc784ea89603389645e1f39e4132bf",
       "sizeBytes": 25024,
       "holds": "Stillwater's plan"
     },
     "views.bin": {
-      "from": "nux build tools/nuxie-editor/crates/nux-compile/fixtures/stillwater --experience stillwater",
+      "from": "nux build Tests/NuxieMachineTests/Fixtures/stillwater --experience stillwater",
       "sha256": "1fb82172d4727cc393cf80c141a57f59a625e1c099cc05f953d9c0c0bc132356",
       "sizeBytes": 833,
       "holds": "Stillwater's views"
