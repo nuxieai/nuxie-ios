@@ -107,6 +107,27 @@ package final class ExperienceVideoDecoderPool {
         }
     }
 
+    /// Removes demand entries and any active claims for occurrences that will
+    /// not own a live decoder (for example, when an aborted admission rolls
+    /// back), then notifies sibling listeners once if any claim or visible
+    /// demand was withdrawn.
+    package func withdraw(owner: UUID, componentIDs: Set<Int>) {
+        guard !componentIDs.isEmpty else { return }
+        var freed = false
+        for componentID in componentIDs {
+            let key = Key(owner: owner, componentID: componentID)
+            if entries.removeValue(forKey: key)?.request.visible == true {
+                freed = true
+            }
+            if claims.removeValue(forKey: key) != nil {
+                freed = true
+            }
+        }
+        if freed {
+            notifyCapacityFreed(excluding: owner)
+        }
+    }
+
     /// Call only after every decoder belonging to the owner is disposed.
     package func remove(owner: UUID) {
         capacityListeners.removeValue(forKey: owner)
@@ -121,6 +142,11 @@ package final class ExperienceVideoDecoderPool {
     /// Number of active reservations held for `owner`, for tests.
     package func claimCount(for owner: UUID) -> Int {
         claims.keys.filter { $0.owner == owner }.count
+    }
+
+    /// Number of active demand entries held for `owner`, for tests.
+    package func entryCount(for owner: UUID) -> Int {
+        entries.keys.filter { $0.owner == owner }.count
     }
 
     /// Total active reservations across all owners, for tests.

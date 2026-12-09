@@ -993,26 +993,37 @@ final class VideoEdgeTests: XCTestCase {
     }
 
     /// If the final `runtime.videos()` refresh in `admit()` throws after
-    /// `decoderPool.update(...)` granted reservations, `admit()` must roll back
-    /// all newly reserved admissions not owned by a live decoder and notify
-    /// waiting pool listeners instead of leaking pool capacity.
+    /// `decoderPool.update(...)` granted reservations, `admit()` must withdraw
+    /// both unowned claims AND unowned demand entries from `ExperienceVideoDecoderPool`
+    /// so a lower-priority sibling host in a 1-slot pool is notified and can
+    /// immediately claim the freed slot without starvation.
     func testAdmitRollsBackUnusedPoolAdmissionsWhenFinalVideosQueryThrows() async throws {
         let harness = try await DirectVideoRuntime.open()
         defer { Task { try? await harness.runtime.close() } }
 
-        let pool = await MainActor.run {
-            ExperienceVideoDecoderPool(budget: { ExperienceVideoDecoderPool.productionBudget })
+        let singleSlotPool = await MainActor.run {
+            ExperienceVideoDecoderPool(budget: {
+                NuxieNativeVideoDecoderBudget(
+                    maxPlayers: 1,
+                    managedPlayers: 1,
+                    hardwarePlayers: 0,
+                    managedPixelsPerSecond: 3840 * 2160 * 61,
+                    softwarePixelsPerSecond: 0
+                )
+            })
         }
         let siblingOwner = UUID()
         let siblingWakeCount = AtomicCounter()
         await MainActor.run {
-            pool.setCapacityListener(owner: siblingOwner) {
+            singleSlotPool.setCapacityListener(owner: siblingOwner) {
                 _ = siblingWakeCount.increment()
             }
         }
-        defer { Task { @MainActor in pool.remove(owner: siblingOwner) } }
+        defer { Task { @MainActor in singleSlotPool.remove(owner: siblingOwner) } }
 
         let clipBytes = try VideoFolder.clipBytes()
+        let prepareEntered = AsyncGate()
+        let allowPrepareFinish = AsyncGate()
         let shouldCloseRuntime = AtomicCounter()
         let sawAdmissionBeforeThrow = AtomicCounter()
 
@@ -1021,10 +1032,14 @@ final class VideoEdgeTests: XCTestCase {
                 runtime: harness.runtime,
                 sources: [NuxieMachineVideoSource(assetID: harness.videoAssetID, path: "assets/clip.mp4", bytes: clipBytes)],
                 viewport: CGRect(origin: .zero, size: Look.size),
-                decoderPool: pool,
-                postAdmitHook: { [weak pool] in
+                decoderPool: singleSlotPool,
+                prepareHook: { _ in
+                    await prepareEntered.open()
+                    await allowPrepareFinish.wait()
+                },
+                postAdmitHook: { [weak singleSlotPool] in
                     guard shouldCloseRuntime.value > 0 else { return }
-                    if let pool, pool.totalClaimCount == 1 {
+                    if let pool = singleSlotPool, pool.totalClaimCount == 1 {
                         _ = sawAdmissionBeforeThrow.increment()
                     }
                     // Closing the runtime causes the immediately following
@@ -1036,8 +1051,11 @@ final class VideoEdgeTests: XCTestCase {
         }
         defer { Task { @MainActor in playback.close() } }
 
-        // First tick starts async prepare; wait for prepare to finish BEFORE arming hook.
+        // Tick 1 starts async prepare while held behind `prepareHook` so prepare
+        // cannot race ahead of arming `shouldCloseRuntime`.
         _ = await playback.tick()
+        await prepareEntered.wait()
+        await allowPrepareFinish.open()
         let prepareDeadline = Date().addingTimeInterval(6)
         while Date() < prepareDeadline {
             let pending = await MainActor.run { playback.stats.pendingPrepareCount }
@@ -1045,8 +1063,8 @@ final class VideoEdgeTests: XCTestCase {
             try await Task.sleep(nanoseconds: 15_000_000)
         }
 
-        // Arm the post-admit hook and tick: pool admits 1 slot, then runtime closes
-        // right before `try await runtime.videos()` at the end of `admit()`.
+        // Arm the post-admit hook and tick: 1-slot pool admits Owner A, then
+        // runtime closes right before `try await runtime.videos()` in `admit()`.
         _ = shouldCloseRuntime.increment()
         siblingWakeCount.reset()
         let active = await playback.tick()
@@ -1057,15 +1075,163 @@ final class VideoEdgeTests: XCTestCase {
         let afterThrow = await MainActor.run {
             (
                 activeDecoders: playback.stats.activeDecoderCount,
-                ownerClaims: pool.claimCount(for: playback.decoderOwner),
-                totalClaims: pool.totalClaimCount
+                ownerClaims: singleSlotPool.claimCount(for: playback.decoderOwner),
+                ownerEntries: singleSlotPool.entryCount(for: playback.decoderOwner),
+                totalClaims: singleSlotPool.totalClaimCount
             )
         }
         XCTAssertEqual(afterThrow.activeDecoders, 0)
         XCTAssertEqual(afterThrow.ownerClaims, 0, "admit() throw leaked owner pool claim")
+        XCTAssertEqual(afterThrow.ownerEntries, 0, "admit() throw left stale demand entry in pool")
         XCTAssertEqual(afterThrow.totalClaims, 0, "admit() throw leaked total pool claims")
         XCTAssertGreaterThanOrEqual(siblingWakeCount.value, 1,
                                     "rolling back leaked pool claim must notify waiting sibling hosts")
+
+        // Prove a lower-priority sibling host is NOT starved by a stale entry
+        // and immediately acquires the sole slot in the 1-slot pool.
+        let siblingAdmitted = try await MainActor.run {
+            try singleSlotPool.update(
+                owner: siblingOwner,
+                requests: [1: ExperienceVideoDecoderPool.Request(pixelsPerSecond: 64 * 32 * 30, priority: 0, visible: true)]
+            )
+        }
+        XCTAssertEqual(siblingAdmitted, [1],
+                       "sibling host was starved by leftover demand entry after aborted admit()")
+    }
+
+    /// When audio activation fails inside a drained action batch:
+    /// 1) A trailing `Play` action in the same batch must NOT override
+    ///    `handleAudioActivationBlocked` and resume playback while runtime is `Paused`.
+    /// 2) Non-play actions drained during `handleAudioActivationBlocked`'s
+    ///    `videoStep(observation: 5)` (such as a queued `Reenter`/`Seek`) must
+    ///    still be applied instead of discarded.
+    func testAudioActivationBlockedDrainsQueuedActionsAndSuppressesTrailingPlayInBatch() async throws {
+        let harness = try await DirectVideoRuntime.open()
+        defer { Task { try? await harness.runtime.close() } }
+
+        final class AudioRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var events: [Bool] = []
+            private var failNextAudible = false
+
+            func record(audible: Bool) throws {
+                let shouldFail = lock.withLock { () -> Bool in
+                    events.append(audible)
+                    if audible && failNextAudible {
+                        failNextAudible = false
+                        return true
+                    }
+                    return false
+                }
+                if shouldFail {
+                    throw NSError(domain: "AudioSessionTest", code: 2)
+                }
+            }
+
+            func setFailNextAudible(_ value: Bool) {
+                lock.withLock { failNextAudible = value }
+            }
+
+            func resetEvents() {
+                lock.withLock { events.removeAll() }
+            }
+
+            var recordedEvents: [Bool] {
+                lock.withLock { events }
+            }
+        }
+
+        let recorder = AudioRecorder()
+        let clipBytes = try VideoFolder.clipBytes()
+        let playback = await MainActor.run {
+            NuxieMachineVideoPlayback(
+                runtime: harness.runtime,
+                sources: [NuxieMachineVideoSource(assetID: harness.videoAssetID, path: "assets/clip.mp4", bytes: clipBytes)],
+                viewport: CGRect(origin: .zero, size: Look.size),
+                decoderPool: ExperienceVideoDecoderPool(budget: { ExperienceVideoDecoderPool.productionBudget }),
+                audioSessionUpdater: { _, _, audible in
+                    try recorder.record(audible: audible)
+                },
+                onNeedsFrame: {}
+            )
+        }
+        defer { Task { @MainActor in playback.close() } }
+
+        let deadline = Date().addingTimeInterval(6)
+        while Date() < deadline {
+            _ = await playback.tick()
+            let stats = await MainActor.run { playback.stats }
+            if stats.activeDecoderCount == 1 && stats.deliveredFrames > 0 {
+                break
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let initialVideos = try await harness.runtime.videos()
+        let occ = try XCTUnwrap(initialVideos.first)
+
+        // Part A: `[Volume(1.0), Play]` in one batch where `Volume` fails audio
+        // activation once. Even though a second audible attempt would succeed,
+        // the trailing `Play` in the same batch must be skipped.
+        recorder.resetEvents()
+        recorder.setFailNextAudible(true)
+        await playback.applyActionsForTesting(
+            [
+                NuxieNativeVideoAction(kind: 4, value: 1.0, generation: occ.generation),
+                NuxieNativeVideoAction(kind: 0, value: 0.0, generation: occ.generation),
+            ],
+            componentID: occ.componentID
+        )
+        let rateAfterBatch = await MainActor.run { playback.decoderRateForTesting(componentID: occ.componentID) }
+        XCTAssertEqual(rateAfterBatch, 0,
+                       "trailing Play in the same batch overrode audio activation failure")
+        XCTAssertEqual(recorder.recordedEvents, [true, false],
+                       "trailing Play must not retry audio activation: \(recorder.recordedEvents)")
+        let partAVideos = try await harness.runtime.videos()
+        let afterPartA = try XCTUnwrap(partAVideos.first)
+        XCTAssertEqual(afterPartA.state, 3, "expected runtime state 3 (Paused)")
+
+        // Part B: resume muted playback, then queue `Command::Reenter` (kind 7,
+        // which enqueues a `Seek(0.0)` with generation + 1) BEFORE triggering
+        // audio activation failure on `Volume(1.0)`. `handleAudioActivationBlocked`'s
+        // `videoStep(observation: 5)` drains that `Seek`, which must be applied
+        // (updating decoder generation) while staying paused.
+        recorder.resetEvents()
+        await playback.applyActionsForTesting(
+            [
+                NuxieNativeVideoAction(kind: 4, value: 0.0, generation: afterPartA.generation),
+                NuxieNativeVideoAction(kind: 0, value: 0.0, generation: afterPartA.generation),
+            ],
+            componentID: afterPartA.componentID
+        )
+        let rateMuted = await MainActor.run { playback.decoderRateForTesting(componentID: afterPartA.componentID) }
+        XCTAssertGreaterThan(rateMuted ?? 0, 0)
+
+        let genBeforeReenter = afterPartA.generation
+        try await harness.runtime.videoCommand(componentID: afterPartA.componentID, kind: 7, value: 0)
+
+        recorder.resetEvents()
+        recorder.setFailNextAudible(true)
+        await playback.applyActionsForTesting(
+            [NuxieNativeVideoAction(kind: 4, value: 1.0, generation: genBeforeReenter)],
+            componentID: afterPartA.componentID
+        )
+
+        let seekDeadline = Date().addingTimeInterval(5)
+        while Date() < seekDeadline {
+            let seeking = await MainActor.run { playback.decoderIsSeekingForTesting(componentID: afterPartA.componentID) }
+            if seeking == false { break }
+            try await Task.sleep(nanoseconds: 15_000_000)
+        }
+        let decoderGenAfter = await MainActor.run { playback.decoderGenerationForTesting(componentID: afterPartA.componentID) }
+        let rateAfterDrain = await MainActor.run { playback.decoderRateForTesting(componentID: afterPartA.componentID) }
+        let partBVideos = try await harness.runtime.videos()
+        let runtimeAfterPartB = try XCTUnwrap(partBVideos.first)
+        XCTAssertEqual(decoderGenAfter, genBeforeReenter + 1,
+                       "queued Seek drained during handleAudioActivationBlocked was discarded")
+        XCTAssertEqual(runtimeAfterPartB.generation, genBeforeReenter + 1)
+        XCTAssertEqual(rateAfterDrain, 0, "drained Seek must stay paused after audio block")
+        XCTAssertEqual(runtimeAfterPartB.state, 3,
+                       "runtime must remain Paused (state 3) after drained Seek on audio block")
     }
 
     /// A video track with a 90° clockwise `preferredTransform` (64×32 raw
