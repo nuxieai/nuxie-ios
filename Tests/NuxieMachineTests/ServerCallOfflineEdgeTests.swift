@@ -648,6 +648,67 @@ final class ServerCallOfflineEdgeTests: XCTestCase {
         }
     }
 
+    /// `claimOfflineDelivery` atomically checks eligibility and marks the call
+    /// `.settled` under the gate lock so a waiting `promoteReservation` cannot
+    /// race past `session.reply` to post `call_arrival`, while
+    /// `cancelUnstartedAttempt` releases an un-sent in-flight slot without
+    /// promoting `.unproven` to `.keepOut`.
+    func testClaimOfflineDeliveryAtomicallyBlocksConcurrentPromoteReservationAndCancelUnstartedPrunes() {
+        let call = NuxieMachineCallID(record: 5, generation: 0, counter: 1)
+
+        // P2 #1: offline claim wins while `preparing == 1` -> marks `.settled`
+        // tombstone atomically; concurrent `promoteReservation` sees `.settled`,
+        // returns `false`, and prunes to zero entries.
+        do {
+            let gate = NuxCallDeliveryGate()
+            gate.standing = .settled
+            let epoch = gate.recordEpoch
+            XCTAssertTrue(gate.reserveAttempt(for: call, epoch: epoch))
+            XCTAssertTrue(gate.claimOfflineDelivery(for: call, epoch: epoch))
+            XCTAssertTrue(gate.isSettled(call, epoch: epoch))
+            XCTAssertEqual(gate.trackedAttemptsCount, 1)
+            XCTAssertFalse(
+                gate.promoteReservation(for: call, epoch: epoch),
+                "promoteReservation after atomic claimOfflineDelivery must decline posting"
+            )
+            XCTAssertEqual(gate.trackedAttemptsCount, 0)
+            XCTAssertFalse(gate.isSettled(call, epoch: epoch))
+        }
+
+        // Inverse: if `promoteReservation` wins first (`inFlight == 1`),
+        // `claimOfflineDelivery` returns `false` without mutating state.
+        do {
+            let gate = NuxCallDeliveryGate()
+            gate.standing = .settled
+            let epoch = gate.recordEpoch
+            XCTAssertTrue(gate.reserveAttempt(for: call, epoch: epoch))
+            XCTAssertTrue(gate.promoteReservation(for: call, epoch: epoch))
+            XCTAssertFalse(gate.claimOfflineDelivery(for: call, epoch: epoch))
+            XCTAssertFalse(gate.isSettled(call, epoch: epoch))
+            XCTAssertEqual(gate.trackedAttemptsCount, 1)
+        }
+
+        // P2 #2: `cancelUnstartedAttempt` releases an un-sent in-flight slot
+        // without marking `.keepOut`, and ignores stale epochs.
+        do {
+            let gate = NuxCallDeliveryGate()
+            gate.standing = .settled
+            let epoch = gate.recordEpoch
+            XCTAssertTrue(gate.beginAttempt(for: call, epoch: epoch))
+            XCTAssertEqual(gate.trackedAttemptsCount, 1)
+            gate.cancelUnstartedAttempt(for: call, epoch: epoch)
+            XCTAssertEqual(gate.trackedAttemptsCount, 0)
+            XCTAssertEqual(gate.notPosted(for: call, epoch: epoch), .offline)
+
+            XCTAssertTrue(gate.beginAttempt(for: call, epoch: epoch))
+            let nextEpoch = gate.resetForNewEpoch()
+            XCTAssertFalse(gate.isCurrent(epoch: epoch))
+            XCTAssertTrue(gate.isCurrent(epoch: nextEpoch))
+            gate.cancelUnstartedAttempt(for: call, epoch: epoch)
+            XCTAssertEqual(gate.trackedAttemptsCount, 0)
+        }
+    }
+
     /// `NuxieMachineEdge.server(now:when:_:)` evaluates `when` inside the
     /// edge's turn right before calling the session: if admission flips to
     /// `false` while waiting for a held turn, neither `session.asked` nor
