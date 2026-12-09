@@ -903,13 +903,14 @@ package final class NuxieMachineVideoPlayback {
             }
         }
 
-        // Release any pool admission that did not end up owning a live decoder
-        // (e.g., occurrence vanished, suspended, or closed across an await).
-        for componentID in admittedIDs {
+        // Withdraw any pool admission/demand that did not end up owning a live
+        // decoder (e.g., occurrence vanished, suspended, or closed across an await).
+        let unownedAdmitted = Set(admittedIDs.filter { componentID in
             let ownsDecoder = decoders.contains { $0.componentID == componentID && !$0.disposed }
-            if !ownsDecoder || !liveAfterAdmit.contains(componentID) {
-                decoderPool.release(owner: decoderOwner, componentID: componentID)
-            }
+            return !ownsDecoder || !liveAfterAdmit.contains(componentID)
+        })
+        if !unownedAdmitted.isEmpty {
+            decoderPool.withdraw(owner: decoderOwner, componentIDs: unownedAdmitted)
         }
     }
 
@@ -951,7 +952,7 @@ package final class NuxieMachineVideoPlayback {
         var returnedAdmitted = false
         defer {
             if !returnedAdmitted {
-                releaseUnownedAdmissions(admitted)
+                withdrawUnownedDemands(Set(demands.keys))
             }
         }
         let choices: [NuxieNativeVideoAllocation] = current.map {
@@ -991,10 +992,12 @@ package final class NuxieMachineVideoPlayback {
         return (refreshed, admitted)
     }
 
-    private func releaseUnownedAdmissions(_ admitted: Set<Int>) {
-        for componentID in admitted
-        where !decoders.contains(where: { $0.componentID == componentID && !$0.disposed }) {
-            decoderPool.release(owner: decoderOwner, componentID: componentID)
+    private func withdrawUnownedDemands(_ candidateIDs: Set<Int>) {
+        let unowned = Set(candidateIDs.filter { componentID in
+            !decoders.contains(where: { $0.componentID == componentID && !$0.disposed })
+        })
+        if !unowned.isEmpty {
+            decoderPool.withdraw(owner: decoderOwner, componentIDs: unowned)
         }
     }
 
@@ -1163,6 +1166,11 @@ package final class NuxieMachineVideoPlayback {
         decoders.first(where: { $0.componentID == componentID && !$0.disposed })?.seeking
     }
 
+    /// Test helper to inspect the live decoder's current generation.
+    package func decoderGenerationForTesting(componentID: Int) -> UInt64? {
+        decoders.first(where: { $0.componentID == componentID && !$0.disposed })?.generation
+    }
+
     private func updateAudioSession(for decoder: Decoder, audible: Bool) throws {
         if audible {
             cleanupBag.trackAudio(id: decoder.audioID, policy: decoder.audioPolicy)
@@ -1182,36 +1190,66 @@ package final class NuxieMachineVideoPlayback {
         decoder.wantsPlay = false
         decoder.player.pause()
         try? updateAudioSession(for: decoder, audible: false)
-        _ = try? await runtime.videoStep(
+        let initialGeneration = decoder.generation
+        let drained = (try? await runtime.videoStep(
             componentID: decoder.componentID,
             observation: 5,
-            generation: decoder.generation
-        )
+            generation: initialGeneration
+        )) ?? []
+        guard !closed, !decoder.disposed else { return }
+        // Apply non-play actions drained before `observed_play_blocked` (such as
+        // queued seeks or disposes) while dropping stale pre-block `Play` actions.
+        let nonPlayActions = drained.filter { $0.kind != 0 }
+        if !nonPlayActions.isEmpty {
+            await apply(nonPlayActions, to: decoder)
+        }
+        // If a drained seek/reenter bumped the generation before `observation: 5`
+        // matched it, deliver `PlayBlocked` on the updated generation so the
+        // runtime also transitions to `Paused` (`wants_play = false`).
+        if !closed, !decoder.disposed, decoder.generation != initialGeneration {
+            let followUp = (try? await runtime.videoStep(
+                componentID: decoder.componentID,
+                observation: 5,
+                generation: decoder.generation
+            )) ?? []
+            guard !closed, !decoder.disposed else { return }
+            let followUpNonPlay = followUp.filter { $0.kind != 0 }
+            if !followUpNonPlay.isEmpty {
+                await apply(followUpNonPlay, to: decoder)
+            }
+        }
     }
 
-    private func startOrResumePlayback(for decoder: Decoder) async {
-        guard !closed, !decoder.disposed else { return }
+    @discardableResult
+    private func startOrResumePlayback(for decoder: Decoder) async -> Bool {
+        guard !closed, !decoder.disposed else { return false }
         guard suspensionReasons.isEmpty else {
             decoder.player.pause()
-            return
+            return false
         }
         do {
             try updateAudioSession(for: decoder, audible: decoder.player.volume > 0)
             if !decoder.seeking {
                 decoder.player.playImmediately(atRate: decoder.requestedRate)
             }
+            return false
         } catch {
             await handleAudioActivationBlocked(for: decoder)
+            return true
         }
     }
 
     private func apply(_ actions: [NuxieNativeVideoAction], to decoder: Decoder) async {
+        var audioBlockedInBatch = false
         for action in actions {
             guard !closed, !decoder.disposed else { return }
             switch action.kind {
             case 0: // play
+                if audioBlockedInBatch { continue }
                 decoder.wantsPlay = true
-                await startOrResumePlayback(for: decoder)
+                if await startOrResumePlayback(for: decoder) {
+                    audioBlockedInBatch = true
+                }
             case 1: // pause
                 decoder.wantsPlay = false
                 decoder.player.pause()
@@ -1259,6 +1297,7 @@ package final class NuxieMachineVideoPlayback {
                 do {
                     try updateAudioSession(for: decoder, audible: audible)
                 } catch {
+                    audioBlockedInBatch = true
                     await handleAudioActivationBlocked(for: decoder)
                 }
             case 5: // dispose
