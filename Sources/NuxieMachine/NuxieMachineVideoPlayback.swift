@@ -422,6 +422,7 @@ package final class NuxieMachineVideoPlayback {
     private let decoderPool: ExperienceVideoDecoderPool
     private let audioSessionUpdater: @MainActor @Sendable (UUID, UInt32, Bool) throws -> Void
     private let prepareHook: (@Sendable (UInt32) async -> Void)?
+    private let postAdmitHook: (@MainActor () async -> Void)?
     private let onNeedsFrame: @Sendable () -> Void
     private let cleanupBag: CleanupBag
 
@@ -455,6 +456,7 @@ package final class NuxieMachineVideoPlayback {
             try ExperienceVideoAudioSession.update(id: $0, policy: $1, audible: $2)
         },
         prepareHook: (@Sendable (UInt32) async -> Void)? = nil,
+        postAdmitHook: (@MainActor () async -> Void)? = nil,
         onNeedsFrame: @escaping @Sendable () -> Void
     ) {
         self.runtime = runtime
@@ -462,6 +464,7 @@ package final class NuxieMachineVideoPlayback {
         self.decoderPool = decoderPool
         self.audioSessionUpdater = audioSessionUpdater
         self.prepareHook = prepareHook
+        self.postAdmitHook = postAdmitHook
         self.onNeedsFrame = onNeedsFrame
         self.cleanupBag = CleanupBag(
             decoderPool: decoderPool,
@@ -945,6 +948,12 @@ package final class NuxieMachineVideoPlayback {
         })
 
         let admitted = try decoderPool.update(owner: decoderOwner, requests: demands)
+        var returnedAdmitted = false
+        defer {
+            if !returnedAdmitted {
+                releaseUnownedAdmissions(admitted)
+            }
+        }
         let choices: [NuxieNativeVideoAllocation] = current.map {
             admitted.contains($0.componentID) ? .platformManaged : .poster
         }
@@ -962,7 +971,7 @@ package final class NuxieMachineVideoPlayback {
                 decoderPool.release(owner: decoderOwner, componentID: video.componentID)
                 if resourceBlocked.insert(video.componentID).inserted {
                     _ = try? await runtime.reclaimVideoDecoder(componentID: video.componentID, blocked: true)
-                    guard !closed, epoch == capturedEpoch else { return ([], admitted) }
+                    guard !closed, epoch == capturedEpoch else { return ([], []) }
                 }
             }
         }
@@ -970,11 +979,23 @@ package final class NuxieMachineVideoPlayback {
         for (index, video) in current.enumerated()
         where choices[index] == .platformManaged && resourceBlocked.contains(video.componentID) {
             _ = try? await runtime.reclaimVideoDecoder(componentID: video.componentID, blocked: false)
-            guard !closed, epoch == capturedEpoch else { return ([], admitted) }
+            guard !closed, epoch == capturedEpoch else { return ([], []) }
             resourceBlocked.remove(video.componentID)
         }
 
-        return (try await runtime.videos(), admitted)
+        if let postAdmitHook {
+            await postAdmitHook()
+        }
+        let refreshed = try await runtime.videos()
+        returnedAdmitted = true
+        return (refreshed, admitted)
+    }
+
+    private func releaseUnownedAdmissions(_ admitted: Set<Int>) {
+        for componentID in admitted
+        where !decoders.contains(where: { $0.componentID == componentID && !$0.disposed }) {
+            decoderPool.release(owner: decoderOwner, componentID: componentID)
+        }
     }
 
     // MARK: - Media Preparation
@@ -1157,6 +1178,17 @@ package final class NuxieMachineVideoPlayback {
         }
     }
 
+    private func handleAudioActivationBlocked(for decoder: Decoder) async {
+        decoder.wantsPlay = false
+        decoder.player.pause()
+        try? updateAudioSession(for: decoder, audible: false)
+        _ = try? await runtime.videoStep(
+            componentID: decoder.componentID,
+            observation: 5,
+            generation: decoder.generation
+        )
+    }
+
     private func startOrResumePlayback(for decoder: Decoder) async {
         guard !closed, !decoder.disposed else { return }
         guard suspensionReasons.isEmpty else {
@@ -1169,13 +1201,7 @@ package final class NuxieMachineVideoPlayback {
                 decoder.player.playImmediately(atRate: decoder.requestedRate)
             }
         } catch {
-            decoder.player.pause()
-            try? updateAudioSession(for: decoder, audible: false)
-            _ = try? await runtime.videoStep(
-                componentID: decoder.componentID,
-                observation: 5,
-                generation: decoder.generation
-            )
+            await handleAudioActivationBlocked(for: decoder)
         }
     }
 
@@ -1233,13 +1259,7 @@ package final class NuxieMachineVideoPlayback {
                 do {
                     try updateAudioSession(for: decoder, audible: audible)
                 } catch {
-                    decoder.player.pause()
-                    try? updateAudioSession(for: decoder, audible: false)
-                    _ = try? await runtime.videoStep(
-                        componentID: decoder.componentID,
-                        observation: 5,
-                        generation: decoder.generation
-                    )
+                    await handleAudioActivationBlocked(for: decoder)
                 }
             case 5: // dispose
                 dispose(decoder)
