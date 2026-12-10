@@ -65,19 +65,26 @@ final class IdentityService: @unchecked Sendable {
         lock.withLock { (distinctId, personGeneration) }
     }
 
-    /// Switches to `newDistinctId`. Returns `(changed, snapshot)`.
+    /// Switches to `newDistinctId`. Returns `(changed, personChanged, snapshot)`.
+    ///
+    /// Preserves `personGeneration` through an anonymous user's first sign-in so an active
+    /// Nux Experience continues uninterrupted; bumps `personGeneration` when switching between
+    /// two distinct identified accounts.
     @discardableResult
-    func applyIdentify(_ newDistinctId: String) -> (changed: Bool, snapshot: IdentitySnapshot) {
+    func applyIdentify(_ newDistinctId: String) -> (changed: Bool, personChanged: Bool, snapshot: IdentitySnapshot) {
         lock.withLock {
             let distinctChanged = (distinctId != newDistinctId)
-            let changed = distinctChanged || !identified
+            let wasIdentified = identified
+            let changed = distinctChanged || !wasIdentified
+            let personChanged = wasIdentified && distinctChanged
             distinctId = newDistinctId
             identified = true
-            if distinctChanged {
+            if personChanged {
                 personGeneration &+= 1
             }
             return (
                 changed,
+                personChanged,
                 IdentitySnapshot(
                     distinctId: distinctId,
                     anonymousId: anonymousId,

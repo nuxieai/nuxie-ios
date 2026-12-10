@@ -992,18 +992,23 @@ package actor SyncCoordinator {
 
     package func submitPurchase(
         transactionJwt: String,
-        reason: SyncPurchaseReason
+        reason: SyncPurchaseReason,
+        expectedDistinctId: String? = nil
     ) async throws -> SyncPurchaseResponse {
         try await ensureOperationAllowed()
         let generation = installGeneration
-        let pinnedDistinctId = await store.installState().currentDistinctId
+        let currentInstall = await store.installState()
+        if let expectedDistinctId, currentInstall.currentDistinctId != expectedDistinctId {
+            throw SyncCoordinatorError.identityChangedInFlight
+        }
+        let pinnedDistinctId = expectedDistinctId ?? currentInstall.currentDistinctId
         return try await runSerialized(entryGeneration: generation) { coordinator in
             try await coordinator.ensureOperationAllowed()
             return try await coordinator.runStatefulActionLocked(
                 generation: generation,
                 pinnedDistinctId: pinnedDistinctId,
                 expectedInstallId: nil,
-                expectedDistinctIds: nil
+                expectedDistinctIds: expectedDistinctId.map { [$0] }
             ) { install, state in
                 let request = SyncPurchaseRequest(
                     key: coordinator.api.apiKey,
@@ -1076,18 +1081,27 @@ package actor SyncCoordinator {
     package func spend(
         feature: String,
         amount: Int64,
-        operation: String
+        operation: String,
+        expectedInstallId: UUID? = nil,
+        expectedDistinctId: String? = nil
     ) async throws -> SyncSpendResponse {
         try await ensureOperationAllowed()
         let generation = installGeneration
-        let pinnedDistinctId = await store.installState().currentDistinctId
+        let currentInstall = await store.installState()
+        if let expectedInstallId, currentInstall.installId != expectedInstallId {
+            throw SyncCoordinatorError.installResetInFlight
+        }
+        if let expectedDistinctId, currentInstall.currentDistinctId != expectedDistinctId {
+            throw SyncCoordinatorError.identityChangedInFlight
+        }
+        let pinnedDistinctId = expectedDistinctId ?? currentInstall.currentDistinctId
         return try await runSerialized(entryGeneration: generation) { coordinator in
             try await coordinator.ensureOperationAllowed()
             return try await coordinator.runStatefulActionLocked(
                 generation: generation,
                 pinnedDistinctId: pinnedDistinctId,
-                expectedInstallId: nil,
-                expectedDistinctIds: nil
+                expectedInstallId: expectedInstallId,
+                expectedDistinctIds: expectedDistinctId.map { [$0] }
             ) { install, state in
                 let request = SyncSpendRequest(
                     key: coordinator.api.apiKey,

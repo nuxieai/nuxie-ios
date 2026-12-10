@@ -305,6 +305,33 @@ final class StoreKitSyncIntegrationTests: XCTestCase {
         )
         XCTAssertEqual(unpersistedOutcome, .accepted)
         XCTAssertTrue(unpersistedFinished.all().isEmpty, "Must never call Transaction.finish() when evidence failed to persist")
+
+        // 4. Refused receipt (HTTP 409) must NOT be finished on subsequent passive recovery.
+        await api.setPurchaseHandler { _ in
+            throw NuxieSyncApiError.conflict(message: "owned by another customer")
+        }
+        let refusedFinished = HistoryBox<Bool>()
+        let refusedTx = VerifiedStoreTransaction(
+            jwsRepresentation: "jws.refused",
+            transactionId: "tx_refused",
+            originalTransactionId: "orig_refused",
+            productId: "com.app.pro",
+            finish: { refusedFinished.append(true) }
+        )
+        let refOutcome = await observer.processVerifiedTransaction(
+            refusedTx,
+            reason: .purchase,
+            requesterDistinctId: "buyer_a",
+            commercialContext: nil
+        )
+        XCTAssertEqual(refOutcome, .refused)
+        _ = await observer.processVerifiedTransaction(
+            refusedTx,
+            reason: .sync,
+            requesterDistinctId: "buyer_a",
+            commercialContext: nil
+        )
+        XCTAssertTrue(refusedFinished.all().isEmpty, "Refused receipt must never be finished on passive recovery")
     }
 }
 

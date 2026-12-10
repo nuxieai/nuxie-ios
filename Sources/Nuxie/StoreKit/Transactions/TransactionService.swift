@@ -90,17 +90,18 @@ actor TransactionService {
                         testStore: true,
                         storeEnvironment: nil,
                         source: .checkout
-                    )
+                    ),
+                    distinctId: distinctId
                 )
                 return
             case .pending:
-                eventSink.emit(SystemEventNames.purchasePending, properties: ["store_product_id": context.storeProductId, "test_store": true])
+                eventSink.emit(SystemEventNames.purchasePending, properties: ["store_product_id": context.storeProductId, "test_store": true], distinctId: distinctId)
                 throw StoreKitError.purchasePending
             case .cancelled:
-                eventSink.emit(SystemEventNames.purchaseCancelled, properties: ["store_product_id": context.storeProductId, "test_store": true])
+                eventSink.emit(SystemEventNames.purchaseCancelled, properties: ["store_product_id": context.storeProductId, "test_store": true], distinctId: distinctId)
                 throw StoreKitError.purchaseCancelled
             case .failed(let error):
-                eventSink.emit(SystemEventNames.purchaseFailed, properties: ["store_product_id": context.storeProductId, "test_store": true, "error": error.localizedDescription])
+                eventSink.emit(SystemEventNames.purchaseFailed, properties: ["store_product_id": context.storeProductId, "test_store": true, "error": error.localizedDescription], distinctId: distinctId)
                 throw error
             case .alreadyOwned, .subscriptionChangeRequired, .productTermsChanged, .invalidEligibilityOverride:
                 throw StoreKitError.purchaseFailed(nil)
@@ -126,17 +127,18 @@ actor TransactionService {
                         testStore: false,
                         storeEnvironment: nil,
                         source: .externalDelegate
-                    )
+                    ),
+                    distinctId: distinctId
                 )
                 return
             case .pending:
-                eventSink.emit(SystemEventNames.purchasePending, properties: ["store_product_id": context.storeProductId])
+                eventSink.emit(SystemEventNames.purchasePending, properties: ["store_product_id": context.storeProductId], distinctId: distinctId)
                 throw StoreKitError.purchasePending
             case .cancelled:
-                eventSink.emit(SystemEventNames.purchaseCancelled, properties: ["store_product_id": context.storeProductId])
+                eventSink.emit(SystemEventNames.purchaseCancelled, properties: ["store_product_id": context.storeProductId], distinctId: distinctId)
                 throw StoreKitError.purchaseCancelled
             case .failed(let error):
-                eventSink.emit(SystemEventNames.purchaseFailed, properties: ["store_product_id": context.storeProductId, "error": error.localizedDescription])
+                eventSink.emit(SystemEventNames.purchaseFailed, properties: ["store_product_id": context.storeProductId, "error": error.localizedDescription], distinctId: distinctId)
                 throw StoreKitError.purchaseFailed(error)
             }
         }
@@ -176,20 +178,6 @@ actor TransactionService {
                     requesterDistinctId: distinctId,
                     commercialContext: context
                 )
-                let storeEnv = purchaseCompletionStoreEnvironment(
-                    storeKitEnvironment: storeKitEnvironment(ofSignedTransaction: evidence.transactionJws),
-                    scope: scope
-                )
-                eventSink.emit(
-                    SystemEventNames.purchaseCompleted,
-                    properties: purchaseCompletionProperties(
-                        context: context,
-                        transactionId: evidence.transactionId,
-                        testStore: false,
-                        storeEnvironment: storeEnv,
-                        source: .checkout
-                    )
-                )
                 if outcome == .refused {
                     throw StoreKitError.purchaseFailed(RestoreClaimError.ownedByAnotherAccount)
                 }
@@ -206,7 +194,8 @@ actor TransactionService {
                         testStore: false,
                         storeEnvironment: nil,
                         source: .checkout
-                    )
+                    ),
+                    distinctId: distinctId
                 )
             }
         case .alreadyOwned:
@@ -226,7 +215,8 @@ actor TransactionService {
                     testStore: false,
                     storeEnvironment: nil,
                     source: .checkout
-                )
+                ),
+                distinctId: distinctId
             )
         case .pending:
             recordPendingCheckout(
@@ -237,11 +227,11 @@ actor TransactionService {
                 state: .pending,
                 priorOriginalTransactionIds: priorIds
             )
-            eventSink.emit(SystemEventNames.purchasePending, properties: ["store_product_id": context.storeProductId])
+            eventSink.emit(SystemEventNames.purchasePending, properties: ["store_product_id": context.storeProductId], distinctId: distinctId)
             throw StoreKitError.purchasePending
         case .cancelled:
             removePendingCheckout(key: pendingKey)
-            eventSink.emit(SystemEventNames.purchaseCancelled, properties: ["store_product_id": context.storeProductId])
+            eventSink.emit(SystemEventNames.purchaseCancelled, properties: ["store_product_id": context.storeProductId], distinctId: distinctId)
             throw StoreKitError.purchaseCancelled
         case .subscriptionChangeRequired:
             removePendingCheckout(key: pendingKey)
@@ -252,7 +242,7 @@ actor TransactionService {
             throw StoreKitError.productNotFound(context.storeProductId)
         case .invalidEligibilityOverride(let error), .failed(let error):
             removePendingCheckout(key: pendingKey)
-            eventSink.emit(SystemEventNames.purchaseFailed, properties: ["store_product_id": context.storeProductId, "error": error.localizedDescription])
+            eventSink.emit(SystemEventNames.purchaseFailed, properties: ["store_product_id": context.storeProductId, "error": error.localizedDescription], distinctId: distinctId)
             throw error
         }
     }
@@ -271,13 +261,13 @@ actor TransactionService {
             let response = await testStore.restorePurchases(distinctId: distinctId)
             switch response.result {
             case .restored:
-                eventSink.emit(SystemEventNames.restoreCompleted, properties: ["test_store": true])
+                eventSink.emit(SystemEventNames.restoreCompleted, properties: ["test_store": true], distinctId: distinctId)
                 return .restored
             case .noPurchases:
-                eventSink.emit(SystemEventNames.restoreNoPurchases, properties: ["test_store": true])
+                eventSink.emit(SystemEventNames.restoreNoPurchases, properties: ["test_store": true], distinctId: distinctId)
                 return .noPurchases
             case .failed(let error):
-                eventSink.emit(SystemEventNames.restoreFailed, properties: ["test_store": true, "error": error.localizedDescription])
+                eventSink.emit(SystemEventNames.restoreFailed, properties: ["test_store": true, "error": error.localizedDescription], distinctId: distinctId)
                 return .failed(error)
             }
         }
@@ -287,11 +277,11 @@ actor TransactionService {
             switch result {
             case .restored:
                 _ = await transactionObserver.syncCurrentEntitlements(purpose: .restore, for: distinctId)
-                eventSink.emit(SystemEventNames.restoreCompleted, properties: ["source": "external_delegate"])
+                eventSink.emit(SystemEventNames.restoreCompleted, properties: ["source": "external_delegate"], distinctId: distinctId)
             case .noPurchases:
-                eventSink.emit(SystemEventNames.restoreNoPurchases, properties: ["source": "external_delegate"])
+                eventSink.emit(SystemEventNames.restoreNoPurchases, properties: ["source": "external_delegate"], distinctId: distinctId)
             case .failed(let error):
-                eventSink.emit(SystemEventNames.restoreFailed, properties: ["source": "external_delegate", "error": error.localizedDescription])
+                eventSink.emit(SystemEventNames.restoreFailed, properties: ["source": "external_delegate", "error": error.localizedDescription], distinctId: distinctId)
             }
             return result
         }
@@ -299,10 +289,10 @@ actor TransactionService {
         let nativeRestore = await nativePurchaseAdapter.restorePurchases()
         switch nativeRestore {
         case .failed(let error):
-            eventSink.emit(SystemEventNames.restoreFailed, properties: ["error": error.localizedDescription])
+            eventSink.emit(SystemEventNames.restoreFailed, properties: ["error": error.localizedDescription], distinctId: distinctId)
             return .failed(error)
         case .noPurchases:
-            eventSink.emit(SystemEventNames.restoreNoPurchases, properties: nil)
+            eventSink.emit(SystemEventNames.restoreNoPurchases, properties: nil, distinctId: distinctId)
             return .noPurchases
         case .restored:
             break
@@ -310,18 +300,18 @@ actor TransactionService {
 
         let summary = await transactionObserver.syncCurrentEntitlements(purpose: .restore, for: distinctId)
         if summary.granted > 0 {
-            eventSink.emit(SystemEventNames.restoreCompleted, properties: ["restored_count": summary.granted])
+            eventSink.emit(SystemEventNames.restoreCompleted, properties: ["restored_count": summary.granted], distinctId: distinctId)
             return .restored
         }
         if summary.isEmpty {
-            eventSink.emit(SystemEventNames.restoreNoPurchases, properties: nil)
+            eventSink.emit(SystemEventNames.restoreNoPurchases, properties: nil, distinctId: distinctId)
             return .noPurchases
         }
         if summary.refused > 0 && summary.failed == 0 {
-            eventSink.emit(SystemEventNames.restoreFailed, properties: ["reason": "owned_by_another_account"])
+            eventSink.emit(SystemEventNames.restoreFailed, properties: ["reason": "owned_by_another_account"], distinctId: distinctId)
             return .failed(RestoreClaimError.ownedByAnotherAccount)
         }
-        eventSink.emit(SystemEventNames.restoreFailed, properties: ["reason": "unconfirmed"])
+        eventSink.emit(SystemEventNames.restoreFailed, properties: ["reason": "unconfirmed"], distinctId: distinctId)
         return .failed(RestoreClaimError.unconfirmed)
     }
 

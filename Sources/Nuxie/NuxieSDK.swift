@@ -23,10 +23,12 @@ public final class NuxieSDK: @unchecked Sendable {
     // MARK: - Internal Lifecycle State
 
     private let lock = NSLock()
+    private let identityAdmissionLock = NSLock()
     private let delegateLock = NSLock()
     private weak var _delegate: NuxieDelegate?
     private var core: NuxieCore?
     private var isSettingUp: Bool = false
+    private var isShuttingDown: Bool = false
 
     public var isSetup: Bool {
         lock.withLock { core != nil }
@@ -81,7 +83,7 @@ public final class NuxieSDK: @unchecked Sendable {
 
         // Reserve setup before constructing NuxieCore or touching shared FeatureInfo / Nux runner.
         let alreadyActive: Bool = lock.withLock {
-            if core != nil || isSettingUp {
+            if core != nil || isSettingUp || isShuttingDown {
                 return true
             }
             isSettingUp = true
@@ -137,11 +139,17 @@ public final class NuxieSDK: @unchecked Sendable {
     /// Shuts down the SDK, cancels all foreground sync/wait loops, and closes `sync.db`.
     public func shutdown() async {
         let activeCore: NuxieCore? = lock.withLock {
-            let current = core
+            guard let current = core else { return nil }
             core = nil
+            isShuttingDown = true
             return current
         }
         guard let activeCore else { return }
+        defer {
+            lock.withLock {
+                isShuttingDown = false
+            }
+        }
         await activeCore.shutdown()
         let info = features
         await MainActor.run {
@@ -164,37 +172,61 @@ public final class NuxieSDK: @unchecked Sendable {
             return
         }
 
-        let (changed, idSnapshot) = activeCore.identity.applyIdentify(trimmed)
         let sanitizedSet = EventSanitizer.sanitize(userProperties).mapValues(AnyCodable.init)
         let sanitizedSetOnce = EventSanitizer.sanitize(userPropertiesSetOnce).mapValues(AnyCodable.init)
 
-        activeCore.enqueueFacadeOperation {
-            if changed, let runner = activeCore.configuration.nuxExperiences {
-                let person = idSnapshot.personGeneration
-                let admission = activeCore.nextNuxAdmission()
-                await MainActor.run { runner.personIs(person) }
-                await runner.withdraw(admission: admission, reason: .personChanged)
-            }
-            if changed {
-                _ = try? await activeCore.syncCoordinator.identify(distinctId: trimmed)
-                await activeCore.features.handleIdentityChanged(
-                    distinctId: trimmed,
-                    identityGeneration: idSnapshot.personGeneration
-                )
-            }
-            if !sanitizedSet.isEmpty || !sanitizedSetOnce.isEmpty {
-                _ = try? await activeCore.syncCoordinator.setProperties(
-                    set: sanitizedSet,
-                    setOnce: sanitizedSetOnce,
-                    expectedDistinctId: trimmed
-                )
-            }
-            if !activeCore.configuration.internalConfiguration.suppressBackgroundWork {
-                Task {
-                    _ = try? await activeCore.syncCoordinator.sync()
-                    if changed {
-                        await activeCore.transactionObserver.handleIdentityChanged()
+        // Atomically pair the in-memory identity transition with its FIFO SQLite admission entry.
+        let (changed, personChanged, idSnapshot): (Bool, Bool, IdentitySnapshot) = identityAdmissionLock.withLock {
+            let result = activeCore.identity.applyIdentify(trimmed)
+            activeCore.enqueueFacadeOperation {
+                if result.changed, let runner = activeCore.configuration.nuxExperiences {
+                    let person = result.snapshot.personGeneration
+                    let admission = activeCore.nextNuxAdmission()
+                    if result.personChanged {
+                        await MainActor.run { runner.personIs(person) }
+                        await runner.withdraw(admission: admission, reason: .personChanged)
+                    } else {
+                        await runner.withdraw(admission: admission, reason: .signedIn)
                     }
+                }
+                if result.changed {
+                    _ = try? await activeCore.syncCoordinator.identify(distinctId: trimmed)
+                    await activeCore.features.handleIdentityChanged(
+                        distinctId: trimmed,
+                        identityGeneration: result.snapshot.personGeneration
+                    )
+                }
+                if !sanitizedSet.isEmpty || !sanitizedSetOnce.isEmpty {
+                    _ = try? await activeCore.syncCoordinator.setProperties(
+                        set: sanitizedSet,
+                        setOnce: sanitizedSetOnce,
+                        expectedDistinctId: trimmed
+                    )
+                }
+                if !activeCore.configuration.internalConfiguration.suppressBackgroundWork {
+                    Task {
+                        _ = try? await activeCore.syncCoordinator.sync()
+                        if result.changed {
+                            await activeCore.transactionObserver.handleIdentityChanged()
+                        }
+                    }
+                }
+            }
+            return result
+        }
+
+        // Immediately invalidate visible FeatureInfo when switching to a different customer so
+        // synchronous reads never return the previous customer's `.ready` entitlements.
+        if changed {
+            let gen = idSnapshot.personGeneration
+            let info = features
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    info.reset(identityGeneration: gen, notifyDelegate: personChanged)
+                }
+            } else {
+                Task { @MainActor in
+                    info.reset(identityGeneration: gen, notifyDelegate: personChanged)
                 }
             }
         }
@@ -205,25 +237,39 @@ public final class NuxieSDK: @unchecked Sendable {
         guard let activeCore = requireCore(logging: "reset") else { return }
         let freshAnon = IdentityService.generateAnonymousId()
 
-        await activeCore.runFacadeOperation {
-            let idSnapshot = activeCore.identity.applyReset(newAnonymousId: freshAnon)
-            _ = try? await activeCore.syncCoordinator.resetInstall(newDistinctId: freshAnon)
+        let (idSnapshot, completion): (IdentitySnapshot, @Sendable () async -> Void) = identityAdmissionLock.withLock {
+            let snap = activeCore.identity.applyReset(newAnonymousId: freshAnon)
+            let readyBox = LockedResetContinuation()
+            let enqueued = activeCore.enqueueFacadeOperation {
+                _ = try? await activeCore.syncCoordinator.resetInstall(newDistinctId: freshAnon)
 
-            if let runner = activeCore.configuration.nuxExperiences {
-                let admission = activeCore.nextNuxAdmission()
-                await MainActor.run { runner.personIs(idSnapshot.personGeneration) }
-                await runner.withdraw(admission: admission, reason: .personChanged)
-            }
+                if let runner = activeCore.configuration.nuxExperiences {
+                    let admission = activeCore.nextNuxAdmission()
+                    await MainActor.run { runner.personIs(snap.personGeneration) }
+                    await runner.withdraw(admission: admission, reason: .personChanged)
+                }
 
-            await activeCore.features.handleIdentityChanged(
-                distinctId: freshAnon,
-                identityGeneration: idSnapshot.personGeneration
-            )
-            if !activeCore.configuration.internalConfiguration.suppressBackgroundWork {
-                await activeCore.syncCoordinator.startForeground()
-                await activeCore.transactionObserver.handleIdentityChanged()
+                await activeCore.features.handleIdentityChanged(
+                    distinctId: freshAnon,
+                    identityGeneration: snap.personGeneration
+                )
+                if !activeCore.configuration.internalConfiguration.suppressBackgroundWork {
+                    await activeCore.syncCoordinator.startForeground()
+                    await activeCore.transactionObserver.handleIdentityChanged()
+                }
+                readyBox.complete()
             }
+            if !enqueued {
+                readyBox.complete()
+            }
+            return (snap, { await readyBox.wait() })
         }
+
+        let info = features
+        await MainActor.run {
+            info.reset(identityGeneration: idSnapshot.personGeneration, notifyDelegate: true)
+        }
+        await completion()
     }
 
     public func getDistinctId() -> String {
@@ -253,28 +299,30 @@ public final class NuxieSDK: @unchecked Sendable {
         }
 
         let now = activeCore.dateProvider.now()
-        let idSnapshot = activeCore.identity.snapshot()
         let sanitized = EventSanitizer.sanitize(properties)
         let merged = activeCore.contextBuilder.buildProperties(custom: sanitized)
         let codableProps = merged.mapValues(AnyCodable.init)
         let eventId = UUID.v7().uuidString.lowercased()
-        let nuxEvent = NuxEvent(name: trimmed, properties: sanitized, at: now, person: idSnapshot.personGeneration)
 
-        activeCore.enqueueFacadeOperation {
-            do {
-                _ = try await activeCore.syncCoordinator.trackEvent(
-                    id: eventId,
-                    name: trimmed,
-                    at: now,
-                    properties: codableProps,
-                    expectedDistinctId: idSnapshot.distinctId
-                )
-            } catch {
-                LogWarning("Failed to persist event '\(trimmed)': \(error)")
-                return
-            }
-            if let runner = activeCore.configuration.nuxExperiences {
-                await runner.offer(nuxEvent)
+        identityAdmissionLock.withLock {
+            let idSnapshot = activeCore.identity.snapshot()
+            let nuxEvent = NuxEvent(name: trimmed, properties: sanitized, at: now, person: idSnapshot.personGeneration)
+            activeCore.enqueueFacadeOperation {
+                do {
+                    _ = try await activeCore.syncCoordinator.trackEvent(
+                        id: eventId,
+                        name: trimmed,
+                        at: now,
+                        properties: codableProps,
+                        expectedDistinctId: idSnapshot.distinctId
+                    )
+                } catch {
+                    LogWarning("Failed to persist event '\(trimmed)': \(error)")
+                    return
+                }
+                if let runner = activeCore.configuration.nuxExperiences {
+                    await runner.offer(nuxEvent)
+                }
             }
         }
     }
@@ -405,5 +453,35 @@ public final class NuxieSDK: @unchecked Sendable {
             return nil
         }
         return activeCore
+    }
+}
+
+private final class LockedResetContinuation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var completed = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func complete() {
+        let pending: [CheckedContinuation<Void, Never>] = lock.withLock {
+            guard !completed else { return [] }
+            completed = true
+            let list = waiters
+            waiters.removeAll()
+            return list
+        }
+        pending.forEach { $0.resume() }
+    }
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            let alreadyDone: Bool = lock.withLock {
+                if completed { return true }
+                waiters.append(continuation)
+                return false
+            }
+            if alreadyDone {
+                continuation.resume()
+            }
+        }
     }
 }

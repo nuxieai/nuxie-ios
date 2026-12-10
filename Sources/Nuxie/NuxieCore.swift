@@ -207,35 +207,8 @@ final class NuxieCore: @unchecked Sendable {
         )
         self.appLifecycleTracker = lifecycleTracker
 
-        let suppressBackground = internalConfig.suppressBackgroundWork
-        let runner = configuration.nuxExperiences
-        self.lifecycleObserver = NuxieLifecycleObserver(
-            appLifecycleTracker: lifecycleTracker,
-            onForeground: {
-                Task {
-                    if let runner {
-                        await MainActor.run { runner.presence(here: true) }
-                    }
-                    if !suppressBackground {
-                        await syncCoordinator.startForeground()
-                        await transactionObserver.recoverAndFlush()
-                    }
-                }
-            },
-            onBackground: {
-                Task {
-                    if let runner {
-                        await MainActor.run { runner.presence(here: false) }
-                    }
-                    await syncCoordinator.stopForeground()
-                }
-            }
-        )
-
-        // Frame-0 synchronous FeatureInfo hydration when cached facts exist on disk!
-        hydrateFeatureInfoSynchronously(from: initialSnapshot, identityGeneration: identity.snapshot().personGeneration)
-
-        // Start serial FIFO facade admission lane for identify / trigger / reset ordering.
+        // Start serial FIFO facade admission lane before lifecycleObserver so foreground/background
+        // Sync transitions serialize strictly in arrival order alongside identify / trigger / reset.
         var continuation: AsyncStream<@Sendable () async -> Void>.Continuation!
         let stream = AsyncStream<@Sendable () async -> Void> { cont in
             continuation = cont
@@ -246,12 +219,56 @@ final class NuxieCore: @unchecked Sendable {
                 await op()
             }
         }
+
+        let suppressBackground = internalConfig.suppressBackgroundWork
+        let runner = configuration.nuxExperiences
+        let lifecycleContinuation = continuation!
+        self.lifecycleObserver = NuxieLifecycleObserver(
+            appLifecycleTracker: lifecycleTracker,
+            onForeground: {
+                // Deliver presence synchronously on MainActor per NuxExperienceRunner contract.
+                if let runner {
+                    if Thread.isMainThread {
+                        MainActor.assumeIsolated { runner.presence(here: true) }
+                    } else {
+                        DispatchQueue.main.sync { MainActor.assumeIsolated { runner.presence(here: true) } }
+                    }
+                }
+                if !suppressBackground {
+                    lifecycleContinuation.yield {
+                        await syncCoordinator.startForeground()
+                        await transactionObserver.recoverAndFlush()
+                    }
+                }
+            },
+            onBackground: {
+                // Deliver background presence synchronously BEFORE UIKit suspends the app.
+                if let runner {
+                    if Thread.isMainThread {
+                        MainActor.assumeIsolated { runner.presence(here: false) }
+                    } else {
+                        DispatchQueue.main.sync { MainActor.assumeIsolated { runner.presence(here: false) } }
+                    }
+                }
+                lifecycleContinuation.yield {
+                    await syncCoordinator.stopForeground()
+                }
+            }
+        )
+
+        // Frame-0 synchronous FeatureInfo hydration when cached facts exist on disk!
+        hydrateFeatureInfoSynchronously(from: initialSnapshot, identityGeneration: identity.snapshot().personGeneration)
     }
 
     /// Enqueues a facade mutation (`identify`, `trigger`, `reset`) in strict FIFO call order.
-    func enqueueFacadeOperation(_ op: @escaping @Sendable () async -> Void) {
+    @discardableResult
+    func enqueueFacadeOperation(_ op: @escaping @Sendable () async -> Void) -> Bool {
         let cont = runnerStateLock.withLock { isShutDown ? nil : facadeStreamContinuation }
-        cont?.yield(op)
+        guard let cont else { return false }
+        if case .terminated = cont.yield(op) {
+            return false
+        }
+        return true
     }
 
     /// Enqueues a facade mutation in strict FIFO call order and awaits its completion.
@@ -316,6 +333,12 @@ final class NuxieCore: @unchecked Sendable {
 
                 for await snap in stream {
                     guard !Task.isCancelled else { break }
+                    if snap.isTombstoned {
+                        lastDeliveredKey = nil
+                        let admission = self.nextNuxAdmission()
+                        await runner.withdraw(admission: admission, reason: .cleared)
+                        continue
+                    }
                     guard let pub = snap.published else { continue }
                     let activeSnapshot = self.identity.snapshot()
                     if let snapDistinct = snap.distinctId, snapDistinct != activeSnapshot.distinctId {
