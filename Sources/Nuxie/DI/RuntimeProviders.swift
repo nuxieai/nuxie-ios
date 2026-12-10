@@ -2,11 +2,17 @@ import Foundation
 
 /// Sink for SDK-authored system events (lifecycle and purchase/restore outcomes).
 protocol SystemEventSink: AnyObject, Sendable {
-    func emit(_ name: String, properties: [String: Any]?)
+    func emit(_ name: String, properties: [String: Any]?, distinctId: String?)
+}
+
+extension SystemEventSink {
+    func emit(_ name: String, properties: [String: Any]?) {
+        emit(name, properties: properties, distinctId: nil)
+    }
 }
 
 final class DiscardingSystemEventSink: SystemEventSink, Sendable {
-    func emit(_ name: String, properties: [String: Any]?) {}
+    func emit(_ name: String, properties: [String: Any]?, distinctId: String?) {}
 }
 
 /// Routes SDK-authored system events directly into `SyncCoordinator.trackEvent(...)`.
@@ -19,7 +25,7 @@ final class SyncSystemEventSink: SystemEventSink, Sendable {
         self.contextBuilder = contextBuilder
     }
 
-    func emit(_ name: String, properties: [String: Any]?) {
+    func emit(_ name: String, properties: [String: Any]?, distinctId: String?) {
         let sanitized = EventSanitizer.sanitize(properties)
         let merged = contextBuilder.buildProperties(custom: sanitized)
         let codableProps = merged.mapValues(AnyCodable.init)
@@ -29,7 +35,8 @@ final class SyncSystemEventSink: SystemEventSink, Sendable {
                 id: UUID.v7().uuidString.lowercased(),
                 name: name,
                 at: Date(),
-                properties: codableProps
+                properties: codableProps,
+                expectedDistinctId: distinctId
             )
         }
     }

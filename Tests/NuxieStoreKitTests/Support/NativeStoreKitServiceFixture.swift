@@ -176,7 +176,7 @@ actor StoreKitRecordingSyncAPI: NuxieSyncApiProtocol {
 }
 
 final class StoreKitRecordingEventSink: SystemEventSink, @unchecked Sendable {
-    func emit(_ name: String, properties: [String: Any]?) {}
+    func emit(_ name: String, properties: [String: Any]?, distinctId: String?) {}
 }
 
 final class StoreKitProviderPurchaseDelegate: NuxiePurchaseDelegate, @unchecked Sendable {

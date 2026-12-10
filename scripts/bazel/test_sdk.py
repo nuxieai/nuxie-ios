@@ -509,15 +509,9 @@ class NativeCommandSelectionTests(unittest.TestCase):
                     self.assertIn("--test_filter=" + target +
                                   ".NuxieRuntimeExecutorTests/testExecutorShutdownIsIdempotentAndRejectsNewWork", command)
 
-    def test_focused_runtime_suite_preserves_native_and_page_classes(self):
+    def test_focused_runtime_suite_selects_runtime_executor_target(self):
         command = self.command(["test", "--suite", "native-runtime"])
-        selector = next(arg for arg in command if arg.startswith("--test_filter="))
-        self.assertEqual(selector, "--test_filter=NuxieSDKUnitTests.NuxieNativeRuntimeTests,"
-                         "NuxieSDKUnitTests.ExperienceInteractiveScreenTests,"
-                         "NuxieSDKUnitTests.ExperienceRuntimePresentationLoopTests,"
-                         "NuxieSDKUnitTests.ExperienceInteractivePageTests,"
-                         "NuxieSDKUnitTests.ExperiencePageHostContractTests,"
-                         "NuxieSDKUnitTests.ExperiencePageStepTests")
+        self.assertEqual(command[-1], "//:NuxieRuntimeExecutorTests")
 
     def test_make_scheme_and_xcode_selector_preserve_destination_and_filter(self):
         command = self.command(["test", "--scheme", "NuxieSDKUnitTests",

@@ -1838,9 +1838,13 @@ package actor SyncStore {
     }
 
     private func updateCurrentDistinctIdLocked(db: OpaquePointer, distinctId: String) throws -> SyncInstallState {
-        let nextGeneration = cachedInstall.currentDistinctId == distinctId
-            ? cachedInstall.personGeneration
-            : (cachedInstall.personGeneration &+ 1)
+        // Preserve personGeneration through an anonymous user's first sign-in (matching NuxExperienceRunner contract);
+        // only advance when switching from one already-identified person to a different distinct ID.
+        let wasAlreadyIdentified = (cachedInstall.currentDistinctId != cachedInstall.initialDistinctId)
+            && !cachedInstall.currentDistinctId.hasPrefix("$anon_")
+        let nextGeneration = (wasAlreadyIdentified && cachedInstall.currentDistinctId != distinctId)
+            ? (cachedInstall.personGeneration &+ 1)
+            : cachedInstall.personGeneration
         var stmt: OpaquePointer?
         try prepare(db, sql: "UPDATE install_meta SET current_distinct_id = ?, person_generation = ? WHERE id = 1;", stmt: &stmt)
         defer { sqlite3_finalize(stmt) }

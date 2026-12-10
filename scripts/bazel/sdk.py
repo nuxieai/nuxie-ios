@@ -34,7 +34,7 @@ PLATFORMS = {
 }
 SUITES = {
     "unit": ["//:NuxieSDKUnitTests"],
-    "native-runtime": ["//:NuxieSDKUnitTests"],
+    "native-runtime": ["//:NuxieRuntimeExecutorTests"],
     "runtime-executor": ["//:NuxieRuntimeExecutorTests"],
     "macos-runtime-executor": ["//:NuxieRuntimeExecutorMacTests"],
     "integration": ["//:NuxieSDKIntegrationTests"],
@@ -275,10 +275,6 @@ def test_options(args, sdk_platform):
             selectors.append(flag.removeprefix("-only-testing:"))
         elif flag != "-quiet":
             raise ValueError("Unsupported Xcode test flag; use --test-filter for Bazel test selection")
-    if args.suite == "native-runtime" and not selectors:
-        selectors = ["NuxieSDKUnitTests/" + name for name in (
-            "NuxieNativeRuntimeTests", "ExperienceInteractiveScreenTests", "ExperienceRuntimePresentationLoopTests",
-            "ExperienceInteractivePageTests", "ExperiencePageHostContractTests", "ExperiencePageStepTests")]
     if selectors:
         # Xcode accepts Target/Class[/method]; xctestrunner passes the filter
         # directly to XCTest, which identifies Swift classes as Module.Class.

@@ -168,14 +168,24 @@ actor FeatureService {
             throw StoreKitError.apiMisuse(reason: "operation must not be empty")
         }
 
+        let startDistinctId = activeDistinctId
+        let startGeneration = identityGeneration
+        let startInstallId = await syncCoordinator.installState().installId
+
         if isReconcilingPurchases {
             await flushPendingPurchases()
+        }
+
+        guard activeDistinctId == startDistinctId, identityGeneration == startGeneration else {
+            throw CancellationError()
         }
 
         let response = try await syncCoordinator.spend(
             feature: featureId,
             amount: Int64(amount),
-            operation: operation
+            operation: operation,
+            expectedInstallId: startInstallId,
+            expectedDistinctId: startDistinctId
         )
         let current = await syncCoordinator.currentState()
         await applySnapshot(current, notifyDelegate: true)
@@ -284,7 +294,6 @@ actor FeatureService {
         let remaining = max(0.05, deadline.timeIntervalSince(now))
         // Sleep in bounded 1-hour chunks so multi-day deadlines stay armed offline without UInt64 overflow.
         let chunkSeconds = min(remaining, 3_600.0)
-        let reachedDeadlineOnWake = remaining <= 3_600.0
 
         deadlineTimerTask = Task { [weak self] in
             let nanos = UInt64(chunkSeconds * 1_000_000_000)
@@ -294,13 +303,15 @@ actor FeatureService {
                 return
             }
             guard !Task.isCancelled else { return }
-            await self?.handleDeadlineWake(reachedDeadline: reachedDeadlineOnWake)
+            await self?.handleDeadlineWake(targetDeadline: deadline)
         }
     }
 
-    private func handleDeadlineWake(reachedDeadline: Bool) async {
+    private func handleDeadlineWake(targetDeadline: Date) async {
         guard let current = latestSnapshot else { return }
-        if !reachedDeadline {
+        // Compare actual adjusted time against targetDeadline so waking late after app suspension
+        // always republishes expired access immediately rather than dropping a past deadline.
+        if adjustedNow(for: current) < targetDeadline {
             rescheduleDeadlineTimer(for: current)
             return
         }

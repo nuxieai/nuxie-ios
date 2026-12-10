@@ -278,8 +278,25 @@ actor TransactionObserver {
             return existing.answeredAt != nil ? .accepted : .failed
         }
 
+        // Preserve an unsent explicit purchase/restore claim when passive `.sync` recovery
+        // sees the same transaction (unless superseded by a revocation or another explicit claim).
+        if let existing,
+           existing.isUnsent,
+           effectiveReason == .sync,
+           !transaction.isRevoked,
+           (existing.reason == .purchase || existing.reason == .restore)
+        {
+            let outcome = await submitAdmittedEntry(
+                existing,
+                finish: transaction.finish,
+                persistedInitial: !outboxUnavailable
+            )
+            scheduleRetryIfNeeded()
+            return outcome
+        }
+
         // If already answered for this customer with the same revocation state on passive `.sync`:
-        // finish without re-submitting if finishing was still pending, otherwise return `.accepted`.
+        // finish without re-submitting ONLY if accepted (`finishRequired` stays false on terminal refusals).
         if let existing,
            existing.answeredAt != nil,
            existing.distinctId == effectiveDistinctId,
@@ -317,24 +334,41 @@ actor TransactionObserver {
         // When a previously settled transaction becomes revoked, admit it as a brand-new submission
         // rather than reusing the prior answered state.
         let isNewRevocation = (existing?.answeredAt != nil) && transaction.isRevoked && !(existing?.isRevoked ?? false)
-        let admitted = isNewRevocation ? incoming : incoming.admitted(over: existing)
+        var admitted = isNewRevocation ? incoming : incoming.admitted(over: existing)
+        let shouldEmitCompletion = !transaction.isRevoked
+            && effectiveContext != nil
+            && admitted.completionDeliveredAt == nil
+            && (matchedPendingKey != nil || reason == .purchase)
+        if shouldEmitCompletion {
+            admitted = markCompletionDelivered(admitted, at: now)
+        }
         entries[transaction.transactionId] = admitted
         let persistedInitial = saveEvidence()
         if let matchedPendingKey {
             consumePendingCheckoutBinding(forKey: matchedPendingKey)
-            if let ctx = effectiveContext {
-                var props: [String: Any] = [
-                    "store_product_id": ctx.storeProductId,
-                    "source": PurchaseOutcomeSource.deferredUpdate.rawValue,
-                    "test_store": false,
-                    "transaction_id": transaction.transactionId,
-                ]
-                if !ctx.experienceId.isEmpty { props["experience_id"] = ctx.experienceId }
-                if !ctx.experienceVersionId.isEmpty { props["experience_version_id"] = ctx.experienceVersionId }
-                if let dp = ctx.displayPrice { props["display_price"] = dp }
-                if let price = ctx.price { props["price"] = price }
-                eventSink?.emit(SystemEventNames.purchaseCompleted, properties: props)
-            }
+        }
+        if shouldEmitCompletion, let ctx = effectiveContext {
+            let source: PurchaseOutcomeSource = matchedPendingKey != nil ? .deferredUpdate : .checkout
+            let storeEnv = purchaseCompletionStoreEnvironment(
+                storeKitEnvironment: storeKitEnvironment(ofSignedTransaction: transaction.jwsRepresentation),
+                scope: scope
+            )
+            var props: [String: Any] = [
+                "store_product_id": ctx.storeProductId,
+                "source": source.rawValue,
+                "test_store": false,
+                "transaction_id": transaction.transactionId,
+            ]
+            if !ctx.experienceId.isEmpty { props["experience_id"] = ctx.experienceId }
+            if !ctx.experienceVersionId.isEmpty { props["experience_version_id"] = ctx.experienceVersionId }
+            if let dp = ctx.displayPrice { props["display_price"] = dp }
+            if let price = ctx.price { props["price"] = price }
+            if let storeEnv { props["store_environment"] = storeEnv }
+            eventSink?.emit(
+                SystemEventNames.purchaseCompleted,
+                properties: props,
+                distinctId: effectiveDistinctId
+            )
         }
         await notifyReconcilingState()
 
@@ -486,7 +520,8 @@ actor TransactionObserver {
         do {
             _ = try await syncCoordinator.submitPurchase(
                 transactionJwt: currentEntry.transactionJws,
-                reason: currentEntry.reason
+                reason: currentEntry.reason,
+                expectedDistinctId: currentEntry.distinctId
             )
             guard entries[currentEntry.transactionId]?.admissionId == currentEntry.admissionId else {
                 return .accepted
@@ -527,7 +562,10 @@ actor TransactionObserver {
             }
             switch error {
             case .badRequest, .conflict:
-                entries[currentEntry.transactionId] = currentEntry.replacing(answeredAt: dateProvider.now())
+                // Terminal refusal: mark answered AND clear finishRequired so passive recovery never
+                // mistakes a refused receipt for an accepted one and finishes StoreKit.
+                entries[currentEntry.transactionId] = markRefused(currentEntry, at: dateProvider.now())
+                pendingFinishHandlers.removeValue(forKey: currentEntry.transactionId)
                 _ = saveEvidence()
                 await notifyReconcilingState()
                 return .refused
@@ -579,6 +617,62 @@ actor TransactionObserver {
         guard case .value(var records) = pendingPurchaseStore.load() else { return }
         guard records.removeValue(forKey: key) != nil else { return }
         _ = pendingPurchaseStore.save(records)
+    }
+
+    private func markCompletionDelivered(
+        _ entry: StoredTransactionEvidence,
+        at date: Date
+    ) -> StoredTransactionEvidence {
+        StoredTransactionEvidence(
+            scope: entry.scope,
+            transactionJws: entry.transactionJws,
+            transactionId: entry.transactionId,
+            originalTransactionId: entry.originalTransactionId,
+            productId: entry.productId,
+            distinctId: entry.distinctId,
+            recordedAt: entry.recordedAt,
+            productFeatureIds: entry.productFeatureIds,
+            isRevoked: entry.isRevoked,
+            finishRequired: entry.finishRequired,
+            commercialContext: entry.commercialContext,
+            checkoutCompletionEventId: entry.checkoutCompletionEventId,
+            completionDeliveredAt: date,
+            answeredAt: entry.answeredAt,
+            appAccountToken: entry.appAccountToken,
+            reason: entry.reason,
+            storeKitEnvironment: entry.storeKitEnvironment,
+            sendAttempts: entry.sendAttempts,
+            retryDueAt: entry.retryDueAt,
+            admissionId: entry.admissionId
+        )
+    }
+
+    private func markRefused(
+        _ entry: StoredTransactionEvidence,
+        at date: Date
+    ) -> StoredTransactionEvidence {
+        StoredTransactionEvidence(
+            scope: entry.scope,
+            transactionJws: entry.transactionJws,
+            transactionId: entry.transactionId,
+            originalTransactionId: entry.originalTransactionId,
+            productId: entry.productId,
+            distinctId: entry.distinctId,
+            recordedAt: entry.recordedAt,
+            productFeatureIds: entry.productFeatureIds,
+            isRevoked: entry.isRevoked,
+            finishRequired: false,
+            commercialContext: entry.commercialContext,
+            checkoutCompletionEventId: entry.checkoutCompletionEventId,
+            completionDeliveredAt: entry.completionDeliveredAt,
+            answeredAt: date,
+            appAccountToken: entry.appAccountToken,
+            reason: entry.reason,
+            storeKitEnvironment: entry.storeKitEnvironment,
+            sendAttempts: entry.sendAttempts,
+            retryDueAt: nil,
+            admissionId: entry.admissionId
+        )
     }
 
     private func markFinished(transactionId: String) {

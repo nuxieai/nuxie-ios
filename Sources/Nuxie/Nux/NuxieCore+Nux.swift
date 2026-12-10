@@ -4,7 +4,11 @@ import Foundation
 extension NuxieCore {
     /// Builds the `NuxExperienceServices` bundle handed to `NuxExperienceRunner.begin(_:)`.
     func nuxExperienceServices() -> NuxExperienceServices {
-        let directory = NuxInstall.directory(storagePath: configuration.internalConfiguration.customStoragePath)
+        let directory = NuxInstall.directory(
+            storagePath: configuration.internalConfiguration.customStoragePath,
+            apiKey: configuration.apiKey,
+            endpoint: configuration.apiEndpoint
+        )
         let files = NuxFiles(directory: directory, session: configuration.internalConfiguration.urlSession ?? .shared)
         let store = NuxieStoreService(products: productService, transactions: transactionService)
         let tracks = NuxieTrackService(
@@ -27,12 +31,20 @@ extension NuxieCore {
 }
 
 enum NuxInstall {
-    static func directory(storagePath: URL?) -> URL {
+    private static func scopeHash(apiKey: String, endpoint: URL) -> String {
+        let normalizedOrigin = endpoint.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+        let scopeInput = Data("\(normalizedOrigin)|\(apiKey)".utf8)
+        return SHA256.hash(data: scopeInput).prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Namespaces Nux session files by the same backend origin + publishable key scope as `sync.db`
+    /// so different scopes never restore or prune each other's Experience sessions.
+    static func directory(storagePath: URL?, apiKey: String, endpoint: URL) -> URL {
         let base = storagePath
             ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         return base.appendingPathComponent("nuxie", isDirectory: true)
-            .appendingPathComponent("nux", isDirectory: true)
+            .appendingPathComponent("nux-\(scopeHash(apiKey: apiKey, endpoint: endpoint))", isDirectory: true)
     }
 
     /// Namespaces `sync.db` by backend origin + publishable key so switching between
@@ -41,10 +53,7 @@ enum NuxInstall {
         let base = storagePath
             ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
-        let normalizedOrigin = endpoint.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
-        let scopeInput = Data("\(normalizedOrigin)|\(apiKey)".utf8)
-        let digestHex = SHA256.hash(data: scopeInput).prefix(8).map { String(format: "%02x", $0) }.joined()
         return base.appendingPathComponent("nuxie", isDirectory: true)
-            .appendingPathComponent("sync-\(digestHex).db", isDirectory: false)
+            .appendingPathComponent("sync-\(scopeHash(apiKey: apiKey, endpoint: endpoint)).db", isDirectory: false)
     }
 }

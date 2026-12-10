@@ -9,7 +9,7 @@ final class AppLifecycleTrackerTests: XCTestCase {
     private final class EventSink: SystemEventSink, @unchecked Sendable {
         private(set) var emitted: [(name: String, properties: [String: Any])] = []
 
-        func emit(_ name: String, properties: [String: Any]?) {
+        func emit(_ name: String, properties: [String: Any]?, distinctId: String?) {
             emitted.append((name, properties ?? [:]))
         }
     }

@@ -181,9 +181,14 @@ final class NuxieSDKTests: XCTestCase {
         try NuxieSDK.shared.setup(with: configA, overrides: overridesA)
         XCTAssertTrue(NuxieSDK.shared.isSetup)
 
-        // Seed facts + identify user_a + trigger event in FIFO order.
+        // Seed facts + identify user_a + verify immediate FeatureInfo invalidation + trigger in FIFO order.
         _ = try await NuxieSDK.shared.hasFeature("pro")
-        NuxieSDK.shared.identify("user_a", userProperties: ["tier": "gold"])
+        let proBeforeIdentify = await MainActor.run { NuxieSDK.shared.features.isAllowed("pro") }
+        XCTAssertTrue(proBeforeIdentify)
+        await MainActor.run {
+            NuxieSDK.shared.identify("user_a", userProperties: ["tier": "gold"])
+            XCTAssertFalse(NuxieSDK.shared.features.isAllowed("pro"), "identify must synchronously clear previous customer's cached access")
+        }
         NuxieSDK.shared.trigger("post_identify_event")
         _ = try await NuxieSDK.shared.refreshFeatures()
 
