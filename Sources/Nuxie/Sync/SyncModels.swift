@@ -1145,6 +1145,7 @@ package struct SyncInstallState: Equatable, Sendable {
     package let initialDistinctId: String
     package let currentDistinctId: String
     package let isTombstoned: Bool
+    package let personGeneration: UInt64
 
     package init(
         installId: UUID,
@@ -1152,7 +1153,8 @@ package struct SyncInstallState: Equatable, Sendable {
         lastTaken: Int64,
         initialDistinctId: String,
         currentDistinctId: String,
-        isTombstoned: Bool
+        isTombstoned: Bool,
+        personGeneration: UInt64 = 1
     ) {
         self.installId = installId
         self.nextSequenceNumber = nextSequenceNumber
@@ -1160,6 +1162,7 @@ package struct SyncInstallState: Equatable, Sendable {
         self.initialDistinctId = initialDistinctId
         self.currentDistinctId = currentDistinctId
         self.isTombstoned = isTombstoned
+        self.personGeneration = personGeneration
     }
 }
 

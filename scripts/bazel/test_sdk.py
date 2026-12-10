@@ -397,7 +397,7 @@ class NativeCommandSelectionTests(unittest.TestCase):
                 'def route(root, arguments, **kwargs):\n'
                 ' Path(' + repr(str(receipt)) + ').write_text(json.dumps({"arguments": arguments, "platform": kwargs["platform"]}))\n'
                 ' return 17\n')
-            args = ['test', '--suite', 'hosted-input', '--test-filter', 'Module/Class/test']
+            args = ['test', '--suite', 'unit', '--test-filter', 'Module/Class/test']
             with patch.object(Path, 'home', return_value=home), patch('sys.argv', ['sdk.py', *args]), \
                     patch.dict(os.environ, {'_NUXIE_POOL_NESTED': '0'}), patch.object(sdk, 'run') as run:
                 with self.assertRaises(SystemExit) as result: sdk.main()
@@ -491,11 +491,6 @@ class NativeCommandSelectionTests(unittest.TestCase):
         self.assertIn("--ios_minimum_os=15.0", command)
         self.assertIn("--remote_download_outputs=all", command)
 
-    def test_hosted_input_suite_selects_its_hosted_test_rule(self):
-        command = self.command(["test", "--suite", "hosted-input"])
-        self.assertEqual(command[-1], "//:NuxieExperienceInputTests")
-        self.assertEqual(command[1], "test")
-
     def test_executor_suites_select_runtime_only_targets_and_platforms(self):
         for suite, target, platform in [
             ("runtime-executor", "NuxieRuntimeExecutorTests", "ios_sim_arm64"),
@@ -541,9 +536,7 @@ class NativeCommandSelectionTests(unittest.TestCase):
         commands = [call.args[0] for call in run.call_args_list]
         expected = [
             ("NuxieSDKUnitTests", "ios_sim_arm64"),
-            ("NuxieSDKUnitTests", "ios_sim_arm64"),
             ("NuxieRuntimeExecutorTests", "ios_sim_arm64"),
-            ("NuxieExperienceInputTests", "ios_sim_arm64"),
             ("NuxieSDKIntegrationTests", "ios_sim_arm64"),
             ("NuxieSDKMacUnitTests", "macos_arm64"),
             ("NuxieRuntimeExecutorMacTests", "macos_arm64"),

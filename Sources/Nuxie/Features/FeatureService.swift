@@ -49,6 +49,11 @@ actor FeatureService {
 
     /// Hydrates cached `facts` immediately and begins observing live `SyncCoordinator` state updates.
     func start(initialSnapshot: SyncStateSnapshot? = nil) async {
+        // Subscribe with atomic replay FIRST so no concurrent sync or purchase commit
+        // can land in the window between initial publish and stream registration.
+        observationTask?.cancel()
+        let stream = await syncCoordinator.stateUpdates(replayCurrent: true)
+
         if let initialSnapshot {
             await applySnapshot(initialSnapshot, notifyDelegate: false)
         } else {
@@ -56,8 +61,6 @@ actor FeatureService {
             await applySnapshot(current, notifyDelegate: false)
         }
 
-        observationTask?.cancel()
-        let stream = await syncCoordinator.stateUpdates(replayCurrent: false)
         observationTask = Task { [weak self] in
             for await snapshot in stream {
                 guard !Task.isCancelled else { break }
@@ -112,9 +115,12 @@ actor FeatureService {
             throw StoreKitError.apiMisuse(reason: "requiredBalance must be at least 1")
         }
 
+        let startGeneration = identityGeneration
+        let startDistinctId = activeDistinctId
+
         let current = await loadLatestSnapshot()
         let now = adjustedNow(for: current)
-        let hasValidFacts = current.facts != nil && (current.distinctId == nil || current.distinctId == activeDistinctId)
+        let hasValidFacts = current.facts != nil && (current.distinctId == nil || current.distinctId == startDistinctId)
         let cachedEntry = hasValidFacts ? current.facts?.access[featureId] : nil
         let entryIsStale = cachedEntry?.stale.map { $0 <= now } ?? false
 
@@ -128,6 +134,11 @@ actor FeatureService {
         }
 
         let refreshed = try await syncCoordinator.sync()
+        guard identityGeneration == startGeneration,
+              refreshed.distinctId == nil || refreshed.distinctId == startDistinctId
+        else {
+            throw CancellationError()
+        }
         await applySnapshot(refreshed, notifyDelegate: true)
         let refreshedNow = adjustedNow(for: refreshed)
         let entry = refreshed.facts?.access[featureId]
@@ -173,7 +184,14 @@ actor FeatureService {
 
     /// Forces a fresh sync and returns the evaluated feature dictionary.
     func refreshFeatures() async throws -> [String: FeatureAccess] {
+        let startGeneration = identityGeneration
+        let startDistinctId = activeDistinctId
         let refreshed = try await syncCoordinator.sync()
+        guard identityGeneration == startGeneration,
+              refreshed.distinctId == nil || refreshed.distinctId == startDistinctId
+        else {
+            throw CancellationError()
+        }
         await applySnapshot(refreshed, notifyDelegate: true)
         return evaluateAll(from: refreshed, at: adjustedNow(for: refreshed))
     }
@@ -263,30 +281,36 @@ actor FeatureService {
         }
 
         guard let deadline = soonest else { return }
-        let delay = max(0.05, deadline.timeIntervalSince(now))
-        // Cap single sleep at 24h to avoid overflow on far-future lifetime/year-2099 timestamps.
-        guard delay < 86_400 else { return }
+        let remaining = max(0.05, deadline.timeIntervalSince(now))
+        // Sleep in bounded 1-hour chunks so multi-day deadlines stay armed offline without UInt64 overflow.
+        let chunkSeconds = min(remaining, 3_600.0)
+        let reachedDeadlineOnWake = remaining <= 3_600.0
 
         deadlineTimerTask = Task { [weak self] in
-            let nanos = UInt64(delay * 1_000_000_000)
+            let nanos = UInt64(chunkSeconds * 1_000_000_000)
             do {
                 try await Task.sleep(nanoseconds: nanos)
             } catch {
                 return
             }
             guard !Task.isCancelled else { return }
-            await self?.handleDeadlineFired()
+            await self?.handleDeadlineWake(reachedDeadline: reachedDeadlineOnWake)
         }
     }
 
-    private func handleDeadlineFired() async {
+    private func handleDeadlineWake(reachedDeadline: Bool) async {
+        guard let current = latestSnapshot else { return }
+        if !reachedDeadline {
+            rescheduleDeadlineTimer(for: current)
+            return
+        }
         // 1. Immediately re-evaluate local state so expired subscriptions reflect locally at once.
         await publishCurrentProjection(notifyDelegate: true)
         // 2. Refresh in background to pick up Apple auto-renewals or server-side monthly credit refills.
         if let refreshed = try? await syncCoordinator.sync() {
             await applySnapshot(refreshed, notifyDelegate: true)
-        } else if let current = latestSnapshot {
-            rescheduleDeadlineTimer(for: current)
+        } else if let latest = latestSnapshot {
+            rescheduleDeadlineTimer(for: latest)
         }
     }
 }

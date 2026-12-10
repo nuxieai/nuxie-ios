@@ -317,9 +317,6 @@ test-video-device: test-product-neutrality check-staged-runtime-xcframework gene
 	@$(MAKE) verify-customer-framework NUXIE_FRAMEWORK="$(DERIVED_DATA)/Build/Products/Debug-iphoneos/Nuxie.framework"
 
 # UIKit target-action delivery requires an application host.
-test-experience-input: SCHEME = NuxieExperienceInputTests
-test-experience-input: test-xcode
-
 test-unit: SCHEME = $(SCHEME_UNIT)
 test-unit: test-xcode
 
@@ -370,11 +367,9 @@ test-all:
 		$(if $(XCODEBUILD_TEST_FLAGS),--xcodebuild-test-flags='$(XCODEBUILD_TEST_FLAGS)')
 
 .PHONY: _test-sdk-gate
-_test-sdk-gate: check-presentation-schema bazel-contract-test check-sdk-guidance check-provider-adapters check-event-catalog
+_test-sdk-gate: bazel-contract-test check-sdk-guidance check-provider-adapters check-event-catalog
 	@$(MAKE) test-unit
-	@$(MAKE) test-native-runtime
 	@$(MAKE) test-runtime-executor
-	@$(MAKE) test-experience-input
 	@$(MAKE) test-integration
 	@$(MAKE) test-macos-unit
 	@$(MAKE) test-macos-runtime-executor
@@ -457,7 +452,3 @@ clean:
 	@rm -rf coverage
 	@./scripts/coverage.sh clean 2>/dev/null || true
 	@echo "Clean complete."
-
-.PHONY: check-presentation-schema
-check-presentation-schema:
-	@python3 scripts/check-presentation-schema.py

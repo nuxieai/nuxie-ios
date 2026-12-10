@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 extension NuxieCore {
@@ -34,11 +35,16 @@ enum NuxInstall {
             .appendingPathComponent("nux", isDirectory: true)
     }
 
-    static func syncDatabaseURL(storagePath: URL?) -> URL {
+    /// Namespaces `sync.db` by backend origin + publishable key so switching between
+    /// test/live keys or environments never hydrates or drains another scope's database.
+    static func syncDatabaseURL(storagePath: URL?, apiKey: String, endpoint: URL) -> URL {
         let base = storagePath
             ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
+        let normalizedOrigin = endpoint.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+        let scopeInput = Data("\(normalizedOrigin)|\(apiKey)".utf8)
+        let digestHex = SHA256.hash(data: scopeInput).prefix(8).map { String(format: "%02x", $0) }.joined()
         return base.appendingPathComponent("nuxie", isDirectory: true)
-            .appendingPathComponent("sync.db", isDirectory: false)
+            .appendingPathComponent("sync-\(digestHex).db", isDirectory: false)
     }
 }

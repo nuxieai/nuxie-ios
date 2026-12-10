@@ -101,7 +101,7 @@ private final class SyncSQLiteHandle: @unchecked Sendable {
 ///   on the same chronological `outbox_log` row, so classifying `counted_events` or falling back
 ///   from `/v1/events` `404` updates flags in place while preserving capture order.
 package actor SyncStore {
-    private static let schemaVersion: Int32 = 1
+    private static let schemaVersion: Int32 = 2
     package static let serverMaxRequestBodyBytes: Int = 2 * 1024 * 1024
     package static let defaultMaxItemBytes: Int = 2_000_000
     private static let maxWireTextBytes: Int = 2_048
@@ -537,13 +537,83 @@ package actor SyncStore {
         properties: [String: AnyCodable] = [:],
         value: Double? = nil,
         entityId: String? = nil,
+        ifDistinctIds expectedDistinctIds: [String]? = nil,
         singleLaneFallback: Bool = false,
         maxBytes: Int? = nil
     ) throws -> Int64 {
         let db = try requireDB()
         let useSingleLane = singleLaneFallback || singleLaneFallbackActive
         return try inTransaction(db) {
-            try assertActive(expectedInstallId: nil, expectedDistinctIds: nil)
+            try assertActive(expectedInstallId: nil, expectedDistinctIds: expectedDistinctIds)
+            return try enqueueTrackedEventLocked(
+                db: db,
+                id: id,
+                name: name,
+                at: at,
+                properties: properties,
+                value: value,
+                entityId: entityId,
+                useSingleLane: useSingleLane,
+                maxBytes: maxBytes
+            )
+        }
+    }
+
+    /// Atomically deduplicates a Nux track by `trackId` across outbox drains and single-lane fallback,
+    /// enqueuing it on first capture only. Returns `true` when first captured, `false` when already seen.
+    package func enqueueNuxTrackedEvent(
+        trackId: String,
+        name: String,
+        at: Date,
+        properties: [String: AnyCodable] = [:],
+        ifDistinctIds expectedDistinctIds: [String]? = nil,
+        singleLaneFallback: Bool = false,
+        maxBytes: Int? = nil
+    ) throws -> Bool {
+        let db = try requireDB()
+        let useSingleLane = singleLaneFallback || singleLaneFallbackActive
+        return try inTransaction(db) {
+            try assertActive(expectedInstallId: nil, expectedDistinctIds: expectedDistinctIds)
+            var dedupStmt: OpaquePointer?
+            try prepare(
+                db,
+                sql: "INSERT OR IGNORE INTO nux_captured_tracks (track_id) VALUES (?);",
+                stmt: &dedupStmt
+            )
+            defer { sqlite3_finalize(dedupStmt) }
+            bindText(dedupStmt, index: 1, value: trackId)
+            guard sqlite3_step(dedupStmt) == SQLITE_DONE else {
+                throw sqliteError(db)
+            }
+            guard sqlite3_changes(db) > 0 else {
+                return false
+            }
+            _ = try enqueueTrackedEventLocked(
+                db: db,
+                id: trackId,
+                name: name,
+                at: at,
+                properties: properties,
+                value: nil,
+                entityId: nil,
+                useSingleLane: useSingleLane,
+                maxBytes: maxBytes
+            )
+            return true
+        }
+    }
+
+    private func enqueueTrackedEventLocked(
+        db: OpaquePointer,
+        id: String,
+        name: String,
+        at: Date,
+        properties: [String: AnyCodable],
+        value: Double?,
+        entityId: String?,
+        useSingleLane: Bool,
+        maxBytes: Int?
+    ) throws -> Int64 {
 
             if useSingleLane {
                 let mergedProps = Self.mergeFallbackMetadata(into: properties, value: value, entityId: entityId)
@@ -618,7 +688,6 @@ package actor SyncStore {
                 propertiesAlreadySynced: hasPropertyMutations,
                 classified: hasPublished
             )
-        }
     }
 
     // MARK: - Sync Batch Inspection & Preparation (Lazy Immutable `wire_n`)
@@ -821,7 +890,8 @@ package actor SyncStore {
                     lastTaken: cachedInstall.lastTaken,
                     initialDistinctId: cachedInstall.initialDistinctId,
                     currentDistinctId: cachedInstall.currentDistinctId,
-                    isTombstoned: cachedInstall.isTombstoned
+                    isTombstoned: cachedInstall.isTombstoned,
+                    personGeneration: cachedInstall.personGeneration
                 )
             }
 
@@ -1003,7 +1073,8 @@ package actor SyncStore {
                 lastTaken: updatedLastTaken,
                 initialDistinctId: cachedInstall.initialDistinctId,
                 currentDistinctId: updatedCurrentDistinctId,
-                isTombstoned: false
+                isTombstoned: false,
+                personGeneration: cachedInstall.personGeneration
             )
             return (installAfter, next, updatedAnswersSeq, ackedEventCount)
         }
@@ -1112,7 +1183,8 @@ package actor SyncStore {
                 lastTaken: updatedLastTaken,
                 initialDistinctId: cachedInstall.initialDistinctId,
                 currentDistinctId: cachedInstall.currentDistinctId,
-                isTombstoned: false
+                isTombstoned: false,
+                personGeneration: cachedInstall.personGeneration
             )
 
             // Check contiguity of the lowest remaining already-assigned wire_n (if any).
@@ -1483,6 +1555,7 @@ package actor SyncStore {
             }
             try execute(db, sql: "DELETE FROM outbox_log;")
             try execute(db, sql: "DELETE FROM nux_report_dedup;")
+            try execute(db, sql: "DELETE FROM nux_captured_tracks;")
             let wiped = SyncStateSnapshot(installId: cachedInstall.installId, isTombstoned: true)
             let stateData = try encodeJSON(wiped)
             var stmt: OpaquePointer?
@@ -1502,7 +1575,8 @@ package actor SyncStore {
                 lastTaken: cachedInstall.lastTaken,
                 initialDistinctId: cachedInstall.initialDistinctId,
                 currentDistinctId: cachedInstall.currentDistinctId,
-                isTombstoned: true
+                isTombstoned: true,
+                personGeneration: cachedInstall.personGeneration
             )
             return (nextInstall, wiped)
         }
@@ -1523,14 +1597,17 @@ package actor SyncStore {
         let result: (SyncInstallState, SyncStateSnapshot) = try inTransaction(db) {
             try execute(db, sql: "DELETE FROM outbox_log;")
             try execute(db, sql: "DELETE FROM nux_report_dedup;")
+            try execute(db, sql: "DELETE FROM nux_captured_tracks;")
 
+            let nextGeneration = cachedInstall.personGeneration &+ 1
             let freshInstall = SyncInstallState(
                 installId: newInstallId,
                 nextSequenceNumber: 1,
                 lastTaken: 0,
                 initialDistinctId: newDistinctId,
                 currentDistinctId: newDistinctId,
-                isTombstoned: false
+                isTombstoned: false,
+                personGeneration: nextGeneration
             )
             let freshState = SyncStateSnapshot(installId: newInstallId, isTombstoned: false)
             let stateData = try encodeJSON(freshState)
@@ -1546,6 +1623,7 @@ package actor SyncStore {
                         initial_distinct_id = ?,
                         current_distinct_id = ?,
                         tombstoned = 0,
+                        person_generation = ?,
                         state_json = ?
                     WHERE id = 1;
                     """,
@@ -1555,7 +1633,8 @@ package actor SyncStore {
             bindText(stmt, index: 1, value: newInstallId.uuidString.lowercased())
             bindText(stmt, index: 2, value: newDistinctId)
             bindText(stmt, index: 3, value: newDistinctId)
-            bindBlob(stmt, index: 4, data: stateData)
+            sqlite3_bind_int64(stmt, 4, Int64(bitPattern: nextGeneration))
+            bindBlob(stmt, index: 5, data: stateData)
             guard sqlite3_step(stmt) == SQLITE_DONE else {
                 throw sqliteError(db)
             }
@@ -1759,10 +1838,14 @@ package actor SyncStore {
     }
 
     private func updateCurrentDistinctIdLocked(db: OpaquePointer, distinctId: String) throws -> SyncInstallState {
+        let nextGeneration = cachedInstall.currentDistinctId == distinctId
+            ? cachedInstall.personGeneration
+            : (cachedInstall.personGeneration &+ 1)
         var stmt: OpaquePointer?
-        try prepare(db, sql: "UPDATE install_meta SET current_distinct_id = ? WHERE id = 1;", stmt: &stmt)
+        try prepare(db, sql: "UPDATE install_meta SET current_distinct_id = ?, person_generation = ? WHERE id = 1;", stmt: &stmt)
         defer { sqlite3_finalize(stmt) }
         bindText(stmt, index: 1, value: distinctId)
+        sqlite3_bind_int64(stmt, 2, Int64(bitPattern: nextGeneration))
         guard sqlite3_step(stmt) == SQLITE_DONE else {
             throw sqliteError(db)
         }
@@ -1772,7 +1855,8 @@ package actor SyncStore {
             lastTaken: cachedInstall.lastTaken,
             initialDistinctId: cachedInstall.initialDistinctId,
             currentDistinctId: distinctId,
-            isTombstoned: cachedInstall.isTombstoned
+            isTombstoned: cachedInstall.isTombstoned,
+            personGeneration: nextGeneration
         )
     }
 
@@ -1939,6 +2023,7 @@ package actor SyncStore {
                         initial_distinct_id TEXT NOT NULL,
                         current_distinct_id TEXT NOT NULL,
                         tombstoned INTEGER NOT NULL DEFAULT 0,
+                        person_generation INTEGER NOT NULL DEFAULT 1,
                         state_json BLOB
                     );
                     CREATE TABLE IF NOT EXISTS outbox_log (
@@ -1971,9 +2056,21 @@ package actor SyncStore {
                         outbox_seq INTEGER NOT NULL,
                         PRIMARY KEY (session_id, experience, plan, report_number)
                     );
+                    CREATE TABLE IF NOT EXISTS nux_captured_tracks (
+                        track_id TEXT PRIMARY KEY
+                    );
                     PRAGMA user_version = \(schemaVersion);
                     """
                 try executeStatic(db, sql: schemaSQL)
+            } else if currentVersion == 1 {
+                let migrationSQL = """
+                    ALTER TABLE install_meta ADD COLUMN person_generation INTEGER NOT NULL DEFAULT 1;
+                    CREATE TABLE IF NOT EXISTS nux_captured_tracks (
+                        track_id TEXT PRIMARY KEY
+                    );
+                    PRAGMA user_version = \(schemaVersion);
+                    """
+                try executeStatic(db, sql: migrationSQL)
             } else if currentVersion != schemaVersion {
                 throw SyncStoreError.invalidState("Unsupported sync store schema version: \(currentVersion)")
             }
@@ -2022,7 +2119,7 @@ package actor SyncStore {
         guard sqlite3_prepare_v2(
             db,
             """
-            SELECT install_id, next_n, last_taken, initial_distinct_id, current_distinct_id, tombstoned, state_json
+            SELECT install_id, next_n, last_taken, initial_distinct_id, current_distinct_id, tombstoned, state_json, person_generation
             FROM install_meta WHERE id = 1;
             """,
             -1,
@@ -2044,6 +2141,7 @@ package actor SyncStore {
         let initialDistinctId = sqlite3_column_text(stmt, 3).map { String(cString: $0) } ?? ""
         let currentDistinctId = sqlite3_column_text(stmt, 4).map { String(cString: $0) } ?? ""
         let tombstoned = sqlite3_column_int(stmt, 5) != 0
+        let personGeneration = max(1, UInt64(bitPattern: sqlite3_column_int64(stmt, 7)))
 
         var state: SyncStateSnapshot
         if sqlite3_column_type(stmt, 6) != SQLITE_NULL {
@@ -2067,7 +2165,8 @@ package actor SyncStore {
             lastTaken: lastTaken,
             initialDistinctId: initialDistinctId,
             currentDistinctId: currentDistinctId,
-            isTombstoned: tombstoned
+            isTombstoned: tombstoned,
+            personGeneration: personGeneration
         )
         return (install, state)
     }

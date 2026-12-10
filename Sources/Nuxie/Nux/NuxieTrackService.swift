@@ -1,7 +1,7 @@
 import Foundation
 
-/// Bridges tracks emitted by a Nux Experience directly into `SyncCoordinator.trackEvent(...)`
-/// and offers them back locally to `NuxExperienceRunner`.
+/// Bridges tracks emitted by a Nux Experience directly into `SyncCoordinator.trackNuxEvent(...)`
+/// and offers them back locally to `NuxExperienceRunner` strictly on first durable capture.
 struct NuxieTrackService: NuxTrackService {
     let syncCoordinator: SyncCoordinator
     let identity: IdentityService
@@ -20,15 +20,22 @@ struct NuxieTrackService: NuxTrackService {
         let merged = contextBuilder.buildProperties(custom: sanitized)
         let codableProps = merged.mapValues(AnyCodable.init)
         do {
-            _ = try await syncCoordinator.trackEvent(
-                id: track.eventId.uuidString.lowercased(),
+            let inserted = try await syncCoordinator.trackNuxEvent(
+                trackId: track.eventId.uuidString.lowercased(),
                 name: track.name,
                 at: track.at,
-                properties: codableProps
+                properties: codableProps,
+                expectedDistinctId: here.distinctId
             )
-            if let runner {
+            if inserted, let runner {
                 await runner.offer(NuxEvent(name: track.name, properties: sanitized, at: track.at, person: track.person))
             }
+            return true
+        } catch SyncCoordinatorError.identityChangedInFlight {
+            LogInfo("Nux: \(track.name) skipped because identity changed before capture")
+            return true
+        } catch SyncStoreError.identityMismatch {
+            LogInfo("Nux: \(track.name) skipped because identity changed before capture")
             return true
         } catch {
             LogWarning("Nux: failed to enqueue tracked event \(track.name): \(error)")

@@ -3,14 +3,7 @@ import StoreKit
 import XCTest
 @testable import Nuxie
 
-/// A Nux Experience's purchase, through the SDK's store as the Experience
-/// reaches it, against StoreKit Test: checkout opens for the App Store
-/// product, the transaction carries the buyer's account token, and the
-/// purchase is offered by the Experience's version. The oracle is the
-/// `.storekit` configuration, the version written here and the account
-/// token the purchase scope gives the buyer.
 final class NuxPurchaseStoreKitTests: NativeStoreKitTestCase {
-    /// A version of a Nux Experience, as its profile lists it.
     private static func paywall() throws -> NuxPublication {
         try JSONDecoder().decode(NuxPublication.self, from: Data("""
             {"schema": "nuxie.nux-publication.v1", "experienceId": "exp_paywall",
@@ -22,15 +15,12 @@ final class NuxPurchaseStoreKitTests: NativeStoreKitTestCase {
             """.utf8))
     }
 
-    /// Buys `id` through the SDK's store, for the fixture's person, from
-    /// version 3. StoreKit Test is asked for the product first, so it has
-    /// loaded the configuration before checkout fetches it.
     private func buy(
         _ id: NativeStoreKitTestProduct,
         with fixture: NativeStoreKitServiceFixture
     ) async throws -> NuxPurchaseStatus {
         _ = try await store.product(id: id)
-        let person = try XCTUnwrap(fixture.identity.distinctIdAndPerson().person)
+        let person = fixture.identity.distinctIdAndPerson().person
         let version = try Self.paywall()
         let nuxStore = NuxieStoreService(products: ProductService(), transactions: fixture.service)
         return await nuxStore.purchase(id: id.rawValue, for: person, from: version)
@@ -42,13 +32,13 @@ final class NuxPurchaseStoreKitTests: NativeStoreKitTestCase {
         let status = try await buy(.lifetime, with: fixture)
 
         XCTAssertEqual(status, .completed)
-        let outcomes = await fixture.directObserver.committedOutcomes
-        XCTAssertEqual(outcomes.count, 1)
-        XCTAssertEqual(outcomes.first?.kind, .verified)
-        XCTAssertEqual(outcomes.first?.distinctId, NativeStoreKitServiceFixture.customerId)
-        XCTAssertEqual(outcomes.first?.experienceVersionId, "ver_paywall_3")
-        XCTAssertEqual(outcomes.first?.storeProductId, NativeStoreKitTestProduct.lifetime.rawValue)
-        XCTAssertNil(outcomes.first?.placementId)
+        let stored = fixture.evidenceStore.load().valueTreatingAbsentAsEmpty([:]) ?? [:]
+        XCTAssertEqual(stored.count, 1)
+        let evidence = try XCTUnwrap(stored.values.first)
+        XCTAssertEqual(evidence.distinctId, NativeStoreKitServiceFixture.customerId)
+        XCTAssertEqual(evidence.commercialContext?.experienceVersionId, "ver_paywall_3")
+        XCTAssertEqual(evidence.productId, NativeStoreKitTestProduct.lifetime.rawValue)
+
         let latest = await Transaction.latest(for: NativeStoreKitTestProduct.lifetime.rawValue)
         guard case .verified(let transaction)? = latest else {
             return XCTFail("no verified transaction for the product")

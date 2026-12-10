@@ -2,18 +2,32 @@ import Foundation
 
 /// Grants a Test Store purchase on `apps/nuxie-device` (`POST /v1/purchase`, `type: "test_store"`).
 protocol TestStoreGranting: Sendable {
+    func currentInstallId() async -> UUID?
     func grantTestStorePurchase(
         productId: String,
-        transactionId: String
+        transactionId: String,
+        expectedInstallId: UUID?,
+        expectedDistinctId: String?
     ) async throws -> SyncPurchaseResponse
 }
 
 extension SyncCoordinator: TestStoreGranting {
+    func currentInstallId() async -> UUID? {
+        await installState().installId
+    }
+
     func grantTestStorePurchase(
         productId: String,
-        transactionId: String
+        transactionId: String,
+        expectedInstallId: UUID?,
+        expectedDistinctId: String?
     ) async throws -> SyncPurchaseResponse {
-        try await submitTestStorePurchase(productId: productId, transactionId: transactionId)
+        try await submitTestStorePurchase(
+            productId: productId,
+            transactionId: transactionId,
+            expectedInstallId: expectedInstallId,
+            expectedDistinctId: expectedDistinctId
+        )
     }
 }
 
@@ -80,8 +94,14 @@ actor NuxieTestStore: NuxieTestStorePurchasing {
         product: StoreProduct,
         distinctId: String
     ) async -> NuxieTestStorePurchaseResponse {
+        let initiatingInstallId = await granting.currentInstallId()
         let choice = await Self.presentPurchaseSheet(for: product)
-        return await complete(choice, product: product, distinctId: distinctId)
+        return await complete(
+            choice,
+            product: product,
+            distinctId: distinctId,
+            initiatingInstallId: initiatingInstallId
+        )
     }
 
     /// The outcome of the tester's choice. Purchased asks the server to grant
@@ -91,7 +111,8 @@ actor NuxieTestStore: NuxieTestStorePurchasing {
     func complete(
         _ choice: TestStorePurchaseChoice,
         product: StoreProduct,
-        distinctId: String
+        distinctId: String,
+        initiatingInstallId: UUID? = nil
     ) async -> NuxieTestStorePurchaseResponse {
         guard case .purchased = choice else {
             return purchaseResponse(for: choice, product: product, distinctId: distinctId)
@@ -109,7 +130,9 @@ actor NuxieTestStore: NuxieTestStorePurchasing {
             do {
                 _ = try await granting.grantTestStorePurchase(
                     productId: storeProductId,
-                    transactionId: transactionId
+                    transactionId: transactionId,
+                    expectedInstallId: initiatingInstallId,
+                    expectedDistinctId: distinctId
                 )
             } catch {
                 if !Self.refusesGrant(error) {
@@ -143,6 +166,20 @@ actor NuxieTestStore: NuxieTestStorePurchasing {
     /// The server answered and granted nothing; any other failure may have
     /// committed the grant.
     private static func refusesGrant(_ error: Error) -> Bool {
+        if let coordError = error as? SyncCoordinatorError {
+            switch coordError {
+            case .tombstoned, .installResetInFlight, .identityChangedInFlight:
+                return true
+            }
+        }
+        if let storeError = error as? SyncStoreError {
+            switch storeError {
+            case .tombstoned, .installMismatch, .identityMismatch:
+                return true
+            default:
+                break
+            }
+        }
         guard let apiError = error as? NuxieSyncApiError else {
             return false
         }

@@ -75,10 +75,11 @@ final class SyncSDKIntegrationTests: XCTestCase {
         let remaining = await MainActor.run { NuxieSDK.shared.features.balance("credits") }
         XCTAssertEqual(remaining, 16)
 
-        // Relaunch (shutdown + setup) with an unreachable server -> frame-0 synchronous hydration from sync.db!
+        // Relaunch (shutdown + setup) with the same endpoint now offline -> frame-0 synchronous hydration from sync.db!
         await NuxieSDK.shared.shutdown()
+        server.stop()
         let offlineConfig = NuxieConfiguration(apiKey: "pk_test_http")
-        offlineConfig.testingOverrides.apiEndpoint = URL(string: "http://127.0.0.1:1")!
+        offlineConfig.testingOverrides.apiEndpoint = server.baseURL
         offlineConfig.testingOverrides.customStoragePath = tempDir
         offlineConfig.testingOverrides.suppressBackgroundWork = true
         try NuxieSDK.shared.setup(with: offlineConfig)
