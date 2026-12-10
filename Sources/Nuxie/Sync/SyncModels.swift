@@ -1196,6 +1196,9 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
     /// In-memory monotonic sequence bumped whenever a live `POST /v1/sync` response populates
     /// `answers` without omitting `have`. Always `0` on fresh disk hydration.
     package var answersSyncSequence: UInt64
+    /// In-memory monotonic sequence stamped by `SyncCoordinator` on every state publication so
+    /// asynchronous consumers never roll back newer streamed state with a stale read.
+    package var stateSequence: UInt64
     package var home: URL?
     package var assetBaseUrl: URL?
     package var isTombstoned: Bool
@@ -1218,6 +1221,7 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
         answersPublishedTag: String? = nil,
         answersWereOpen: Bool = false,
         answersSyncSequence: UInt64 = 0,
+        stateSequence: UInt64 = 0,
         home: URL? = nil,
         assetBaseUrl: URL? = nil,
         isTombstoned: Bool = false,
@@ -1239,6 +1243,7 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
         self.answersPublishedTag = answersPublishedTag
         self.answersWereOpen = answersWereOpen
         self.answersSyncSequence = answersSyncSequence
+        self.stateSequence = stateSequence
         self.home = home
         self.assetBaseUrl = assetBaseUrl
         self.isTombstoned = isTombstoned
@@ -1269,6 +1274,7 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
         self.answersPublishedTag = try container.decodeIfPresent(String.self, forKey: .answersPublishedTag)
         self.answersWereOpen = try container.decodeIfPresent(Bool.self, forKey: .answersWereOpen) ?? false
         self.answersSyncSequence = 0
+        self.stateSequence = 0
         self.home = try container.decodeIfPresent(URL.self, forKey: .home)
         self.assetBaseUrl = try container.decodeIfPresent(URL.self, forKey: .assetBaseUrl)
         self.isTombstoned = try container.decodeIfPresent(Bool.self, forKey: .isTombstoned) ?? false

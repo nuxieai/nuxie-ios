@@ -20,6 +20,9 @@ package protocol NuxExperienceRunner: AnyObject, Sendable {
     /// else's ends and goes at once, with no ending reported. The key never
     /// leaves the device.
     @MainActor func personIs(_ person: UInt64)
+    /// Variant carrying the active distinct ID alongside the opaque person key so a Sync-backed
+    /// runner can scope held copies and server answers to the active customer.
+    @MainActor func personIs(_ person: UInt64, distinctId: String)
     /// The Nux Experiences an admitted profile lists, in the profile's
     /// order, and the base their files' keys are under. `person` is whose
     /// profile it is ([`personIs(_:)`]), read while its distinct ID was
@@ -70,6 +73,9 @@ package protocol NuxExperienceRunner: AnyObject, Sendable {
 }
 
 extension NuxExperienceRunner {
+    @MainActor package func personIs(_ person: UInt64, distinctId: String) {
+        personIs(person)
+    }
     package func profileAsks(for person: UInt64) async -> NuxProfileAsks? { nil }
     package func profileAnswered(_ answers: [NuxProfileAnswer], to asks: NuxProfileAsks) async {}
     @MainActor package func dismiss() async {}

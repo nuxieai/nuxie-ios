@@ -4,14 +4,10 @@ import Foundation
 import Nuxie
 
 /// The network an app reaches when its Nux Experiences are bundled
-/// `nux build` folders: the profile lists the folders' publications, in the
-/// order named, under the asset base `https://<host>/`, and each file a
-/// publication names is served from its folder there. Every other request
-/// has no connection.
-///
-/// The SDK reads that profile through its own profile channel, so it hands
-/// the publications to its Nux runner as an admitted profile does, and its
-/// events reach the runner as they would in an app.
+/// `nux build` folders: `/v1/published` and `/v1/sync` list the folders'
+/// publications in the order named under `https://<host>/`, and each file a
+/// publication names is served from its folder there. Every other request has
+/// no connection.
 package final class NuxFolderNetwork: URLProtocol {
     /// The host of the API endpoint and the asset base.
     package static let host = "nux.sdk-fixtures.nuxie.test"
@@ -22,17 +18,58 @@ package final class NuxFolderNetwork: URLProtocol {
     /// Serve the folders `names` under `base` (a `file:` folder).
     package static func serve(_ names: [String], under base: URL) throws {
         let publications = try NuxFixture.publications(names, under: base)
-        let listed = try JSONSerialization.jsonObject(with: JSONEncoder().encode(publications))
         let assetBase = "https://\(host)/"
-        let profile = try JSONSerialization.data(withJSONObject: [
-            "schemaVersion": "nuxie.journey-plane-profile.v2", "status": "ok",
-            "delivery": ["renderBaseUrl": assetBase, "assetBaseUrl": assetBase],
-            "features": [Any](),
-            "facts": ["properties": [String: Any](), "memberships": [String: Any](), "assignments": [String: Any]()],
-            "releases": [Any](), "armedLegs": [Any](),
-            "nuxExperiences": listed,
-        ] as [String: Any])
-        served.value = (profile, base.standardizedFileURL)
+        let entries = publications.map { pub in
+            SyncPublishedExperience(
+                experience: pub.experienceId,
+                version: pub.experienceVersionId,
+                manifest: SyncPublishedManifest(
+                    schema: pub.schema,
+                    plan: SyncPublishedFile(
+                        key: pub.plan.key,
+                        sha256: pub.plan.sha256,
+                        sizeBytes: pub.plan.sizeBytes
+                    ),
+                    views: SyncPublishedFile(
+                        key: pub.views.key,
+                        sha256: pub.views.sha256,
+                        sizeBytes: pub.views.sizeBytes
+                    ),
+                    assets: pub.assets.map {
+                        SyncPublishedAsset(
+                            path: $0.path,
+                            kind: $0.kind,
+                            key: $0.key,
+                            sha256: $0.sha256,
+                            sizeBytes: $0.sizeBytes,
+                            contentType: $0.contentType
+                        )
+                    },
+                    experienceId: pub.experienceId,
+                    experienceVersionId: pub.experienceVersionId,
+                    versionNumber: pub.versionNumber,
+                    environment: pub.environment,
+                    appPlatformId: pub.appPlatformId,
+                    buildId: pub.buildId
+                )
+            )
+        }
+        let tagInput = names.joined(separator: ",")
+        let tag = "folders-\(SHA256.hash(data: Data(tagInput.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined())"
+        let published = SyncPublished(
+            tag: tag,
+            experiences: entries,
+            countedEvents: [],
+            assetBaseUrl: assetBase
+        )
+        let publishedBytes = try JSONEncoder().encode(published)
+        let publishedObj = (try JSONSerialization.jsonObject(with: publishedBytes) as? [String: Any]) ?? [:]
+        served.value = ServedPayload(
+            publishedObject: publishedObj,
+            publishedBytes: publishedBytes,
+            assetBase: assetBase,
+            base: base.standardizedFileURL
+        )
     }
 
     override package class func canInit(with request: URLRequest) -> Bool { true }
@@ -46,14 +83,57 @@ package final class NuxFolderNetwork: URLProtocol {
             }
             let bytes: Data
             var headers: [String: String] = [:]
-            if url.path == "/profile" {
-                // A profile names the app and environment it is for, and its
-                // version, as the server's does.
-                bytes = served.profile
-                headers = ["Content-Type": "application/json", "Nuxie-App-Id": "nux-folders",
-                           "Nuxie-App-Environment": "test",
-                           "ETag": "\"\(SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined())\""]
-            } else {
+            let nowISO = SyncTimestamp.format(Date())
+
+            switch url.path {
+            case "/v1/published":
+                bytes = served.publishedBytes
+                headers = [
+                    "Content-Type": "application/json",
+                    "ETag": "\"\(SHA256.hash(data: bytes).prefix(8).map { String(format: "%02x", $0) }.joined())\"",
+                ]
+
+            case "/v1/sync":
+                let body = Self.readRequestBody(request)
+                let reqJSON = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
+                let person = reqJSON?["person"] as? [String: Any]
+                let personId = (person?["id"] as? String) ?? "anon_folder"
+                let items = reqJSON?["items"] as? [[String: Any]] ?? []
+                let lastN = (items.last?["n"] as? Int) ?? 0
+                let responseObj: [String: Any] = [
+                    "taken": lastN,
+                    "now": nowISO,
+                    "id": personId,
+                    "heard": nowISO,
+                    "revision": 1,
+                    "published": served.publishedObject,
+                    "asset_base_url": served.assetBase,
+                    "records": [Any](),
+                    "answers": [String: Any](),
+                    "facts": [
+                        "revision": 1,
+                        "properties": [String: Any](),
+                        "access": [String: Any](),
+                        "assignments": [String: Any](),
+                    ],
+                ]
+                bytes = try JSONSerialization.data(withJSONObject: responseObj)
+                headers = ["Content-Type": "application/json"]
+
+            case "/v1/events":
+                let body = Self.readRequestBody(request)
+                let reqJSON = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
+                let events = reqJSON?["events"] as? [[String: Any]] ?? []
+                let responseObj: [String: Any] = ["accepted": events.count, "now": nowISO]
+                bytes = try JSONSerialization.data(withJSONObject: responseObj)
+                headers = ["Content-Type": "application/json"]
+
+            case "/v1/wait":
+                let responseObj: [String: Any] = ["changed": false]
+                bytes = try JSONSerialization.data(withJSONObject: responseObj)
+                headers = ["Content-Type": "application/json"]
+
+            default:
                 let file = served.base.appendingPathComponent(String(url.path.dropFirst())).standardizedFileURL
                 guard file.path.hasPrefix(served.base.path + "/"),
                       FileManager.default.fileExists(atPath: file.path) else {
@@ -74,6 +154,26 @@ package final class NuxFolderNetwork: URLProtocol {
         }
     }
 
+    private static func readRequestBody(_ request: URLRequest) -> Data {
+        if let body = request.httpBody {
+            return body
+        }
+        guard let stream = request.httpBodyStream else { return Data() }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while stream.hasBytesAvailable {
+            let read = stream.read(&buffer, maxLength: buffer.count)
+            if read > 0 {
+                data.append(buffer, count: read)
+            } else {
+                break
+            }
+        }
+        return data
+    }
+
     private static func contentType(for file: URL) -> String {
         switch file.pathExtension.lowercased() {
         case "mp4": "video/mp4"
@@ -89,23 +189,20 @@ package final class NuxFolderNetwork: URLProtocol {
     }
 }
 
-/// What the network serves: the profile and the folder its files are under,
-/// read on the loading threads URLSession picks.
+private struct ServedPayload: @unchecked Sendable {
+    let publishedObject: [String: Any]
+    let publishedBytes: Data
+    let assetBase: String
+    let base: URL
+}
+
 private final class Served: @unchecked Sendable {
     private let lock = NSLock()
-    private var held: (profile: Data, base: URL)?
+    private var held: ServedPayload?
 
-    var value: (profile: Data, base: URL)? {
-        get {
-            lock.lock()
-            defer { lock.unlock() }
-            return held
-        }
-        set {
-            lock.lock()
-            defer { lock.unlock() }
-            held = newValue
-        }
+    var value: ServedPayload? {
+        get { lock.withLock { held } }
+        set { lock.withLock { held = newValue } }
     }
 }
 #endif

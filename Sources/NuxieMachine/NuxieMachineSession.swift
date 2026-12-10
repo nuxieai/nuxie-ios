@@ -188,12 +188,54 @@ package final class NuxieMachineSession: @unchecked Sendable {
         }
     }
 
+    /// Every report the device has said that the server's answer has not yet
+    /// passed, oldest first, each with its number and standalone `Said` bytes
+    /// (`nux_machine_report_count`, `nux_machine_report_said`) for
+    /// `apps/nuxie-device` `POST /v1/sync`.
+    package func reportSaids() throws -> [NuxieMachineSaidReport] {
+        var count = 0
+        try NuxieMachineError.check(nux_machine_report_count(handle, &count))
+        return try (0..<count).map { index in
+            var number: UInt64 = 0
+            var rawKind: UInt32 = 0
+            var bytes: UnsafePointer<UInt8>?
+            var length = 0
+            try NuxieMachineError.check(
+                nux_machine_report_said(handle, index, &number, &rawKind, &bytes, &length))
+            guard let kind = NuxieMachineSaidKind(cKind: rawKind) else {
+                throw NuxieMachineError.unknownAnswer(rawKind)
+            }
+            return NuxieMachineSaidReport(number: number, kind: kind, bytes: Self.copied(bytes, length))
+        }
+    }
+
+    /// The live copy this session currently holds (`nux_machine_held_copy`),
+    /// for `POST /v1/sync`'s `have` list, or `nil` when no live copy is held.
+    package func heldCopy() throws -> NuxieMachineHeldCopy? {
+        var hasCopy = false
+        var record: UInt64 = 0
+        var generation: UInt32 = 0
+        var hasEntry = false
+        var entry: UInt32 = 0
+        try NuxieMachineError.check(
+            nux_machine_held_copy(handle, &hasCopy, &record, &generation, &hasEntry, &entry))
+        guard hasCopy else { return nil }
+        return NuxieMachineHeldCopy(record: record, generation: generation, entry: hasEntry ? entry : nil)
+    }
+
     /// The server's answer to the reports posted (`nux_machine_taken`): the
     /// last number it has taken from this device. Every report at or below
     /// it is forgotten, and a copy whose ending was among them is let go.
     /// `bytesRefused` for bytes that are not that answer.
     package func taken(_ answer: Data) throws -> [NuxieMachineRow] {
         try delivered(Self.lend(answer) { nux_machine_taken(handle, $0, $1) })
+    }
+
+    /// Numeric equivalent of [`taken(_:)`] (`nux_machine_taken_number`) for
+    /// `apps/nuxie-device` `POST /v1/sync`: forgets every report at or below
+    /// `number` and lets go of any `Said::Ending` copy among them.
+    package func taken(through number: UInt64) throws -> [NuxieMachineRow] {
+        try delivered(nux_machine_taken_number(handle, number))
     }
 
     /// What the device asks the server before it runs anything: whether the
@@ -248,6 +290,21 @@ package final class NuxieMachineSession: @unchecked Sendable {
         var length = 0
         try NuxieMachineError.check(nux_machine_call_arrival(handle, id, &bytes, &length))
         return Self.copied(bytes, length)
+    }
+
+    /// The extern name and JSON arguments object (`nux_machine_call_arrival_json`)
+    /// for a pending server-placed send into a mutation by `call`, matching
+    /// `apps/nuxie-device` `POST /v1/call`. Reading changes nothing in the
+    /// session and leaves its effect rows intact.
+    package func callArrivalJSON(for call: NuxieMachineCallID) throws -> NuxieMachineCallArrivalJSON {
+        let id = NuxMachineCallId(record: call.record, generation: call.generation, counter: call.counter)
+        var send = NuxMachineStr(ptr: nil, len: 0)
+        var arguments = NuxMachineStr(ptr: nil, len: 0)
+        try NuxieMachineError.check(nux_machine_call_arrival_json(handle, id, &send, &arguments))
+        return NuxieMachineCallArrivalJSON(
+            send: NuxieMachineStrings.copy(send) ?? "",
+            argumentsJSON: NuxieMachineStrings.copy(arguments) ?? "{}"
+        )
     }
 
     /// The server's answer about the send `call`, at `now`
@@ -1251,6 +1308,71 @@ package struct NuxieMachineReport: Equatable, Sendable {
     }
 }
 
+/// Standalone `Said` item kinds returned by `nux_machine_report_said`
+/// (`NUX_MACHINE_SAID_*`).
+package enum NuxieMachineSaidKind: UInt32, Equatable, Sendable {
+    case word = 1
+    case told = 2
+    case start = 3
+    case opened = 4
+    case saved = 5
+    case note = 6
+    case send = 7
+    case ending = 8
+
+    fileprivate init?(cKind: UInt32) {
+        switch cKind {
+        case NuxieMachineStatus.saidWord: self = .word
+        case NuxieMachineStatus.saidTold: self = .told
+        case NuxieMachineStatus.saidStart: self = .start
+        case NuxieMachineStatus.saidOpened: self = .opened
+        case NuxieMachineStatus.saidSaved: self = .saved
+        case NuxieMachineStatus.saidNote: self = .note
+        case NuxieMachineStatus.saidSend: self = .send
+        case NuxieMachineStatus.saidEnding: self = .ending
+        default: return nil
+        }
+    }
+}
+
+/// One standalone `Said` report (`nux_machine_report_said`) for `POST /v1/sync`.
+package struct NuxieMachineSaidReport: Equatable, Sendable {
+    package let number: UInt64
+    package let kind: NuxieMachineSaidKind
+    package let bytes: Data
+
+    package init(number: UInt64, kind: NuxieMachineSaidKind, bytes: Data) {
+        self.number = number
+        self.kind = kind
+        self.bytes = bytes
+    }
+}
+
+/// Identity of the live copy currently held by a session (`nux_machine_held_copy`).
+package struct NuxieMachineHeldCopy: Equatable, Sendable {
+    package let record: UInt64
+    package let generation: UInt32
+    package let entry: UInt32?
+
+    package init(record: UInt64, generation: UInt32, entry: UInt32? = nil) {
+        self.record = record
+        self.generation = generation
+        self.entry = entry
+    }
+}
+
+/// Extern name and JSON arguments object for a pending server call
+/// (`nux_machine_call_arrival_json`).
+package struct NuxieMachineCallArrivalJSON: Equatable, Sendable {
+    package let send: String
+    package let argumentsJSON: String
+
+    package init(send: String, argumentsJSON: String) {
+        self.send = send
+        self.argumentsJSON = argumentsJSON
+    }
+}
+
 /// A send into a mutation the copy still has out, and the bytes that ask the
 /// server about it (`nux_machine_call_ask`).
 package struct NuxieMachineCallAsk: Equatable, Sendable {
@@ -2223,6 +2345,14 @@ private enum NuxieMachineStatus {
     static let rowStepCut = UInt32(NUX_MACHINE_ROW_STEP_CUT)
     static let rowStepFade = UInt32(NUX_MACHINE_ROW_STEP_FADE)
     static let rowStepMove = UInt32(NUX_MACHINE_ROW_STEP_MOVE)
+    static let saidWord = UInt32(NUX_MACHINE_SAID_WORD)
+    static let saidTold = UInt32(NUX_MACHINE_SAID_TOLD)
+    static let saidStart = UInt32(NUX_MACHINE_SAID_START)
+    static let saidOpened = UInt32(NUX_MACHINE_SAID_OPENED)
+    static let saidSaved = UInt32(NUX_MACHINE_SAID_SAVED)
+    static let saidNote = UInt32(NUX_MACHINE_SAID_NOTE)
+    static let saidSend = UInt32(NUX_MACHINE_SAID_SEND)
+    static let saidEnding = UInt32(NUX_MACHINE_SAID_ENDING)
 }
 
 /// Strings across the interface: lent in for the length of one call, copied
