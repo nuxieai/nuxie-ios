@@ -1,31 +1,22 @@
 import Foundation
 
-// MARK: - Device API Errors
+// MARK: - Sync API Errors
 
-package enum DeviceApiError: LocalizedError, Equatable, Sendable {
+package enum NuxieSyncApiError: LocalizedError, Equatable, Sendable {
     case invalidURL
     case invalidResponse
     case timeout
     case badRequest(message: String)
     case unauthorized(message: String)
     case notFound(message: String)
-    /// `POST /v1/sync` returned `409 Conflict` with `{ "taken": <last_taken> }`.
     case syncGap(taken: Int64, message: String)
-    /// `POST /v1/purchase`, `/v1/spend`, `/v1/call`, or `GET /v1/wait` returned `409` requiring an initial sync first.
     case syncFirstRequired(message: String)
-    /// Non-gap, non-sync-first `409 Conflict` (e.g. purchase owned by another person on `sync`, duplicate spend operation mismatch).
     case conflict(message: String, region: Int? = nil, home: URL? = nil)
-    /// `410 Gone` — the person this install spoke for was deleted; install is permanently tombstoned.
     case gone(message: String)
-    /// `413 Payload Too Large`.
     case payloadTooLarge(message: String)
-    /// `421 Misdirected Request` — person moved to another region; retry against `home`.
     case moved(region: Int, home: URL, message: String)
-    /// `429 Too Many Requests`.
     case rateLimited(retryAfter: TimeInterval?, message: String)
-    /// `503 Service Unavailable`.
     case serviceUnavailable(retryAfter: TimeInterval?, message: String)
-    /// Any other non-2xx HTTP status.
     case httpError(statusCode: Int, message: String, retryAfter: TimeInterval?)
     case decodingError(String)
     case transportError(String)
@@ -33,11 +24,11 @@ package enum DeviceApiError: LocalizedError, Equatable, Sendable {
     package var errorDescription: String? {
         switch self {
         case .invalidURL:
-            return "Invalid device API URL"
+            return "Invalid sync API URL"
         case .invalidResponse:
-            return "Invalid HTTP response from device API"
+            return "Invalid HTTP response from sync API"
         case .timeout:
-            return "Device API request timed out"
+            return "Sync API request timed out"
         case .badRequest(let message):
             return "Bad request (400): \(message)"
         case .unauthorized(let message):
@@ -63,7 +54,7 @@ package enum DeviceApiError: LocalizedError, Equatable, Sendable {
         case .httpError(let statusCode, let message, _):
             return "HTTP \(statusCode): \(message)"
         case .decodingError(let description):
-            return "Failed to decode device API response: \(description)"
+            return "Failed to decode sync API response: \(description)"
         case .transportError(let description):
             return "Transport error: \(description)"
         }
@@ -83,44 +74,44 @@ package enum DeviceApiError: LocalizedError, Equatable, Sendable {
 
 // MARK: - Protocol
 
-package protocol DeviceApiProtocol: Sendable {
+package protocol NuxieSyncApiProtocol: Sendable {
     var apiKey: String { get }
     var baseURL: URL { get }
 
-    func sync(_ request: DeviceSyncRequest, baseURL: URL?) async throws -> DeviceSyncResponse
-    func purchase(_ request: DevicePurchaseRequest, baseURL: URL?) async throws -> DevicePurchaseResponse
-    func spend(_ request: DeviceSpendRequest, baseURL: URL?) async throws -> DeviceSpendResponse
-    func call(_ request: DeviceCallRequest, baseURL: URL?) async throws -> DeviceCallResponse
-    func wait(install: UUID, revision: Int64, baseURL: URL?) async throws -> DeviceWaitResponse
-    func sendEvents(_ request: DeviceEventsBatchRequest) async throws -> DeviceEventsBatchResponse
-    func fetchPublished(ifNoneMatch: String?) async throws -> DevicePublishedFetchResult
+    func sync(_ request: SyncRequest, baseURL: URL?) async throws -> SyncResponse
+    func purchase(_ request: SyncPurchaseRequest, baseURL: URL?) async throws -> SyncPurchaseResponse
+    func spend(_ request: SyncSpendRequest, baseURL: URL?) async throws -> SyncSpendResponse
+    func call(_ request: SyncCallRequest, baseURL: URL?) async throws -> SyncCallResponse
+    func wait(install: UUID, revision: Int64, baseURL: URL?) async throws -> SyncWaitResponse
+    func sendEvents(_ request: SyncEventsBatchRequest) async throws -> SyncEventsBatchResponse
+    func fetchPublished(ifNoneMatch: String?) async throws -> SyncPublishedFetchResult
 }
 
-package extension DeviceApiProtocol {
-    func sync(_ request: DeviceSyncRequest) async throws -> DeviceSyncResponse {
+package extension NuxieSyncApiProtocol {
+    func sync(_ request: SyncRequest) async throws -> SyncResponse {
         try await sync(request, baseURL: nil)
     }
 
-    func purchase(_ request: DevicePurchaseRequest) async throws -> DevicePurchaseResponse {
+    func purchase(_ request: SyncPurchaseRequest) async throws -> SyncPurchaseResponse {
         try await purchase(request, baseURL: nil)
     }
 
-    func spend(_ request: DeviceSpendRequest) async throws -> DeviceSpendResponse {
+    func spend(_ request: SyncSpendRequest) async throws -> SyncSpendResponse {
         try await spend(request, baseURL: nil)
     }
 
-    func call(_ request: DeviceCallRequest) async throws -> DeviceCallResponse {
+    func call(_ request: SyncCallRequest) async throws -> SyncCallResponse {
         try await call(request, baseURL: nil)
     }
 
-    func wait(install: UUID, revision: Int64) async throws -> DeviceWaitResponse {
+    func wait(install: UUID, revision: Int64) async throws -> SyncWaitResponse {
         try await wait(install: install, revision: revision, baseURL: nil)
     }
 }
 
-// MARK: - Wire Error Payload
+// MARK: - Wire Helpers
 
-private struct DeviceWireErrorBody: Decodable {
+private struct SyncWireErrorBody: Decodable {
     let error: String?
     let message: String?
     let taken: Int64?
@@ -132,25 +123,19 @@ private struct DeviceWireErrorBody: Decodable {
     }
 }
 
-private struct DeviceCallWireResponse: Decodable {
+private struct SyncCallWireResponse: Decodable {
     let now: Date
     let asked: String
 }
 
-// MARK: - DeviceApi Actor
+// MARK: - NuxieSyncApi Actor
 
 /// Low-level HTTP transport for `apps/nuxie-device` and `apps/nuxie-device-edge`.
 ///
-/// Auth strategy:
-/// - Sends `Authorization: Bearer <apiKey>` header on every request.
-/// - Sends `"key": "<apiKey>"` in JSON POST bodies (`/v1/sync`, `/v1/purchase`, `/v1/spend`, `/v1/call`, `/v1/events`)
-///   and `key=<apiKey>` query parameter on `GET /v1/wait` so direct `apps/nuxie-device` works without Edge.
-///
-/// Compression strategy:
-/// - Gzips ONLY `POST /v1/events` (`Content-Encoding: gzip`), where Edge explicitly decompresses.
-/// - Sends plain JSON on `/v1/sync`, `/v1/purchase`, `/v1/spend`, and `/v1/call` because direct
-///   `apps/nuxie-device` expects raw JSON bytes.
-package actor DeviceApi: DeviceApiProtocol {
+/// - Sends `Authorization: Bearer <apiKey>` on every request, `"key"` in POST bodies,
+///   and `key=<apiKey>` query param on `GET /v1/wait` so direct `apps/nuxie-device` works without Edge.
+/// - Gzips ONLY `POST /v1/events` (`Content-Encoding: gzip`), where Edge decompresses.
+package actor NuxieSyncApi: NuxieSyncApiProtocol {
     package nonisolated let apiKey: String
     package nonisolated let baseURL: URL
 
@@ -162,7 +147,7 @@ package actor DeviceApi: DeviceApiProtocol {
 
     package init(
         apiKey: String,
-        baseURL: URL = DeviceEndpoints.production,
+        baseURL: URL = SyncEndpoints.production,
         urlSession: URLSession? = nil,
         requestTimeout: TimeInterval = 15,
         waitTimeout: TimeInterval = 35
@@ -181,13 +166,13 @@ package actor DeviceApi: DeviceApiProtocol {
             self.session = URLSession(configuration: configuration)
         }
 
-        self.encoder = DeviceJSONCodec.makeEncoder()
-        self.decoder = DeviceJSONCodec.makeDecoder()
+        self.encoder = SyncJSONCodec.makeEncoder()
+        self.decoder = SyncJSONCodec.makeDecoder()
     }
 
-    // MARK: - Stateful Device Routes
+    // MARK: - Stateful Routes
 
-    package func sync(_ request: DeviceSyncRequest, baseURL override: URL? = nil) async throws -> DeviceSyncResponse {
+    package func sync(_ request: SyncRequest, baseURL override: URL? = nil) async throws -> SyncResponse {
         let (data, response) = try await performPOST(
             path: "/v1/sync",
             body: request,
@@ -196,10 +181,10 @@ package actor DeviceApi: DeviceApiProtocol {
             timeout: requestTimeout
         )
         try validateStatus(response, data: data, route: .sync)
-        return try decode(DeviceSyncResponse.self, from: data)
+        return try decode(SyncResponse.self, from: data)
     }
 
-    package func purchase(_ request: DevicePurchaseRequest, baseURL override: URL? = nil) async throws -> DevicePurchaseResponse {
+    package func purchase(_ request: SyncPurchaseRequest, baseURL override: URL? = nil) async throws -> SyncPurchaseResponse {
         let (data, response) = try await performPOST(
             path: "/v1/purchase",
             body: request,
@@ -208,10 +193,10 @@ package actor DeviceApi: DeviceApiProtocol {
             timeout: requestTimeout
         )
         try validateStatus(response, data: data, route: .purchase)
-        return try decode(DevicePurchaseResponse.self, from: data)
+        return try decode(SyncPurchaseResponse.self, from: data)
     }
 
-    package func spend(_ request: DeviceSpendRequest, baseURL override: URL? = nil) async throws -> DeviceSpendResponse {
+    package func spend(_ request: SyncSpendRequest, baseURL override: URL? = nil) async throws -> SyncSpendResponse {
         let (data, response) = try await performPOST(
             path: "/v1/spend",
             body: request,
@@ -220,10 +205,10 @@ package actor DeviceApi: DeviceApiProtocol {
             timeout: requestTimeout
         )
         try validateStatus(response, data: data, route: .spend)
-        return try decode(DeviceSpendResponse.self, from: data)
+        return try decode(SyncSpendResponse.self, from: data)
     }
 
-    package func call(_ request: DeviceCallRequest, baseURL override: URL? = nil) async throws -> DeviceCallResponse {
+    package func call(_ request: SyncCallRequest, baseURL override: URL? = nil) async throws -> SyncCallResponse {
         let (data, response) = try await performPOST(
             path: "/v1/call",
             body: request,
@@ -234,9 +219,9 @@ package actor DeviceApi: DeviceApiProtocol {
         guard response.statusCode == 200 || response.statusCode == 202 else {
             throw mapHTTPError(response: response, data: data, route: .call)
         }
-        let wire = try decode(DeviceCallWireResponse.self, from: data)
+        let wire = try decode(SyncCallWireResponse.self, from: data)
         let retryAfter = EventDeliveryPolicy.parseRetryAfter(response.value(forHTTPHeaderField: "Retry-After"))
-        return DeviceCallResponse(
+        return SyncCallResponse(
             now: wire.now,
             asked: wire.asked,
             statusCode: response.statusCode,
@@ -244,10 +229,9 @@ package actor DeviceApi: DeviceApiProtocol {
         )
     }
 
-    package func wait(install: UUID, revision: Int64, baseURL override: URL? = nil) async throws -> DeviceWaitResponse {
-        let targetBase = override ?? baseURL
+    package func wait(install: UUID, revision: Int64, baseURL override: URL? = nil) async throws -> SyncWaitResponse {
         guard let url = buildURL(
-            base: targetBase,
+            base: override ?? baseURL,
             path: "/v1/wait",
             queryItems: [
                 URLQueryItem(name: "key", value: apiKey),
@@ -255,19 +239,18 @@ package actor DeviceApi: DeviceApiProtocol {
                 URLQueryItem(name: "revision", value: String(revision)),
             ]
         ) else {
-            throw DeviceApiError.invalidURL
+            throw NuxieSyncApiError.invalidURL
         }
-
         var request = makeBaseRequest(url: url, method: "GET", timeout: waitTimeout)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         let (data, response) = try await send(request)
         try validateStatus(response, data: data, route: .wait)
-        return try decode(DeviceWaitResponse.self, from: data)
+        return try decode(SyncWaitResponse.self, from: data)
     }
 
     // MARK: - Edge Routes
 
-    package func sendEvents(_ request: DeviceEventsBatchRequest) async throws -> DeviceEventsBatchResponse {
+    package func sendEvents(_ request: SyncEventsBatchRequest) async throws -> SyncEventsBatchResponse {
         let (data, response) = try await performPOST(
             path: "/v1/events",
             body: request,
@@ -276,12 +259,12 @@ package actor DeviceApi: DeviceApiProtocol {
             timeout: requestTimeout
         )
         try validateStatus(response, data: data, route: .events)
-        return try decode(DeviceEventsBatchResponse.self, from: data)
+        return try decode(SyncEventsBatchResponse.self, from: data)
     }
 
-    package func fetchPublished(ifNoneMatch: String? = nil) async throws -> DevicePublishedFetchResult {
+    package func fetchPublished(ifNoneMatch: String? = nil) async throws -> SyncPublishedFetchResult {
         guard let url = buildURL(base: baseURL, path: "/v1/published", queryItems: nil) else {
-            throw DeviceApiError.invalidURL
+            throw NuxieSyncApiError.invalidURL
         }
         var request = makeBaseRequest(url: url, method: "GET", timeout: requestTimeout)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -290,27 +273,20 @@ package actor DeviceApi: DeviceApiProtocol {
             let formatted = trimmed.hasPrefix("\"") || trimmed.hasPrefix("W/") ? trimmed : "\"\(trimmed)\""
             request.setValue(formatted, forHTTPHeaderField: "If-None-Match")
         }
-
         let (data, response) = try await send(request)
         let etag = response.value(forHTTPHeaderField: "ETag")
         if response.statusCode == 304 {
             return .notModified(etag: etag)
         }
         try validateStatus(response, data: data, route: .published)
-        let published = try decode(DevicePublished.self, from: data)
+        let published = try decode(SyncPublished.self, from: data)
         return .modified(published, etag: etag)
     }
 
     // MARK: - Request Mechanics
 
     private enum RouteKind {
-        case sync
-        case purchase
-        case spend
-        case call
-        case wait
-        case events
-        case published
+        case sync, purchase, spend, call, wait, events, published
     }
 
     private func performPOST<Body: Encodable>(
@@ -321,7 +297,7 @@ package actor DeviceApi: DeviceApiProtocol {
         timeout: TimeInterval
     ) async throws -> (Data, HTTPURLResponse) {
         guard let url = buildURL(base: baseURL, path: path, queryItems: nil) else {
-            throw DeviceApiError.invalidURL
+            throw NuxieSyncApiError.invalidURL
         }
         var request = makeBaseRequest(url: url, method: "POST", timeout: timeout)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -331,7 +307,7 @@ package actor DeviceApi: DeviceApiProtocol {
         do {
             jsonData = try encoder.encode(body)
         } catch {
-            throw DeviceApiError.transportError("Failed to encode request body: \(error.localizedDescription)")
+            throw NuxieSyncApiError.transportError("Failed to encode request body: \(error.localizedDescription)")
         }
 
         if compressGzip {
@@ -339,12 +315,11 @@ package actor DeviceApi: DeviceApiProtocol {
                 request.httpBody = try jsonData.gzipped()
                 request.setValue("gzip", forHTTPHeaderField: "Content-Encoding")
             } catch {
-                throw DeviceApiError.transportError("Failed to gzip request body: \(error.localizedDescription)")
+                throw NuxieSyncApiError.transportError("Failed to gzip request body: \(error.localizedDescription)")
             }
         } else {
             request.httpBody = jsonData
         }
-
         return try await send(request)
     }
 
@@ -365,9 +340,7 @@ package actor DeviceApi: DeviceApiProtocol {
         let basePath = components.path.hasSuffix("/") ? String(components.path.dropLast()) : components.path
         let normalizedPath = path.hasPrefix("/") ? path : "/\(path)"
         components.path = basePath + normalizedPath
-        if let queryItems {
-            components.queryItems = queryItems
-        }
+        components.queryItems = queryItems
         return components.url
     }
 
@@ -381,13 +354,12 @@ package actor DeviceApi: DeviceApiProtocol {
         } catch let error as URLError where error.code == .cancelled {
             throw CancellationError()
         } catch let error as URLError where error.code == .timedOut {
-            throw DeviceApiError.timeout
+            throw NuxieSyncApiError.timeout
         } catch {
-            throw DeviceApiError.transportError(error.localizedDescription)
+            throw NuxieSyncApiError.transportError(error.localizedDescription)
         }
-
         guard let httpResponse = response as? HTTPURLResponse else {
-            throw DeviceApiError.invalidResponse
+            throw NuxieSyncApiError.invalidResponse
         }
         return (data, httpResponse)
     }
@@ -398,16 +370,16 @@ package actor DeviceApi: DeviceApiProtocol {
         }
     }
 
-    private func mapHTTPError(response: HTTPURLResponse, data: Data, route: RouteKind) -> DeviceApiError {
+    private func mapHTTPError(response: HTTPURLResponse, data: Data, route: RouteKind) -> NuxieSyncApiError {
         let status = response.statusCode
-        let wire = try? decoder.decode(DeviceWireErrorBody.self, from: data)
+        let wire = try? decoder.decode(SyncWireErrorBody.self, from: data)
         let message = wire?.bestMessage ?? HTTPURLResponse.localizedString(forStatusCode: status)
         let retryAfter = EventDeliveryPolicy.parseRetryAfter(response.value(forHTTPHeaderField: "Retry-After"))
 
         if status >= 500 || status == 410 || status == 421 {
-            LogWarning("Device API HTTP \(status, privacy: .publicValue) error: \(message)")
+            LogWarning("Sync API HTTP \(status, privacy: .publicValue) error: \(message)")
         } else {
-            LogDebug("Device API HTTP \(status, privacy: .publicValue) response: \(message)")
+            LogDebug("Sync API HTTP \(status, privacy: .publicValue) response: \(message)")
         }
 
         switch status {
@@ -424,14 +396,14 @@ package actor DeviceApi: DeviceApiProtocol {
             if message.localizedCaseInsensitiveContains("sync first") {
                 return .syncFirstRequired(message: message)
             }
-            let homeURL = wire?.home.flatMap(DeviceEndpoints.validatedOrigin)
+            let homeURL = wire?.home.flatMap(SyncEndpoints.validatedOrigin)
             return .conflict(message: message, region: wire?.region, home: homeURL)
         case 410:
             return .gone(message: message)
         case 413:
             return .payloadTooLarge(message: message)
         case 421:
-            if let rawHome = wire?.home, let homeURL = DeviceEndpoints.validatedOrigin(rawHome) {
+            if let rawHome = wire?.home, let homeURL = SyncEndpoints.validatedOrigin(rawHome) {
                 return .moved(region: wire?.region ?? 0, home: homeURL, message: message)
             }
             return .httpError(statusCode: status, message: message, retryAfter: retryAfter)
@@ -448,7 +420,7 @@ package actor DeviceApi: DeviceApiProtocol {
         do {
             return try decoder.decode(type, from: data)
         } catch {
-            throw DeviceApiError.decodingError(error.localizedDescription)
+            throw NuxieSyncApiError.decodingError(error.localizedDescription)
         }
     }
 }
