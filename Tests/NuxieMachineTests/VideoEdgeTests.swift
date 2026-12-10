@@ -1766,6 +1766,258 @@ final class VideoEdgeTests: XCTestCase {
         XCTAssertTrue(replaced, "replacement video bytes did not reset decoder and present new frames")
     }
 
+    /// Dynamically clearing an explicit `poster=` while paused releases the
+    /// poster hold and presents frame 0; dynamically attaching an explicit
+    /// `poster=` while paused immediately re-engages `holdsExplicitPoster` (UNIV-8369).
+    func testDynamicPosterClearAndAttachWhilePausedUpdatesHoldsExplicitPosterAndFrameZero() async throws {
+        let harness = try await DirectVideoRuntime.open(autoplay: false, loop: false, includePoster: true)
+        defer { Task { try? await harness.runtime.close() } }
+
+        final class PosterStateBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = true
+            var hasPoster: Bool {
+                get { lock.withLock { value } }
+                set { lock.withLock { value = newValue } }
+            }
+        }
+        let posterState = PosterStateBox()
+
+        let pool = await MainActor.run {
+            ExperienceVideoDecoderPool(budget: { ExperienceVideoDecoderPool.productionBudget })
+        }
+        let clipBytes = try VideoFolder.clipBytes()
+        let playback = await MainActor.run {
+            NuxieMachineVideoPlayback(
+                runtime: harness.runtime,
+                sources: [NuxieMachineVideoSource(assetID: harness.videoAssetID, path: "assets/clip.mp4", bytes: clipBytes)],
+                viewport: CGRect(origin: .zero, size: Look.size),
+                decoderPool: pool,
+                explicitPosterResolver: { _ in posterState.hasPoster },
+                onNeedsFrame: {}
+            )
+        }
+        defer { Task { @MainActor in playback.close() } }
+
+        // 1. Starts paused with explicit poster -> settles idle with 0 delivered frames.
+        let initialDeadline = Date().addingTimeInterval(6)
+        var settledWithPoster = false
+        while Date() < initialDeadline {
+            let active = await playback.tick()
+            let stats = await MainActor.run { playback.stats }
+            if stats.activeDecoderCount == 1 && !active {
+                settledWithPoster = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(settledWithPoster, "paused video with explicit poster did not settle idle")
+        let occurrences = try await harness.runtime.videos()
+        let cid = try XCTUnwrap(occurrences.first?.componentID)
+        let holdsInitial = await MainActor.run { playback.decoderHoldsExplicitPosterForTesting(componentID: cid) }
+        let framesInitial = await MainActor.run { playback.stats.deliveredFrames }
+        XCTAssertEqual(holdsInitial, true)
+        XCTAssertEqual(framesInitial, 0)
+
+        // 2. Dynamically clear poster while paused -> frame 0 decodes & presents and settles idle.
+        posterState.hasPoster = false
+        let clearDeadline = Date().addingTimeInterval(6)
+        var presentedAfterClear = false
+        while Date() < clearDeadline {
+            let active = await playback.tick()
+            let stats = await MainActor.run { playback.stats }
+            if stats.deliveredFrames >= 1 && !active {
+                presentedAfterClear = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(presentedAfterClear, "clearing explicit poster while paused did not present frame 0")
+        let holdsAfterClear = await MainActor.run { playback.decoderHoldsExplicitPosterForTesting(componentID: cid) }
+        XCTAssertEqual(holdsAfterClear, false)
+
+        // 3. Dynamically attach poster while paused -> immediately re-engages holdsExplicitPoster.
+        posterState.hasPoster = true
+        _ = await playback.tick()
+        let holdsAfterAttach = await MainActor.run { playback.decoderHoldsExplicitPosterForTesting(componentID: cid) }
+        XCTAssertEqual(holdsAfterAttach, true, "attaching explicit poster while paused must re-engage hold")
+    }
+
+    /// If a runtime `poster=` finishes decoding while a paused frame-0 decode
+    /// is already in flight, `finishPausedFirstFrame` re-queries
+    /// `explicitPosterResolver` and holds off presenting frame 0 so the
+    /// explicit poster is never overwritten (UNIV-8369).
+    func testLateDecodingPosterArrivingBeforeFrameZeroHoldsOffPresentingFrameZero() async throws {
+        let harness = try await DirectVideoRuntime.open(autoplay: false, loop: false, includePoster: true)
+        defer { Task { try? await harness.runtime.close() } }
+
+        final class GateBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var hasPosterValue = false
+            private var hookEntered = false
+            private var releaseContinuation: CheckedContinuation<Void, Never>?
+            private var released = false
+
+            var hasPoster: Bool {
+                get { lock.withLock { hasPosterValue } }
+                set { lock.withLock { hasPosterValue = newValue } }
+            }
+
+            var didEnterHook: Bool {
+                lock.withLock { hookEntered }
+            }
+
+            func waitInHook() async {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    let alreadyReleased: Bool = lock.withLock {
+                        hookEntered = true
+                        if released {
+                            return true
+                        }
+                        releaseContinuation = continuation
+                        return false
+                    }
+                    if alreadyReleased {
+                        continuation.resume()
+                    }
+                }
+            }
+
+            func release() {
+                let cont: CheckedContinuation<Void, Never>? = lock.withLock {
+                    released = true
+                    let c = releaseContinuation
+                    releaseContinuation = nil
+                    return c
+                }
+                cont?.resume()
+            }
+        }
+        let gate = GateBox()
+
+        let pool = await MainActor.run {
+            ExperienceVideoDecoderPool(budget: { ExperienceVideoDecoderPool.productionBudget })
+        }
+        let clipBytes = try VideoFolder.clipBytes()
+        let playback = await MainActor.run {
+            NuxieMachineVideoPlayback(
+                runtime: harness.runtime,
+                sources: [NuxieMachineVideoSource(assetID: harness.videoAssetID, path: "assets/clip.mp4", bytes: clipBytes)],
+                viewport: CGRect(origin: .zero, size: Look.size),
+                decoderPool: pool,
+                explicitPosterResolver: { _ in gate.hasPoster },
+                pausedFirstFrameDecodeHook: { _ in await gate.waitInHook() },
+                onNeedsFrame: {}
+            )
+        }
+        defer {
+            gate.release()
+            Task { @MainActor in playback.close() }
+        }
+
+        // Wait until the paused frame-0 background decode task enters the hook.
+        let hookDeadline = Date().addingTimeInterval(6)
+        while Date() < hookDeadline && !gate.didEnterHook {
+            _ = await playback.tick()
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(gate.didEnterHook, "paused frame-0 decode task did not start")
+
+        // Before frame-0 decode finishes, the late-decoding poster becomes ready.
+        gate.hasPoster = true
+        gate.release()
+
+        // Wait for the background task to finish and settle idle without overwriting the poster.
+        let settleDeadline = Date().addingTimeInterval(6)
+        var settled = false
+        while Date() < settleDeadline {
+            let active = await playback.tick()
+            let stats = await MainActor.run { playback.stats }
+            if stats.activeDecoderCount == 1 && !active {
+                settled = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(settled, "decoder did not settle idle after late poster arrived")
+        let occurrences = try await harness.runtime.videos()
+        let cid = try XCTUnwrap(occurrences.first?.componentID)
+        let holdsPoster = await MainActor.run { playback.decoderHoldsExplicitPosterForTesting(componentID: cid) }
+        let delivered = await MainActor.run { playback.stats.deliveredFrames }
+        XCTAssertEqual(holdsPoster, true, "late-decoding poster must be held")
+        XCTAssertEqual(delivered, 0, "in-flight frame-0 decode must not overwrite a late-decoding explicit poster")
+    }
+
+    /// Deallocating `NuxieMachineVideoPlayback` without calling `close()`
+    /// cancels any in-flight `pausedFirstFrameTask` before deleting temp media
+    /// files so `AVAssetImageGenerator` cannot read a deleted temp file (UNIV-8369).
+    func testDeinitWithoutCloseCancelsInFlightPausedFirstFrameTask() async throws {
+        let harness = try await DirectVideoRuntime.open(autoplay: false, loop: false, includePoster: true)
+        defer { Task { try? await harness.runtime.close() } }
+
+        final class CancelProbe: @unchecked Sendable {
+            private let lock = NSLock()
+            private var entered = false
+            private var cancelled = false
+
+            var didEnter: Bool { lock.withLock { entered } }
+            var wasCancelled: Bool { lock.withLock { cancelled } }
+
+            func markEntered() { lock.withLock { entered = true } }
+            func markCancelled() { lock.withLock { cancelled = true } }
+        }
+        let probe = CancelProbe()
+
+        let pool = await MainActor.run {
+            ExperienceVideoDecoderPool(budget: { ExperienceVideoDecoderPool.productionBudget })
+        }
+        let clipBytes = try VideoFolder.clipBytes()
+        var tempFiles: [URL] = []
+
+        do {
+            let playback = await MainActor.run {
+                NuxieMachineVideoPlayback(
+                    runtime: harness.runtime,
+                    sources: [NuxieMachineVideoSource(assetID: harness.videoAssetID, path: "assets/clip.mp4", bytes: clipBytes)],
+                    viewport: CGRect(origin: .zero, size: Look.size),
+                    decoderPool: pool,
+                    explicitPosterResolver: { _ in false },
+                    pausedFirstFrameDecodeHook: { _ in
+                        probe.markEntered()
+                        do {
+                            try await Task.sleep(nanoseconds: 30_000_000_000)
+                        } catch {
+                            if Task.isCancelled {
+                                probe.markCancelled()
+                            }
+                        }
+                    },
+                    onNeedsFrame: {}
+                )
+            }
+
+            let hookDeadline = Date().addingTimeInterval(6)
+            while Date() < hookDeadline && !probe.didEnter {
+                _ = await playback.tick()
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            XCTAssertTrue(probe.didEnter, "paused first-frame task did not start before deinit")
+            tempFiles = await MainActor.run { playback.stats.activeTempFileURLs }
+            XCTAssertEqual(tempFiles.count, 1)
+            // Intentionally drop `playback` without calling `close()`.
+        }
+
+        let cancelDeadline = Date().addingTimeInterval(5)
+        while Date() < cancelDeadline && !probe.wasCancelled {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(probe.wasCancelled, "deinit without close() must cancel in-flight pausedFirstFrameTask")
+        for file in tempFiles {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: file.path),
+                           "temp media file leaked after deinit without close()")
+        }
+    }
+
     // MARK: - Helpers
 
     private static func sha256Hex(_ data: Data) -> String {

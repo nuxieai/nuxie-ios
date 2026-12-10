@@ -1301,12 +1301,119 @@ final class ExperienceVideoPlaybackTests: XCTestCase {
         XCTAssertEqual(mock.mode, .videoRecording)
         XCTAssertEqual(mock.categoryOptions, [.defaultToSpeaker])
 
-        // 7. Activation failure rolls back player tracking cleanly.
+        // 7. Activation failure rolls back player tracking AND restores host category cleanly.
         mock.failNextActive = true
         let failingID = UUID()
         XCTAssertThrowsError(try ExperienceVideoAudioSession.update(id: failingID, policy: 3, audible: true))
         XCTAssertEqual(ExperienceVideoAudioSession.activePlayerCount, 0)
         XCTAssertFalse(ExperienceVideoAudioSession.isActive(id: failingID))
+        XCTAssertEqual(mock.category, .playAndRecord, "host app category must be restored when setActive(true) throws")
+        XCTAssertEqual(mock.mode, .videoRecording)
+        XCTAssertEqual(mock.categoryOptions, [.defaultToSpeaker])
+        #endif
+    }
+
+    @MainActor
+    func testAudioSessionActivationFailureRestoresHostCategoryAndExistingPolicy() throws {
+        #if canImport(UIKit)
+        @MainActor
+        final class FaultInjectingAudioBackend: ExperienceVideoAudioSession.Backend {
+            var category: AVAudioSession.Category = .playAndRecord
+            var mode: AVAudioSession.Mode = .videoRecording
+            var categoryOptions: AVAudioSession.CategoryOptions = [.defaultToSpeaker]
+            var categoryCalls: [(AVAudioSession.Category, AVAudioSession.Mode, AVAudioSession.CategoryOptions)] = []
+            var activeCalls: [(Bool, AVAudioSession.SetActiveOptions)] = []
+            var failCategoryOnCallNumber: Int?
+            var failNextActive = false
+
+            func setCategory(_ category: AVAudioSession.Category, mode: AVAudioSession.Mode,
+                             options: AVAudioSession.CategoryOptions) throws {
+                let callNumber = categoryCalls.count + 1
+                categoryCalls.append((category, mode, options))
+                if failCategoryOnCallNumber == callNumber {
+                    failCategoryOnCallNumber = nil
+                    throw NSError(domain: "NuxieTestAudio", code: 2)
+                }
+                self.category = category
+                self.mode = mode
+                self.categoryOptions = options
+            }
+
+            func setActive(_ active: Bool, options: AVAudioSession.SetActiveOptions) throws {
+                activeCalls.append((active, options))
+                if active && failNextActive {
+                    failNextActive = false
+                    throw NSError(domain: "NuxieTestAudio", code: 1)
+                }
+            }
+        }
+
+        let mock = FaultInjectingAudioBackend()
+        ExperienceVideoAudioSession.setBackendForTesting(mock)
+        defer { ExperienceVideoAudioSession.setBackendForTesting(nil) }
+
+        // (a) First audible player where setActive(true) throws after setCategory(.playback, []):
+        // backend must roll back to the host app's original (category, mode, options).
+        let firstID = UUID()
+        mock.failNextActive = true
+        XCTAssertThrowsError(try ExperienceVideoAudioSession.update(id: firstID, policy: 3, audible: true))
+        XCTAssertEqual(ExperienceVideoAudioSession.activePlayerCount, 0)
+        XCTAssertFalse(ExperienceVideoAudioSession.isActive(id: firstID))
+        XCTAssertEqual(mock.category, .playAndRecord)
+        XCTAssertEqual(mock.mode, .videoRecording)
+        XCTAssertEqual(mock.categoryOptions, [.defaultToSpeaker])
+
+        // (b) Existing .ambient player attempting .exclusive upgrade where setActive(true) throws:
+        // backend must roll back to .ambient, subsequent .ambient updates stay consistent,
+        // and final deactivation restores host's original (category, mode, options).
+        let ambientID = UUID()
+        try ExperienceVideoAudioSession.update(id: ambientID, policy: 0, audible: true)
+        XCTAssertEqual(mock.category, .ambient)
+        XCTAssertEqual(mock.categoryOptions, [])
+
+        let upgradeID = UUID()
+        mock.failNextActive = true
+        XCTAssertThrowsError(try ExperienceVideoAudioSession.update(id: upgradeID, policy: 3, audible: true))
+        XCTAssertEqual(ExperienceVideoAudioSession.activePlayerCount, 1)
+        XCTAssertTrue(ExperienceVideoAudioSession.isActive(id: ambientID))
+        XCTAssertFalse(ExperienceVideoAudioSession.isActive(id: upgradeID))
+        XCTAssertEqual(mock.category, .ambient, "failed exclusive upgrade must roll backend back to .ambient")
+        XCTAssertEqual(mock.mode, .default)
+        XCTAssertEqual(mock.categoryOptions, [])
+
+        let callsBeforeSecondAmbient = mock.categoryCalls.count
+        let secondAmbientID = UUID()
+        try ExperienceVideoAudioSession.update(id: secondAmbientID, policy: 0, audible: true)
+        XCTAssertEqual(mock.categoryCalls.count, callsBeforeSecondAmbient,
+                       "subsequent .ambient update after rollback must stay consistent without reconfiguring")
+
+        try ExperienceVideoAudioSession.update(id: secondAmbientID, policy: 0, audible: false)
+        try ExperienceVideoAudioSession.update(id: ambientID, policy: 0, audible: false)
+        XCTAssertEqual(ExperienceVideoAudioSession.activePlayerCount, 0)
+        XCTAssertEqual(mock.category, .playAndRecord)
+        XCTAssertEqual(mock.mode, .videoRecording)
+        XCTAssertEqual(mock.categoryOptions, [.defaultToSpeaker])
+
+        // (c) If rollback setCategory ITSELF throws, saved/installed remain aligned with the
+        // mutated backend so a retry still calls setActive(true) and cleanup restores the host.
+        let retryID = UUID()
+        mock.failNextActive = true
+        mock.failCategoryOnCallNumber = mock.categoryCalls.count + 2 // 1st = target, 2nd = rollback
+        XCTAssertThrowsError(try ExperienceVideoAudioSession.update(id: retryID, policy: 3, audible: true))
+        XCTAssertEqual(ExperienceVideoAudioSession.activePlayerCount, 0)
+        XCTAssertEqual(mock.category, .playback, "backend remained mutated because rollback threw")
+
+        let activeCallsBeforeRetry = mock.activeCalls.count
+        try ExperienceVideoAudioSession.update(id: retryID, policy: 3, audible: true)
+        XCTAssertEqual(mock.activeCalls.count, activeCallsBeforeRetry + 1,
+                       "retry after failed activation must still call setActive(true)")
+        XCTAssertEqual(mock.activeCalls.last?.0, true)
+
+        try ExperienceVideoAudioSession.update(id: retryID, policy: 3, audible: false)
+        XCTAssertEqual(ExperienceVideoAudioSession.activePlayerCount, 0)
+        XCTAssertEqual(mock.category, .playAndRecord, "saved host category must survive failed rollback")
+        XCTAssertEqual(mock.mode, .videoRecording)
+        XCTAssertEqual(mock.categoryOptions, [.defaultToSpeaker])
         #endif
     }
 
