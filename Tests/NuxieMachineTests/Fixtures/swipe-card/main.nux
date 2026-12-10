@@ -1,0 +1,68 @@
+shape Offer
+  id: string
+  title: string
+
+routes nav
+  home "/"
+
+event client onboarding_completed()
+
+keyframes drag_tint
+  0% opacity=0.2
+  100% opacity=1
+
+component App
+  state accepted = "none"
+  state skipped = "none"
+
+  on onboarding_completed
+    open
+
+  action open
+    nav = push(nav, path("home"))
+
+  action accept(id: string)
+    accepted = id
+
+  action skip(id: string)
+    skipped = id
+
+  action leave
+    exit
+
+  view
+    for e in stack(nav) key=e.id
+      Home(accepted=accepted, skipped=skipped, on_accept=accept, on_skip=skip, close=leave)  presentation="cover"
+
+component Home
+  props
+    accepted: string
+    skipped: string
+    on_accept: action(string)
+    on_skip: action(string)
+    close: action
+
+  derive offers = [Offer(id="alpha", title="Alpha"), Offer(id="beta", title="Beta")]
+
+  view
+    column width="100%" height="100%" padding=24 gap=16 background-color=#111113
+      text `Accepted ${accepted}` id="accepted" color=#ffffff font-size=20
+      text `Skipped ${skipped}` id="skipped" color=#ffffff font-size=20
+      box id="indicator" width=260 height=20 background-color=#22c55e animation="drag_tint linear" animation-timeline="--swipe" animation-range="0 160"
+      box id="card" width=260 height=80 background-color=#2f7d63 swiperight=on_accept("root") swipeleft=on_skip("root") -nux-drag-timeline="--swipe x"
+        text "Offer Card" color=#ffffff font-size=20
+      column id="list" width=260 gap=12
+        for offer in offers key=offer.id
+          OfferRow(title=offer.title, on_accept=on_accept(offer.id), on_skip=on_skip(offer.id))
+      button id="close" width=180 height=48 background-color=#374151 press=close
+        text "Close" color=#ffffff font-size=18
+
+component OfferRow
+  props
+    title: string
+    on_accept: action
+    on_skip: action
+
+  view
+    box id="row_card" width=260 height=64 background-color=#2563eb swiperight=on_accept swipeleft=on_skip
+      text title color=#ffffff font-size=20
