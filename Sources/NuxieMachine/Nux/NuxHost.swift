@@ -179,12 +179,17 @@ package final class NuxHost: NuxExperienceRunner {
         let ending = NuxEnding()
         /// It began from a copy the server gave, not from an event.
         let fromCopy: Bool
+        /// For `deviceSync` copies, the offered server record `(id, generation)` to
+        /// revalidate immediately before starting.
+        let offeredCopyIdentity: (id: UInt64, generation: UInt32)?
 
-        init(experience: Listed, person: UInt64, phase: Phase) {
+        init(experience: Listed, person: UInt64, phase: Phase,
+             offeredCopyIdentity: (id: UInt64, generation: UInt32)? = nil) {
             self.experience = experience
             self.person = person
             self.phase = phase
             if case .queued(.copy) = phase { fromCopy = true } else { fromCopy = false }
+            self.offeredCopyIdentity = offeredCopyIdentity
         }
 
         /// It began from a copy and has not opened: its start has not been
@@ -242,6 +247,22 @@ package final class NuxHost: NuxExperienceRunner {
     /// Who is on the device, as identity last said, or as the first
     /// profile says until identity has.
     private var here: UInt64?
+    /// Current distinct ID for `here` when supplied via `personIs(_:distinctId:)`.
+    private var hereDistinctId: String?
+    /// Distinct IDs accepted for `here` (the current `hereDistinctId`, plus a prior
+    /// anonymous alias for the SAME `here` key until the server confirms the signed-in ID).
+    private var hereAllowedDistinctIds: Set<String> = []
+    /// Owner token for the currently registered `deviceSync` `haveProvider`.
+    private var deviceSyncProviderOwner: UUID?
+    /// Active `deviceSync` install UUID observed by the host, used to retire old sessions
+    /// and discard old-install refusals when `resetInstall` replaces the install UUID.
+    private var activeDeviceInstallId: UUID?
+    /// Highest `SyncStateSnapshot.stateSequence` applied by `applyDeviceState`, preventing
+    /// stale reads from rolling back newer streamed publications.
+    private var lastAppliedStateSequence: UInt64 = 0
+    /// When `true`, `keepStored` bypasses uncaptured-track preservation and wipes all disks
+    /// immediately (used for `410 Gone` tombstones and install resets).
+    private var wipeDisksWithoutPreservingTracks = false
     /// The latest admission the profile channel handed in.
     private var admission: UInt64 = 0
     /// The listed publications, in the profile's order.
@@ -277,6 +298,12 @@ package final class NuxHost: NuxExperienceRunner {
     private var tracks: NuxTracks?
     /// Her profile requests and the answers they brought, in memory only.
     private let rounds = NuxProfileRounds()
+    /// Subscription to `SyncCoordinator.stateUpdates` when backed by `deviceSync`.
+    private var deviceStateTask: Task<Void, Never>?
+    /// Initial snapshot received from `deviceSync` before the first `personIs(_:)` arrived.
+    private var pendingInitialDeviceSnapshot: SyncStateSnapshot?
+    /// Monotonic token incremented on `begin` and `end` to fence async `deviceSync` setup.
+    private var deviceSyncSessionToken: UInt64 = 0
     private let logger = Logger(subsystem: "io.nuxie.sdk", category: "NuxHost")
 
     /// How long a record waits for its device's launch to hear whether its
@@ -309,10 +336,70 @@ package final class NuxHost: NuxExperienceRunner {
         }
         list()
         settle()
+        if let deviceSync = services.syncChannel {
+            deviceSyncSessionToken &+= 1
+            let token = deviceSyncSessionToken
+            let providerOwner = UUID()
+            deviceSyncProviderOwner = providerOwner
+            let currentInstall = await deviceSync.installState()
+            guard token == deviceSyncSessionToken, self.services != nil else { return }
+            activeDeviceInstallId = currentInstall.installId
+            await deviceSync.setHaveProvider({ [weak self] in
+                await self?.collectHeldCopies() ?? HeldCopies(distinctIds: [], copies: [])
+            }, owner: providerOwner)
+            guard token == deviceSyncSessionToken, self.services != nil else {
+                await deviceSync.setHaveProvider(nil, owner: providerOwner)
+                return
+            }
+            let stream = await deviceSync.stateUpdates(replayCurrent: true)
+            guard token == deviceSyncSessionToken, self.services != nil else {
+                await deviceSync.setHaveProvider(nil, owner: providerOwner)
+                return
+            }
+            deviceStateTask = Task { @MainActor [weak self] in
+                for await snapshot in stream {
+                    guard !Task.isCancelled, let self, self.deviceSyncSessionToken == token else { break }
+                    self.applyDeviceState(snapshot)
+                }
+            }
+        }
     }
 
     package func personIs(_ person: UInt64) {
-        guard here != person else { return }
+        updatePerson(person, distinctId: nil)
+    }
+
+    package func personIs(_ person: UInt64, distinctId: String) {
+        updatePerson(person, distinctId: distinctId)
+    }
+
+    private func updatePerson(_ person: UInt64, distinctId: String?) {
+        let hadKnownIdentity = (here != nil && hereDistinctId != nil)
+        let personChanged = (here != person)
+        if !personChanged {
+            if let distinctId, hereDistinctId != distinctId {
+                if let previous = hereDistinctId {
+                    hereAllowedDistinctIds = [previous, distinctId]
+                } else {
+                    hereAllowedDistinctIds = [distinctId]
+                }
+                hereDistinctId = distinctId
+                if !hadKnownIdentity, let pending = pendingInitialDeviceSnapshot {
+                    pendingInitialDeviceSnapshot = nil
+                    applyDeviceState(pending)
+                } else {
+                    reconcileDeviceStateForCurrentPerson()
+                }
+            }
+            return
+        }
+        if let distinctId {
+            hereDistinctId = distinctId
+            hereAllowedDistinctIds = [distinctId]
+        } else {
+            hereDistinctId = nil
+            hereAllowedDistinctIds = []
+        }
         here = person
         rounds.keepOnly(person)
         // Her profile goes now, as its withdrawal would: nothing of hers is
@@ -326,6 +413,27 @@ package final class NuxHost: NuxExperienceRunner {
         // records go as the settle ends them.
         list()
         settle()
+        if !hadKnownIdentity, hereDistinctId != nil, let pending = pendingInitialDeviceSnapshot {
+            pendingInitialDeviceSnapshot = nil
+            applyDeviceState(pending)
+        } else {
+            pendingInitialDeviceSnapshot = nil
+            reconcileDeviceStateForCurrentPerson()
+        }
+    }
+
+    private func reconcileDeviceStateForCurrentPerson() {
+        guard let deviceSync = services?.syncChannel,
+              let person = here,
+              hereDistinctId != nil else { return }
+        let token = deviceSyncSessionToken
+        Task { @MainActor [weak self] in
+            let current = await deviceSync.currentState()
+            guard let self,
+                  self.deviceSyncSessionToken == token,
+                  self.here == person else { return }
+            self.applyDeviceState(current)
+        }
     }
 
     package func profile(_ publications: [NuxPublication], assetBase: URL, person: UInt64,
@@ -397,8 +505,30 @@ package final class NuxHost: NuxExperienceRunner {
         settle()
     }
 
+    package func dismiss() async {
+        let active = records.filter { !$0.closing }
+        guard !active.isEmpty else { return }
+        for record in active {
+            close(record)
+        }
+        settle()
+        for record in active {
+            await record.ending.wait()
+        }
+    }
+
     package func end() async {
         guard let files = services?.files else { return }
+        let deviceSync = services?.syncChannel
+        let providerOwner = deviceSyncProviderOwner
+        deviceSyncProviderOwner = nil
+        deviceSyncSessionToken &+= 1
+        deviceStateTask?.cancel()
+        deviceStateTask = nil
+        pendingInitialDeviceSnapshot = nil
+        if let deviceSync, let providerOwner {
+            await deviceSync.setHaveProvider(nil, owner: providerOwner)
+        }
         // Every record ends at once and every listing goes: each is kept,
         // closing, until everything it started is done.
         endingAll = true
@@ -410,6 +540,11 @@ package final class NuxHost: NuxExperienceRunner {
         }
         wanted = .unheard
         here = nil
+        hereDistinctId = nil
+        hereAllowedDistinctIds = []
+        activeDeviceInstallId = nil
+        lastAppliedStateSequence = 0
+        wipeDisksWithoutPreservingTracks = false
         admission = 0
         offers = []
         refusals = [:]
@@ -550,6 +685,9 @@ package final class NuxHost: NuxExperienceRunner {
            let next = open.first(where: { if case .queued = $0.phase { true } else { false } }),
            devices[next.kept]?.asked != false {
             if !start(next, services: services) {
+                if next.fromCopy {
+                    devices[next.kept]?.clearLastOfferedCopy()
+                }
                 close(next)
                 settleAgain = true
             }
@@ -600,6 +738,11 @@ package final class NuxHost: NuxExperienceRunner {
                 let device = try NuxDevice(
                     kept: kept, plan: opened.plan, views: opened.views,
                     viewsSHA256: experience.publication.views.sha256, transport: services.transport,
+                    syncChannel: services.syncChannel,
+                    deviceInstallId: activeDeviceInstallId,
+                    allowedDeviceDistinctIds: { [weak self] in
+                        self?.allowedDeviceDistinctIds(for: kept.person) ?? []
+                    },
                     disk: disk(services), tracks: tracks, refusal: refusal, askWait: askWait,
                     appHere: { [weak self] in self?.appHere ?? false },
                     worldNow: { [weak self] in
@@ -609,9 +752,9 @@ package final class NuxHost: NuxExperienceRunner {
                     },
                     rounds: rounds)
                 device.onAsked = { [weak self] in self?.settle() }
-                device.onCopy = { [weak self, weak device] copy in
-                    guard let self, let device else { return }
-                    self.copyArrived(copy, for: device)
+                device.onCopy = { [weak self, weak device] copy, identity in
+                    guard let self, let device else { return false }
+                    return self.copyArrived(copy, identity: identity, for: device)
                 }
                 device.onLetGo = { [weak self, weak device] in
                     guard let self, let device else { return }
@@ -649,18 +792,31 @@ package final class NuxHost: NuxExperienceRunner {
     }
 
     /// The server gave `device`, which held no copy, the copy `copy`: queue a
-    /// record of its Experience on it, unless the Experience has one.
-    private func copyArrived(_ copy: Data, for device: NuxDevice) {
+    /// record of its Experience on it, unless the Experience has one or no window
+    /// can present it. Returns `true` when accepted into the host.
+    private func copyArrived(
+        _ copy: Data,
+        identity: (id: UInt64, generation: UInt32)?,
+        for device: NuxDevice
+    ) -> Bool {
         guard devices[device.kept] === device,
               let experience = openListings.first(where: {
                   $0.id == device.kept.experience && $0.publication.plan.sha256 == device.kept.plan
               }),
-              !records.contains(where: { !$0.closing && $0.id == experience.id }) else {
-            logger.info("nux.copy \(device.kept.experience, privacy: .public) not begun: a record runs or it is not listed")
-            return
+              !records.contains(where: { !$0.closing && $0.id == experience.id }),
+              presentingFrom() != nil else {
+            logger.info("nux.copy \(device.kept.experience, privacy: .public) not begun: a record runs, it is not listed, or no window")
+            return false
         }
-        records.append(NuxRecord(experience: experience, person: device.kept.person, phase: .queued(.copy(copy))))
+        let record = NuxRecord(
+            experience: experience,
+            person: device.kept.person,
+            phase: .queued(.copy(copy)),
+            offeredCopyIdentity: identity
+        )
+        records.append(record)
         settle()
+        return !record.closing
     }
 
     /// The copy the record on `device` ran on was let go: the server heard
@@ -711,6 +867,11 @@ package final class NuxHost: NuxExperienceRunner {
     private func start(_ record: NuxRecord, services: NuxExperienceServices) -> Bool {
         guard case .queued(let beginning) = record.phase, let opened = record.experience.opened,
               let device = devices[record.kept] else {
+            return false
+        }
+        if let offered = record.offeredCopyIdentity,
+           !device.isQueuedCopyStillCurrent(id: offered.id, generation: offered.generation) {
+            logger.info("nux.start \(record.id, privacy: .public): dropping obsolete queued server copy")
             return false
         }
         guard let host = presentingFrom() else {
@@ -866,9 +1027,10 @@ package final class NuxHost: NuxExperienceRunner {
             }
         }
         // A disk of hers that would go while it holds a track not yet
-        // captured stays, with its plan and views, until each is captured.
+        // captured stays, with its plan and views, until each is captured—
+        // except when wiping for a `410 Gone` tombstone or install reset.
         var stored = Set<String>()
-        if let here {
+        if let here, !wipeDisksWithoutPreservingTracks {
             for left in disk.leaving(disks, person: here)
             where holdsUncapturedTracks(left, person: here, services: services) {
                 disks.append(left.kept)
@@ -1035,6 +1197,123 @@ package final class NuxHost: NuxExperienceRunner {
                 nux.tracks \(experience.id, privacy: .public) not read from its disk: \
                 \(String(describing: error), privacy: .public)
                 """)
+        }
+    }
+
+    // MARK: Device Sync
+
+    /// Collects the currently held copies across all live devices for the active person,
+    /// tagged with that person's authorized distinct IDs so `SyncCoordinator` never
+    /// sends an outgoing customer's copies on an identity-changing sync batch.
+    private func collectHeldCopies() async -> HeldCopies {
+        guard services != nil, let currentPerson = here, hereDistinctId != nil else {
+            return HeldCopies(installId: nil, distinctIds: [], copies: [])
+        }
+        let allowedIds = Array(hereAllowedDistinctIds)
+        let activeDevices = devices
+            .filter { entry in
+                !entry.value.ended && entry.key.person == currentPerson
+            }
+            .sorted { ($0.key.experience, $0.key.plan) < ($1.key.experience, $1.key.plan) }
+        var copies: [HeldCopy] = []
+        for (kept, device) in activeDevices {
+            guard !device.ended, here == currentPerson else { continue }
+            if let held = await device.heldCopyForSync() {
+                copies.append(HeldCopy(
+                    experience: kept.experience,
+                    id: held.record,
+                    generation: held.generation,
+                    entry: held.entry
+                ))
+            }
+        }
+        return HeldCopies(installId: activeDeviceInstallId, distinctIds: allowedIds, copies: copies)
+    }
+
+    private func allowedDeviceDistinctIds(for person: UInt64) -> Set<String> {
+        guard here == person, hereDistinctId != nil else { return [] }
+        return hereAllowedDistinctIds
+    }
+
+    private func acceptsDeviceIdentity(_ distinctId: String?, for person: UInt64) -> Bool {
+        guard let distinctId else { return false }
+        return allowedDeviceDistinctIds(for: person).contains(distinctId)
+    }
+
+    /// Applies an updated `SyncStateSnapshot` from `SyncCoordinator.stateUpdates`.
+    private func applyDeviceState(_ snapshot: SyncStateSnapshot) {
+        guard let services else { return }
+        guard snapshot.stateSequence >= lastAppliedStateSequence else { return }
+        lastAppliedStateSequence = snapshot.stateSequence
+
+        if let incomingInstallId = snapshot.installId {
+            if let previousInstallId = activeDeviceInstallId, previousInstallId != incomingInstallId {
+                // New install after reset: retire every old-install session, record, disk,
+                // and refusal even if the distinct ID stayed the same.
+                activeDeviceInstallId = incomingInstallId
+                pendingInitialDeviceSnapshot = nil
+                wanted = .withdrawn
+                endingAll = true
+                refusals = [:]
+                rounds.dropAll()
+                wipeDisksWithoutPreservingTracks = true
+                list()
+                settle()
+                disk(services).keep([])
+                wipeDisksWithoutPreservingTracks = false
+            } else {
+                activeDeviceInstallId = incomingInstallId
+            }
+        }
+        if snapshot.isTombstoned {
+            pendingInitialDeviceSnapshot = nil
+            wanted = .withdrawn
+            endingAll = true
+            refusals = [:]
+            rounds.dropAll()
+            wipeDisksWithoutPreservingTracks = true
+            list()
+            settle()
+            disk(services).keep([])
+            wipeDisksWithoutPreservingTracks = false
+            return
+        }
+        guard let person = here, let currentId = hereDistinctId else {
+            pendingInitialDeviceSnapshot = snapshot
+            return
+        }
+        if let snapDistinctId = snapshot.distinctId {
+            guard acceptsDeviceIdentity(snapDistinctId, for: person) else {
+                logger.info("nux.deviceSync ignoring snapshot for non-active distinctId")
+                return
+            }
+            if snapDistinctId == currentId {
+                hereAllowedDistinctIds = [currentId]
+            }
+        }
+        let effectiveAssetBase = snapshot.assetBaseUrl
+            ?? snapshot.published?.assetBaseUrl.flatMap(SyncEndpoints.validatedOrigin)
+        let defaultEnv = services.syncChannel?.defaultPublicationEnvironment ?? "live"
+        if let published = snapshot.published, let assetBase = effectiveAssetBase {
+            let publications = published.experiences.compactMap {
+                NuxPublication(syncEntry: $0, defaultEnvironment: defaultEnv)
+            }
+            let nextWanted = Wanted.listed(publications: publications, base: assetBase, person: person)
+            let changed: Bool
+            if case .listed(let currentPubs, let currentBase, let currentPerson) = wanted {
+                changed = currentPubs != publications || currentBase != assetBase || currentPerson != person
+            } else {
+                changed = true
+            }
+            if changed || openListings.contains(where: \.unfetched) {
+                wanted = nextWanted
+                list()
+                settle()
+            }
+        }
+        guard snapshot.distinctId != nil else { return }
+        for (kept, device) in devices where kept.person == person && !device.ended {
+            device.receiveSyncSnapshot(snapshot)
         }
     }
 

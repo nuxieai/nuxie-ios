@@ -182,8 +182,8 @@ public final class NuxieSDK: @unchecked Sendable {
                 if result.changed, let runner = activeCore.configuration.nuxExperiences {
                     let person = result.snapshot.personGeneration
                     let admission = activeCore.nextNuxAdmission()
+                    await MainActor.run { runner.personIs(person, distinctId: trimmed) }
                     if result.personChanged {
-                        await MainActor.run { runner.personIs(person) }
                         await runner.withdraw(admission: admission, reason: .personChanged)
                     } else {
                         await runner.withdraw(admission: admission, reason: .signedIn)
@@ -245,7 +245,7 @@ public final class NuxieSDK: @unchecked Sendable {
 
                 if let runner = activeCore.configuration.nuxExperiences {
                     let admission = activeCore.nextNuxAdmission()
-                    await MainActor.run { runner.personIs(snap.personGeneration) }
+                    await MainActor.run { runner.personIs(snap.personGeneration, distinctId: freshAnon) }
                     await runner.withdraw(admission: admission, reason: .personChanged)
                 }
 

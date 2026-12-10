@@ -40,11 +40,21 @@ package struct NuxDisk: Sendable {
         package let experience: String
         package let plan: String
         package let views: String
+        package let sessionId: String?
+        package let installId: UUID?
 
-        package init(experience: String, plan: String, views: String) {
+        package init(
+            experience: String,
+            plan: String,
+            views: String,
+            sessionId: String? = nil,
+            installId: UUID? = nil
+        ) {
             self.experience = experience
             self.plan = plan
             self.views = views
+            self.sessionId = sessionId
+            self.installId = installId
         }
     }
 
@@ -64,12 +74,31 @@ package struct NuxDisk: Sendable {
     }
 
     /// Say beside `kept`'s file that its session opened the views with
-    /// this SHA-256, in place of what was said.
-    package func describe(_ kept: Kept, views: String) throws {
-        let about = About(experience: kept.experience, plan: kept.plan, views: views)
+    /// this SHA-256 (and optional report-dedup session/install identifiers), in place of what was said.
+    package func describe(
+        _ kept: Kept,
+        views: String,
+        sessionId: String? = nil,
+        installId: UUID? = nil
+    ) throws {
+        let about = About(
+            experience: kept.experience,
+            plan: kept.plan,
+            views: views,
+            sessionId: sessionId,
+            installId: installId
+        )
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try JSONEncoder().encode(about).write(to: directory.appendingPathComponent(kept.name + Self.aboutSuffix),
                                               options: .atomic)
+    }
+
+    /// Read what was said beside `kept`'s file, or none when absent or malformed.
+    package func readAbout(_ kept: Kept) -> About? {
+        guard let data = try? Data(contentsOf: directory.appendingPathComponent(kept.name + Self.aboutSuffix)) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(About.self, from: data)
     }
 
     /// The files of `person` that keeping `kept` removes, each with what it
@@ -100,6 +129,18 @@ package struct NuxDisk: Sendable {
     package func write(_ bytes: Data, as kept: Kept) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try bytes.write(to: directory.appendingPathComponent(kept.name), options: .atomic)
+    }
+
+    /// Remove `kept`'s session bytes and `.about` metadata if present.
+    package func remove(_ kept: Kept) throws {
+        let fileURL = directory.appendingPathComponent(kept.name)
+        if FileManager.default.fileExists(atPath: fileURL.path) {
+            try FileManager.default.removeItem(at: fileURL)
+        }
+        let aboutURL = directory.appendingPathComponent(kept.name + Self.aboutSuffix)
+        if FileManager.default.fileExists(atPath: aboutURL.path) {
+            try FileManager.default.removeItem(at: aboutURL)
+        }
     }
 
     /// Remove every file not among `kept`, another person's included, and

@@ -90,7 +90,7 @@ final class NuxSDKPathTests: XCTestCase {
         XCTAssertTrue(host.offers.allSatisfy { $0.person == her }, "an event carried another person than hers")
 
         let before = host.heard.count
-        NuxieSDK.shared.reset()
+        await NuxieSDK.shared.reset()
         let after = Array(host.heard.dropFirst(before))
         guard case .person(let arriving)? = after.first else {
             return XCTFail("the host heard \(after) as reset returned, not who is here")
@@ -159,6 +159,43 @@ final class NuxSDKPathTests: XCTestCase {
                        "the track was offered other than once")
         window.isHidden = true
     }
+
+    /// `NuxieSDK.shared.dismiss()` closes any actively presented Nux Experience
+    /// cleanly and waits until its sheet has finished dismissing.
+    func testDismissClosesPresentedExperience() async throws {
+        let presenting = UIViewController()
+        let window = try sceneWindow(presenting)
+        let host = Hearing(NuxHost(presentingFrom: { presenting }))
+
+        try NuxFolderNetwork.serve(["two-starts-first"], under: bytesFolder("two-starts-first").deletingLastPathComponent())
+        let sessions = URLSessionConfiguration.ephemeral
+        sessions.protocolClasses = [NuxFolderNetwork.self]
+        let configuration = NuxieConfiguration(apiKey: "nux-sdk-path")
+        configuration.environment = .development
+        configuration.testingOverrides.apiEndpoint = NuxFolderNetwork.apiEndpoint
+        configuration.testingOverrides.urlSession = URLSession(configuration: sessions)
+        configuration.testingOverrides.customStoragePath = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nux-sdk-path/\(UUID().uuidString)", isDirectory: true)
+        configuration.nuxExperiences = host
+        try NuxieSDK.shared.setup(with: configuration)
+        addTeardownBlock { await NuxieSDK.shared.shutdown() }
+
+        let deadline = Date().addingTimeInterval(20)
+        while presenting.presentedViewController == nil, Date() < deadline {
+            NuxieSDK.shared.trigger("opened")
+            try await Task.sleep(nanoseconds: 500_000_000)
+        }
+        try await waitUntil("the experience sheet finishes presenting") {
+            guard let sheet = presenting.presentedViewController else { return false }
+            return !sheet.isBeingPresented && sheet.transitionCoordinator == nil
+        }
+
+        await NuxieSDK.shared.dismiss()
+        try await waitUntil("the experience sheet is dismissed") {
+            presenting.presentedViewController == nil
+        }
+        window.isHidden = true
+    }
 }
 
 /// The SDK's Nux runner, here the host, and what the SDK handed it.
@@ -185,6 +222,15 @@ private final class Hearing: NuxExperienceRunner {
     func personIs(_ person: UInt64) {
         heard.append(.person(person))
         host.personIs(person)
+    }
+
+    func personIs(_ person: UInt64, distinctId: String) {
+        heard.append(.person(person))
+        host.personIs(person, distinctId: distinctId)
+    }
+
+    func dismiss() async {
+        await host.dismiss()
     }
 
     func presence(here: Bool) { host.presence(here: here) }

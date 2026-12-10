@@ -308,7 +308,7 @@ final class NuxieCore: @unchecked Sendable {
         // Start Nux runner + cache-first publication hydration!
         if let runner {
             let services = nuxExperienceServices()
-            let person = identity.snapshot().personGeneration
+            let initialId = identity.snapshot()
             let defaultEnv = syncCoordinator.defaultPublicationEnvironment
             let cachedSnapshot = initialSnapshot
 
@@ -316,7 +316,7 @@ final class NuxieCore: @unchecked Sendable {
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
                     runner.presence(here: true)
-                    runner.personIs(person)
+                    runner.personIs(initialId.personGeneration, distinctId: initialId.distinctId)
                 }
                 guard !Task.isCancelled else { return }
                 await runner.begin(services)

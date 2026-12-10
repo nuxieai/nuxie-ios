@@ -114,6 +114,7 @@ package actor SyncCoordinator {
 
     // Subscribers
     private var subscribers: [UUID: AsyncStream<SyncStateSnapshot>.Continuation] = [:]
+    private var lastPublishedStateSequence: UInt64 = 0
 
     package init(
         api: any NuxieSyncApiProtocol,
@@ -143,6 +144,7 @@ package actor SyncCoordinator {
     // MARK: - State & Observation
 
     package func currentState() async -> SyncStateSnapshot {
+        var snap: SyncStateSnapshot
         if locallyTombstoned {
             await reconcilePendingTombstoneIfNeeded()
             let installId: UUID
@@ -151,9 +153,12 @@ package actor SyncCoordinator {
             } else {
                 installId = await store.installState().installId
             }
-            return SyncStateSnapshot(installId: installId, isTombstoned: true)
+            snap = SyncStateSnapshot(installId: installId, isTombstoned: true)
+        } else {
+            snap = await store.snapshot()
         }
-        return await store.snapshot()
+        snap.stateSequence = lastPublishedStateSequence
+        return snap
     }
 
     package func installState() async -> SyncInstallState {
@@ -213,8 +218,11 @@ package actor SyncCoordinator {
     }
 
     private func publish(_ snapshot: SyncStateSnapshot) {
+        lastPublishedStateSequence &+= 1
+        var stamped = snapshot
+        stamped.stateSequence = lastPublishedStateSequence
         for continuation in subscribers.values {
-            continuation.yield(snapshot)
+            continuation.yield(stamped)
         }
     }
 
@@ -782,9 +790,9 @@ package actor SyncCoordinator {
                     batchLimit = max(1, batch.items.count / 2)
                     return .continueLoop
                 }
-                if !wireHave.isEmpty && (!effectiveOpen || (!batch.items.isEmpty && !batch.containsNux)) {
+                if !wireHave.isEmpty && (!effectiveOpen || !batch.containsNux) {
                     omitHaveOnce = true
-                    omitHaveNeedsOpenFollowUp = effectiveOpen
+                    omitHaveNeedsOpenFollowUp = effectiveOpen && !batch.items.isEmpty
                     return .continueLoop
                 }
                 throw error

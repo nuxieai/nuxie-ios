@@ -18,6 +18,12 @@ from pathlib import Path
 SLICES = {("ios", ""): "device", ("ios", "simulator"): "simulator"}
 PURPOSES = ("product", "tests-only")
 COMPILER_HEADER = "nux_machine_compile.h"
+REQUIRED_MACHINE_SYMBOLS = (
+    "nux_machine_report_said",
+    "nux_machine_held_copy",
+    "nux_machine_taken_number",
+    "nux_machine_call_arrival_json",
+)
 
 
 def fail(message: str) -> None:
@@ -52,8 +58,16 @@ def main() -> None:
         if not (root / library["LibraryPath"]).is_file():
             fail(f"{library['LibraryIdentifier']} has no library {library['LibraryPath']}")
         headers = root / library.get("HeadersPath", "")
-        if not (headers / "nux_machine.h").is_file():
+        header_file = headers / "nux_machine.h"
+        if not header_file.is_file():
             fail(f"{library['LibraryIdentifier']} has no nux_machine.h")
+        header_text = header_file.read_text()
+        missing = [sym for sym in REQUIRED_MACHINE_SYMBOLS if sym not in header_text]
+        if missing:
+            fail(
+                f"{library['LibraryIdentifier']} nux_machine.h is missing required device-sync symbols "
+                f"{missing} (build NuxMachine.xcframework from nuxie-dev dfd9a70941c or newer)"
+            )
         modulemap = headers / "module.modulemap"
         if not modulemap.is_file() or "module NuxMachineC" not in modulemap.read_text():
             fail(f"{library['LibraryIdentifier']} has no module map declaring NuxMachineC")

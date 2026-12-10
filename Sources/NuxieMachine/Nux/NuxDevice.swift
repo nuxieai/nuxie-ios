@@ -102,6 +102,7 @@ final class NuxDevice {
     private var session: NuxieMachineSession
     private let openSession: @MainActor () throws -> NuxieMachineSession
     private let transport: any NuxTransport
+    private let deviceSync: (any NuxSyncChannel)?
     private let disk: NuxDisk
     private let fence: NuxDiskFence
     /// Where the tracks its session lists go ([`NuxTracks`]): none for a
@@ -117,11 +118,18 @@ final class NuxDevice {
     /// The host's profile rounds, whose round rule decides which ask may wait
     /// on and take a held profile answer.
     private let rounds: NuxProfileRounds?
+    /// Distinct IDs currently authorized for this device's person under `deviceSync`.
+    private let allowedDeviceDistinctIds: @MainActor () -> Set<String>
+    /// Install UUID this device is bound to under `deviceSync` (prevents a session from
+    /// posting reports across an install reset even if the distinct ID stays the same).
+    private var boundDeviceInstallId: UUID?
     private let logger = Logger(subsystem: "io.nuxie.sdk", category: "NuxDevice")
 
     /// Hears the copy the server gave a device that held none: the host
-    /// begins a record from it.
-    var onCopy: (@MainActor (Data) -> Void)?
+    /// begins a record from it and returns `true` if accepted. For `deviceSync`
+    /// copies, also supplies the record's `(id, generation)` so the host can
+    /// revalidate the queued copy before starting it.
+    var onCopy: (@MainActor (Data, (id: UInt64, generation: UInt32)?) -> Bool)?
     /// Hears that the copy a record ran on was let go: the server heard its
     /// ending, or answered that it is not current.
     var onLetGo: (@MainActor () -> Void)?
@@ -182,10 +190,26 @@ final class NuxDevice {
         get { deliveryGate.standing }
         set { deliveryGate.standing = newValue }
     }
+    private struct PostOutcome: Sendable {
+        /// Whether the server acknowledged every unsaid report (allowing `POST /v1/call`).
+        let serverAcknowledged: Bool
+        /// Whether local track capture and `session.taken` also completed.
+        let reportsRetired: Bool
+        /// Install UUID on which reports were acknowledged (used to fence `POST /v1/call`).
+        let installId: UUID?
+
+        static let failed = PostOutcome(serverAcknowledged: false, reportsRetired: false, installId: nil)
+        static let acknowledged = PostOutcome(serverAcknowledged: true, reportsRetired: true, installId: nil)
+
+        static func acknowledged(installId: UUID) -> PostOutcome {
+            PostOutcome(serverAcknowledged: true, reportsRetired: true, installId: installId)
+        }
+    }
+
     /// The last post asked for, and the one that has not begun yet, which a
     /// post asked for now joins.
-    private var postTail: Task<Bool?, Never>?
-    private var postQueued: Task<Bool?, Never>?
+    private var postTail: Task<PostOutcome?, Never>?
+    private var postQueued: Task<PostOutcome?, Never>?
     /// The post that begins next says `reached` first.
     private var reachOwed = false
     /// Some post has reached the server this launch: until then a step
@@ -197,6 +221,12 @@ final class NuxDevice {
     private var finish: NuxieMachineBackgroundTask?
     private var copyTail: Task<Void?, Never>?
     private var callsTail: Task<Void?, Never>?
+    /// Scheduled follow-up polls for `POST /v1/call` responses that returned HTTP `202` (`Asked::Wait`).
+    private var pendingCallRetries: [NuxieMachineCallID: Task<Void, Never>] = [:]
+    /// Calls currently being polled after receiving HTTP `202`, so transient poll failures keep polling.
+    private var pendingCallPollActive: Set<NuxieMachineCallID> = []
+    /// Consecutive transient poll failure counts per call for bounded exponential backoff.
+    private var pendingCallRetryCount: [NuxieMachineCallID: Int] = [:]
     /// Calls whose proven offline settlement was dropped while `.asking` after
     /// the launch was refused: because `refused` stops further server walks,
     /// these are delivered locally once admission reopens (`.settled`).
@@ -216,8 +246,20 @@ final class NuxDevice {
     /// of them nothing more is sent for her this launch.
     private let refusal: NuxRefusal
     private var refused: Bool { refusal.code != nil }
-    /// The device was let go: nothing more is called or written.
+    /// Whether the device was let go: nothing more is called or written.
     private(set) var ended = false
+    /// Stable report-deduplication identifier for the persisted session currently loaded
+    /// in `session` (preserved across successful `session.restore`, freshly minted for
+    /// any new session so report numbers from distinct sessions never collide).
+    private var sessionId: String
+    /// Last `(answersSyncSequence, answer)` handed into `session.answer` from `deviceSync`.
+    private var lastAppliedAnswer: (syncSequence: UInt64, answer: SyncPlanAnswer)?
+    /// Last live copy offered from `deviceSync` `records[].copy`.
+    private var lastOfferedCopy: (id: UInt64, generation: UInt32, copy: Data)?
+    /// Latest server record status observed for `kept.experience`, used to revalidate queued copies.
+    private var latestServerRecord: (id: UInt64, generation: UInt32, alive: Bool)?
+    /// Highest `SyncStateSnapshot.stateSequence` observed by this device.
+    private var lastReceivedStateSequence: UInt64 = 0
 
     /// The device of `kept` over the plan and views of its publication
     /// (`views` with the SHA-256 `viewsSHA256`): opened, given back what it
@@ -229,19 +271,27 @@ final class NuxDevice {
     /// coming back's, take the answer `rounds` holds for `kept`
     /// first: none by default.
     convenience init(kept: NuxDisk.Kept, plan: Data, views: Data, viewsSHA256: String, transport: any NuxTransport,
+                     syncChannel: (any NuxSyncChannel)? = nil,
+                     deviceInstallId: UUID? = nil,
+                     allowedDeviceDistinctIds: @escaping @MainActor () -> Set<String> = { [] },
                      disk: NuxDisk, tracks: NuxTracks?, refusal: NuxRefusal, askWait: TimeInterval,
                      appHere: @escaping @MainActor () -> Bool,
                      worldNow: @escaping @MainActor () -> (online: Bool, clear: Bool),
                      rounds: NuxProfileRounds? = nil) throws {
         try self.init(kept: kept, viewsSHA256: viewsSHA256,
                       openSession: { try NuxieMachineSession(plan: plan, views: views) },
-                      transport: transport, disk: disk, tracks: tracks, refusal: refusal, askWait: askWait,
-                      appHere: appHere, worldNow: worldNow, rounds: rounds)
+                      transport: transport, syncChannel: syncChannel, deviceInstallId: deviceInstallId,
+                      allowedDeviceDistinctIds: allowedDeviceDistinctIds,
+                      disk: disk, tracks: tracks, refusal: refusal,
+                      askWait: askWait, appHere: appHere, worldNow: worldNow, rounds: rounds)
     }
 
     init(kept: NuxDisk.Kept, viewsSHA256: String,
          openSession: @escaping @MainActor () throws -> NuxieMachineSession,
-         transport: any NuxTransport, disk: NuxDisk, tracks: NuxTracks?, refusal: NuxRefusal,
+         transport: any NuxTransport, syncChannel: (any NuxSyncChannel)? = nil,
+         deviceInstallId: UUID? = nil,
+         allowedDeviceDistinctIds: @escaping @MainActor () -> Set<String> = { [] },
+         disk: NuxDisk, tracks: NuxTracks?, refusal: NuxRefusal,
          askWait: TimeInterval, appHere: @escaping @MainActor () -> Bool,
          worldNow: @escaping @MainActor () -> (online: Bool, clear: Bool),
          rounds: NuxProfileRounds? = nil) throws {
@@ -249,38 +299,71 @@ final class NuxDevice {
         self.viewsSHA256 = viewsSHA256
         self.openSession = openSession
         self.transport = transport
+        self.deviceSync = syncChannel
+        self.boundDeviceInstallId = deviceInstallId
+        self.allowedDeviceDistinctIds = allowedDeviceDistinctIds
         self.disk = disk
-        fence = NuxDiskFence(views: viewsSHA256)
         self.tracks = tracks
         self.refusal = refusal
         self.askWait = askWait
         self.appHere = appHere
         self.worldNow = worldNow
         self.rounds = rounds
-        session = try Self.opened(kept: kept, openSession: openSession, disk: disk, world: worldNow(),
-                                  logger: logger)
+        let opened = try Self.opened(
+            kept: kept,
+            openSession: openSession,
+            disk: disk,
+            expectedInstallId: deviceSync != nil ? deviceInstallId : nil,
+            world: worldNow(),
+            logger: logger
+        )
+        self.session = opened.session
+        self.sessionId = opened.sessionId
+        self.fence = NuxDiskFence(views: viewsSHA256, sessionId: opened.sessionId, installId: deviceInstallId)
     }
 
     /// A session opened by `openSession`, given back what the disk keeps
-    /// for `kept`, and told the clock and `world`.
-    private static func opened(kept: NuxDisk.Kept, openSession: () throws -> NuxieMachineSession, disk: NuxDisk,
-                               world: (online: Bool, clear: Bool), logger: Logger) throws -> NuxieMachineSession {
+    /// for `kept`, and told the clock and `world`. Under `deviceSync`, restores
+    /// persisted bytes only when the disk's `.about` matches `expectedInstallId`,
+    /// preventing old-install reports from replaying after an install reset.
+    private static func opened(
+        kept: NuxDisk.Kept,
+        openSession: () throws -> NuxieMachineSession,
+        disk: NuxDisk,
+        expectedInstallId: UUID?,
+        world: (online: Bool, clear: Bool),
+        logger: Logger
+    ) throws -> (session: NuxieMachineSession, sessionId: String) {
         let session = try openSession()
+        var resolvedSessionId: String?
         if let bytes = disk.read(kept) {
-            do {
-                try session.restore(bytes)
-            } catch {
-                logger.error("""
-                    nux.disk \(kept.experience, privacy: .public) not taken back: \
-                    \(String(describing: error), privacy: .public)
-                    """)
+            let about = disk.readAbout(kept)
+            let installMatches: Bool
+            if let expectedInstallId {
+                installMatches = (about?.installId == expectedInstallId)
+            } else {
+                installMatches = true
+            }
+            if installMatches {
+                do {
+                    try session.restore(bytes)
+                    resolvedSessionId = about?.sessionId
+                } catch {
+                    logger.error("""
+                        nux.disk \(kept.experience, privacy: .public) not taken back: \
+                        \(String(describing: error), privacy: .public)
+                        """)
+                }
+            } else {
+                try? disk.remove(kept)
+                logger.info("nux.disk \(kept.experience, privacy: .public) discarded: stored install does not match active install")
             }
         }
         let now = nuxieMachineNow()
         _ = try session.clock(NuxClock(), now: now)
         _ = try session.online(world.online, now: now)
         _ = try session.clear(world.clear, now: now)
-        return session
+        return (session, resolvedSessionId ?? UUID().uuidString.lowercased())
     }
 
     // MARK: The host
@@ -528,6 +611,10 @@ final class NuxDevice {
     /// - Otherwise promotes the reservation to in-flight, posts `call_arrival`,
     ///   and feeds the reply through `applyCallOutcome`.
     private func postCallArrival(_ call: NuxieMachineCallID, body: Data, epoch: UInt64) async {
+        if let deviceSync {
+            await postCallArrivalViaDeviceSync(call, epoch: epoch, deviceSync: deviceSync)
+            return
+        }
         guard !ended, deliveryGate.reserveAttempt(for: call, epoch: epoch) else { return }
         var reserved = true
         defer {
@@ -595,6 +682,12 @@ final class NuxDevice {
     /// Increment `recordEpoch` and clear all tracked call-attempt state and
     /// pending refused-offline deliveries when a record closes, renews, or ends.
     private func resetCallAttempts() {
+        for task in pendingCallRetries.values {
+            task.cancel()
+        }
+        pendingCallRetries.removeAll()
+        pendingCallPollActive.removeAll()
+        pendingCallRetryCount.removeAll()
         deliveryGate.resetForNewEpoch()
         refusedOfflinePending.removeAll()
     }
@@ -658,7 +751,12 @@ final class NuxDevice {
     /// The server's part of a walk: reach it and post what is said, take a
     /// copy when the device holds none, and ask about each call out.
     private func serverPart() async {
-        guard await post(reaching: true) else { return }
+        let posted = await post(reaching: true)
+        if deviceSync != nil {
+            guard posted.serverAcknowledged else { return }
+        } else {
+            guard posted.reportsRetired else { return }
+        }
         await takeCopy()
         await askAboutCalls()
     }
@@ -700,6 +798,9 @@ final class NuxDevice {
     }
 
     private func ask(_ claimed: ClaimedAsk, fromProfile: Bool) async -> Bool {
+        if let deviceSync {
+            return await askViaDeviceSync(claimed, deviceSync: deviceSync)
+        }
         let ticket = claimed.ticket
         guard askTicket == ticket else { return false }
         defer { if askTicket == ticket { askUnderWay = false } }
@@ -807,6 +908,727 @@ final class NuxDevice {
         }
     }
 
+    /// The live copy this session currently holds (`nux_machine_held_copy`),
+    /// for `POST /v1/sync`'s `have` list.
+    func heldCopyForSync() async -> NuxieMachineHeldCopy? {
+        guard !ended, !refused else { return nil }
+        do {
+            return try await call(again: false) { session in
+                (try session.heldCopy(), [])
+            }
+        } catch {
+            fail(error, doing: "reading held copy for sync")
+            return nil
+        }
+    }
+
+    /// Clears the cached last-offered copy so a subsequent snapshot retries offering it
+    /// (for example when a queued copy record could not start because no window was available).
+    func clearLastOfferedCopy() {
+        lastOfferedCopy = nil
+    }
+
+    /// Whether a queued server copy `(id, generation)` is still the live record reported
+    /// by the latest `deviceSync` snapshot.
+    func isQueuedCopyStillCurrent(id: UInt64, generation: UInt32) -> Bool {
+        guard !ended, !refused, let latest = latestServerRecord else { return false }
+        return latest.alive && latest.id == id && latest.generation == generation
+    }
+
+    private nonisolated static func heldCopyMatches(_ current: NuxieMachineHeldCopy?, sent: HeldCopy?) -> Bool {
+        switch (current, sent) {
+        case (nil, nil):
+            return true
+        case let (cur?, sent?):
+            return cur.record == sent.id
+                && cur.generation == sent.generation
+                && cur.entry == sent.entry
+        default:
+            return false
+        }
+    }
+
+    private func acceptsDeviceIdentity(_ distinctId: String?) -> Bool {
+        guard let distinctId else { return false }
+        return allowedDeviceDistinctIds().contains(distinctId)
+    }
+
+    /// Receive an updated `SyncStateSnapshot` from `SyncCoordinator.stateUpdates`
+    /// (for example after a `GET /v1/wait` wake or another walk's sync).
+    func receiveSyncSnapshot(_ snapshot: SyncStateSnapshot) {
+        guard deviceSync != nil, !ended, !refused, !snapshot.isTombstoned,
+              snapshot.distinctId != nil, acceptsDeviceIdentity(snapshot.distinctId) else { return }
+        guard snapshot.stateSequence >= lastReceivedStateSequence else { return }
+        lastReceivedStateSequence = snapshot.stateSequence
+        if let record = snapshot.records.first(where: { $0.experience == kept.experience }) {
+            latestServerRecord = (id: record.id, generation: record.generation, alive: record.alive)
+        } else {
+            latestServerRecord = nil
+        }
+        if snapshot.answersSyncSequence > 0,
+           !snapshot.answersOmittedHave,
+           let planAnswer = snapshot.answers[kept.experience],
+           planAnswer.plan == kept.plan,
+           let answerData = planAnswer.answerData,
+           !askUnderWay,
+           snapshot.answersSyncSequence > (lastAppliedAnswer?.syncSequence ?? 0) {
+            let syncSequence = snapshot.answersSyncSequence
+            let sentHeld = snapshot.answersHave[kept.experience]
+            spawn { device in
+                await device.applyExternalDeviceAnswer(
+                    planAnswer,
+                    data: answerData,
+                    sentHeld: sentHeld,
+                    syncSequence: syncSequence
+                )
+            }
+        }
+        let before = copyTail
+        let next = spawn { device in
+            await before?.value
+            await device.takeCopy(from: snapshot)
+        }
+        copyTail = next
+    }
+
+    private func applyExternalDeviceAnswer(
+        _ planAnswer: SyncPlanAnswer,
+        data: Data,
+        sentHeld: HeldCopy?,
+        syncSequence: UInt64
+    ) async {
+        guard !ended, !refused, !askUnderWay,
+              syncSequence > (lastAppliedAnswer?.syncSequence ?? 0) else { return }
+        do {
+            let handedIn = try await lane { device -> Bool in
+                guard !device.ended, !device.askUnderWay, device.standing == .settled else { return false }
+                return try await device.run(again: false) { session in
+                    guard try session.askIfCurrent() != nil else { return (false, []) }
+                    let currentHeld = try session.heldCopy()
+                    guard Self.heldCopyMatches(currentHeld, sent: sentHeld) else { return (false, []) }
+                    return (true, try session.answer(data))
+                }
+            }
+            guard handedIn, !ended else { return }
+            lastAppliedAnswer = (syncSequence, planAnswer)
+            owesAsk = false
+            await letGoIfDone()
+        } catch {
+            fail(error, doing: "an external sync answer")
+        }
+    }
+
+    private func askViaDeviceSync(_ claimed: ClaimedAsk, deviceSync: any NuxSyncChannel) async -> Bool {
+        let ticket = claimed.ticket
+        guard askTicket == ticket else { return false }
+        defer { if askTicket == ticket { askUnderWay = false } }
+        beginAsking()
+        guard !refused else {
+            askSettled()
+            return true
+        }
+        owesAsk = true
+        do {
+            let askSnapshot: (askBytes: Data?, heldCopy: NuxieMachineHeldCopy?) = try await call(again: true) { session in
+                let bytes = try session.askIfCurrent()
+                let held = bytes == nil ? nil : try session.heldCopy()
+                return ((bytes, held), [])
+            }
+            guard let askBytes = askSnapshot.askBytes else {
+                guard askTicket == ticket else { return false }
+                askSettled()
+                return true
+            }
+            guard askTicket == ticket else { return false }
+            let open = appHere()
+            let request = spawn { _ -> Result<SyncStateSnapshot, Error> in
+                do {
+                    return .success(try await deviceSync.sync(open: open))
+                } catch {
+                    return .failure(error)
+                }
+            }
+            askOut = { request.cancel() }
+            let outcome = await request.value
+            guard askTicket == ticket else {
+                logger.info("nux.ask \(self.kept.experience, privacy: .public): a superseded ask's answer is dropped")
+                return false
+            }
+            askOut = nil
+            guard let outcome else {
+                askSettled()
+                return true
+            }
+            var snapshot: SyncStateSnapshot
+            switch outcome {
+            case .success(let synced):
+                snapshot = synced
+            case .failure(let error):
+                recordDeviceSyncRefusalIfNeeded(error)
+                fail(error, doing: "the sync ask")
+                askSettled()
+                return true
+            }
+            guard !ended else { throw CancellationError() }
+            // If we joined an earlier in-flight sync whose `have` predated our held copy,
+            // or hit a `still_open` shortcut that omitted fresh answers or kept an older plan's
+            // cached answer, run one forced full sync (`revision: nil`, bypassing single-flight
+            // joining) so the server evaluates currency and held facts for this plan and copy.
+            let hasUsableAnswerForPlan = snapshot.answers[kept.experience].map {
+                $0.plan == kept.plan && $0.answerData != nil
+            } ?? false
+            let needsFreshCurrencySync = !snapshot.isTombstoned
+                && !snapshot.answersOmittedHave
+                && snapshot.distinctId != nil
+                && acceptsDeviceIdentity(snapshot.distinctId)
+                && (
+                    snapshot.answersSyncSequence <= (lastAppliedAnswer?.syncSequence ?? 0)
+                        || !hasUsableAnswerForPlan
+                        || !Self.heldCopyMatches(askSnapshot.heldCopy, sent: snapshot.answersHave[kept.experience])
+                )
+            if needsFreshCurrencySync {
+                let retry = spawn { _ -> Result<SyncStateSnapshot, Error> in
+                    do {
+                        return .success(try await deviceSync.sync(open: open, forceFullSync: true))
+                    } catch {
+                        return .failure(error)
+                    }
+                }
+                askOut = { retry.cancel() }
+                let retryOutcome = await retry.value
+                guard askTicket == ticket else { return false }
+                askOut = nil
+                if case .success(let fresh)? = retryOutcome {
+                    snapshot = fresh
+                } else if case .failure(let error)? = retryOutcome {
+                    recordDeviceSyncRefusalIfNeeded(error)
+                    fail(error, doing: "the sync ask retry")
+                    askSettled()
+                    return true
+                }
+                guard !ended else { throw CancellationError() }
+            }
+            if !snapshot.isTombstoned,
+               snapshot.distinctId != nil,
+               acceptsDeviceIdentity(snapshot.distinctId),
+               snapshot.answersSyncSequence > 0,
+               !snapshot.answersOmittedHave,
+               snapshot.answersSyncSequence > (lastAppliedAnswer?.syncSequence ?? 0),
+               let planAnswer = snapshot.answers[kept.experience],
+               planAnswer.plan == kept.plan,
+               let answerData = planAnswer.answerData {
+                let sentHeld = snapshot.answersHave[kept.experience]
+                let handedIn = try await lane { device -> Bool in
+                    guard device.admit(.answer(ticket: ticket)) == .now else { return false }
+                    return try await device.run(again: false) { session in
+                        guard try session.askIfCurrent() == askBytes else { return (false, []) }
+                        let currentHeld = try session.heldCopy()
+                        guard Self.heldCopyMatches(currentHeld, sent: sentHeld) else { return (false, []) }
+                        return (true, try session.answer(answerData))
+                    }
+                }
+                guard askTicket == ticket else { return false }
+                guard handedIn else {
+                    logger.info("nux.ask \(self.kept.experience, privacy: .public): the copy changed while asked about; the answer is dropped")
+                    askSettled()
+                    return true
+                }
+                lastAppliedAnswer = (snapshot.answersSyncSequence, planAnswer)
+                owesAsk = false
+                await letGoIfDone()
+            } else if snapshot.answers[kept.experience] != nil,
+                      snapshot.answers[kept.experience]?.plan != kept.plan {
+                logger.info("nux.ask \(self.kept.experience, privacy: .public): ignoring answer for mismatched plan")
+            }
+            askSettled()
+            return true
+        } catch {
+            fail(error, doing: "the ask")
+            guard askTicket == ticket else { return false }
+            askSettled()
+            return true
+        }
+    }
+
+    private func postNowViaDeviceSync(_ deviceSync: any NuxSyncChannel) async -> PostOutcome {
+        guard !refused, !ended else { return .failed }
+        let reaching = reachOwed
+        reachOwed = false
+        do {
+            let allowedIds = allowedDeviceDistinctIds()
+            guard !allowedIds.isEmpty else { return .failed }
+            let preInstall = await deviceSync.installState()
+            if let boundInstall = boundDeviceInstallId {
+                guard preInstall.installId == boundInstall else {
+                    return .failed
+                }
+            } else {
+                boundDeviceInstallId = preInstall.installId
+                fence.updateInstallId(preInstall.installId)
+            }
+            guard !preInstall.isTombstoned, allowedIds.contains(preInstall.currentDistinctId) else {
+                return .failed
+            }
+            let saids = try await call(again: true) { session in
+                if reaching { try session.reached() }
+                try session.say()
+                return (try session.reportSaids(), [])
+            }
+            let activeSessionId = sessionId
+            if reaching { reachedOnce = true }
+            guard !saids.isEmpty else {
+                await letGoIfDone()
+                return .acknowledged(installId: preInstall.installId)
+            }
+            // Refuse to enqueue newly numbered reports unless `say()`'s session disk state
+            // is durably held on disk; otherwise a process kill could restore an older disk
+            // with the same `sessionId` and reuse report numbers for different bytes.
+            guard fence.isHeld else {
+                logger.error("nux.post \(self.kept.experience, privacy: .public): disk write not held after say(); refusing to enqueue unpersisted report numbers")
+                return .failed
+            }
+            let orderedSaids = saids.sorted { $0.number < $1.number }
+            var enqueuedAnySyncItem = false
+            var acknowledgedPrefixMax: UInt64 = 0
+            var hadOversizedReport = false
+            for report in orderedSaids {
+                guard !ended, !refused else { return .failed }
+                guard let syncKind = report.kind.deviceSyncKind else {
+                    acknowledgedPrefixMax = report.number
+                    continue
+                }
+                let currentAllowedIds = allowedDeviceDistinctIds()
+                guard !currentAllowedIds.isEmpty else { return .failed }
+                let saidExperience: String? = (syncKind == .word) ? nil : kept.experience
+                let saidPlan: String? = (syncKind == .start) ? kept.plan : nil
+                do {
+                    _ = try await deviceSync.enqueueNuxReport(
+                        sessionId: activeSessionId,
+                        experience: kept.experience,
+                        plan: kept.plan,
+                        reportNumber: report.number,
+                        kind: syncKind,
+                        saidExperience: saidExperience,
+                        saidPlan: saidPlan,
+                        said: report.bytes,
+                        ifInstallId: preInstall.installId,
+                        ifDistinctIds: Array(currentAllowedIds)
+                    )
+                    enqueuedAnySyncItem = true
+                    acknowledgedPrefixMax = report.number
+                } catch SyncStoreError.payloadTooLarge(let bytes, let limit) {
+                    // Never advance `session.taken(through:)` past a report rejected by the
+                    // local size cap: flush and retire only the prefix before it, then report
+                    // failure so the unaccepted report is not silently lost.
+                    hadOversizedReport = true
+                    logger.error("""
+                        nux.post \(self.kept.experience, privacy: .public): report #\(report.number) exceeds local \
+                        item cap (\(bytes) bytes > \(limit) limit); leaving unretired
+                        """)
+                    break
+                }
+            }
+            guard acknowledgedPrefixMax > 0 else {
+                return .failed
+            }
+            _ = try await deviceSync.sync(open: appHere())
+            guard !ended else { return .failed }
+            let taken = try await deviceSync.areNuxReportsTaken(
+                sessionId: activeSessionId,
+                experience: kept.experience,
+                plan: kept.plan,
+                through: acknowledgedPrefixMax,
+                expectAnySyncItem: enqueuedAnySyncItem,
+                ifInstallId: preInstall.installId
+            )
+            guard taken else {
+                logger.info("nux.post \(self.kept.experience, privacy: .public): enqueued reports not yet taken on install \(preInstall.installId.uuidString, privacy: .public)")
+                return .failed
+            }
+            guard try await tracksCaptured() else {
+                logger.info("nux.post \(self.kept.experience, privacy: .public): a track is not captured; retiring waits while server calls may proceed")
+                return hadOversizedReport
+                    ? .failed
+                    : PostOutcome(serverAcknowledged: true, reportsRetired: false, installId: preInstall.installId)
+            }
+            guard admit(.taken) == .now else {
+                return hadOversizedReport
+                    ? .failed
+                    : PostOutcome(serverAcknowledged: true, reportsRetired: false, installId: preInstall.installId)
+            }
+            let retiredPrefixMax = acknowledgedPrefixMax
+            try await call(again: false) { session in ((), try session.taken(through: retiredPrefixMax)) }
+            // Only prune outbox dedup rows once the post-retirement session disk write is
+            // durably held on disk; if disk write failed, keep dedup entries so a relaunch
+            // from the older disk cannot re-enqueue already-acknowledged reports.
+            if fence.isHeld {
+                try? await deviceSync.pruneNuxReportDedup(
+                    sessionId: activeSessionId,
+                    experience: kept.experience,
+                    plan: kept.plan,
+                    through: acknowledgedPrefixMax,
+                    ifInstallId: preInstall.installId
+                )
+            }
+            await letGoIfDone()
+            let latestSnapshot = await deviceSync.currentState()
+            if !latestSnapshot.isTombstoned {
+                receiveSyncSnapshot(latestSnapshot)
+            }
+            return hadOversizedReport ? .failed : .acknowledged(installId: preInstall.installId)
+        } catch {
+            recordDeviceSyncRefusalIfNeeded(error)
+            fail(error, doing: "a sync post")
+            return .failed
+        }
+    }
+
+    private func takeCopy(from snapshot: SyncStateSnapshot) async {
+        guard edge == nil, !ended, !refused, !snapshot.isTombstoned,
+              snapshot.distinctId != nil, acceptsDeviceIdentity(snapshot.distinctId),
+              snapshot.stateSequence >= lastReceivedStateSequence else { return }
+        lastReceivedStateSequence = snapshot.stateSequence
+        guard let record = snapshot.records.first(where: { $0.experience == kept.experience }),
+              record.alive,
+              let copyData = record.copyData,
+              snapshot.answers[kept.experience]?.plan == kept.plan else {
+            lastOfferedCopy = nil
+            return
+        }
+        if let last = lastOfferedCopy,
+           last.id == record.id && last.generation == record.generation && last.copy == copyData {
+            return
+        }
+        do {
+            guard !(try await call(again: true) { session in (try session.recordOpen(), []) }) else { return }
+        } catch {
+            fail(error, doing: "whether a copy is held")
+            return
+        }
+        guard !ended, edge == nil,
+              snapshot.stateSequence >= lastReceivedStateSequence,
+              acceptsDeviceIdentity(snapshot.distinctId) else { return }
+        if onCopy?(copyData, (id: record.id, generation: record.generation)) == true {
+            lastOfferedCopy = (id: record.id, generation: record.generation, copy: copyData)
+        }
+    }
+
+    private func postCallArrivalViaDeviceSync(
+        _ call: NuxieMachineCallID,
+        epoch: UInt64,
+        deviceSync: any NuxSyncChannel
+    ) async {
+        guard !ended, deliveryGate.reserveAttempt(for: call, epoch: epoch) else { return }
+        var reserved = true
+        defer {
+            if reserved { deliveryGate.cancelReservation(for: call, epoch: epoch) }
+        }
+        let arrival: NuxieMachineCallArrivalJSON?
+        do {
+            arrival = try await self.call(again: false) { session in
+                do {
+                    return (try session.callArrivalJSON(for: call), [])
+                } catch NuxieMachineError.unknownCall, NuxieMachineError.noRecord {
+                    return (nil, [])
+                }
+            }
+        } catch {
+            return
+        }
+        guard let arrival, !ended, deliveryGate.recordEpoch == epoch,
+              !deliveryGate.isSettled(call, epoch: epoch) else { return }
+        if refused || !worldNow().online {
+            reserved = false
+            deliveryGate.cancelReservation(for: call, epoch: epoch)
+            if deliveryGate.notPosted(for: call, epoch: epoch) == .offline {
+                await handInOffline(call, epoch: epoch)
+            }
+            return
+        }
+        reserved = false
+        guard deliveryGate.promoteReservation(for: call, epoch: epoch) else { return }
+        enum PostedArrival: Sendable {
+            case skippedBeforeSend
+            case replied(NuxReply, retryAfter: TimeInterval?)
+        }
+        let request = spawn { device -> PostedArrival in
+            guard !Task.isCancelled, !device.ended, device.deliveryGate.isCurrent(epoch: epoch) else {
+                return .skippedBeforeSend
+            }
+            let flushed = await device.post(reaching: false)
+            guard !Task.isCancelled, !device.ended, device.deliveryGate.isCurrent(epoch: epoch) else {
+                return .skippedBeforeSend
+            }
+            if let code = device.refusal.code {
+                return .replied(.refused(code), retryAfter: nil)
+            }
+            guard flushed.serverAcknowledged,
+                  let installId = flushed.installId else {
+                return .replied(.later("nux.sync_pending"), retryAfter: nil)
+            }
+            let allowedIds = device.allowedDeviceDistinctIds()
+            guard !allowedIds.isEmpty else {
+                return .replied(.later("nux.identity_pending"), retryAfter: nil)
+            }
+            let outcome = await device.sendDeviceCall(
+                call,
+                arrival: arrival,
+                deviceSync: deviceSync,
+                ifInstallId: installId,
+                ifDistinctIds: allowedIds
+            )
+            return .replied(outcome.reply, retryAfter: outcome.retryAfter)
+        }
+        let result = await withTaskCancellationHandler {
+            await request.value
+        } onCancel: {
+            request.cancel()
+        }
+        guard case .replied(let reply, let retryAfter) = result else {
+            if case .skippedBeforeSend = result {
+                let outcome = deliveryGate.cancelUnstartedAttempt(for: call, epoch: epoch)
+                if !ended, deliveryGate.isCurrent(epoch: epoch),
+                   outcome == .offline || (refused && deliveryGate.notPosted(for: call, epoch: epoch) == .offline) {
+                    spawn { device in await device.handInOffline(call, epoch: epoch) }
+                }
+            } else {
+                deliveryGate.abandonAttempt(for: call, epoch: epoch)
+            }
+            return
+        }
+        guard !ended, deliveryGate.recordEpoch == epoch else {
+            deliveryGate.abandonAttempt(for: call, epoch: epoch)
+            return
+        }
+        _ = await applyCallOutcome(call, reply: reply, wasArrival: true, epoch: epoch)
+        handleDeviceCallPollFollowUp(
+            call: call,
+            reply: reply,
+            retryAfter: retryAfter,
+            epoch: epoch,
+            deviceSync: deviceSync
+        )
+    }
+
+    private func askAboutCallsViaDeviceSync(_ deviceSync: any NuxSyncChannel) async {
+        guard !refused else { return }
+        let epoch = deliveryGate.recordEpoch
+        do {
+            let asks = try await call(again: true) { session in (try session.callAsks(), []) }
+            guard !asks.isEmpty else { return }
+            let flushed = await post(reaching: false)
+            guard flushed.serverAcknowledged, let installId = flushed.installId else { return }
+            for ask in asks {
+                guard !ended, !refused, deliveryGate.recordEpoch == epoch else { return }
+                let allowedIds = allowedDeviceDistinctIds()
+                guard !allowedIds.isEmpty else { return }
+                guard !deliveryGate.isSettled(ask.call, epoch: epoch) else { continue }
+                guard deliveryGate.reserveAttempt(for: ask.call, epoch: epoch) else { continue }
+                var reserved = true
+                defer {
+                    if reserved { deliveryGate.cancelReservation(for: ask.call, epoch: epoch) }
+                }
+                let arrival: NuxieMachineCallArrivalJSON? = try await call(again: false) { session in
+                    do {
+                        return (try session.callArrivalJSON(for: ask.call), [])
+                    } catch NuxieMachineError.unknownCall, NuxieMachineError.noRecord {
+                        return (nil, [])
+                    }
+                }
+                guard !ended, !refused, deliveryGate.recordEpoch == epoch else { return }
+                guard let arrival else { continue }
+                reserved = false
+                guard deliveryGate.promoteReservation(for: ask.call, epoch: epoch) else { continue }
+                let posted = await sendDeviceCall(
+                    ask.call,
+                    arrival: arrival,
+                    deviceSync: deviceSync,
+                    ifInstallId: installId,
+                    ifDistinctIds: allowedIds
+                )
+                guard !ended, deliveryGate.recordEpoch == epoch else {
+                    deliveryGate.abandonAttempt(for: ask.call, epoch: epoch)
+                    return
+                }
+                let shouldContinue = await applyCallOutcome(
+                    ask.call,
+                    reply: posted.reply,
+                    wasArrival: true,
+                    epoch: epoch
+                )
+                handleDeviceCallPollFollowUp(
+                    call: ask.call,
+                    reply: posted.reply,
+                    retryAfter: posted.retryAfter,
+                    epoch: epoch,
+                    deviceSync: deviceSync
+                )
+                guard shouldContinue else {
+                    return
+                }
+            }
+        } catch {
+            fail(error, doing: "the calls out")
+        }
+    }
+
+    private func handleDeviceCallPollFollowUp(
+        call: NuxieMachineCallID,
+        reply: NuxReply,
+        retryAfter: TimeInterval?,
+        epoch: UInt64,
+        deviceSync: any NuxSyncChannel
+    ) {
+        if ended || refused || deliveryGate.recordEpoch != epoch || deliveryGate.isSettled(call, epoch: epoch) {
+            pendingCallPollActive.remove(call)
+            pendingCallRetryCount.removeValue(forKey: call)
+            pendingCallRetries.removeValue(forKey: call)?.cancel()
+            return
+        }
+        if let retryAfter {
+            pendingCallPollActive.insert(call)
+            pendingCallRetryCount[call] = 0
+            scheduleDeviceCallRetry(call, delay: retryAfter, epoch: epoch, deviceSync: deviceSync)
+            return
+        }
+        switch reply {
+        case .later where pendingCallPollActive.contains(call):
+            let attempt = pendingCallRetryCount[call, default: 0]
+            pendingCallRetryCount[call] = min(attempt + 1, 5)
+            let backoff = min(30.0, pow(2.0, Double(attempt)))
+            scheduleDeviceCallRetry(call, delay: backoff, epoch: epoch, deviceSync: deviceSync)
+        case .refused, .faulted, .answer, .notCurrent, .later:
+            pendingCallPollActive.remove(call)
+            pendingCallRetryCount.removeValue(forKey: call)
+        }
+    }
+
+    private func scheduleDeviceCallRetry(
+        _ call: NuxieMachineCallID,
+        delay: TimeInterval,
+        epoch: UInt64,
+        deviceSync: any NuxSyncChannel
+    ) {
+        guard !ended, !refused, deliveryGate.recordEpoch == epoch,
+              !deliveryGate.isSettled(call, epoch: epoch) else { return }
+        let clamped = max(0.05, min(delay, 30.0))
+        let nanos = UInt64(clamped * 1_000_000_000)
+        pendingCallRetries[call]?.cancel()
+        pendingCallRetries[call] = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: nanos)
+            guard !Task.isCancelled, let self else { return }
+            self.pendingCallRetries.removeValue(forKey: call)
+            guard !self.ended, !self.refused,
+                  self.deliveryGate.recordEpoch == epoch,
+                  !self.deliveryGate.isSettled(call, epoch: epoch) else { return }
+            await self.postCallArrivalViaDeviceSync(call, epoch: epoch, deviceSync: deviceSync)
+        }
+    }
+
+    private func sendDeviceCall(
+        _ call: NuxieMachineCallID,
+        arrival: NuxieMachineCallArrivalJSON,
+        deviceSync: any NuxSyncChannel,
+        ifInstallId: UUID,
+        ifDistinctIds: Set<String>
+    ) async -> (reply: NuxReply, retryAfter: TimeInterval?) {
+        assert(!NuxDeviceLane.entered, "a request was made from inside a lane entry")
+        if let code = refusal.code { return (.refused(code), nil) }
+        let callId = SyncCallId(record: call.record, generation: call.generation, counter: call.counter)
+        do {
+            let response = try await deviceSync.callServer(
+                experience: kept.experience,
+                callId: callId,
+                send: arrival.send,
+                argumentsJSON: arrival.argumentsJSON,
+                ifInstallId: ifInstallId,
+                ifDistinctIds: Array(ifDistinctIds)
+            )
+            guard let askedData = response.askedData else {
+                return (.later("nux.call_malformed_asked"), nil)
+            }
+            let retryAfter: TimeInterval? = response.isRunning ? (response.retryAfter ?? 1.0) : nil
+            return (.answer(askedData), retryAfter)
+        } catch let error as NuxieSyncApiError {
+            return (mapNuxieSyncApiErrorToNuxReply(error), nil)
+        } catch let error as SyncCoordinatorError {
+            return (mapSyncCoordinatorErrorToNuxReply(error), nil)
+        } catch {
+            return (.later(String(describing: error)), nil)
+        }
+    }
+
+    private func recordDeviceSyncRefusalIfNeeded(_ error: any Error) {
+        if let apiError = error as? NuxieSyncApiError {
+            switch apiError {
+            case .unauthorized:
+                refusal.refuse("unauthorized")
+            case .gone:
+                refusal.refuse("gone")
+            default:
+                break
+            }
+        } else if let syncError = error as? SyncCoordinatorError, syncError == .tombstoned {
+            refusal.refuse("gone")
+        }
+    }
+
+    private func mapNuxieSyncApiErrorToNuxReply(_ error: NuxieSyncApiError) -> NuxReply {
+        switch error {
+        case .unauthorized:
+            refusal.refuse("unauthorized")
+            return .refused("unauthorized")
+        case .gone:
+            refusal.refuse("gone")
+            return .refused("gone")
+        case .badRequest(let message):
+            return .faulted("bad_request: \(message)")
+        case .payloadTooLarge(let message):
+            return .faulted("payload_too_large: \(message)")
+        case .conflict(let message, _, _):
+            return .later("conflict: \(message)")
+        case .syncFirstRequired(let message):
+            return .later("sync_first: \(message)")
+        case .syncGap(_, let message):
+            return .later("sync_gap: \(message)")
+        case .moved(_, _, let message):
+            return .later("moved: \(message)")
+        case .notFound(let message):
+            return .later("not_found: \(message)")
+        case .rateLimited(_, let message):
+            return .later("rate_limited: \(message)")
+        case .serviceUnavailable(_, let message):
+            return .later("service_unavailable: \(message)")
+        case .timeout:
+            return .later("timeout")
+        case .invalidURL:
+            return .later("invalid_url")
+        case .invalidResponse:
+            return .later("invalid_response")
+        case .decodingError(let message):
+            return .later("decoding_error: \(message)")
+        case .transportError(let message):
+            return .later("transport_error: \(message)")
+        case .httpError(let statusCode, let message, _):
+            if (400..<500).contains(statusCode) && statusCode != 429 && statusCode != 404 && statusCode != 409 {
+                return .faulted("http_\(statusCode): \(message)")
+            }
+            return .later("http_\(statusCode): \(message)")
+        }
+    }
+
+    private func mapSyncCoordinatorErrorToNuxReply(_ error: SyncCoordinatorError) -> NuxReply {
+        switch error {
+        case .tombstoned:
+            refusal.refuse("gone")
+            return .refused("gone")
+        case .installResetInFlight:
+            return .later("install_reset_in_flight")
+        case .identityChangedInFlight:
+            return .later("identity_changed_in_flight")
+        }
+    }
+
     /// The ask the session would post now, when it asks with a copy: what a
     /// profile request names for it. None when it asks nothing, asks with
     /// no copy, or cannot be called.
@@ -887,7 +1709,7 @@ final class NuxDevice {
     /// a time; a post asked for while one waits to begin joins it. True
     /// once every report was taken.
     @discardableResult
-    private func post(reaching: Bool) async -> Bool {
+    private func post(reaching: Bool) async -> PostOutcome {
         postsOut += 1
         holdFinish()
         defer {
@@ -895,9 +1717,9 @@ final class NuxDevice {
             holdFinish()
         }
         if reaching { reachOwed = true }
-        if let postQueued { return await postQueued.value ?? false }
+        if let postQueued { return await postQueued.value ?? .failed }
         let before = postTail
-        let next = spawn { device -> Bool in
+        let next = spawn { device -> PostOutcome in
             _ = await before?.value
             // Begun: a post asked for from now waits for this one.
             device.postQueued = nil
@@ -905,11 +1727,14 @@ final class NuxDevice {
         }
         postQueued = next
         postTail = next
-        return await next.value ?? false
+        return await next.value ?? .failed
     }
 
-    private func postNow() async -> Bool {
-        guard !refused, !ended else { return false }
+    private func postNow() async -> PostOutcome {
+        if let deviceSync {
+            return await postNowViaDeviceSync(deviceSync)
+        }
+        guard !refused, !ended else { return .failed }
         let reaching = reachOwed
         reachOwed = false
         do {
@@ -928,20 +1753,20 @@ final class NuxDevice {
                     // again and is answered again.
                     guard try await tracksCaptured() else {
                         logger.info("nux.post \(self.kept.experience, privacy: .public): a track is not captured; the answer waits")
-                        return false
+                        return .failed
                     }
-                    guard admit(.taken) == .now else { return false }
+                    guard admit(.taken) == .now else { return .failed }
                     try await call(again: false) { session in ((), try session.taken(taken)) }
                 case .notCurrent, .later, .faulted, .refused:
                     // A not-current answer owes the ask ([`send(_:_:)`]).
-                    return false
+                    return .failed
                 }
             }
             await letGoIfDone()
-            return true
+            return .acknowledged
         } catch {
             fail(error, doing: "a post")
-            return false
+            return .failed
         }
     }
 
@@ -971,6 +1796,11 @@ final class NuxDevice {
     }
 
     private func takeCopyNow() async {
+        if let deviceSync {
+            let snapshot = await deviceSync.currentState()
+            await takeCopy(from: snapshot)
+            return
+        }
         guard edge == nil, !refused else { return }
         do {
             guard !(try await call(again: true) { session in (try session.recordOpen(), []) }) else { return }
@@ -979,7 +1809,7 @@ final class NuxDevice {
             return
         }
         guard case .answer(let copy) = await send(.takeCopy, Data()) else { return }
-        onCopy?(copy)
+        _ = onCopy?(copy, nil)
     }
 
     /// Ask about each send into a mutation the copy made at the server, and
@@ -995,6 +1825,10 @@ final class NuxDevice {
     }
 
     private func askAboutCallsNow() async {
+        if let deviceSync {
+            await askAboutCallsViaDeviceSync(deviceSync)
+            return
+        }
         guard !refused else { return }
         let epoch = deliveryGate.recordEpoch
         do {
@@ -1600,8 +2434,17 @@ final class NuxDevice {
             // Where the ended session was last told she is; a notice still
             // waiting is told after, at its own moment.
             let here = session.told.here ?? appHere()
-            session = try Self.opened(kept: kept, openSession: openSession, disk: disk, world: worldNow(),
-                                      logger: logger)
+            let reopened = try Self.opened(
+                kept: kept,
+                openSession: openSession,
+                disk: disk,
+                expectedInstallId: deviceSync != nil ? boundDeviceInstallId : nil,
+                world: worldNow(),
+                logger: logger
+            )
+            session = reopened.session
+            sessionId = reopened.sessionId
+            fence.updateSessionId(reopened.sessionId)
             resetCallAttempts()
             let now = nuxieMachineNow()
             try direct { session in ((), try session.presence(here: here, now: now)) }
@@ -2092,14 +2935,42 @@ final class NuxDiskFence: @unchecked Sendable {
     /// The SHA-256 of the views the device's session opened, said beside
     /// its disk so a prune can read the disk's tracks first.
     private let views: String
+    private var sessionId: String?
+    private var installId: UUID?
     private var open = true
     private var described = false
     private var last: Data?
     /// The disk holds `last`.
     private var held = false
 
-    init(views: String) {
+    init(views: String, sessionId: String? = nil, installId: UUID? = nil) {
         self.views = views
+        self.sessionId = sessionId
+        self.installId = installId
+    }
+
+    var isHeld: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return open && held
+    }
+
+    func updateSessionId(_ id: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        if sessionId != id {
+            sessionId = id
+            described = false
+        }
+    }
+
+    func updateInstallId(_ id: UUID) {
+        lock.lock()
+        defer { lock.unlock() }
+        if installId != id {
+            installId = id
+            described = false
+        }
     }
 
     /// Write `bytes` as `kept` names, unless the fence is closed or they are
@@ -2113,12 +2984,24 @@ final class NuxDiskFence: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard open else { return (false, false) }
-        guard bytes != last else { return (false, held) }
+        let isNew = (bytes != last)
+        // Skip only when the exact bytes are already durably held on disk; if a previous
+        // write of these bytes failed (`held == false`), retry once storage recovers.
+        guard isNew || !held else { return (false, true) }
         last = bytes
         held = false
         do {
             if !described {
-                try disk.describe(kept, views: views)
+                // If an older file exists for a different install or session, remove it
+                // before writing `.about` so a crash or failed write between `.about` and
+                // session bytes can never label old bytes as belonging to the new install.
+                if disk.read(kept) != nil {
+                    let existing = disk.readAbout(kept)
+                    if existing?.installId != installId || existing?.sessionId != sessionId {
+                        try disk.remove(kept)
+                    }
+                }
+                try disk.describe(kept, views: views, sessionId: sessionId, installId: installId)
                 described = true
             }
             try disk.write(bytes, as: kept)
@@ -2128,13 +3011,29 @@ final class NuxDiskFence: @unchecked Sendable {
                 nux.disk \(kept.experience, privacy: .public) not written: \(String(describing: error), privacy: .public)
                 """)
         }
-        return (true, held)
+        return (isNew, held)
     }
 
     func close() {
         lock.lock()
         open = false
         lock.unlock()
+    }
+}
+extension NuxieMachineSaidKind {
+    /// Maps a CAPI `NUX_MACHINE_SAID_*` kind to `POST /v1/sync`'s `SyncNuxSaidKind`.
+    /// Returns `nil` for `.told` (which is not sent as an individual item on `/v1/sync`).
+    package var deviceSyncKind: SyncNuxSaidKind? {
+        switch self {
+        case .word: return .word
+        case .told: return nil
+        case .start: return .start
+        case .opened: return .opened
+        case .saved: return .saved
+        case .note: return .note
+        case .send: return .send
+        case .ending: return .ending
+        }
     }
 }
 #endif
