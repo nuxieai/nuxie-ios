@@ -715,6 +715,9 @@ package actor NuxieMachineEdge {
         /// `nil` when the records declare no video assets or the page is held
         /// for its required files.
         var videoPlayback: NuxieMachineVideoPlayback?
+        /// Whether `player` opened on an empty CSS-mode surface with no `.riv`
+        /// scene records (`session.sceneRecords().isEmpty`).
+        var isEmptySurface: Bool = false
     }
 
     /// The native pages the edge holds, bottom first: after every
@@ -1958,7 +1961,8 @@ package actor NuxieMachineEdge {
         }
         guard let opened = await openPlayer(for: presented, &delivery) else { return }
         screens.append(Screen(presented: presented, player: opened.player, canvas: opened.canvas,
-                              faces: opened.faces, undrawn: true, videoPlayback: opened.videoPlayback))
+                              faces: opened.faces, undrawn: true, videoPlayback: opened.videoPlayback,
+                              isEmptySurface: opened.isEmptySurface))
         log.append(.opened(presented.shown))
     }
 
@@ -1989,6 +1993,7 @@ package actor NuxieMachineEdge {
             screens[index].canvas = opened.canvas
             screens[index].faces = opened.faces
             screens[index].videoPlayback = opened.videoPlayback
+            screens[index].isEmptySurface = opened.isEmptySurface
             log.append(.opened(presented.shown))
         }
     }
@@ -2598,9 +2603,9 @@ package actor NuxieMachineEdge {
         /// begun.
         var deadline: Int64
 
-        /// Whether the step waits on its row's half: every step but a cut,
-        /// which is one batch.
-        var waits: Bool { played != .cut }
+        /// Whether the step waits on its row's half: every timed step; a cut
+        /// and a zero-length Reduce Motion carry are one batch.
+        var waits: Bool { length > 0 }
 
         /// How long the half the step waits on lasts, in milliseconds: a
         /// fade's half, or a move's whole length.
@@ -2691,7 +2696,7 @@ package actor NuxieMachineEdge {
         }
         guard let key = await rowKey(of: top, now: now, &delivery),
               let held = await writePhase(.entering, of: top, now: now, &delivery),
-              let played = await chosenStep(of: top, held: held, now: now, &delivery) else { return }
+              let played = await chosenStep(of: top, phase: .entering, held: held, now: now, &delivery) else { return }
         let engine: RowStep.Engine
         var carriesAtOnce: RowStep.Engine?
         switch played {
@@ -2734,17 +2739,25 @@ package actor NuxieMachineEdge {
             return
         }
         guard !mounting else { return }
+        let isEmptySurface = screens.first(where: { $0.presented.shown == page })?.isEmptySurface ?? false
         if !step.beneath.isEmpty {
-            guard let list = await pageList(now: now, &delivery) else { return }
-            for row in step.beneath {
-                guard let key = await rowKey(of: row, now: now, &delivery),
-                      await sleep(row, true, key: key, list: list, player: player, &delivery) else { return }
+            if isEmptySurface {
+                for row in step.beneath {
+                    log.append(.rowAsleep(row, true))
+                }
+            } else {
+                guard let list = await pageList(now: now, &delivery) else { return }
+                for row in step.beneath {
+                    guard let key = await rowKey(of: row, now: now, &delivery),
+                          await sleep(row, true, key: key, list: list, player: player, &delivery) else { return }
+                }
             }
         }
         if let carry = step.carriesAtOnce {
-            guard await carryAtOnce(carry, of: step.waitsOn, player: player, now: now, &delivery) else { return }
+            guard await carryAtOnce(carry, of: step.waitsOn, player: player, isEmptySurface: isEmptySurface,
+                                    now: now, &delivery) else { return }
         }
-        switch await begin(step.engine, of: step.waitsOn, player: player, &delivery) {
+        switch await begin(step.engine, of: step.waitsOn, player: player, isEmptySurface: isEmptySurface, &delivery) {
         case .failed:
             return
         case .refused:
@@ -2781,11 +2794,16 @@ package actor NuxieMachineEdge {
     private func back(from top: NuxieMachineShown, to destination: NuxieMachineShown,
                       leaving: [NuxieMachineShown], in page: NuxieMachineShown, rows: [NuxieMachinePresented],
                       player: NuxieNativeRuntime, now: Int64, _ delivery: inout Delivery) async {
-        guard let list = await pageList(now: now, &delivery),
-              let key = await rowKey(of: destination, now: now, &delivery),
-              await sleep(destination, false, key: key, list: list, player: player, &delivery),
-              let held = await writePhase(.exiting, of: top, now: now, &delivery),
-              let played = await chosenStep(of: top, held: held, now: now, &delivery) else { return }
+        let isEmptySurface = screens.first(where: { $0.presented.shown == page })?.isEmptySurface ?? false
+        guard let key = await rowKey(of: destination, now: now, &delivery) else { return }
+        if isEmptySurface {
+            log.append(.rowAsleep(destination, false))
+        } else {
+            guard let list = await pageList(now: now, &delivery),
+                  await sleep(destination, false, key: key, list: list, player: player, &delivery) else { return }
+        }
+        guard let held = await writePhase(.exiting, of: top, now: now, &delivery),
+              let played = await chosenStep(of: top, phase: .exiting, held: held, now: now, &delivery) else { return }
         let engine: RowStep.Engine
         var carriesAtOnce: RowStep.Engine?
         switch played {
@@ -2809,9 +2827,10 @@ package actor NuxieMachineEdge {
             screen.undrawn = true
         }
         if let carry = step.carriesAtOnce {
-            guard await carryAtOnce(carry, of: top, player: player, now: now, &delivery) else { return }
+            guard await carryAtOnce(carry, of: top, player: player, isEmptySurface: isEmptySurface,
+                                    now: now, &delivery) else { return }
         }
-        switch await begin(step.engine, of: top, player: player, &delivery) {
+        switch await begin(step.engine, of: top, player: player, isEmptySurface: isEmptySurface, &delivery) {
         case .failed:
             return
         case .refused:
@@ -2858,12 +2877,14 @@ package actor NuxieMachineEdge {
     /// owes a step, which applies all of it before the frame is drawn.
     private func finish(_ step: RowStep, in page: NuxieMachineShown, watchdog: Bool,
                         player: NuxieNativeRuntime, now: Int64, _ delivery: inout Delivery) async {
+        let isEmptySurface = screens.first(where: { $0.presented.shown == page })?.isEmptySurface ?? false
         changeScreen(page) { $0.step = nil }
-        if step.waits, step.half == .entered {
+        if (step.waits || step.carriesAtOnce != nil), step.half == .entered {
             guard await writePhase(.idle, of: step.waitsOn, now: now, &delivery) != nil else { return }
         }
-        guard await end(step.engine, of: step.waitsOn, watchdog: watchdog, player: player, &delivery),
-              await putAway(step, player: player, now: now, &delivery) else { return }
+        guard await end(step.engine, of: step.waitsOn, watchdog: watchdog, player: player,
+                        isEmptySurface: isEmptySurface, &delivery),
+              await putAway(step, player: player, isEmptySurface: isEmptySurface, now: now, &delivery) else { return }
         changeScreen(page) { $0.undrawn = true }
     }
 
@@ -2876,25 +2897,32 @@ package actor NuxieMachineEdge {
     /// other does.
     private func shownAsCut(_ step: RowStep, in page: NuxieMachineShown, player: NuxieNativeRuntime, now: Int64,
                             _ delivery: inout Delivery) async {
+        let isEmptySurface = screens.first(where: { $0.presented.shown == page })?.isEmptySurface ?? false
         log.append(.rowStepRefused(step.waitsOn))
         changeScreen(page) { $0.step = nil }
         if step.half == .entered {
             guard await writePhase(.idle, of: step.waitsOn, now: now, &delivery) != nil else { return }
         }
-        guard await putAway(step, player: player, now: now, &delivery) else { return }
+        guard await putAway(step, player: player, isEmptySurface: isEmptySurface, now: now, &delivery) else { return }
         changeScreen(page) { $0.undrawn = true }
     }
 
     /// Once `step` is over, put the row that was on top beneath an arrival
     /// to sleep, and tell each row that left the page it has. False, with
     /// the edge stopped, when a call is refused.
-    private func putAway(_ step: RowStep, player: NuxieNativeRuntime, now: Int64,
+    private func putAway(_ step: RowStep, player: NuxieNativeRuntime, isEmptySurface: Bool, now: Int64,
                          _ delivery: inout Delivery) async -> Bool {
         if !step.sleepers.isEmpty {
-            guard let list = await pageList(now: now, &delivery) else { return false }
-            for sleeper in step.sleepers {
-                guard let key = await rowKey(of: sleeper, now: now, &delivery),
-                      await sleep(sleeper, true, key: key, list: list, player: player, &delivery) else { return false }
+            if isEmptySurface {
+                for sleeper in step.sleepers {
+                    log.append(.rowAsleep(sleeper, true))
+                }
+            } else {
+                guard let list = await pageList(now: now, &delivery) else { return false }
+                for sleeper in step.sleepers {
+                    guard let key = await rowKey(of: sleeper, now: now, &delivery),
+                          await sleep(sleeper, true, key: key, list: list, player: player, &delivery) else { return false }
+                }
             }
         }
         for row in step.leaving {
@@ -2935,7 +2963,7 @@ package actor NuxieMachineEdge {
     /// refuses, or when what it chose disagrees with what the write held:
     /// a fade and a move hold a phase, and a cut holds none (`nux_machine.h`,
     /// ROWS INSIDE A PAGE).
-    private func chosenStep(of row: NuxieMachineShown, held: Bool, now: Int64,
+    private func chosenStep(of row: NuxieMachineShown, phase: NuxieMachineRowPhase, held: Bool, now: Int64,
                             _ delivery: inout Delivery) async -> NuxieMachineRowStep? {
         let played: NuxieMachineRowStep
         do {
@@ -2944,7 +2972,16 @@ package actor NuxieMachineEdge {
             await refused(error, doing: "the step of row \(row.instance)", now: now, &delivery)
             return nil
         }
-        guard held == (played != .cut) else {
+        let expectsHeld: Bool
+        switch played {
+        case .cut:
+            expectsHeld = false
+        case .fade(let entering, let exiting), .fadeCarrying(_, _, let entering, let exiting):
+            expectsHeld = (phase == .entering ? entering : exiting) > 0
+        case .move(_, _, let length):
+            expectsHeld = length > 0
+        }
+        guard held == expectsHeld else {
             fail(NuxieMachineEdgeFault(code: "edge.row-step",
                 detail: "row \(row.instance) plays \(played), and its phase write held "
                     + (held ? "a phase" : "none")), &delivery)
@@ -3000,20 +3037,22 @@ package actor NuxieMachineEdge {
     /// a refusal; a closed player, a missing handle or any other failure
     /// stops the edge.
     private func begin(_ engine: RowStep.Engine, of row: NuxieMachineShown, player: NuxieNativeRuntime,
-                       _ delivery: inout Delivery) async -> Begin {
-        do {
-            switch engine {
-            case .row(_, let key):
-                try await player.stepBeginRow(incomingKey: key)
-            case .between(_, let outgoingKey, _, let incomingKey, let name):
-                try await player.stepBeginBetween(outgoingKey: outgoingKey, incomingKey: incomingKey, stepName: name)
+                       isEmptySurface: Bool, _ delivery: inout Delivery) async -> Begin {
+        if !isEmptySurface {
+            do {
+                switch engine {
+                case .row(_, let key):
+                    try await player.stepBeginRow(incomingKey: key)
+                case .between(_, let outgoingKey, _, let incomingKey, let name):
+                    try await player.stepBeginBetween(outgoingKey: outgoingKey, incomingKey: incomingKey, stepName: name)
+                }
+            } catch NuxieNativeRuntimeError.callFailed(let diagnostic) where diagnostic.status == .invalidArgument {
+                return .refused
+            } catch {
+                fail(NuxieMachineEdgeFault(code: "engine.row-step",
+                    detail: "begin the step of row \(row.instance): \(error)"), &delivery)
+                return .failed
             }
-        } catch NuxieNativeRuntimeError.callFailed(let diagnostic) where diagnostic.status == .invalidArgument {
-            return .refused
-        } catch {
-            fail(NuxieMachineEdgeFault(code: "engine.row-step",
-                detail: "begin the step of row \(row.instance): \(error)"), &delivery)
-            return .failed
         }
         switch engine {
         case .row(let row, _):
@@ -3028,18 +3067,20 @@ package actor NuxieMachineEdge {
     /// and name it began with. False, with the edge stopped, when the engine
     /// refuses it.
     private func end(_ engine: RowStep.Engine, of row: NuxieMachineShown, watchdog: Bool,
-                     player: NuxieNativeRuntime, _ delivery: inout Delivery) async -> Bool {
-        do {
-            switch engine {
-            case .row(_, let key):
-                try await player.stepEndRow(incomingKey: key)
-            case .between(_, let outgoingKey, _, let incomingKey, let name):
-                try await player.stepEndBetween(outgoingKey: outgoingKey, incomingKey: incomingKey, stepName: name)
+                     player: NuxieNativeRuntime, isEmptySurface: Bool, _ delivery: inout Delivery) async -> Bool {
+        if !isEmptySurface {
+            do {
+                switch engine {
+                case .row(_, let key):
+                    try await player.stepEndRow(incomingKey: key)
+                case .between(_, let outgoingKey, _, let incomingKey, let name):
+                    try await player.stepEndBetween(outgoingKey: outgoingKey, incomingKey: incomingKey, stepName: name)
+                }
+            } catch {
+                fail(NuxieMachineEdgeFault(code: "engine.row-step",
+                    detail: "end the step of row \(row.instance): \(error)"), &delivery)
+                return false
             }
-        } catch {
-            fail(NuxieMachineEdgeFault(code: "engine.row-step",
-                detail: "end the step of row \(row.instance): \(error)"), &delivery)
-            return false
         }
         switch engine {
         case .row(let row, _):
@@ -3078,8 +3119,8 @@ package actor NuxieMachineEdge {
     /// not said to have begun: the fade plays as it would have. False, with
     /// the edge stopped, when a call fails.
     private func carryAtOnce(_ between: RowStep.Engine, of row: NuxieMachineShown, player: NuxieNativeRuntime,
-                             now: Int64, _ delivery: inout Delivery) async -> Bool {
-        switch await begin(between, of: row, player: player, &delivery) {
+                             isEmptySurface: Bool, now: Int64, _ delivery: inout Delivery) async -> Bool {
+        switch await begin(between, of: row, player: player, isEmptySurface: isEmptySurface, &delivery) {
         case .failed:
             return false
         case .refused:
@@ -3088,7 +3129,7 @@ package actor NuxieMachineEdge {
             break
         }
         guard await said(began: row, now: now, &delivery) else { return false }
-        return await end(between, of: row, watchdog: false, player: player, &delivery)
+        return await end(between, of: row, watchdog: false, player: player, isEmptySurface: isEmptySurface, &delivery)
     }
 
     /// Put `row`, mounted by `key` in the page's list `list`, to sleep, or
@@ -3327,20 +3368,30 @@ package actor NuxieMachineEdge {
     /// stopped, when any of it fails.
     private func openPlayer(for presented: NuxieMachinePresented, _ delivery: inout Delivery) async
         -> (player: NuxieNativeRuntime, canvas: UInt32, faces: [UInt32: NuxieMachineFace],
-            videoPlayback: NuxieMachineVideoPlayback?)? {
+            videoPlayback: NuxieMachineVideoPlayback?, isEmptySurface: Bool)? {
         let route = presented.route
         let player: NuxieNativeRuntime
         let faces: [UInt32: NuxieMachineFace]
         let videoSources: [NuxieMachineVideoSource]
         let canvas: UInt32
+        let isEmptySurface: Bool
         do {
             let records = try session.sceneRecords()
+            isEmptySurface = records.isEmpty
             let artboard = try session.sceneArtboard(for: presented.shown)
             canvas = session.sceneCanvas(for: presented)
             let assets = try session.sceneAssets()
-            let opened = try await Self.openRecords(
-                records, artboard: artboard, assets: assets, supplied: supplied, failed: failed
-            )
+            let opened: (player: NuxieNativeRuntime, faces: [UInt32: NuxieMachineFace], videos: [NuxieMachineVideoSource])
+            if isEmptySurface {
+                let dimensions = try assets.indices.map { try session.sceneAssetDimensions(at: $0) }
+                opened = try await Self.openEmptySurface(
+                    assets: assets, dimensions: dimensions, supplied: supplied, failed: failed
+                )
+            } else {
+                opened = try await Self.openRecords(
+                    records, artboard: artboard, assets: assets, supplied: supplied, failed: failed
+                )
+            }
             player = opened.player
             faces = opened.faces
             videoSources = opened.videos
@@ -3385,7 +3436,7 @@ package actor NuxieMachineEdge {
                 )
             }
         }
-        return (player, canvas, faces, videoPlayback)
+        return (player, canvas, faces, videoPlayback, isEmptySurface)
     }
 
     private static func openFault(_ error: any Error, doing what: String) -> NuxieMachineEdgeFault {
@@ -3491,6 +3542,112 @@ package actor NuxieMachineEdge {
             ExperienceRuntimeSystemFontCache.shared.didFailImport(leases)
             throw error
         }
+    }
+
+    /// Open a Stage 8 zero-`.riv` empty CSS-mode surface, registering every
+    /// asset the session lists in deterministic ordinal order directly on the
+    /// engine before creating its `"main"` artboard and player.
+    private static func openEmptySurface(assets: [NuxieMachineSceneAsset],
+                                         dimensions: [(width: UInt32, height: UInt32)],
+                                         supplied: [String: Data],
+                                         failed: [String: ExperienceShellRecoveryReason]) async throws
+        -> (player: NuxieNativeRuntime, faces: [UInt32: NuxieMachineFace], videos: [NuxieMachineVideoSource]) {
+        var surfaceAssets: [NuxieNativeSurfaceAsset] = []
+        surfaceAssets.reserveCapacity(assets.count)
+        var fontBytes: [UInt32: Data] = [:]
+        var videos: [NuxieMachineVideoSource] = []
+        var leases: [ExperienceRuntimeSystemFontCache.Lease] = []
+        do {
+            for (position, asset) in assets.enumerated() {
+                let dim = position < dimensions.count ? dimensions[position] : (width: UInt32(0), height: UInt32(0))
+                switch asset {
+                case .platformFont(let style):
+                    let lease = try ExperienceRuntimeSystemFontCache.shared.prepare(weight: "400", style: style.rawValue)
+                    leases.append(lease)
+                    let name = style == .italic ? "System Italic" : "System"
+                    surfaceAssets.append(.font(name: name, bytes: lease.candidate.bytes))
+                    fontBytes[UInt32(position)] = lease.candidate.bytes
+                case .font(let path):
+                    guard let given = supplied[path] else {
+                        throw NuxieMachineEdgeFault(code: "edge.unsupplied-asset",
+                            detail: "no bytes for \(path), which a view shows")
+                    }
+                    surfaceAssets.append(.font(name: path, bytes: given))
+                    fontBytes[UInt32(position)] = given
+                case .picture(let path):
+                    if let given = supplied[path] {
+                        surfaceAssets.append(.image(
+                            name: path, bytes: given, width: Float(dim.width), height: Float(dim.height)
+                        ))
+                    } else if dim.width > 0, dim.height > 0 {
+                        surfaceAssets.append(.image(
+                            name: path, bytes: Data(), width: Float(dim.width), height: Float(dim.height)
+                        ))
+                    } else {
+                        throw NuxieMachineEdgeFault(code: "edge.unsupplied-asset",
+                            detail: "no bytes for \(path), which a view shows")
+                    }
+                case .video(let path):
+                    // Register video metadata as an external asset (`bytes: nil`) so
+                    // `NuxieMachineVideoPlayback` owns host-side decoding and frame
+                    // upload from `NuxieMachineVideoSource.bytes` rather than marking
+                    // the occurrence as runtime-embedded.
+                    surfaceAssets.append(.video(
+                        name: path,
+                        bytes: nil,
+                        sourceKey: path,
+                        contentType: Self.videoContentType(for: path),
+                        width: dim.width > 0 ? Float(dim.width) : 1,
+                        height: dim.height > 0 ? Float(dim.height) : 1
+                    ))
+                    videos.append(NuxieMachineVideoSource(
+                        assetID: UInt32(position),
+                        path: path,
+                        bytes: supplied[path],
+                        fetchFailed: failed[path] != nil
+                    ))
+                case .script(let path):
+                    guard let given = supplied[path] else {
+                        throw NuxieMachineEdgeFault(code: "edge.unsupplied-asset",
+                            detail: "no bytes for \(path), which a view shows")
+                    }
+                    surfaceAssets.append(.script(name: path, bytes: given))
+                case .shader(let path):
+                    guard let given = supplied[path] else {
+                        throw NuxieMachineEdgeFault(code: "edge.unsupplied-asset",
+                            detail: "no bytes for \(path), which a view shows")
+                    }
+                    surfaceAssets.append(.shader(name: path, bytes: given))
+                }
+            }
+            let player = try await NuxieNativeRuntime.openEmptySurface(
+                width: 390,
+                height: 844,
+                pixelWidth: 390,
+                pixelHeight: 844,
+                assets: surfaceAssets,
+                player: .defaultScene
+            )
+            ExperienceRuntimeSystemFontCache.shared.didImport(leases)
+            var faces: [UInt32: NuxieMachineFace] = [:]
+            for (position, bytes) in fontBytes {
+                if let face = NuxieMachineFace(bytes) {
+                    faces[position] = face
+                }
+            }
+            return (player, faces, videos)
+        } catch {
+            ExperienceRuntimeSystemFontCache.shared.didFailImport(leases)
+            throw error
+        }
+    }
+
+    private static func videoContentType(for path: String) -> String {
+        let lower = path.lowercased()
+        if lower.hasSuffix(".mp4") { return "video/mp4" }
+        if lower.hasSuffix(".mov") { return "video/quicktime" }
+        if lower.hasSuffix(".webm") { return "video/webm" }
+        return ""
     }
 }
 #endif
