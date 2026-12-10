@@ -26,6 +26,17 @@ package struct NuxPublication: Codable, Equatable, Sendable {
             sha256 = try container.decodeSHA256(forKey: .sha256)
             sizeBytes = try container.decodeSize(forKey: .sizeBytes)
         }
+
+        package init?(syncFile: SyncPublishedFile) {
+            guard !syncFile.key.isEmpty,
+                  NuxPublicationValidation.isValidSHA256(syncFile.sha256),
+                  NuxPublicationValidation.isValidSize(syncFile.sizeBytes) else {
+                return nil
+            }
+            self.key = syncFile.key
+            self.sha256 = syncFile.sha256
+            self.sizeBytes = syncFile.sizeBytes
+        }
     }
 
     /// An asset the views name by `path`. `path` is the one join between
@@ -50,6 +61,23 @@ package struct NuxPublication: Codable, Equatable, Sendable {
             sha256 = try container.decodeSHA256(forKey: .sha256)
             sizeBytes = try container.decodeSize(forKey: .sizeBytes)
             contentType = try container.decodeNonEmpty(forKey: .contentType)
+        }
+
+        package init?(syncAsset: SyncPublishedAsset) {
+            guard !syncAsset.path.isEmpty,
+                  !syncAsset.kind.isEmpty,
+                  !syncAsset.key.isEmpty,
+                  NuxPublicationValidation.isValidSHA256(syncAsset.sha256),
+                  NuxPublicationValidation.isValidSize(syncAsset.sizeBytes),
+                  !syncAsset.contentType.isEmpty else {
+                return nil
+            }
+            self.path = syncAsset.path
+            self.kind = syncAsset.kind
+            self.key = syncAsset.key
+            self.sha256 = syncAsset.sha256
+            self.sizeBytes = syncAsset.sizeBytes
+            self.contentType = syncAsset.contentType
         }
     }
 
@@ -141,6 +169,71 @@ package struct NuxPublication: Codable, Equatable, Sendable {
         plan = try container.decode(File.self, forKey: .plan)
         views = try container.decode(File.self, forKey: .views)
         assets = try container.decode([Asset].self, forKey: .assets)
+    }
+
+    /// Builds a validated `NuxPublication` from a `published.experiences[]` entry
+    /// returned by `apps/nuxie-device` or `apps/nuxie-device-edge`.
+    package init?(syncEntry: SyncPublishedExperience, defaultEnvironment: String) {
+        let manifest = syncEntry.manifest
+        guard manifest.schema == Self.supportedSchema,
+              !syncEntry.experience.isEmpty,
+              !syncEntry.version.isEmpty else {
+            return nil
+        }
+        if let manifestExperienceId = manifest.experienceId, manifestExperienceId != syncEntry.experience {
+            return nil
+        }
+        if let manifestVersionId = manifest.experienceVersionId, manifestVersionId != syncEntry.version {
+            return nil
+        }
+        let resolvedVersionNumber = manifest.versionNumber ?? 1
+        guard resolvedVersionNumber > 0 else { return nil }
+        let resolvedEnvironment = manifest.environment ?? defaultEnvironment
+        guard JourneyReleaseIdentity.environments.contains(resolvedEnvironment) else { return nil }
+        let resolvedAppPlatformId: String
+        if let manifestPlatformId = manifest.appPlatformId {
+            guard !manifestPlatformId.isEmpty else { return nil }
+            resolvedAppPlatformId = manifestPlatformId
+        } else {
+            resolvedAppPlatformId = "ios"
+        }
+        let resolvedBuildId: String
+        if let manifestBuildId = manifest.buildId {
+            guard !manifestBuildId.isEmpty else { return nil }
+            resolvedBuildId = manifestBuildId
+        } else {
+            resolvedBuildId = syncEntry.version
+        }
+        guard let plan = File(syncFile: manifest.plan),
+              let views = File(syncFile: manifest.views) else {
+            return nil
+        }
+        var parsedAssets: [Asset] = []
+        parsedAssets.reserveCapacity(manifest.assets.count)
+        for asset in manifest.assets {
+            guard let parsed = Asset(syncAsset: asset) else { return nil }
+            parsedAssets.append(parsed)
+        }
+        self.schema = manifest.schema
+        self.experienceId = syncEntry.experience
+        self.experienceVersionId = syncEntry.version
+        self.versionNumber = resolvedVersionNumber
+        self.environment = resolvedEnvironment
+        self.appPlatformId = resolvedAppPlatformId
+        self.buildId = resolvedBuildId
+        self.plan = plan
+        self.views = views
+        self.assets = parsedAssets
+    }
+}
+
+private enum NuxPublicationValidation {
+    static func isValidSHA256(_ value: String) -> Bool {
+        value.utf8.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
+    static func isValidSize(_ value: Int) -> Bool {
+        (0...9_007_199_254_740_991).contains(value)
     }
 }
 

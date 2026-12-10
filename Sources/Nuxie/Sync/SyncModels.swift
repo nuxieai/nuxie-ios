@@ -2,32 +2,43 @@ import Foundation
 
 // MARK: - Endpoints
 
-package enum DeviceEndpoints {
+package enum SyncEndpoints {
     package static let production = URL(string: "https://sdk.nuxie.ai")!
     package static let staging = URL(string: "https://sdk.nuxie.dev")!
 
-    /// Validates a server-supplied `home` origin URL.
+    /// Validates that an untrusted origin URL (e.g. `home` from `421` or `asset_base_url`)
+    /// is an HTTP(S) origin with no embedded credentials, query, or fragment.
+    /// Allows `http` only for loopback hosts (`localhost`, `127.0.0.1`, `::1`).
     package static func validatedOrigin(_ raw: String) -> URL? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               let components = URLComponents(string: trimmed),
               let scheme = components.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
-              let host = components.host,
-              !host.isEmpty,
+              let host = components.host, !host.isEmpty,
+              components.user == nil,
+              components.password == nil,
+              components.query == nil,
+              components.fragment == nil,
               let url = components.url else {
             return nil
         }
-        return url
+        if scheme == "https" {
+            return url
+        }
+        if scheme == "http" {
+            let lowerHost = host.lowercased()
+            if lowerHost == "localhost" || lowerHost == "127.0.0.1" || lowerHost == "::1" || lowerHost == "[::1]" {
+                return url
+            }
+        }
+        return nil
     }
 }
 
-// MARK: - RFC 3339 Timestamp Formatting & Parsing
+// MARK: - RFC 3339 Timestamp & Hex Helpers
 
-/// Thread-safe, microsecond-precision RFC 3339 formatter and parser matching
-/// `apps/nuxie-device` (`clock::rfc3339`) and `apps/nuxie-device-edge`.
-package enum DeviceTimestamp {
-    /// Formats `date` as UTC RFC 3339 with microsecond precision (`YYYY-MM-DDTHH:MM:SS.ffffffZ`).
+package enum SyncTimestamp {
+    /// Formats a `Date` as UTC RFC 3339 with microsecond precision (`YYYY-MM-DDTHH:MM:SS.ffffffZ`).
     package static func format(_ date: Date) -> String {
         let interval = date.timeIntervalSince1970
         var wholeSeconds = Int64(floor(interval))
@@ -54,14 +65,13 @@ package enum DeviceTimestamp {
         )
     }
 
-    /// Parses an RFC 3339 timestamp with 0-9 fractional digits and `Z` or `±HH:MM` offset.
+    /// Parses an RFC 3339 timestamp with optional fractional seconds and `Z` / `±HH:MM` offset.
     package static func parse(_ raw: String) -> Date? {
         let bytes = Array(raw.utf8)
-        // Minimum: "YYYY-MM-DDTHH:MM:SSZ" (20 bytes)
-        guard bytes.count >= 20 else { return nil }
-        guard bytes[4] == UInt8(ascii: "-"),
+        guard bytes.count >= 20,
+              bytes[4] == UInt8(ascii: "-"),
               bytes[7] == UInt8(ascii: "-"),
-              (bytes[10] == UInt8(ascii: "T") || bytes[10] == UInt8(ascii: "t") || bytes[10] == UInt8(ascii: " ")),
+              bytes[10] == UInt8(ascii: "T") || bytes[10] == UInt8(ascii: "t") || bytes[10] == UInt8(ascii: " "),
               bytes[13] == UInt8(ascii: ":"),
               bytes[16] == UInt8(ascii: ":") else {
             return nil
@@ -72,16 +82,12 @@ package enum DeviceTimestamp {
               let day = parseDigits(bytes, start: 8, count: 2),
               let hour = parseDigits(bytes, start: 11, count: 2),
               let minute = parseDigits(bytes, start: 14, count: 2),
-              let second = parseDigits(bytes, start: 17, count: 2) else {
-            return nil
-        }
-
-        guard (1...12).contains(month),
-              (1...31).contains(day),
+              let second = parseDigits(bytes, start: 17, count: 2),
+              (1...12).contains(month),
+              (1...daysInMonth(year: year, month: month)).contains(day),
               (0...23).contains(hour),
               (0...59).contains(minute),
-              (0...59).contains(second),
-              day <= daysInMonth(year: year, month: month) else {
+              (0...60).contains(second) else {
             return nil
         }
 
@@ -92,16 +98,15 @@ package enum DeviceTimestamp {
             let fracStart = index
             var fracValue: UInt64 = 0
             var fracDigits = 0
-            while index < bytes.count, isDigit(bytes[index]) {
+            while index < bytes.count, (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(bytes[index]) {
                 if fracDigits < 9 {
                     fracValue = fracValue * 10 + UInt64(bytes[index] - UInt8(ascii: "0"))
+                    fracDigits += 1
                 }
-                fracDigits += 1
                 index += 1
             }
-            guard index > fracStart, fracDigits <= 9 else { return nil }
-            let scale = pow(10.0, Double(fracDigits))
-            fractionalSeconds = Double(fracValue) / scale
+            guard index > fracStart else { return nil }
+            fractionalSeconds = Double(fracValue) / pow(10.0, Double(fracDigits))
         }
 
         guard index < bytes.count else { return nil }
@@ -130,15 +135,11 @@ package enum DeviceTimestamp {
         return Date(timeIntervalSince1970: Double(wholeSeconds) + fractionalSeconds)
     }
 
-    private static func isDigit(_ byte: UInt8) -> Bool {
-        byte >= UInt8(ascii: "0") && byte <= UInt8(ascii: "9")
-    }
-
     private static func parseDigits(_ bytes: [UInt8], start: Int, count: Int) -> Int? {
         var value = 0
         for i in start..<(start + count) {
             let b = bytes[i]
-            guard isDigit(b) else { return nil }
+            guard (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(b) else { return nil }
             value = value * 10 + Int(b - UInt8(ascii: "0"))
         }
         return value
@@ -157,7 +158,6 @@ package enum DeviceTimestamp {
         }
     }
 
-    /// Howard Hinnant's civil-from-days inverse algorithm (exact Gregorian days since 1970-01-01).
     private static func daysSinceUnixEpoch(year: Int, month: Int, day: Int) -> Int64 {
         let y = Int64(year - (month <= 2 ? 1 : 0))
         let era = (y >= 0 ? y : y - 399) / 400
@@ -169,9 +169,7 @@ package enum DeviceTimestamp {
     }
 }
 
-// MARK: - Hex Encoding / Decoding
-
-package enum DeviceHex {
+package enum SyncHex {
     private static let table: [UInt8] = Array("0123456789abcdef".utf8)
 
     package static func encode(_ data: Data) -> String {
@@ -179,14 +177,14 @@ package enum DeviceHex {
         out.reserveCapacity(data.count * 2)
         for byte in data {
             out.append(table[Int(byte >> 4)])
-            out.append(table[Int(byte & 0x0F)])
+            out.append(table[Int(byte & 0x0f)])
         }
         return String(decoding: out, as: UTF8.self)
     }
 
     package static func decode(_ text: String) -> Data? {
         let bytes = Array(text.utf8)
-        guard bytes.count.isMultiple(of: 2) else { return nil }
+        guard bytes.count % 2 == 0 else { return nil }
         var out = Data(capacity: bytes.count / 2)
         var i = 0
         while i < bytes.count {
@@ -204,23 +202,21 @@ package enum DeviceHex {
         case UInt8(ascii: "0")...UInt8(ascii: "9"):
             return byte - UInt8(ascii: "0")
         case UInt8(ascii: "a")...UInt8(ascii: "f"):
-            return byte - UInt8(ascii: "a") + 10
+            return 10 + (byte - UInt8(ascii: "a"))
         case UInt8(ascii: "A")...UInt8(ascii: "F"):
-            return byte - UInt8(ascii: "A") + 10
+            return 10 + (byte - UInt8(ascii: "A"))
         default:
             return nil
         }
     }
 }
 
-// MARK: - Shared JSON Coding
-
-package enum DeviceJSONCodec {
+package enum SyncJSONCodec {
     package static func makeEncoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .custom { date, encoder in
             var container = encoder.singleValueContainer()
-            try container.encode(DeviceTimestamp.format(date))
+            try container.encode(SyncTimestamp.format(date))
         }
         return encoder
     }
@@ -230,7 +226,7 @@ package enum DeviceJSONCodec {
         decoder.dateDecodingStrategy = .custom { decoder in
             let container = try decoder.singleValueContainer()
             let raw = try container.decode(String.self)
-            guard let date = DeviceTimestamp.parse(raw) else {
+            guard let date = SyncTimestamp.parse(raw) else {
                 throw DecodingError.dataCorruptedError(
                     in: container,
                     debugDescription: "Invalid RFC 3339 timestamp: \(raw)"
@@ -244,7 +240,7 @@ package enum DeviceJSONCodec {
 
 // MARK: - Sync Request Models (`POST /v1/sync`)
 
-package struct DeviceSyncPerson: Codable, Equatable, Sendable {
+package struct SyncPerson: Codable, Equatable, Sendable {
     package let id: String
 
     package init(id: String) {
@@ -252,7 +248,7 @@ package struct DeviceSyncPerson: Codable, Equatable, Sendable {
     }
 }
 
-package struct DeviceHeldCopy: Codable, Equatable, Sendable {
+package struct HeldCopy: Codable, Equatable, Sendable {
     package let experience: String
     package let id: UInt64
     package let generation: UInt32
@@ -266,7 +262,39 @@ package struct DeviceHeldCopy: Codable, Equatable, Sendable {
     }
 }
 
-package enum DeviceNuxSaidKind: String, Codable, Equatable, Sendable {
+/// Held copies reported by a Nux host, optionally scoped to the install UUID and distinct ID(s)
+/// whose local sessions produced them.
+package struct HeldCopies: Equatable, Sendable {
+    package let installId: UUID?
+    package let distinctIds: [String]?
+    package let copies: [HeldCopy]
+
+    package init(
+        installId: UUID? = nil,
+        distinctIds: [String]? = nil,
+        copies: [HeldCopy]
+    ) {
+        self.installId = installId
+        self.distinctIds = distinctIds
+        self.copies = copies
+    }
+
+    package static func unscoped(_ copies: [HeldCopy]) -> HeldCopies {
+        HeldCopies(installId: nil, distinctIds: nil, copies: copies)
+    }
+
+    package func matches(installId activeInstallId: UUID, distinctId: String) -> Bool {
+        if let installId, installId != activeInstallId {
+            return false
+        }
+        if let distinctIds, !distinctIds.contains(distinctId) {
+            return false
+        }
+        return true
+    }
+}
+
+package enum SyncNuxSaidKind: String, Codable, Equatable, Sendable {
     case word
     case start
     case opened
@@ -274,14 +302,32 @@ package enum DeviceNuxSaidKind: String, Codable, Equatable, Sendable {
     case note
     case send
     case ending
+
+    package static let conversationMagic: [UInt8] = [0x4e, 0x55, 0x58, 0x43] // "NUXC"
+    package static let conversationSaidKindByte: UInt8 = 1
+    package static let conversationVersion: UInt16 = 5
+    package static let conversationHeaderLength: Int = 7
+
+    package var wireTag: UInt8 {
+        switch self {
+        case .word: return 1
+        // Tag 2 is reserved for `Told` in nux_conversation v5 (`encode_said`).
+        case .start: return 3
+        case .opened: return 4
+        case .saved: return 5
+        case .note: return 6
+        case .send: return 7
+        case .ending: return 8
+        }
+    }
 }
 
-package enum DeviceSyncItemPayload: Equatable, Sendable {
+package enum SyncItemPayload: Codable, Equatable, Sendable {
     case event(name: String, at: Date, properties: [String: AnyCodable], edgeSent: Bool)
     case set(set: [String: AnyCodable], setOnce: [String: AnyCodable])
     case identify(id: String)
     case reset(id: String)
-    case nux(kind: DeviceNuxSaidKind, experience: String?, plan: String?, said: Data)
+    case nux(kind: SyncNuxSaidKind, experience: String?, plan: String?, said: Data)
 
     package var kindName: String {
         switch self {
@@ -292,19 +338,27 @@ package enum DeviceSyncItemPayload: Equatable, Sendable {
         case .nux(let kind, _, _, _): return kind.rawValue
         }
     }
-}
 
-package struct DeviceSyncItem: Codable, Equatable, Sendable {
-    package let n: Int64
-    package let payload: DeviceSyncItemPayload
+    package var isIdentityMutation: Bool {
+        switch self {
+        case .identify, .reset: return true
+        default: return false
+        }
+    }
 
-    package init(n: Int64, payload: DeviceSyncItemPayload) {
-        self.n = n
-        self.payload = payload
+    package var isNuxReport: Bool {
+        if case .nux = self { return true }
+        return false
+    }
+
+    package var identityTarget: String? {
+        switch self {
+        case .identify(let id), .reset(let id): return id
+        default: return nil
+        }
     }
 
     private enum CodingKeys: String, CodingKey {
-        case n
         case kind
         case name
         case at
@@ -320,18 +374,18 @@ package struct DeviceSyncItem: Codable, Equatable, Sendable {
 
     package func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(n, forKey: .n)
-        switch payload {
+        try container.encode(kindName, forKey: .kind)
+        switch self {
         case .event(let name, let at, let properties, let edgeSent):
-            try container.encode("event", forKey: .kind)
             try container.encode(name, forKey: .name)
-            try container.encode(DeviceTimestamp.format(at), forKey: .at)
-            try container.encode(properties, forKey: .properties)
+            try container.encode(SyncTimestamp.format(at), forKey: .at)
+            if !properties.isEmpty {
+                try container.encode(properties, forKey: .properties)
+            }
             if edgeSent {
                 try container.encode(true, forKey: .edgeSent)
             }
         case .set(let set, let setOnce):
-            try container.encode("set", forKey: .kind)
             if !set.isEmpty {
                 try container.encode(set, forKey: .set)
             }
@@ -339,54 +393,47 @@ package struct DeviceSyncItem: Codable, Equatable, Sendable {
                 try container.encode(setOnce, forKey: .setOnce)
             }
         case .identify(let id):
-            try container.encode("identify", forKey: .kind)
             try container.encode(id, forKey: .id)
         case .reset(let id):
-            try container.encode("reset", forKey: .kind)
             try container.encode(id, forKey: .id)
-        case .nux(let kind, let experience, let plan, let said):
-            try container.encode(kind.rawValue, forKey: .kind)
+        case .nux(_, let experience, let plan, let said):
             if let experience {
                 try container.encode(experience, forKey: .experience)
             }
             if let plan {
                 try container.encode(plan, forKey: .plan)
             }
-            try container.encode(DeviceHex.encode(said), forKey: .said)
+            try container.encode(SyncHex.encode(said), forKey: .said)
         }
     }
 
     package init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        let n = try container.decode(Int64.self, forKey: .n)
         let kind = try container.decode(String.self, forKey: .kind)
-        let payload: DeviceSyncItemPayload
         switch kind {
         case "event":
             let name = try container.decode(String.self, forKey: .name)
             let rawAt = try container.decode(String.self, forKey: .at)
-            guard let at = DeviceTimestamp.parse(rawAt) else {
+            guard let at = SyncTimestamp.parse(rawAt) else {
                 throw DecodingError.dataCorruptedError(
                     forKey: .at,
                     in: container,
-                    debugDescription: "Invalid RFC 3339 timestamp for event item"
+                    debugDescription: "Invalid event timestamp: \(rawAt)"
                 )
             }
             let properties = try container.decodeIfPresent([String: AnyCodable].self, forKey: .properties) ?? [:]
             let edgeSent = try container.decodeIfPresent(Bool.self, forKey: .edgeSent) ?? false
-            payload = .event(name: name, at: at, properties: properties, edgeSent: edgeSent)
+            self = .event(name: name, at: at, properties: properties, edgeSent: edgeSent)
         case "set":
             let set = try container.decodeIfPresent([String: AnyCodable].self, forKey: .set) ?? [:]
             let setOnce = try container.decodeIfPresent([String: AnyCodable].self, forKey: .setOnce) ?? [:]
-            payload = .set(set: set, setOnce: setOnce)
+            self = .set(set: set, setOnce: setOnce)
         case "identify":
-            let id = try container.decode(String.self, forKey: .id)
-            payload = .identify(id: id)
+            self = .identify(id: try container.decode(String.self, forKey: .id))
         case "reset":
-            let id = try container.decode(String.self, forKey: .id)
-            payload = .reset(id: id)
+            self = .reset(id: try container.decode(String.self, forKey: .id))
         default:
-            guard let nuxKind = DeviceNuxSaidKind(rawValue: kind) else {
+            guard let nuxKind = SyncNuxSaidKind(rawValue: kind) else {
                 throw DecodingError.dataCorruptedError(
                     forKey: .kind,
                     in: container,
@@ -396,27 +443,51 @@ package struct DeviceSyncItem: Codable, Equatable, Sendable {
             let experience = try container.decodeIfPresent(String.self, forKey: .experience)
             let plan = try container.decodeIfPresent(String.self, forKey: .plan)
             let saidHex = try container.decode(String.self, forKey: .said)
-            guard let said = DeviceHex.decode(saidHex) else {
+            guard let said = SyncHex.decode(saidHex) else {
                 throw DecodingError.dataCorruptedError(
                     forKey: .said,
                     in: container,
-                    debugDescription: "Invalid hex in Nux said payload"
+                    debugDescription: "Invalid hex in sync nux item"
                 )
             }
-            payload = .nux(kind: nuxKind, experience: experience, plan: plan, said: said)
+            self = .nux(kind: nuxKind, experience: experience, plan: plan, said: said)
         }
-        self.n = n
-        self.payload = payload
     }
 }
 
-package struct DeviceSyncRequest: Codable, Equatable, Sendable {
+package struct SyncItem: Codable, Equatable, Sendable {
+    package let n: Int64
+    package let payload: SyncItemPayload
+
+    package init(n: Int64, payload: SyncItemPayload) {
+        self.n = n
+        self.payload = payload
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case n
+    }
+
+    package func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(n, forKey: .n)
+        try payload.encode(to: encoder)
+    }
+
+    package init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.n = try container.decode(Int64.self, forKey: .n)
+        self.payload = try SyncItemPayload(from: decoder)
+    }
+}
+
+package struct SyncRequest: Codable, Equatable, Sendable {
     package let key: String
     package let install: String
-    package let person: DeviceSyncPerson
-    package let items: [DeviceSyncItem]
+    package let person: SyncPerson
+    package let items: [SyncItem]
     package let open: Bool
-    package let have: [DeviceHeldCopy]?
+    package let have: [HeldCopy]?
     package let published: String?
     package let facts: Int64?
     package let revision: Int64?
@@ -425,33 +496,32 @@ package struct DeviceSyncRequest: Codable, Equatable, Sendable {
         key: String,
         install: UUID,
         personId: String,
-        items: [DeviceSyncItem],
+        items: [SyncItem] = [],
         open: Bool,
-        have: [DeviceHeldCopy] = [],
+        have: [HeldCopy]? = nil,
         published: String? = nil,
         facts: Int64? = nil,
         revision: Int64? = nil
     ) {
         self.key = key
         self.install = install.uuidString.lowercased()
-        self.person = DeviceSyncPerson(id: personId)
+        self.person = SyncPerson(id: personId)
         self.items = items
         self.open = open
-        self.have = have.isEmpty ? nil : have
+        self.have = have
         self.published = published
         self.facts = facts
         self.revision = revision
     }
 }
 
-// MARK: - Sync Response Models
+// MARK: - Sync Response Models (`POST /v1/sync`)
 
-package struct DeviceSyncRecord: Codable, Equatable, Sendable {
+package struct SyncRecord: Codable, Equatable, Sendable {
     package let experience: String
     package let id: UInt64
     package let generation: UInt32
     package let alive: Bool
-    /// Hex-encoded `nux_conversation::Copy`, present when the server offered a copy.
     package let copy: String?
 
     package init(experience: String, id: UInt64, generation: UInt32, alive: Bool, copy: String? = nil) {
@@ -463,11 +533,11 @@ package struct DeviceSyncRecord: Codable, Equatable, Sendable {
     }
 
     package var copyData: Data? {
-        copy.flatMap(DeviceHex.decode)
+        copy.flatMap(SyncHex.decode)
     }
 }
 
-package struct DevicePublishedFile: Codable, Equatable, Sendable {
+package struct SyncPublishedFile: Codable, Equatable, Sendable {
     package let key: String
     package let sha256: String
     package let sizeBytes: Int
@@ -479,7 +549,7 @@ package struct DevicePublishedFile: Codable, Equatable, Sendable {
     }
 }
 
-package struct DevicePublishedAsset: Codable, Equatable, Sendable {
+package struct SyncPublishedAsset: Codable, Equatable, Sendable {
     package let path: String
     package let kind: String
     package let key: String
@@ -487,14 +557,7 @@ package struct DevicePublishedAsset: Codable, Equatable, Sendable {
     package let sizeBytes: Int
     package let contentType: String
 
-    package init(
-        path: String,
-        kind: String,
-        key: String,
-        sha256: String,
-        sizeBytes: Int,
-        contentType: String
-    ) {
+    package init(path: String, kind: String, key: String, sha256: String, sizeBytes: Int, contentType: String) {
         self.path = path
         self.kind = kind
         self.key = key
@@ -504,16 +567,13 @@ package struct DevicePublishedAsset: Codable, Equatable, Sendable {
     }
 }
 
-/// Manifest inside `published.experiences[].manifest` (`nuxie.nux-publication.v1`).
-/// Supports both the minimal `nux build` manifest (`schema`, `plan`, `views`, `assets`)
-/// and manifests carrying optional publication identity fields.
-package struct DevicePublishedManifest: Codable, Equatable, Sendable {
+package struct SyncPublishedManifest: Codable, Equatable, Sendable {
     package static let supportedSchema = "nuxie.nux-publication.v1"
 
     package let schema: String
-    package let plan: DevicePublishedFile
-    package let views: DevicePublishedFile
-    package let assets: [DevicePublishedAsset]
+    package let plan: SyncPublishedFile
+    package let views: SyncPublishedFile
+    package let assets: [SyncPublishedAsset]
     package let experienceId: String?
     package let experienceVersionId: String?
     package let versionNumber: Int?
@@ -522,10 +582,10 @@ package struct DevicePublishedManifest: Codable, Equatable, Sendable {
     package let buildId: String?
 
     package init(
-        schema: String = DevicePublishedManifest.supportedSchema,
-        plan: DevicePublishedFile,
-        views: DevicePublishedFile,
-        assets: [DevicePublishedAsset] = [],
+        schema: String = SyncPublishedManifest.supportedSchema,
+        plan: SyncPublishedFile,
+        views: SyncPublishedFile,
+        assets: [SyncPublishedAsset] = [],
         experienceId: String? = nil,
         experienceVersionId: String? = nil,
         versionNumber: Int? = nil,
@@ -545,19 +605,6 @@ package struct DevicePublishedManifest: Codable, Equatable, Sendable {
         self.buildId = buildId
     }
 
-    private enum CodingKeys: String, CodingKey {
-        case schema
-        case plan
-        case views
-        case assets
-        case experienceId
-        case experienceVersionId
-        case versionNumber
-        case environment
-        case appPlatformId
-        case buildId
-    }
-
     package init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let schema = try container.decode(String.self, forKey: .schema)
@@ -569,9 +616,9 @@ package struct DevicePublishedManifest: Codable, Equatable, Sendable {
             )
         }
         self.schema = schema
-        self.plan = try container.decode(DevicePublishedFile.self, forKey: .plan)
-        self.views = try container.decode(DevicePublishedFile.self, forKey: .views)
-        self.assets = try container.decodeIfPresent([DevicePublishedAsset].self, forKey: .assets) ?? []
+        self.plan = try container.decode(SyncPublishedFile.self, forKey: .plan)
+        self.views = try container.decode(SyncPublishedFile.self, forKey: .views)
+        self.assets = try container.decodeIfPresent([SyncPublishedAsset].self, forKey: .assets) ?? []
         self.experienceId = try container.decodeIfPresent(String.self, forKey: .experienceId)
         self.experienceVersionId = try container.decodeIfPresent(String.self, forKey: .experienceVersionId)
         self.versionNumber = try container.decodeIfPresent(Int.self, forKey: .versionNumber)
@@ -581,58 +628,42 @@ package struct DevicePublishedManifest: Codable, Equatable, Sendable {
     }
 }
 
-/// One entry in `published.experiences`: `{ "experience": ..., "version": ..., "manifest": { ... } }`.
-package struct DevicePublishedExperience: Codable, Equatable, Sendable {
+package struct SyncPublishedExperience: Codable, Equatable, Sendable {
     package let experience: String
     package let version: String
-    package let manifest: DevicePublishedManifest
+    package let manifest: SyncPublishedManifest
 
-    package init(experience: String, version: String, manifest: DevicePublishedManifest) {
+    package init(experience: String, version: String, manifest: SyncPublishedManifest) {
         self.experience = experience
         self.version = version
         self.manifest = manifest
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case experience
-        case version
-        case manifest
     }
 
     package init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let experience = try container.decode(String.self, forKey: .experience)
         guard !experience.isEmpty else {
-            throw DecodingError.dataCorruptedError(
-                forKey: .experience,
-                in: container,
-                debugDescription: "Published experience id must not be empty"
-            )
+            throw DecodingError.dataCorruptedError(forKey: .experience, in: container, debugDescription: "Empty experience id")
         }
         let version = try container.decode(String.self, forKey: .version)
         guard !version.isEmpty else {
-            throw DecodingError.dataCorruptedError(
-                forKey: .version,
-                in: container,
-                debugDescription: "Published version id must not be empty"
-            )
+            throw DecodingError.dataCorruptedError(forKey: .version, in: container, debugDescription: "Empty version id")
         }
-        let manifest = try container.decode(DevicePublishedManifest.self, forKey: .manifest)
         self.experience = experience
         self.version = version
-        self.manifest = manifest
+        self.manifest = try container.decode(SyncPublishedManifest.self, forKey: .manifest)
     }
 }
 
-package struct DevicePublished: Codable, Equatable, Sendable {
+package struct SyncPublished: Codable, Equatable, Sendable {
     package let tag: String
-    package let experiences: [DevicePublishedExperience]
+    package let experiences: [SyncPublishedExperience]
     package let countedEvents: [String]
     package let assetBaseUrl: String?
 
     package init(
         tag: String,
-        experiences: [DevicePublishedExperience],
+        experiences: [SyncPublishedExperience] = [],
         countedEvents: [String] = [],
         assetBaseUrl: String? = nil
     ) {
@@ -650,10 +681,9 @@ package struct DevicePublished: Codable, Equatable, Sendable {
     }
 
     private struct LossyExperienceEntry: Decodable {
-        let result: Result<DevicePublishedExperience, Error>
-
+        let result: Result<SyncPublishedExperience, Error>
         init(from decoder: Decoder) {
-            result = Result { try DevicePublishedExperience(from: decoder) }
+            result = Result { try SyncPublishedExperience(from: decoder) }
         }
     }
 
@@ -666,7 +696,7 @@ package struct DevicePublished: Codable, Equatable, Sendable {
             case .success(let value):
                 return value
             case .failure(let error):
-                LogWarning("DevicePublished dropped unreadable experience at index \(index, privacy: .publicValue): \(error)")
+                LogWarning("SyncPublished dropped unreadable experience at index \(index, privacy: .publicValue): \(error)")
                 return nil
             }
         }
@@ -677,7 +707,7 @@ package struct DevicePublished: Codable, Equatable, Sendable {
     }
 }
 
-package struct DeviceFactProperty: Codable, Equatable, Sendable {
+package struct SyncFactProperty: Codable, Equatable, Sendable {
     package let value: AnyCodable
     package let changed: Date
 
@@ -687,15 +717,11 @@ package struct DeviceFactProperty: Codable, Equatable, Sendable {
     }
 }
 
-package struct DeviceFactAccess: Codable, Equatable, Sendable {
-    /// When access ends; `nil` means permanent/forever access.
+package struct SyncFactAccess: Codable, Equatable, Sendable {
     package let ends: Date?
     package let changed: Date
-    /// Metered feature balance (present for metered/creditSystem features, `nil` for boolean features).
     package let balance: Int64?
-    /// Whether an unlimited metered source grants this feature (`nil` for boolean features).
     package let unlimited: Bool?
-    /// Next moment time alone changes a metered balance (`nil` when none or boolean feature).
     package let stale: Date?
 
     package var isMetered: Bool {
@@ -717,7 +743,7 @@ package struct DeviceFactAccess: Codable, Equatable, Sendable {
     }
 }
 
-package struct DeviceFactAssignment: Codable, Equatable, Sendable {
+package struct SyncFactAssignment: Codable, Equatable, Sendable {
     package let variant: String
     package let isHoldout: Bool
     package let changed: Date
@@ -742,17 +768,17 @@ package struct DeviceFactAssignment: Codable, Equatable, Sendable {
     }
 }
 
-package struct DeviceFacts: Codable, Equatable, Sendable {
+package struct SyncFacts: Codable, Equatable, Sendable {
     package let revision: Int64
-    package let properties: [String: DeviceFactProperty]
-    package let access: [String: DeviceFactAccess]
-    package let assignments: [String: DeviceFactAssignment]
+    package let properties: [String: SyncFactProperty]
+    package let access: [String: SyncFactAccess]
+    package let assignments: [String: SyncFactAssignment]
 
     package init(
         revision: Int64,
-        properties: [String: DeviceFactProperty] = [:],
-        access: [String: DeviceFactAccess] = [:],
-        assignments: [String: DeviceFactAssignment] = [:]
+        properties: [String: SyncFactProperty] = [:],
+        access: [String: SyncFactAccess] = [:],
+        assignments: [String: SyncFactAssignment] = [:]
     ) {
         self.revision = revision
         self.properties = properties
@@ -760,26 +786,17 @@ package struct DeviceFacts: Codable, Equatable, Sendable {
         self.assignments = assignments
     }
 
-    private enum CodingKeys: String, CodingKey {
-        case revision
-        case properties
-        case access
-        case assignments
-    }
-
     package init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.revision = try container.decode(Int64.self, forKey: .revision)
-        self.properties = try container.decodeIfPresent([String: DeviceFactProperty].self, forKey: .properties) ?? [:]
-        self.access = try container.decodeIfPresent([String: DeviceFactAccess].self, forKey: .access) ?? [:]
-        self.assignments = try container.decodeIfPresent([String: DeviceFactAssignment].self, forKey: .assignments) ?? [:]
+        self.properties = try container.decodeIfPresent([String: SyncFactProperty].self, forKey: .properties) ?? [:]
+        self.access = try container.decodeIfPresent([String: SyncFactAccess].self, forKey: .access) ?? [:]
+        self.assignments = try container.decodeIfPresent([String: SyncFactAssignment].self, forKey: .assignments) ?? [:]
     }
 }
 
-package struct DevicePlanAnswer: Codable, Equatable, Sendable {
-    /// SHA-256 of the plan this answer was computed against.
+package struct SyncPlanAnswer: Codable, Equatable, Sendable {
     package let plan: String
-    /// Hex-encoded `nux_conversation::Answer` bytes for `nux_machine_answer`.
     package let answer: String
 
     package init(plan: String, answer: String) {
@@ -788,41 +805,25 @@ package struct DevicePlanAnswer: Codable, Equatable, Sendable {
     }
 
     package var answerData: Data? {
-        DeviceHex.decode(answer)
+        SyncHex.decode(answer)
     }
 }
 
-package struct DeviceSyncResponse: Codable, Equatable, Sendable {
+package struct SyncResponse: Codable, Equatable, Sendable {
     package let taken: Int64
     package let now: Date
     package let id: String
     package let heard: Date?
     package let revision: Int64
-    /// `nil` when omitted by the `still_open` shortcut (caller must preserve cached records).
-    package let records: [DeviceSyncRecord]?
-    /// Map of Experience ID to plan-qualified hex-encoded `nux_conversation::Answer`.
-    /// `nil` when omitted by the `still_open` shortcut (caller must preserve cached answers).
-    package let answers: [String: DevicePlanAnswer]?
-    /// Present only when the client's `published` tag differed.
-    package let published: DevicePublished?
-    /// Present only when the client's `facts` revision differed.
-    package let facts: DeviceFacts?
-    /// Sticky home origin returned when `NUXIE_DEVICE_HOME` is configured.
+    package let records: [SyncRecord]?
+    package let answers: [String: SyncPlanAnswer]?
+    package let published: SyncPublished?
+    package let facts: SyncFacts?
     package let home: String?
-    /// Public CDN base URL for published Nux blobs, present on every sync (including `still_open`) when configured.
     package let assetBaseUrl: String?
 
     private enum CodingKeys: String, CodingKey {
-        case taken
-        case now
-        case id
-        case heard
-        case revision
-        case records
-        case answers
-        case published
-        case facts
-        case home
+        case taken, now, id, heard, revision, records, answers, published, facts, home
         case assetBaseUrl = "asset_base_url"
     }
 
@@ -832,10 +833,10 @@ package struct DeviceSyncResponse: Codable, Equatable, Sendable {
         id: String,
         heard: Date?,
         revision: Int64,
-        records: [DeviceSyncRecord]? = nil,
-        answers: [String: DevicePlanAnswer]? = nil,
-        published: DevicePublished? = nil,
-        facts: DeviceFacts? = nil,
+        records: [SyncRecord]? = nil,
+        answers: [String: SyncPlanAnswer]? = nil,
+        published: SyncPublished? = nil,
+        facts: SyncFacts? = nil,
         home: String? = nil,
         assetBaseUrl: String? = nil
     ) {
@@ -853,14 +854,13 @@ package struct DeviceSyncResponse: Codable, Equatable, Sendable {
     }
 
     package var homeURL: URL? {
-        home.flatMap(DeviceEndpoints.validatedOrigin)
+        home.flatMap(SyncEndpoints.validatedOrigin)
     }
 
     package var assetBaseURL: URL? {
-        assetBaseUrl.flatMap(DeviceEndpoints.validatedOrigin)
+        assetBaseUrl.flatMap(SyncEndpoints.validatedOrigin)
     }
 
-    /// Returns decoded `Answer` bytes only when the server answer matches `planSha256`.
     package func answerData(for experience: String, planSha256: String) -> Data? {
         guard let entry = answers?[experience], entry.plan == planSha256 else {
             return nil
@@ -869,27 +869,27 @@ package struct DeviceSyncResponse: Codable, Equatable, Sendable {
     }
 }
 
-// MARK: - Purchase Models (`POST /v1/purchase`)
+// MARK: - Purchase, Spend, Call, Wait, Events, Published Models
 
-package enum DevicePurchaseReason: String, Codable, Equatable, Sendable {
+package enum SyncPurchaseReason: String, Codable, Equatable, Sendable {
     case purchase
     case restore
     case sync
 }
 
-package struct DevicePurchaseRequest: Codable, Equatable, Sendable {
+package struct SyncPurchaseRequest: Codable, Equatable, Sendable {
     package let key: String
     package let install: String
     package let type: String
     package let transactionJwt: String
-    package let reason: DevicePurchaseReason
+    package let reason: SyncPurchaseReason
     package let facts: Int64?
 
     package init(
         key: String,
         install: UUID,
         transactionJwt: String,
-        reason: DevicePurchaseReason,
+        reason: SyncPurchaseReason,
         facts: Int64? = nil
     ) {
         self.key = key
@@ -901,28 +901,23 @@ package struct DevicePurchaseRequest: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case key
-        case install
-        case type
+        case key, install, type
         case transactionJwt = "transaction_jwt"
-        case reason
-        case facts
+        case reason, facts
     }
 }
 
-package struct DevicePurchaseResponse: Codable, Equatable, Sendable {
+package struct SyncPurchaseResponse: Codable, Equatable, Sendable {
     package let now: Date
-    package let facts: DeviceFacts?
+    package let facts: SyncFacts?
 
-    package init(now: Date, facts: DeviceFacts? = nil) {
+    package init(now: Date, facts: SyncFacts? = nil) {
         self.now = now
         self.facts = facts
     }
 }
 
-// MARK: - Spend Models (`POST /v1/spend`)
-
-package struct DeviceSpendRequest: Codable, Equatable, Sendable {
+package struct SyncSpendRequest: Codable, Equatable, Sendable {
     package let key: String
     package let install: String
     package let feature: String
@@ -947,7 +942,7 @@ package struct DeviceSpendRequest: Codable, Equatable, Sendable {
     }
 }
 
-package struct DeviceSpendResponse: Codable, Equatable, Sendable {
+package struct SyncSpendResponse: Codable, Equatable, Sendable {
     package let now: Date
     package let operation: String
     package let feature: String
@@ -956,7 +951,7 @@ package struct DeviceSpendResponse: Codable, Equatable, Sendable {
     package let reason: String?
     package let balance: Int64
     package let unlimited: Bool
-    package let facts: DeviceFacts?
+    package let facts: SyncFacts?
 
     package init(
         now: Date,
@@ -967,7 +962,7 @@ package struct DeviceSpendResponse: Codable, Equatable, Sendable {
         reason: String? = nil,
         balance: Int64,
         unlimited: Bool,
-        facts: DeviceFacts? = nil
+        facts: SyncFacts? = nil
     ) {
         self.now = now
         self.operation = operation
@@ -981,9 +976,7 @@ package struct DeviceSpendResponse: Codable, Equatable, Sendable {
     }
 }
 
-// MARK: - Call Models (`POST /v1/call`)
-
-package struct DeviceCallId: Codable, Equatable, Sendable {
+package struct SyncCallId: Codable, Equatable, Sendable {
     package let record: UInt64
     package let generation: UInt32
     package let counter: UInt64
@@ -995,11 +988,11 @@ package struct DeviceCallId: Codable, Equatable, Sendable {
     }
 }
 
-package struct DeviceCallRequest: Codable, Equatable, Sendable {
+package struct SyncCallRequest: Codable, Equatable, Sendable {
     package let key: String
     package let install: String
     package let experience: String
-    package let call: DeviceCallId
+    package let call: SyncCallId
     package let send: String
     package let arguments: [String: AnyCodable]
 
@@ -1007,7 +1000,7 @@ package struct DeviceCallRequest: Codable, Equatable, Sendable {
         key: String,
         install: UUID,
         experience: String,
-        call: DeviceCallId,
+        call: SyncCallId,
         send: String,
         arguments: [String: AnyCodable] = [:]
     ) {
@@ -1020,11 +1013,9 @@ package struct DeviceCallRequest: Codable, Equatable, Sendable {
     }
 }
 
-package struct DeviceCallResponse: Equatable, Sendable {
+package struct SyncCallResponse: Equatable, Sendable {
     package let now: Date
-    /// Hex-encoded `nux_conversation::Asked`.
     package let asked: String
-    /// HTTP status code (`200` settled/offline or `202` still running).
     package let statusCode: Int
     package let retryAfter: TimeInterval?
 
@@ -1033,7 +1024,7 @@ package struct DeviceCallResponse: Equatable, Sendable {
     }
 
     package var askedData: Data? {
-        DeviceHex.decode(asked)
+        SyncHex.decode(asked)
     }
 
     package init(now: Date, asked: String, statusCode: Int, retryAfter: TimeInterval? = nil) {
@@ -1044,9 +1035,7 @@ package struct DeviceCallResponse: Equatable, Sendable {
     }
 }
 
-// MARK: - Wait Models (`GET /v1/wait`)
-
-package struct DeviceWaitResponse: Codable, Equatable, Sendable {
+package struct SyncWaitResponse: Codable, Equatable, Sendable {
     package let changed: Bool
 
     package init(changed: Bool) {
@@ -1054,9 +1043,7 @@ package struct DeviceWaitResponse: Codable, Equatable, Sendable {
     }
 }
 
-// MARK: - Edge Events Models (`POST /v1/events`)
-
-package struct DeviceEdgeEvent: Codable, Equatable, Sendable {
+package struct SyncEdgeEvent: Codable, Equatable, Sendable {
     package let id: String
     package let event: String
     package let distinctId: String
@@ -1084,29 +1071,26 @@ package struct DeviceEdgeEvent: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id
-        case event
+        case id, event
         case distinctId = "distinct_id"
-        case at
-        case properties
-        case value
+        case at, properties, value
         case entityId = "entity_id"
     }
 }
 
-package struct DeviceEventsBatchRequest: Codable, Equatable, Sendable {
+package struct SyncEventsBatchRequest: Codable, Equatable, Sendable {
     package let key: String
     package let install: String
-    package let events: [DeviceEdgeEvent]
+    package let events: [SyncEdgeEvent]
 
-    package init(key: String, install: UUID, events: [DeviceEdgeEvent]) {
+    package init(key: String, install: UUID, events: [SyncEdgeEvent]) {
         self.key = key
         self.install = install.uuidString.lowercased()
         self.events = events
     }
 }
 
-package struct DeviceEventsBatchResponse: Codable, Equatable, Sendable {
+package struct SyncEventsBatchResponse: Codable, Equatable, Sendable {
     package let accepted: Int
     package let now: Date
 
@@ -1116,9 +1100,160 @@ package struct DeviceEventsBatchResponse: Codable, Equatable, Sendable {
     }
 }
 
-// MARK: - Edge Published Result (`GET /v1/published`)
-
-package enum DevicePublishedFetchResult: Equatable, Sendable {
-    case modified(DevicePublished, etag: String?)
+package enum SyncPublishedFetchResult: Equatable, Sendable {
+    case modified(SyncPublished, etag: String?)
     case notModified(etag: String?)
+}
+
+// MARK: - Durable Store Snapshots
+
+package struct SyncInstallState: Equatable, Sendable {
+    package let installId: UUID
+    package let nextSequenceNumber: Int64
+    package let lastTaken: Int64
+    package let initialDistinctId: String
+    package let currentDistinctId: String
+    package let isTombstoned: Bool
+
+    package init(
+        installId: UUID,
+        nextSequenceNumber: Int64,
+        lastTaken: Int64,
+        initialDistinctId: String,
+        currentDistinctId: String,
+        isTombstoned: Bool
+    ) {
+        self.installId = installId
+        self.nextSequenceNumber = nextSequenceNumber
+        self.lastTaken = lastTaken
+        self.initialDistinctId = initialDistinctId
+        self.currentDistinctId = currentDistinctId
+        self.isTombstoned = isTombstoned
+    }
+}
+
+package struct EnqueuedNuxReport: Equatable, Sendable {
+    package let outboxSequence: Int64
+    package let didInsert: Bool
+    package let isPending: Bool
+
+    package init(outboxSequence: Int64, didInsert: Bool, isPending: Bool = true) {
+        self.outboxSequence = outboxSequence
+        self.didInsert = didInsert
+        self.isPending = isPending
+    }
+}
+
+package struct SyncStateSnapshot: Codable, Equatable, Sendable {
+    package var installId: UUID?
+    package var distinctId: String?
+    package var revision: Int64?
+    package var heard: Date?
+    package var lastServerNow: Date?
+    package var facts: SyncFacts?
+    package var published: SyncPublished?
+    package var records: [SyncRecord]
+    package var answers: [String: SyncPlanAnswer]
+    package var answersHave: [String: HeldCopy]
+    package var answersOmittedHave: Bool
+    package var answersPublishedTag: String?
+    package var answersWereOpen: Bool
+    /// In-memory monotonic sequence bumped whenever a live `POST /v1/sync` response populates
+    /// `answers` without omitting `have`. Always `0` on fresh disk hydration.
+    package var answersSyncSequence: UInt64
+    package var home: URL?
+    package var assetBaseUrl: URL?
+    package var isTombstoned: Bool
+    package var pendingRegionFactsReset: Bool
+    package var publishedETag: String?
+
+    package init(
+        installId: UUID? = nil,
+        distinctId: String? = nil,
+        revision: Int64? = nil,
+        heard: Date? = nil,
+        lastServerNow: Date? = nil,
+        facts: SyncFacts? = nil,
+        published: SyncPublished? = nil,
+        records: [SyncRecord] = [],
+        answers: [String: SyncPlanAnswer] = [:],
+        answersHave: [String: HeldCopy] = [:],
+        answersOmittedHave: Bool = false,
+        answersPublishedTag: String? = nil,
+        answersWereOpen: Bool = false,
+        answersSyncSequence: UInt64 = 0,
+        home: URL? = nil,
+        assetBaseUrl: URL? = nil,
+        isTombstoned: Bool = false,
+        pendingRegionFactsReset: Bool = false,
+        publishedETag: String? = nil
+    ) {
+        self.installId = installId
+        self.distinctId = distinctId
+        self.revision = revision
+        self.heard = heard
+        self.lastServerNow = lastServerNow
+        self.facts = facts
+        self.published = published
+        self.records = records
+        self.answers = answers
+        self.answersHave = answersHave
+        self.answersOmittedHave = answersOmittedHave
+        self.answersPublishedTag = answersPublishedTag
+        self.answersWereOpen = answersWereOpen
+        self.answersSyncSequence = answersSyncSequence
+        self.home = home
+        self.assetBaseUrl = assetBaseUrl
+        self.isTombstoned = isTombstoned
+        self.pendingRegionFactsReset = pendingRegionFactsReset
+        self.publishedETag = publishedETag
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case installId, distinctId, revision, heard, lastServerNow, facts, published
+        case records, answers, answersHave, answersOmittedHave, answersPublishedTag, answersWereOpen
+        case home, assetBaseUrl, isTombstoned, pendingRegionFactsReset, publishedETag
+    }
+
+    package init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.installId = try container.decodeIfPresent(UUID.self, forKey: .installId)
+        self.distinctId = try container.decodeIfPresent(String.self, forKey: .distinctId)
+        self.revision = try container.decodeIfPresent(Int64.self, forKey: .revision)
+        self.heard = try container.decodeIfPresent(Date.self, forKey: .heard)
+        self.lastServerNow = try container.decodeIfPresent(Date.self, forKey: .lastServerNow)
+        self.facts = try container.decodeIfPresent(SyncFacts.self, forKey: .facts)
+        self.published = try container.decodeIfPresent(SyncPublished.self, forKey: .published)
+        self.records = try container.decodeIfPresent([SyncRecord].self, forKey: .records) ?? []
+        self.answers = try container.decodeIfPresent([String: SyncPlanAnswer].self, forKey: .answers) ?? [:]
+        self.answersHave = try container.decodeIfPresent([String: HeldCopy].self, forKey: .answersHave) ?? [:]
+        self.answersOmittedHave = try container.decodeIfPresent(Bool.self, forKey: .answersOmittedHave) ?? false
+        self.answersPublishedTag = try container.decodeIfPresent(String.self, forKey: .answersPublishedTag)
+        self.answersWereOpen = try container.decodeIfPresent(Bool.self, forKey: .answersWereOpen) ?? false
+        self.answersSyncSequence = 0
+        self.home = try container.decodeIfPresent(URL.self, forKey: .home)
+        self.assetBaseUrl = try container.decodeIfPresent(URL.self, forKey: .assetBaseUrl)
+        self.isTombstoned = try container.decodeIfPresent(Bool.self, forKey: .isTombstoned) ?? false
+        self.pendingRegionFactsReset = try container.decodeIfPresent(Bool.self, forKey: .pendingRegionFactsReset) ?? false
+        self.publishedETag = try container.decodeIfPresent(String.self, forKey: .publishedETag)
+    }
+
+    package var requestFactsRevision: Int64? {
+        pendingRegionFactsReset ? nil : facts?.revision
+    }
+
+    package var publishedTag: String? {
+        published?.tag
+    }
+
+    package var countedEvents: Set<String> {
+        Set(published?.countedEvents ?? [])
+    }
+
+    package func answerData(for experience: String, planSha256: String) -> Data? {
+        guard let entry = answers[experience], entry.plan == planSha256 else {
+            return nil
+        }
+        return entry.answerData
+    }
 }

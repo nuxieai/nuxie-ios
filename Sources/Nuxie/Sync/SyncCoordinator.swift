@@ -1,0 +1,1758 @@
+import Foundation
+
+// MARK: - Coordinator Errors & Configuration
+
+package enum SyncCoordinatorError: LocalizedError, Equatable, Sendable {
+    case tombstoned
+    case installResetInFlight
+    case identityChangedInFlight
+
+    package var errorDescription: String? {
+        switch self {
+        case .tombstoned:
+            return "Sync install is tombstoned (410 Gone); call resetInstall(newDistinctId:) to resume"
+        case .installResetInFlight:
+            return "Sync operation aborted because the install was reset while in flight"
+        case .identityChangedInFlight:
+            return "Sync operation aborted because the active identity changed while in flight"
+        }
+    }
+}
+
+package struct SyncCoordinatorConfiguration: Equatable, Sendable {
+    package let heartbeatInterval: TimeInterval
+    package let initialRetryBackoff: TimeInterval
+    package let maxRetryBackoff: TimeInterval
+    package let maxSyncBatchSize: Int
+    package let maxEdgeBatchSize: Int
+    package let maxGapRetries: Int
+    package let maxRedirectRetries: Int
+    package let maxSyncBatchBytes: Int
+
+    package init(
+        heartbeatInterval: TimeInterval = 30,
+        initialRetryBackoff: TimeInterval = 1,
+        maxRetryBackoff: TimeInterval = 60,
+        maxSyncBatchSize: Int = 100,
+        maxEdgeBatchSize: Int = 500,
+        maxGapRetries: Int = 3,
+        maxRedirectRetries: Int = 2,
+        maxSyncBatchBytes: Int = 1_900_000
+    ) {
+        self.heartbeatInterval = heartbeatInterval
+        self.initialRetryBackoff = initialRetryBackoff
+        self.maxRetryBackoff = maxRetryBackoff
+        self.maxSyncBatchSize = maxSyncBatchSize
+        self.maxEdgeBatchSize = maxEdgeBatchSize
+        self.maxGapRetries = maxGapRetries
+        self.maxRedirectRetries = maxRedirectRetries
+        self.maxSyncBatchBytes = maxSyncBatchBytes
+    }
+}
+
+// MARK: - SyncCoordinator Actor
+
+/// Single-owner serialized sync engine for `apps/nuxie-device` and `apps/nuxie-device-edge`.
+///
+/// Design invariants:
+/// - **Serialized network/mutation lane**: `sync`, `flushEvents`, `submitPurchase`, `spend`,
+///   `call`, `fetchPublished`, and `resetInstall` execute one at a time via a FIFO serial lane
+///   so identity switches, stateful actions, edge drains, and resets never race on the wire.
+/// - **Single unified SQLite store (`SyncStore`)**: every sync response + outbox ack, `410 Gone`,
+///   and `resetInstall` commits atomically in one transaction.
+/// - **Identity-boundary batching**: each `/v1/sync` batch targets one person, keeping `open`/`have`
+///   evaluation straightforward.
+/// - **Foreground presence**: `GET /v1/wait` runs outside the mutation lane so long-polling never
+///   blocks purchases, spends, calls, or explicit syncs; wakes trigger a serialized open sync.
+package actor SyncCoordinator {
+    package typealias HaveProvider = @Sendable () async -> [HeldCopy]
+    package typealias ScopedHaveProvider = @Sendable () async -> HeldCopies
+
+    private let api: any NuxieSyncApiProtocol
+    private let store: SyncStore
+    private let config: SyncCoordinatorConfiguration
+
+    /// Default environment for `NuxPublication` manifests that omit `environment`.
+    package nonisolated var defaultPublicationEnvironment: String {
+        api.apiKey.hasPrefix("pk_test_") ? "test" : "live"
+    }
+
+    /// Session-scoped sticky flag set once `POST /v1/events` returns `404` and all pending
+    /// edge events have been promoted into `/v1/sync`.
+    private(set) package var eventsEndpointUnsupported: Bool = false
+
+    // Monotonic versions & lifecycle fences
+    private var installGeneration: UInt64 = 0
+    private var outboxVersion: UInt64 = 0
+    private var activeResetCount: Int = 0
+    private var locallyTombstoned: Bool = false
+    private var pendingTombstoneInstallId: UUID?
+
+    // Held-copy provider owned by the Nux host
+    private var defaultScopedHaveProvider: ScopedHaveProvider?
+    private var defaultHaveProviderOwner: UUID?
+
+    // Serial FIFO lane state
+    private var laneBusy: Bool = false
+    private var laneWaiters: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
+    private var activeLaneCancel: (@Sendable () -> Void)?
+
+    // Single-flight sync coalescing
+    private var inFlightSyncTask: Task<SyncRunResult, Error>?
+    private var inFlightSyncVersion: UInt64 = 0
+    private var inFlightSyncOpen: Bool = false
+    private var inFlightSyncForceFull: Bool = false
+    private var inFlightSyncExplicitHave: Bool = false
+    private var inFlightSyncForegroundGeneration: UInt64?
+
+    // Foreground loops
+    private var isForeground: Bool = false
+    private var foregroundGeneration: UInt64 = 0
+    private var waitTask: Task<Void, Never>?
+    private var heartbeatTask: Task<Void, Never>?
+    private var syncRetryNotBefore: Date?
+
+    // Subscribers
+    private var subscribers: [UUID: AsyncStream<SyncStateSnapshot>.Continuation] = [:]
+
+    package init(
+        api: any NuxieSyncApiProtocol,
+        store: SyncStore,
+        configuration: SyncCoordinatorConfiguration = SyncCoordinatorConfiguration(),
+        haveProvider: HaveProvider? = nil
+    ) {
+        self.api = api
+        self.store = store
+        self.config = configuration
+        if let haveProvider {
+            self.defaultScopedHaveProvider = { @Sendable in
+                HeldCopies.unscoped(await haveProvider())
+            }
+        }
+    }
+
+    deinit {
+        waitTask?.cancel()
+        heartbeatTask?.cancel()
+        activeLaneCancel?()
+        for continuation in subscribers.values {
+            continuation.finish()
+        }
+    }
+
+    // MARK: - State & Observation
+
+    package func currentState() async -> SyncStateSnapshot {
+        if locallyTombstoned {
+            await reconcilePendingTombstoneIfNeeded()
+            let installId: UUID
+            if let pending = pendingTombstoneInstallId {
+                installId = pending
+            } else {
+                installId = await store.installState().installId
+            }
+            return SyncStateSnapshot(installId: installId, isTombstoned: true)
+        }
+        return await store.snapshot()
+    }
+
+    package func installState() async -> SyncInstallState {
+        let state = await store.installState()
+        if locallyTombstoned && !state.isTombstoned {
+            await reconcilePendingTombstoneIfNeeded()
+            return SyncInstallState(
+                installId: pendingTombstoneInstallId ?? state.installId,
+                nextSequenceNumber: state.nextSequenceNumber,
+                lastTaken: state.lastTaken,
+                initialDistinctId: state.initialDistinctId,
+                currentDistinctId: state.currentDistinctId,
+                isTombstoned: true
+            )
+        }
+        return state
+    }
+
+    package func setHaveProvider(_ provider: HaveProvider?, owner: UUID? = nil) {
+        if let provider {
+            setScopedHaveProvider({ @Sendable in
+                HeldCopies.unscoped(await provider())
+            }, owner: owner)
+        } else {
+            setScopedHaveProvider(nil, owner: owner)
+        }
+    }
+
+    package func setScopedHaveProvider(_ provider: ScopedHaveProvider?, owner: UUID? = nil) {
+        if provider == nil,
+           let owner,
+           let currentOwner = defaultHaveProviderOwner,
+           currentOwner != owner
+        {
+            return
+        }
+        defaultScopedHaveProvider = provider
+        defaultHaveProviderOwner = provider == nil ? nil : owner
+    }
+
+    package func stateUpdates(replayCurrent: Bool = true) async -> AsyncStream<SyncStateSnapshot> {
+        let id = UUID()
+        let initial = replayCurrent ? await currentState() : nil
+        return AsyncStream { continuation in
+            self.subscribers[id] = continuation
+            if let initial {
+                continuation.yield(initial)
+            }
+            continuation.onTermination = { [weak self] _ in
+                Task { await self?.removeSubscriber(id) }
+            }
+        }
+    }
+
+    private func removeSubscriber(_ id: UUID) {
+        subscribers.removeValue(forKey: id)
+    }
+
+    private func publish(_ snapshot: SyncStateSnapshot) {
+        for continuation in subscribers.values {
+            continuation.yield(snapshot)
+        }
+    }
+
+    // MARK: - Enqueueing (Events, Properties, Identity, Nux Reports)
+
+    @discardableResult
+    package func trackEvent(
+        id: String = UUID.v7().uuidString.lowercased(),
+        name: String,
+        at: Date = Date(),
+        properties: [String: AnyCodable] = [:],
+        value: Double? = nil,
+        entityId: String? = nil
+    ) async throws -> Int64 {
+        try await ensureOperationAllowed()
+        let seq = try await mapStoreError {
+            try await store.enqueueTrackedEvent(
+                id: id,
+                name: name,
+                at: at,
+                properties: properties,
+                value: value,
+                entityId: entityId,
+                singleLaneFallback: eventsEndpointUnsupported,
+                maxBytes: config.maxSyncBatchBytes
+            )
+        }
+        outboxVersion &+= 1
+        return seq
+    }
+
+    @discardableResult
+    package func setProperties(
+        set: [String: AnyCodable] = [:],
+        setOnce: [String: AnyCodable] = [:]
+    ) async throws -> Int64 {
+        try await ensureOperationAllowed()
+        let seq = try await mapStoreError {
+            try await store.enqueueSyncItem(
+                .set(set: set, setOnce: setOnce),
+                maxBytes: config.maxSyncBatchBytes
+            )
+        }
+        outboxVersion &+= 1
+        return seq
+    }
+
+    @discardableResult
+    package func identify(distinctId: String) async throws -> Int64 {
+        try await ensureOperationAllowed()
+        let seq = try await mapStoreError {
+            try await store.enqueueSyncItem(
+                .identify(id: distinctId),
+                maxBytes: config.maxSyncBatchBytes
+            )
+        }
+        outboxVersion &+= 1
+        return seq
+    }
+
+    @discardableResult
+    package func resetIdentity(newAnonymousId: String) async throws -> Int64 {
+        try await ensureOperationAllowed()
+        let seq = try await mapStoreError {
+            try await store.enqueueSyncItem(
+                .reset(id: newAnonymousId),
+                maxBytes: config.maxSyncBatchBytes
+            )
+        }
+        outboxVersion &+= 1
+        return seq
+    }
+
+    @discardableResult
+    package func enqueueNuxReport(
+        sessionId: String,
+        experience: String,
+        plan: String,
+        reportNumber: UInt64,
+        kind: SyncNuxSaidKind,
+        saidExperience: String?,
+        saidPlan: String?,
+        said: Data,
+        ifInstallId expectedInstallId: UUID,
+        ifDistinctIds expectedDistinctIds: [String]
+    ) async throws -> EnqueuedNuxReport {
+        try await ensureOperationAllowed()
+        let result = try await mapStoreError {
+            try await store.enqueueNuxReport(
+                sessionId: sessionId,
+                experience: experience,
+                plan: plan,
+                reportNumber: reportNumber,
+                kind: kind,
+                saidExperience: saidExperience,
+                saidPlan: saidPlan,
+                said: said,
+                ifInstallId: expectedInstallId,
+                ifDistinctIds: expectedDistinctIds,
+                maxBytes: config.maxSyncBatchBytes
+            )
+        }
+        if result.didInsert {
+            outboxVersion &+= 1
+        }
+        return result
+    }
+
+    package func areNuxReportsTaken(
+        sessionId: String,
+        experience: String,
+        plan: String,
+        through maxReportNumber: UInt64,
+        expectAnySyncItem: Bool,
+        ifInstallId expectedInstallId: UUID
+    ) async throws -> Bool {
+        try await store.areNuxReportsTaken(
+            sessionId: sessionId,
+            experience: experience,
+            plan: plan,
+            through: maxReportNumber,
+            expectAnySyncItem: expectAnySyncItem,
+            ifInstallId: expectedInstallId
+        )
+    }
+
+    package func pruneNuxReportDedup(
+        sessionId: String,
+        experience: String,
+        plan: String,
+        through maxReportNumber: UInt64,
+        ifInstallId expectedInstallId: UUID
+    ) async throws {
+        try await store.pruneNuxReportDedup(
+            sessionId: sessionId,
+            experience: experience,
+            plan: plan,
+            through: maxReportNumber,
+            ifInstallId: expectedInstallId
+        )
+    }
+
+    // MARK: - Sync (`POST /v1/sync`)
+
+    @discardableResult
+    package func sync(
+        open: Bool? = nil,
+        haveProvider: HaveProvider? = nil,
+        forceFullSync: Bool = false
+    ) async throws -> SyncStateSnapshot {
+        try await syncInternal(
+            open: open,
+            haveProvider: haveProvider,
+            forceFullSync: forceFullSync
+        ).snapshot
+    }
+
+    private func syncInternal(
+        open: Bool? = nil,
+        haveProvider: HaveProvider? = nil,
+        forceFullSync: Bool = false
+    ) async throws -> SyncRunResult {
+        try await ensureOperationAllowed()
+        let effectiveOpen = open ?? isForeground
+        let requestedVersion = outboxVersion
+        let entryGeneration = installGeneration
+        let entryForegroundGen: UInt64? = effectiveOpen ? foregroundGeneration : nil
+
+        // Single-flight coalescing when an equivalent, non-cancelled sync from the same
+        // foreground session is already running.
+        if !forceFullSync,
+           haveProvider == nil,
+           let existing = inFlightSyncTask,
+           !existing.isCancelled,
+           !inFlightSyncForceFull,
+           !inFlightSyncExplicitHave,
+           inFlightSyncVersion >= requestedVersion,
+           (!effectiveOpen || (inFlightSyncOpen && inFlightSyncForegroundGeneration == foregroundGeneration))
+        {
+            return try await existing.value
+        }
+
+        let explicitProvider: ScopedHaveProvider? = haveProvider.map { provider in
+            { @Sendable in HeldCopies.unscoped(await provider()) }
+        }
+
+        return try await runSerialized(entryGeneration: entryGeneration) { coordinator in
+            try await coordinator.ensureOperationAllowed()
+            if let expectedFg = entryForegroundGen, expectedFg != coordinator.foregroundGeneration {
+                throw CancellationError()
+            }
+            let versionAtStart = coordinator.outboxVersion
+            let task = Task {
+                try await coordinator.runSyncLocked(
+                    open: effectiveOpen,
+                    explicitHaveProvider: explicitProvider,
+                    forceFullSync: forceFullSync,
+                    emptyBootstrapOnly: false,
+                    generation: entryGeneration,
+                    expectedForegroundGeneration: entryForegroundGen
+                )
+            }
+            coordinator.inFlightSyncTask = task
+            coordinator.inFlightSyncVersion = versionAtStart
+            coordinator.inFlightSyncOpen = effectiveOpen
+            coordinator.inFlightSyncForceFull = forceFullSync
+            coordinator.inFlightSyncExplicitHave = (explicitProvider != nil)
+            coordinator.inFlightSyncForegroundGeneration = entryForegroundGen
+            defer {
+                coordinator.inFlightSyncTask = nil
+                coordinator.inFlightSyncForceFull = false
+                coordinator.inFlightSyncExplicitHave = false
+                coordinator.inFlightSyncForegroundGeneration = nil
+            }
+            return try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                task.cancel()
+            }
+        }
+    }
+
+    private struct SyncRunResult: Sendable {
+        let snapshot: SyncStateSnapshot
+        let wasDeferred: Bool
+        let acknowledgedEventCount: Int
+    }
+
+    private func runSyncLocked(
+        open: Bool,
+        explicitHaveProvider: ScopedHaveProvider?,
+        forceFullSync: Bool,
+        emptyBootstrapOnly: Bool,
+        generation: UInt64,
+        expectedForegroundGeneration: UInt64? = nil
+    ) async throws -> SyncRunResult {
+        var gapRetries = 0
+        var redirectRetries = 0
+        var batchLimit = max(1, config.maxSyncBatchSize)
+        var attemptedBootstrapPublished = false
+        var skippedEdgeDrainForOutage = false
+        var omitHaveOnce = false
+        var omitHaveNeedsOpenFollowUp = false
+        var totalAcknowledgedEvents = 0
+
+        while true {
+            try Task.checkCancellation()
+            try checkGeneration(generation)
+            if let expectedFg = expectedForegroundGeneration, expectedFg != foregroundGeneration {
+                throw CancellationError()
+            }
+            if locallyTombstoned {
+                await reconcilePendingTombstoneIfNeeded()
+                throw SyncCoordinatorError.tombstoned
+            }
+            let install = await store.installState()
+            guard !install.isTombstoned else {
+                throw SyncCoordinatorError.tombstoned
+            }
+
+            // Reconcile any unclassified edge events if `published` is already cached.
+            _ = try await store.reconcileEdgeEventsWithPublished()
+
+            // 1. If unclassified edge events exist before the first `published` has arrived,
+            //    run one empty sync first so newly classified counted events keep capture order.
+            let stateBefore = await store.snapshot()
+            let hasUnclassified: Bool
+            if !emptyBootstrapOnly && !attemptedBootstrapPublished && stateBefore.published == nil {
+                hasUnclassified = try await store.hasUnclassifiedEdgeEvents()
+            } else {
+                hasUnclassified = false
+            }
+            let isBootstrapEmptySync = hasUnclassified
+
+            // 2. Peek next batch (without assigning wire_n) to handle pre-sync edge drain,
+            //    then collect held copies and atomically prepare/defer/recheck inside SyncStore.
+            if !emptyBootstrapOnly && !isBootstrapEmptySync {
+                let storeSingleLane = await store.isSingleLaneFallbackActive()
+                let singleLaneActive = eventsEndpointUnsupported || storeSingleLane
+                let requireEdgeDrain = !singleLaneActive && !skippedEdgeDrainForOutage
+                let peek = try await store.peekNextSyncBatch(
+                    limit: batchLimit,
+                    requireEmptyEdgeBeforeDrainSensitive: requireEdgeDrain
+                )
+                if peek.needsPreSyncEdgeDrain {
+                    if try await attemptPreSyncEdgeDrainLocked(generation: generation) == false {
+                        skippedEdgeDrainForOutage = true
+                    }
+                    continue
+                }
+
+                // Collect held copies BEFORE assigning wire_n so an out-of-scope foreground Nux
+                // report or newly arrived drain-sensitive item can be checked atomically inside
+                // `prepareSyncBatch`. Collection is cancellation-aware so `resetInstall` and
+                // `stopForeground` never stall behind a blocked host callback.
+                let activeProvider = explicitHaveProvider ?? defaultScopedHaveProvider
+                let scopedHave: HeldCopies
+                if omitHaveOnce {
+                    scopedHave = .unscoped([])
+                } else if let activeProvider {
+                    scopedHave = try await Self.collectHeldCopiesCancellably(activeProvider)
+                } else {
+                    scopedHave = .unscoped([])
+                }
+                try Task.checkCancellation()
+                try checkGeneration(generation)
+                if let expectedFg = expectedForegroundGeneration, expectedFg != foregroundGeneration {
+                    throw CancellationError()
+                }
+
+                let prepareResult = try await store.prepareSyncBatch(
+                    limit: batchLimit,
+                    maxBytes: config.maxSyncBatchBytes,
+                    scopedHave: omitHaveOnce ? nil : scopedHave,
+                    deferForegroundNuxIfOutOfScope: open && !omitHaveOnce,
+                    requireEmptyEdgeBeforeDrainSensitive: requireEdgeDrain
+                )
+                let batch: PreparedSyncBatch
+                switch prepareResult {
+                case .ready(let prepared):
+                    batch = prepared
+                case .needsPreSyncEdgeDrain:
+                    if try await attemptPreSyncEdgeDrainLocked(generation: generation) == false {
+                        skippedEdgeDrainForOutage = true
+                    }
+                    continue
+                case .deferredOutOfScopeNux:
+                    if forceFullSync {
+                        throw NuxieSyncApiError.transportError(
+                            "Foreground Nux report deferred while held-copy provider is out of scope"
+                        )
+                    }
+                    return SyncRunResult(
+                        snapshot: await store.snapshot(),
+                        wasDeferred: true,
+                        acknowledgedEventCount: totalAcknowledgedEvents
+                    )
+                }
+
+                let outcome = try await executeSyncWireRound(
+                    batch: batch,
+                    open: open,
+                    scopedHave: scopedHave,
+                    hasHaveProvider: activeProvider != nil,
+                    omitHave: omitHaveOnce,
+                    forceFullSync: forceFullSync,
+                    isEmptyBootstrapOnly: false,
+                    isBootstrapEmptySync: false,
+                    generation: generation,
+                    gapRetries: &gapRetries,
+                    redirectRetries: &redirectRetries,
+                    batchLimit: &batchLimit,
+                    omitHaveOnce: &omitHaveOnce,
+                    omitHaveNeedsOpenFollowUp: &omitHaveNeedsOpenFollowUp,
+                    totalAcknowledgedEvents: &totalAcknowledgedEvents
+                )
+                switch outcome {
+                case .done(let snapshot):
+                    return SyncRunResult(
+                        snapshot: snapshot,
+                        wasDeferred: false,
+                        acknowledgedEventCount: totalAcknowledgedEvents
+                    )
+                case .continueLoop:
+                    continue
+                }
+            } else {
+                // Empty sync (either initial publication bootstrap or sync-first empty bootstrap).
+                if isBootstrapEmptySync {
+                    attemptedBootstrapPublished = true
+                }
+                let activeProvider = emptyBootstrapOnly ? nil : (explicitHaveProvider ?? defaultScopedHaveProvider)
+                let scopedHave: HeldCopies
+                if emptyBootstrapOnly || omitHaveOnce {
+                    scopedHave = .unscoped([])
+                } else if let activeProvider {
+                    scopedHave = try await Self.collectHeldCopiesCancellably(activeProvider)
+                } else {
+                    scopedHave = .unscoped([])
+                }
+                try Task.checkCancellation()
+                try checkGeneration(generation)
+                if let expectedFg = expectedForegroundGeneration, expectedFg != foregroundGeneration {
+                    throw CancellationError()
+                }
+
+                let targetDistinctId = stateBefore.distinctId ?? install.initialDistinctId
+                let syntheticBatch = PreparedSyncBatch(
+                    install: install,
+                    state: stateBefore,
+                    items: [],
+                    targetDistinctId: targetDistinctId,
+                    containsIdentityChange: false,
+                    containsNux: false,
+                    hasIdentityChangeAfterBatch: false
+                )
+                let outcome = try await executeSyncWireRound(
+                    batch: syntheticBatch,
+                    open: emptyBootstrapOnly ? false : open,
+                    scopedHave: scopedHave,
+                    hasHaveProvider: activeProvider != nil,
+                    omitHave: emptyBootstrapOnly || omitHaveOnce,
+                    forceFullSync: forceFullSync && !emptyBootstrapOnly && !isBootstrapEmptySync,
+                    isEmptyBootstrapOnly: emptyBootstrapOnly,
+                    isBootstrapEmptySync: isBootstrapEmptySync,
+                    generation: generation,
+                    gapRetries: &gapRetries,
+                    redirectRetries: &redirectRetries,
+                    batchLimit: &batchLimit,
+                    omitHaveOnce: &omitHaveOnce,
+                    omitHaveNeedsOpenFollowUp: &omitHaveNeedsOpenFollowUp,
+                    totalAcknowledgedEvents: &totalAcknowledgedEvents
+                )
+                switch outcome {
+                case .done(let snapshot):
+                    return SyncRunResult(
+                        snapshot: snapshot,
+                        wasDeferred: false,
+                        acknowledgedEventCount: totalAcknowledgedEvents
+                    )
+                case .continueLoop:
+                    continue
+                }
+            }
+        }
+    }
+
+    private enum WireRoundOutcome {
+        case done(SyncStateSnapshot)
+        case continueLoop
+    }
+
+    private func executeSyncWireRound(
+        batch: PreparedSyncBatch,
+        open: Bool,
+        scopedHave: HeldCopies,
+        hasHaveProvider: Bool,
+        omitHave: Bool,
+        forceFullSync: Bool,
+        isEmptyBootstrapOnly: Bool,
+        isBootstrapEmptySync: Bool,
+        generation: UInt64,
+        gapRetries: inout Int,
+        redirectRetries: inout Int,
+        batchLimit: inout Int,
+        omitHaveOnce: inout Bool,
+        omitHaveNeedsOpenFollowUp: inout Bool,
+        totalAcknowledgedEvents: inout Int
+    ) async throws -> WireRoundOutcome {
+        let dedupHave = Self.deduplicateHeldCopies(scopedHave.copies)
+        let haveInScope = !omitHave && scopedHave.matches(
+            installId: batch.install.installId,
+            distinctId: batch.targetDistinctId
+        )
+        let wireHave = haveInScope ? dedupHave : []
+        let wireOmittedHave = !haveInScope
+        let effectiveOpen = open && haveInScope
+
+        var haveMap: [String: HeldCopy] = [:]
+        for copy in wireHave { haveMap[copy.experience] = copy }
+        let nuxActive = hasHaveProvider || !wireHave.isEmpty
+        let needsAnswersRefresh = !wireOmittedHave && (
+            batch.state.answersOmittedHave
+                || haveMap != batch.state.answersHave
+                || (nuxActive && batch.state.answersSyncSequence == 0)
+                || ((nuxActive || effectiveOpen) && batch.state.publishedTag != nil && batch.state.answersPublishedTag != batch.state.publishedTag)
+                || (effectiveOpen && !batch.state.answersWereOpen)
+        )
+
+        let request = SyncRequest(
+            key: api.apiKey,
+            install: batch.install.installId,
+            personId: batch.install.initialDistinctId,
+            items: batch.items,
+            open: effectiveOpen,
+            have: wireHave,
+            published: batch.state.publishedTag,
+            facts: batch.containsIdentityChange ? nil : batch.state.requestFactsRevision,
+            revision: (forceFullSync || needsAnswersRefresh || batch.containsIdentityChange) ? nil : batch.state.revision
+        )
+
+        do {
+            let response = try await api.sync(request, baseURL: batch.state.home)
+            try checkGeneration(generation)
+            syncRetryNotBefore = nil
+
+            let (updated, ackedEvents) = try await store.applySyncResponseAndAcknowledge(
+                response,
+                installId: batch.install.installId,
+                sentHave: wireHave,
+                omittedHave: wireOmittedHave,
+                sentPublishedTag: request.published,
+                wasOpen: effectiveOpen
+            )
+            totalAcknowledgedEvents += ackedEvents
+            let reconciled = try await store.reconcileEdgeEventsWithPublished()
+            publish(updated)
+
+            if isEmptyBootstrapOnly {
+                return .done(updated)
+            }
+
+            // Reset one-shot 413 `omitHave` flag now that this round succeeded.
+            let shouldFollowUpOpen = omitHaveNeedsOpenFollowUp && open
+            omitHaveOnce = false
+            omitHaveNeedsOpenFollowUp = false
+
+            let remaining = try await store.pendingSyncItemCount()
+            let madeProgress = batch.items.last.map { response.taken >= $0.n } ?? false
+            if remaining > 0 && (madeProgress || isBootstrapEmptySync || reconciled > 0) {
+                gapRetries = 0
+                return .continueLoop
+            }
+            if shouldFollowUpOpen && remaining == 0 {
+                gapRetries = 0
+                return .continueLoop
+            }
+            return .done(updated)
+        } catch let error as NuxieSyncApiError {
+            try checkGeneration(generation)
+            recordRetryAfter(from: error)
+            switch error {
+            case .syncGap(let taken, _):
+                let isContiguous = try await store.acknowledgeGap(
+                    through: taken,
+                    installId: batch.install.installId
+                )
+                if isContiguous && gapRetries < config.maxGapRetries {
+                    gapRetries += 1
+                    return .continueLoop
+                }
+                throw error
+
+            case .payloadTooLarge:
+                if batch.items.count > 1 {
+                    batchLimit = max(1, batch.items.count / 2)
+                    return .continueLoop
+                }
+                if !wireHave.isEmpty && (!effectiveOpen || (!batch.items.isEmpty && !batch.containsNux)) {
+                    omitHaveOnce = true
+                    omitHaveNeedsOpenFollowUp = effectiveOpen
+                    return .continueLoop
+                }
+                throw error
+
+            case .moved(_, let home, _):
+                let (updated, changed) = try await store.setHome(home, installId: batch.install.installId)
+                if changed {
+                    publish(updated)
+                }
+                if redirectRetries < config.maxRedirectRetries {
+                    redirectRetries += 1
+                    return .continueLoop
+                }
+                throw error
+
+            case .gone:
+                await handleGoneLocked(installId: batch.install.installId)
+                throw error
+
+            default:
+                throw error
+            }
+        }
+    }
+
+    // MARK: - Dual-Lane Edge Events (`POST /v1/events` + `404` Fallback)
+
+    @discardableResult
+    package func flushEvents() async throws -> Int {
+        try await ensureOperationAllowed()
+        let generation = installGeneration
+        return try await runSerialized(entryGeneration: generation) { coordinator in
+            try await coordinator.ensureOperationAllowed()
+            let outcome = try await coordinator.drainEdgeEventsLocked(generation: generation)
+            var syncedEvents = 0
+            if outcome.needsSync {
+                do {
+                    let syncResult = try await coordinator.runSyncLocked(
+                        open: coordinator.isForeground,
+                        explicitHaveProvider: nil,
+                        forceFullSync: false,
+                        emptyBootstrapOnly: false,
+                        generation: generation
+                    )
+                    syncedEvents = syncResult.acknowledgedEventCount
+                } catch {
+                    let isFatal: Bool
+                    if error is CancellationError {
+                        isFatal = true
+                    } else if let coordErr = error as? SyncCoordinatorError,
+                              coordErr == .tombstoned || coordErr == .installResetInFlight
+                    {
+                        isFatal = true
+                    } else if let apiErr = error as? NuxieSyncApiError, case .gone = apiErr {
+                        isFatal = true
+                    } else {
+                        isFatal = false
+                    }
+                    if outcome.accepted > 0 && !isFatal {
+                        LogDebug("Edge flush accepted \(outcome.accepted) event(s); follow-up /v1/sync deferred after transient error: \(error)")
+                        return outcome.accepted
+                    }
+                    throw error
+                }
+            }
+            return outcome.accepted + syncedEvents
+        }
+    }
+
+    private struct EdgeDrainOutcome {
+        let accepted: Int
+        let needsSync: Bool
+    }
+
+    private func drainEdgeEventsLocked(generation: UInt64) async throws -> EdgeDrainOutcome {
+        try checkGeneration(generation)
+        if locallyTombstoned {
+            await reconcilePendingTombstoneIfNeeded()
+            throw SyncCoordinatorError.tombstoned
+        }
+        let install = await store.installState()
+        guard !install.isTombstoned else {
+            throw SyncCoordinatorError.tombstoned
+        }
+
+        let storeSingleLane = await store.isSingleLaneFallbackActive()
+        if eventsEndpointUnsupported || storeSingleLane {
+            let promoted = try await store.promoteAllEdgeEventsToSync(installId: install.installId)
+            eventsEndpointUnsupported = true
+            let pendingSync = try await store.pendingSyncItemCount()
+            return EdgeDrainOutcome(accepted: 0, needsSync: promoted > 0 || pendingSync > 0)
+        }
+
+        // Always reconcile pending Edge rows against any cached publication BEFORE draining Edge,
+        // so rows from a prior launch whose publication was already saved are never deleted on ack.
+        _ = try await store.reconcileEdgeEventsWithPublished()
+
+        // Before acknowledging Edge delivery on a fresh install, ensure `published` has arrived
+        // so `counted_events` are classified and retained for `/v1/sync` instead of deleted on ack.
+        let initialSnapshot = await store.snapshot()
+        if initialSnapshot.published == nil, try await store.hasUnclassifiedEdgeEvents() {
+            var classifiedViaEdge = false
+            do {
+                let fetched = try await api.fetchPublished(ifNoneMatch: nil)
+                try checkGeneration(generation)
+                if case .modified(let published, let etag) = fetched {
+                    let updated = try await store.applyPublished(
+                        published,
+                        etag: etag,
+                        installId: install.installId
+                    )
+                    _ = try await store.reconcileEdgeEventsWithPublished()
+                    publish(updated)
+                    classifiedViaEdge = true
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // `GET /v1/published` is not install-scoped; never tombstone on its errors.
+                // Fall through to the install-scoped empty bootstrap `/v1/sync`.
+                try checkGeneration(generation)
+            }
+
+            let postFetchPublished = await store.snapshot().published
+            if !classifiedViaEdge && postFetchPublished == nil {
+                _ = try await runSyncLocked(
+                    open: false,
+                    explicitHaveProvider: nil,
+                    forceFullSync: false,
+                    emptyBootstrapOnly: true,
+                    generation: generation
+                )
+                _ = try await store.reconcileEdgeEventsWithPublished()
+            }
+        }
+
+        var totalAccepted = 0
+        var batchLimit = max(1, config.maxEdgeBatchSize)
+
+        while true {
+            try Task.checkCancellation()
+            try checkGeneration(generation)
+            let pending = try await store.pendingEdgeEvents(
+                limit: batchLimit,
+                maxBytes: config.maxSyncBatchBytes
+            )
+            guard !pending.isEmpty else {
+                let pendingSync = try await store.pendingSyncItemCount()
+                return EdgeDrainOutcome(accepted: totalAccepted, needsSync: pendingSync > 0)
+            }
+
+            let request = SyncEventsBatchRequest(
+                key: api.apiKey,
+                install: install.installId,
+                events: pending.map(\.event)
+            )
+            do {
+                let response = try await api.sendEvents(request)
+                try checkGeneration(generation)
+                let ackCount = min(max(0, response.accepted), pending.count)
+                if ackCount > 0 {
+                    try await store.acknowledgeEdgeEvents(
+                        sequences: pending.prefix(ackCount).map(\.sequence),
+                        installId: install.installId
+                    )
+                    totalAccepted += ackCount
+                } else {
+                    throw NuxieSyncApiError.transportError("Edge /v1/events accepted 0 of \(pending.count) events")
+                }
+            } catch let error as NuxieSyncApiError {
+                try checkGeneration(generation)
+                switch error {
+                case .notFound:
+                    LogInfo("POST /v1/events returned 404; falling back to single-lane POST /v1/sync")
+                    _ = try await store.promoteAllEdgeEventsToSync(installId: install.installId)
+                    eventsEndpointUnsupported = true
+                    outboxVersion &+= 1
+                    return EdgeDrainOutcome(accepted: totalAccepted, needsSync: true)
+
+                case .payloadTooLarge:
+                    if pending.count > 1 {
+                        batchLimit = max(1, pending.count / 2)
+                        continue
+                    }
+                    // Drop unsendable oversized singleton edge event so it does not block the queue.
+                    try await store.acknowledgeEdgeEvents(
+                        sequences: [pending[0].sequence],
+                        installId: install.installId
+                    )
+                    LogWarning("Dropped oversized edge event \(pending[0].event.id) after HTTP 413")
+                    continue
+
+                case .gone:
+                    await handleGoneLocked(installId: install.installId)
+                    throw error
+
+                default:
+                    throw error
+                }
+            }
+        }
+    }
+
+    // MARK: - Stateful Routes (`/v1/purchase`, `/v1/spend`, `/v1/call`, `/v1/published`)
+
+    package func submitPurchase(
+        transactionJwt: String,
+        reason: SyncPurchaseReason
+    ) async throws -> SyncPurchaseResponse {
+        try await ensureOperationAllowed()
+        let generation = installGeneration
+        let pinnedDistinctId = await store.installState().currentDistinctId
+        return try await runSerialized(entryGeneration: generation) { coordinator in
+            try await coordinator.ensureOperationAllowed()
+            return try await coordinator.runStatefulActionLocked(
+                generation: generation,
+                pinnedDistinctId: pinnedDistinctId,
+                expectedInstallId: nil,
+                expectedDistinctIds: nil
+            ) { install, state in
+                let request = SyncPurchaseRequest(
+                    key: coordinator.api.apiKey,
+                    install: install.installId,
+                    transactionJwt: transactionJwt,
+                    reason: reason,
+                    facts: state.requestFactsRevision
+                )
+                let response = try await coordinator.api.purchase(request, baseURL: state.home)
+                try coordinator.checkGeneration(generation)
+                let (updated, didUpdate) = try await coordinator.store.applyFacts(
+                    response.facts,
+                    serverNow: response.now,
+                    installId: install.installId
+                )
+                if didUpdate {
+                    coordinator.publish(updated)
+                }
+                return response
+            }
+        }
+    }
+
+    package func spend(
+        feature: String,
+        amount: Int64,
+        operation: String
+    ) async throws -> SyncSpendResponse {
+        try await ensureOperationAllowed()
+        let generation = installGeneration
+        let pinnedDistinctId = await store.installState().currentDistinctId
+        return try await runSerialized(entryGeneration: generation) { coordinator in
+            try await coordinator.ensureOperationAllowed()
+            return try await coordinator.runStatefulActionLocked(
+                generation: generation,
+                pinnedDistinctId: pinnedDistinctId,
+                expectedInstallId: nil,
+                expectedDistinctIds: nil
+            ) { install, state in
+                let request = SyncSpendRequest(
+                    key: coordinator.api.apiKey,
+                    install: install.installId,
+                    feature: feature,
+                    amount: amount,
+                    operation: operation,
+                    facts: state.requestFactsRevision
+                )
+                let response = try await coordinator.api.spend(request, baseURL: state.home)
+                try coordinator.checkGeneration(generation)
+                let (updated, didUpdate) = try await coordinator.store.applyFacts(
+                    response.facts,
+                    serverNow: response.now,
+                    installId: install.installId
+                )
+                if didUpdate {
+                    coordinator.publish(updated)
+                }
+                return response
+            }
+        }
+    }
+
+    package func call(
+        experience: String,
+        callId: SyncCallId,
+        send: String,
+        arguments: [String: AnyCodable] = [:],
+        ifInstallId expectedInstallId: UUID? = nil,
+        ifDistinctIds expectedDistinctIds: [String]? = nil
+    ) async throws -> SyncCallResponse {
+        try await ensureOperationAllowed()
+        let generation = installGeneration
+        let pinnedDistinctId = await store.installState().currentDistinctId
+        return try await runSerialized(entryGeneration: generation) { coordinator in
+            try await coordinator.ensureOperationAllowed()
+            return try await coordinator.runStatefulActionLocked(
+                generation: generation,
+                pinnedDistinctId: pinnedDistinctId,
+                expectedInstallId: expectedInstallId,
+                expectedDistinctIds: expectedDistinctIds
+            ) { install, state in
+                let request = SyncCallRequest(
+                    key: coordinator.api.apiKey,
+                    install: install.installId,
+                    experience: experience,
+                    call: callId,
+                    send: send,
+                    arguments: arguments
+                )
+                let response = try await coordinator.api.call(request, baseURL: state.home)
+                try coordinator.checkGeneration(generation)
+                return response
+            }
+        }
+    }
+
+    private func runStatefulActionLocked<T: Sendable>(
+        generation: UInt64,
+        pinnedDistinctId: String,
+        expectedInstallId: UUID?,
+        expectedDistinctIds: [String]?,
+        perform: (SyncInstallState, SyncStateSnapshot) async throws -> T
+    ) async throws -> T {
+        var syncedFirst = false
+        var redirected = false
+
+        if locallyTombstoned {
+            await reconcilePendingTombstoneIfNeeded()
+            throw SyncCoordinatorError.tombstoned
+        }
+
+        // Verify the active identity still matches the one pinned before entering the FIFO lane.
+        let initialInstall = await store.installState()
+        let initialState = await store.snapshot()
+        try verifyScopedInstallAndIdentity(
+            install: initialInstall,
+            expectedInstallId: expectedInstallId,
+            expectedDistinctIds: expectedDistinctIds
+        )
+        guard initialInstall.currentDistinctId == pinnedDistinctId else {
+            throw SyncCoordinatorError.identityChangedInFlight
+        }
+        let hasIdentityDesync = initialState.distinctId.map { $0 != pinnedDistinctId } ?? false
+        let hasPendingIdentity = try await store.hasPendingIdentityMutation()
+        if hasPendingIdentity || hasIdentityDesync {
+            _ = try await runSyncLocked(
+                open: isForeground,
+                explicitHaveProvider: nil,
+                forceFullSync: false,
+                emptyBootstrapOnly: false,
+                generation: generation
+            )
+            syncedFirst = true
+        }
+
+        while true {
+            try Task.checkCancellation()
+            try checkGeneration(generation)
+            if locallyTombstoned {
+                await reconcilePendingTombstoneIfNeeded()
+                throw SyncCoordinatorError.tombstoned
+            }
+            let install = await store.installState()
+            let state = await store.snapshot()
+            try verifyScopedInstallAndIdentity(
+                install: install,
+                expectedInstallId: expectedInstallId,
+                expectedDistinctIds: expectedDistinctIds
+            )
+            guard install.currentDistinctId == pinnedDistinctId else {
+                throw SyncCoordinatorError.identityChangedInFlight
+            }
+            if try await store.hasPendingIdentityMutation() {
+                throw SyncCoordinatorError.identityChangedInFlight
+            }
+            if let syncedDistinctId = state.distinctId, syncedDistinctId != pinnedDistinctId {
+                throw SyncCoordinatorError.identityChangedInFlight
+            }
+            if syncedFirst && state.distinctId != pinnedDistinctId {
+                throw SyncCoordinatorError.identityChangedInFlight
+            }
+
+            do {
+                return try await perform(install, state)
+            } catch let error as NuxieSyncApiError {
+                try checkGeneration(generation)
+                switch error {
+                case .syncFirstRequired where !syncedFirst:
+                    syncedFirst = true
+                    let syncResult = try await runSyncLocked(
+                        open: isForeground,
+                        explicitHaveProvider: nil,
+                        forceFullSync: false,
+                        emptyBootstrapOnly: false,
+                        generation: generation
+                    )
+                    if syncResult.wasDeferred {
+                        _ = try await runSyncLocked(
+                            open: false,
+                            explicitHaveProvider: nil,
+                            forceFullSync: false,
+                            emptyBootstrapOnly: true,
+                            generation: generation
+                        )
+                    }
+                    continue
+
+                case .moved(_, let home, _) where !redirected:
+                    redirected = true
+                    let (updated, changed) = try await store.setHome(home, installId: install.installId)
+                    if changed {
+                        publish(updated)
+                    }
+                    continue
+
+                case .gone:
+                    await handleGoneLocked(installId: install.installId)
+                    throw error
+
+                default:
+                    throw error
+                }
+            }
+        }
+    }
+
+    package func fetchPublished() async throws -> SyncPublished? {
+        try await ensureOperationAllowed()
+        let generation = installGeneration
+        return try await runSerialized(entryGeneration: generation) { coordinator in
+            try await coordinator.ensureOperationAllowed()
+            let install = await coordinator.store.installState()
+            guard !install.isTombstoned else {
+                throw SyncCoordinatorError.tombstoned
+            }
+            let state = await coordinator.store.snapshot()
+            let ifNoneMatch = state.publishedETag ?? state.publishedTag
+            let result = try await coordinator.api.fetchPublished(ifNoneMatch: ifNoneMatch)
+            try coordinator.checkGeneration(generation)
+            switch result {
+            case .modified(let published, let etag):
+                let updated = try await coordinator.store.applyPublished(
+                    published,
+                    etag: etag,
+                    installId: install.installId
+                )
+                _ = try await coordinator.store.reconcileEdgeEventsWithPublished()
+                coordinator.publish(updated)
+                return published
+            case .notModified:
+                return state.published
+            }
+        }
+    }
+
+    // MARK: - Foreground Presence (`GET /v1/wait` + 30s `still_open` Heartbeat)
+
+    package func startForeground() {
+        guard !isForeground, !locallyTombstoned, activeResetCount == 0 else { return }
+        isForeground = true
+        foregroundGeneration &+= 1
+        let fgGen = foregroundGeneration
+        let instGen = installGeneration
+        let interval = max(0.05, config.heartbeatInterval)
+        let initialBackoff = max(0.01, config.initialRetryBackoff)
+        let maxBackoff = max(initialBackoff, config.maxRetryBackoff)
+
+        waitTask?.cancel()
+        heartbeatTask?.cancel()
+
+        waitTask = Task.detached { [weak self] in
+            await Self.driveWaitLoop(
+                coordinator: { [weak self] in self },
+                foregroundGen: fgGen,
+                installGen: instGen,
+                initialBackoff: initialBackoff,
+                maxBackoff: maxBackoff
+            )
+        }
+        heartbeatTask = Task.detached { [weak self] in
+            await Self.driveHeartbeatLoop(
+                coordinator: { [weak self] in self },
+                foregroundGen: fgGen,
+                installGen: instGen,
+                interval: interval
+            )
+        }
+    }
+
+    package func stopForeground() {
+        isForeground = false
+        foregroundGeneration &+= 1
+        waitTask?.cancel()
+        waitTask = nil
+        heartbeatTask?.cancel()
+        heartbeatTask = nil
+    }
+
+    private enum WaitDirective: Sendable {
+        case stop
+        case sync
+        case sleep(TimeInterval)
+        case poll(
+            api: any NuxieSyncApiProtocol,
+            install: UUID,
+            revision: Int64,
+            distinctId: String?,
+            baseURL: URL?
+        )
+    }
+
+    private func prepareWaitStep(foregroundGen: UInt64, installGen: UInt64, needsOpenSync: Bool) async -> WaitDirective {
+        guard !Task.isCancelled && isForeground && foregroundGen == foregroundGeneration && installGen == installGeneration else {
+            return .stop
+        }
+        guard !locallyTombstoned && activeResetCount == 0 else { return .stop }
+        let install = await store.installState()
+        guard !install.isTombstoned else { return .stop }
+        if let delay = remainingRetryDelay() {
+            return .sleep(delay)
+        }
+        let state = await store.snapshot()
+        guard !needsOpenSync, let revision = state.revision else {
+            return .sync
+        }
+        return .poll(
+            api: api,
+            install: install.installId,
+            revision: revision,
+            distinctId: state.distinctId,
+            baseURL: state.home
+        )
+    }
+
+    private func handleWaitError(
+        _ error: NuxieSyncApiError,
+        installId: UUID,
+        generation: UInt64,
+        pollDistinctId: String?,
+        pollHome: URL?
+    ) async -> (needsSync: Bool, delay: TimeInterval?) {
+        recordRetryAfter(from: error)
+        switch error {
+        case .gone:
+            _ = try? await runSerialized(entryGeneration: generation) { coordinator in
+                await coordinator.handleGoneLocked(installId: installId)
+            }
+            return (false, nil)
+        case .moved(_, let home, _):
+            _ = try? await runSerialized(entryGeneration: generation) { coordinator in
+                let currentState = await coordinator.store.snapshot()
+                guard currentState.distinctId == pollDistinctId && currentState.home == pollHome else {
+                    return
+                }
+                let (updated, changed) = try await coordinator.store.setHome(home, installId: installId)
+                if changed { coordinator.publish(updated) }
+            }
+            return (true, nil)
+        case .syncFirstRequired:
+            return (true, nil)
+        default:
+            return (false, remainingRetryDelay())
+        }
+    }
+
+    private static func driveWaitLoop(
+        coordinator getCoordinator: @Sendable () -> SyncCoordinator?,
+        foregroundGen: UInt64,
+        installGen: UInt64,
+        initialBackoff: TimeInterval,
+        maxBackoff: TimeInterval
+    ) async {
+        var backoff = initialBackoff
+        var needsOpenSync = true
+
+        while !Task.isCancelled {
+            // Do not keep a strong `SyncCoordinator` binding alive across the long-poll await,
+            // so releasing the last caller reference lets `deinit` cancel the wait loop immediately.
+            let directive: WaitDirective?
+            if let coordinator = getCoordinator() {
+                directive = await coordinator.prepareWaitStep(
+                    foregroundGen: foregroundGen,
+                    installGen: installGen,
+                    needsOpenSync: needsOpenSync
+                )
+            } else {
+                directive = nil
+            }
+            guard let directive else { return }
+            switch directive {
+            case .stop:
+                return
+            case .sleep(let delay):
+                if !(await sleepCancellable(seconds: delay)) { return }
+            case .sync:
+                do {
+                    guard let coordinator = getCoordinator() else { return }
+                    let result = try await coordinator.syncInternal(
+                        open: true,
+                        haveProvider: nil,
+                        forceFullSync: false
+                    )
+                    if result.wasDeferred {
+                        needsOpenSync = true
+                        let retryDelay = backoff
+                        backoff = min(maxBackoff, backoff * 2)
+                        if !(await sleepCancellable(seconds: retryDelay)) { return }
+                    } else {
+                        needsOpenSync = false
+                        backoff = initialBackoff
+                    }
+                } catch is CancellationError {
+                    return
+                } catch let error as SyncCoordinatorError {
+                    if error == .tombstoned || error == .installResetInFlight { return }
+                } catch let error as NuxieSyncApiError {
+                    if case .gone = error { return }
+                    let retryDelay = max(backoff, error.retryAfter ?? 0)
+                    backoff = min(maxBackoff, backoff * 2)
+                    if !(await sleepCancellable(seconds: retryDelay)) { return }
+                } catch {
+                    let retryDelay = backoff
+                    backoff = min(maxBackoff, backoff * 2)
+                    if !(await sleepCancellable(seconds: retryDelay)) { return }
+                }
+            case .poll(let api, let installId, let revision, let pollDistinctId, let pollHome):
+                do {
+                    let result = try await api.wait(install: installId, revision: revision, baseURL: pollHome)
+                    backoff = initialBackoff
+                    if result.changed {
+                        needsOpenSync = true
+                    }
+                } catch is CancellationError {
+                    return
+                } catch let error as NuxieSyncApiError {
+                    guard let coordinator = getCoordinator() else { return }
+                    let handled = await coordinator.handleWaitError(
+                        error,
+                        installId: installId,
+                        generation: installGen,
+                        pollDistinctId: pollDistinctId,
+                        pollHome: pollHome
+                    )
+                    if case .gone = error { return }
+                    if handled.needsSync {
+                        needsOpenSync = true
+                        backoff = initialBackoff
+                    } else {
+                        let delay = max(backoff, handled.delay ?? 0)
+                        backoff = min(maxBackoff, backoff * 2)
+                        if !(await sleepCancellable(seconds: delay)) { return }
+                    }
+                } catch {
+                    let delay = backoff
+                    backoff = min(maxBackoff, backoff * 2)
+                    if !(await sleepCancellable(seconds: delay)) { return }
+                }
+            }
+        }
+    }
+
+    private static func driveHeartbeatLoop(
+        coordinator getCoordinator: @Sendable () -> SyncCoordinator?,
+        foregroundGen: UInt64,
+        installGen: UInt64,
+        interval: TimeInterval
+    ) async {
+        var nextDelay = interval
+        while !Task.isCancelled {
+            if !(await sleepCancellable(seconds: nextDelay)) { return }
+            guard !Task.isCancelled, let coordinator = getCoordinator() else { return }
+            let stillActive = await coordinator.isForegroundStillActive(foregroundGen: foregroundGen, installGen: installGen)
+            guard stillActive else { return }
+            if let sharedDelay = await coordinator.remainingRetryDelay() {
+                nextDelay = max(0.01, sharedDelay)
+                continue
+            }
+            do {
+                _ = try await coordinator.sync(open: true)
+                nextDelay = interval
+            } catch is CancellationError {
+                return
+            } catch let error as SyncCoordinatorError {
+                if error == .tombstoned || error == .installResetInFlight { return }
+                nextDelay = interval
+            } catch let error as NuxieSyncApiError {
+                if case .gone = error { return }
+                nextDelay = max(interval, error.retryAfter ?? 0)
+            } catch {
+                nextDelay = interval
+            }
+        }
+    }
+
+    private func isForegroundStillActive(foregroundGen: UInt64, installGen: UInt64) async -> Bool {
+        guard isForeground && foregroundGen == foregroundGeneration && installGen == installGeneration else {
+            return false
+        }
+        guard !locallyTombstoned && activeResetCount == 0 else {
+            return false
+        }
+        return !(await store.isTombstoned())
+    }
+
+    // MARK: - 410 Gone & Install Reset
+
+    private func handleGoneLocked(installId: UUID) async {
+        locallyTombstoned = true
+        pendingTombstoneInstallId = installId
+        installGeneration &+= 1
+        syncRetryNotBefore = nil
+        stopForeground()
+        if let wiped = try? await store.markTombstoned(ifInstallId: installId) {
+            pendingTombstoneInstallId = nil
+            publish(wiped)
+        } else {
+            publish(SyncStateSnapshot(installId: installId, isTombstoned: true))
+        }
+    }
+
+    private func reconcilePendingTombstoneIfNeeded() async {
+        guard let installId = pendingTombstoneInstallId else { return }
+        if (try? await store.markTombstoned(ifInstallId: installId)) != nil {
+            pendingTombstoneInstallId = nil
+        }
+    }
+
+    @discardableResult
+    package func resetInstall(
+        newDistinctId: String,
+        newInstallId: UUID = UUID.v7()
+    ) async throws -> SyncInstallState {
+        // Fence new enqueues and immediately invalidate any in-flight work.
+        activeResetCount += 1
+        defer { activeResetCount -= 1 }
+
+        installGeneration &+= 1
+        let resetGeneration = installGeneration
+        syncRetryNotBefore = nil
+        stopForeground()
+        activeLaneCancel?()
+
+        return try await runSerialized(entryGeneration: resetGeneration) { coordinator in
+            let (install, freshState) = try await coordinator.store.resetInstall(
+                newDistinctId: newDistinctId,
+                newInstallId: newInstallId
+            )
+            coordinator.locallyTombstoned = false
+            coordinator.pendingTombstoneInstallId = nil
+            coordinator.outboxVersion &+= 1
+            coordinator.publish(freshState)
+            return install
+        }
+    }
+
+    private func ensureOperationAllowed() async throws {
+        if activeResetCount > 0 {
+            throw SyncCoordinatorError.installResetInFlight
+        }
+        if locallyTombstoned {
+            await reconcilePendingTombstoneIfNeeded()
+            throw SyncCoordinatorError.tombstoned
+        }
+    }
+
+    // MARK: - FIFO Serial Lane & Helpers
+
+    private func runSerialized<T: Sendable>(
+        entryGeneration: UInt64,
+        operation: @escaping @Sendable (isolated SyncCoordinator) async throws -> T
+    ) async throws -> T {
+        let acquired = await acquireLane()
+        guard acquired else {
+            throw CancellationError()
+        }
+        defer { releaseLane() }
+
+        try Task.checkCancellation()
+        try checkGeneration(entryGeneration)
+
+        let task = Task { try await operation(self) }
+        let cancelClosure: @Sendable () -> Void = { task.cancel() }
+        activeLaneCancel = cancelClosure
+        defer {
+            activeLaneCancel = nil
+        }
+
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    private func acquireLane() async -> Bool {
+        if Task.isCancelled { return false }
+        if !laneBusy {
+            laneBusy = true
+            return true
+        }
+        let id = UUID()
+        let gotTurn = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume(returning: false)
+                } else if !laneBusy {
+                    laneBusy = true
+                    continuation.resume(returning: true)
+                } else {
+                    laneWaiters.append((id: id, continuation: continuation))
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelLaneWaiter(id: id) }
+        }
+        return gotTurn
+    }
+
+    private func cancelLaneWaiter(id: UUID) {
+        if let index = laneWaiters.firstIndex(where: { $0.id == id }) {
+            let entry = laneWaiters.remove(at: index)
+            entry.continuation.resume(returning: false)
+        }
+    }
+
+    private func releaseLane() {
+        if !laneWaiters.isEmpty {
+            let next = laneWaiters.removeFirst()
+            next.continuation.resume(returning: true)
+        } else {
+            laneBusy = false
+        }
+    }
+
+    private func checkGeneration(_ expected: UInt64) throws {
+        guard expected == installGeneration else {
+            throw SyncCoordinatorError.installResetInFlight
+        }
+    }
+
+    private func verifyScopedInstallAndIdentity(
+        install: SyncInstallState,
+        expectedInstallId: UUID?,
+        expectedDistinctIds: [String]?
+    ) throws {
+        guard !install.isTombstoned else {
+            throw SyncCoordinatorError.tombstoned
+        }
+        if let expectedInstallId, install.installId != expectedInstallId {
+            throw SyncCoordinatorError.installResetInFlight
+        }
+        if let expectedDistinctIds, !expectedDistinctIds.contains(install.currentDistinctId) {
+            throw SyncCoordinatorError.identityChangedInFlight
+        }
+    }
+
+    private func mapStoreError<T>(_ body: () async throws -> T) async throws -> T {
+        do {
+            return try await body()
+        } catch let error as SyncStoreError {
+            switch error {
+            case .tombstoned:
+                throw SyncCoordinatorError.tombstoned
+            case .installMismatch:
+                throw SyncCoordinatorError.installResetInFlight
+            case .identityMismatch:
+                throw SyncCoordinatorError.identityChangedInFlight
+            default:
+                throw error
+            }
+        }
+    }
+
+    private func recordRetryAfter(from error: NuxieSyncApiError) {
+        guard let delay = error.retryAfter, delay > 0 else { return }
+        let candidate = Date().addingTimeInterval(delay)
+        if let existing = syncRetryNotBefore {
+            syncRetryNotBefore = max(existing, candidate)
+        } else {
+            syncRetryNotBefore = candidate
+        }
+    }
+
+    private func remainingRetryDelay() -> TimeInterval? {
+        guard let notBefore = syncRetryNotBefore else { return nil }
+        let remaining = notBefore.timeIntervalSinceNow
+        if remaining <= 0 {
+            syncRetryNotBefore = nil
+            return nil
+        }
+        return remaining
+    }
+
+    private static func deduplicateHeldCopies(_ copies: [HeldCopy]) -> [HeldCopy] {
+        var seen: Set<String> = []
+        var result: [HeldCopy] = []
+        result.reserveCapacity(copies.count)
+        for copy in copies where seen.insert(copy.experience).inserted {
+            result.append(copy)
+        }
+        return result
+    }
+
+    private func attemptPreSyncEdgeDrainLocked(generation: UInt64) async throws -> Bool {
+        do {
+            _ = try await drainEdgeEventsLocked(generation: generation)
+            return true
+        } catch let error as NuxieSyncApiError {
+            if case .gone = error { throw error }
+            let fallbackNow = await store.isSingleLaneFallbackActive()
+            if eventsEndpointUnsupported || fallbackNow { throw error }
+            LogDebug("Pre-sync Edge drain failed transiently (\(error)); proceeding with /v1/sync")
+            return false
+        } catch let error as SyncCoordinatorError {
+            throw error
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            let fallbackNow = await store.isSingleLaneFallbackActive()
+            if eventsEndpointUnsupported || fallbackNow { throw error }
+            LogDebug("Pre-sync Edge drain failed transiently (\(error)); proceeding with /v1/sync")
+            return false
+        }
+    }
+
+    private static func collectHeldCopiesCancellably(
+        _ provider: @escaping ScopedHaveProvider
+    ) async throws -> HeldCopies {
+        try Task.checkCancellation()
+        let box = ContinuationOnceBox<HeldCopies>()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                box.set(continuation)
+                Task {
+                    let result = await provider()
+                    box.resume(returning: result)
+                }
+            }
+        } onCancel: {
+            box.resume(throwing: CancellationError())
+        }
+    }
+
+    private static func sleepCancellable(seconds: TimeInterval) async -> Bool {
+        let clamped = max(0, min(seconds, TimeInterval(UInt64.max / 1_000_000_000)))
+        do {
+            try await Task.sleep(nanoseconds: UInt64(clamped * 1_000_000_000))
+            return !Task.isCancelled
+        } catch {
+            return false
+        }
+    }
+}
+
+private final class ContinuationOnceBox<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T, Error>?
+    private var pendingOutcome: Result<T, Error>?
+    private var finished = false
+
+    func set(_ continuation: CheckedContinuation<T, Error>) {
+        let early: Result<T, Error>? = lock.withLock {
+            if let pending = pendingOutcome {
+                finished = true
+                pendingOutcome = nil
+                return pending
+            }
+            self.continuation = continuation
+            return nil
+        }
+        if let early {
+            continuation.resume(with: early)
+        }
+    }
+
+    func resume(returning value: T) {
+        resume(with: .success(value))
+    }
+
+    func resume(throwing error: Error) {
+        resume(with: .failure(error))
+    }
+
+    private func resume(with result: Result<T, Error>) {
+        let target: CheckedContinuation<T, Error>? = lock.withLock {
+            guard !finished else { return nil }
+            if let continuation {
+                finished = true
+                self.continuation = nil
+                return continuation
+            }
+            pendingOutcome = result
+            return nil
+        }
+        target?.resume(with: result)
+    }
+}
