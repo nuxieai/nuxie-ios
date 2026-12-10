@@ -1,5 +1,6 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import AVFoundation
+import CoreGraphics
 import CoreImage
 import CoreVideo
 import Foundation
@@ -150,8 +151,11 @@ package final class NuxieMachineVideoPlayback {
     private final class Decoder {
         let componentID: Int
         let assetID: UInt32
+        let sourceKey: String
         let audioID = UUID()
         let audioPolicy: UInt32
+        let hasExplicitPoster: Bool
+        let asset: AVURLAsset
         let player: AVPlayer
         let output: AVPlayerItemVideoOutput
         let duration: Double
@@ -162,18 +166,31 @@ package final class NuxieMachineVideoPlayback {
         var ended = false
         var seeking = false
         var frameRequestedAfterSeek = false
+        var playbackOrSeekStarted: Bool
+        var needsPausedFirstFrame: Bool
+        var pausedFirstFrameTask: Task<Void, Never>?
         var lastPresentedTime: Double?
         var wantsPlay = false
         var failed = false
         var disposed = false
 
-        init(componentID: Int, assetID: UInt32, generation: UInt64, audioPolicy: UInt32,
+        var holdsExplicitPoster: Bool {
+            hasExplicitPoster && !playbackOrSeekStarted
+        }
+
+        init(componentID: Int, assetID: UInt32, sourceKey: String, generation: UInt64, audioPolicy: UInt32,
+             hasExplicitPoster: Bool, wantsPlay: Bool,
              asset: AVURLAsset, preferredTransform: CGAffineTransform?, duration: Double) {
             self.componentID = componentID
             self.assetID = assetID
+            self.sourceKey = sourceKey
             self.audioPolicy = audioPolicy
+            self.hasExplicitPoster = hasExplicitPoster
+            self.asset = asset
             self.generation = generation
             self.duration = duration
+            self.playbackOrSeekStarted = wantsPlay
+            self.needsPausedFirstFrame = !hasExplicitPoster && !wantsPlay
             self.orientator = preferredTransform.map(PixelBufferOrientator.init(preferredTransform:))
             output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
                 kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
@@ -421,6 +438,7 @@ package final class NuxieMachineVideoPlayback {
     package let decoderOwner = UUID()
     private let decoderPool: ExperienceVideoDecoderPool
     private let audioSessionUpdater: @MainActor @Sendable (UUID, UInt32, Bool) throws -> Void
+    private let explicitPosterResolver: @MainActor @Sendable (NuxieNativeVideoOccurrence) async -> Bool
     private let prepareHook: (@Sendable (UInt32) async -> Void)?
     private let postAdmitHook: (@MainActor () async -> Void)?
     private let onNeedsFrame: @Sendable () -> Void
@@ -455,6 +473,7 @@ package final class NuxieMachineVideoPlayback {
         audioSessionUpdater: @escaping @MainActor @Sendable (UUID, UInt32, Bool) throws -> Void = {
             try ExperienceVideoAudioSession.update(id: $0, policy: $1, audible: $2)
         },
+        explicitPosterResolver: (@MainActor @Sendable (NuxieNativeVideoOccurrence) async -> Bool)? = nil,
         prepareHook: (@Sendable (UInt32) async -> Void)? = nil,
         postAdmitHook: (@MainActor () async -> Void)? = nil,
         onNeedsFrame: @escaping @Sendable () -> Void
@@ -463,6 +482,19 @@ package final class NuxieMachineVideoPlayback {
         self.viewport = viewport
         self.decoderPool = decoderPool
         self.audioSessionUpdater = audioSessionUpdater
+        self.explicitPosterResolver = explicitPosterResolver ?? { occurrence in
+            // Pure read-only query (`elapsed >= timeout`, `optional: false`):
+            // returns `2` (`Readiness::Poster`) when the runtime occurrence has
+            // an authored poster image and `3` (`Readiness::Unavailable`) when
+            // `poster=` was omitted (UNIV-8051).
+            let decision = (try? await runtime.videoReadiness(
+                componentID: occurrence.componentID,
+                elapsedSeconds: 1,
+                timeoutSeconds: 0,
+                optional: false
+            )) ?? 3
+            return decision == 2
+        }
         self.prepareHook = prepareHook
         self.postAdmitHook = postAdmitHook
         self.onNeedsFrame = onNeedsFrame
@@ -499,9 +531,13 @@ package final class NuxieMachineVideoPlayback {
     }
 
     /// Updates a video source once the edge's byte source answers for `path`.
+    /// When replacement bytes differ from an already-loaded source, active
+    /// decoders and prepared media for `assetID` are invalidated so playback
+    /// restarts cleanly from `0`.
     package func updateSource(path: String, bytes: Data?, failed: Bool) {
         guard !closed, let assetID = assetIDByPath[path], var source = sourcesByAssetID[assetID] else { return }
-        let changed = (source.bytes == nil && bytes != nil) || (source.fetchFailed != failed)
+        let bytesReplaced = bytes != nil && source.bytes != nil && source.bytes != bytes
+        let changed = (source.bytes == nil && bytes != nil) || bytesReplaced || (source.fetchFailed != failed)
         source.bytes = bytes ?? source.bytes
         source.fetchFailed = failed
         sourcesByAssetID[assetID] = source
@@ -509,6 +545,13 @@ package final class NuxieMachineVideoPlayback {
             failedAssets.insert(assetID)
             cleanupAsset(assetID)
         } else if bytes != nil {
+            if bytesReplaced {
+                for decoder in decoders where decoder.assetID == assetID && !decoder.disposed {
+                    dispose(decoder)
+                }
+                decoders.removeAll { $0.assetID == assetID || $0.disposed }
+                cleanupAsset(assetID)
+            }
             failedAssets.remove(assetID)
             for (componentID, mappedAssetID) in assetIDByComponentID where mappedAssetID == assetID {
                 reportedFailures.remove(componentID)
@@ -520,8 +563,20 @@ package final class NuxieMachineVideoPlayback {
     }
 
     /// Whether the frame path may hand the runtime a decoded picture.
-    nonisolated static func framePathPresents(ready: Bool, seeking: Bool, suspended: Bool) -> Bool {
-        ready && !seeking && !suspended
+    /// When an explicit `poster=` is authored (`holdsExplicitPoster == true`),
+    /// decoded frames are held back until playback or a seek begins (UNIV-8051).
+    nonisolated static func framePathPresents(
+        ready: Bool,
+        seeking: Bool,
+        suspended: Bool,
+        holdsExplicitPoster: Bool = false
+    ) -> Bool {
+        ready && !seeking && !suspended && !holdsExplicitPoster
+    }
+
+    /// Whether an occurrence represents an empty/cleared dynamic source (`""`).
+    private nonisolated static func isEmptySource(_ occurrence: NuxieNativeVideoOccurrence) -> Bool {
+        occurrence.sourceKey.isEmpty || occurrence.assetID == UInt32.max
     }
 
     /// Reconciles live `Video` occurrences, steps each decoder, reports clocks,
@@ -609,8 +664,12 @@ package final class NuxieMachineVideoPlayback {
             }
             guard !closed, epoch == tickEpoch, !decoder.disposed else { continue }
 
-            if Self.framePathPresents(ready: decoder.ready, seeking: decoder.seeking,
-                                      suspended: !suspensionReasons.isEmpty) {
+            if decoder.ready, !decoder.seeking, suspensionReasons.isEmpty,
+               decoder.needsPausedFirstFrame, !decoder.playbackOrSeekStarted {
+                await presentPausedFirstFrameIfNeeded(for: decoder, tickEpoch: tickEpoch)
+            } else if Self.framePathPresents(ready: decoder.ready, seeking: decoder.seeking,
+                                             suspended: !suspensionReasons.isEmpty,
+                                             holdsExplicitPoster: decoder.holdsExplicitPoster) {
                 let time = decoder.frameRequestedAfterSeek
                     ? decoder.player.currentTime()
                     : decoder.output.itemTime(forHostTime: CACurrentMediaTime())
@@ -783,11 +842,13 @@ package final class NuxieMachineVideoPlayback {
         guard !closed, epoch == capturedEpoch else { return }
 
         let liveComponentIDs = Set(occurrences.map(\.componentID))
+        let occurrenceByComponentID = Dictionary(uniqueKeysWithValues: occurrences.map { ($0.componentID, $0) })
         assetIDByComponentID = Dictionary(uniqueKeysWithValues: occurrences.map { ($0.componentID, $0.assetID) })
         let activeVisibleAssets = Set(
             occurrences
                 .filter {
                     visibleOccurrences.contains($0.componentID)
+                        && !Self.isEmptySource($0)
                         && $0.state != 7
                         && $0.state != 8
                         && !failedAssets.contains($0.assetID)
@@ -796,9 +857,20 @@ package final class NuxieMachineVideoPlayback {
         )
         liveAssetIDs = activeVisibleAssets
 
-        // Release decoders whose occurrences vanished from the scene.
-        for decoder in decoders where !liveComponentIDs.contains(decoder.componentID) {
-            dispose(decoder)
+        // Release decoders whose occurrences vanished, switched dynamic sources,
+        // or were cleared to an empty source (`""`), resetting playback to 0.
+        for decoder in decoders {
+            guard let current = occurrenceByComponentID[decoder.componentID] else {
+                dispose(decoder)
+                continue
+            }
+            if Self.isEmptySource(current)
+                || decoder.assetID != current.assetID
+                || decoder.sourceKey != current.sourceKey {
+                dispose(decoder)
+                reportedFailures.remove(decoder.componentID)
+                resourceBlocked.remove(decoder.componentID)
+            }
         }
         decoders.removeAll { !liveComponentIDs.contains($0.componentID) || $0.disposed }
         resourceBlocked.formIntersection(liveComponentIDs)
@@ -812,11 +884,15 @@ package final class NuxieMachineVideoPlayback {
         for assetID in Array(preparedMedia.keys) where !activeVisibleAssets.contains(assetID) {
             cleanupAsset(assetID)
         }
-        failedAssets.formIntersection(Set(occurrences.map(\.assetID)))
+        failedAssets.formIntersection(Set(occurrences.filter { !Self.isEmptySource($0) }.map(\.assetID)))
 
         // Start async preparation for newly visible/live assets, or report missing/failed ones.
         for occurrence in occurrences where occurrence.state != 7 && occurrence.state != 8 {
             guard !closed, epoch == capturedEpoch else { return }
+            if Self.isEmptySource(occurrence) {
+                // Empty dynamic video URL `""` renders empty without faulting (UNIV-8051).
+                continue
+            }
             if occurrence.embedded {
                 failedAssets.insert(occurrence.assetID)
                 await reportFailureOnce(for: occurrence)
@@ -875,17 +951,28 @@ package final class NuxieMachineVideoPlayback {
         for occurrence in occurrences {
             guard !closed, epoch == capturedEpoch else { break }
             guard admittedIDs.contains(occurrence.componentID),
+                  !Self.isEmptySource(occurrence),
                   !resourceBlocked.contains(occurrence.componentID),
                   suspensionReasons.isEmpty,
                   occurrence.state != 7, occurrence.state != 8,
                   !decoders.contains(where: { $0.componentID == occurrence.componentID && !$0.disposed }),
                   let media = preparedMedia[occurrence.assetID] else { continue }
 
+            let hasExplicitPoster = await explicitPosterResolver(occurrence)
+            guard !closed, epoch == capturedEpoch,
+                  suspensionReasons.isEmpty,
+                  !decoders.contains(where: { $0.componentID == occurrence.componentID && !$0.disposed }) else {
+                continue
+            }
+
             let decoder = Decoder(
                 componentID: occurrence.componentID,
                 assetID: occurrence.assetID,
+                sourceKey: occurrence.sourceKey,
                 generation: occurrence.generation,
                 audioPolicy: occurrence.audioPolicy,
+                hasExplicitPoster: hasExplicitPoster,
+                wantsPlay: occurrence.wantsPlay,
                 asset: media.asset,
                 preferredTransform: media.preferredTransform,
                 duration: media.duration
@@ -917,7 +1004,7 @@ package final class NuxieMachineVideoPlayback {
     private func admit(_ occurrences: [NuxieNativeVideoOccurrence]) async throws
         -> (occurrences: [NuxieNativeVideoOccurrence], admitted: Set<Int>) {
         let capturedEpoch = epoch
-        for video in occurrences where video.state != 7 && video.state != 8 {
+        for video in occurrences where !Self.isEmptySource(video) && video.state != 7 && video.state != 8 {
             let actions = (try? await runtime.videoStep(
                 componentID: video.componentID,
                 observation: 0,
@@ -934,8 +1021,9 @@ package final class NuxieMachineVideoPlayback {
         guard !closed, epoch == capturedEpoch else { return ([], []) }
 
         let demands: [Int: ExperienceVideoDecoderPool.Request] = Dictionary(uniqueKeysWithValues: current.map { video in
-            let cost = preparedMedia[video.assetID]?.decodeCost ?? 0
+            let cost = Self.isEmptySource(video) ? 0 : (preparedMedia[video.assetID]?.decodeCost ?? 0)
             let canDecode = visibleOccurrences.contains(video.componentID)
+                && !Self.isEmptySource(video)
                 && suspensionReasons.isEmpty
                 && video.state != 7
                 && video.state != 8
@@ -1171,6 +1259,194 @@ package final class NuxieMachineVideoPlayback {
         decoders.first(where: { $0.componentID == componentID && !$0.disposed })?.generation
     }
 
+    /// Test helper to inspect whether the live decoder has ended playback.
+    package func decoderEndedForTesting(componentID: Int) -> Bool? {
+        decoders.first(where: { $0.componentID == componentID && !$0.disposed })?.ended
+    }
+
+    /// Test helper to inspect whether the live decoder is currently holding its
+    /// explicit authored poster until playback or seek begins.
+    package func decoderHoldsExplicitPosterForTesting(componentID: Int) -> Bool? {
+        decoders.first(where: { $0.componentID == componentID && !$0.disposed })?.holdsExplicitPoster
+    }
+
+    /// Test helper to inspect the live decoder's current playback time in seconds.
+    package func decoderCurrentTimeForTesting(componentID: Int) -> Double? {
+        decoders.first(where: { $0.componentID == componentID && !$0.disposed })?.player.currentTime().seconds
+    }
+
+    /// Decodes and presents frame 0 once ready for a paused video whose
+    /// `poster=` was omitted (UNIV-8051). Tries `AVPlayerItemVideoOutput`
+    /// first and falls back to a one-shot `AVAssetImageGenerator` decode at
+    /// time 0 so paused never-played items reliably display frame 0.
+    private func presentPausedFirstFrameIfNeeded(for decoder: Decoder, tickEpoch: UInt64) async {
+        guard !closed, epoch == tickEpoch, !decoder.disposed,
+              decoder.needsPausedFirstFrame, !decoder.playbackOrSeekStarted else { return }
+
+        var displayTime = CMTime.invalid
+        if let rawBuffer = decoder.output.copyPixelBuffer(forItemTime: .zero, itemTimeForDisplay: &displayTime) {
+            let orientedBuffer: CVPixelBuffer? = if let orientator = decoder.orientator {
+                orientator.orient(rawBuffer)
+            } else {
+                rawBuffer
+            }
+            if let buffer = orientedBuffer {
+                let width = CVPixelBufferGetWidth(buffer)
+                let height = CVPixelBufferGetHeight(buffer)
+                if width > 0, height > 0, width <= 8192, height <= 8192, width * height <= 16_777_216 {
+                    let seconds = displayTime.seconds.isFinite ? displayTime.seconds : 0
+                    decoder.needsPausedFirstFrame = false
+                    do {
+                        try await runtime.videoPresent(
+                            componentID: decoder.componentID,
+                            generation: decoder.generation,
+                            seconds: seconds,
+                            pixelBuffer: NuxieNativeVideoPixelBuffer(buffer)
+                        )
+                        decoder.lastPresentedTime = seconds
+                        lastPresentedPixelSize = CGSize(width: width, height: height)
+                        deliveredFrames += 1
+                    } catch {
+                        // Stale generation or removed occurrence; do not crash.
+                    }
+                    return
+                }
+            }
+        }
+
+        guard decoder.pausedFirstFrameTask == nil else { return }
+        let asset = decoder.asset
+        let generation = decoder.generation
+        let capturedEpoch = epoch
+        let task = Task<Void, Never>.detached(priority: .userInitiated) { [weak self, weak decoder] in
+            let decoded = await Self.decodeFirstFrameOnBackground(asset: asset)
+            guard !Task.isCancelled else { return }
+            await self?.finishPausedFirstFrame(
+                decoder: decoder,
+                generation: generation,
+                capturedEpoch: capturedEpoch,
+                decoded: decoded
+            )
+        }
+        decoder.pausedFirstFrameTask = task
+    }
+
+    private func finishPausedFirstFrame(
+        decoder: Decoder?,
+        generation: UInt64,
+        capturedEpoch: UInt64,
+        decoded: DecodedFirstFrame?
+    ) async {
+        guard let decoder else { return }
+        decoder.pausedFirstFrameTask = nil
+        guard !closed, epoch == capturedEpoch,
+              !decoder.disposed, decoder.generation == generation,
+              decoder.needsPausedFirstFrame, !decoder.playbackOrSeekStarted,
+              suspensionReasons.isEmpty else { return }
+        decoder.needsPausedFirstFrame = false
+        guard let decoded else { return }
+        do {
+            try await runtime.videoPresent(
+                componentID: decoder.componentID,
+                generation: generation,
+                seconds: decoded.seconds,
+                pixelBuffer: decoded.pixelBuffer
+            )
+            guard !closed, epoch == capturedEpoch,
+                  !decoder.disposed, decoder.generation == generation,
+                  !decoder.playbackOrSeekStarted else { return }
+            decoder.lastPresentedTime = decoded.seconds
+            lastPresentedPixelSize = decoded.size
+            deliveredFrames += 1
+            if suspensionReasons.isEmpty {
+                onNeedsFrame()
+            }
+        } catch {
+            // Stale generation or removed occurrence; do not crash.
+        }
+    }
+
+    private struct DecodedFirstFrame: Sendable {
+        let pixelBuffer: NuxieNativeVideoPixelBuffer
+        let size: CGSize
+        let seconds: Double
+    }
+
+    private nonisolated static func decodeFirstFrameOnBackground(asset: AVURLAsset) async -> DecodedFirstFrame? {
+        guard !Task.isCancelled else { return nil }
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        do {
+            let cgImage: CGImage
+            let actualTime: CMTime
+            if #available(iOS 16.0, *) {
+                let result = try await generator.image(at: .zero)
+                cgImage = result.image
+                actualTime = result.actualTime
+            } else {
+                var actual = CMTime.zero
+                cgImage = try generator.copyCGImage(at: .zero, actualTime: &actual)
+                actualTime = actual
+            }
+            guard !Task.isCancelled else { return nil }
+            guard let buffer = pixelBuffer(from: cgImage) else { return nil }
+            let size = CGSize(width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
+            let seconds = actualTime.seconds.isFinite ? max(0, actualTime.seconds) : 0
+            return DecodedFirstFrame(
+                pixelBuffer: NuxieNativeVideoPixelBuffer(buffer),
+                size: size,
+                seconds: seconds
+            )
+        } catch {
+            return nil
+        }
+    }
+
+    private nonisolated static func pixelBuffer(from cgImage: CGImage) -> CVPixelBuffer? {
+        let width = cgImage.width
+        let height = cgImage.height
+        guard (1...8192).contains(width),
+              (1...8192).contains(height),
+              width * height <= 16_777_216 else {
+            return nil
+        }
+        var created: CVPixelBuffer?
+        let attributes: [String: Any] = [
+            kCVPixelBufferIOSurfacePropertiesKey as String: [String: Bool](),
+            kCVPixelBufferMetalCompatibilityKey as String: true,
+        ]
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            kCVPixelFormatType_32BGRA,
+            attributes as CFDictionary,
+            &created
+        )
+        guard status == kCVReturnSuccess, let buffer = created else { return nil }
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        guard let baseAddress = CVPixelBufferGetBaseAddress(buffer) else { return nil }
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        guard let context = CGContext(
+            data: baseAddress,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else {
+            return nil
+        }
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return buffer
+    }
+
     private func updateAudioSession(for decoder: Decoder, audible: Bool) throws {
         if audible {
             cleanupBag.trackAudio(id: decoder.audioID, policy: decoder.audioPolicy)
@@ -1245,7 +1521,47 @@ package final class NuxieMachineVideoPlayback {
             case 0: // play
                 if audioBlockedGeneration != nil { continue }
                 decoder.wantsPlay = true
-                if await startOrResumePlayback(for: decoder) {
+                decoder.playbackOrSeekStarted = true
+                decoder.needsPausedFirstFrame = false
+                decoder.pausedFirstFrameTask?.cancel()
+                decoder.pausedFirstFrameTask = nil
+                let currentSeconds = decoder.player.currentTime().seconds
+                let isAtEnd = decoder.ended
+                    || (decoder.ready && decoder.duration > 0 && currentSeconds.isFinite
+                        && currentSeconds >= decoder.duration - 0.001)
+                if isAtEnd && !decoder.seeking {
+                    // Unpausing an ended video automatically rewinds to 0 and replays (UNIV-8051).
+                    decoder.ended = false
+                    decoder.seeking = true
+                    decoder.frameRequestedAfterSeek = false
+                    decoder.player.pause()
+                    let generation = decoder.generation
+                    let seekEpoch = epoch
+                    decoder.player.seek(
+                        to: .zero,
+                        toleranceBefore: .zero,
+                        toleranceAfter: .zero
+                    ) { [weak self, weak decoder] finished in
+                        Task { @MainActor in
+                            guard let self, let decoder,
+                                  !self.closed, self.epoch == seekEpoch,
+                                  decoder.generation == generation, !decoder.disposed else { return }
+                            decoder.seeking = false
+                            decoder.frameRequestedAfterSeek = finished
+                            decoder.failed = !finished
+                            if finished && decoder.wantsPlay && self.suspensionReasons.isEmpty {
+                                await self.startOrResumePlayback(for: decoder)
+                            } else if !finished {
+                                try? self.updateAudioSession(for: decoder, audible: false)
+                            }
+                            guard !self.closed, self.epoch == seekEpoch,
+                                  decoder.generation == generation, !decoder.disposed else { return }
+                            if self.suspensionReasons.isEmpty {
+                                self.onNeedsFrame()
+                            }
+                        }
+                    }
+                } else if await startOrResumePlayback(for: decoder) {
                     audioBlockedGeneration = decoder.generation
                 }
             case 1: // pause
@@ -1257,6 +1573,10 @@ package final class NuxieMachineVideoPlayback {
                 decoder.ended = false
                 decoder.seeking = true
                 decoder.frameRequestedAfterSeek = false
+                decoder.playbackOrSeekStarted = true
+                decoder.needsPausedFirstFrame = false
+                decoder.pausedFirstFrameTask?.cancel()
+                decoder.pausedFirstFrameTask = nil
                 decoder.player.pause()
                 let generation = action.generation
                 let seekEpoch = epoch
@@ -1314,6 +1634,8 @@ package final class NuxieMachineVideoPlayback {
     private func dispose(_ decoder: Decoder) {
         guard !decoder.disposed else { return }
         decoder.disposed = true
+        decoder.pausedFirstFrameTask?.cancel()
+        decoder.pausedFirstFrameTask = nil
         decoder.orientator = nil
         decoder.player.pause()
         decoder.player.replaceCurrentItem(with: nil)
