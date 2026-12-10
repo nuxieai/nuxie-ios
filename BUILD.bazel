@@ -14,8 +14,6 @@ _TEST_SWIFT = ["-swift-version", "5"]
 _SDK_RESOURCES = [
     "Sources/Nuxie/PrivacyInfo.xcprivacy",
     "Sources/Nuxie/Resources/LICENSE-unicode.txt",
-    "Sources/Nuxie/Resources/timezone-bundle.json",
-    "Sources/Nuxie/Resources/presentation-schema.json",
 ] + glob(["Sources/Nuxie/Resources/**/*.strings"])
 _TEST_DEPS = [":Nuxie", ":NuxieRuntime", ":NuxieTestSupport", "@swiftpkg_nimble//:Nimble", "@swiftpkg_quick//:Quick"]
 
@@ -112,12 +110,8 @@ apple_resource_group(
 sdk_test_library(
     name = "unit_test_sources",
     module_name = "NuxieSDKUnitTests",
-    srcs = glob(["Tests/NuxieUnitTests/**/*.swift"], exclude = [
-        "Tests/NuxieUnitTests/Experiences/ExperienceHardwareInputTests.swift",
-        "Tests/NuxieUnitTests/Experiences/ExperienceTextInputSemanticsTests.swift",
-        "Tests/NuxieUnitTests/Experiences/ExperienceFitContentPresentationTests.swift",
-    ]) + ["Examples/Adapters/NuxieProviderCheckoutRoute.swift"],
-    defines = ["SWIFT_PACKAGE", "NUXIE_PROVIDER_ADAPTER_TESTS"],
+    srcs = glob(["Tests/NuxieUnitTests/**/*.swift"]),
+    defines = ["SWIFT_PACKAGE"],
     deps = _TEST_DEPS,
 )
 sdk_ios_test_runner(
@@ -240,71 +234,6 @@ ios_application(
 )
 alias(name = "NuxieExperienceRuntimeHostApp", actual = ":NuxieExperienceRuntimeHost")
 
-sdk_test_library(
-    name = "experience_input_test_sources",
-    module_name = "NuxieExperienceInputTests",
-    srcs = ["Tests/NuxieUnitTests/Experiences/" + name + ".swift" for name in [
-        "ExperienceTextInputSemanticsTests", "ExperienceHardwareInputTests", "ExperienceTextInputTypographyTests",
-        "SignedSemanticJourneyTests", "ExperienceSharedValuesTests", "ExperienceSharedValuesPresentationTests",
-        "ExperienceLayerNavigationTests", "ExperiencePageHostNavigationTests", "ExperienceFitContentPresentationTests",
-        "ExperienceScreenExitReasonControllerTests", "ExperiencePreparationTestSupport", "ExperiencePageHostedFixture",
-    ]] + [
-        "Tests/NuxieUnitTests/Journey/JourneyServiceTestSupport.swift",
-        "Tests/NuxieUnitTests/Journey/JourneyPlaneProfileTestFixture.swift",
-    ],
-    defines = ["NUXIE_HOSTED_INPUT_TESTS"],
-    deps = _TEST_DEPS,
-)
-apple_resource_group(
-    name = "experience_input_resources",
-    structured_resources = glob([
-        "fixtures/runtime/page-host-live-moves/**",
-        "fixtures/journeys/rendered-semantic-screen-control/**",
-        "fixtures/journeys/rendered-semantic-screen-control-condition/**",
-        "fixtures/journeys/rendered-semantic-screen-control-error/**",
-        "fixtures/journeys/rendered-semantic-roles/**",
-        "fixtures/journeys/rendered-text-input/**",
-    ]),
-    strip_structured_resources_prefixes = ["fixtures/journeys", "fixtures/runtime"],
-    resources = ["Tests/NuxieUnitTests/Fixtures/semantic_text.riv", "Tests/NuxieUnitTests/Fixtures/native_input_layout.riv"],
-)
-ios_unit_test(
-    name = "NuxieExperienceInputTests",
-    bundle_id = "com.nuxie.sdk.experience-input-tests",
-    minimum_os_version = "15.0",
-    test_host = ":NuxieExperienceRuntimeHostApp",
-    deps = [":experience_input_test_sources"],
-    resources = [":experience_input_resources"],
-    data = [":sdk_test_inputs"],
-    size = "large",
-)
-
-sdk_test_library(
-    name = "video_test_sources",
-    module_name = "NuxieVideoDeviceTests",
-    srcs = [
-        "Tests/NuxieUnitTests/Experiences/ExperienceVideoPlaybackTests.swift",
-        "Tests/NuxieUnitTests/Experiences/ExperienceVideoConcurrencyTests.swift",
-    ],
-    defines = ["SWIFT_PACKAGE"],
-    deps = _TEST_DEPS,
-)
-apple_resource_group(
-    name = "video_resources",
-    structured_resources = glob(["fixtures/video/**"]),
-    strip_structured_resources_prefixes = ["fixtures"],
-)
-ios_unit_test(
-    name = "NuxieVideoDeviceTests",
-    bundle_id = "com.nuxie.sdk.video-device-tests",
-    minimum_os_version = "15.0",
-    test_host = ":NuxieExperienceRuntimeHostApp",
-    deps = [":video_test_sources"],
-    resources = [":video_resources"],
-    data = [":sdk_test_inputs"],
-    size = "large",
-)
-
 swift_library(
     name = "storekit_host_sources",
     module_name = "NuxieStoreKitTestHost",
@@ -393,7 +322,7 @@ ios_ui_test(name = "NuxieExperienceRuntimeUITests", bundle_id = "com.nuxie.sdk.e
 sdk_test_library(name = "reference_ui_test_sources", module_name = "NuxieExperienceRuntimeReferenceUITests", srcs = glob(["Tests/ExperienceRuntimeReferenceUITests/**/*.swift"]))
 ios_ui_test(name = "NuxieExperienceRuntimeReferenceUITests", bundle_id = "com.nuxie.sdk.experience-runtime-reference-uitests", minimum_os_version = "15.0", test_host = ":NuxieExperienceRuntimeReferenceApp", deps = [":reference_ui_test_sources"], data = [":sdk_test_inputs"], size = "large")
 
-test_suite(name = "sdk_tests", tests = [":NuxieSDKUnitTests", ":NuxieExperienceInputTests", ":NuxieSDKIntegrationTests"])
+test_suite(name = "sdk_tests", tests = [":NuxieSDKUnitTests", ":NuxieSDKIntegrationTests"])
 
 # rules_apple handles executable, bundle ID/name/type and development-language
 # substitutions; authored Xcode version settings are resolved separately.

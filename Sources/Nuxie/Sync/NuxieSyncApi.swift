@@ -80,6 +80,7 @@ package protocol NuxieSyncApiProtocol: Sendable {
 
     func sync(_ request: SyncRequest, baseURL: URL?) async throws -> SyncResponse
     func purchase(_ request: SyncPurchaseRequest, baseURL: URL?) async throws -> SyncPurchaseResponse
+    func testStorePurchase(_ request: SyncTestStorePurchaseRequest, baseURL: URL?) async throws -> SyncPurchaseResponse
     func spend(_ request: SyncSpendRequest, baseURL: URL?) async throws -> SyncSpendResponse
     func call(_ request: SyncCallRequest, baseURL: URL?) async throws -> SyncCallResponse
     func wait(install: UUID, revision: Int64, baseURL: URL?) async throws -> SyncWaitResponse
@@ -94,6 +95,14 @@ package extension NuxieSyncApiProtocol {
 
     func purchase(_ request: SyncPurchaseRequest) async throws -> SyncPurchaseResponse {
         try await purchase(request, baseURL: nil)
+    }
+
+    func testStorePurchase(_ request: SyncTestStorePurchaseRequest, baseURL: URL?) async throws -> SyncPurchaseResponse {
+        throw NuxieSyncApiError.notFound(message: "Test Store purchase endpoint not implemented")
+    }
+
+    func testStorePurchase(_ request: SyncTestStorePurchaseRequest) async throws -> SyncPurchaseResponse {
+        try await testStorePurchase(request, baseURL: nil)
     }
 
     func spend(_ request: SyncSpendRequest) async throws -> SyncSpendResponse {
@@ -196,6 +205,21 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
         return try decode(SyncPurchaseResponse.self, from: data)
     }
 
+    package func testStorePurchase(
+        _ request: SyncTestStorePurchaseRequest,
+        baseURL override: URL? = nil
+    ) async throws -> SyncPurchaseResponse {
+        let (data, response) = try await performPOST(
+            path: "/v1/purchase",
+            body: request,
+            baseURL: override ?? baseURL,
+            compressGzip: false,
+            timeout: requestTimeout
+        )
+        try validateStatus(response, data: data, route: .purchase)
+        return try decode(SyncPurchaseResponse.self, from: data)
+    }
+
     package func spend(_ request: SyncSpendRequest, baseURL override: URL? = nil) async throws -> SyncSpendResponse {
         let (data, response) = try await performPOST(
             path: "/v1/spend",
@@ -220,7 +244,7 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
             throw mapHTTPError(response: response, data: data, route: .call)
         }
         let wire = try decode(SyncCallWireResponse.self, from: data)
-        let retryAfter = EventDeliveryPolicy.parseRetryAfter(response.value(forHTTPHeaderField: "Retry-After"))
+        let retryAfter = Self.parseRetryAfter(response.value(forHTTPHeaderField: "Retry-After"))
         return SyncCallResponse(
             now: wire.now,
             asked: wire.asked,
@@ -374,7 +398,7 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
         let status = response.statusCode
         let wire = try? decoder.decode(SyncWireErrorBody.self, from: data)
         let message = wire?.bestMessage ?? HTTPURLResponse.localizedString(forStatusCode: status)
-        let retryAfter = EventDeliveryPolicy.parseRetryAfter(response.value(forHTTPHeaderField: "Retry-After"))
+        let retryAfter = Self.parseRetryAfter(response.value(forHTTPHeaderField: "Retry-After"))
 
         if status >= 500 || status == 410 || status == 421 {
             LogWarning("Sync API HTTP \(status, privacy: .publicValue) error: \(message)")
@@ -422,5 +446,28 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
         } catch {
             throw NuxieSyncApiError.decodingError(error.localizedDescription)
         }
+    }
+
+    private static func parseRetryAfter(_ header: String?) -> TimeInterval? {
+        guard let raw = header?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        if let seconds = TimeInterval(raw), seconds.isFinite, seconds >= 0 {
+            return seconds
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        for format in [
+            "EEE, dd MMM yyyy HH:mm:ss zzz",
+            "EEEE, dd-MMM-yy HH:mm:ss zzz",
+            "EEE MMM d HH:mm:ss yyyy",
+        ] {
+            formatter.dateFormat = format
+            if let date = formatter.date(from: raw) {
+                return max(0, date.timeIntervalSinceNow)
+            }
+        }
+        return nil
     }
 }

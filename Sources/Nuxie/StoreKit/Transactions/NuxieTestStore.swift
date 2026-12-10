@@ -1,21 +1,35 @@
 import Foundation
 
+/// Grants a Test Store purchase on `apps/nuxie-device` (`POST /v1/purchase`, `type: "test_store"`).
+protocol TestStoreGranting: Sendable {
+    func grantTestStorePurchase(
+        productId: String,
+        transactionId: String
+    ) async throws -> SyncPurchaseResponse
+}
+
+extension SyncCoordinator: TestStoreGranting {
+    func grantTestStorePurchase(
+        productId: String,
+        transactionId: String
+    ) async throws -> SyncPurchaseResponse {
+        try await submitTestStorePurchase(productId: productId, transactionId: transactionId)
+    }
+}
+
 /// The small internal result returned by the isolated Test Store adapter.
 /// Test Store purchases intentionally carry no StoreKit transaction evidence;
-/// a purchase carries the Customer's access after the server's grant.
+/// the server grants real `facts` directly into `SyncStore` on `POST /v1/purchase`.
 struct NuxieTestStorePurchaseResponse: Sendable {
     let result: NativePurchaseResult
     let transactionId: String?
-    let features: [PurchaseFeature]?
 
     init(
         result: NativePurchaseResult,
-        transactionId: String? = nil,
-        features: [PurchaseFeature]? = nil
+        transactionId: String? = nil
     ) {
         self.result = result
         self.transactionId = transactionId
-        self.features = features
     }
 }
 
@@ -66,22 +80,14 @@ actor NuxieTestStore: NuxieTestStorePurchasing {
         product: StoreProduct,
         distinctId: String
     ) async -> NuxieTestStorePurchaseResponse {
-        if case .nux? = product.purchaseContext?.offer {
-            // The grant names a catalog Product, which a Nux Experience's
-            // purchase does not have (UNIV-7698), so no sheet is shown.
-            LogWarning("NuxieTestStore: the Test Store does not take a Nux Experience's purchase yet")
-            return NuxieTestStorePurchaseResponse(
-                result: .failed(StoreKitError.purchaseFailed(StoreKitError.apiMisuse(
-                    reason: "Test Store purchases from a Nux Experience are not supported yet"
-                )))
-            )
-        }
         let choice = await Self.presentPurchaseSheet(for: product)
         return await complete(choice, product: product, distinctId: distinctId)
     }
 
     /// The outcome of the tester's choice. Purchased asks the server to grant
-    /// the Product's Features; without that grant the purchase fails.
+    /// the Product's Features via `POST /v1/purchase` (`type: "test_store"`),
+    /// matching by App Store `product_id` so Nux Experiences and standalone
+    /// checkouts work identically.
     func complete(
         _ choice: TestStorePurchaseChoice,
         product: StoreProduct,
@@ -90,21 +96,20 @@ actor NuxieTestStore: NuxieTestStorePurchasing {
         guard case .purchased = choice else {
             return purchaseResponse(for: choice, product: product, distinctId: distinctId)
         }
-        let attempt = "\(distinctId)\u{0}\(product.productId)"
+        let storeProductId = product.storeProductId.isEmpty ? product.productId : product.storeProductId
+        let attempt = "\(distinctId)\u{0}\(storeProductId)"
         let transactionId = takeUnsettledTransactionId(for: attempt)
             ?? "nuxie-test-\(UUID().uuidString)"
         do {
-            guard let productId = product.purchaseContext?.productId else {
+            guard !storeProductId.isEmpty else {
                 throw StoreKitError.apiMisuse(
-                    reason: "Test Store purchases need a published Product"
+                    reason: "Test Store purchases need a StoreKit product ID"
                 )
             }
-            let response: PurchaseResponse
             do {
-                response = try await granting.grantTestStorePurchase(
-                    productId: productId,
-                    transactionId: transactionId,
-                    distinctId: distinctId
+                _ = try await granting.grantTestStorePurchase(
+                    productId: storeProductId,
+                    transactionId: transactionId
                 )
             } catch {
                 if !Self.refusesGrant(error) {
@@ -112,15 +117,11 @@ actor NuxieTestStore: NuxieTestStorePurchasing {
                 }
                 throw error
             }
-            guard response.success else {
-                throw StoreKitError.purchaseFailed(nil)
-            }
             return purchaseResponse(
                 for: .purchased,
                 product: product,
                 distinctId: distinctId,
-                transactionId: transactionId,
-                features: response.features
+                transactionId: transactionId
             )
         } catch {
             LogWarning("NuxieTestStore: grant failed: \(error)")
@@ -142,18 +143,24 @@ actor NuxieTestStore: NuxieTestStorePurchasing {
     /// The server answered and granted nothing; any other failure may have
     /// committed the grant.
     private static func refusesGrant(_ error: Error) -> Bool {
-        guard let status = (error as? NuxieNetworkError)?.httpStatusCode else {
+        guard let apiError = error as? NuxieSyncApiError else {
             return false
         }
-        return (400..<500).contains(status) && status != 408 && status != 429
+        switch apiError {
+        case .badRequest, .unauthorized, .notFound, .conflict, .gone, .payloadTooLarge:
+            return true
+        case .httpError(let statusCode, _, _):
+            return (400..<500).contains(statusCode) && statusCode != 408 && statusCode != 429
+        default:
+            return false
+        }
     }
 
     func purchaseResponse(
         for choice: TestStorePurchaseChoice,
         product: StoreProduct,
         distinctId: String,
-        transactionId: String? = nil,
-        features: [PurchaseFeature]? = nil
+        transactionId: String? = nil
     ) -> NuxieTestStorePurchaseResponse {
         switch choice {
         case .purchased:
@@ -162,8 +169,7 @@ actor NuxieTestStore: NuxieTestStorePurchasing {
             purchasedProductsByDistinctId[distinctId] = products
             return NuxieTestStorePurchaseResponse(
                 result: .purchased(nil),
-                transactionId: transactionId ?? "nuxie-test-\(UUID().uuidString)",
-                features: features
+                transactionId: transactionId ?? "nuxie-test-\(UUID().uuidString)"
             )
         case .pending:
             return NuxieTestStorePurchaseResponse(result: .pending)

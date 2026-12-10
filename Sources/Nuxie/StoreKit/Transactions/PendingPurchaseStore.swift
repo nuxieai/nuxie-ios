@@ -72,7 +72,6 @@ struct PendingPurchaseRecord: Codable, Equatable, Sendable {
     /// Used only to choose evidence for an atomic server command; it never
     /// projects quota or credit balances locally.
     let productFeatureIds: [String]
-    let localEntitlementGrants: [StoredLocalEntitlementGrant]
     let state: PendingPurchaseState
     let evidenceAuthority: PurchaseEvidenceAuthority
     /// Stable identity for this native checkout's completion event.
@@ -91,7 +90,6 @@ struct PendingPurchaseRecord: Codable, Equatable, Sendable {
         commercialContext: PurchaseCommercialContext,
         recordedAt: Date,
         productFeatureIds: [String] = [],
-        localEntitlementGrants: [StoredLocalEntitlementGrant],
         state: PendingPurchaseState,
         evidenceAuthority: PurchaseEvidenceAuthority = .nativeStoreKit,
         checkoutCompletionEventId: String = UUID().uuidString.lowercased(),
@@ -103,7 +101,6 @@ struct PendingPurchaseRecord: Codable, Equatable, Sendable {
         self.commercialContext = commercialContext
         self.recordedAt = recordedAt
         self.productFeatureIds = productFeatureIds
-        self.localEntitlementGrants = localEntitlementGrants
         self.state = state
         self.evidenceAuthority = evidenceAuthority
         self.checkoutCompletionEventId = checkoutCompletionEventId
@@ -112,7 +109,7 @@ struct PendingPurchaseRecord: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case scope, distinctId, appAccountToken, commercialContext, recordedAt
-        case productFeatureIds, localEntitlementGrants, state, evidenceAuthority
+        case productFeatureIds, state, evidenceAuthority
         case checkoutCompletionEventId, priorOriginalTransactionIds
     }
 
@@ -129,10 +126,6 @@ struct PendingPurchaseRecord: Codable, Equatable, Sendable {
         )
         recordedAt = try container.decode(Date.self, forKey: .recordedAt)
         productFeatureIds = try container.decode([String].self, forKey: .productFeatureIds)
-        localEntitlementGrants = try container.decode(
-            [StoredLocalEntitlementGrant].self,
-            forKey: .localEntitlementGrants
-        )
         state = try container.decode(PendingPurchaseState.self, forKey: .state)
         evidenceAuthority = try container.decode(
             PurchaseEvidenceAuthority.self,

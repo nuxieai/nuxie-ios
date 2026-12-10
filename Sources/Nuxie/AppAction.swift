@@ -12,25 +12,39 @@ public enum AppActionValue: Sendable, Equatable {
     case bool(Bool)
 }
 
+/// Identifies the experience that requested an `AppAction`.
+public struct ExperienceRef: Sendable, Equatable {
+    public let experienceId: String
+    public let experienceVersion: String?
+
+    public init(experienceId: String, experienceVersion: String? = nil) {
+        self.experienceId = experienceId
+        self.experienceVersion = experienceVersion
+    }
+}
+
 /// A named action requested by an experience for the host app to perform.
 public struct AppAction: Sendable, Equatable {
     /// The designer-authored action name.
     public let name: String
     /// The fully resolved action payload, when one was authored.
     public let payload: [String: AppActionValue]?
-    /// The experience and journey that requested the action.
+    /// The experience that requested the action.
     public let experience: ExperienceRef
+
+    public init(name: String, payload: [String: AppActionValue]? = nil, experience: ExperienceRef) {
+        self.name = name
+        self.payload = payload
+        self.experience = experience
+    }
 }
 
 extension AppAction {
-    /// Canonical wrapper encoding pinned by
-    /// `fixtures/encodings/app-action.json`.
     @_spi(Testing)
     public var wireValue: [String: AnyCodable] {
         let experienceValue: [String: Any] = [
             "experienceId": experience.experienceId,
             "experienceVersion": experience.experienceVersion ?? NSNull(),
-            "journeyId": experience.journeyId ?? NSNull(),
         ]
         let payloadValue: Any = payload.map { payload in
             payload.mapValues(\.wireScalar)

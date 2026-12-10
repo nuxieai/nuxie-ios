@@ -1,6 +1,16 @@
 import Foundation
 import StoreKit
 
+// MARK: - Product Period
+
+public enum ProductPeriod: String, Codable, Equatable, Sendable {
+    case day
+    case week
+    case month
+    case year
+    case lifetime
+}
+
 // MARK: - Product Type
 
 /// The App Store product category used to render and purchase a product.

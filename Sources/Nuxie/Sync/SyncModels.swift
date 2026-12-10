@@ -907,6 +907,37 @@ package struct SyncPurchaseRequest: Codable, Equatable, Sendable {
     }
 }
 
+package struct SyncTestStorePurchaseRequest: Codable, Equatable, Sendable {
+    package let key: String
+    package let install: String
+    package let type: String
+    package let productId: String
+    package let transactionId: String
+    package let facts: Int64?
+
+    package init(
+        key: String,
+        install: UUID,
+        productId: String,
+        transactionId: String,
+        facts: Int64? = nil
+    ) {
+        self.key = key
+        self.install = install.uuidString.lowercased()
+        self.type = "test_store"
+        self.productId = productId
+        self.transactionId = transactionId
+        self.facts = facts
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case key, install, type
+        case productId = "product_id"
+        case transactionId = "transaction_id"
+        case facts
+    }
+}
+
 package struct SyncPurchaseResponse: Codable, Equatable, Sendable {
     package let now: Date
     package let facts: SyncFacts?
@@ -1150,6 +1181,7 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
     package var revision: Int64?
     package var heard: Date?
     package var lastServerNow: Date?
+    package var lastServerNowLocalAt: Date?
     package var facts: SyncFacts?
     package var published: SyncPublished?
     package var records: [SyncRecord]
@@ -1173,6 +1205,7 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
         revision: Int64? = nil,
         heard: Date? = nil,
         lastServerNow: Date? = nil,
+        lastServerNowLocalAt: Date? = nil,
         facts: SyncFacts? = nil,
         published: SyncPublished? = nil,
         records: [SyncRecord] = [],
@@ -1193,6 +1226,7 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
         self.revision = revision
         self.heard = heard
         self.lastServerNow = lastServerNow
+        self.lastServerNowLocalAt = lastServerNowLocalAt
         self.facts = facts
         self.published = published
         self.records = records
@@ -1210,7 +1244,7 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case installId, distinctId, revision, heard, lastServerNow, facts, published
+        case installId, distinctId, revision, heard, lastServerNow, lastServerNowLocalAt, facts, published
         case records, answers, answersHave, answersOmittedHave, answersPublishedTag, answersWereOpen
         case home, assetBaseUrl, isTombstoned, pendingRegionFactsReset, publishedETag
     }
@@ -1222,6 +1256,7 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
         self.revision = try container.decodeIfPresent(Int64.self, forKey: .revision)
         self.heard = try container.decodeIfPresent(Date.self, forKey: .heard)
         self.lastServerNow = try container.decodeIfPresent(Date.self, forKey: .lastServerNow)
+        self.lastServerNowLocalAt = try container.decodeIfPresent(Date.self, forKey: .lastServerNowLocalAt)
         self.facts = try container.decodeIfPresent(SyncFacts.self, forKey: .facts)
         self.published = try container.decodeIfPresent(SyncPublished.self, forKey: .published)
         self.records = try container.decodeIfPresent([SyncRecord].self, forKey: .records) ?? []
@@ -1248,6 +1283,19 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
 
     package var countedEvents: Set<String> {
         Set(published?.countedEvents ?? [])
+    }
+
+    /// Estimated offset (`serverNow - localNow`) from the latest server response.
+    /// Zero when no server response has been received yet.
+    package var serverClockOffset: TimeInterval {
+        guard let serverNow = lastServerNow, let localAt = lastServerNowLocalAt else {
+            return 0
+        }
+        return serverNow.timeIntervalSince(localAt)
+    }
+
+    package func adjustedNow(localNow: Date = Date()) -> Date {
+        localNow.addingTimeInterval(serverClockOffset)
     }
 
     package func answerData(for experience: String, planSha256: String) -> Data? {

@@ -4,12 +4,15 @@ import Foundation
 /// you add the throw, not before.
 public enum NuxieError: LocalizedError, Sendable {
     case notConfigured
+    case alreadyConfigured
     case invalidConfiguration(String)
 
     public var errorDescription: String? {
         switch self {
         case .notConfigured:
             return "Nuxie SDK is not configured"
+        case .alreadyConfigured:
+            return "Nuxie SDK is already configured"
         case .invalidConfiguration(let reason):
             return "Invalid configuration: \(reason)"
         }

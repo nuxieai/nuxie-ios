@@ -11,7 +11,7 @@ final class NuxieContextBuilder: Sendable {
 
     // MARK: - Properties
 
-    private let identityService: IdentityServiceProtocol?
+    private let identityService: IdentityService?
     private let configuration: NuxieSetupConfiguration?
 
     /// Immutable snapshot of the cached static device context.
@@ -26,20 +26,27 @@ final class NuxieContextBuilder: Sendable {
 
     // MARK: - Initialization
 
-    internal init(identityService: IdentityServiceProtocol?, configuration: NuxieSetupConfiguration?) {
+    internal init(identityService: IdentityService? = nil, configuration: NuxieSetupConfiguration? = nil) {
         self.identityService = identityService
         self.configuration = configuration
         self.staticContextTask = Task { StaticContext(values: await Self.buildStaticDeviceContext()) }
     }
 
     internal convenience init(
-        identityService: IdentityServiceProtocol?,
+        identityService: IdentityService?,
         configuration: NuxieConfiguration?
     ) {
         self.init(
             identityService: identityService,
             configuration: configuration.map(NuxieSetupConfiguration.init)
         )
+    }
+
+    func buildProperties(custom: [String: Any]) -> [String: Any] {
+        var merged = buildSDKContext()
+        merged.merge(buildUserContext()) { _, new in new }
+        merged.merge(custom) { _, new in new }
+        return merged
     }
     
     // MARK: - Context Building
@@ -189,8 +196,8 @@ final class NuxieContextBuilder: Sendable {
             context["$distinct_id"] = identityService.getDistinctId()
             context["$is_identified"] = identityService.isIdentified
             
-            if let rawDistinctId = identityService.getRawDistinctId() {
-                context["$user_id"] = rawDistinctId
+            if identityService.isIdentified {
+                context["$user_id"] = identityService.getDistinctId()
             }
             
             context["$anonymous_id"] = identityService.getAnonymousId()

@@ -10,17 +10,6 @@ final class StoreProductResolverTests: XCTestCase {
         legId: String(repeating: "a", count: 64),
         descriptorSha256: String(repeating: "b", count: 64)
     )
-    func testPlacementDecodesExactIntroEligibilityAndBillingPlan() throws {
-        let placement = try JSONDecoder().decode(
-            JourneyReleasePlacementDocument.self,
-            from: Data(
-                #"{"id":"paywall:0","productId":"product_premium","appStore":{"introEligibility":"alwaysEligible","billingPlan":"monthly"}}"#.utf8
-            )
-        )
-
-        XCTAssertEqual(placement.appStoreOptions.introEligibility, .alwaysEligible)
-        XCTAssertEqual(placement.appStoreOptions.billingPlan, .monthly)
-    }
 
     func testAutomaticEligibilityProjectsFreeIntroductoryTerms() async throws {
         let product = MockStoreProduct(

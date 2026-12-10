@@ -108,7 +108,7 @@ package enum NuxReply: Equatable, Sendable {
 
     private static func code(of error: any Error) -> String {
         switch error {
-        case NuxieNetworkError.timeout: return "timeout"
+        case NuxieSyncApiError.timeout: return "timeout"
         case let error as URLError: return "url_\(error.code.rawValue)"
         default: return "unreachable"
         }
@@ -141,71 +141,5 @@ package struct NuxHTTPReply: Equatable, Sendable {
 
 /// How a Nux Experience's session reaches the server.
 package protocol NuxTransport: Sendable {
-    /// Post `request` for `person`, the person on the device its session runs
-    /// for ([`NuxExperienceRunner.personIs(_:)`]), and say what the device
-    /// does with the reply. It is posted only while she is still here, under
-    /// her distinct ID as it is posted; a request for anyone else is
-    /// `refused` without being sent.
     func post(_ request: NuxRequest, for person: UInt64) async -> NuxReply
-}
-
-/// The SDK's own transport: `POST /nux` on the SDK's API, with this install's
-/// id ([`NuxInstall`]).
-struct NuxieNuxTransport: NuxTransport {
-    let api: any NuxRequesting
-    let identity: IdentityServiceProtocol
-    let installId: UUID
-
-    func post(_ request: NuxRequest, for person: UInt64) async -> NuxReply {
-        let (distinctId, here) = identity.distinctIdAndPerson()
-        guard here == person else {
-            LogInfo("Nux: \(request.kind.rawValue) for \(request.experienceId) not sent: its person is no longer here")
-            return .refused("nux.person_gone")
-        }
-        let body = NuxRequestBody(distinctId: distinctId, installId: NuxInstall.wire(installId), request: request)
-        let reply = NuxReply(await Result { try await api.nux(body) })
-        if case .answer = reply { return reply }
-        LogInfo("Nux: \(request.kind.rawValue) for \(request.experienceId): \(String(describing: reply))")
-        return reply
-    }
-}
-
-/// The JSON body of `POST /nux`, as ingest documents it
-/// (`apps/nuxie-ingest/src/routes/nux.rs`), but for `apiKey`, which the API
-/// adds as it does for every route.
-struct NuxRequestBody: Encodable, Equatable, Sendable {
-    let distinctId: String
-    let installId: String
-    let experienceId: String
-    let planSha256: String
-    let kind: String
-    let open: Bool
-    /// The request's bytes, in base64.
-    let body: String
-
-    init(distinctId: String, installId: String, request: NuxRequest) {
-        self.distinctId = distinctId
-        self.installId = installId
-        experienceId = request.experienceId
-        planSha256 = request.planSha256
-        kind = request.kind.rawValue
-        open = request.open
-        body = request.body.base64EncodedString()
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case distinctId = "distinct_id"
-        case installId, experienceId, planSha256, kind, open, body
-    }
-}
-
-extension Result where Failure == any Error {
-    /// The outcome of `body`.
-    fileprivate init(_ body: () async throws -> Success) async {
-        do {
-            self = .success(try await body())
-        } catch {
-            self = .failure(error)
-        }
-    }
 }

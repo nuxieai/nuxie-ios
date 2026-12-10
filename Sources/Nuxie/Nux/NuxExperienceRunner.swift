@@ -103,13 +103,16 @@ package struct NuxExperienceServices: Sendable {
     /// server (`POST /nux` names it as `installId`).
     package let install: UUID
     package let tracks: any NuxTrackService
-    /// How a session reaches the server (`POST /nux`).
+    /// How a session reaches the server (`POST /nux`, retired once PR 3 wires `syncChannel`).
     package let transport: any NuxTransport
+    /// Unified sync channel for `apps/nuxie-device` (`/v1/sync`, `/v1/call`, `/v1/wait`).
+    package let syncChannel: (any NuxSyncChannel)?
     /// Clock used for store read deadlines.
     package let sleepProvider: any SleepProviderProtocol
 
     package init(directory: URL, files: NuxFiles, store: any NuxStoreService, install: UUID,
                  tracks: any NuxTrackService, transport: any NuxTransport = NuxNoServer(),
+                 syncChannel: (any NuxSyncChannel)? = nil,
                  sleepProvider: any SleepProviderProtocol = SystemSleepProvider()) {
         self.directory = directory
         self.files = files
@@ -117,6 +120,7 @@ package struct NuxExperienceServices: Sendable {
         self.install = install
         self.tracks = tracks
         self.transport = transport
+        self.syncChannel = syncChannel
         self.sleepProvider = sleepProvider
     }
 }
@@ -192,19 +196,16 @@ package struct NuxEvent: Equatable, Sendable {
         self.person = person
     }
 
-    /// The event `event`, captured for `capture.person` at `capture.at`, its
-    /// properties read as values. A property that is none of a boolean, a
-    /// finite number or a text is left out, and its name is logged.
-    init(_ event: NuxieEvent, capture: EventCapture) {
+    init(name: String, properties: [String: Any], at: Date, person: UInt64) {
         var values: [String: NuxEventValue] = [:]
-        for (name, property) in event.properties {
+        for (key, property) in properties {
             if let value = NuxEventValue(property) {
-                values[name] = value
+                values[key] = value
             } else {
-                LogDebug("Nux: \(event.name) property \(name) is not a boolean, a number or a text; not handed in")
+                LogDebug("Nux: \(name) property \(key) is not a boolean, a number or a text; not handed in")
             }
         }
-        self.init(name: event.name, at: capture.at, values: values, person: capture.person)
+        self.init(name: name, at: at, values: values, person: person)
     }
 }
 

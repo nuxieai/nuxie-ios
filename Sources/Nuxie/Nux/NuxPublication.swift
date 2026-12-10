@@ -161,8 +161,8 @@ package struct NuxPublication: Codable, Equatable, Sendable {
         versionNumber = try container.decode(Int.self, forKey: .versionNumber)
         guard versionNumber > 0 else { throw decoder.malformed("versionNumber must be positive") }
         environment = try container.decode(String.self, forKey: .environment)
-        guard JourneyReleaseIdentity.environments.contains(environment) else {
-            throw decoder.malformed("environment must be one of \(JourneyReleaseIdentity.environments.sorted())")
+        guard NuxPublicationValidation.environments.contains(environment) else {
+            throw decoder.malformed("environment must be one of \(NuxPublicationValidation.environments.sorted())")
         }
         appPlatformId = try container.decodeNonEmpty(forKey: .appPlatformId)
         buildId = try container.decodeNonEmpty(forKey: .buildId)
@@ -189,7 +189,7 @@ package struct NuxPublication: Codable, Equatable, Sendable {
         let resolvedVersionNumber = manifest.versionNumber ?? 1
         guard resolvedVersionNumber > 0 else { return nil }
         let resolvedEnvironment = manifest.environment ?? defaultEnvironment
-        guard JourneyReleaseIdentity.environments.contains(resolvedEnvironment) else { return nil }
+        guard NuxPublicationValidation.environments.contains(resolvedEnvironment) else { return nil }
         let resolvedAppPlatformId: String
         if let manifestPlatformId = manifest.appPlatformId {
             guard !manifestPlatformId.isEmpty else { return nil }
@@ -228,6 +228,8 @@ package struct NuxPublication: Codable, Equatable, Sendable {
 }
 
 private enum NuxPublicationValidation {
+    static let environments: Set<String> = ["live", "test"]
+
     static func isValidSHA256(_ value: String) -> Bool {
         value.utf8.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }

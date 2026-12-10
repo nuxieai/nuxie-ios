@@ -66,11 +66,16 @@ final class ExperienceAddressesTests: XCTestCase {
     func testNavigateAnswersFalseWithAnEmptySlotAndOtherwiseWhatTheExperienceSays() async throws {
         let sdk = NuxieSDK.shared
         await sdk.shutdown()
-        let mocks = MockFactory.shared
-        await mocks.resetAll()
-        let configuration = NuxieConfiguration(apiKey: "navigate-to-url")
+        let storageDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nuxie-addr-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: storageDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: storageDir) }
+
+        let configuration = NuxieConfiguration(apiKey: "pk_test_navigate_to_url")
+        configuration.testingOverrides.apiEndpoint = URL(string: "http://127.0.0.1:1")!
+        configuration.testingOverrides.customStoragePath = storageDir
         configuration.testingOverrides.suppressBackgroundWork = true
-        try sdk.setup(with: configuration, overrides: mocks.unitTestOverrides())
+        try sdk.setup(with: configuration)
         defer { ExperienceAddresses.onScreen = nil }
 
         ExperienceAddresses.onScreen = nil
