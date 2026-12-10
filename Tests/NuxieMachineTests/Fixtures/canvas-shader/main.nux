@@ -1,0 +1,32 @@
+use canvas from "nuxie/graphics"
+
+routes nav
+  home "/"
+
+event client opened()
+
+component App
+  on opened
+    show
+
+  action show
+    nav = push(nav, path("home"))
+
+  action leave
+    exit
+
+  view
+    for e in stack(nav) key=e.id
+      Home(close=leave)  presentation="cover"
+
+component Home
+  props
+    close: action
+
+  view
+    column width="100%" height="100%" padding=24 gap=16 background-color=#0d1214
+      text "Published canvas" id="title" color=#ffffff font-size=22
+      box id="frame" width=256 height=256 background-color=#000000
+        canvas "scripts/gradient.luau" width=256 height=256 speed=3.0 intensity=1.0 enabled=true
+      button id="close" width=160 height=48 background-color=#2563eb press=close
+        text "Close" color=#ffffff font-size=18
