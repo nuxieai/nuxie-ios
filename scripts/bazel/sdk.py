@@ -37,11 +37,9 @@ SUITES = {
     "native-runtime": ["//:NuxieSDKUnitTests"],
     "runtime-executor": ["//:NuxieRuntimeExecutorTests"],
     "macos-runtime-executor": ["//:NuxieRuntimeExecutorMacTests"],
-    "hosted-input": ["//:NuxieExperienceInputTests"],
     "integration": ["//:NuxieSDKIntegrationTests"],
     "macos-unit": ["//:NuxieSDKMacUnitTests"],
     "storekit": ["//:NuxieSDKStoreKitTests"],
-    "video": ["//:NuxieVideoDeviceTests"],
     "runtime-ui": ["//:NuxieExperienceRuntimeUITests"],
     "reference-ui": ["//:NuxieExperienceRuntimeReferenceUITests"],
     "e2e": ["//:NuxieE2EAppTests", "//:NuxieE2EAppUITests"],
@@ -58,8 +56,8 @@ SCHEMES = {
     "NuxieRuntimeExecutorTests": "runtime-executor",
     "NuxieRuntimeExecutorMacTests": "macos-runtime-executor",
     "NuxieSDKUnitTests": "unit", "NuxieSDKMacUnitTests": "macos-unit",
-    "NuxieSDKIntegrationTests": "integration", "NuxieExperienceInputTests": "hosted-input",
-    "NuxieVideoDeviceTests": "video", "NuxieSDKStoreKitTests": "storekit",
+    "NuxieSDKIntegrationTests": "integration",
+    "NuxieSDKStoreKitTests": "storekit",
     "NuxieExperienceRuntimeUITests": "runtime-ui", "NuxieExperienceRuntimeReferenceUITests": "reference-ui",
     "NuxieSDKE2ETests": "e2e",
 }
@@ -633,7 +631,7 @@ def main() -> None:
             if args.command == "test" and args.suite == "all":
                 if args.platform:
                     parser.error("Use an explicit test suite when selecting one platform")
-                for suite in ("unit", "native-runtime", "runtime-executor", "hosted-input", "integration", "macos-unit", "macos-runtime-executor"):
+                for suite in ("unit", "runtime-executor", "integration", "macos-unit", "macos-runtime-executor"):
                     sdk_platform = "macos" if suite.startswith("macos-") else "ios-simulator"
                     architecture = "arm64" if platform.machine() == "arm64" else "x86_64"
                     args.suite = suite

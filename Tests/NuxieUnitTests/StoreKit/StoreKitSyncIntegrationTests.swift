@@ -111,11 +111,12 @@ final class StoreKitSyncIntegrationTests: XCTestCase {
         let stillPending = await observer.hasPendingUnsyncedPurchases()
         XCTAssertTrue(stillPending)
 
-        // Recover online -> flushPendingPurchases succeeds, updates facts, clears reconciling!
+        // Recover online -> flushPendingPurchases succeeds, finishes retained handler, updates facts, clears reconciling!
         await api.setPurchaseHandler { _ in
             SyncPurchaseResponse(now: Date(), facts: SyncFacts(revision: 2, access: ["pro": SyncFactAccess(ends: nil, changed: Date())]))
         }
         await observer.flushPendingPurchases()
+        XCTAssertEqual(finishedBox.all(), [true], "Outbox retry success must finish retained StoreKit handler")
         let pendingAfterFlush = await observer.hasPendingUnsyncedPurchases()
         XCTAssertFalse(pendingAfterFlush)
         let snap = await coordinator.currentState()
@@ -176,7 +177,140 @@ final class StoreKitSyncIntegrationTests: XCTestCase {
         } else {
             XCTFail("Expected Test Store purchase to succeed for Nux Experience product")
         }
+
+        // Changing identity before Test Store completes must reject the grant cleanly.
+        _ = try await coordinator.identify(distinctId: "user_other")
+        let rejected = await testStore.complete(.purchased, product: product, distinctId: "user_test")
+        if case .failed = rejected.result {
+            let sentAfter = await api.testStoreRequests
+            XCTAssertEqual(sentAfter.count, 1, "Superseded customer must not submit Test Store grant")
+        } else {
+            XCTFail("Expected Test Store grant to fail when customer changed while sheet was open")
+        }
     }
+
+    func testDeferredCheckoutBindingRecoveryRevocationReadmissionAndPersistenceGatedFinishing() async throws {
+        let api = StoreKitMockSyncApi()
+        let store = try SyncStore(
+            databaseURL: tempDir.appendingPathComponent("sync-recovery.db"),
+            initialDistinctId: "buyer_a"
+        )
+        stores.append(store)
+        let coordinator = SyncCoordinator(api: api, store: store)
+        let identity = IdentityService(initialDistinctId: "buyer_a", currentDistinctId: "buyer_a")
+        let settings = NuxieRuntimeSettings(purchaseHandlingMode: .full)
+        let scope = PurchaseStorageScope(appIdentifier: "com.nuxie.test", apiKey: "pk_test_1", testStoreEnabled: false)
+        let pendingStore = InMemoryPendingPurchaseStore()
+        let evidenceStore = InMemoryTransactionEvidenceStore()
+        let token = scope.appAccountToken(distinctId: "buyer_a")
+
+        // 1. Seed a pending Ask-to-Buy binding for buyer_a.
+        let binding = PendingPurchaseRecord(
+            scope: scope,
+            distinctId: "buyer_a",
+            appAccountToken: token,
+            commercialContext: PurchaseCommercialContext(
+                offer: .nux(NuxPurchaseOffer(
+                    experienceId: "exp_1",
+                    experienceVersionId: "ver_1",
+                    appPlatformId: "ios",
+                    environment: "test"
+                )),
+                storeProductId: "com.app.pro",
+                displayPrice: "$9.99"
+            ),
+            recordedAt: Date(),
+            state: .pending,
+            priorOriginalTransactionIds: []
+        )
+        _ = pendingStore.save(["buyer_a::com.app.pro": binding])
+
+        let observer = TransactionObserver(
+            syncCoordinator: coordinator,
+            identity: identity,
+            settings: settings,
+            scope: scope,
+            evidenceStore: evidenceStore,
+            ownershipStore: InMemoryPurchaseAccountOwnershipStore(),
+            pendingPurchaseStore: pendingStore
+        )
+
+        // Passive `.sync` update matches the deferred checkout binding and upgrades reason to `.purchase`.
+        let deferredFinished = HistoryBox<Bool>()
+        let deferredTx = VerifiedStoreTransaction(
+            jwsRepresentation: "jws.deferred.1",
+            transactionId: "tx_def_1",
+            originalTransactionId: "orig_def_1",
+            productId: "com.app.pro",
+            appAccountToken: token,
+            isRevoked: false,
+            finish: { deferredFinished.append(true) }
+        )
+        let defOutcome = await observer.processVerifiedTransaction(
+            deferredTx,
+            reason: .sync,
+            requesterDistinctId: nil,
+            commercialContext: nil
+        )
+        XCTAssertEqual(defOutcome, .accepted)
+        XCTAssertEqual(deferredFinished.all(), [true])
+        let firstReqs = await api.purchaseRequests
+        XCTAssertEqual(firstReqs.count, 1)
+        XCTAssertEqual(firstReqs[0].reason, .purchase)
+        XCTAssertTrue((pendingStore.load().valueTreatingAbsentAsEmpty([:]) ?? [:]).isEmpty)
+
+        // 2. Subsequent refund/revocation for the settled transaction MUST submit to /v1/purchase!
+        let revokedTx = VerifiedStoreTransaction(
+            jwsRepresentation: "jws.deferred.revoked",
+            transactionId: "tx_def_1",
+            originalTransactionId: "orig_def_1",
+            productId: "com.app.pro",
+            appAccountToken: token,
+            isRevoked: true,
+            finish: {}
+        )
+        let revOutcome = await observer.processVerifiedTransaction(
+            revokedTx,
+            reason: .sync,
+            requesterDistinctId: "buyer_a",
+            commercialContext: nil
+        )
+        XCTAssertEqual(revOutcome, .accepted)
+        let secondReqs = await api.purchaseRequests
+        XCTAssertEqual(secondReqs.count, 2, "Revocation of previously settled transaction must be submitted")
+
+        // 3. When evidence store cannot save, MUST NOT call Transaction.finish()!
+        let failingEvidenceStore = FailingEvidenceStore()
+        let observerNoDisk = TransactionObserver(
+            syncCoordinator: coordinator,
+            identity: identity,
+            settings: settings,
+            scope: scope,
+            evidenceStore: failingEvidenceStore,
+            ownershipStore: InMemoryPurchaseAccountOwnershipStore()
+        )
+        let unpersistedFinished = HistoryBox<Bool>()
+        let unpersistedTx = VerifiedStoreTransaction(
+            jwsRepresentation: "jws.unpersisted",
+            transactionId: "tx_unpersisted",
+            originalTransactionId: "orig_unpersisted",
+            productId: "com.app.pro",
+            finish: { unpersistedFinished.append(true) }
+        )
+        let unpersistedOutcome = await observerNoDisk.processVerifiedTransaction(
+            unpersistedTx,
+            reason: .purchase,
+            requesterDistinctId: "buyer_a",
+            commercialContext: nil
+        )
+        XCTAssertEqual(unpersistedOutcome, .accepted)
+        XCTAssertTrue(unpersistedFinished.all().isEmpty, "Must never call Transaction.finish() when evidence failed to persist")
+    }
+}
+
+private final class FailingEvidenceStore: TransactionEvidenceStoreProtocol {
+    func load() -> StoreReadResult<[String: StoredTransactionEvidence]> { .absent }
+    func save(_ entries: [String: StoredTransactionEvidence]) -> Bool { false }
 }
 
 private final class HistoryBox<T>: @unchecked Sendable {

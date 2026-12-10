@@ -127,15 +127,22 @@ actor TransactionObserver {
     private let scope: PurchaseStorageScope
     private let evidenceStore: TransactionEvidenceStoreProtocol
     private let ownershipStore: PurchaseAccountOwnershipStoreProtocol
+    private let pendingPurchaseStore: PendingPurchaseStoreProtocol?
+    private let eventSink: SystemEventSink?
     private let recoverySources: StoreTransactionRecoverySources
     private let dateProvider: DateProviderProtocol
     private let testStoreEnabled: Bool
     private let onReconcilingChanged: @Sendable (Bool) async -> Void
 
+    private static let checkoutRecoveryTTL: TimeInterval = 15 * 60
+    private static let pendingRecoveryTTL: TimeInterval = 30 * 24 * 60 * 60
+
     private var updatesTask: Task<Void, Never>?
     private var retryTask: Task<Void, Never>?
     private var entries: [String: StoredTransactionEvidence] = [:]
     private var ownershipByToken: [UUID: StoredPurchaseAccountOwnership] = [:]
+    private var pendingFinishHandlers: [String: @Sendable () async -> Void] = [:]
+    private var inFlightSubmissions: [UUID: Task<PurchaseSyncOutcome, Never>] = [:]
     private var outboxUnavailable = false
     private var isStarted = false
 
@@ -151,6 +158,8 @@ actor TransactionObserver {
         scope: PurchaseStorageScope,
         evidenceStore: TransactionEvidenceStoreProtocol,
         ownershipStore: PurchaseAccountOwnershipStoreProtocol,
+        pendingPurchaseStore: PendingPurchaseStoreProtocol? = nil,
+        eventSink: SystemEventSink? = nil,
         recoverySources: StoreTransactionRecoverySources = LiveStoreTransactionRecoverySources(),
         dateProvider: DateProviderProtocol = SystemDateProvider(),
         testStoreEnabled: Bool = false,
@@ -162,6 +171,8 @@ actor TransactionObserver {
         self.scope = scope
         self.evidenceStore = evidenceStore
         self.ownershipStore = ownershipStore
+        self.pendingPurchaseStore = pendingPurchaseStore
+        self.eventSink = eventSink
         self.recoverySources = recoverySources
         self.dateProvider = dateProvider
         self.testStoreEnabled = testStoreEnabled
@@ -208,6 +219,11 @@ actor TransactionObserver {
         updatesTask = nil
         retryTask?.cancel()
         retryTask = nil
+        for task in inFlightSubmissions.values {
+            task.cancel()
+        }
+        inFlightSubmissions.removeAll()
+        pendingFinishHandlers.removeAll()
     }
 
     func outboxCannotSave() {
@@ -226,19 +242,60 @@ actor TransactionObserver {
         requesterDistinctId: String?,
         commercialContext: PurchaseCommercialContext?
     ) async -> PurchaseSyncOutcome {
-        let distinctId = requesterDistinctId ?? identity.getDistinctId()
         let now = dateProvider.now()
         let finishRequired = settings.purchaseHandlingMode() == .full
+        if let finish = transaction.finish {
+            pendingFinishHandlers[transaction.transactionId] = finish
+        }
+
+        // Recover deferred Ask-to-Buy / post-crash checkout binding when a passive `.sync` arrives.
+        var effectiveReason = reason
+        var effectiveDistinctId = requesterDistinctId ?? identity.getDistinctId()
+        var effectiveContext = commercialContext
+        var matchedPendingKey: String?
+        if reason == .sync, !transaction.isRevoked,
+           let matched = matchPendingCheckoutBinding(for: transaction, now: now)
+        {
+            effectiveReason = .purchase
+            effectiveDistinctId = matched.record.distinctId
+            effectiveContext = matched.record.commercialContext
+            matchedPendingKey = matched.key
+        }
 
         // If another customer already owns this appAccountToken locally and this is a passive
         // `.sync`, do not bounce ownership away from them.
-        if reason == .sync,
+        if effectiveReason == .sync,
            let token = transaction.appAccountToken,
            let owner = ownershipByToken[token],
-           owner.distinctId != distinctId,
+           owner.distinctId != effectiveDistinctId,
            !transaction.isRevoked
         {
             return .refused
+        }
+
+        let existing = entries[transaction.transactionId]
+        if let existing, existing.isNewerThanStoreRead(revoked: transaction.isRevoked) {
+            return existing.answeredAt != nil ? .accepted : .failed
+        }
+
+        // If already answered for this customer with the same revocation state on passive `.sync`:
+        // finish without re-submitting if finishing was still pending, otherwise return `.accepted`.
+        if let existing,
+           existing.answeredAt != nil,
+           existing.distinctId == effectiveDistinctId,
+           existing.isRevoked == transaction.isRevoked,
+           effectiveReason == .sync
+        {
+            if existing.finishRequired,
+               settings.purchaseHandlingMode() == .full,
+               !outboxUnavailable,
+               let finish = transaction.finish ?? pendingFinishHandlers[transaction.transactionId]
+            {
+                await finish()
+                pendingFinishHandlers.removeValue(forKey: transaction.transactionId)
+                markFinished(transactionId: transaction.transactionId)
+            }
+            return .accepted
         }
 
         let incoming = StoredTransactionEvidence(
@@ -247,35 +304,45 @@ actor TransactionObserver {
             transactionId: transaction.transactionId,
             originalTransactionId: transaction.originalTransactionId,
             productId: transaction.productId,
-            distinctId: distinctId,
+            distinctId: effectiveDistinctId,
             recordedAt: now,
             isRevoked: transaction.isRevoked,
             finishRequired: finishRequired,
-            commercialContext: commercialContext,
+            commercialContext: effectiveContext,
             appAccountToken: transaction.appAccountToken,
-            reason: reason,
+            reason: effectiveReason,
             storeKitEnvironment: storeKitEnvironment(ofSignedTransaction: transaction.jwsRepresentation)
         )
 
-        let existing = entries[transaction.transactionId]
-        if let existing, existing.isNewerThanStoreRead(revoked: transaction.isRevoked) {
-            return existing.answeredAt != nil ? .accepted : .failed
-        }
-        if let existing,
-           existing.answeredAt != nil,
-           existing.distinctId == distinctId,
-           reason == .sync,
-           !existing.finishRequired
-        {
-            return .accepted
-        }
-
-        let admitted = incoming.admitted(over: existing)
+        // When a previously settled transaction becomes revoked, admit it as a brand-new submission
+        // rather than reusing the prior answered state.
+        let isNewRevocation = (existing?.answeredAt != nil) && transaction.isRevoked && !(existing?.isRevoked ?? false)
+        let admitted = isNewRevocation ? incoming : incoming.admitted(over: existing)
         entries[transaction.transactionId] = admitted
-        saveEvidence()
+        let persistedInitial = saveEvidence()
+        if let matchedPendingKey {
+            consumePendingCheckoutBinding(forKey: matchedPendingKey)
+            if let ctx = effectiveContext {
+                var props: [String: Any] = [
+                    "store_product_id": ctx.storeProductId,
+                    "source": PurchaseOutcomeSource.deferredUpdate.rawValue,
+                    "test_store": false,
+                    "transaction_id": transaction.transactionId,
+                ]
+                if !ctx.experienceId.isEmpty { props["experience_id"] = ctx.experienceId }
+                if !ctx.experienceVersionId.isEmpty { props["experience_version_id"] = ctx.experienceVersionId }
+                if let dp = ctx.displayPrice { props["display_price"] = dp }
+                if let price = ctx.price { props["price"] = price }
+                eventSink?.emit(SystemEventNames.purchaseCompleted, properties: props)
+            }
+        }
         await notifyReconcilingState()
 
-        let outcome = await submitAdmittedEntry(admitted, finish: transaction.finish)
+        let outcome = await submitAdmittedEntry(
+            admitted,
+            finish: transaction.finish,
+            persistedInitial: persistedInitial
+        )
         scheduleRetryIfNeeded()
         return outcome
     }
@@ -343,7 +410,8 @@ actor TransactionObserver {
 
         for entry in pending {
             guard !Task.isCancelled else { break }
-            _ = await submitAdmittedEntry(entry, finish: nil)
+            let retainedFinish = pendingFinishHandlers[entry.transactionId]
+            _ = await submitAdmittedEntry(entry, finish: retainedFinish, persistedInitial: !outboxUnavailable)
         }
         await notifyReconcilingState()
         scheduleRetryIfNeeded()
@@ -366,76 +434,151 @@ actor TransactionObserver {
 
     private func submitAdmittedEntry(
         _ entry: StoredTransactionEvidence,
-        finish: (@Sendable () async -> Void)?
+        finish: (@Sendable () async -> Void)?,
+        persistedInitial: Bool
     ) async -> PurchaseSyncOutcome {
-        guard entry.isUnsent else {
-            if entry.finishRequired, settings.purchaseHandlingMode() == .full, let finish {
+        if let finish {
+            pendingFinishHandlers[entry.transactionId] = finish
+        }
+        // Coalesce concurrent submissions for the exact same admissionId.
+        if let existingTask = inFlightSubmissions[entry.admissionId] {
+            return await existingTask.value
+        }
+
+        let task = Task<PurchaseSyncOutcome, Never> {
+            await self.performAdmittedSubmission(entry, persistedInitial: persistedInitial)
+        }
+        inFlightSubmissions[entry.admissionId] = task
+        let outcome = await task.value
+        inFlightSubmissions.removeValue(forKey: entry.admissionId)
+        return outcome
+    }
+
+    private func performAdmittedSubmission(
+        _ entry: StoredTransactionEvidence,
+        persistedInitial: Bool
+    ) async -> PurchaseSyncOutcome {
+        guard let currentEntry = entries[entry.transactionId],
+              currentEntry.admissionId == entry.admissionId
+        else {
+            return .accepted
+        }
+
+        guard currentEntry.isUnsent else {
+            if currentEntry.finishRequired,
+               settings.purchaseHandlingMode() == .full,
+               persistedInitial,
+               !outboxUnavailable,
+               let finish = pendingFinishHandlers[currentEntry.transactionId]
+            {
                 await finish()
-                markFinished(transactionId: entry.transactionId)
+                pendingFinishHandlers.removeValue(forKey: currentEntry.transactionId)
+                markFinished(transactionId: currentEntry.transactionId)
             }
             return .accepted
         }
 
         // Only submit while the entry's requester is still the active customer on this install.
-        guard identity.getDistinctId() == entry.distinctId else {
+        guard identity.getDistinctId() == currentEntry.distinctId else {
             return .failed
         }
 
         do {
             _ = try await syncCoordinator.submitPurchase(
-                transactionJwt: entry.transactionJws,
-                reason: entry.reason
+                transactionJwt: currentEntry.transactionJws,
+                reason: currentEntry.reason
             )
-            guard entries[entry.transactionId]?.admissionId == entry.admissionId else {
+            guard entries[currentEntry.transactionId]?.admissionId == currentEntry.admissionId else {
                 return .accepted
             }
             let now = dateProvider.now()
-            entries[entry.transactionId] = entry.replacing(answeredAt: now)
-            if let token = entry.appAccountToken {
+            entries[currentEntry.transactionId] = currentEntry.replacing(answeredAt: now)
+            if let token = currentEntry.appAccountToken {
                 var authorities = ownershipByToken[token]?.productAuthorities ?? [:]
-                authorities[entry.productId] = .nativeStoreKit
+                authorities[currentEntry.productId] = .nativeStoreKit
                 let record = StoredPurchaseAccountOwnership(
                     scope: scope,
                     appAccountToken: token,
-                    distinctId: entry.distinctId,
+                    distinctId: currentEntry.distinctId,
                     productAuthorities: authorities
                 )
                 ownershipByToken[token] = record
                 _ = ownershipStore.upsert(record)
             }
-            saveEvidence()
+            let persistedAck = saveEvidence()
 
-            if settings.purchaseHandlingMode() == .full, let finish {
+            // Gate StoreKit finishing strictly on durable persistence of BOTH initial evidence and acknowledgement.
+            if settings.purchaseHandlingMode() == .full,
+               persistedInitial,
+               persistedAck,
+               !outboxUnavailable,
+               entries[currentEntry.transactionId]?.admissionId == currentEntry.admissionId,
+               let finish = pendingFinishHandlers[currentEntry.transactionId]
+            {
                 await finish()
-                markFinished(transactionId: entry.transactionId)
+                pendingFinishHandlers.removeValue(forKey: currentEntry.transactionId)
+                markFinished(transactionId: currentEntry.transactionId)
             }
             await notifyReconcilingState()
             return .accepted
         } catch let error as NuxieSyncApiError {
-            guard entries[entry.transactionId]?.admissionId == entry.admissionId else {
+            guard entries[currentEntry.transactionId]?.admissionId == currentEntry.admissionId else {
                 return .failed
             }
             switch error {
             case .badRequest, .conflict:
-                // Terminal refusal for this customer (e.g., 409 owned by another account on passive sync, or 400 invalid proof).
-                entries[entry.transactionId] = entry.replacing(answeredAt: dateProvider.now())
-                saveEvidence()
+                entries[currentEntry.transactionId] = currentEntry.replacing(answeredAt: dateProvider.now())
+                _ = saveEvidence()
                 await notifyReconcilingState()
                 return .refused
             default:
-                entries[entry.transactionId] = entry.replacingAfterFailedSend(at: dateProvider.now())
-                saveEvidence()
+                entries[currentEntry.transactionId] = currentEntry.replacingAfterFailedSend(at: dateProvider.now())
+                _ = saveEvidence()
                 await notifyReconcilingState()
                 return .failed
             }
         } catch {
-            if entries[entry.transactionId]?.admissionId == entry.admissionId {
-                entries[entry.transactionId] = entry.replacingAfterFailedSend(at: dateProvider.now())
-                saveEvidence()
+            if entries[currentEntry.transactionId]?.admissionId == currentEntry.admissionId {
+                entries[currentEntry.transactionId] = currentEntry.replacingAfterFailedSend(at: dateProvider.now())
+                _ = saveEvidence()
             }
             await notifyReconcilingState()
             return .failed
         }
+    }
+
+    private func matchPendingCheckoutBinding(
+        for transaction: VerifiedStoreTransaction,
+        now: Date
+    ) -> (key: String, record: PendingPurchaseRecord)? {
+        guard let pendingPurchaseStore else { return nil }
+        guard case .value(let records) = pendingPurchaseStore.load() else { return nil }
+
+        let activeCandidates = records.filter { _, record in
+            guard record.scope == scope,
+                  record.commercialContext.storeProductId == transaction.productId,
+                  !record.priorOriginalTransactionIds.contains(transaction.originalTransactionId)
+            else {
+                return false
+            }
+            let ttl = record.state == .pending ? Self.pendingRecoveryTTL : Self.checkoutRecoveryTTL
+            guard now.timeIntervalSince(record.recordedAt) <= ttl else { return false }
+            if let txToken = transaction.appAccountToken {
+                return record.appAccountToken == txToken
+            }
+            return record.distinctId == identity.getDistinctId()
+        }
+        return activeCandidates
+            .sorted { $0.value.recordedAt > $1.value.recordedAt }
+            .first
+            .map { (key: $0.key, record: $0.value) }
+    }
+
+    private func consumePendingCheckoutBinding(forKey key: String) {
+        guard let pendingPurchaseStore else { return }
+        guard case .value(var records) = pendingPurchaseStore.load() else { return }
+        guard records.removeValue(forKey: key) != nil else { return }
+        _ = pendingPurchaseStore.save(records)
     }
 
     private func markFinished(transactionId: String) {
@@ -463,7 +606,7 @@ actor TransactionObserver {
             admissionId: current.admissionId
         )
         entries[transactionId] = updated
-        saveEvidence()
+        _ = saveEvidence()
     }
 
     private func scheduleRetryIfNeeded() {
@@ -518,10 +661,13 @@ actor TransactionObserver {
         }
     }
 
-    private func saveEvidence() {
-        guard !outboxUnavailable else { return }
+    @discardableResult
+    private func saveEvidence() -> Bool {
+        guard !outboxUnavailable else { return false }
         if !evidenceStore.save(entries) {
             outboxUnavailable = true
+            return false
         }
+        return true
     }
 }

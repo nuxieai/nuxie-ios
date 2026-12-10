@@ -258,6 +258,58 @@ final class FeatureServiceTests: XCTestCase {
         }
         XCTAssertEqual(changes.get().count, 2) // pro changed true->false, credits removed true->false
     }
+
+    func testSupersededHasFeatureRejectsPreviousCustomerAccess() async throws {
+        let (api, _, _, _, service) = try makeStack(distinctId: "user_A")
+        await service.start()
+
+        let started = expectation(description: "sync started")
+        let releaseGate = AsyncGate()
+        await api.setSyncHandler { req, _ in
+            started.fulfill()
+            await releaseGate.wait()
+            return SyncResponse(
+                taken: 0,
+                now: Date(),
+                id: "user_A",
+                heard: nil,
+                revision: 1,
+                facts: SyncFacts(revision: 1, access: ["pro": SyncFactAccess(ends: nil, changed: Date())])
+            )
+        }
+
+        let inFlight = Task {
+            try await service.hasFeature("pro", refresh: true)
+        }
+        await fulfillment(of: [started], timeout: 2.0)
+
+        // Identify user_B while user_A's sync is still in flight!
+        await service.handleIdentityChanged(distinctId: "user_B", identityGeneration: 2)
+        await releaseGate.open()
+
+        do {
+            _ = try await inFlight.value
+            XCTFail("Expected superseded hasFeature to throw CancellationError instead of returning user_A's access")
+        } catch is CancellationError {
+            // Expected
+        }
+        await service.stop()
+    }
+}
+
+private actor AsyncGate {
+    private var opened = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    func wait() async {
+        if opened { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+    func open() {
+        opened = true
+        let list = waiters
+        waiters.removeAll()
+        list.forEach { $0.resume() }
+    }
 }
 
 private final class LockedBox<T>: @unchecked Sendable {

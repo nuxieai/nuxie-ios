@@ -65,11 +65,14 @@ package protocol NuxExperienceRunner: AnyObject, Sendable {
     /// the network in this process: none for a 304, a failure or a reply
     /// with none. Never kept past this process.
     func profileAnswered(_ answers: [NuxProfileAnswer], to asks: NuxProfileAsks) async
+    /// Dismisses any currently presented Nux Experience.
+    @MainActor func dismiss() async
 }
 
 extension NuxExperienceRunner {
     package func profileAsks(for person: UInt64) async -> NuxProfileAsks? { nil }
     package func profileAnswered(_ answers: [NuxProfileAnswer], to asks: NuxProfileAsks) async {}
+    @MainActor package func dismiss() async {}
 }
 
 /// Why the profile that listed the Nux Experiences went.

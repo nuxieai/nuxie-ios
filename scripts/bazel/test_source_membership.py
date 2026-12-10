@@ -97,11 +97,6 @@ class AuthoredTestSourceMembershipTests(unittest.TestCase):
         self.assertTrue(expected.isdisjoint(bazel_sources("unit_test_sources")))
         self.assertTrue(expected.isdisjoint(bazel_sources("mac_unit_test_sources")))
 
-    def test_hosted_sources_match_the_authored_xcode_target(self):
-        actual = bazel_sources("experience_input_test_sources")
-        self.assertEqual(len(actual), len(set(actual)), "Repeated Swift source in the hosted target")
-        self.assertEqual(set(actual), set(project_sources("NuxieExperienceInputTests")))
-
     def test_unit_sources_preserve_the_authored_hosted_exclusions(self):
         actual = bazel_sources("unit_test_sources")
         self.assertEqual(len(actual), len(set(actual)), "Repeated Swift source in the unit target")

@@ -6,19 +6,16 @@ final class TransactionOwnershipStoreKitTests: NativeStoreKitTestCase {
         let fixture = NativeStoreKitServiceFixture(mode: .full)
         let product = try await fixture.preparedProduct(from: store)
 
-        let result = try await fixture.service.purchase(product)
-        if let syncTask = result.syncTask {
-            let synced = await syncTask.value
-            XCTAssertTrue(synced)
-        }
+        try await fixture.service.purchase(product)
 
-        let recordedIds = await fixture.directObserver.recordedPurchaseIds
-        let transactionId = try XCTUnwrap(recordedIds.first)
-        let finishRequirements = await fixture.directObserver
-            .recordedPurchaseFinishRequirements
-        XCTAssertEqual(finishRequirements, [true])
+        let stored = fixture.evidenceStore.load().valueTreatingAbsentAsEmpty([:]) ?? [:]
+        let evidence = try XCTUnwrap(stored.values.first)
+        XCTAssertEqual(evidence.productId, product.storeProductId)
+        XCTAssertFalse(evidence.finishRequired)
+        let callCount = await fixture.api.callCount()
+        XCTAssertEqual(callCount, 1)
         try await store.assertEventuallyUnfinished(
-            transactionId: transactionId,
+            transactionId: evidence.transactionId,
             exists: false
         )
     }
@@ -27,19 +24,13 @@ final class TransactionOwnershipStoreKitTests: NativeStoreKitTestCase {
         let fixture = NativeStoreKitServiceFixture(mode: .observer)
         let product = try await fixture.preparedProduct(from: store)
 
-        let result = try await fixture.service.purchase(product)
-        if let syncTask = result.syncTask {
-            let synced = await syncTask.value
-            XCTAssertTrue(synced)
-        }
+        try await fixture.service.purchase(product)
 
-        let recordedIds = await fixture.directObserver.recordedPurchaseIds
-        let transactionId = try XCTUnwrap(recordedIds.first)
-        let finishRequirements = await fixture.directObserver
-            .recordedPurchaseFinishRequirements
-        XCTAssertEqual(finishRequirements, [false])
+        let stored = fixture.evidenceStore.load().valueTreatingAbsentAsEmpty([:]) ?? [:]
+        let evidence = try XCTUnwrap(stored.values.first)
+        XCTAssertFalse(evidence.finishRequired)
         try await store.assertEventuallyUnfinished(
-            transactionId: transactionId,
+            transactionId: evidence.transactionId,
             exists: true
         )
     }
@@ -47,27 +38,26 @@ final class TransactionOwnershipStoreKitTests: NativeStoreKitTestCase {
     func testFullModeRecoversAndFinishesObserverModeUnfinishedPurchase() async throws {
         let fixture = NativeStoreKitServiceFixture(mode: .observer)
         let product = try await fixture.preparedProduct(from: store)
-        let directResult = try await fixture.service.purchase(product)
-        if let syncTask = directResult.syncTask {
-            let synced = await syncTask.value
-            XCTAssertTrue(synced)
-        }
-        let recordedIds = await fixture.directObserver.recordedPurchaseIds
-        let transactionId = try XCTUnwrap(recordedIds.first)
+        _ = try await fixture.service.purchase(product)
+
+        let stored = fixture.evidenceStore.load().valueTreatingAbsentAsEmpty([:]) ?? [:]
+        let evidence = try XCTUnwrap(stored.values.first)
         try await store.assertEventuallyUnfinished(
-            transactionId: transactionId,
+            transactionId: evidence.transactionId,
             exists: true
         )
 
+        // Switching to `.full` mode and running recovery finishes the unfinished StoreKit transaction.
         fixture.settings.setPurchaseHandlingMode(.full)
-        let api = StoreKitRecordingPurchaseAPI()
+        _ = fixture.evidenceStore.save([:])
+        let api = StoreKitRecordingSyncAPI()
         let recoveringObserver = fixture.makeRecoveryObserver(api: api)
-        await recoveringObserver.retryStoredEvidence()
+        await recoveringObserver.recoverAndFlush()
 
         let apiCallCount = await api.callCount()
         XCTAssertEqual(apiCallCount, 1)
         try await store.assertEventuallyUnfinished(
-            transactionId: transactionId,
+            transactionId: evidence.transactionId,
             exists: false
         )
     }
@@ -82,13 +72,10 @@ final class TransactionOwnershipStoreKitTests: NativeStoreKitTestCase {
 
         _ = try await fixture.service.purchase(product)
         let transactionId = try XCTUnwrap(delegate.transactionId)
-        let api = StoreKitRecordingPurchaseAPI()
-        let observingNuxie = fixture.makeRecoveryObserver(api: api)
-        await observingNuxie.retryStoredEvidence()
 
         XCTAssertEqual(delegate.purchaseCallCount, 1)
         XCTAssertEqual(store.transactionCount(for: .consumable), 1)
-        let apiCallCount = await api.callCount()
+        let apiCallCount = await fixture.api.callCount()
         XCTAssertEqual(apiCallCount, 0)
         try await store.assertEventuallyUnfinished(
             transactionId: transactionId,

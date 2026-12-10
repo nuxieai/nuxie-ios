@@ -473,4 +473,45 @@ final class SyncStoreTests: XCTestCase {
         XCTAssertEqual(batch.targetDistinctId, "user_B")
         XCTAssertFalse(batch.containsNux)
     }
+
+    func testNuxCapturedTracksDeduplicatesAcrossDrainAndSingleLaneFallback() async throws {
+        let store = try makeStore(initialDistinctId: "user_1")
+        let installId = await store.installState().installId
+
+        let first = try await store.enqueueNuxTrackedEvent(
+            trackId: "track-uuid-1",
+            name: "step_completed",
+            at: Date(),
+            singleLaneFallback: true
+        )
+        XCTAssertTrue(first)
+
+        // Immediate duplicate returns false cleanly without throwing SQLite error.
+        let second = try await store.enqueueNuxTrackedEvent(
+            trackId: "track-uuid-1",
+            name: "step_completed",
+            at: Date(),
+            singleLaneFallback: true
+        )
+        XCTAssertFalse(second)
+
+        // Drain the outbox row -> replay of the same trackId STILL returns false!
+        let prepared = try await store.prepareSyncBatch(limit: 10, maxBytes: 100_000)
+        let batch = try XCTUnwrap(prepared.batch)
+        _ = try await store.applySyncResponseAndAcknowledge(
+            SyncResponse(taken: batch.items.last?.n ?? 0, now: Date(), id: "user_1", heard: nil, revision: 1),
+            installId: installId,
+            sentHave: [],
+            omittedHave: true,
+            sentPublishedTag: nil,
+            wasOpen: false
+        )
+        let afterDrain = try await store.enqueueNuxTrackedEvent(
+            trackId: "track-uuid-1",
+            name: "step_completed",
+            at: Date(),
+            singleLaneFallback: true
+        )
+        XCTAssertFalse(afterDrain, "Drained Nux track must remain durably deduplicated")
+    }
 }

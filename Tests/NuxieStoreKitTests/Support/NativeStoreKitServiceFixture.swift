@@ -7,10 +7,15 @@ final class NativeStoreKitServiceFixture: @unchecked Sendable {
     static let customerId = "storekit-test-customer"
 
     let settings: NuxieRuntimeSettings
-    let identity: MockIdentityService
+    let identity: IdentityService
     let dateProvider: MockDateProvider
-    let directObserver: MockTransactionObserver
+    let api: StoreKitRecordingSyncAPI
+    let syncStore: SyncStore
+    let syncCoordinator: SyncCoordinator
+    let evidenceStore: InMemoryTransactionEvidenceStore
     let ownershipStore: InMemoryPurchaseAccountOwnershipStore
+    let pendingStore: InMemoryPendingPurchaseStore
+    let observer: TransactionObserver
     let scope: PurchaseStorageScope
     let service: TransactionService
 
@@ -18,39 +23,67 @@ final class NativeStoreKitServiceFixture: @unchecked Sendable {
         mode: NuxieConfiguration.PurchaseHandlingMode,
         delegate: NuxiePurchaseDelegate? = nil
     ) {
-        let configuration = NuxieConfiguration(apiKey: "storekit-test")
+        let configuration = NuxieConfiguration(apiKey: "pk_test_storekit")
         configuration.purchaseHandlingMode = mode
         configuration.purchaseDelegate = delegate
 
-        let settings = NuxieRuntimeSettings(configuration: configuration)
-        let identity = MockIdentityService()
-        identity.setDistinctId(Self.customerId)
+        let settings = NuxieRuntimeSettings(
+            purchaseDelegate: delegate,
+            purchaseHandlingMode: mode
+        )
+        let identity = IdentityService(
+            initialDistinctId: Self.customerId,
+            currentDistinctId: Self.customerId
+        )
         let dateProvider = MockDateProvider()
-        let directObserver = MockTransactionObserver()
+        let api = StoreKitRecordingSyncAPI()
+        let syncStore = try! SyncStore(
+            databaseURL: URL(fileURLWithPath: ":memory:"),
+            initialDistinctId: Self.customerId,
+            nowProvider: { dateProvider.now() }
+        )
+        let syncCoordinator = SyncCoordinator(api: api, store: syncStore)
+        let evidenceStore = InMemoryTransactionEvidenceStore()
         let ownershipStore = InMemoryPurchaseAccountOwnershipStore()
+        let pendingStore = InMemoryPendingPurchaseStore()
         let scope = PurchaseStorageScope(
             appIdentifierHash: "storekit-test-app",
             environment: "qualification",
             storeEnvironment: .appStore
         )
+        let observer = TransactionObserver(
+            syncCoordinator: syncCoordinator,
+            identity: identity,
+            settings: settings,
+            scope: scope,
+            evidenceStore: evidenceStore,
+            ownershipStore: ownershipStore,
+            pendingPurchaseStore: pendingStore,
+            dateProvider: dateProvider
+        )
 
         self.settings = settings
         self.identity = identity
         self.dateProvider = dateProvider
-        self.directObserver = directObserver
+        self.api = api
+        self.syncStore = syncStore
+        self.syncCoordinator = syncCoordinator
+        self.evidenceStore = evidenceStore
         self.ownershipStore = ownershipStore
+        self.pendingStore = pendingStore
+        self.observer = observer
         self.scope = scope
-        service = TransactionService(
+        self.service = TransactionService(
             productService: MockProductService(),
-            transactionObserver: directObserver,
-            pendingPurchaseStore: InMemoryPendingPurchaseStore(),
-            accountOwnershipStore: ownershipStore,
-            dateProvider: dateProvider,
+            transactionObserver: observer,
+            identity: identity,
             settings: settings,
             eventSink: StoreKitRecordingEventSink(),
-            purchaseStorageScope: scope,
-            identityService: identity,
-            nativePurchaseAdapter: NativeStoreKitPurchaseAdapter()
+            nativePurchaseAdapter: NativeStoreKitPurchaseAdapter(),
+            testStore: nil,
+            scope: scope,
+            pendingPurchaseStore: pendingStore,
+            dateProvider: dateProvider
         )
     }
 
@@ -60,87 +93,86 @@ final class NativeStoreKitServiceFixture: @unchecked Sendable {
     ) async throws -> StoreProduct {
         var product = try await store.product(id: id)
         product.purchaseContext = PurchaseCommercialContext(
-            offer: .journey(
-                release: AuthenticatedJourneyReleaseID(
-                    identity: JourneyReleaseIdentity(
-                        appId: "storekit-test-app",
-                        environment: "qualification",
-                        experienceId: "storekit-test-experience",
-                        experienceVersionId: "storekit-test-version",
-                        buildId: "storekit-test-build",
-                        versionNumber: 1,
-                        publishedAt: "2026-08-23T00:00:00Z",
-                        publishedAtSeq: 1
-                    ),
-                    descriptorSHA256: String(repeating: "a", count: 64)
-                ),
-                placementId: product.placementId!,
-                productId: product.productId
-            ),
+            offer: .nux(NuxPurchaseOffer(
+                experienceId: "storekit-test-experience",
+                experienceVersionId: "storekit-test-version",
+                appPlatformId: "ios",
+                environment: "qualification"
+            )),
             storeProductId: product.storeProductId,
             displayPrice: product.price
         )
         return product
     }
 
-    func makeRecoveryObserver(api: StoreKitRecordingPurchaseAPI) -> TransactionObserver {
-        let service = service
+    func makeRecoveryObserver(api: StoreKitRecordingSyncAPI) -> TransactionObserver {
+        let recoveryStore = try! SyncStore(
+            databaseURL: URL(fileURLWithPath: ":memory:"),
+            initialDistinctId: Self.customerId,
+            nowProvider: { [dateProvider] in dateProvider.now() }
+        )
+        let coordinator = SyncCoordinator(api: api, store: recoveryStore)
         return TransactionObserver(
-            api: api,
-            features: StoreKitNoopFeatureService(),
+            syncCoordinator: coordinator,
             identity: identity,
             settings: settings,
-            eventSink: StoreKitRecordingEventSink(),
-            transactionServiceProvider: { service },
-            evidenceStore: InMemoryTransactionEvidenceStore(),
-            purchaseStorageScope: scope,
-            dateProvider: dateProvider,
-            activeStoreOriginalTransactionIDs: { [] }
+            scope: scope,
+            evidenceStore: evidenceStore,
+            ownershipStore: ownershipStore,
+            pendingPurchaseStore: pendingStore,
+            dateProvider: dateProvider
         )
     }
 }
 
-actor StoreKitRecordingPurchaseAPI: PurchaseSynchronizing {
-    private var transactionJWSs: [String] = []
+actor StoreKitRecordingSyncAPI: NuxieSyncApiProtocol {
+    nonisolated let apiKey = "pk_test_storekit"
+    nonisolated let baseURL = SyncEndpoints.staging
 
-    func syncTransaction(_ request: PurchaseRequest) async throws -> PurchaseResponse {
-        let transactionJwt = request.transactionJwt
-        let distinctId = request.distinctId
-        _ = distinctId
-        transactionJWSs.append(transactionJwt)
-        return PurchaseResponse(
-            success: true,
-            customerId: NativeStoreKitServiceFixture.customerId,
-            features: [],
-            error: nil
+    private var purchaseRequests: [SyncPurchaseRequest] = []
+
+    func sync(_ request: SyncRequest, baseURL: URL?) async throws -> SyncResponse {
+        SyncResponse(
+            taken: request.items.last?.n ?? 0,
+            now: Date(),
+            id: request.person.id,
+            heard: Date(),
+            revision: 1,
+            facts: SyncFacts(revision: 1, access: [:])
         )
     }
 
-    func callCount() -> Int { transactionJWSs.count }
-}
+    func purchase(_ request: SyncPurchaseRequest, baseURL: URL?) async throws -> SyncPurchaseResponse {
+        purchaseRequests.append(request)
+        return SyncPurchaseResponse(now: Date(), facts: SyncFacts(revision: Int64(purchaseRequests.count), access: [:]))
+    }
 
-actor StoreKitNoopFeatureService: FeatureServiceProtocol {
-    func getCached(featureId: String, entityId: String?) async -> FeatureAccess? { nil }
-    func getAllCached() async -> [String: FeatureAccess] { [:] }
-    func check(
-        featureId: String,
-        requiredBalance: Double?,
-        entityId: String?
-    ) async throws -> FeatureCheckResult {
-        throw NuxieNetworkError.invalidResponse
+    func testStorePurchase(_ request: SyncTestStorePurchaseRequest, baseURL: URL?) async throws -> SyncPurchaseResponse {
+        SyncPurchaseResponse(now: Date(), facts: SyncFacts(revision: 1, access: [:]))
     }
-    func checkWithCache(
-        featureId: String,
-        requiredBalance: Double?,
-        entityId: String?,
-        forceRefresh: Bool
-    ) async throws -> FeatureAccess {
-        .notFound
+
+    func spend(_ request: SyncSpendRequest, baseURL: URL?) async throws -> SyncSpendResponse {
+        SyncSpendResponse(now: Date(), operation: request.operation, feature: request.feature, amount: request.amount, spent: true, balance: 0, unlimited: false)
     }
-    func clearCache() async {}
-    func handleUserChange(from oldDistinctId: String, to newDistinctId: String) async {}
-    func syncFeatureInfo() async {}
-    func updateFromPurchase(_ features: [PurchaseFeature], distinctId: String) async {}
+
+    func call(_ request: SyncCallRequest, baseURL: URL?) async throws -> SyncCallResponse {
+        SyncCallResponse(now: Date(), asked: "aa", statusCode: 200)
+    }
+
+    func wait(install: UUID, revision: Int64, baseURL: URL?) async throws -> SyncWaitResponse {
+        SyncWaitResponse(changed: false)
+    }
+
+    func sendEvents(_ request: SyncEventsBatchRequest) async throws -> SyncEventsBatchResponse {
+        SyncEventsBatchResponse(accepted: request.events.count, now: Date())
+    }
+
+    func fetchPublished(ifNoneMatch: String?) async throws -> SyncPublishedFetchResult {
+        .notModified(etag: ifNoneMatch)
+    }
+
+    func callCount() -> Int { purchaseRequests.count }
+    func requests() -> [SyncPurchaseRequest] { purchaseRequests }
 }
 
 final class StoreKitRecordingEventSink: SystemEventSink, @unchecked Sendable {
@@ -164,8 +196,6 @@ final class StoreKitProviderPurchaseDelegate: NuxiePurchaseDelegate, @unchecked 
             switch try await rawProduct.purchase(options: product.storeKitPurchaseOptions) {
             case .success(.verified(let transaction)):
                 lock.withLock { recordedTransactionId = String(transaction.id) }
-                // The provider owns this transaction and deliberately does not
-                // transfer signed evidence or finishing authority to Nuxie.
                 return .purchased
             case .success(.unverified(_, let error)):
                 return .failed(error)

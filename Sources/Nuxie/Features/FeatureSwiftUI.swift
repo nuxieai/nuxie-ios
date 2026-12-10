@@ -69,7 +69,7 @@ public struct NuxieFeatureState: Equatable, Sendable {
 private final class ScopedFeatureObserver: ObservableObject {
     @Published private(set) var value: NuxieFeatureState
 
-    private let featureId: String
+    private var featureId: String
     private weak var subscribedSource: FeatureInfo?
     private var cancellable: AnyCancellable?
 
@@ -78,9 +78,10 @@ private final class ScopedFeatureObserver: ObservableObject {
         self.value = NuxieFeatureState(featureId: featureId, access: nil, state: .unknown)
     }
 
-    func bind(to source: FeatureInfo) {
-        guard subscribedSource !== source else { return }
-        subscribedSource = source
+    func bind(to source: FeatureInfo, featureId: String) {
+        guard subscribedSource !== source || self.featureId != featureId else { return }
+        self.subscribedSource = source
+        self.featureId = featureId
 
         let initial = Self.extract(featureId: featureId, from: source.snapshot)
         if value != initial {
@@ -127,15 +128,17 @@ private final class ScopedFeatureObserver: ObservableObject {
 public struct NuxieFeature: @preconcurrency DynamicProperty {
     @SwiftUI.Environment(\.nuxieFeatures) private var source
     @StateObject private var observer: ScopedFeatureObserver
+    private let featureId: String
 
     @MainActor
     public init(_ featureId: String) {
+        self.featureId = featureId
         _observer = StateObject(wrappedValue: ScopedFeatureObserver(featureId: featureId))
     }
 
     @MainActor
     public mutating func update() {
-        observer.bind(to: source)
+        observer.bind(to: source, featureId: featureId)
     }
 
     @MainActor

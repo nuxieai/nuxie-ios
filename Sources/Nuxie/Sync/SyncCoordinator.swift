@@ -227,7 +227,8 @@ package actor SyncCoordinator {
         at: Date = Date(),
         properties: [String: AnyCodable] = [:],
         value: Double? = nil,
-        entityId: String? = nil
+        entityId: String? = nil,
+        expectedDistinctId: String? = nil
     ) async throws -> Int64 {
         try await ensureOperationAllowed()
         let seq = try await mapStoreError {
@@ -238,6 +239,7 @@ package actor SyncCoordinator {
                 properties: properties,
                 value: value,
                 entityId: entityId,
+                ifDistinctIds: expectedDistinctId.map { [$0] },
                 singleLaneFallback: eventsEndpointUnsupported,
                 maxBytes: config.maxSyncBatchBytes
             )
@@ -246,15 +248,42 @@ package actor SyncCoordinator {
         return seq
     }
 
+    package func trackNuxEvent(
+        trackId: String,
+        name: String,
+        at: Date,
+        properties: [String: AnyCodable] = [:],
+        expectedDistinctId: String? = nil
+    ) async throws -> Bool {
+        try await ensureOperationAllowed()
+        let inserted = try await mapStoreError {
+            try await store.enqueueNuxTrackedEvent(
+                trackId: trackId,
+                name: name,
+                at: at,
+                properties: properties,
+                ifDistinctIds: expectedDistinctId.map { [$0] },
+                singleLaneFallback: eventsEndpointUnsupported,
+                maxBytes: config.maxSyncBatchBytes
+            )
+        }
+        if inserted {
+            outboxVersion &+= 1
+        }
+        return inserted
+    }
+
     @discardableResult
     package func setProperties(
         set: [String: AnyCodable] = [:],
-        setOnce: [String: AnyCodable] = [:]
+        setOnce: [String: AnyCodable] = [:],
+        expectedDistinctId: String? = nil
     ) async throws -> Int64 {
         try await ensureOperationAllowed()
         let seq = try await mapStoreError {
             try await store.enqueueSyncItem(
                 .set(set: set, setOnce: setOnce),
+                ifDistinctIds: expectedDistinctId.map { [$0] },
                 maxBytes: config.maxSyncBatchBytes
             )
         }
@@ -1000,18 +1029,27 @@ package actor SyncCoordinator {
 
     package func submitTestStorePurchase(
         productId: String,
-        transactionId: String
+        transactionId: String,
+        expectedInstallId: UUID? = nil,
+        expectedDistinctId: String? = nil
     ) async throws -> SyncPurchaseResponse {
         try await ensureOperationAllowed()
         let generation = installGeneration
-        let pinnedDistinctId = await store.installState().currentDistinctId
+        let currentInstall = await store.installState()
+        if let expectedInstallId, currentInstall.installId != expectedInstallId {
+            throw SyncCoordinatorError.installResetInFlight
+        }
+        if let expectedDistinctId, currentInstall.currentDistinctId != expectedDistinctId {
+            throw SyncCoordinatorError.identityChangedInFlight
+        }
+        let pinnedDistinctId = expectedDistinctId ?? currentInstall.currentDistinctId
         return try await runSerialized(entryGeneration: generation) { coordinator in
             try await coordinator.ensureOperationAllowed()
             return try await coordinator.runStatefulActionLocked(
                 generation: generation,
                 pinnedDistinctId: pinnedDistinctId,
-                expectedInstallId: nil,
-                expectedDistinctIds: nil
+                expectedInstallId: expectedInstallId,
+                expectedDistinctIds: expectedDistinctId.map { [$0] }
             ) { install, state in
                 let request = SyncTestStorePurchaseRequest(
                     key: coordinator.api.apiKey,

@@ -21,12 +21,13 @@ final class IdentityService: @unchecked Sendable {
     private var distinctId: String
     private var anonymousId: String
     private var identified: Bool
-    private var personGeneration: UInt64 = 1
+    private var personGeneration: UInt64
 
-    init(initialDistinctId: String, currentDistinctId: String) {
+    init(initialDistinctId: String, currentDistinctId: String, personGeneration: UInt64 = 1) {
         self.anonymousId = initialDistinctId
         self.distinctId = currentDistinctId
         self.identified = (currentDistinctId != initialDistinctId) && !Self.isAnonymousFormat(currentDistinctId)
+        self.personGeneration = max(1, personGeneration)
     }
 
     static func generateAnonymousId() -> String {
@@ -68,10 +69,11 @@ final class IdentityService: @unchecked Sendable {
     @discardableResult
     func applyIdentify(_ newDistinctId: String) -> (changed: Bool, snapshot: IdentitySnapshot) {
         lock.withLock {
-            let changed = (distinctId != newDistinctId) || !identified
+            let distinctChanged = (distinctId != newDistinctId)
+            let changed = distinctChanged || !identified
             distinctId = newDistinctId
             identified = true
-            if changed {
+            if distinctChanged {
                 personGeneration &+= 1
             }
             return (

@@ -166,4 +166,46 @@ final class NuxieSDKTests: XCTestCase {
         releaseOverrides.debugBuild = false
         XCTAssertThrowsError(try NuxieSDK.shared.setup(with: releaseTestConfig, overrides: releaseOverrides))
     }
+
+    func testSyncDatabaseNamespacedByKeyDuplicateSetupIsNoOpAndPersonGenerationPersists() async throws {
+        let apiA = SDKMockSyncApi(apiKey: "pk_test_key_a")
+        let configA = NuxieConfiguration(apiKey: "pk_test_key_a")
+        configA.testingOverrides.customStoragePath = tempDir
+        configA.testingOverrides.suppressBackgroundWork = true
+
+        var overridesA = NuxieCoreOverrides()
+        overridesA.api = apiA
+        try NuxieSDK.shared.setup(with: configA, overrides: overridesA)
+
+        // Duplicate setup is a documented no-op and keeps the active instance intact.
+        try NuxieSDK.shared.setup(with: configA, overrides: overridesA)
+        XCTAssertTrue(NuxieSDK.shared.isSetup)
+
+        // Seed facts + identify user_a + trigger event in FIFO order.
+        _ = try await NuxieSDK.shared.hasFeature("pro")
+        NuxieSDK.shared.identify("user_a", userProperties: ["tier": "gold"])
+        NuxieSDK.shared.trigger("post_identify_event")
+        _ = try await NuxieSDK.shared.refreshFeatures()
+
+        // Relaunch with DIFFERENT API key -> must NOT hydrate key A's cached facts!
+        await NuxieSDK.shared.shutdown()
+        let apiB = SDKMockSyncApi(apiKey: "pk_test_key_b")
+        let configB = NuxieConfiguration(apiKey: "pk_test_key_b")
+        configB.testingOverrides.customStoragePath = tempDir
+        configB.testingOverrides.suppressBackgroundWork = true
+        var overridesB = NuxieCoreOverrides()
+        overridesB.api = apiB
+        try NuxieSDK.shared.setup(with: configB, overrides: overridesB)
+
+        let (stateB, proB) = await MainActor.run {
+            (NuxieSDK.shared.features.state, NuxieSDK.shared.features.isAllowed("pro"))
+        }
+        XCTAssertEqual(stateB, .unknown, "Switching API keys must not hydrate another key's sync.db")
+        XCTAssertFalse(proB)
+
+        // Relaunch with key A again -> personGeneration (>1) and identity persisted!
+        await NuxieSDK.shared.shutdown()
+        try NuxieSDK.shared.setup(with: configA, overrides: overridesA)
+        XCTAssertEqual(NuxieSDK.shared.getDistinctId(), "user_a")
+    }
 }

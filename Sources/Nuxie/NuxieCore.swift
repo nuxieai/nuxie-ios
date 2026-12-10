@@ -51,9 +51,11 @@ final class NuxieCore: @unchecked Sendable {
     private let initialSnapshot: SyncStateSnapshot
 
     private let runnerStateLock = NSLock()
-    private var runnerObservationTask: Task<Void, Never>?
-    private var bootstrapPublishedTask: Task<Void, Never>?
+    private var startupTasks: [Task<Void, Never>] = []
+    private var facadeStreamContinuation: AsyncStream<@Sendable () async -> Void>.Continuation?
+    private var facadeDrainTask: Task<Void, Never>?
     private var nuxAdmissionCounter: UInt64 = 0
+    private var isShutDown: Bool = false
 
     init(
         configuration: NuxieSetupConfiguration,
@@ -74,7 +76,11 @@ final class NuxieCore: @unchecked Sendable {
         self.contextBuilder = NuxieContextBuilder()
 
         let internalConfig = configuration.internalConfiguration
-        let dbURL = NuxInstall.syncDatabaseURL(storagePath: internalConfig.customStoragePath)
+        let dbURL = NuxInstall.syncDatabaseURL(
+            storagePath: internalConfig.customStoragePath,
+            apiKey: configuration.apiKey,
+            endpoint: configuration.apiEndpoint
+        )
         let syncStore = try SyncStore(
             databaseURL: dbURL,
             initialDistinctId: IdentityService.generateAnonymousId(),
@@ -89,7 +95,8 @@ final class NuxieCore: @unchecked Sendable {
 
         let identity = IdentityService(
             initialDistinctId: initialInstall.initialDistinctId,
-            currentDistinctId: initialInstall.currentDistinctId
+            currentDistinctId: initialInstall.currentDistinctId,
+            personGeneration: initialInstall.personGeneration
         )
         self.identity = identity
 
@@ -143,6 +150,8 @@ final class NuxieCore: @unchecked Sendable {
             scope: purchaseScope,
             evidenceStore: evidenceStore,
             ownershipStore: ownershipStore,
+            pendingPurchaseStore: pendingStore,
+            eventSink: systemEvents,
             recoverySources: overrides.transactionRecoverySources ?? LiveStoreTransactionRecoverySources(),
             dateProvider: dateProvider,
             testStoreEnabled: configuration.testStoreEnabled,
@@ -225,6 +234,39 @@ final class NuxieCore: @unchecked Sendable {
 
         // Frame-0 synchronous FeatureInfo hydration when cached facts exist on disk!
         hydrateFeatureInfoSynchronously(from: initialSnapshot, identityGeneration: identity.snapshot().personGeneration)
+
+        // Start serial FIFO facade admission lane for identify / trigger / reset ordering.
+        var continuation: AsyncStream<@Sendable () async -> Void>.Continuation!
+        let stream = AsyncStream<@Sendable () async -> Void> { cont in
+            continuation = cont
+        }
+        self.facadeStreamContinuation = continuation
+        self.facadeDrainTask = Task {
+            for await op in stream {
+                await op()
+            }
+        }
+    }
+
+    /// Enqueues a facade mutation (`identify`, `trigger`, `reset`) in strict FIFO call order.
+    func enqueueFacadeOperation(_ op: @escaping @Sendable () async -> Void) {
+        let cont = runnerStateLock.withLock { isShutDown ? nil : facadeStreamContinuation }
+        cont?.yield(op)
+    }
+
+    /// Enqueues a facade mutation in strict FIFO call order and awaits its completion.
+    func runFacadeOperation(_ op: @escaping @Sendable () async -> Void) async {
+        let cont = runnerStateLock.withLock { isShutDown ? nil : facadeStreamContinuation }
+        guard let cont else { return }
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            let result = cont.yield {
+                await op()
+                done.resume()
+            }
+            if case .terminated = result {
+                done.resume()
+            }
+        }
     }
 
     /// Starts live feature observation, StoreKit recovery, foreground sync presence, and Nux runner.
@@ -232,16 +274,19 @@ final class NuxieCore: @unchecked Sendable {
         let suppressBackground = configuration.internalConfiguration.suppressBackgroundWork
         let initialSnapshot = self.initialSnapshot
         let runner = configuration.nuxExperiences
+        var tasks: [Task<Void, Never>] = []
 
         // Start FeatureService live observation + deadline timer.
-        Task {
-            await features.start(initialSnapshot: initialSnapshot)
-        }
+        tasks.append(Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            await self.features.start(initialSnapshot: initialSnapshot)
+        })
 
         // Start StoreKit observer + recovery.
-        Task {
-            await transactionObserver.start(runInitialRecovery: !suppressBackground)
-        }
+        tasks.append(Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            await self.transactionObserver.start(runInitialRecovery: !suppressBackground)
+        })
 
         // Start Nux runner + cache-first publication hydration!
         if let runner {
@@ -251,66 +296,93 @@ final class NuxieCore: @unchecked Sendable {
             let cachedSnapshot = initialSnapshot
 
             let obsTask = Task { [weak self] in
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
                     runner.presence(here: true)
                     runner.personIs(person)
                 }
+                guard !Task.isCancelled else { return }
                 await runner.begin(services)
 
-                // Zero-latency cold start: deliver cached `published` immediately before any network call!
-                if let self, let cachedPub = cachedSnapshot.published {
+                guard let self, !Task.isCancelled else { return }
+                // Atomic replay subscription eliminates any gap between runner.begin() and live updates.
+                let stream = await self.syncCoordinator.stateUpdates(replayCurrent: true)
+                var lastDeliveredKey: (UInt64, String)?
+                if let cachedPub = cachedSnapshot.published {
+                    let currentPerson = self.identity.snapshot().personGeneration
+                    lastDeliveredKey = (currentPerson, cachedPub.tag)
                     await self.deliverPublications(cachedPub, assetBase: cachedSnapshot.assetBaseUrl, to: runner, defaultEnv: defaultEnv)
                 }
 
-                // Observe live publication updates from SyncCoordinator.
-                guard let self else { return }
-                let stream = await self.syncCoordinator.stateUpdates(replayCurrent: false)
-                var lastDeliveredTag = cachedSnapshot.published?.tag
                 for await snap in stream {
                     guard !Task.isCancelled else { break }
-                    if let pub = snap.published, pub.tag != lastDeliveredTag {
-                        lastDeliveredTag = pub.tag
+                    guard let pub = snap.published else { continue }
+                    let activeSnapshot = self.identity.snapshot()
+                    if let snapDistinct = snap.distinctId, snapDistinct != activeSnapshot.distinctId {
+                        continue
+                    }
+                    let key = (activeSnapshot.personGeneration, pub.tag)
+                    if lastDeliveredKey.map({ $0.0 == key.0 && $0.1 == key.1 }) != true {
+                        lastDeliveredKey = key
                         await self.deliverPublications(pub, assetBase: snap.assetBaseUrl, to: runner, defaultEnv: defaultEnv)
                     }
                 }
             }
-            runnerStateLock.withLock {
-                runnerObservationTask = obsTask
-            }
+            tasks.append(obsTask)
         }
 
         // Start app lifecycle observer + foreground presence.
         lifecycleObserver.start(emitLaunchEvents: !suppressBackground)
 
         if !suppressBackground {
-            Task {
-                await syncCoordinator.startForeground()
-            }
+            tasks.append(Task { [weak self] in
+                guard let self, !Task.isCancelled else { return }
+                await self.syncCoordinator.startForeground()
+            })
             // Fresh install optimization: race fast Edge `GET /v1/published` in parallel with initial
             // `/v1/sync` so Nux plans/views start warming in ~20-50ms instead of waiting on origin Postgres!
             if initialSnapshot.published == nil {
-                let pubTask = Task { [weak self] in
-                    guard let self else { return }
+                tasks.append(Task { [weak self] in
+                    guard let self, !Task.isCancelled else { return }
                     _ = try? await self.syncCoordinator.fetchPublished()
-                }
-                runnerStateLock.withLock {
-                    bootstrapPublishedTask = pubTask
-                }
+                })
             }
+        }
+
+        let alreadyShutDown: Bool = runnerStateLock.withLock {
+            if isShutDown { return true }
+            startupTasks.append(contentsOf: tasks)
+            return false
+        }
+        if alreadyShutDown {
+            tasks.forEach { $0.cancel() }
         }
     }
 
     /// Cleanly tears down all background loops, observers, Nux runner, and SQLite handles.
     func shutdown() async {
         lifecycleObserver.stop()
-        let (obsTask, pubTask): (Task<Void, Never>?, Task<Void, Never>?) = runnerStateLock.withLock {
-            let pair = (runnerObservationTask, bootstrapPublishedTask)
-            runnerObservationTask = nil
-            bootstrapPublishedTask = nil
-            return pair
+        let (tasks, facadeCont, drainTask): (
+            [Task<Void, Never>],
+            AsyncStream<@Sendable () async -> Void>.Continuation?,
+            Task<Void, Never>?
+        ) = runnerStateLock.withLock {
+            isShutDown = true
+            let t = startupTasks
+            startupTasks.removeAll()
+            let cont = facadeStreamContinuation
+            facadeStreamContinuation = nil
+            let drain = facadeDrainTask
+            facadeDrainTask = nil
+            return (t, cont, drain)
         }
-        obsTask?.cancel()
-        pubTask?.cancel()
+
+        facadeCont?.finish()
+        tasks.forEach { $0.cancel() }
+        for task in tasks {
+            await task.value
+        }
+        await drainTask?.value
 
         await syncCoordinator.stopForeground()
         await features.stop()
@@ -390,7 +462,7 @@ final class NuxieCore: @unchecked Sendable {
 
 private final class LateBoundActorBox<T: AnyObject & Sendable>: @unchecked Sendable {
     private let lock = NSLock()
-    private var value: T?
+    private weak var value: T?
     func set(_ value: T) { lock.withLock { self.value = value } }
     func get() -> T? { lock.withLock { value } }
 }
