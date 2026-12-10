@@ -1175,6 +1175,141 @@ final class ExperienceVideoPlaybackTests: XCTestCase {
             authenticatedAssets: [asset(fileURL: url)], catalog: catalog + catalog, systemFontCache: .shared))
     }
 
+    @MainActor
+    func testAudioSessionPolicyPrecedenceAndMutedNonInterruption() throws {
+        // Platform-neutral policy precedence (UNIV-8051):
+        // 0 = ambient (default), 1 = mix -> ambient; 2 = duck; 3 = exclusive.
+        XCTAssertNil(ExperienceVideoAudioSession.resolvedPolicy(for: []))
+        XCTAssertEqual(ExperienceVideoAudioSession.resolvedPolicy(for: [0]), .ambient)
+        XCTAssertEqual(ExperienceVideoAudioSession.resolvedPolicy(for: [1]), .ambient)
+        XCTAssertEqual(ExperienceVideoAudioSession.resolvedPolicy(for: [0, 1]), .ambient)
+        XCTAssertEqual(ExperienceVideoAudioSession.resolvedPolicy(for: [99]), .ambient)
+        XCTAssertEqual(ExperienceVideoAudioSession.resolvedPolicy(for: [2]), .duck)
+        XCTAssertEqual(ExperienceVideoAudioSession.resolvedPolicy(for: [0, 2]), .duck)
+        XCTAssertEqual(ExperienceVideoAudioSession.resolvedPolicy(for: [1, 2]), .duck)
+        XCTAssertEqual(ExperienceVideoAudioSession.resolvedPolicy(for: [3]), .exclusive)
+        XCTAssertEqual(ExperienceVideoAudioSession.resolvedPolicy(for: [0, 3]), .exclusive)
+        XCTAssertEqual(ExperienceVideoAudioSession.resolvedPolicy(for: [2, 3]), .exclusive)
+
+        #if canImport(UIKit)
+        XCTAssertNil(ExperienceVideoAudioSession.configuration(for: []))
+        XCTAssertEqual(
+            ExperienceVideoAudioSession.configuration(for: [0]),
+            .init(category: .ambient, options: []),
+            "Automatic (0 / ambient) must use .ambient (mixes & obeys silent switch)"
+        )
+        XCTAssertEqual(
+            ExperienceVideoAudioSession.configuration(for: [1]),
+            .init(category: .ambient, options: []),
+            "Mix (1) must use .ambient (mixes & obeys silent switch)"
+        )
+        XCTAssertEqual(
+            ExperienceVideoAudioSession.configuration(for: [2]),
+            .init(category: .playback, options: [.mixWithOthers, .duckOthers]),
+            "Duck (2) must use .playback + [.mixWithOthers, .duckOthers]"
+        )
+        XCTAssertEqual(
+            ExperienceVideoAudioSession.configuration(for: [3]),
+            .init(category: .playback, options: []),
+            "Exclusive (3) must use .playback + []"
+        )
+
+        @MainActor
+        final class MockAudioBackend: ExperienceVideoAudioSession.Backend {
+            var category: AVAudioSession.Category = .ambient
+            var mode: AVAudioSession.Mode = .default
+            var categoryOptions: AVAudioSession.CategoryOptions = []
+            var categoryCalls: [(AVAudioSession.Category, AVAudioSession.Mode, AVAudioSession.CategoryOptions)] = []
+            var activeCalls: [(Bool, AVAudioSession.SetActiveOptions)] = []
+            var failNextActive = false
+
+            func setCategory(_ category: AVAudioSession.Category, mode: AVAudioSession.Mode,
+                             options: AVAudioSession.CategoryOptions) throws {
+                self.category = category
+                self.mode = mode
+                self.categoryOptions = options
+                categoryCalls.append((category, mode, options))
+            }
+
+            func setActive(_ active: Bool, options: AVAudioSession.SetActiveOptions) throws {
+                if active && failNextActive {
+                    failNextActive = false
+                    throw NSError(domain: "NuxieTestAudio", code: 1)
+                }
+                activeCalls.append((active, options))
+            }
+        }
+
+        let mock = MockAudioBackend()
+        mock.category = .playAndRecord
+        mock.mode = .videoRecording
+        mock.categoryOptions = [.defaultToSpeaker]
+        ExperienceVideoAudioSession.setBackendForTesting(mock)
+        defer { ExperienceVideoAudioSession.setBackendForTesting(nil) }
+
+        // 1. Muted video (audible == false, even with exclusive policy 3) must NEVER
+        // touch AVAudioSession or fall back to .soloAmbient.
+        let mutedID = UUID()
+        try ExperienceVideoAudioSession.update(id: mutedID, policy: 3, audible: false)
+        XCTAssertEqual(ExperienceVideoAudioSession.activePlayerCount, 0)
+        XCTAssertTrue(mock.categoryCalls.isEmpty, "muted video must never touch AVAudioSession category")
+        XCTAssertTrue(mock.activeCalls.isEmpty, "muted video must never activate AVAudioSession")
+        XCTAssertEqual(mock.category, .playAndRecord)
+
+        // 2. Audible ambient (0) installs .ambient with [] (no .soloAmbient, no .playback).
+        let ambientID = UUID()
+        try ExperienceVideoAudioSession.update(id: ambientID, policy: 0, audible: true)
+        XCTAssertEqual(ExperienceVideoAudioSession.activePlayerCount, 1)
+        XCTAssertEqual(mock.category, .ambient)
+        XCTAssertEqual(mock.categoryOptions, [])
+        XCTAssertEqual(mock.categoryCalls.count, 1)
+        XCTAssertEqual(mock.activeCalls.last?.0, true)
+
+        // 3. Adding audible mix (1) keeps .ambient without redundant reconfiguration.
+        let mixID = UUID()
+        try ExperienceVideoAudioSession.update(id: mixID, policy: 1, audible: true)
+        XCTAssertEqual(mock.category, .ambient)
+        XCTAssertEqual(mock.categoryCalls.count, 1)
+
+        // 4. Adding audible duck (2) upgrades to .playback + [.mixWithOthers, .duckOthers].
+        let duckID = UUID()
+        try ExperienceVideoAudioSession.update(id: duckID, policy: 2, audible: true)
+        XCTAssertEqual(mock.category, .playback)
+        XCTAssertEqual(mock.categoryOptions, [.mixWithOthers, .duckOthers])
+
+        // 5. Adding audible exclusive (3) upgrades to .playback + [].
+        let exclusiveID = UUID()
+        try ExperienceVideoAudioSession.update(id: exclusiveID, policy: 3, audible: true)
+        XCTAssertEqual(mock.category, .playback)
+        XCTAssertEqual(mock.categoryOptions, [])
+
+        // 6. Muting exclusive downgrades cleanly back to duck -> ambient -> restored host category.
+        try ExperienceVideoAudioSession.update(id: exclusiveID, policy: 3, audible: false)
+        XCTAssertEqual(mock.category, .playback)
+        XCTAssertEqual(mock.categoryOptions, [.mixWithOthers, .duckOthers])
+
+        try ExperienceVideoAudioSession.update(id: duckID, policy: 2, audible: false)
+        XCTAssertEqual(mock.category, .ambient)
+        XCTAssertEqual(mock.categoryOptions, [])
+
+        try ExperienceVideoAudioSession.update(id: mixID, policy: 1, audible: false)
+        try ExperienceVideoAudioSession.update(id: ambientID, policy: 0, audible: false)
+        XCTAssertEqual(ExperienceVideoAudioSession.activePlayerCount, 0)
+        XCTAssertEqual(mock.activeCalls.last?.0, false)
+        XCTAssertEqual(mock.activeCalls.last?.1, .notifyOthersOnDeactivation)
+        XCTAssertEqual(mock.category, .playAndRecord, "host app audio category must be restored")
+        XCTAssertEqual(mock.mode, .videoRecording)
+        XCTAssertEqual(mock.categoryOptions, [.defaultToSpeaker])
+
+        // 7. Activation failure rolls back player tracking cleanly.
+        mock.failNextActive = true
+        let failingID = UUID()
+        XCTAssertThrowsError(try ExperienceVideoAudioSession.update(id: failingID, policy: 3, audible: true))
+        XCTAssertEqual(ExperienceVideoAudioSession.activePlayerCount, 0)
+        XCTAssertFalse(ExperienceVideoAudioSession.isActive(id: failingID))
+        #endif
+    }
+
 }
 
 @MainActor

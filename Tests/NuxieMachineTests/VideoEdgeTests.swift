@@ -1471,6 +1471,301 @@ final class VideoEdgeTests: XCTestCase {
         }
     }
 
+    // MARK: - 7. UNIV-8051 Video Follow-Ups (First-Frame Poster, Ended Rewind, Dynamic Replacement)
+
+    /// When `poster=` is omitted on a paused video (`autoplay=false`), the
+    /// video box renders blank/transparent while loading, then decodes and
+    /// presents frame 0 once ready even while paused, and settles idle
+    /// (`keepGoing == false`) without playing.
+    func testPausedVideoWithoutPosterPresentsFrameZeroAndSettlesIdle() async throws {
+        let pausedNoPosterMain = """
+        routes nav
+          player "/"
+
+        event client opened()
+
+        component Cinema
+          on opened
+            open
+
+          action open
+            nav = push(nav, path("player"))
+
+          view
+            for e in stack(nav) key=e.id
+              PlayerPage  presentation="cover"
+
+        component PlayerPage
+          view
+            column width="100%" height="100%" padding=20 background-color=#0d1214
+              video "assets/clip.mp4" autoplay=false muted=true loop=false fit="fill" width=200 height=100
+        """
+        let clipBytes = try VideoFolder.clipBytes()
+        let assets = [
+            NuxieMachineAsset(path: "assets/clip.mp4", kind: .video(width: 64, height: 32),
+                              byteCount: UInt64(clipBytes.count)),
+        ]
+        let plan = try VideoFolder.plan(main: pausedNoPosterMain, assets: assets)
+        let run = try VideoRun(plan: plan, bytes: StaticByteSource(files: ["assets/clip.mp4": clipBytes]))
+        do {
+            await run.edge.start(event: "opened", now: run.now)
+            let screen = try await run.openSizedScreen()
+
+            // Before async video preparation finishes, omitted poster renders blank (page background).
+            await run.edge.frame(elapsedSeconds: Self.tick, now: run.now)
+            let initialLook = try await run.render(screen, name: "paused-no-poster-initial")
+            Self.assertNear(initialLook.color(at: CGPoint(x: 120, y: 70)), Self.pageBackground,
+                            message: "omitted poster must render blank while loading")
+
+            // Once ready while still paused, frame 0 is presented and the display loop settles idle.
+            let deadline = Date().addingTimeInterval(6)
+            var settledFrameZero = false
+            while Date() < deadline {
+                let frame = await run.edge.frame(elapsedSeconds: Self.tick, now: run.now)
+                let stats = await run.edge.videoStats()
+                if stats.activeDecoderCount == 1 && stats.deliveredFrames >= 1 && !frame.keepGoing {
+                    settledFrameZero = true
+                    break
+                }
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            XCTAssertTrue(settledFrameZero, "paused video without poster did not present frame 0 and settle idle")
+
+            let frameZeroLook = try await run.render(screen, name: "paused-no-poster-frame-0")
+            let color = frameZeroLook.color(at: CGPoint(x: 120, y: 70))
+            XCTAssertTrue(Self.isRedOrBlue(color),
+                          "expected frame 0 red/blue pixels when poster is omitted, got #\(String(format: "%06x", color))")
+            try await run.close()
+        } catch {
+            try? await run.close()
+            throw error
+        }
+    }
+
+    /// When an explicit `poster=` is given on a paused video (`autoplay=false`),
+    /// the authored poster stays displayed while paused (`deliveredFrames == 0`)
+    /// until playback or a seek begins.
+    func testPausedVideoWithExplicitPosterPreservesPosterUntilPlayOrSeek() async throws {
+        let harness = try await DirectVideoRuntime.open(autoplay: false, loop: false, includePoster: true)
+        defer { Task { try? await harness.runtime.close() } }
+
+        let pool = await MainActor.run {
+            ExperienceVideoDecoderPool(budget: { ExperienceVideoDecoderPool.productionBudget })
+        }
+        let clipBytes = try VideoFolder.clipBytes()
+        let playback = await MainActor.run {
+            NuxieMachineVideoPlayback(
+                runtime: harness.runtime,
+                sources: [NuxieMachineVideoSource(assetID: harness.videoAssetID, path: "assets/clip.mp4", bytes: clipBytes)],
+                viewport: CGRect(origin: .zero, size: Look.size),
+                decoderPool: pool,
+                onNeedsFrame: {}
+            )
+        }
+        defer { Task { @MainActor in playback.close() } }
+
+        // Wait until decoder is open and paused ready.
+        let readyDeadline = Date().addingTimeInterval(6)
+        var settledPaused = false
+        while Date() < readyDeadline {
+            let active = await playback.tick()
+            let stats = await MainActor.run { playback.stats }
+            if stats.activeDecoderCount == 1 && !active {
+                settledPaused = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(settledPaused, "paused video with explicit poster did not settle idle")
+
+        let occurrences = try await harness.runtime.videos()
+        let occurrence = try XCTUnwrap(occurrences.first)
+        let holdsPoster = await MainActor.run {
+            playback.decoderHoldsExplicitPosterForTesting(componentID: occurrence.componentID)
+        }
+        let pausedStats = await MainActor.run { playback.stats }
+        XCTAssertEqual(holdsPoster, true, "explicit poster must remain held while paused before play or seek")
+        XCTAssertEqual(pausedStats.deliveredFrames, 0, "must not overwrite explicit poster before play or seek")
+
+        let width = Look.scale * Int(Look.size.width)
+        let height = Look.scale * Int(Look.size.height)
+        _ = try await harness.runtime.step(elapsedSeconds: 0)
+        let (posterPixels, _) = try await Pixels.render(
+            harness.runtime, width: width, height: height, scale: Float(Look.scale), capturesSemantics: false
+        )
+        let posterLook = Look(pixels: posterPixels, nodes: [])
+        Self.assertNear(posterLook.color(at: CGPoint(x: 120, y: 70)), Self.posterGreen,
+                        message: "explicit poster must remain visible while paused")
+
+        // Trigger a seek: explicit poster hold releases and decoded video frame presents.
+        await playback.applyActionsForTesting(
+            [NuxieNativeVideoAction(kind: 2, value: 0.1, generation: occurrence.generation)],
+            componentID: occurrence.componentID
+        )
+        let seekDeadline = Date().addingTimeInterval(6)
+        var framePresentedAfterSeek = false
+        while Date() < seekDeadline {
+            _ = await playback.tick()
+            let stats = await MainActor.run { playback.stats }
+            if stats.deliveredFrames > 0 {
+                framePresentedAfterSeek = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(framePresentedAfterSeek, "seeking must release explicit poster hold and present frame")
+        let holdsAfterSeek = await MainActor.run {
+            playback.decoderHoldsExplicitPosterForTesting(componentID: occurrence.componentID)
+        }
+        XCTAssertEqual(holdsAfterSeek, false)
+        _ = try await harness.runtime.step(elapsedSeconds: 0)
+        let (seekPixels, _) = try await Pixels.render(
+            harness.runtime, width: width, height: height, scale: Float(Look.scale), capturesSemantics: false
+        )
+        let seekLook = Look(pixels: seekPixels, nodes: [])
+        let seekColor = seekLook.color(at: CGPoint(x: 120, y: 70))
+        XCTAssertTrue(Self.isRedOrBlue(seekColor),
+                      "expected decoded video frame after seek, got #\(String(format: "%06x", seekColor))")
+    }
+
+    /// Unpausing an ended video (`play` action while `ended == true`)
+    /// automatically rewinds to `0` and replays, delivering fresh frames.
+    func testUnpauseAfterEndedRewindsToZeroAndReplays() async throws {
+        let harness = try await DirectVideoRuntime.open(autoplay: true, loop: false, includePoster: true)
+        defer { Task { try? await harness.runtime.close() } }
+
+        let pool = await MainActor.run {
+            ExperienceVideoDecoderPool(budget: { ExperienceVideoDecoderPool.productionBudget })
+        }
+        let clipBytes = try VideoFolder.clipBytes()
+        let playback = await MainActor.run {
+            NuxieMachineVideoPlayback(
+                runtime: harness.runtime,
+                sources: [NuxieMachineVideoSource(assetID: harness.videoAssetID, path: "assets/clip.mp4", bytes: clipBytes)],
+                viewport: CGRect(origin: .zero, size: Look.size),
+                decoderPool: pool,
+                onNeedsFrame: {}
+            )
+        }
+        defer { Task { @MainActor in playback.close() } }
+
+        // Play non-looping clip until it reaches ended state.
+        let endDeadline = Date().addingTimeInterval(8)
+        var componentID: Int?
+        var reachedEnd = false
+        while Date() < endDeadline {
+            _ = await playback.tick()
+            let occurrences = try await harness.runtime.videos()
+            if let occ = occurrences.first {
+                componentID = occ.componentID
+                let isEnded = await MainActor.run { playback.decoderEndedForTesting(componentID: occ.componentID) }
+                if isEnded == true {
+                    reachedEnd = true
+                    break
+                }
+            }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        XCTAssertTrue(reachedEnd, "non-looping clip did not reach ended state")
+        let cid = try XCTUnwrap(componentID)
+        let framesAtEnd = await MainActor.run { playback.stats.deliveredFrames }
+        let rawGenerationAtEnd = await MainActor.run { playback.decoderGenerationForTesting(componentID: cid) }
+        let generationAtEnd = try XCTUnwrap(rawGenerationAtEnd)
+
+        // Issue a bare `play` action (kind: 0) with NO preceding seek: playback
+        // must rewind to 0 and replay cleanly.
+        await playback.applyActionsForTesting(
+            [NuxieNativeVideoAction(kind: 0, value: 0, generation: generationAtEnd)],
+            componentID: cid
+        )
+
+        let replayDeadline = Date().addingTimeInterval(6)
+        var replayed = false
+        while Date() < replayDeadline {
+            _ = await playback.tick()
+            let snapshot = await MainActor.run {
+                (
+                    ended: playback.decoderEndedForTesting(componentID: cid),
+                    rate: playback.decoderRateForTesting(componentID: cid),
+                    frames: playback.stats.deliveredFrames
+                )
+            }
+            if snapshot.ended == false && (snapshot.rate ?? 0) > 0 && snapshot.frames > framesAtEnd {
+                replayed = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        XCTAssertTrue(replayed, "unpausing an ended video did not rewind to 0 and replay")
+    }
+
+    /// Replacing video bytes via `updateSource` invalidates the live decoder
+    /// and temp file, resets playback cleanly to `0`, and presents frames from
+    /// the replacement clip without leaking temp files.
+    func testUpdateSourceWithReplacementBytesResetsDecoderToZero() async throws {
+        let harness = try await DirectVideoRuntime.open(autoplay: true, loop: true, includePoster: true)
+        defer { Task { try? await harness.runtime.close() } }
+
+        let pool = await MainActor.run {
+            ExperienceVideoDecoderPool(budget: { ExperienceVideoDecoderPool.productionBudget })
+        }
+        let initialBytes = try VideoFolder.clipBytes()
+        let replacementBytes = try await RotatedVideoBuilder.make90DegreeClockwiseLeftRedRightBlueMP4()
+        XCTAssertNotEqual(initialBytes, replacementBytes)
+
+        let playback = await MainActor.run {
+            NuxieMachineVideoPlayback(
+                runtime: harness.runtime,
+                sources: [NuxieMachineVideoSource(assetID: harness.videoAssetID, path: "assets/clip.mp4", bytes: initialBytes)],
+                viewport: CGRect(origin: .zero, size: Look.size),
+                decoderPool: pool,
+                onNeedsFrame: {}
+            )
+        }
+        defer { Task { @MainActor in playback.close() } }
+
+        // Wait until initial clip delivers frames.
+        let startDeadline = Date().addingTimeInterval(6)
+        var initialTempFiles: [URL] = []
+        while Date() < startDeadline {
+            _ = await playback.tick()
+            let stats = await MainActor.run { playback.stats }
+            if stats.activeDecoderCount == 1 && stats.deliveredFrames > 0 {
+                initialTempFiles = stats.activeTempFileURLs
+                break
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(initialTempFiles.count, 1)
+        let framesBeforeReplace = await MainActor.run { playback.stats.deliveredFrames }
+
+        // Dynamically replace source bytes for the same path.
+        await MainActor.run {
+            playback.updateSource(path: "assets/clip.mp4", bytes: replacementBytes, failed: false)
+        }
+        // Old temp file is cleaned up immediately on replacement.
+        for oldFile in initialTempFiles {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: oldFile.path),
+                           "old temp file leaked after source replacement")
+        }
+
+        // Wait until replacement decoder opens and presents rotated 64x128 frames.
+        let replaceDeadline = Date().addingTimeInterval(6)
+        var replaced = false
+        while Date() < replaceDeadline {
+            _ = await playback.tick()
+            let stats = await MainActor.run { playback.stats }
+            if stats.activeDecoderCount == 1
+                && stats.deliveredFrames > framesBeforeReplace
+                && stats.lastPresentedPixelSize == CGSize(width: 64, height: 128) {
+                replaced = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(replaced, "replacement video bytes did not reset decoder and present new frames")
+    }
+
     // MARK: - Helpers
 
     private static func sha256Hex(_ data: Data) -> String {
@@ -1727,7 +2022,8 @@ private struct DirectVideoRuntime {
     let runtime: NuxieNativeRuntime
     let videoAssetID: UInt32
 
-    static func open() async throws -> DirectVideoRuntime {
+    static func open(autoplay: Bool = true, loop: Bool = true, includePoster: Bool = true) async throws -> DirectVideoRuntime {
+        let posterAttr = includePoster ? " poster=\"assets/poster.png\"" : ""
         let unconditionalMain = """
         routes nav
           player "/"
@@ -1748,7 +2044,7 @@ private struct DirectVideoRuntime {
         component PlayerPage
           view
             column width="100%" height="100%" padding=20 background-color=#0d1214
-              video "assets/clip.mp4" poster="assets/poster.png" autoplay=true muted=true loop=true fit="fill" width=200 height=100
+              video "assets/clip.mp4"\(posterAttr) autoplay=\(autoplay) muted=true loop=\(loop) fit="fill" width=200 height=100
         """
         let session = try NuxieMachineSession(compiling: VideoFolder.plan(main: unconditionalMain))
         _ = try session.start(event: "opened", now: 9 * 3_600_000)
