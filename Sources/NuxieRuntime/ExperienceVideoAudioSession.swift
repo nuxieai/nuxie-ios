@@ -79,6 +79,7 @@ package enum ExperienceVideoAudioSession {
     private static var players: [UUID: UInt32] = [:]
     private static var saved: (AVAudioSession.Category, AVAudioSession.Mode, AVAudioSession.CategoryOptions)?
     private static var installed: Configuration?
+    private static var activated = false
 
     /// Resolves the `AVAudioSession` category and options for all active
     /// audible policies, or `nil` when no audible players are active.
@@ -100,6 +101,7 @@ package enum ExperienceVideoAudioSession {
         players.removeAll()
         saved = nil
         installed = nil
+        activated = false
     }
     #endif
 
@@ -130,33 +132,72 @@ package enum ExperienceVideoAudioSession {
         let session = backend
         guard let target = configuration(for: players.values) else {
             guard let previous = saved, let current = installed else { return }
+            let wasActivated = activated
             saved = nil
             installed = nil
+            activated = false
             guard session.category == current.category,
                   session.mode == .default,
                   session.categoryOptions == current.options else { return }
-            try session.setActive(false, options: .notifyOthersOnDeactivation)
+            if wasActivated {
+                try session.setActive(false, options: .notifyOthersOnDeactivation)
+            }
             try session.setCategory(previous.0, mode: previous.1, options: previous.2)
             return
         }
-        if installed == target { return }
+        if installed == target && activated { return }
         let priorSaved = saved
         let priorInstalled = installed
+        let priorActivated = activated
         if saved == nil {
             saved = (session.category, session.mode, session.categoryOptions)
         }
+        var categoryMutated = false
         do {
             try session.setCategory(target.category, mode: .default, options: target.options)
-            installed = target
+            categoryMutated = true
             try session.setActive(true, options: [])
+            installed = target
+            activated = true
         } catch {
             if let previousEntry {
                 players[id] = previousEntry
             } else {
                 players.removeValue(forKey: id)
             }
-            saved = priorSaved
-            installed = priorInstalled
+            if categoryMutated {
+                let rollbackTarget: (AVAudioSession.Category, AVAudioSession.Mode, AVAudioSession.CategoryOptions)? =
+                    if let priorInstalled {
+                        (priorInstalled.category, .default, priorInstalled.options)
+                    } else if let saved {
+                        saved
+                    } else {
+                        nil
+                    }
+                var restored = false
+                if let rollbackTarget {
+                    do {
+                        try session.setCategory(rollbackTarget.0, mode: rollbackTarget.1, options: rollbackTarget.2)
+                        restored = true
+                    } catch {
+                        // Restoration failed; keep `saved`/`installed` matching the
+                        // backend's actual category/options and mark `activated`
+                        // false so subsequent updates or deactivation can recover.
+                    }
+                }
+                if restored {
+                    saved = priorSaved
+                    installed = priorInstalled
+                    activated = priorActivated
+                } else {
+                    installed = target
+                    activated = false
+                }
+            } else {
+                saved = priorSaved
+                installed = priorInstalled
+                activated = priorActivated
+            }
             throw error
         }
         #endif
