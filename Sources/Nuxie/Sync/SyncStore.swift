@@ -110,6 +110,7 @@ package actor SyncStore {
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
     package let maxItemBytes: Int
+    private let nowProvider: @Sendable () -> Date
 
     private var cachedInstall: SyncInstallState
     private var cachedState: SyncStateSnapshot
@@ -122,11 +123,13 @@ package actor SyncStore {
         databaseURL: URL? = nil,
         initialDistinctId: String? = nil,
         installId: UUID? = nil,
-        maxItemBytes: Int = SyncStore.defaultMaxItemBytes
+        maxItemBytes: Int = SyncStore.defaultMaxItemBytes,
+        nowProvider: @escaping @Sendable () -> Date = { Date() }
     ) throws {
         self.encoder = SyncJSONCodec.makeEncoder()
         self.decoder = SyncJSONCodec.makeDecoder()
         self.maxItemBytes = max(1, maxItemBytes)
+        self.nowProvider = nowProvider
 
         let resolvedPath: String
         if let databaseURL {
@@ -900,7 +903,10 @@ package actor SyncStore {
             next.distinctId = response.id
             next.revision = response.revision
             next.heard = response.heard
-            next.lastServerNow = next.lastServerNow.map { max($0, response.now) } ?? response.now
+            if next.lastServerNow == nil || response.now >= next.lastServerNow! {
+                next.lastServerNow = response.now
+                next.lastServerNowLocalAt = nowProvider()
+            }
 
             if let records = response.records {
                 next.records = records
@@ -1394,7 +1400,10 @@ package actor SyncStore {
             try assertActive(expectedInstallId: installId, expectedDistinctIds: nil)
             var next = cachedState
             next.installId = installId
-            next.lastServerNow = next.lastServerNow.map { max($0, serverNow) } ?? serverNow
+            if next.lastServerNow == nil || serverNow >= next.lastServerNow! {
+                next.lastServerNow = serverNow
+                next.lastServerNowLocalAt = nowProvider()
+            }
 
             var didUpdate = false
             if let facts {

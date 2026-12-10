@@ -63,38 +63,6 @@ actor IntroEligibilityOverrideHealth {
     }
 }
 
-struct AppStoreIntroEligibilityTokenProvider: IntroEligibilityTokenProviding {
-    let api: any IntroEligibilityTokenRequesting
-
-    func token(for request: IntroEligibilityTokenRequest) async throws -> String? {
-        #if compiler(>=6.1)
-        guard #available(
-            iOS 16.0,
-            macOS 13.0,
-            tvOS 16.0,
-            watchOS 9.0,
-            *
-        ) else { return nil }
-        let verification = try await AppTransaction.shared
-        guard case .verified(let appTransaction) = verification,
-              !appTransaction.appTransactionID.isEmpty else {
-            return nil
-        }
-        return try await api.appStoreIntroEligibilityToken(
-            distinctId: request.authorization.distinctId,
-            journeyId: request.authorization.journeyId,
-            experienceVersionId: request.experienceVersionId,
-            legId: request.authorization.legId,
-            descriptorSha256: request.authorization.descriptorSha256,
-            placementId: request.placementId,
-            transactionId: appTransaction.appTransactionID
-        )
-        #else
-        return nil
-        #endif
-    }
-}
-
 struct UnavailableIntroEligibilityTokenProvider:
     IntroEligibilityTokenProviding
 {

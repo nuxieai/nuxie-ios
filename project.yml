@@ -94,10 +94,6 @@ targets:
           - PrivacyInfo.xcprivacy
       - path: Sources/Nuxie/PrivacyInfo.xcprivacy
         buildPhase: resources
-      - path: Sources/Nuxie/Resources/timezone-bundle.json
-        buildPhase: resources
-      - path: Sources/Nuxie/Resources/presentation-schema.json
-        buildPhase: resources
       - path: Sources/Nuxie/Resources/LICENSE-unicode.txt
         buildPhase: resources
     dependencies:
@@ -146,10 +142,6 @@ targets:
           - "**/*.md"
           - PrivacyInfo.xcprivacy
       - path: Sources/Nuxie/PrivacyInfo.xcprivacy
-        buildPhase: resources
-      - path: Sources/Nuxie/Resources/timezone-bundle.json
-        buildPhase: resources
-      - path: Sources/Nuxie/Resources/presentation-schema.json
         buildPhase: resources
       - path: Sources/Nuxie/Resources/LICENSE-unicode.txt
         buildPhase: resources
@@ -274,13 +266,6 @@ targets:
     sources:
       - path: Tests/NuxieUnitTests
         name: NuxieUnitTests
-        excludes:
-          # UIKit scenes and target-action delivery require the app host.
-          # The full suite runs in the mandatory NuxieExperienceInputTests target.
-          - Experiences/ExperienceTextInputSemanticsTests.swift
-          - Experiences/ExperienceHardwareInputTests.swift
-          - Experiences/ExperienceFitContentPresentationTests.swift
-      - path: Examples/Adapters/NuxieProviderCheckoutRoute.swift
       - path: Tests/ExperienceRuntimeHostApp/Fixtures
         type: folder
       - path: fixtures/video
@@ -312,36 +297,6 @@ targets:
       testTargets:
         - NuxieSDKUnitTests
       gatherCoverageData: true
-
-  NuxieVideoDeviceTests:
-    type: bundle.unit-test
-    platform: iOS
-    sources:
-      - path: Tests/NuxieUnitTests/Experiences/ExperienceVideoPlaybackTests.swift
-      - path: Tests/NuxieUnitTests/Experiences/ExperienceVideoConcurrencyTests.swift
-      - path: fixtures/video
-        type: folder
-    dependencies:
-      - target: NuxieExperienceRuntimeHostApp
-      - target: NuxieSDK
-      - target: NuxieRuntime
-        link: false
-      - target: NuxieTestSupportiOS
-      - sdk: Foundation.framework
-      - sdk: QuartzCore.framework
-      - sdk: Metal.framework
-      - sdk: CoreGraphics.framework
-      - sdk: Security.framework
-    settings:
-      PRODUCT_BUNDLE_IDENTIFIER: com.nuxie.sdk.video-device-tests
-      SWIFT_PACKAGE_NAME: Nuxie
-      TEST_HOST: $(BUILT_PRODUCTS_DIR)/NuxieExperienceRuntimeHost.app/NuxieExperienceRuntimeHost
-      BUNDLE_LOADER: $(TEST_HOST)
-      SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) SWIFT_PACKAGE
-      GENERATE_INFOPLIST_FILE: YES
-      SUPPORTS_MACCATALYST: NO
-      CODE_SIGN_STYLE: Automatic
-      CODE_SIGN_IDENTITY: ""
 
   NuxieSDKMacUnitTests:
     type: bundle.unit-test
@@ -553,59 +508,6 @@ targets:
       CODE_SIGN_STYLE: Automatic
       CODE_SIGN_IDENTITY: ""
 
-  NuxieExperienceInputTests:
-    type: bundle.unit-test
-    platform: iOS
-    sources:
-      - path: Tests/NuxieUnitTests
-        name: NuxieUnitTests
-        includes:
-          - Experiences/ExperienceScreenExitReasonControllerTests.swift
-          - Experiences/ExperiencePreparationTestSupport.swift
-          - Experiences/ExperienceLayerNavigationTests.swift
-          - Experiences/ExperiencePageHostNavigationTests.swift
-          - Experiences/ExperiencePageHostedFixture.swift
-          - Journey/JourneyServiceTestSupport.swift
-          - Journey/JourneyPlaneProfileTestFixture.swift
-          - Experiences/ExperienceTextInputSemanticsTests.swift
-          - Experiences/ExperienceHardwareInputTests.swift
-          - Experiences/ExperienceFitContentPresentationTests.swift
-          - Experiences/ExperienceTextInputTypographyTests.swift
-          - Experiences/SignedSemanticJourneyTests.swift
-          - Experiences/ExperienceSharedValuesTests.swift
-          - Experiences/ExperienceSharedValuesPresentationTests.swift
-          - Fixtures/semantic_text.riv
-          - Fixtures/native_input_layout.riv
-      - path: fixtures/runtime/page-host-live-moves
-        type: folder
-      - path: fixtures/journeys/rendered-semantic-screen-control
-        type: folder
-      - path: fixtures/journeys/rendered-semantic-screen-control-condition
-        type: folder
-      - path: fixtures/journeys/rendered-semantic-screen-control-error
-        type: folder
-      - path: fixtures/journeys/rendered-semantic-roles
-        type: folder
-      - path: fixtures/journeys/rendered-text-input
-        type: folder
-    dependencies:
-      - target: NuxieExperienceRuntimeHostApp
-      - target: NuxieSDK
-      - target: NuxieTestSupportiOS
-      - target: NuxieRuntime
-        link: false
-    settings:
-      PRODUCT_BUNDLE_IDENTIFIER: com.nuxie.sdk.experience-input-tests
-      SWIFT_PACKAGE_NAME: Nuxie
-      SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) NUXIE_HOSTED_INPUT_TESTS
-      TEST_HOST: $(BUILT_PRODUCTS_DIR)/NuxieExperienceRuntimeHost.app/NuxieExperienceRuntimeHost
-      BUNDLE_LOADER: $(TEST_HOST)
-      GENERATE_INFOPLIST_FILE: YES
-      SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
-      SUPPORTS_MACCATALYST: NO
-      CODE_SIGN_STYLE: Automatic
-      CODE_SIGN_IDENTITY: ""
-
   NuxieExperienceRuntimeUITests:
     type: bundle.ui-testing
     platform: iOS
@@ -690,16 +592,6 @@ schemes:
         - NuxieExperienceRuntimeReferenceUITests
       gatherCoverageData: false
 
-  NuxieVideoDeviceTests:
-    build:
-      targets:
-        NuxieExperienceRuntimeHostApp: all
-        NuxieVideoDeviceTests: all
-    test:
-      targets:
-        - NuxieVideoDeviceTests
-      gatherCoverageData: false
-
   NuxieSDKUnitTests:
     build:
       targets:
@@ -744,16 +636,6 @@ schemes:
         NUXIE_STOREKIT_REQUIRE_AVAILABLE: $(NUXIE_STOREKIT_REQUIRE_AVAILABLE)
       targets:
         - NuxieSDKStoreKitTests
-      gatherCoverageData: false
-
-  NuxieExperienceInputTests:
-    build:
-      targets:
-        NuxieExperienceRuntimeHostApp: all
-        NuxieExperienceInputTests: all
-    test:
-      targets:
-        - NuxieExperienceInputTests
       gatherCoverageData: false
 
   NuxieExperienceRuntimeUITests:

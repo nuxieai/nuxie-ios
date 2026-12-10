@@ -46,7 +46,15 @@ class ProductService: @unchecked Sendable {
         await requestCoordinator.invalidate(identifiers)
     }
 
-    // Experience-based helpers removed (JourneyDocument no longer carries explicit product lists)
+    /// Best-effort background pre-warming of StoreKit product metadata so paywalls render
+    /// localized prices and introductory offers on frame 0 without shimmer.
+    func warm(identifiers: Set<String>) {
+        guard !identifiers.isEmpty else { return }
+        Task(priority: .utility) { [weak self] in
+            guard let self else { return }
+            _ = try? await self.fetchProducts(for: identifiers)
+        }
+    }
 }
 
 private actor ProductRequestCoordinator {

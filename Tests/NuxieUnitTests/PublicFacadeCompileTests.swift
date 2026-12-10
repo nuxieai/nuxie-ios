@@ -1,8 +1,9 @@
 import Nuxie
+import SwiftUI
 import XCTest
 
-/// This file intentionally uses a normal import, not `@testable`, so these
-/// examples fail to compile if the supported application facade is narrowed.
+/// Uses a normal import (not `@testable`) so these examples fail to compile if
+/// the supported public application facade is broken or narrowed.
 final class PublicFacadeCompileTests: XCTestCase {
     func testSupportedFacadeTypesRemainVisible() {
         let configuration = NuxieConfiguration(apiKey: "public-api-compile-check")
@@ -13,15 +14,22 @@ final class PublicFacadeCompileTests: XCTestCase {
         _ = sdk.version
         _ = sdk.isSetup
         _ = ExperienceRef.self
+        _ = AppAction.self
         _ = FeatureAccess.self
-        _ = FeatureUsageResult.self
+        _ = SpendResult.self
+        _ = FeatureInfo.self
+        _ = NuxieFeatureState.self
     }
 
     private func applicationUsageExample(_ sdk: NuxieSDK) async throws {
-        sdk.trigger("checkout_started")
+        sdk.identify("user_123", userProperties: ["plan": "pro"])
+        sdk.trigger("checkout_started", properties: ["source": "paywall"])
         let _: FeatureAccess = try await sdk.hasFeature("premium")
-        let _: FeatureUsageResult = try await sdk.useFeatureAndWait("credits")
-        try await sdk.setLocaleIdentifier(nil)
+        let _: FeatureAccess = try await sdk.hasFeature("credits", requiredBalance: 5, refresh: true)
+        let _: SpendResult = try await sdk.spendFeature("credits", amount: 5)
+        let _: [String: FeatureAccess] = try await sdk.refreshFeatures()
+        let _: RestoreResult = await sdk.restorePurchases()
+        await sdk.reset()
         await sdk.dismiss()
     }
 
@@ -31,4 +39,24 @@ final class PublicFacadeCompileTests: XCTestCase {
         sdk.navigate(to: url)
         return false
     }
+
+    #if canImport(SwiftUI)
+    private struct SampleSwiftUIGate: View {
+        @NuxieFeature("pro") var pro
+
+        var body: some View {
+            NuxieFeatureGate("credits", requiredBalance: 2) {
+                Text(pro.isAllowed ? "Pro" : "Ready")
+            } locked: {
+                Text("Locked")
+            } loading: {
+                ProgressView()
+            }
+            .nuxiePreviewFeatures([
+                "pro": FeatureAccess(featureId: "pro", allowed: true),
+                "credits": FeatureAccess(featureId: "credits", allowed: true, isMetered: true, balance: 10),
+            ])
+        }
+    }
+    #endif
 }

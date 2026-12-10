@@ -6,10 +6,10 @@ fail() {
   exit 1
 }
 
-grep -Fq 'public func reset(keepAnonymousId: Bool = false)' Sources/Nuxie/NuxieSDK.swift \
-  || fail 'NuxieSDK.reset default changed'
-grep -Fq 'keepAnonymousId = false by default' README.md \
-  || fail 'README reset default is stale'
+grep -Fq 'public func reset() async' Sources/Nuxie/NuxieSDK.swift \
+  || fail 'NuxieSDK.reset signature changed'
+grep -Fq 'await NuxieSDK.shared.reset()' README.md \
+  || fail 'README reset usage is stale'
 
 public_guidance=(
   README.md
@@ -40,6 +40,12 @@ for removed_public_surface in \
   featureCacheTTL \
   trackApplicationLifecycleEvents \
   apiEndpoint \
+  beforeSend \
+  localeIdentifier \
+  useFeature \
+  consumeFeature \
+  nuxieDidEmit \
+  FeatureCheckPolicy \
   '.custom' \
   '.staging'; do
   if grep -Fq "$removed_public_surface" "${public_guidance[@]}"; then

@@ -1,7 +1,12 @@
+import CryptoKit
 import Foundation
 import Nimble
 import Quick
 @testable import Nuxie
+
+private func sha256Hex(_ data: Data) -> String {
+    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+}
 
 final class BoundedFileIOTests: QuickSpec {
     override class func spec() {
@@ -24,7 +29,7 @@ final class BoundedFileIOTests: QuickSpec {
                 )
 
                 expect(digest.byteCount).to(equal(source.count))
-                expect(digest.sha256).to(equal(SHA256Provider.hexDigest(source)))
+                expect(digest.sha256).to(equal(sha256Hex(source)))
             }
 
             it("promotes verified media by rename without copying its inode") {
@@ -37,7 +42,7 @@ final class BoundedFileIOTests: QuickSpec {
                 try bytes.write(to: source)
                 let inode = try FileManager.default.attributesOfItem(atPath: source.path)[.systemFileNumber] as? NSNumber
                 let digest = try BoundedFileIO.promoteVerified(from: source, to: target,
-                    expectedSize: bytes.count, expectedSHA256: SHA256Provider.hexDigest(bytes), maximumBytes: bytes.count)
+                    expectedSize: bytes.count, expectedSHA256: sha256Hex(bytes), maximumBytes: bytes.count)
                 expect(digest.byteCount).to(equal(bytes.count))
                 expect(FileManager.default.fileExists(atPath: source.path)).to(beFalse())
                 let promotedInode = try FileManager.default.attributesOfItem(atPath: target.path)[.systemFileNumber] as? NSNumber
@@ -55,7 +60,7 @@ final class BoundedFileIOTests: QuickSpec {
                 try Data([9]).write(to: target)
                 expect {
                     try BoundedFileIO.promoteVerified(from: source, to: target, expectedSize: 3,
-                        expectedSHA256: SHA256Provider.hexDigest(Data([4, 5, 6])), maximumBytes: 3)
+                        expectedSHA256: sha256Hex(Data([4, 5, 6])), maximumBytes: 3)
                 }.to(throwError())
                 expect(try Data(contentsOf: target)).to(equal(Data([9])))
                 expect(try Data(contentsOf: source)).to(equal(Data([1, 2, 3])))
@@ -81,7 +86,7 @@ final class BoundedFileIOTests: QuickSpec {
                         from: sourceURL,
                         to: destinationURL,
                         expectedSize: source.count,
-                        expectedSHA256: SHA256Provider.hexDigest(Data([4, 5, 6])),
+                        expectedSHA256: sha256Hex(Data([4, 5, 6])),
                         maximumBytes: source.count
                     )
                 }.to(throwError())

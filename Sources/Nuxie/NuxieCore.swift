@@ -1,467 +1,403 @@
 import Foundation
-import NuxieRuntime
 
-/// Explicit service overrides for tests. Any nil field builds the real
-/// implementation. This is the only injection seam — there is no service
-/// locator.
+/// Test injection seam for `NuxieCore`. Any `nil` field uses the production implementation.
 struct NuxieCoreOverrides {
-  var dateProvider: DateProviderProtocol?
-  var sleepProvider: SleepProviderProtocol?
-  var api: NuxieApiProtocol?
-  var identity: IdentityServiceProtocol?
-  var eventLog: EventLogProtocol?
-  var experiences: ExperienceServiceProtocol?
-  var profile: ProfileServiceProtocol?
-  var featureInfo: FeatureInfo?
-  var featureUseCommandStore: FeatureUseCommandStoring?
-  var features: FeatureServiceProtocol?
-  var experiencePresentation: ExperiencePresentationServiceProtocol?
-  var journeys: (any JourneyServiceProtocol)?
-  var productService: ProductService?
-  var transactionObserver: TransactionObserverProtocol?
-  var transactionRecoverySources: StoreTransactionRecoverySources?
-  var pendingPurchaseStore: PendingPurchaseStoreProtocol?
-  var purchaseAccountOwnershipStore: PurchaseAccountOwnershipStoreProtocol?
-  var transactionService: TransactionService?
-  var userTransitions: UserTransitionCoordinator?
-  var systemEvents: SystemEventSink?
-  var localeProvider: LocaleIdentifierProviding?
-  var purchaseSettings: PurchaseSettingsProviding?
-  var presentationTrace: ExperiencePresentationTraceRecording?
-  var journeyPresentation: (any JourneyPresenting)?
-  /// Explicit test-host control for presentation diagnostics.
-  var presentationDiagnosticsEnabled: Bool?
-  /// Suspends background Experience preparation for deterministic tests and
-  /// qualification trials. Show-time triggers still join, jump, or fill the
-  /// prepared-release store.
-  var experiencePreparationSuspended: Bool?
-  /// Qualification-only correlation installed before lifecycle restoration.
-  /// The ordinary event and Journey lanes remain the execution authority.
-  var qualificationPresentationAttempt: ExperiencePresentationAttempt?
-  var restoredJourneyPresentationAttempt: ExperiencePresentationAttempt?
-  /// Test seam for Test Store admission; `nil` uses how the SDK was compiled.
-  var debugBuild: Bool?
-
-  init(presentationDiagnosticsEnabled: Bool? = nil) {
-    self.presentationDiagnosticsEnabled = presentationDiagnosticsEnabled
-  }
+    var api: (any NuxieSyncApiProtocol)?
+    var dateProvider: DateProviderProtocol?
+    var sleepProvider: SleepProviderProtocol?
+    var productService: ProductService?
+    var nativePurchaseAdapter: (any NativeStoreKitPurchasing)?
+    var transactionRecoverySources: StoreTransactionRecoverySources?
+    var pendingPurchaseStore: PendingPurchaseStoreProtocol?
+    var transactionEvidenceStore: TransactionEvidenceStoreProtocol?
+    var purchaseAccountOwnershipStore: PurchaseAccountOwnershipStoreProtocol?
+    var testStore: (any NuxieTestStorePurchasing)?
+    var syncCoordinatorConfiguration: SyncCoordinatorConfiguration?
+    var debugBuild: Bool?
 }
 
-/// How the SDK was compiled. A Swift package compiles in the app's build
-/// configuration, so Release, TestFlight and App Store builds are not debug.
 enum NuxieBuild {
-#if DEBUG
-  static let isDebug = true
-#else
-  static let isDebug = false
-#endif
+    #if DEBUG
+    static let isDebug = true
+    #else
+    static let isDebug = false
+    #endif
 }
 
-/// Composition root (cleanup Phase 4c). `NuxieSDK.setup` builds exactly one
-/// `NuxieCore` per configuration; it constructs the object graph directly in
-/// explicit dependency order — leaves first, then the event cluster the rest
-/// of the graph observes, then the decision/services layer.
-// @unchecked Sendable: every stored property is an immutable `let` assigned
-// once during init; the referenced services manage their own thread safety.
+/// Composition root built once per `NuxieSDK.setup(with:)` lifecycle.
+///
+/// Directly wires `SyncStore` (`sync.db`) → `SyncCoordinator` → `FeatureService` + `StoreKit/` + `Nux/`.
 final class NuxieCore: @unchecked Sendable {
-  let configuration: NuxieSetupConfiguration
-  let runtimeSettings: NuxieRuntimeSettings
+    let configuration: NuxieSetupConfiguration
+    let runtimeSettings: NuxieRuntimeSettings
 
-  let dateProvider: DateProviderProtocol
-  let sleepProvider: SleepProviderProtocol
-  let api: NuxieApiProtocol
-  let identity: IdentityServiceProtocol
-  let eventLog: EventLogProtocol
-  let experiences: ExperienceServiceProtocol
-  let journeyProfiles: JourneyProfileCatalog
-  let journeys: (any JourneyServiceProtocol)?
-  let profile: ProfileServiceProtocol
-  let featureInfo: FeatureInfo
-  let featureUseCommands: FeatureUseCommandQueue
-  let features: FeatureServiceProtocol
-  let experiencePresentation: ExperiencePresentationServiceProtocol
-  let journeyPresentation: any JourneyPresenting
-  let productService: ProductService
-  let transactionObserver: TransactionObserverProtocol
-  let transactionService: TransactionService
-  let userTransitions: UserTransitionCoordinator
-  let systemEvents: SystemEventSink
-  let presentationTrace: ExperiencePresentationTraceRecording
-  let journeyPresentationTrace: JourneyPresentationTraceCoordinator
-  /// This install's own id for Nux ([`NuxInstall`]), read once as the SDK
-  /// sets up when the app set a Nux runner, and none otherwise.
-  let nuxInstall: UUID?
+    let dateProvider: DateProviderProtocol
+    let sleepProvider: SleepProviderProtocol
+    let contextBuilder: NuxieContextBuilder
+    let api: any NuxieSyncApiProtocol
+    let syncStore: SyncStore
+    let syncCoordinator: SyncCoordinator
+    let identity: IdentityService
+    let featureInfo: FeatureInfo
+    let features: FeatureService
+    let productService: ProductService
+    let transactionObserver: TransactionObserver
+    let transactionService: TransactionService
+    let systemEvents: SystemEventSink
+    let appLifecycleTracker: AppLifecycleTracker
+    let lifecycleObserver: NuxieLifecycleObserver
 
-  init(
-    configuration: NuxieSetupConfiguration,
-    runtimeSettings: NuxieRuntimeSettings,
-    appActionHandler: @escaping @MainActor @Sendable (AppAction) -> Void = { _ in },
-    overrides: NuxieCoreOverrides = .init()
-  ) {
-    self.configuration = configuration
-    self.runtimeSettings = runtimeSettings
+    let initialInstallId: UUID
+    private let initialSnapshot: SyncStateSnapshot
 
-    let internalConfiguration = configuration.internalConfiguration
-    let nuxInstall = configuration.nuxExperiences == nil
-      ? nil
-      : NuxInstall.id(in: NuxInstall.directory(storagePath: internalConfiguration.customStoragePath))
-    let dateProvider = overrides.dateProvider ?? SystemDateProvider()
-    let sleepProvider = overrides.sleepProvider ?? SystemSleepProvider()
-    let presentationTrace = overrides.presentationTrace
-      ?? DisabledExperiencePresentationTrace()
-    let journeyPresentationTrace = JourneyPresentationTraceCoordinator(
-      recorder: presentationTrace,
-      qualificationAttempt: overrides.qualificationPresentationAttempt,
-      restoredAttempt: overrides.restoredJourneyPresentationAttempt
-    )
-    let api = overrides.api ?? NuxieApi(
-      apiKey: configuration.apiKey,
-      baseURL: configuration.apiEndpoint,
-      useGzipCompression: false,
-      urlSession: internalConfiguration.urlSession
-    )
-    let identity = overrides.identity
-      ?? IdentityService(customStoragePath: internalConfiguration.customStoragePath)
-    let eventLog = overrides.eventLog ?? EventLog(
-      identity: identity,
-      dateProvider: dateProvider,
-      apiClient: api,
-      conversionCaptureScope: ProfileStorageScope(apiKey: configuration.apiKey, environment: configuration.environment).cacheSubdirectory
-    )
-    // Deferred references break the two construction cycles in the graph
-    // (experiences → transactionService → observer → features → profile → experiences,
-    // and observer ↔ transactionService). The box is set at the end of init
-    // and only read after init completes.
-    let builtTransactionService = LateBound<TransactionService>()
-    let builtTransactionObserver = LateBound<TransactionObserverProtocol>()
-    let builtFeatureService = LateBound<FeatureServiceProtocol>()
-    let systemEvents = overrides.systemEvents ?? EventLogSystemEventSink(events: eventLog)
-    let localeProvider = overrides.localeProvider ?? runtimeSettings
-    let purchaseSettings = overrides.purchaseSettings ?? runtimeSettings
+    private let runnerStateLock = NSLock()
+    private var runnerObservationTask: Task<Void, Never>?
+    private var bootstrapPublishedTask: Task<Void, Never>?
+    private var nuxAdmissionCounter: UInt64 = 0
 
-    let productService = overrides.productService ?? ProductService()
-    let introEligibilityTokenProvider = AppStoreIntroEligibilityTokenProvider(
-      api: api
-    )
-    let introEligibilityOverrideHealth = IntroEligibilityOverrideHealth()
-    let authorizationKeys: [JourneyPackageAuthorizationKey]
-    do {
-      authorizationKeys = try JourneyTrustRoots.keys(
-        for: configuration.environment
-      )
-    } catch {
-      LogError("Experience package trust roots unavailable: \(error)")
-      authorizationKeys = []
-    }
-    let releasePaths = JourneyReleaseStoragePaths.resolve(
-      customStoragePath: internalConfiguration.customStoragePath,
-      cachesDirectory: FileManager.default.urls(
-        for: .cachesDirectory,
-        in: .userDomainMask
-      ).first ?? FileManager.default.temporaryDirectory,
-      applicationSupportDirectory: FileManager.default.urls(
-        for: .applicationSupportDirectory,
-        in: .userDomainMask
-      ).first
-    )
-    let highWaterStore: any JourneyReleaseHighWaterStore
-    if let admissionDirectory = releasePaths.admission {
-      do {
-        highWaterStore = try PersistentJourneyReleaseHighWaterStore(
-          directory: admissionDirectory
+    init(
+        configuration: NuxieSetupConfiguration,
+        featureInfo: FeatureInfo,
+        overrides: NuxieCoreOverrides = .init()
+    ) throws {
+        self.configuration = configuration
+        self.featureInfo = featureInfo
+        self.runtimeSettings = NuxieRuntimeSettings(
+            purchaseDelegate: configuration.purchaseDelegate,
+            purchaseHandlingMode: configuration.purchaseHandlingMode
         )
-      } catch {
-        LogError("Journey release replay store unavailable: \(error)")
-        highWaterStore = UnavailableJourneyReleaseHighWaterStore()
-      }
-    } else {
-      LogError("Journey release replay store unavailable: Application Support directory missing")
-      highWaterStore = UnavailableJourneyReleaseHighWaterStore()
-    }
-    let releaseStore = JourneyReleaseAcquisitionStore(
-      cacheDirectory: releasePaths.objects,
-      urlSession: internalConfiguration.urlSession ?? .shared
-    )
-    let journeyProfiles = JourneyProfileCatalog(
-      authorizationKeys: authorizationKeys,
-      supportedRuntime: JourneyReleaseRuntime.supported(
-        environment: configuration.environment,
-        testing: internalConfiguration
-      ),
-      highWaterStore: highWaterStore
-    )
-    let profileStorageScope = ProfileStorageScope(
-      apiKey: configuration.apiKey,
-      environment: configuration.environment
-    )
-    let experiences = overrides.experiences ?? ExperienceService(
-      productService: productService,
-      introEligibilityTokenProvider: introEligibilityTokenProvider,
-      introEligibilityOverrideHealth: introEligibilityOverrideHealth,
-      eventLog: eventLog,
-      transactionServiceProvider: { builtTransactionService.get() },
-      systemEventSink: systemEvents,
-      releaseStore: releaseStore,
-      presentationDiagnosticsEnabled:
-        internalConfiguration.presentationDiagnosticsEnabled
-          || (overrides.presentationDiagnosticsEnabled
-            ?? (overrides.presentationTrace != nil)),
-      testStoreEnabled: configuration.testStoreEnabled,
-      automaticPreparation: ExperienceService.defaultAutomaticPreparation
-        && overrides.experiencePreparationSuspended != true,
-      videoDecoderPoolProvider: { ExperienceVideoDecoderPool.shared }
-    )
-    let defaultExperiencePresentation = ExperiencePresentationService(
-      windowProvider: nil,
-      experiences: experiences,
-      eventLog: eventLog,
-      identity: identity
-    )
-    let experiencePresentation = overrides.experiencePresentation
-      ?? defaultExperiencePresentation
-    let journeyPresentation = overrides.journeyPresentation
-      ?? defaultExperiencePresentation
-    let journeys: (any JourneyServiceProtocol)?
-    if let override = overrides.journeys {
-      journeys = override
-    } else if let timezones = SignedTimezoneBundle.installed {
-      journeys = JourneyService(
-        identity: identity,
-        events: eventLog,
-        dateProvider: dateProvider,
-        sleepProvider: sleepProvider,
-        journalDirectory: releasePaths.admission,
-        // The profile transport supplies the stable authenticated app scope.
-        // The publishable key is rotatable and must not address durable runs.
-        storageScope: nil,
-        responseSaveDelivery: releasePaths.admission.map {
-          JourneyResponseSaveDelivery(directory: $0, transport: api, clock: dateProvider, sleeper: sleepProvider)
-        },
-        featureAccess: { featureId in
-          await builtFeatureService.get().getForJourney(featureId: featureId, resolveUnknown: false)
-        },
-        offerFeatureAccess: { featureId in
-          await builtFeatureService.get().getForJourney(featureId: featureId, resolveUnknown: true)
-        },
-        storeEntitlements: {
-          guard !configuration.testStoreEnabled else { return [] }
-          return await builtTransactionObserver.get().currentEntitledStoreProductIds()
-        },
-        dispatcher: JourneyEffectDispatcher(
-          identity: identity,
-          events: eventLog,
-          appActionHandler: appActionHandler
-        ),
-        presenter: journeyPresentation,
-        prepareNativeValues: { values, release, delivery, artifacts in
-          try await releaseStore.prepareRunValues(values, release: release, delivery: delivery, pinnedArtifacts: artifacts)
-        },
-        presentationTrace: journeyPresentationTrace,
-        pinnedReleaseAuthenticator: { entry, reference in
-          try await journeyProfiles.authenticatePinnedRelease(
-            entry,
-            reference: reference
-          )
-        },
-        timezones: timezones
-      )
-    } else {
-      LogError("Journey runtime unavailable: signed timezone bundle missing")
-      journeys = nil
-    }
-    let profile = overrides.profile ?? ProfileService(
-      identity: identity,
-      api: api,
-      experiences: experiences,
-      journeyProfiles: journeyProfiles,
-      journeyRuntime: journeys,
-      nuxExperiences: configuration.nuxExperiences,
-      nuxInstall: nuxInstall,
-      dateProvider: dateProvider,
-      localeProvider: localeProvider,
-      storageScope: profileStorageScope,
-      customStoragePath: internalConfiguration.customStoragePath
-    )
-    let featureInfo = overrides.featureInfo ?? FeatureInfo()
-    let projectionPublicationEpoch = UUID()
-    if Thread.isMainThread {
-      MainActor.assumeIsolated {
-        featureInfo.beginOptimisticProjectionPublication(
-          epoch: projectionPublicationEpoch,
-          distinctId: identity.getDistinctId()
-        )
-      }
-    } else {
-      DispatchQueue.main.sync {
-        featureInfo.beginOptimisticProjectionPublication(
-          epoch: projectionPublicationEpoch,
-          distinctId: identity.getDistinctId()
-        )
-      }
-    }
-    let appIdentifier = Bundle.main.bundleIdentifier ?? "nuxie.unidentified-host-app"
-    let purchaseStorageScope = PurchaseStorageScope(
-      appIdentifier: appIdentifier,
-      apiKey: configuration.apiKey,
-      testStoreEnabled: configuration.testStoreEnabled
-    )
-    let features = overrides.features ?? FeatureService(
-      api: api,
-      identity: identity,
-      profile: profile,
-      dateProvider: dateProvider,
-      featureInfo: featureInfo,
-      cacheTTL: internalConfiguration.featureCacheTTL
-    )
-    let featureUseCommands = FeatureUseCommandQueue(
-      api: api,
-      identity: identity,
-      eventLog: eventLog,
-      featureInfo: featureInfo,
-      dateProvider: dateProvider,
-      store: overrides.featureUseCommandStore ?? FeatureUseCommandStore(
-        customStoragePath: internalConfiguration.customStoragePath,
-        appIdentifier: appIdentifier,
-        environment: configuration.environment
-      ),
-      features: features,
-      historyScope: ProfileStorageScope(apiKey: configuration.apiKey, environment: configuration.environment).cacheSubdirectory,
-      retrySleep: sleepProvider
-    )
-    builtFeatureService.set(features)
 
-    let transactionObserver = overrides.transactionObserver ?? TransactionObserver(
-      api: api,
-      features: features,
-      identity: identity,
-      settings: purchaseSettings,
-      eventSink: systemEvents,
-      transactionServiceProvider: { builtTransactionService.get() },
-      evidenceStore: TransactionEvidenceStore(
-        customStoragePath: internalConfiguration.customStoragePath,
-        scope: purchaseStorageScope
-      ),
-      descriptorAllowanceProvider: { evidence in
-        // A Nux Experience's purchase unlocks nothing early: its access is
-        // what the server answers.
-        if case .nux? = evidence.commercialContext?.offer { return nil }
-        return await experiences.optimisticEntitlementAllowances(
-          releaseDescriptorSHA256: evidence.commercialContext?
-            .release?.descriptorSHA256,
-          productId: evidence.commercialContext?.productId,
-          storeProductId: evidence.productId
+        let dateProvider = overrides.dateProvider ?? SystemDateProvider()
+        let sleepProvider = overrides.sleepProvider ?? SystemSleepProvider()
+        self.dateProvider = dateProvider
+        self.sleepProvider = sleepProvider
+        self.contextBuilder = NuxieContextBuilder()
+
+        let internalConfig = configuration.internalConfiguration
+        let dbURL = NuxInstall.syncDatabaseURL(storagePath: internalConfig.customStoragePath)
+        let syncStore = try SyncStore(
+            databaseURL: dbURL,
+            initialDistinctId: IdentityService.generateAnonymousId(),
+            nowProvider: { dateProvider.now() }
         )
-      },
-      projectionPublisher: { evidence, allowances, distinctId, generation in
-        await MainActor.run {
-          featureInfo.replaceOptimisticProjection(
-            evidence: evidence,
-            descriptorAllowances: allowances,
-            distinctId: distinctId,
-            publicationEpoch: projectionPublicationEpoch,
-            publicationGeneration: generation
-          )
+        self.syncStore = syncStore
+
+        // Read initial durable install + cached snapshot synchronously for frame-0 hydration!
+        let (initialInstall, initialSnapshot) = Self.readInitialStateSynchronously(from: syncStore)
+        self.initialInstallId = initialInstall.installId
+        self.initialSnapshot = initialSnapshot
+
+        let identity = IdentityService(
+            initialDistinctId: initialInstall.initialDistinctId,
+            currentDistinctId: initialInstall.currentDistinctId
+        )
+        self.identity = identity
+
+        let api: any NuxieSyncApiProtocol = overrides.api ?? NuxieSyncApi(
+            apiKey: configuration.apiKey,
+            baseURL: configuration.apiEndpoint,
+            urlSession: internalConfig.urlSession
+        )
+        self.api = api
+
+        let syncCoordinator = SyncCoordinator(
+            api: api,
+            store: syncStore,
+            configuration: overrides.syncCoordinatorConfiguration ?? SyncCoordinatorConfiguration()
+        )
+        self.syncCoordinator = syncCoordinator
+
+        let systemEvents = SyncSystemEventSink(coordinator: syncCoordinator, contextBuilder: contextBuilder)
+        self.systemEvents = systemEvents
+
+        let productService = overrides.productService ?? ProductService()
+        self.productService = productService
+
+        let appIdentifier = Bundle.main.bundleIdentifier ?? "com.nuxie.unknown"
+        let purchaseScope = PurchaseStorageScope(
+            appIdentifier: appIdentifier,
+            apiKey: configuration.apiKey,
+            testStoreEnabled: configuration.testStoreEnabled
+        )
+        let pendingStore = overrides.pendingPurchaseStore ?? PendingPurchaseStore(
+            customStoragePath: internalConfig.customStoragePath,
+            scope: purchaseScope
+        )
+        let evidenceStore = overrides.transactionEvidenceStore ?? TransactionEvidenceStore(
+            customStoragePath: internalConfig.customStoragePath,
+            scope: purchaseScope
+        )
+        let ownershipStore = overrides.purchaseAccountOwnershipStore ?? PurchaseAccountOwnershipStore(
+            customStoragePath: internalConfig.customStoragePath,
+            scope: purchaseScope
+        )
+
+        // Late-bound closure bridges TransactionObserver <-> FeatureService reconciling state cleanly.
+        let featureServiceBox = LateBoundActorBox<FeatureService>()
+        let transactionObserverBox = LateBoundActorBox<TransactionObserver>()
+
+        let transactionObserver = TransactionObserver(
+            syncCoordinator: syncCoordinator,
+            identity: identity,
+            settings: runtimeSettings,
+            scope: purchaseScope,
+            evidenceStore: evidenceStore,
+            ownershipStore: ownershipStore,
+            recoverySources: overrides.transactionRecoverySources ?? LiveStoreTransactionRecoverySources(),
+            dateProvider: dateProvider,
+            testStoreEnabled: configuration.testStoreEnabled,
+            onReconcilingChanged: { reconciling in
+                if let features = featureServiceBox.get() {
+                    await features.setReconcilingPurchases(reconciling)
+                }
+            }
+        )
+        self.transactionObserver = transactionObserver
+        transactionObserverBox.set(transactionObserver)
+
+        let features = FeatureService(
+            syncCoordinator: syncCoordinator,
+            featureInfo: featureInfo,
+            initialDistinctId: identity.getDistinctId(),
+            initialIdentityGeneration: identity.snapshot().personGeneration,
+            dateProvider: dateProvider,
+            flushPendingPurchases: {
+                if let observer = transactionObserverBox.get() {
+                    await observer.flushPendingPurchases()
+                }
+            }
+        )
+        self.features = features
+        featureServiceBox.set(features)
+
+        let testStore: (any NuxieTestStorePurchasing)?
+        if let overrideStore = overrides.testStore {
+            testStore = overrideStore
+        } else if configuration.testStoreEnabled {
+            testStore = NuxieTestStore(granting: syncCoordinator)
+        } else {
+            testStore = nil
         }
-      },
-      purchaseStorageScope: purchaseStorageScope,
-      dateProvider: dateProvider,
-      recoverySources: overrides.transactionRecoverySources,
-      // The server's answer to a purchase can change what the customer
-      // holds; their profile, fetched again, is their access.
-      refreshProfile: { [identity] distinctId in
-        guard identity.getDistinctId() == distinctId else { return }
-        do {
-          _ = try await profile.refetchProfile(distinctId: distinctId)
-        } catch {
-          LogDebug("Profile refresh after a purchase answer failed: \(error)")
-          return
-        }
-        await features.syncFeatureInfo()
-      }
-    )
-    builtTransactionObserver.set(transactionObserver)
-    let pendingPurchaseStore = overrides.pendingPurchaseStore ?? PendingPurchaseStore(
-      customStoragePath: internalConfiguration.customStoragePath,
-      scope: purchaseStorageScope
-    )
-    let accountOwnershipStore = overrides.purchaseAccountOwnershipStore
-      ?? PurchaseAccountOwnershipStore(
-        customStoragePath: internalConfiguration.customStoragePath,
-        scope: purchaseStorageScope
-      )
-    let testStore: (any NuxieTestStorePurchasing)? = configuration.testStoreEnabled
-      ? NuxieTestStore(granting: api)
-      : nil
-    let transactionService = overrides.transactionService ?? TransactionService(
-      productService: productService,
-      transactionObserver: transactionObserver,
-      pendingPurchaseStore: pendingPurchaseStore,
-      accountOwnershipStore: accountOwnershipStore,
-      dateProvider: dateProvider,
-      settings: purchaseSettings,
-      eventSink: systemEvents,
-      purchaseStorageScope: purchaseStorageScope,
-      identityService: identity,
-      introEligibilityTokenProvider: introEligibilityTokenProvider,
-      introEligibilityOverrideHealth: introEligibilityOverrideHealth,
-      featureService: features,
-      testStore: testStore,
-      activeProductEvidenceAuthority: { storeProductId in
-        await experiences.purchaseEvidenceAuthority(
-          storeProductId: storeProductId
+
+        self.transactionService = TransactionService(
+            productService: productService,
+            transactionObserver: transactionObserver,
+            identity: identity,
+            settings: runtimeSettings,
+            eventSink: systemEvents,
+            nativePurchaseAdapter: overrides.nativePurchaseAdapter ?? NativeStoreKitPurchaseAdapter(),
+            testStore: testStore,
+            scope: purchaseScope,
+            pendingPurchaseStore: pendingStore,
+            dateProvider: dateProvider
         )
-      }
-    )
-    builtTransactionService.set(transactionService)
-    experiences.setProductAuthorityChangeHandler { [weak transactionObserver] in
-      guard let transactionObserver else { return }
-      Task { [weak transactionObserver] in
-        await transactionObserver?.retryAfterProfileReady()
-      }
+
+        let lifecycleTracker = AppLifecycleTracker(
+            dateProvider: { dateProvider.now() },
+            eventSink: systemEvents
+        )
+        self.appLifecycleTracker = lifecycleTracker
+
+        let suppressBackground = internalConfig.suppressBackgroundWork
+        let runner = configuration.nuxExperiences
+        self.lifecycleObserver = NuxieLifecycleObserver(
+            appLifecycleTracker: lifecycleTracker,
+            onForeground: {
+                Task {
+                    if let runner {
+                        await MainActor.run { runner.presence(here: true) }
+                    }
+                    if !suppressBackground {
+                        await syncCoordinator.startForeground()
+                        await transactionObserver.recoverAndFlush()
+                    }
+                }
+            },
+            onBackground: {
+                Task {
+                    if let runner {
+                        await MainActor.run { runner.presence(here: false) }
+                    }
+                    await syncCoordinator.stopForeground()
+                }
+            }
+        )
+
+        // Frame-0 synchronous FeatureInfo hydration when cached facts exist on disk!
+        hydrateFeatureInfoSynchronously(from: initialSnapshot, identityGeneration: identity.snapshot().personGeneration)
     }
-    let userTransitions = overrides.userTransitions ?? UserTransitionCoordinator(
-      profile: profile,
-      eventLog: eventLog,
-      features: features,
-      experiences: experiences,
-      journeys: journeys,
-      identity: identity
-    )
 
-    self.dateProvider = dateProvider
-    self.sleepProvider = sleepProvider
-    self.api = api
-    self.identity = identity
-    self.eventLog = eventLog
-    self.experiences = experiences
-    self.journeyProfiles = journeyProfiles
-    self.journeys = journeys
-    self.profile = profile
-    self.nuxInstall = nuxInstall
-    self.featureInfo = featureInfo
-    self.featureUseCommands = featureUseCommands
-    self.features = features
-    self.experiencePresentation = experiencePresentation
-    self.journeyPresentation = journeyPresentation
-    self.productService = productService
-    self.transactionObserver = transactionObserver
-    self.transactionService = transactionService
-    self.userTransitions = userTransitions
-    self.systemEvents = systemEvents
-    self.presentationTrace = presentationTrace
-    self.journeyPresentationTrace = journeyPresentationTrace
-  }
+    /// Starts live feature observation, StoreKit recovery, foreground sync presence, and Nux runner.
+    func start() {
+        let suppressBackground = configuration.internalConfiguration.suppressBackgroundWork
+        let initialSnapshot = self.initialSnapshot
+        let runner = configuration.nuxExperiences
 
-  convenience init(
-    configuration: NuxieConfiguration,
-    appActionHandler: @escaping @MainActor @Sendable (AppAction) -> Void = { _ in },
-    overrides: NuxieCoreOverrides = .init()
-  ) {
-    self.init(
-      configuration: NuxieSetupConfiguration(configuration),
-      runtimeSettings: NuxieRuntimeSettings(configuration: configuration),
-      appActionHandler: appActionHandler,
-      overrides: overrides
-    )
-  }
+        // Start FeatureService live observation + deadline timer.
+        Task {
+            await features.start(initialSnapshot: initialSnapshot)
+        }
+
+        // Start StoreKit observer + recovery.
+        Task {
+            await transactionObserver.start(runInitialRecovery: !suppressBackground)
+        }
+
+        // Start Nux runner + cache-first publication hydration!
+        if let runner {
+            let services = nuxExperienceServices()
+            let person = identity.snapshot().personGeneration
+            let defaultEnv = syncCoordinator.defaultPublicationEnvironment
+            let cachedSnapshot = initialSnapshot
+
+            let obsTask = Task { [weak self] in
+                await MainActor.run {
+                    runner.presence(here: true)
+                    runner.personIs(person)
+                }
+                await runner.begin(services)
+
+                // Zero-latency cold start: deliver cached `published` immediately before any network call!
+                if let self, let cachedPub = cachedSnapshot.published {
+                    await self.deliverPublications(cachedPub, assetBase: cachedSnapshot.assetBaseUrl, to: runner, defaultEnv: defaultEnv)
+                }
+
+                // Observe live publication updates from SyncCoordinator.
+                guard let self else { return }
+                let stream = await self.syncCoordinator.stateUpdates(replayCurrent: false)
+                var lastDeliveredTag = cachedSnapshot.published?.tag
+                for await snap in stream {
+                    guard !Task.isCancelled else { break }
+                    if let pub = snap.published, pub.tag != lastDeliveredTag {
+                        lastDeliveredTag = pub.tag
+                        await self.deliverPublications(pub, assetBase: snap.assetBaseUrl, to: runner, defaultEnv: defaultEnv)
+                    }
+                }
+            }
+            runnerStateLock.withLock {
+                runnerObservationTask = obsTask
+            }
+        }
+
+        // Start app lifecycle observer + foreground presence.
+        lifecycleObserver.start(emitLaunchEvents: !suppressBackground)
+
+        if !suppressBackground {
+            Task {
+                await syncCoordinator.startForeground()
+            }
+            // Fresh install optimization: race fast Edge `GET /v1/published` in parallel with initial
+            // `/v1/sync` so Nux plans/views start warming in ~20-50ms instead of waiting on origin Postgres!
+            if initialSnapshot.published == nil {
+                let pubTask = Task { [weak self] in
+                    guard let self else { return }
+                    _ = try? await self.syncCoordinator.fetchPublished()
+                }
+                runnerStateLock.withLock {
+                    bootstrapPublishedTask = pubTask
+                }
+            }
+        }
+    }
+
+    /// Cleanly tears down all background loops, observers, Nux runner, and SQLite handles.
+    func shutdown() async {
+        lifecycleObserver.stop()
+        let (obsTask, pubTask): (Task<Void, Never>?, Task<Void, Never>?) = runnerStateLock.withLock {
+            let pair = (runnerObservationTask, bootstrapPublishedTask)
+            runnerObservationTask = nil
+            bootstrapPublishedTask = nil
+            return pair
+        }
+        obsTask?.cancel()
+        pubTask?.cancel()
+
+        await syncCoordinator.stopForeground()
+        await features.stop()
+        await transactionObserver.stop()
+        if let runner = configuration.nuxExperiences {
+            await runner.end()
+        }
+        await syncStore.close()
+    }
+
+    func nextNuxAdmission() -> UInt64 {
+        runnerStateLock.withLock {
+            nuxAdmissionCounter &+= 1
+            return nuxAdmissionCounter
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func deliverPublications(
+        _ published: SyncPublished,
+        assetBase: URL?,
+        to runner: any NuxExperienceRunner,
+        defaultEnv: String
+    ) async {
+        let resolvedBase = assetBase
+            ?? published.assetBaseUrl.flatMap(SyncEndpoints.validatedOrigin)
+            ?? configuration.apiEndpoint
+        let publications = published.experiences.compactMap {
+            NuxPublication(syncEntry: $0, defaultEnvironment: defaultEnv)
+        }
+        let person = identity.snapshot().personGeneration
+        let admission = nextNuxAdmission()
+        await runner.profile(publications, assetBase: resolvedBase, person: person, admission: admission)
+    }
+
+    private func hydrateFeatureInfoSynchronously(from snapshot: SyncStateSnapshot, identityGeneration: UInt64) {
+        guard !snapshot.isTombstoned,
+              let facts = snapshot.facts,
+              snapshot.distinctId == nil || snapshot.distinctId == identity.getDistinctId()
+        else {
+            return
+        }
+        let now = snapshot.adjustedNow(localNow: dateProvider.now())
+        var evaluated: [String: FeatureAccess] = [:]
+        evaluated.reserveCapacity(facts.access.count)
+        for (key, entry) in facts.access {
+            evaluated[key] = FeatureAccess.evaluate(featureId: key, entry: entry, requiredBalance: 1, at: now)
+        }
+        let info = featureInfo
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                info.publish(features: evaluated, state: .ready, identityGeneration: identityGeneration, notifyDelegate: false)
+            }
+        } else {
+            DispatchQueue.main.sync {
+                MainActor.assumeIsolated {
+                    info.publish(features: evaluated, state: .ready, identityGeneration: identityGeneration, notifyDelegate: false)
+                }
+            }
+        }
+    }
+
+    private static func readInitialStateSynchronously(from store: SyncStore) -> (SyncInstallState, SyncStateSnapshot) {
+        let semaphore = DispatchSemaphore(value: 0)
+        let resultBox = SynchronizedResultBox<(SyncInstallState, SyncStateSnapshot)>()
+        Task.detached(priority: .userInitiated) {
+            let install = await store.installState()
+            let state = await store.snapshot()
+            resultBox.set((install, state))
+            semaphore.signal()
+        }
+        semaphore.wait()
+        return resultBox.get()!
+    }
+}
+
+private final class LateBoundActorBox<T: AnyObject & Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: T?
+    func set(_ value: T) { lock.withLock { self.value = value } }
+    func get() -> T? { lock.withLock { value } }
+}
+
+private final class SynchronizedResultBox<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: T?
+    func set(_ value: T) { lock.withLock { self.value = value } }
+    func get() -> T? { lock.withLock { value } }
 }

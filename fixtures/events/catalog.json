@@ -1,69 +1,16 @@
 {
-  "$app_action_requested": {
-    "authoredBy": "designer",
-    "beforeSend": "governed",
-    "constant": "JourneyEvents.appActionRequested",
-    "docs": false,
-    "emitters": [
-      "Sources/Nuxie/Journey/Execution/JourneyEffectDispatcher.swift"
-    ],
-    "endpoint": "batch",
-    "fixtures": [],
-    "forwarding": "hidden: delivered through didRequestAppAction",
-    "lane": "captureStableSystemEvent",
-    "persists": true,
-    "properties": {
-      "experience_id": {
-        "required": true,
-        "source": "JourneyEvents.appActionRequestedProperties journey snapshot",
-        "type": "String"
-      },
-      "journey_id": {
-        "required": true,
-        "source": "JourneyEvents.appActionRequestedProperties journey snapshot",
-        "type": "String"
-      },
-      "name": {
-        "required": true,
-        "source": "authored AppActionStep name",
-        "type": "String"
-      },
-      "payload": {
-        "required": false,
-        "source": "sanitized resolved AppActionStep payload",
-        "type": "object"
-      },
-      "experience_version_id": {
-        "required": true,
-        "source": "authenticated Journey run",
-        "type": "String"
-      },
-      "leg_generation": {
-        "required": true,
-        "source": "authenticated Journey run",
-        "type": "Int"
-      },
-      "leg_id": {
-        "required": true,
-        "source": "authenticated Journey run",
-        "type": "String"
-      }
-    },
-    "status": "active",
-    "wire": true
-  },
   "$app_backgrounded": {
     "authoredBy": "platform",
-    "beforeSend": "governed",
+    "beforeSend": "none",
     "constant": "SystemEventNames.appBackgrounded",
     "docs": true,
     "emitters": [
       "Sources/Nuxie/Core/AppLifecycleTracker.swift"
     ],
-    "endpoint": "batch",
+    "endpoint": "/v1/events",
     "fixtures": [],
-    "forwarding": "appBackgrounded",
-    "lane": "processCapture",
+    "forwarding": "none",
+    "lane": "syncCoordinator",
     "persists": true,
     "properties": {
       "background_date": {
@@ -82,16 +29,16 @@
   },
   "$app_installed": {
     "authoredBy": "platform",
-    "beforeSend": "governed",
+    "beforeSend": "none",
     "constant": "SystemEventNames.appInstalled",
     "docs": true,
     "emitters": [
       "Sources/Nuxie/Core/AppLifecycleTracker.swift"
     ],
-    "endpoint": "batch",
+    "endpoint": "/v1/events",
     "fixtures": [],
-    "forwarding": "appInstalled",
-    "lane": "processCapture",
+    "forwarding": "none",
+    "lane": "syncCoordinator",
     "persists": true,
     "properties": {
       "app_version": {
@@ -115,16 +62,16 @@
   },
   "$app_opened": {
     "authoredBy": "platform",
-    "beforeSend": "governed",
+    "beforeSend": "none",
     "constant": "SystemEventNames.appOpened",
     "docs": true,
     "emitters": [
       "Sources/Nuxie/Core/AppLifecycleTracker.swift"
     ],
-    "endpoint": "batch",
+    "endpoint": "/v1/events",
     "fixtures": [],
-    "forwarding": "appOpened",
-    "lane": "processCapture",
+    "forwarding": "none",
+    "lane": "syncCoordinator",
     "persists": true,
     "properties": {
       "app_version": {
@@ -168,16 +115,16 @@
   },
   "$app_updated": {
     "authoredBy": "platform",
-    "beforeSend": "governed",
+    "beforeSend": "none",
     "constant": "SystemEventNames.appUpdated",
     "docs": true,
     "emitters": [
       "Sources/Nuxie/Core/AppLifecycleTracker.swift"
     ],
-    "endpoint": "batch",
+    "endpoint": "/v1/events",
     "fixtures": [],
-    "forwarding": "appUpdated",
-    "lane": "processCapture",
+    "forwarding": "none",
+    "lane": "syncCoordinator",
     "persists": true,
     "properties": {
       "app_version": {
@@ -204,941 +151,20 @@
     "status": "active",
     "wire": true
   },
-  "$customer_updated": {
-    "authoredBy": "designer",
-    "beforeSend": "governed",
-    "constant": "JourneyEvents.customerUpdated",
-    "docs": false,
-    "emitters": [
-      "Sources/Nuxie/Journey/Execution/JourneyEffectDispatcher.swift"
-    ],
-    "endpoint": "batch",
-    "fixtures": [],
-    "forwarding": "hidden: identity and PII rider",
-    "lane": "captureStableSystemEvent",
-    "persists": true,
-    "properties": {
-      "attributes_updated": {
-        "required": true,
-        "source": "keys resolved by UpdateCustomerAction",
-        "type": "[String]"
-      },
-      "experience_id": {
-        "required": true,
-        "source": "JourneyEvents.customerUpdatedProperties journey snapshot",
-        "type": "String"
-      },
-      "journey_id": {
-        "required": true,
-        "source": "JourneyEvents.customerUpdatedProperties journey snapshot",
-        "type": "String"
-      },
-      "experience_version_id": {
-        "required": true,
-        "source": "authenticated Journey run",
-        "type": "String"
-      },
-      "leg_generation": {
-        "required": true,
-        "source": "authenticated Journey run",
-        "type": "Int"
-      },
-      "leg_id": {
-        "required": true,
-        "source": "authenticated Journey run",
-        "type": "String"
-      }
-    },
-    "status": "active",
-    "wire": true
-  },
-  "$experience_artifact_load_failed": {
-    "authoredBy": "platform",
-    "beforeSend": "governed",
-    "constant": "JourneyEvents.experienceArtifactLoadFailed",
-    "docs": true,
-    "emitters": [
-      "Sources/Nuxie/Experiences/ExperienceViewModel.swift"
-    ],
-    "endpoint": "batch",
-    "fixtures": [],
-    "forwarding": "experienceLoadFailed",
-    "lane": "processCapture",
-    "persists": true,
-    "properties": {
-      "artifact_build_id": {
-        "required": true,
-        "source": "authenticated artifact telemetry context",
-        "type": "String"
-      },
-      "artifact_content_hash": {
-        "required": true,
-        "source": "authenticated artifact telemetry context",
-        "type": "String"
-      },
-      "artifact_source": {
-        "required": true,
-        "source": "ExperienceArtifactSource raw value",
-        "type": "String"
-      },
-      "error_code": {
-        "required": false,
-        "source": "typed System font preparation failure",
-        "type": "String"
-      },
-      "error_message": {
-        "required": false,
-        "source": "artifact load error description",
-        "type": "String"
-      },
-      "experience_id": {
-        "required": true,
-        "source": "Experience.id",
-        "type": "String"
-      },
-      "experience_version": {
-        "required": true,
-        "source": "Experience.versionId",
-        "type": "String"
-      }
-    },
-    "status": "active",
-    "wire": true
-  },
-  "$experience_artifact_load_succeeded": {
-    "authoredBy": "platform",
-    "beforeSend": "governed",
-    "constant": "JourneyEvents.experienceArtifactLoadSucceeded",
-    "docs": true,
-    "emitters": [
-      "Sources/Nuxie/Experiences/ExperienceViewModel.swift"
-    ],
-    "endpoint": "batch",
-    "fixtures": [],
-    "forwarding": "hidden: successful artifact load is noise",
-    "lane": "processCapture",
-    "persists": true,
-    "properties": {
-      "artifact_build_id": {
-        "required": true,
-        "source": "authenticated artifact telemetry context",
-        "type": "String"
-      },
-      "artifact_content_hash": {
-        "required": true,
-        "source": "authenticated artifact telemetry context",
-        "type": "String"
-      },
-      "artifact_source": {
-        "required": true,
-        "source": "ExperienceArtifactSource raw value",
-        "type": "String"
-      },
-      "experience_id": {
-        "required": true,
-        "source": "Experience.id",
-        "type": "String"
-      },
-      "experience_version": {
-        "required": true,
-        "source": "Experience.versionId",
-        "type": "String"
-      }
-    },
-    "status": "active",
-    "wire": true
-  },
-  "$experience_dismissed": {
-    "authoredBy": "platform",
-    "beforeSend": "governed",
-    "constant": "JourneyEvents.experienceDismissed",
-    "docs": true,
-    "emitters": [
-      "Sources/Nuxie/Experiences/ExperiencePresentationService.swift"
-    ],
-    "endpoint": "batch",
-    "fixtures": [],
-    "forwarding": "experienceDismissed",
-    "lane": "processCapture",
-    "persists": true,
-    "properties": {
-      "experience_id": {
-        "required": true,
-        "source": "JourneyEvents.experienceDismissedProperties journey snapshot",
-        "type": "String"
-      },
-      "experience_version_id": {
-        "required": true,
-        "source": "presented experience version",
-        "type": "String"
-      },
-      "journey_id": {
-        "required": true,
-        "source": "JourneyEvents.experienceDismissedProperties journey snapshot",
-        "type": "String"
-      },
-      "reason": {
-        "required": true,
-        "source": "CloseReason at ExperiencePresentationService dismissal",
-        "type": "String"
-      }
-    },
-    "status": "active",
-    "wire": true
-  },
-  "$experience_errored": {
-    "authoredBy": "platform",
-    "beforeSend": "governed",
-    "constant": "JourneyEvents.experienceErrored",
-    "docs": true,
-    "emitters": [
-      "Sources/Nuxie/Experiences/ExperiencePresentationService.swift"
-    ],
-    "endpoint": "batch",
-    "fixtures": [],
-    "forwarding": "experienceErrored",
-    "lane": "processCapture",
-    "persists": true,
-    "properties": {
-      "error_code": {
-        "required": false,
-        "source": "typed System font preparation failure",
-        "type": "String"
-      },
-      "error_message": {
-        "required": false,
-        "source": "presentation error localizedDescription",
-        "type": "String"
-      },
-      "experience_id": {
-        "required": true,
-        "source": "JourneyEvents.experienceErroredProperties journey snapshot",
-        "type": "String"
-      },
-      "experience_version_id": {
-        "required": true,
-        "source": "presented experience version",
-        "type": "String"
-      },
-      "journey_id": {
-        "required": true,
-        "source": "JourneyEvents.experienceErroredProperties journey snapshot",
-        "type": "String"
-      }
-    },
-    "status": "active",
-    "wire": true
-  },
-  "$experience_shown": {
-    "authoredBy": "platform",
-    "beforeSend": "governed",
-    "constant": "JourneyEvents.experienceShown",
-    "docs": true,
-    "emitters": [
-      "Sources/Nuxie/Experiences/ExperiencePresentationService.swift"
-    ],
-    "endpoint": "batch",
-    "fixtures": [],
-    "forwarding": "experienceShown",
-    "lane": "processCapture",
-    "persists": true,
-    "properties": {
-      "experience_id": {
-        "required": true,
-        "source": "JourneyEvents.experienceShownProperties journey snapshot",
-        "type": "String"
-      },
-      "experience_version_id": {
-        "required": true,
-        "source": "presented experience version",
-        "type": "String"
-      },
-      "journey_id": {
-        "required": true,
-        "source": "JourneyEvents.experienceShownProperties journey snapshot",
-        "type": "String"
-      }
-    },
-    "status": "active",
-    "wire": true
-  },
-  "$experiment_exposure": {
-    "authoredBy": "platform",
-    "beforeSend": "governed",
-    "constant": "JourneyEvents.experimentExposure",
-    "docs": true,
-    "emitters": [
-      "Sources/Nuxie/Journey/Events/JourneyReporter.swift"
-    ],
-    "endpoint": "batch",
-    "fixtures": [
-      "fixtures/journeys/planes/executor-controls.json"
-    ],
-    "forwarding": "experimentExposure",
-    "lane": "captureStableSystemEvent",
-    "persists": true,
-    "properties": {
-      "assignment_source": {
-        "required": true,
-        "source": "server assignment source",
-        "type": "String"
-      },
-      "experience_id": {
-        "required": true,
-        "source": "JourneyEvents.experimentExposureProperties journey snapshot",
-        "type": "String"
-      },
-      "experience_version": {
-        "required": true,
-        "source": "JourneySnapshot.experienceVersion",
-        "type": "String"
-      },
-      "experiment_key": {
-        "required": true,
-        "source": "ExperimentAction.experimentId",
-        "type": "String"
-      },
-      "is_holdout": {
-        "required": true,
-        "source": "server experiment assignment",
-        "type": "Bool"
-      },
-      "journey_id": {
-        "required": true,
-        "source": "JourneyEvents.experimentExposureProperties journey snapshot",
-        "type": "String"
-      },
-      "variant_key": {
-        "required": true,
-        "source": "resolved ExperimentAction variant id",
-        "type": "String"
-      },
-      "leg_id": {
-        "required": true,
-        "source": "authenticated Journey run",
-        "type": "String"
-      },
-      "leg_generation": {
-        "required": true,
-        "source": "authenticated Journey run",
-        "type": "Int"
-      }
-    },
-    "status": "active",
-    "wire": true
-  },
-  "$feature_used": {
-    "authoredBy": "platform",
-    "beforeSend": [
-      "governed",
-      "governed"
-    ],
-    "constant": "SystemEventNames.featureUsed",
-    "docs": true,
-    "emitters": [
-      "Sources/Nuxie/Features/FeatureUseCommandQueue.swift",
-      "Sources/Nuxie/NuxieSDK.swift"
-    ],
-    "endpoint": [
-      "/event",
-      "none"
-    ],
-    "fixtures": [
-      "fixtures/events/batch-item-encoding.json"
-    ],
-    "forwarding": "featureUsed",
-    "lane": [
-      "featureCommand",
-      "storePreparedEventInHistory"
-    ],
-    "persists": [
-      true,
-      true
-    ],
-    "properties": {
-      "amount": {
-        "required": true,
-        "source": "NuxieSDK useFeature amount",
-        "type": "Double"
-      },
-      "entity_id": {
-        "required": false,
-        "source": "NuxieSDK useFeature entityId",
-        "type": "String"
-      },
-      "feature_id": {
-        "required": true,
-        "source": "NuxieSDK useFeature featureId",
-        "type": "String"
-      },
-      "metadata": {
-        "required": false,
-        "source": "useFeature metadata",
-        "type": "object"
-      }
-    },
-    "status": "active",
-    "wire": [
-      true,
-      false
-    ]
-  },
-  "$identify": {
-    "authoredBy": "platform",
-    "beforeSend": "governed",
-    "constant": "SystemEventNames.identify",
-    "docs": true,
-    "emitters": [
-      "Sources/Nuxie/NuxieSDK.swift"
-    ],
-    "endpoint": "batch",
-    "fixtures": [
-      "fixtures/events/batch-item-encoding.json"
-    ],
-    "forwarding": "hidden: identity and PII event",
-    "lane": "processCapture",
-    "persists": true,
-    "properties": {
-      "$anon_distinct_id": {
-        "required": false,
-        "source": "anonymous identity before first identify",
-        "type": "String"
-      },
-      "$set": {
-        "required": false,
-        "source": "identify userProperties",
-        "type": "object"
-      },
-      "$set_once": {
-        "required": false,
-        "source": "identify userPropertiesSetOnce",
-        "type": "object"
-      },
-      "distinct_id": {
-        "required": true,
-        "source": "NuxieSDK current identity after transition",
-        "type": "String"
-      }
-    },
-    "status": "active",
-    "wire": true
-  },
-  "$journey_leg_completed": {
-    "authoredBy": "platform",
-    "beforeSend": "governed",
-    "constant": "JourneyEvents.journeyCompleted",
-    "docs": true,
-    "emitters": [
-      "Sources/Nuxie/Journey/Events/JourneyReporter.swift"
-    ],
-    "endpoint": "batch",
-    "fixtures": [
-      "fixtures/journeys/planes/reports.json"
-    ],
-    "forwarding": "journeyCompleted",
-    "lane": "captureStableSystemEvent",
-    "persists": true,
-    "properties": {
-      "completed_at": {
-        "required": true,
-        "source": "durable completion occurrence time",
-        "type": "ISO8601 string"
-      },
-      "experience_id": {
-        "required": true,
-        "source": "pinned experience id",
-        "type": "String"
-      },
-      "experience_version_id": {
-        "required": true,
-        "source": "pinned version id",
-        "type": "String"
-      },
-      "journey_id": {
-        "required": true,
-        "source": "pinned journey UUIDv7",
-        "type": "String"
-      },
-      "leg_generation": {
-        "required": true,
-        "source": "delivered chapter or zero for enrollment",
-        "type": "Int"
-      },
-      "leg_id": {
-        "required": true,
-        "source": "compiled leg digest",
-        "type": "String"
-      },
-      "outcome": {
-        "required": true,
-        "source": "leg outcome",
-        "type": "String"
-      },
-      "outputs": {
-        "required": true,
-        "source": "declared JSON event outputs and native run values",
-        "type": "object"
-      },
-      "started_at": {
-        "required": true,
-        "source": "durable leg start occurrence time",
-        "type": "ISO8601 string"
-      }
-    },
-    "status": "active",
-    "wire": true
-  },
-  "$journey_leg_started": {
-    "authoredBy": "platform",
-    "beforeSend": "governed",
-    "constant": "JourneyEvents.journeyStarted",
-    "docs": true,
-    "emitters": [
-      "Sources/Nuxie/Journey/Events/JourneyReporter.swift"
-    ],
-    "endpoint": "batch",
-    "fixtures": [
-      "fixtures/journeys/planes/reports.json"
-    ],
-    "forwarding": "journeyStarted",
-    "lane": "captureStableSystemEvent",
-    "persists": true,
-    "properties": {
-      "experience_id": {
-        "required": true,
-        "source": "pinned experience id",
-        "type": "String"
-      },
-      "experience_version_id": {
-        "required": true,
-        "source": "pinned version id",
-        "type": "String"
-      },
-      "journey_id": {
-        "required": true,
-        "source": "pinned journey UUIDv7",
-        "type": "String"
-      },
-      "leg_generation": {
-        "required": true,
-        "source": "delivered chapter or zero for enrollment",
-        "type": "Int"
-      },
-      "leg_id": {
-        "required": true,
-        "source": "compiled leg digest",
-        "type": "String"
-      },
-      "started_at": {
-        "required": true,
-        "source": "durable leg start occurrence time",
-        "type": "ISO8601 string"
-      }
-    },
-    "status": "active",
-    "wire": true
-  },
-  "$link_opened": {
-    "authoredBy": "platform",
-    "beforeSend": "governed",
-    "constant": "JourneyEvents.linkOpened",
-    "docs": true,
-    "emitters": [
-      "Sources/Nuxie/Journey/Execution/JourneyEffectDispatcher.swift"
-    ],
-    "endpoint": "batch",
-    "fixtures": [
-      "events/runtime-link-opened.json",
-      "events/link-open-states.json"
-    ],
-    "forwarding": "linkOpened",
-    "lane": "captureStableSystemEvent",
-    "persists": true,
-    "properties": {
-      "experience_id": {
-        "required": true,
-        "source": "Journey run leg attribution",
-        "type": "String"
-      },
-      "journey_id": {
-        "required": true,
-        "source": "Journey run leg attribution",
-        "type": "String"
-      },
-      "experience_version_id": {
-        "required": true,
-        "source": "Journey run leg attribution",
-        "type": "String"
-      },
-      "leg_generation": {
-        "required": true,
-        "source": "Journey run leg attribution",
-        "type": "Int"
-      },
-      "leg_id": {
-        "required": true,
-        "source": "Journey run leg attribution",
-        "type": "String"
-      },
-      "url": {
-        "required": true,
-        "source": "opened link and source screen",
-        "type": "String"
-      },
-      "target": {
-        "required": false,
-        "source": "Authored target, when supplied",
-        "type": "String"
-      },
-      "screen_id": {
-        "required": false,
-        "source": "Active presentation screen, when available",
-        "type": "String"
-      },
-      "instance_id": {
-        "required": false,
-        "source": "opened link and source screen",
-        "type": "String"
-      },
-      "destination": {
-        "required": true,
-        "source": "Actual handoff destination from foreground and presentation lifecycle state: in_app or external",
-        "type": "String"
-      }
-    },
-    "status": "active",
-    "wire": true
-  },
-  "$notifications_denied": {
-    "authoredBy": "platform",
-    "beforeSend": [
-      "governed",
-      "governed"
-    ],
-    "constant": "SystemEventNames.notificationsDenied",
-    "docs": true,
-    "emitters": [
-      "Sources/Nuxie/Experiences/ExperienceViewController.swift",
-      "Sources/Nuxie/Journey/JourneyService.swift"
-    ],
-    "endpoint": [
-      "batch",
-      "batch"
-    ],
-    "fixtures": [],
-    "forwarding": "permissionResolved",
-    "lane": [
-      "processCapture",
-      "captureStableSystemEvent"
-    ],
-    "persists": [
-      true,
-      true
-    ],
-    "properties": {
-      "experience_id": {
-        "required": false,
-        "source": "requesting Journey experience when scoped",
-        "type": "String"
-      },
-      "experience_version_id": {
-        "required": false,
-        "source": "requesting Journey experience when scoped",
-        "type": "String"
-      },
-      "journey_id": {
-        "required": false,
-        "source": "requesting Journey when scoped",
-        "type": "String"
-      },
-      "leg_generation": {
-        "required": false,
-        "source": "Journey run generation",
-        "type": "Int"
-      },
-      "leg_id": {
-        "required": false,
-        "source": "signed Journey release identifier",
-        "type": "String"
-      }
-    },
-    "status": "active",
-    "wire": [
-      true,
-      true
-    ]
-  },
-  "$notifications_enabled": {
-    "authoredBy": "platform",
-    "beforeSend": [
-      "governed",
-      "governed"
-    ],
-    "constant": "SystemEventNames.notificationsEnabled",
-    "docs": true,
-    "emitters": [
-      "Sources/Nuxie/Experiences/ExperienceViewController.swift",
-      "Sources/Nuxie/Journey/JourneyService.swift"
-    ],
-    "endpoint": [
-      "batch",
-      "batch"
-    ],
-    "fixtures": [],
-    "forwarding": "permissionResolved",
-    "lane": [
-      "processCapture",
-      "captureStableSystemEvent"
-    ],
-    "persists": [
-      true,
-      true
-    ],
-    "properties": {
-      "experience_id": {
-        "required": false,
-        "source": "requesting Journey experience when scoped",
-        "type": "String"
-      },
-      "experience_version_id": {
-        "required": false,
-        "source": "requesting Journey experience when scoped",
-        "type": "String"
-      },
-      "journey_id": {
-        "required": false,
-        "source": "requesting Journey when scoped",
-        "type": "String"
-      },
-      "leg_generation": {
-        "required": false,
-        "source": "Journey run generation",
-        "type": "Int"
-      },
-      "leg_id": {
-        "required": false,
-        "source": "signed Journey release identifier",
-        "type": "String"
-      }
-    },
-    "status": "active",
-    "wire": [
-      true,
-      true
-    ]
-  },
-  "$permission_denied": {
-    "authoredBy": "platform",
-    "beforeSend": [
-      "governed",
-      "governed"
-    ],
-    "constant": "SystemEventNames.permissionDenied",
-    "docs": true,
-    "emitters": [
-      "Sources/Nuxie/Experiences/ExperienceViewController.swift",
-      "Sources/Nuxie/Journey/JourneyService.swift"
-    ],
-    "endpoint": [
-      "batch",
-      "batch"
-    ],
-    "fixtures": [],
-    "forwarding": "permissionResolved",
-    "lane": [
-      "processCapture",
-      "captureStableSystemEvent"
-    ],
-    "persists": [
-      true,
-      true
-    ],
-    "properties": {
-      "experience_id": {
-        "required": false,
-        "source": "requesting Journey experience when scoped",
-        "type": "String"
-      },
-      "experience_version_id": {
-        "required": false,
-        "source": "requesting Journey experience when scoped",
-        "type": "String"
-      },
-      "journey_id": {
-        "required": false,
-        "source": "requesting Journey when scoped",
-        "type": "String"
-      },
-      "leg_generation": {
-        "required": false,
-        "source": "Journey run generation",
-        "type": "Int"
-      },
-      "leg_id": {
-        "required": false,
-        "source": "signed Journey release identifier",
-        "type": "String"
-      },
-      "type": {
-        "required": true,
-        "source": "authored permission type",
-        "type": "String"
-      }
-    },
-    "status": "active",
-    "wire": [
-      true,
-      true
-    ]
-  },
-  "$permission_granted": {
-    "authoredBy": "platform",
-    "beforeSend": [
-      "governed",
-      "governed"
-    ],
-    "constant": "SystemEventNames.permissionGranted",
-    "docs": true,
-    "emitters": [
-      "Sources/Nuxie/Experiences/ExperienceViewController.swift",
-      "Sources/Nuxie/Journey/JourneyService.swift"
-    ],
-    "endpoint": [
-      "batch",
-      "batch"
-    ],
-    "fixtures": [],
-    "forwarding": "permissionResolved",
-    "lane": [
-      "processCapture",
-      "captureStableSystemEvent"
-    ],
-    "persists": [
-      true,
-      true
-    ],
-    "properties": {
-      "experience_id": {
-        "required": false,
-        "source": "requesting Journey experience when scoped",
-        "type": "String"
-      },
-      "experience_version_id": {
-        "required": false,
-        "source": "requesting Journey experience when scoped",
-        "type": "String"
-      },
-      "journey_id": {
-        "required": false,
-        "source": "requesting Journey when scoped",
-        "type": "String"
-      },
-      "leg_generation": {
-        "required": false,
-        "source": "Journey run generation",
-        "type": "Int"
-      },
-      "leg_id": {
-        "required": false,
-        "source": "signed Journey release identifier",
-        "type": "String"
-      },
-      "type": {
-        "required": true,
-        "source": "authored permission type",
-        "type": "String"
-      }
-    },
-    "status": "active",
-    "wire": [
-      true,
-      true
-    ]
-  },
-  "$products_unavailable": {
-    "authoredBy": "platform",
-    "beforeSend": "governed",
-    "constant": "SystemEventNames.productsUnavailable",
-    "docs": false,
-    "emitters": [
-      "Sources/Nuxie/Journey/JourneyService.swift"
-    ],
-    "endpoint": "batch",
-    "fixtures": [],
-    "forwarding": "productsUnavailable",
-    "lane": "captureStableSystemEvent",
-    "persists": true,
-    "properties": {
-      "experience_id": {
-        "required": true,
-        "source": "active Journey Experience id",
-        "type": "String"
-      },
-      "experience_version_id": {
-        "required": true,
-        "source": "active Journey Experience version",
-        "type": "String"
-      },
-      "journey_id": {
-        "required": true,
-        "source": "active Journey id",
-        "type": "String"
-      },
-      "leg_generation": {
-        "required": true,
-        "source": "authenticated Journey run",
-        "type": "Int"
-      },
-      "leg_id": {
-        "required": true,
-        "source": "authenticated Journey run",
-        "type": "String"
-      },
-      "product_ids": {
-        "required": true,
-        "source": "active Experience product references",
-        "type": "[String]"
-      }
-    },
-    "status": "active",
-    "wire": true
-  },
   "$purchase_cancelled": {
     "authoredBy": "platform",
-    "beforeSend": [
-      "governed",
-      "governed"
-    ],
+    "beforeSend": "none",
     "constant": "SystemEventNames.purchaseCancelled",
     "docs": true,
     "emitters": [
-      "Sources/Nuxie/Experiences/ExperienceViewController.swift"
+      "Sources/Nuxie/StoreKit/Transactions/TransactionService.swift"
     ],
-    "endpoint": [
-      "batch",
-      "batch"
-    ],
+    "endpoint": "/v1/events",
     "fixtures": [],
-    "forwarding": "purchaseCancelled",
-    "lane": [
-      "processCapture",
-      "captureStableSystemEvent"
-    ],
-    "persists": [
-      true,
-      true
-    ],
+    "forwarding": "none",
+    "lane": "syncCoordinator",
+    "persists": true,
     "properties": {
-      "placement_id": {
-        "required": true,
-        "source": "active purchase placement",
-        "type": "String"
-      },
-      "product_id": {
-        "required": true,
-        "source": "resolved Nuxie product",
-        "type": "String"
-      },
       "store_product_id": {
         "required": true,
         "source": "resolved StoreKit product",
@@ -1151,25 +177,20 @@
       }
     },
     "status": "active",
-    "wire": [
-      true,
-      true
-    ]
+    "wire": true
   },
   "$purchase_completed": {
     "authoredBy": "platform",
-    "beforeSend": "governed",
+    "beforeSend": "none",
     "constant": "SystemEventNames.purchaseCompleted",
     "docs": true,
     "emitters": [
-      "Sources/Nuxie/StoreKit/Transactions/TransactionObserver.swift"
+      "Sources/Nuxie/StoreKit/Transactions/TransactionService.swift"
     ],
-    "endpoint": "batch",
-    "fixtures": [
-      "fixtures/purchases/outcome-commit.json"
-    ],
-    "forwarding": "purchaseCompleted",
-    "lane": "captureStableSystemEvent",
+    "endpoint": "/v1/events",
+    "fixtures": [],
+    "forwarding": "none",
+    "lane": "syncCoordinator",
     "persists": true,
     "properties": {
       "display_price": {
@@ -1178,18 +199,13 @@
         "type": "String"
       },
       "experience_id": {
-        "required": true,
-        "source": "PurchaseCommercialContext offer: the Journey release's or the Nux Experience's",
+        "required": false,
+        "source": "Nux Experience offer identifier",
         "type": "String"
       },
       "experience_version_id": {
-        "required": true,
-        "source": "PurchaseCommercialContext offer: the Journey release's or the Nux Experience's version",
-        "type": "String"
-      },
-      "placement_id": {
         "required": false,
-        "source": "PurchaseCommercialContext Journey offer's signed placement; absent for a Nux Experience's purchase",
+        "source": "Nux Experience offer version",
         "type": "String"
       },
       "price": {
@@ -1197,19 +213,9 @@
         "source": "PurchaseCommercialContext numeric price",
         "type": "Double"
       },
-      "product_id": {
-        "required": false,
-        "source": "PurchaseCommercialContext Journey offer's Nuxie product; absent for a Nux Experience's purchase",
-        "type": "String"
-      },
       "source": {
         "required": true,
         "source": "PurchaseOutcomeSource provenance",
-        "type": "String"
-      },
-      "store_environment": {
-        "required": false,
-        "source": "\"sandbox\" only for a StoreKit Sandbox transaction on a live key (App Review); absent otherwise",
         "type": "String"
       },
       "store_product_id": {
@@ -1224,7 +230,7 @@
       },
       "transaction_id": {
         "required": false,
-        "source": "verified, observed, or test-store transaction id",
+        "source": "verified or test-store transaction id",
         "type": "String"
       }
     },
@@ -1233,49 +239,21 @@
   },
   "$purchase_failed": {
     "authoredBy": "platform",
-    "beforeSend": [
-      "governed",
-      "governed"
-    ],
+    "beforeSend": "none",
     "constant": "SystemEventNames.purchaseFailed",
     "docs": true,
     "emitters": [
-      "Sources/Nuxie/Experiences/ExperienceViewController.swift",
       "Sources/Nuxie/StoreKit/Transactions/TransactionService.swift"
     ],
-    "endpoint": [
-      "batch",
-      "batch"
-    ],
+    "endpoint": "/v1/events",
     "fixtures": [],
-    "forwarding": "purchaseFailed",
-    "lane": [
-      "processCapture",
-      "captureStableSystemEvent"
-    ],
-    "persists": [
-      true,
-      true
-    ],
+    "forwarding": "none",
+    "lane": "syncCoordinator",
+    "persists": true,
     "properties": {
       "error": {
         "required": false,
         "source": "StoreKit or product-resolution error",
-        "type": "String"
-      },
-      "placement_id": {
-        "required": false,
-        "source": "active purchase placement; absent for a Nux Experience's purchase",
-        "type": "String"
-      },
-      "product_id": {
-        "required": false,
-        "source": "resolved Nuxie product when available; absent for a Nux Experience's purchase",
-        "type": "String"
-      },
-      "reason": {
-        "required": false,
-        "source": "structured purchase failure reason",
         "type": "String"
       },
       "store_product_id": {
@@ -1290,35 +268,22 @@
       }
     },
     "status": "active",
-    "wire": [
-      true,
-      true
-    ]
+    "wire": true
   },
   "$purchase_pending": {
     "authoredBy": "platform",
-    "beforeSend": "governed",
+    "beforeSend": "none",
     "constant": "SystemEventNames.purchasePending",
     "docs": true,
     "emitters": [
-      "Sources/Nuxie/Experiences/ExperienceViewController.swift"
+      "Sources/Nuxie/StoreKit/Transactions/TransactionService.swift"
     ],
-    "endpoint": "batch",
+    "endpoint": "/v1/events",
     "fixtures": [],
-    "forwarding": "purchasePending",
-    "lane": "processCapture",
+    "forwarding": "none",
+    "lane": "syncCoordinator",
     "persists": true,
     "properties": {
-      "placement_id": {
-        "required": true,
-        "source": "active purchase placement",
-        "type": "String"
-      },
-      "product_id": {
-        "required": true,
-        "source": "resolved Nuxie product",
-        "type": "String"
-      },
       "store_product_id": {
         "required": true,
         "source": "resolved StoreKit product",
@@ -1333,104 +298,19 @@
     "status": "active",
     "wire": true
   },
-  "$purchase_synced": {
-    "authoredBy": "platform",
-    "beforeSend": [
-      "governed",
-      "governed"
-    ],
-    "constant": "SystemEventNames.purchaseSynced",
-    "docs": true,
-    "emitters": [
-      "Sources/Nuxie/StoreKit/Transactions/TransactionObserver.swift"
-    ],
-    "endpoint": [
-      "batch",
-      "batch"
-    ],
-    "fixtures": [
-      "fixtures/events/atomic-purchase-sync.json"
-    ],
-    "forwarding": "purchaseSynced",
-    "lane": [
-      "processCapture",
-      "captureStableSystemEvent"
-    ],
-    "persists": [
-      true,
-      true
-    ],
-    "properties": {
-      "customer_id": {
-        "required": true,
-        "source": "initiating distinct ID after available comparable response validation",
-        "type": "String"
-      },
-      "experience_id": {
-        "required": false,
-        "source": "accepted commercial transaction context when available",
-        "type": "String"
-      },
-      "experience_version_id": {
-        "required": false,
-        "source": "accepted commercial transaction context when available",
-        "type": "String"
-      },
-      "original_transaction_id": {
-        "required": true,
-        "source": "stored transaction evidence, encoded empty when unavailable on legacy path",
-        "type": "String"
-      },
-      "placement_id": {
-        "required": false,
-        "source": "accepted commercial transaction context when available",
-        "type": "String"
-      },
-      "product_id": {
-        "required": true,
-        "source": "stored transaction evidence, encoded empty when unavailable on legacy path",
-        "type": "String"
-      },
-      "transaction_id": {
-        "required": true,
-        "source": "accepted transaction evidence",
-        "type": "String"
-      }
-    },
-    "status": "active",
-    "wire": [
-      true,
-      true
-    ]
-  },
   "$restore_completed": {
     "authoredBy": "platform",
-    "beforeSend": [
-      "governed",
-      "governed"
-    ],
+    "beforeSend": "none",
     "constant": "SystemEventNames.restoreCompleted",
     "docs": true,
     "emitters": [
-      "Sources/Nuxie/StoreKit/Transactions/TransactionObserver.swift",
       "Sources/Nuxie/StoreKit/Transactions/TransactionService.swift"
     ],
-    "endpoint": [
-      "batch",
-      "batch"
-    ],
-    "fixtures": [
-      "fixtures/purchases/outcome-commit.json"
-    ],
-    "forwarding": "restoreCompleted",
-    "lane": [
-      "processCapture",
-      "captureStableSystemEvent"
-    ],
-    "persists": [
-      true,
-      true
-    ],
+    "endpoint": "/v1/events",
+    "fixtures": [],
+    "forwarding": "none",
+    "lane": "syncCoordinator",
+    "persists": true,
     "properties": {
       "source": {
         "required": false,
@@ -1444,37 +324,21 @@
       }
     },
     "status": "active",
-    "wire": [
-      true,
-      true
-    ]
+    "wire": true
   },
   "$restore_failed": {
     "authoredBy": "platform",
-    "beforeSend": [
-      "governed",
-      "governed"
-    ],
+    "beforeSend": "none",
     "constant": "SystemEventNames.restoreFailed",
     "docs": true,
     "emitters": [
-      "Sources/Nuxie/Experiences/ExperienceViewController.swift",
       "Sources/Nuxie/StoreKit/Transactions/TransactionService.swift"
     ],
-    "endpoint": [
-      "batch",
-      "batch"
-    ],
+    "endpoint": "/v1/events",
     "fixtures": [],
-    "forwarding": "restoreFailed",
-    "lane": [
-      "processCapture",
-      "captureStableSystemEvent"
-    ],
-    "persists": [
-      true,
-      true
-    ],
+    "forwarding": "none",
+    "lane": "syncCoordinator",
+    "persists": true,
     "properties": {
       "error": {
         "required": true,
@@ -1488,36 +352,21 @@
       }
     },
     "status": "active",
-    "wire": [
-      true,
-      true
-    ]
+    "wire": true
   },
   "$restore_no_purchases": {
     "authoredBy": "platform",
-    "beforeSend": [
-      "governed",
-      "governed"
-    ],
+    "beforeSend": "none",
     "constant": "SystemEventNames.restoreNoPurchases",
     "docs": true,
     "emitters": [
       "Sources/Nuxie/StoreKit/Transactions/TransactionService.swift"
     ],
-    "endpoint": [
-      "batch",
-      "batch"
-    ],
+    "endpoint": "/v1/events",
     "fixtures": [],
-    "forwarding": "restoreNoPurchases",
-    "lane": [
-      "processCapture",
-      "captureStableSystemEvent"
-    ],
-    "persists": [
-      true,
-      true
-    ],
+    "forwarding": "none",
+    "lane": "syncCoordinator",
+    "persists": true,
     "properties": {
       "test_store": {
         "required": false,
@@ -1526,233 +375,6 @@
       }
     },
     "status": "active",
-    "wire": [
-      true,
-      true
-    ]
-  },
-  "$screen_dismissed": {
-    "authoredBy": "platform",
-    "beforeSend": "governed",
-    "constant": "SystemEventNames.screenDismissed",
-    "docs": true,
-    "emitters": [
-      "Sources/Nuxie/Journey/JourneyService.swift"
-    ],
-    "endpoint": "batch",
-    "fixtures": [],
-    "forwarding": "screenDismissed",
-    "lane": "captureStableSystemEvent",
-    "persists": true,
-    "properties": {
-      "experience_id": {
-        "required": true,
-        "source": "active Journey Experience id",
-        "type": "String"
-      },
-      "experience_version_id": {
-        "required": true,
-        "source": "active Journey Experience version",
-        "type": "String"
-      },
-      "journey_id": {
-        "required": true,
-        "source": "active Journey id",
-        "type": "String"
-      },
-      "leg_generation": {
-        "required": true,
-        "source": "authenticated Journey run",
-        "type": "Int"
-      },
-      "leg_id": {
-        "required": true,
-        "source": "authenticated Journey run",
-        "type": "String"
-      },
-      "method": {
-        "required": true,
-        "source": "screen dismissal method",
-        "type": "String"
-      },
-      "revealing_screen_id": {
-        "required": false,
-        "source": "screen revealed after native navigation dismissal",
-        "type": "String"
-      },
-      "screen_id": {
-        "required": true,
-        "source": "dismissed Journey screen id",
-        "type": "String"
-      }
-    },
-    "status": "active",
     "wire": true
-  },
-  "$screen_shown": {
-    "authoredBy": "platform",
-    "beforeSend": "governed",
-    "constant": "SystemEventNames.screenShown",
-    "docs": true,
-    "emitters": [
-      "Sources/Nuxie/Journey/JourneyService.swift"
-    ],
-    "endpoint": "batch",
-    "fixtures": [],
-    "forwarding": "screenShown",
-    "lane": "captureStableSystemEvent",
-    "persists": true,
-    "properties": {
-      "experience_id": {
-        "required": true,
-        "source": "active Journey Experience id",
-        "type": "String"
-      },
-      "experience_version_id": {
-        "required": true,
-        "source": "active Journey Experience version",
-        "type": "String"
-      },
-      "journey_id": {
-        "required": true,
-        "source": "active Journey id",
-        "type": "String"
-      },
-      "leg_generation": {
-        "required": true,
-        "source": "authenticated Journey run",
-        "type": "Int"
-      },
-      "leg_id": {
-        "required": true,
-        "source": "authenticated Journey run",
-        "type": "String"
-      },
-      "screen_id": {
-        "required": true,
-        "source": "active Journey screen id",
-        "type": "String"
-      }
-    },
-    "status": "active",
-    "wire": true
-  },
-  "$tracking_authorized": {
-    "authoredBy": "platform",
-    "beforeSend": [
-      "governed",
-      "governed"
-    ],
-    "constant": "SystemEventNames.trackingAuthorized",
-    "docs": true,
-    "emitters": [
-      "Sources/Nuxie/Experiences/ExperienceViewController.swift",
-      "Sources/Nuxie/Journey/JourneyService.swift"
-    ],
-    "endpoint": [
-      "batch",
-      "batch"
-    ],
-    "fixtures": [],
-    "forwarding": "permissionResolved",
-    "lane": [
-      "processCapture",
-      "captureStableSystemEvent"
-    ],
-    "persists": [
-      true,
-      true
-    ],
-    "properties": {
-      "experience_id": {
-        "required": false,
-        "source": "requesting Journey experience when scoped",
-        "type": "String"
-      },
-      "experience_version_id": {
-        "required": false,
-        "source": "requesting Journey experience when scoped",
-        "type": "String"
-      },
-      "journey_id": {
-        "required": false,
-        "source": "requesting Journey when scoped",
-        "type": "String"
-      },
-      "leg_generation": {
-        "required": false,
-        "source": "Journey run generation",
-        "type": "Int"
-      },
-      "leg_id": {
-        "required": false,
-        "source": "signed Journey release identifier",
-        "type": "String"
-      }
-    },
-    "status": "active",
-    "wire": [
-      true,
-      true
-    ]
-  },
-  "$tracking_denied": {
-    "authoredBy": "platform",
-    "beforeSend": [
-      "governed",
-      "governed"
-    ],
-    "constant": "SystemEventNames.trackingDenied",
-    "docs": true,
-    "emitters": [
-      "Sources/Nuxie/Experiences/ExperienceViewController.swift",
-      "Sources/Nuxie/Journey/JourneyService.swift"
-    ],
-    "endpoint": [
-      "batch",
-      "batch"
-    ],
-    "fixtures": [],
-    "forwarding": "permissionResolved",
-    "lane": [
-      "processCapture",
-      "captureStableSystemEvent"
-    ],
-    "persists": [
-      true,
-      true
-    ],
-    "properties": {
-      "experience_id": {
-        "required": false,
-        "source": "requesting Journey experience when scoped",
-        "type": "String"
-      },
-      "experience_version_id": {
-        "required": false,
-        "source": "requesting Journey experience when scoped",
-        "type": "String"
-      },
-      "journey_id": {
-        "required": false,
-        "source": "requesting Journey when scoped",
-        "type": "String"
-      },
-      "leg_generation": {
-        "required": false,
-        "source": "Journey run generation",
-        "type": "Int"
-      },
-      "leg_id": {
-        "required": false,
-        "source": "signed Journey release identifier",
-        "type": "String"
-      }
-    },
-    "status": "active",
-    "wire": [
-      true,
-      true
-    ]
   }
 }

@@ -94,13 +94,10 @@ struct PurchaseStorageScope: Codable, Equatable, Hashable, Sendable {
 
 /// Where a purchase was offered.
 enum PurchaseOffer: Codable, Equatable, Sendable {
-    /// A Placement of an authenticated Journey release, and the catalog
-    /// Product it names.
-    case journey(release: AuthenticatedJourneyReleaseID, placementId: String, productId: String)
-    /// A Nux Experience version, as its profile lists it. It names no
-    /// Placement and no catalog Product: the server takes the Product from
-    /// the purchase the store signed.
+    /// A Nux Experience version, as its publication lists it.
     case nux(NuxPurchaseOffer)
+    /// Direct / standalone product checkout.
+    case direct(productId: String)
 }
 
 /// The Nux Experience version a purchase was offered by.
@@ -138,34 +135,25 @@ struct PurchaseCommercialContext: Codable, Equatable, Sendable {
 
     var experienceId: String {
         switch offer {
-        case .journey(let release, _, _): release.identity.experienceId
         case .nux(let nux): nux.experienceId
+        case .direct: ""
         }
     }
 
     var experienceVersionId: String {
         switch offer {
-        case .journey(let release, _, _): release.identity.experienceVersionId
         case .nux(let nux): nux.experienceVersionId
+        case .direct: ""
         }
     }
 
-    /// The authenticated Journey release, for a Journey's purchase only.
-    var release: AuthenticatedJourneyReleaseID? {
-        guard case .journey(let release, _, _) = offer else { return nil }
-        return release
-    }
+    var placementId: String? { nil }
 
-    /// The Placement shown, for a Journey's purchase only.
-    var placementId: String? {
-        guard case .journey(_, let placementId, _) = offer else { return nil }
-        return placementId
-    }
-
-    /// The catalog Product, for a Journey's purchase only.
     var productId: String? {
-        guard case .journey(_, _, let productId) = offer else { return nil }
-        return productId
+        switch offer {
+        case .nux: storeProductId
+        case .direct(let productId): productId
+        }
     }
 }
 
@@ -215,14 +203,14 @@ func purchaseCompletionProperties(
 ) -> [String: Any] {
     var properties: [String: Any] = [
         "store_product_id": context.storeProductId,
-        "experience_id": context.experienceId,
-        "experience_version_id": context.experienceVersionId,
         "source": source.rawValue,
         "test_store": testStore,
     ]
-    if case .journey(_, let placementId, let productId) = context.offer {
-        properties["product_id"] = productId
-        properties["placement_id"] = placementId
+    if !context.experienceId.isEmpty {
+        properties["experience_id"] = context.experienceId
+    }
+    if !context.experienceVersionId.isEmpty {
+        properties["experience_version_id"] = context.experienceVersionId
     }
     if let transactionId {
         properties["transaction_id"] = transactionId

@@ -1,35 +1,11 @@
 import Foundation
 
-struct StoredLocalEntitlementGrant: Codable, Equatable, Sendable {
-    let featureId: String
-    let featureExternalId: String?
-    let allowanceType: String?
-    let allowance: Double?
-}
-
-/// One customer's consume admissions. Nil kinds retain the undeclared
-/// operations reconstructed from that customer's legacy evidence.
-struct StoredFeatureUseDeclarations: Codable, Equatable, Sendable {
-    var customerKinds: [String: PurchaseCustomerKind]?
-}
-
 /// One purchase's durable outbox entry, keyed by its StoreKit transaction id.
 ///
-/// The entry holds what the SDK sends to `POST /purchase`: the signed
-/// transaction, why it is sent (`reason`), the customer it is sent for
-/// (`distinctId`, the requester) and whether that customer had signed in
-/// (`customerKind`), all recorded when the send was admitted so a retry never
-/// works them out again. The server's 200 or refusal (409/400) answers the
-/// send; a transport or 5xx failure keeps it for a retry with backoff, across
-/// restarts. Each write that changes what the entry sends is a new admission
-/// (`admissionId`), and an answer applies only to the admission its send
-/// carried. The entry is not purchase authority: who owns the purchase is
-/// what the server last said, and access comes from the server profile, so
-/// the entry only lets the buyer's own unanswered purchase unlock early.
-///
-/// The rest is local bookkeeping that can outlive the send: finishing the
-/// StoreKit transaction and delivering the checkout's completion event. See
-/// `docs/purchase-outbox.md` and `fixtures/purchases/purchase-outbox.json`.
+/// The entry holds what the SDK sends to `POST /v1/purchase`: the signed
+/// transaction, why it is sent (`reason`), and the customer it is sent for
+/// (`distinctId`, the requester), all recorded when the send was admitted so a
+/// retry never works them out again.
 struct StoredTransactionEvidence: Codable, Equatable, Sendable {
     let scope: PurchaseStorageScope
     /// The signed StoreKit transaction to send; empty once answered.
@@ -65,15 +41,7 @@ struct StoredTransactionEvidence: Codable, Equatable, Sendable {
     /// answers.
     let appAccountToken: UUID?
     /// Why the SDK sends this purchase, recorded at admission.
-    let reason: PurchaseSyncReason
-    /// Whether the requester had signed in, recorded at admission
-    /// ("identified" when the SDK could not tell).
-    let customerKind: PurchaseCustomerKind
-    /// Customer id, then stable operation id. Claims retain all customers'
-    /// histories; a customer's first use never borrows another's admission.
-    /// New rows start empty. Missing on legacy evidence: reconstructed uses
-    /// remain undeclared for the row's recorded customer only.
-    var featureUseDeclarations: [String: StoredFeatureUseDeclarations]?
+    let reason: SyncPurchaseReason
     /// The StoreKit environment the signed transaction names ("Production",
     /// "Sandbox" or "Xcode"), read when the entry is written. It outlives the
     /// signed transaction, which is dropped once the send is answered.
@@ -107,9 +75,7 @@ struct StoredTransactionEvidence: Codable, Equatable, Sendable {
         completionDeliveredAt: Date? = nil,
         answeredAt: Date? = nil,
         appAccountToken: UUID? = nil,
-        reason: PurchaseSyncReason = .sync,
-        customerKind: PurchaseCustomerKind = .identified,
-        featureUseDeclarations: [String: StoredFeatureUseDeclarations]? = [:],
+        reason: SyncPurchaseReason = .sync,
         storeKitEnvironment: String? = nil,
         sendAttempts: Int = 0,
         retryDueAt: Date? = nil,
@@ -131,40 +97,10 @@ struct StoredTransactionEvidence: Codable, Equatable, Sendable {
         self.answeredAt = answeredAt
         self.appAccountToken = appAccountToken
         self.reason = reason
-        self.customerKind = customerKind
-        self.featureUseDeclarations = featureUseDeclarations
         self.storeKitEnvironment = storeKitEnvironment
         self.sendAttempts = sendAttempts
         self.retryDueAt = retryDueAt
         self.admissionId = admissionId
-    }
-
-    /// Attach legacy absence to its original customer before an ownership
-    /// move. Other customers can admit their own declared uses.
-    var retainedFeatureUseDeclarations: [String: StoredFeatureUseDeclarations] {
-        featureUseDeclarations ?? [
-            distinctId: StoredFeatureUseDeclarations(customerKinds: nil),
-        ]
-    }
-
-    func featureUseCustomerKinds(for customerId: String) -> [String: PurchaseCustomerKind]? {
-        guard let declarations = retainedFeatureUseDeclarations[customerId] else { return [:] }
-        return declarations.customerKinds
-    }
-
-    mutating func admitFeatureUse(
-        customerId: String,
-        operationId: String,
-        customerKind: PurchaseCustomerKind
-    ) {
-        var history = retainedFeatureUseDeclarations
-        var declarations = history[customerId] ?? StoredFeatureUseDeclarations(customerKinds: [:])
-        if var kinds = declarations.customerKinds, kinds[operationId] == nil {
-            kinds[operationId] = customerKind
-            declarations.customerKinds = kinds
-        }
-        history[customerId] = declarations
-        featureUseDeclarations = history
     }
 
     /// This entry as a new admission, whatever it sends: an explicit
@@ -192,7 +128,6 @@ struct StoredTransactionEvidence: Codable, Equatable, Sendable {
         transactionJws == other.transactionJws
             && distinctId == other.distinctId
             && reason == other.reason
-            && customerKind == other.customerKind
             && isRevoked == other.isRevoked
     }
 
@@ -247,8 +182,6 @@ struct StoredTransactionEvidence: Codable, Equatable, Sendable {
             answeredAt: answeredAt,
             appAccountToken: appAccountToken,
             reason: reason,
-            customerKind: customerKind,
-            featureUseDeclarations: featureUseDeclarations,
             storeKitEnvironment: storeKitEnvironment,
             sendAttempts: answeredAt == nil ? sendAttempts : 0,
             retryDueAt: answeredAt == nil ? retryDueAt : nil,
@@ -276,8 +209,6 @@ struct StoredTransactionEvidence: Codable, Equatable, Sendable {
             answeredAt: answeredAt,
             appAccountToken: appAccountToken,
             reason: reason,
-            customerKind: customerKind,
-            featureUseDeclarations: featureUseDeclarations,
             storeKitEnvironment: storeKitEnvironment,
             sendAttempts: sendAttempts + 1,
             retryDueAt: failedAt.addingTimeInterval(

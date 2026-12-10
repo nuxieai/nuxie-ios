@@ -998,6 +998,43 @@ package actor SyncCoordinator {
         }
     }
 
+    package func submitTestStorePurchase(
+        productId: String,
+        transactionId: String
+    ) async throws -> SyncPurchaseResponse {
+        try await ensureOperationAllowed()
+        let generation = installGeneration
+        let pinnedDistinctId = await store.installState().currentDistinctId
+        return try await runSerialized(entryGeneration: generation) { coordinator in
+            try await coordinator.ensureOperationAllowed()
+            return try await coordinator.runStatefulActionLocked(
+                generation: generation,
+                pinnedDistinctId: pinnedDistinctId,
+                expectedInstallId: nil,
+                expectedDistinctIds: nil
+            ) { install, state in
+                let request = SyncTestStorePurchaseRequest(
+                    key: coordinator.api.apiKey,
+                    install: install.installId,
+                    productId: productId,
+                    transactionId: transactionId,
+                    facts: state.requestFactsRevision
+                )
+                let response = try await coordinator.api.testStorePurchase(request, baseURL: state.home)
+                try coordinator.checkGeneration(generation)
+                let (updated, didUpdate) = try await coordinator.store.applyFacts(
+                    response.facts,
+                    serverNow: response.now,
+                    installId: install.installId
+                )
+                if didUpdate {
+                    coordinator.publish(updated)
+                }
+                return response
+            }
+        }
+    }
+
     package func spend(
         feature: String,
         amount: Int64,

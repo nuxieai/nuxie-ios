@@ -18,6 +18,11 @@ final class EventSanitizer: Sendable {
     public static func sanitizeDataTypes(_ properties: [String: Any]) -> [String: Any] {
         return sanitizeValue(properties, depth: 0) as? [String: Any] ?? [:]
     }
+
+    static func sanitize(_ properties: [String: Any]?) -> [String: Any] {
+        guard let properties, !properties.isEmpty else { return [:] }
+        return sanitizeDataTypes(properties)
+    }
     
     // MARK: - Private Implementation
     

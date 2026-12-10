@@ -49,7 +49,6 @@ while IFS=$'\t' read -r event_name constant; do
   symbol="${constant#*.}"
   case "$owner" in
     SystemEventNames) source_file="$repo_root/Sources/Nuxie/Events/SystemEventNames.swift" ;;
-    JourneyEvents) source_file="$repo_root/Sources/Nuxie/Journey/Events/JourneyEvents.swift" ;;
     *)
       echo "Catalog event $event_name has unsupported constant owner $owner" >&2
       status=1
@@ -73,7 +72,6 @@ while IFS=$'\t' read -r owner source_file; do
   done < <(sed -En 's/^[[:space:]]*static let ([A-Za-z0-9_]+) = "(\$[^"]+)".*/\1\t\2/p' "$repo_root/$source_file")
 done <<'SOURCES'
 SystemEventNames	Sources/Nuxie/Events/SystemEventNames.swift
-JourneyEvents	Sources/Nuxie/Journey/Events/JourneyEvents.swift
 SOURCES
 
 while IFS= read -r emitter; do
