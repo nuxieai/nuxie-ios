@@ -243,6 +243,11 @@ public final class NuxieMachineHostViewController: UIViewController {
         ProcessInfo.processInfo.arguments.contains("--nuxie-machine-fade-stack-input")
     }
 
+    /// Whether the plan is the machine suite's `swipe-card`.
+    private static var showsSwipeCard: Bool {
+        ProcessInfo.processInfo.arguments.contains("--nuxie-machine-swipe-card")
+    }
+
     /// What `--nuxie-machine-reduce-motion` tells the session for Reduce
     /// Motion, `on` or `off`, if the host was launched with it.
     private static var launchReduceMotion: Bool? {
@@ -490,6 +495,10 @@ public final class NuxieMachineHostViewController: UIViewController {
                     plan = try NuxieMachineRouterSheetFixture.load(from: .main, folder: "fade-stack-input",
                                                                    files: ["main.nux", "pages.nux"])
                     named = "fade-stack-input"
+                } else if Self.showsSwipeCard {
+                    plan = try NuxieMachineRouterSheetFixture.load(from: .main, folder: "swipe-card",
+                                                                   files: ["main.nux"])
+                    named = "swipe-card"
                 } else if Self.showsPushStack {
                     plan = try NuxieMachineRouterSheetFixture.load(from: .main, folder: "router-push",
                                                                    files: ["main.nux", "pages.nux"])

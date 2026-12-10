@@ -1,0 +1,10 @@
+{
+  "note": "A cover with a bidirectional swipeable card (`swiperight`, `swipeleft`, `-nux-drag-timeline`) and a `for`-row list of swipeable cards, used by `SwipeCardUITests` to prove real finger swipes on a live iOS simulator.",
+  "plan": {
+    "root": "main",
+    "app": "app",
+    "experience": "swipe-card",
+    "version": 1
+  },
+  "nuxieDevCommit": "f59e5874d235c101507db8311341391c72123121"
+}
