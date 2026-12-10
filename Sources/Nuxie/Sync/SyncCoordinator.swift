@@ -115,6 +115,7 @@ package actor SyncCoordinator {
     // Subscribers
     private var subscribers: [UUID: AsyncStream<SyncStateSnapshot>.Continuation] = [:]
     private var lastPublishedStateSequence: UInt64 = 0
+    private var lastPublishedSnapshot: SyncStateSnapshot?
 
     package init(
         api: any NuxieSyncApiProtocol,
@@ -144,21 +145,31 @@ package actor SyncCoordinator {
     // MARK: - State & Observation
 
     package func currentState() async -> SyncStateSnapshot {
-        var snap: SyncStateSnapshot
-        if locallyTombstoned {
-            await reconcilePendingTombstoneIfNeeded()
-            let installId: UUID
-            if let pending = pendingTombstoneInstallId {
-                installId = pending
+        while true {
+            let seqBefore = lastPublishedStateSequence
+            var snap: SyncStateSnapshot
+            if locallyTombstoned {
+                await reconcilePendingTombstoneIfNeeded()
+                let installId: UUID
+                if let pending = pendingTombstoneInstallId {
+                    installId = pending
+                } else {
+                    installId = await store.installState().installId
+                }
+                snap = SyncStateSnapshot(installId: installId, isTombstoned: true)
             } else {
-                installId = await store.installState().installId
+                snap = await store.snapshot()
             }
-            snap = SyncStateSnapshot(installId: installId, isTombstoned: true)
-        } else {
-            snap = await store.snapshot()
+            // Never pair pre-suspension store contents with a newer sequence that
+            // published while we awaited the store actor.
+            if lastPublishedStateSequence == seqBefore {
+                snap.stateSequence = seqBefore
+                return snap
+            }
+            if let published = lastPublishedSnapshot, published.isTombstoned == locallyTombstoned {
+                return published
+            }
         }
-        snap.stateSequence = lastPublishedStateSequence
-        return snap
     }
 
     package func installState() async -> SyncInstallState {
@@ -221,6 +232,7 @@ package actor SyncCoordinator {
         lastPublishedStateSequence &+= 1
         var stamped = snapshot
         stamped.stateSequence = lastPublishedStateSequence
+        lastPublishedSnapshot = stamped
         for continuation in subscribers.values {
             continuation.yield(stamped)
         }
