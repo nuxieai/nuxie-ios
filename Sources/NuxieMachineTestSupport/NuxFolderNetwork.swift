@@ -129,9 +129,24 @@ package final class NuxFolderNetwork: URLProtocol {
                 headers = ["Content-Type": "application/json"]
 
             case "/v1/wait":
-                let responseObj: [String: Any] = ["changed": false]
-                bytes = try JSONSerialization.data(withJSONObject: responseObj)
-                headers = ["Content-Type": "application/json"]
+                // Fixture server has no long-poll wait stream; return 404 so the
+                // coordinator's wait loop backs off instead of busy-polling.
+                let body = Data(#"{"error":"wait unsupported in folder fixture"}"#.utf8)
+                guard let response = HTTPURLResponse(
+                    url: url,
+                    statusCode: 404,
+                    httpVersion: nil,
+                    headerFields: [
+                        "Content-Type": "application/json",
+                        "Content-Length": String(body.count),
+                    ]
+                ) else {
+                    throw URLError(.badServerResponse)
+                }
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: body)
+                client?.urlProtocolDidFinishLoading(self)
+                return
 
             default:
                 let file = served.base.appendingPathComponent(String(url.path.dropFirst())).standardizedFileURL

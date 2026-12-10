@@ -123,6 +123,15 @@ final class NuxDevice {
     /// Install UUID this device is bound to under `deviceSync` (prevents a session from
     /// posting reports across an install reset even if the distinct ID stays the same).
     private var boundDeviceInstallId: UUID?
+    /// Reports already enqueued into `SyncStore` whose `session.taken(through:)` retirement
+    /// has not yet run because the originating `sync(open:)` failed or left them pending.
+    private struct PendingUnretiredReports {
+        let sessionId: String
+        let installId: UUID
+        let through: UInt64
+        let expectAnySyncItem: Bool
+    }
+    private var pendingUnretiredReports: PendingUnretiredReports?
     private let logger = Logger(subsystem: "io.nuxie.sdk", category: "NuxDevice")
 
     /// Hears the copy the server gave a device that held none: the host
@@ -706,6 +715,27 @@ final class NuxDevice {
         }
     }
 
+    /// Release any still-held machine copy after an SDK-driven `dismiss()` has
+    /// closed the sheet and returned the session, so `have` stops advertising
+    /// the dismissed copy and the server learns it ended.
+    func releaseDismissedCopy() async {
+        guard !ended, !refused else { return }
+        do {
+            let hadCopy = try await call(again: false) { session -> (Bool, [NuxieMachineRow]) in
+                guard try session.heldCopy() != nil else { return (false, []) }
+                return (true, try session.hostFault(.firstFrameDeadline))
+            }
+            if hadCopy {
+                await letGoIfDone()
+                if let deviceSync {
+                    walk { _ = await $0.postNowViaDeviceSync(deviceSync) }
+                }
+            }
+        } catch {
+            fail(error, doing: "dismissing the copy")
+        }
+    }
+
     /// Run `body` holding the device's lane, so entries queued after it wait
     /// until `body` returns: for tests.
     func holdingLane(_ body: @escaping @Sendable @MainActor () async -> Void) async {
@@ -956,7 +986,7 @@ final class NuxDevice {
     /// Receive an updated `SyncStateSnapshot` from `SyncCoordinator.stateUpdates`
     /// (for example after a `GET /v1/wait` wake or another walk's sync).
     func receiveSyncSnapshot(_ snapshot: SyncStateSnapshot) {
-        guard deviceSync != nil, !ended, !refused, !snapshot.isTombstoned,
+        guard let deviceSync, !ended, !refused, !snapshot.isTombstoned,
               snapshot.distinctId != nil, acceptsDeviceIdentity(snapshot.distinctId) else { return }
         guard snapshot.stateSequence >= lastReceivedStateSequence else { return }
         lastReceivedStateSequence = snapshot.stateSequence
@@ -965,6 +995,8 @@ final class NuxDevice {
         } else {
             latestServerRecord = nil
         }
+        let needsReportRetirement = pendingUnretiredReports != nil
+        let pendingAnswer: (planAnswer: SyncPlanAnswer, data: Data, sentHeld: HeldCopy?, syncSequence: UInt64)?
         if snapshot.answersSyncSequence > 0,
            !snapshot.answersOmittedHave,
            let planAnswer = snapshot.answers[kept.experience],
@@ -972,15 +1004,28 @@ final class NuxDevice {
            let answerData = planAnswer.answerData,
            !askUnderWay,
            snapshot.answersSyncSequence > (lastAppliedAnswer?.syncSequence ?? 0) {
-            let syncSequence = snapshot.answersSyncSequence
-            let sentHeld = snapshot.answersHave[kept.experience]
+            pendingAnswer = (
+                planAnswer: planAnswer,
+                data: answerData,
+                sentHeld: snapshot.answersHave[kept.experience],
+                syncSequence: snapshot.answersSyncSequence
+            )
+        } else {
+            pendingAnswer = nil
+        }
+        if needsReportRetirement || pendingAnswer != nil {
             spawn { device in
-                await device.applyExternalDeviceAnswer(
-                    planAnswer,
-                    data: answerData,
-                    sentHeld: sentHeld,
-                    syncSequence: syncSequence
-                )
+                if needsReportRetirement {
+                    await device.reconcilePendingAcknowledgedReports(deviceSync)
+                }
+                if let pendingAnswer {
+                    await device.applyExternalDeviceAnswer(
+                        pendingAnswer.planAnswer,
+                        data: pendingAnswer.data,
+                        sentHeld: pendingAnswer.sentHeld,
+                        syncSequence: pendingAnswer.syncSequence
+                    )
+                }
             }
         }
         let before = copyTail
@@ -989,6 +1034,46 @@ final class NuxDevice {
             await device.takeCopy(from: snapshot)
         }
         copyTail = next
+    }
+
+    /// Reconciles reports that were enqueued into `SyncStore` by an earlier failed
+    /// post and later drained by another coordinator sync (such as a heartbeat).
+    private func reconcilePendingAcknowledgedReports(_ deviceSync: any NuxSyncChannel) async {
+        guard !ended, !refused, let pending = pendingUnretiredReports else { return }
+        do {
+            let taken = try await deviceSync.areNuxReportsTaken(
+                sessionId: pending.sessionId,
+                experience: kept.experience,
+                plan: kept.plan,
+                through: pending.through,
+                expectAnySyncItem: pending.expectAnySyncItem,
+                ifInstallId: pending.installId
+            )
+            guard taken, !ended, !refused else { return }
+            guard try await tracksCaptured() else { return }
+            guard admit(.taken) == .now else { return }
+            let retiredThrough = pending.through
+            try await call(again: false) { session in ((), try session.taken(through: retiredThrough)) }
+            if fence.isHeld {
+                try? await deviceSync.pruneNuxReportDedup(
+                    sessionId: pending.sessionId,
+                    experience: kept.experience,
+                    plan: kept.plan,
+                    through: pending.through,
+                    ifInstallId: pending.installId
+                )
+            }
+            if let current = pendingUnretiredReports,
+               current.sessionId == pending.sessionId,
+               current.installId == pending.installId,
+               current.through <= pending.through {
+                pendingUnretiredReports = nil
+            }
+            await letGoIfDone()
+        } catch {
+            recordDeviceSyncRefusalIfNeeded(error)
+            fail(error, doing: "reconciling acknowledged reports")
+        }
     }
 
     private func applyExternalDeviceAnswer(
@@ -1231,6 +1316,24 @@ final class NuxDevice {
             guard acknowledgedPrefixMax > 0 else {
                 return .failed
             }
+            let nextPending = PendingUnretiredReports(
+                sessionId: activeSessionId,
+                installId: preInstall.installId,
+                through: acknowledgedPrefixMax,
+                expectAnySyncItem: enqueuedAnySyncItem
+            )
+            if let existing = pendingUnretiredReports,
+               existing.sessionId == nextPending.sessionId,
+               existing.installId == nextPending.installId {
+                pendingUnretiredReports = PendingUnretiredReports(
+                    sessionId: nextPending.sessionId,
+                    installId: nextPending.installId,
+                    through: max(existing.through, nextPending.through),
+                    expectAnySyncItem: existing.expectAnySyncItem || nextPending.expectAnySyncItem
+                )
+            } else {
+                pendingUnretiredReports = nextPending
+            }
             _ = try await deviceSync.sync(open: appHere())
             guard !ended else { return .failed }
             let taken = try await deviceSync.areNuxReportsTaken(
@@ -1258,6 +1361,12 @@ final class NuxDevice {
             }
             let retiredPrefixMax = acknowledgedPrefixMax
             try await call(again: false) { session in ((), try session.taken(through: retiredPrefixMax)) }
+            if let current = pendingUnretiredReports,
+               current.sessionId == activeSessionId,
+               current.installId == preInstall.installId,
+               current.through <= retiredPrefixMax {
+                pendingUnretiredReports = nil
+            }
             // Only prune outbox dedup rows once the post-retirement session disk write is
             // durably held on disk; if disk write failed, keep dedup entries so a relaunch
             // from the older disk cannot re-enqueue already-acknowledged reports.
@@ -1492,12 +1601,17 @@ final class NuxDevice {
             return
         }
         switch reply {
-        case .later where pendingCallPollActive.contains(call):
+        case .later:
             let attempt = pendingCallRetryCount[call, default: 0]
-            pendingCallRetryCount[call] = min(attempt + 1, 5)
-            let backoff = min(30.0, pow(2.0, Double(attempt)))
-            scheduleDeviceCallRetry(call, delay: backoff, epoch: epoch, deviceSync: deviceSync)
-        case .refused, .faulted, .answer, .notCurrent, .later:
+            if attempt < 5 {
+                pendingCallRetryCount[call] = attempt + 1
+                let backoff = min(30.0, pow(2.0, Double(attempt)))
+                scheduleDeviceCallRetry(call, delay: backoff, epoch: epoch, deviceSync: deviceSync)
+            } else {
+                pendingCallPollActive.remove(call)
+                pendingCallRetryCount.removeValue(forKey: call)
+            }
+        case .refused, .faulted, .answer, .notCurrent:
             pendingCallPollActive.remove(call)
             pendingCallRetryCount.removeValue(forKey: call)
         }

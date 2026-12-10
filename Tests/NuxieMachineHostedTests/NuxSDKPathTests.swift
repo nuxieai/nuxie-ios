@@ -194,6 +194,8 @@ final class NuxSDKPathTests: XCTestCase {
         try await waitUntil("the experience sheet is dismissed") {
             presenting.presentedViewController == nil
         }
+        let held = await host.host.collectHeldCopiesForTesting()
+        XCTAssertTrue(held.copies.isEmpty, "dismiss() must release the dismissed machine copy from have")
         window.isHidden = true
     }
 }

@@ -438,6 +438,10 @@ package final class NuxHost: NuxExperienceRunner {
 
     package func profile(_ publications: [NuxPublication], assetBase: URL, person: UInt64,
                          admission: UInt64) async {
+        // Sync-backed hosts drive listings exclusively from `syncChannel.stateUpdates`
+        // in strict `stateSequence` order so out-of-band Core callbacks cannot overwrite
+        // newer Sync state.
+        if services?.syncChannel != nil { return }
         if here == nil { here = person }
         // A profile handed in before identity moved on to someone else.
         guard person == here, heard(admission) else { return }
@@ -506,14 +510,17 @@ package final class NuxHost: NuxExperienceRunner {
     }
 
     package func dismiss() async {
-        let active = records.filter { !$0.closing }
-        guard !active.isEmpty else { return }
-        for record in active {
-            close(record)
+        guard let presented = records.first(where: {
+            !$0.closing && $0.presenter?.screenClaim.showing == true
+        }) else {
+            return
         }
+        let device = presented.device
+        close(presented)
         settle()
-        for record in active {
-            await record.ending.wait()
+        await presented.ending.wait()
+        if let device {
+            await device.releaseDismissedCopy()
         }
     }
 
@@ -903,6 +910,14 @@ package final class NuxHost: NuxExperienceRunner {
             // then on, where she is reaches this presenter too, so it starts
             // knowing what the session was told.
             await device.free(for: presenter)
+            if let offered = record.offeredCopyIdentity,
+               !device.isQueuedCopyStillCurrent(id: offered.id, generation: offered.generation) {
+                self?.logger.info("nux.start \(record.id, privacy: .public): dropping obsolete server copy after device handoff")
+                presenter.end()
+                record.startReturned = true
+                self?.settle()
+                return
+            }
             await presenter.start(beginning) { onReport in
                 let edge = device.lend(to: presenter) { session in
                     NuxieMachineEdge(session: session, store: store, bytes: bytes, keepDisk: device.keepDisk(),
@@ -1282,19 +1297,28 @@ package final class NuxHost: NuxExperienceRunner {
             pendingInitialDeviceSnapshot = snapshot
             return
         }
+        let mayListPublications: Bool
         if let snapDistinctId = snapshot.distinctId {
             guard acceptsDeviceIdentity(snapDistinctId, for: person) else {
                 logger.info("nux.deviceSync ignoring snapshot for non-active distinctId")
                 return
             }
-            if snapDistinctId == currentId {
+            mayListPublications = (snapDistinctId == currentId)
+            if mayListPublications {
                 hereAllowedDistinctIds = [currentId]
             }
+        } else {
+            // Published catalog from `/v1/published` before the first `/v1/sync` has no
+            // `distinctId` yet; list it unless we are awaiting a sign-in transition.
+            mayListPublications = (hereAllowedDistinctIds == [currentId])
         }
+        // Only readmit Experience listings once the snapshot confirms the active
+        // `currentId`; during first sign-in, older anonymous-alias snapshots may
+        // still inform already-open devices without relisting withdrawn Experiences.
         let effectiveAssetBase = snapshot.assetBaseUrl
             ?? snapshot.published?.assetBaseUrl.flatMap(SyncEndpoints.validatedOrigin)
         let defaultEnv = services.syncChannel?.defaultPublicationEnvironment ?? "live"
-        if let published = snapshot.published, let assetBase = effectiveAssetBase {
+        if mayListPublications, let published = snapshot.published, let assetBase = effectiveAssetBase {
             let publications = published.experiences.compactMap {
                 NuxPublication(syncEntry: $0, defaultEnvironment: defaultEnv)
             }
@@ -1349,6 +1373,11 @@ package final class NuxHost: NuxExperienceRunner {
         guard now, let services else { return }
         for device in devices.values { device.reconnected() }
         for experience in openListings where experience.unfetched { refetch(experience, services: services) }
+    }
+
+    /// For tests: inspect the currently held copies `NuxHost` would advertise in `have`.
+    package func collectHeldCopiesForTesting() async -> HeldCopies {
+        await collectHeldCopies()
     }
 
     /// For tests: what the session of the device of `experience`, for the
