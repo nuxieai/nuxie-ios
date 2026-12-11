@@ -206,6 +206,34 @@ grep -Fq 'The legacy authenticated hydrator is forbidden from product source.' \
     "${temporary}/legacy-hydrator.log"
 
 : >"${product_forbidden}"
+printf '%s\n' '@_implementationOnly import NuxMachineC' >"${product_forbidden}"
+if run_boundary >"${temporary}/product-machine-c.log" 2>&1; then
+    echo "runtime boundary accepted a direct NuxMachineC import in Sources/Nuxie" >&2
+    exit 1
+fi
+grep -Fq 'The Nuxie SDK imports a native C/FFI module directly; import NuxieRuntime or NuxieMachine instead.' \
+    "${temporary}/product-machine-c.log"
+
+: >"${product_forbidden}"
+printf '%s\n' 'let _ = nux_machine_open()' >"${product_forbidden}"
+if run_boundary >"${temporary}/product-machine-symbol.log" 2>&1; then
+    echo "runtime boundary accepted a raw nux_machine_* symbol in Sources/Nuxie" >&2
+    exit 1
+fi
+grep -Fq 'The Nuxie SDK names raw runtime ABI symbols; move that use behind Sources/NuxieRuntime or Sources/NuxieMachine.' \
+    "${temporary}/product-machine-symbol.log"
+
+: >"${product_forbidden}"
+machine_forbidden="${fixture}/Sources/NuxieMachine/ForbiddenMachineCImport.swift"
+printf '%s\n' '@_implementationOnly import NuxMachineC' >"${machine_forbidden}"
+if run_boundary >"${temporary}/machine-second-c.log" 2>&1; then
+    echo "runtime boundary accepted a second NuxMachineC importer in Sources/NuxieMachine" >&2
+    exit 1
+fi
+grep -Fq 'Only Sources/NuxieMachine/NuxieMachineSession.swift (and test support) may import NuxMachineC.' \
+    "${temporary}/machine-second-c.log"
+rm -f "${machine_forbidden}"
+
 : >"${forbidden}"
 printf '%s\n' 'let status = nux_screen_session_result_status(result)' >"${forbidden}"
 if run_boundary >"${temporary}/legacy-symbol.log" 2>&1; then

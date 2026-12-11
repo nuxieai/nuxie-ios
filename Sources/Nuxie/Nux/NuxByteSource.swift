@@ -1,6 +1,6 @@
-#if os(iOS) && !targetEnvironment(macCatalyst)
+#if NUXIE_MACHINE_ENABLED && canImport(NuxieMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUXIE_MACHINE_SIM_X86_64)
 import Foundation
-import Nuxie
+import NuxieMachine
 
 /// The bytes of the pictures, fonts and videos one publication's views draw:
 /// each path the views name is the publication's asset of that path, whose

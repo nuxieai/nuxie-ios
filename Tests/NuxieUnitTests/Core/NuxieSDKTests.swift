@@ -213,4 +213,51 @@ final class NuxieSDKTests: XCTestCase {
         try NuxieSDK.shared.setup(with: configA, overrides: overridesA)
         XCTAssertEqual(NuxieSDK.shared.getDistinctId(), "user_a")
     }
+
+    func testSetupAutomaticallyWiresDefaultNuxHostWhenMachineIsAvailableAndRespectsExplicitOverride() async throws {
+        let api = SDKMockSyncApi(apiKey: "pk_test_default_runner")
+        let config = NuxieConfiguration(apiKey: "pk_test_default_runner")
+        config.testingOverrides.customStoragePath = tempDir
+        config.testingOverrides.suppressBackgroundWork = true
+        XCTAssertNil(config.nuxExperiences)
+
+        var overrides = NuxieCoreOverrides()
+        overrides.api = api
+        try NuxieSDK.shared.setup(with: config, overrides: overrides)
+
+        #if NUXIE_MACHINE_ENABLED && canImport(NuxieMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUXIE_MACHINE_SIM_X86_64)
+        XCTAssertTrue(
+            NuxieSDK.shared.activeNuxExperiences is NuxHost,
+            "NuxieCore must wire NuxHost() by default on iOS when NuxieMachine is linked"
+        )
+        #else
+        XCTAssertNil(
+            NuxieSDK.shared.activeNuxExperiences,
+            "Without NuxieMachine (or on macOS), default runner must remain nil"
+        )
+        #endif
+
+        await NuxieSDK.shared.shutdown()
+
+        let customRunner = CustomTestNuxRunner()
+        let overrideConfig = NuxieConfiguration(apiKey: "pk_test_custom_runner")
+        overrideConfig.testingOverrides.customStoragePath = tempDir
+        overrideConfig.testingOverrides.suppressBackgroundWork = true
+        overrideConfig.nuxExperiences = customRunner
+        try NuxieSDK.shared.setup(with: overrideConfig, overrides: overrides)
+        XCTAssertTrue(
+            NuxieSDK.shared.activeNuxExperiences === customRunner,
+            "Explicit configuration.nuxExperiences must take precedence over the default NuxHost()"
+        )
+    }
+}
+
+private final class CustomTestNuxRunner: NuxExperienceRunner {
+    func begin(_ services: NuxExperienceServices) async {}
+    func personIs(_ person: UInt64) {}
+    func presence(here: Bool) {}
+    func profile(_ publications: [NuxPublication], assetBase: URL, person: UInt64, admission: UInt64) async {}
+    func withdraw(admission: UInt64, reason: NuxWithdrawal) async {}
+    func offer(_ event: NuxEvent) async {}
+    func end() async {}
 }

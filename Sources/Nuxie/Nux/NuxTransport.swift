@@ -2,9 +2,8 @@ import Foundation
 
 /// One request a Nux Experience's session makes of the server (`POST /nux`):
 /// what kind it is, for which Experience and plan, whether the app is open,
-/// and the bytes the session wrote for it (`nux_machine_report`,
-/// `nux_machine_ask_if_current`, `nux_machine_call_ask`,
-/// `nux_machine_call_arrival`; none for a `takeCopy`). It names no person: the
+/// and the bytes the session wrote for it (`report`, `askIfCurrent`, `callAsk`,
+/// `callArrival`; none for a `takeCopy`). It names no person: the
 /// transport adds whose it is as it posts ([`NuxTransport`]).
 package struct NuxRequest: Equatable, Sendable {
     /// The five kinds the person's object answers.

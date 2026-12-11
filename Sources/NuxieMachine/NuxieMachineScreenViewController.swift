@@ -1573,7 +1573,7 @@ package final class NuxieMachineScreenLoop {
 }
 
 /// Milliseconds since the Unix epoch, the clock the machine reads.
-func nuxieMachineNow() -> Int64 {
+package func nuxieMachineNow() -> Int64 {
     Int64((Date().timeIntervalSince1970 * 1000).rounded(.down))
 }
 

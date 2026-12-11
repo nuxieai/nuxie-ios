@@ -3,7 +3,6 @@ import UIKit
 import OSLog
 import XCTest
 @_spi(Testing) import Nuxie
-import enum Nuxie.ExperienceAddresses
 import NuxieMachine
 import NuxieMachineTestSupport
 import NuxieRuntime

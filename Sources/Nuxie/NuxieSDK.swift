@@ -34,6 +34,10 @@ public final class NuxieSDK: @unchecked Sendable {
         lock.withLock { core != nil }
     }
 
+    internal var activeNuxExperiences: (any NuxExperienceRunner)? {
+        lock.withLock { core?.nuxExperiences }
+    }
+
     private init() {
         Task { @MainActor [weak self] in
             self?.installFeatureDelegateBridge()
@@ -182,7 +186,7 @@ public final class NuxieSDK: @unchecked Sendable {
         let (changed, personChanged, idSnapshot): (Bool, Bool, IdentitySnapshot) = identityAdmissionLock.withLock {
             let result = activeCore.identity.applyIdentify(trimmed)
             activeCore.enqueueFacadeOperation {
-                if result.changed, let runner = activeCore.configuration.nuxExperiences {
+                if result.changed, let runner = activeCore.nuxExperiences {
                     let person = result.snapshot.personGeneration
                     let admission = activeCore.nextNuxAdmission()
                     await MainActor.run { runner.personIs(person, distinctId: trimmed) }
@@ -246,7 +250,7 @@ public final class NuxieSDK: @unchecked Sendable {
             let enqueued = activeCore.enqueueFacadeOperation {
                 _ = try? await activeCore.syncCoordinator.resetInstall(newDistinctId: freshAnon)
 
-                if let runner = activeCore.configuration.nuxExperiences {
+                if let runner = activeCore.nuxExperiences {
                     let admission = activeCore.nextNuxAdmission()
                     await MainActor.run { runner.personIs(snap.personGeneration, distinctId: freshAnon) }
                     await runner.withdraw(admission: admission, reason: .personChanged)
@@ -323,7 +327,7 @@ public final class NuxieSDK: @unchecked Sendable {
                     LogWarning("Failed to persist event '\(trimmed)': \(error)")
                     return
                 }
-                if let runner = activeCore.configuration.nuxExperiences {
+                if let runner = activeCore.nuxExperiences {
                     await runner.offer(nuxEvent)
                 }
             }
@@ -334,7 +338,7 @@ public final class NuxieSDK: @unchecked Sendable {
     @MainActor
     public func dismiss() async {
         guard let activeCore = lock.withLock({ core }) else { return }
-        if let runner = activeCore.configuration.nuxExperiences {
+        if let runner = activeCore.nuxExperiences {
             await runner.dismiss()
         }
     }

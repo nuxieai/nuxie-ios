@@ -1,7 +1,10 @@
 name: NuxieSDK
-# The Nux machine's modules and the NuxieNuxProbe scheme, only while the
-# machine's tests-only library is staged; `make generate` sets the switch.
+# The Nux machine's SDK module joins whenever any machine library (product or
+# tests-only) is staged; its test support and NuxieNuxProbe scheme join only
+# while the tests-only library is staged. `make generate` sets both switches.
 include:
+  - path: project-machine-sdk.yml
+    enable: ${NUXIE_XCODEGEN_MACHINE_SDK}
   - path: project-machine.yml
     enable: ${NUXIE_XCODEGEN_MACHINE}
 options:
@@ -288,7 +291,7 @@ targets:
       PRODUCT_BUNDLE_IDENTIFIER: com.nuxie.sdk.unittests
       SWIFT_PACKAGE_NAME: Nuxie
       TEST_HOST: ""
-      SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) SWIFT_PACKAGE NUXIE_PROVIDER_ADAPTER_TESTS
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) SWIFT_PACKAGE NUXIE_PROVIDER_ADAPTER_TESTS $(NUXIE_MACHINE_CONDITIONS)
       GENERATE_INFOPLIST_FILE: YES
       SUPPORTS_MACCATALYST: NO
       CODE_SIGN_STYLE: Automatic

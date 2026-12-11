@@ -1,6 +1,5 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import Foundation
-import Nuxie
 import NuxieRuntime
 import os
 
@@ -517,12 +516,12 @@ package final class NuxieMachineFrameAsks: @unchecked Sendable {
 ///
 /// - `answer`: the server answered with conversation `Asked` bytes to hand to
 ///   `nux_machine_asked`.
-/// - `keepOut`: nothing proved a refusal (`.later`: timeout, disconnect
+/// - `keepOut`: nothing proved a refusal (timeout, disconnect
 ///   mid-request, 404, 409 merge, 429, 5xx, malformed 200). Keep the call out
 ///   without marking its arrival taken so the next walk posts `call_arrival`
-///   again (`NuxReply.later`, `Arrived::Again`).
-/// - `offline`: a proven refusal (`.refused`, `.faulted`, `.notCurrent`) or
-///   never posted (no connection before any post). Settle `offline` at once.
+///   again (`Arrived::Again`).
+/// - `offline`: a proven refusal or never posted (no connection before any post).
+///   Settle `offline` at once.
 /// - `handled`: the host (`NuxDevice`) already applied the outcome through its
 ///   own admission gate (`admit(.askedReply)`) and lane.
 package enum NuxieMachineServerCallOutcome: Equatable, Sendable {
@@ -530,17 +529,6 @@ package enum NuxieMachineServerCallOutcome: Equatable, Sendable {
     case keepOut
     case offline
     case handled
-
-    package init(_ reply: NuxReply) {
-        switch reply {
-        case .answer(let bytes):
-            self = .answer(bytes)
-        case .later:
-            self = .keepOut
-        case .notCurrent, .faulted, .refused:
-            self = .offline
-        }
-    }
 }
 
 /// The edge between one session of the Nux machine and the engine, with no

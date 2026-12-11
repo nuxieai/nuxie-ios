@@ -1,12 +1,12 @@
-#if os(iOS) && !targetEnvironment(macCatalyst)
+#if NUXIE_MACHINE_ENABLED && canImport(NuxieMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUXIE_MACHINE_SIM_X86_64)
 import CryptoKit
 import Foundation
 
 /// What each Nux Experience's device kept for a person where a kill does
-/// not reach it (`nux_machine_disk`): one file for each person, Experience
+/// not reach it (`NuxieMachineSession.disk`): one file for each person, Experience
 /// and plan, written whole by an atomic rename. The copy of the record is
 /// never among it, so after a kill a session opened on the same plan for the
-/// same person takes it back (`nux_machine_restore`) and has no copy. What
+/// same person takes it back (`NuxieMachineSession.restore(_:)`) and has no copy. What
 /// was kept for one person is never read for another. Beside each file
 /// is what it was kept for, so a prune can read its tracks first.
 package struct NuxDisk: Sendable {

@@ -15,7 +15,7 @@ extension NuxieCore {
             syncCoordinator: syncCoordinator,
             identity: identity,
             contextBuilder: contextBuilder,
-            runner: configuration.nuxExperiences
+            runner: nuxExperiences
         )
         return NuxExperienceServices(
             directory: directory,

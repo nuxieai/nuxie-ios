@@ -1,4 +1,4 @@
-.PHONY: test-runtime-executor test-macos-runtime-executor test-video test-experience-input generate test test-ios test-xcode test-unit test-storekit test-native-runtime test-runtime-reference-ui test-macos-unit test-macos-unit-runner test-integration test-e2e test-experience-runtime-ui test-flow-runtime-ui test-all build-ios-device build-macos build-reference-app verify-customer-framework verify-runtime-reference-app verify-runtime-native-archive verify-runtime-artifact install-reference-app clean help coverage coverage-html coverage-json coverage-summary install-deps check-xcodegen check-storekit-test-toolchain check-privacy-manifest check-public-api check-event-catalog check-product-neutrality test-product-neutrality check-runtime-module-boundary test-runtime-module-boundary test-runtime-consumer-boundary check-runtime-package-pin check-sdk-guidance check-provider-adapters stage-runtime-xcframework fetch-runtime-xcframework fetch-runtime-xcframework-clean check-staged-runtime-xcframework check-local-runtime-xcframework check-concurrency-warnings stage-machine-xcframework build-machine test-machine
+.PHONY: test-runtime-executor test-macos-runtime-executor test-video test-experience-input generate test test-ios test-xcode test-unit test-storekit test-native-runtime test-runtime-reference-ui test-macos-unit test-macos-unit-runner test-integration test-e2e test-experience-runtime-ui test-flow-runtime-ui test-all build-ios-device build-macos build-reference-app verify-customer-framework verify-runtime-reference-app verify-runtime-native-archive verify-runtime-artifact install-reference-app clean help coverage coverage-html coverage-json coverage-summary install-deps check-xcodegen check-storekit-test-toolchain check-privacy-manifest check-public-api check-event-catalog check-product-neutrality test-product-neutrality check-runtime-module-boundary test-runtime-module-boundary test-runtime-consumer-boundary check-runtime-package-pin check-sdk-guidance check-provider-adapters stage-runtime-xcframework fetch-runtime-xcframework fetch-runtime-xcframework-clean check-staged-runtime-xcframework check-local-runtime-xcframework check-concurrency-warnings stage-machine-xcframework fetch-machine-xcframework fetch-machine-xcframework-clean build-machine test-machine
 
 XCODEGEN_STAMP := .xcodegen.stamp
 .DEFAULT_GOAL := help
@@ -37,6 +37,8 @@ STAGED_MACHINE_XCFRAMEWORK := $(RUNTIME_ARTIFACTS_DIR)/NuxMachine.xcframework
 UNSTAGED_RUNTIME_MESSAGE := No NuxieRuntime xcframework is staged at .artifacts/NuxieRuntime.xcframework. Stage one with `make stage-runtime-xcframework NUXIE_RUNTIME_XCFRAMEWORK=<path to a built NuxieRuntime.xcframework>`. NUXIE_RUNTIME_USE_LOCAL=0 selects the pinned release runtime instead.
 RUNTIME_ARTIFACT_METADATA := Runtime/artifact.json
 DOWNLOADED_RUNTIME_ARCHIVE := $(RUNTIME_ARTIFACTS_DIR)/NuxieRuntime.xcframework.zip
+MACHINE_ARTIFACT_METADATA := Runtime/machine-artifact.json
+DOWNLOADED_MACHINE_ARCHIVE := $(RUNTIME_ARTIFACTS_DIR)/NuxMachine.xcframework.zip
 NUXIE_RUNTIME_REFERENCE_APP := $(CURDIR)/.bazel-artifacts/build/ios-simulator/Debug/NuxieExperienceRuntimeReference.app
 NUXIE_FRAMEWORK ?= $(CURDIR)/.bazel-artifacts/build/ios-simulator/Debug/Nuxie.framework
 BAZEL_SDK_OUTPUT ?= $(CURDIR)/.bazel-artifacts/sdk
@@ -92,6 +94,8 @@ help:
 	@echo "  fetch-runtime-xcframework - Download, checksum, verify, and stage the released runtime"
 	@echo "  fetch-runtime-xcframework-clean - Re-download and qualify without reusing a cached archive"
 	@echo "  stage-runtime-xcframework - Verify and stage NUXIE_RUNTIME_XCFRAMEWORK for local development (NUXIE_RUNTIME_SIMULATOR_ONLY=1 for a simulator-only build)"
+	@echo "  fetch-machine-xcframework - Download, checksum, verify, and stage the released Nux machine"
+	@echo "  fetch-machine-xcframework-clean - Re-download and verify the released Nux machine without reusing a cached archive"
 	@echo "  stage-machine-xcframework - Verify and stage the Nux machine's NUX_MACHINE_XCFRAMEWORK (product or tests-only)"
 	@echo "  build-machine    - Build the NuxieMachine module for the simulator (needs a machine library staged)"
 	@echo "  test-machine     - Run the Nux machine suite and its sheet UI test on a simulator (needs the tests-only library staged)"
@@ -160,21 +164,38 @@ check-runtime-package-pin:
 	@python3 scripts/check-runtime-package-pin.py Runtime/artifact.json
 
 # Project generation uses the explicitly staged runtime without fetching.
-# project-machine.yml joins the project only while the machine's tests-only
-# library is staged, so whether it is staged is an input too.
+# project-machine-sdk.yml joins whenever any machine library (product or
+# tests-only) is staged (unless NUXIE_MACHINE_USE_LOCAL=0); project-machine.yml
+# additionally joins while the tests-only library is staged.
 generate: check-staged-runtime-xcframework check-xcodegen check-privacy-manifest
-	@if [ -f "$(STAGED_MACHINE_XCFRAMEWORK)/ios-arm64-simulator/Headers/nux_machine_compile.h" ]; then \
-		MACHINE=YES; \
-	else \
-		MACHINE=NO; \
+	@set -eu; \
+	MACHINE_SDK=NO; \
+	MACHINE=NO; \
+	SIM_HEADERS=".artifacts/NuxMachine.xcframework/ios-arm64-simulator/Headers"; \
+	SIM_LIB=".artifacts/NuxMachine.xcframework/ios-arm64-simulator/libnux_machine_capi.a"; \
+	DEV_HEADERS=".artifacts/NuxMachine.xcframework/ios-arm64/Headers"; \
+	DEV_LIB=".artifacts/NuxMachine.xcframework/ios-arm64/libnux_machine_capi.a"; \
+	SIM_X86_64_COND=""; \
+	SIM_X86_64_LDFLAG=""; \
+	if [ "$${NUXIE_MACHINE_USE_LOCAL-}" != "0" ] && [ -f "$(STAGED_MACHINE_XCFRAMEWORK)/Info.plist" ]; then \
+		MACHINE_SDK=YES; \
+		eval "$$(python3 scripts/resolve-machine-slices.py "$(STAGED_MACHINE_XCFRAMEWORK)")"; \
 	fi; \
-	CURRENT_HASH=$$( (echo "machine=$$MACHINE"; cat project.yml project-machine.yml; find Sources Tests Examples -type f -print | sort) | shasum -a 256 | awk '{print $$1}' ); \
+	CURRENT_HASH=$$( (echo "machine_sdk=$$MACHINE_SDK machine=$$MACHINE sim_h=$$SIM_HEADERS sim_l=$$SIM_LIB dev_h=$$DEV_HEADERS dev_l=$$DEV_LIB x86=$$SIM_X86_64_COND"; cat project.yml project-machine-sdk.yml project-machine.yml; find Sources Tests Examples -type f -print | sort) | shasum -a 256 | awk '{print $$1}' ); \
 	STORED_HASH=$$(cat "$(XCODEGEN_INPUTS)" 2>/dev/null || true); \
 	if [ -d "$(XCODEPROJ)" ] && [ "$$CURRENT_HASH" = "$$STORED_HASH" ]; then \
 		echo "Xcode project is up to date."; \
 	else \
 		echo "Generating Xcode project..."; \
-		NUXIE_XCODEGEN_MACHINE=$$MACHINE xcodegen generate; \
+		NUXIE_XCODEGEN_MACHINE_SDK=$$MACHINE_SDK \
+		NUXIE_XCODEGEN_MACHINE=$$MACHINE \
+		NUXIE_MACHINE_SIM_HEADERS=$$SIM_HEADERS \
+		NUXIE_MACHINE_SIM_LIB=$$SIM_LIB \
+		NUXIE_MACHINE_DEV_HEADERS=$$DEV_HEADERS \
+		NUXIE_MACHINE_DEV_LIB=$$DEV_LIB \
+		NUXIE_MACHINE_SIM_X86_64_CONDITION=$$SIM_X86_64_COND \
+		NUXIE_MACHINE_SIM_X86_64_LDFLAG=$$SIM_X86_64_LDFLAG \
+		xcodegen generate; \
 		echo "$$CURRENT_HASH" > "$(XCODEGEN_INPUTS)"; \
 		touch "$(XCODEGEN_STAMP)"; \
 	fi
@@ -226,7 +247,8 @@ stage-machine-xcframework:
 	rm -rf "$(STAGED_MACHINE_XCFRAMEWORK)"; \
 	mv -f "$$temporary/NuxMachine.metadata.json" "$(RUNTIME_ARTIFACTS_DIR)/NuxMachine.metadata.json"; \
 	mv "$$temporary/NuxMachine.xcframework" "$(STAGED_MACHINE_XCFRAMEWORK)"; \
-	echo "Staged $(STAGED_MACHINE_XCFRAMEWORK)"
+	rm -f .build/manifest.db; \
+	echo "Staged $(STAGED_MACHINE_XCFRAMEWORK) (pass NUXIE_MACHINE_USE_LOCAL=1 for SwiftPM if a prior manifest was cached)"
 
 build-machine:
 	@scripts/bazel/sdk.sh build //Sources/NuxieMachine
@@ -234,6 +256,20 @@ build-machine:
 test-machine:
 	@scripts/bazel/sdk.sh test --suite machine \
 		$(if $(filter command line environment override,$(origin TEST_DESTINATION) $(origin TEST_SIMULATOR_NAME) $(origin TEST_SIMULATOR_OS)),--destination '$(TEST_DESTINATION)')
+
+# Download and stage the immutable NuxMachine release declared in Runtime/machine-artifact.json.
+fetch-machine-xcframework:
+	@scripts/fetch-machine-xcframework.sh \
+		"$(MACHINE_ARTIFACT_METADATA)" \
+		"$(DOWNLOADED_MACHINE_ARCHIVE)" \
+		"$(STAGED_MACHINE_XCFRAMEWORK)"
+
+fetch-machine-xcframework-clean:
+	@scripts/fetch-machine-xcframework.sh \
+		"$(MACHINE_ARTIFACT_METADATA)" \
+		"$(DOWNLOADED_MACHINE_ARCHIVE)" \
+		"$(STAGED_MACHINE_XCFRAMEWORK)" \
+		--fresh
 
 # Download and stage the immutable release declared in Runtime/artifact.json.
 # The fetcher checks the archive before extraction and the verifier checks the
@@ -373,9 +409,14 @@ _test-sdk-gate: bazel-contract-test check-sdk-guidance check-provider-adapters c
 	@$(MAKE) test-integration
 	@$(MAKE) test-macos-unit
 	@$(MAKE) test-macos-runtime-executor
-	@if [ -f "$(STAGED_MACHINE_XCFRAMEWORK)/ios-arm64-simulator/Headers/nux_machine_compile.h" ]; then \
-		$(MAKE) test-machine; \
-	elif [ -d "$(STAGED_MACHINE_XCFRAMEWORK)" ]; then \
+	@if [ "$${NUXIE_MACHINE_USE_LOCAL-}" != "0" ] && [ -f "$(STAGED_MACHINE_XCFRAMEWORK)/Info.plist" ]; then \
+		purpose="$$(python3 scripts/resolve-machine-slices.py --purpose "$(STAGED_MACHINE_XCFRAMEWORK)")"; \
+		if [ "$$purpose" = "tests-only" ]; then \
+			$(MAKE) test-machine; \
+		else \
+			$(MAKE) build-machine; \
+		fi; \
+	elif [ -n "$$(python3 scripts/json-scalar.py "$(MACHINE_ARTIFACT_METADATA)" url string 2>/dev/null)" ]; then \
 		$(MAKE) build-machine; \
 	fi
 

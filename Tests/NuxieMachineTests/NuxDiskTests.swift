@@ -1,6 +1,6 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import Foundation
-@testable import NuxieMachine
+@testable import Nuxie
 import XCTest
 
 /// What each Experience's device kept for a person: one file for each

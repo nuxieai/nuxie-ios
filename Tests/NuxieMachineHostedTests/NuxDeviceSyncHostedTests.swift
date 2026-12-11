@@ -1,7 +1,7 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import CryptoKit
 import Foundation
-@_spi(Testing) import Nuxie
+@_spi(Testing) @testable import Nuxie
 @testable import NuxieMachine
 import NuxieMachineTestSupport
 import UIKit

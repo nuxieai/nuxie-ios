@@ -1,6 +1,5 @@
-#if os(iOS) && !targetEnvironment(macCatalyst)
+#if NUXIE_MACHINE_ENABLED && canImport(NuxieMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUXIE_MACHINE_SIM_X86_64)
 import Foundation
-import Nuxie
 
 /// The answers a person's profile requests brought for this install's sessions,
 /// held in memory for the process, never on disk, beside the host's devices.

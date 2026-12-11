@@ -3,11 +3,11 @@ load("@rules_apple//apple:macos.bzl", "macos_dynamic_framework", "macos_unit_tes
 load("@rules_apple//apple:resources.bzl", "apple_resource_bundle", "apple_resource_group")
 load("@rules_apple//apple/testing/default_runner:macos_test_runner.bzl", "macos_test_runner")
 load("@rules_swift//swift:swift_library.bzl", "swift_library")
-load("//scripts/bazel:sdk.bzl", "sdk_framework_module", "sdk_ios_test_runner", "sdk_machine_host_deps", "sdk_machine_host_resources", "sdk_machine_host_testonly", "sdk_platform_artifact", "sdk_test_library")
+load("//scripts/bazel:sdk.bzl", "sdk_framework_module", "sdk_ios_test_runner", "sdk_machine_host_deps", "sdk_machine_host_resources", "sdk_machine_host_testonly", "sdk_nuxie_machine_copts", "sdk_nuxie_machine_defines", "sdk_nuxie_machine_deps", "sdk_platform_artifact", "sdk_test_library")
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["Package.swift", "Package.resolved", "Runtime/artifact.json", "Runtime/artifact-set.json"])
+exports_files(["Package.swift", "Package.resolved", "Runtime/artifact.json", "Runtime/artifact-set.json", "Runtime/machine-artifact.json"])
 
 _SWIFT = ["-swift-version", "5", "-strict-concurrency=complete"]
 _TEST_SWIFT = ["-swift-version", "5"]
@@ -42,14 +42,15 @@ swift_library(
     module_name = "Nuxie",
     package_name = "Nuxie",
     srcs = glob(["Sources/Nuxie/**/*.swift"]) + ["//scripts/bazel:NuxieBundle.swift"],
-    copts = _SWIFT + ["-DNUXIE_BAZEL"],
+    copts = _SWIFT + ["-DNUXIE_BAZEL"] + sdk_nuxie_machine_copts(),
     features = ["swift.enable_testing"],
     generates_header = True,
     data = [":sdk_resources"],
-    deps = [":NuxieRuntime"],
+    deps = [":NuxieRuntime"] + sdk_nuxie_machine_deps(),
+    testonly = sdk_machine_host_testonly(),
 )
 
-sdk_framework_module(name = "sdk_framework_module", deps = [":Nuxie"])
+sdk_framework_module(name = "sdk_framework_module", deps = [":Nuxie"], testonly = sdk_machine_host_testonly())
 
 ios_dynamic_framework(
     name = "NuxieSDK",
@@ -60,6 +61,7 @@ ios_dynamic_framework(
     infoplists = ["//scripts/bazel:Info.plist"],
     deps = [":sdk_framework_module"],
     resources = _SDK_RESOURCES,
+    testonly = sdk_machine_host_testonly(),
 )
 
 macos_dynamic_framework(
@@ -70,12 +72,13 @@ macos_dynamic_framework(
     infoplists = ["//scripts/bazel:Info.plist"],
     deps = [":sdk_framework_module"],
     resources = _SDK_RESOURCES,
+    testonly = sdk_machine_host_testonly(),
 )
 
 alias(name = "sdk", actual = ":NuxieSDK")
 alias(name = "sdk_macos", actual = ":NuxieSDKMac")
-sdk_platform_artifact(name = "sdk_ios_device", artifact = ":NuxieSDK", platform = "@apple_support//platforms:ios_arm64")
-sdk_platform_artifact(name = "sdk_ios_simulator", artifact = ":NuxieSDK", platform = "@apple_support//platforms:ios_sim_arm64")
+sdk_platform_artifact(name = "sdk_ios_device", artifact = ":NuxieSDK", platform = "@apple_support//platforms:ios_arm64", testonly = sdk_machine_host_testonly())
+sdk_platform_artifact(name = "sdk_ios_simulator", artifact = ":NuxieSDK", platform = "@apple_support//platforms:ios_sim_arm64", testonly = sdk_machine_host_testonly())
 
 sdk_test_library(
     name = "NuxieTestSupport",
@@ -111,8 +114,8 @@ sdk_test_library(
     name = "unit_test_sources",
     module_name = "NuxieSDKUnitTests",
     srcs = glob(["Tests/NuxieUnitTests/**/*.swift"]),
-    defines = ["SWIFT_PACKAGE"],
-    deps = _TEST_DEPS,
+    defines = ["SWIFT_PACKAGE"] + sdk_nuxie_machine_defines(),
+    deps = _TEST_DEPS + sdk_nuxie_machine_deps(),
 )
 sdk_ios_test_runner(
     name = "sdk_hostless_test_runner",
@@ -272,6 +275,7 @@ swift_library(
     srcs = glob(["Examples/ExperienceRuntimeReferenceApp/Sources/**/*.swift"]),
     copts = _TEST_SWIFT,
     deps = [":Nuxie"],
+    testonly = sdk_machine_host_testonly(),
 )
 ios_application(
     name = "NuxieExperienceRuntimeReference",
@@ -282,6 +286,7 @@ ios_application(
     infoplists = [":reference_app_plist"],
     deps = [":reference_app_sources"],
     resources = [":unit_fixture_folders"],
+    testonly = sdk_machine_host_testonly(),
 )
 alias(name = "NuxieExperienceRuntimeReferenceApp", actual = ":NuxieExperienceRuntimeReference")
 
@@ -291,6 +296,7 @@ swift_library(
     srcs = glob(["Examples/E2EApp/Sources/**/*.swift"]),
     copts = _TEST_SWIFT,
     deps = [":Nuxie"],
+    testonly = sdk_machine_host_testonly(),
 )
 ios_application(
     name = "NuxieE2EApp",
@@ -299,6 +305,7 @@ ios_application(
     families = ["iphone"],
     infoplists = [":e2e_app_plist"],
     deps = [":e2e_app_sources"],
+    testonly = sdk_machine_host_testonly(),
 )
 sdk_test_library(
     name = "e2e_unit_test_sources",

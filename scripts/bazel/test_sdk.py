@@ -662,9 +662,136 @@ class NativeCommandSelectionTests(unittest.TestCase):
             build.assert_called_once_with(["bazel", "build", *flags,
                 "--aspects=//scripts/bazel:sdk.bzl%sdk_runtime_imports_aspect",
                 "--output_groups=sdk_runtime_imports", "//:NuxieSDK"])
-            outputs.assert_called_once_with('filter("^//:NuxieRuntime$", deps(//:NuxieSDK))', flags)
+            outputs.assert_called_once_with('filter("^(//:NuxieRuntime|//Sources/NuxieMachine:NuxieMachine)$", deps(//:NuxieSDK))', flags)
             self.assertEqual((stage / "NuxieRuntime.swiftmodule").read_bytes(), module.read_bytes())
             self.assertEqual((stage / "runtime-headers/nux.h").read_text(), "simulator C ABI")
+
+    def test_framework_publication_retains_configured_machine_module_when_present(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runtime_module = root / "compiled/NuxieRuntime.swiftmodule"
+            machine_module = root / "compiled/NuxieMachine.swiftmodule"
+            runtime_module.parent.mkdir()
+            runtime_module.write_bytes(b"configured runtime module")
+            machine_module.write_bytes(b"configured machine module")
+            runtime = root / "NuxieRuntime.xcframework"
+            headers = runtime / "simulator/Headers"
+            headers.mkdir(parents=True)
+            (headers / "module.modulemap").write_text('module NuxieRuntimeC { header "nux.h" }')
+            (headers / "nux.h").write_text("simulator C ABI")
+            (runtime / "Info.plist").write_bytes(plistlib.dumps({"AvailableLibraries": [
+                {"LibraryIdentifier": "simulator", "HeadersPath": "Headers",
+                 "SupportedPlatform": "ios", "SupportedPlatformVariant": "simulator",
+                 "SupportedArchitectures": ["arm64"]}
+            ]}))
+            stage = root / "stage"
+            stage.mkdir()
+            flags = ["--platforms=simulator"]
+            with patch.object(sdk, "outputs", return_value=[runtime_module, machine_module]) as outputs, \
+                    patch.object(sdk, "runtime_root", return_value=runtime), \
+                    patch.object(sdk, "bazel_command", return_value=["bazel"]), \
+                    patch.object(sdk, "run"):
+                sdk.stage_framework_dependencies("NuxieSDK", flags, "ios-simulator", stage)
+            outputs.assert_called_once_with('filter("^(//:NuxieRuntime|//Sources/NuxieMachine:NuxieMachine)$", deps(//:NuxieSDK))', flags)
+            self.assertEqual((stage / "NuxieMachine.swiftmodule").read_bytes(), machine_module.read_bytes())
+
+    def test_preparation_rejects_local_machine_override_and_skips_pool_machine_stage(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with patch.object(sdk, "ROOT", root), patch.dict(os.environ, {
+                "NUXIE_RUNTIME_USE_LOCAL": "0",
+                "NUXIE_MACHINE_USE_LOCAL": "1",
+            }):
+                args = argparse.Namespace(output=str(root / "out"))
+                with self.assertRaisesRegex(ValueError, "cannot use a local NuxMachine stage"):
+                    sdk.preparation_output(args)
+
+    def test_consumer_checker_supports_per_architecture_machine_dependencies(self):
+        spec = importlib.util.spec_from_file_location("check_consumer", Path(__file__).resolve().parent / "check-consumer.py")
+        check_consumer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(check_consumer)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fw = root / "ios-simulator/Release/Nuxie.framework"
+            (fw / "Headers").mkdir(parents=True)
+            (fw / "Headers/Nuxie.h").write_bytes(b"// header")
+            res = root / "ios-simulator/Release/Nuxie_Nuxie.bundle"
+            res.mkdir(parents=True)
+            for name in ("PrivacyInfo.xcprivacy", "timezone-bundle.json", "LICENSE-unicode.txt"):
+                (res / name).write_text("ok")
+            (root / "runtime/NuxieRuntime.xcframework/sim/Headers").mkdir(parents=True)
+            (root / "runtime/NuxMachine.xcframework/sim/Headers").mkdir(parents=True)
+            for arch, mods in (("arm64", ("Nuxie", "NuxieRuntime", "NuxieMachine")), ("x86_64", ("Nuxie", "NuxieRuntime"))):
+                static = root / f"ios-simulator/Release/static/{arch}"
+                static.mkdir(parents=True)
+                (static / "Nuxie.h").write_bytes(b"// header")
+                for mod in mods:
+                    (static / f"{mod}.swiftmodule").write_bytes(b"mod")
+            manifest = {
+                "sourceDirty": False,
+                "products": [{
+                    "platform": "ios-simulator",
+                    "configuration": "Release",
+                    "framework": "ios-simulator/Release/Nuxie.framework",
+                    "architectures": ["arm64", "x86_64"],
+                    "swiftDependencies": ["NuxieRuntime", "NuxieMachine"],
+                    "swiftModules": [
+                        {"module": "Nuxie", "architecture": "arm64", "path": "ios-simulator/Release/static/arm64/Nuxie.swiftmodule"},
+                        {"module": "NuxieRuntime", "architecture": "arm64", "path": "ios-simulator/Release/static/arm64/NuxieRuntime.swiftmodule"},
+                        {"module": "NuxieMachine", "architecture": "arm64", "path": "ios-simulator/Release/static/arm64/NuxieMachine.swiftmodule"},
+                        {"module": "Nuxie", "architecture": "x86_64", "path": "ios-simulator/Release/static/x86_64/Nuxie.swiftmodule"},
+                        {"module": "NuxieRuntime", "architecture": "x86_64", "path": "ios-simulator/Release/static/x86_64/NuxieRuntime.swiftmodule"},
+                    ],
+                    "swiftHeaders": [
+                        {"module": "Nuxie", "architecture": "arm64", "path": "ios-simulator/Release/static/arm64/Nuxie.h"},
+                        {"module": "Nuxie", "architecture": "x86_64", "path": "ios-simulator/Release/static/x86_64/Nuxie.h"},
+                    ],
+                    "resourceBundles": ["ios-simulator/Release/Nuxie_Nuxie.bundle"],
+                    "nativeDependencies": [
+                        {"module": "NuxieRuntimeC", "headers": "runtime/NuxieRuntime.xcframework/sim/Headers"},
+                        {"module": "NuxMachineC", "headers": "runtime/NuxMachine.xcframework/sim/Headers", "architectures": ["arm64"]},
+                    ],
+                }],
+            }
+            manifest_path = root / "sdk-artifacts.json"
+            manifest_path.write_text(json.dumps(manifest))
+            calls = []
+            with patch.object(check_consumer.subprocess, "check_output", return_value="/sdk"), \
+                    patch.object(check_consumer, "checked", side_effect=calls.append):
+                check_consumer.verify(manifest_path, "ios-simulator", "Release", "arm64")
+                check_consumer.verify(manifest_path, "ios-simulator", "Release", "x86_64")
+            self.assertEqual(len(calls), 4)
+            # arm64 includes NuxMachineC headers; x86_64 does not
+            self.assertIn(str(root / "runtime/NuxMachine.xcframework/sim/Headers"), calls[0])
+            self.assertNotIn(str(root / "runtime/NuxMachine.xcframework/sim/Headers"), calls[2])
+
+    def test_validate_machine_selection_rejects_missing_local_stage_before_pool(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with patch.object(sdk, "ROOT", root), patch.dict(os.environ, {"NUXIE_MACHINE_USE_LOCAL": "1"}):
+                with self.assertRaisesRegex(ValueError, "No NuxMachine xcframework is staged"):
+                    sdk.validate_machine_selection("build")
+            with patch.object(sdk, "ROOT", root), patch.dict(os.environ, {"NUXIE_MACHINE_USE_LOCAL": "bogus"}):
+                with self.assertRaisesRegex(ValueError, "NUXIE_MACHINE_USE_LOCAL must be unset, 1 or 0"):
+                    sdk.validate_machine_selection("build")
+
+    def test_staged_machine_purpose_reads_universal_simulator_slice_and_symlinks(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            bundle = root / "real/NuxMachine.xcframework"
+            headers = bundle / "ios-arm64_x86_64-simulator/Headers"
+            headers.mkdir(parents=True)
+            (headers / "nux_machine_compile.h").write_text("")
+            (bundle / "Info.plist").write_bytes(plistlib.dumps({"AvailableLibraries": [
+                {"LibraryIdentifier": "ios-arm64_x86_64-simulator", "HeadersPath": "Headers",
+                 "SupportedPlatform": "ios", "SupportedPlatformVariant": "simulator",
+                 "SupportedArchitectures": ["arm64", "x86_64"]},
+            ]}))
+            link = root / "NuxMachine.xcframework"
+            link.symlink_to(bundle)
+            self.assertEqual(sdk.staged_machine_purpose(link), "tests-only")
+            (headers / "nux_machine_compile.h").unlink()
+            self.assertEqual(sdk.staged_machine_purpose(link), "product")
 
 
 class AuthoredAppMetadataTests(unittest.TestCase):

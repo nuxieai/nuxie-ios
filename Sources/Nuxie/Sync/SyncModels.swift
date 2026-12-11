@@ -311,7 +311,7 @@ package enum SyncNuxSaidKind: String, Codable, Equatable, Sendable {
     package var wireTag: UInt8 {
         switch self {
         case .word: return 1
-        // Tag 2 is reserved for `Told` in nux_conversation v5 (`encode_said`).
+        // Tag 2 is reserved for `Told` in conversation wire format v5 (`encode_said`).
         case .start: return 3
         case .opened: return 4
         case .saved: return 5
