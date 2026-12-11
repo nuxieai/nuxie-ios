@@ -132,6 +132,9 @@ final class NuxDevice {
         let expectAnySyncItem: Bool
     }
     private var pendingUnretiredReports: PendingUnretiredReports?
+    /// Identity of a force-dismissed copy whose local session faulted without clearing
+    /// its held copy, suppressed from `have` so the dismissed copy is never re-advertised.
+    private var dismissedCopyIdentity: (record: UInt64, generation: UInt32)?
     private let logger = Logger(subsystem: "io.nuxie.sdk", category: "NuxDevice")
 
     /// Hears the copy the server gave a device that held none: the host
@@ -730,9 +733,10 @@ final class NuxDevice {
                 return (true, try session.hostFault(.firstFrameDeadline))
             }
             if released {
+                dismissedCopyIdentity = (record: expected.record, generation: expected.generation)
                 await letGoIfDone()
-                if let deviceSync {
-                    walk { _ = await $0.postNowViaDeviceSync(deviceSync) }
+                if deviceSync != nil {
+                    _ = await post(reaching: false)
                 }
             }
         } catch {
@@ -947,9 +951,16 @@ final class NuxDevice {
     func heldCopyForSync() async -> NuxieMachineHeldCopy? {
         guard !ended, !refused else { return nil }
         do {
-            return try await call(again: false) { session in
+            let current = try await call(again: false) { session in
                 (try session.heldCopy(), [])
             }
+            if let current, let dismissed = dismissedCopyIdentity {
+                if current.record == dismissed.record && current.generation == dismissed.generation {
+                    return nil
+                }
+                dismissedCopyIdentity = nil
+            }
+            return current
         } catch {
             fail(error, doing: "reading held copy for sync")
             return nil
@@ -1018,10 +1029,12 @@ final class NuxDevice {
             pendingAnswer = nil
         }
         if needsReportRetirement {
-            // Serialize report retirement and dedup pruning through the same `walk`
-            // queue as `postNowViaDeviceSync` so a retry post cannot retain a
+            // Serialize report retirement and dedup pruning onto `postTail` (the same
+            // serial queue as `postNowViaDeviceSync`) so a retry post cannot retain a
             // pre-retirement report list across a dedup prune.
-            walk { device in
+            let before = postTail
+            let next = spawn { device -> PostOutcome in
+                _ = await before?.value
                 await device.reconcilePendingAcknowledgedReports(deviceSync)
                 if let pendingAnswer {
                     await device.applyExternalDeviceAnswer(
@@ -1031,7 +1044,9 @@ final class NuxDevice {
                         syncSequence: pendingAnswer.syncSequence
                     )
                 }
+                return .acknowledged
             }
+            postTail = next
         } else if let pendingAnswer {
             spawn { device in
                 await device.applyExternalDeviceAnswer(
@@ -1440,12 +1455,13 @@ final class NuxDevice {
         }
     }
 
+    @discardableResult
     private func postCallArrivalViaDeviceSync(
         _ call: NuxieMachineCallID,
         epoch: UInt64,
         deviceSync: any NuxSyncChannel
-    ) async {
-        guard !ended, deliveryGate.reserveAttempt(for: call, epoch: epoch) else { return }
+    ) async -> Bool {
+        guard !ended, deliveryGate.reserveAttempt(for: call, epoch: epoch) else { return false }
         var reserved = true
         defer {
             if reserved { deliveryGate.cancelReservation(for: call, epoch: epoch) }
@@ -1460,23 +1476,23 @@ final class NuxDevice {
                 }
             }
         } catch {
-            return
+            return false
         }
         guard let arrival, !ended, deliveryGate.recordEpoch == epoch,
-              !deliveryGate.isSettled(call, epoch: epoch) else { return }
+              !deliveryGate.isSettled(call, epoch: epoch) else { return false }
         if refused || !worldNow().online {
             reserved = false
             deliveryGate.cancelReservation(for: call, epoch: epoch)
             if deliveryGate.notPosted(for: call, epoch: epoch) == .offline {
                 await handInOffline(call, epoch: epoch)
             }
-            return
+            return false
         }
         reserved = false
-        guard deliveryGate.promoteReservation(for: call, epoch: epoch) else { return }
+        guard deliveryGate.promoteReservation(for: call, epoch: epoch) else { return false }
         enum PostedArrival: Sendable {
             case skippedBeforeSend
-            case replied(NuxReply, retryAfter: TimeInterval?)
+            case replied(NuxReply, retryAfter: TimeInterval?, isAcceptedPoll: Bool)
         }
         let request = spawn { device -> PostedArrival in
             guard !Task.isCancelled, !device.ended, device.deliveryGate.isCurrent(epoch: epoch) else {
@@ -1487,15 +1503,15 @@ final class NuxDevice {
                 return .skippedBeforeSend
             }
             if let code = device.refusal.code {
-                return .replied(.refused(code), retryAfter: nil)
+                return .replied(.refused(code), retryAfter: nil, isAcceptedPoll: false)
             }
             guard flushed.serverAcknowledged,
                   let installId = flushed.installId else {
-                return .replied(.later("nux.sync_pending"), retryAfter: nil)
+                return .replied(.later("nux.sync_pending"), retryAfter: nil, isAcceptedPoll: false)
             }
             let allowedIds = device.allowedDeviceDistinctIds()
             guard !allowedIds.isEmpty else {
-                return .replied(.later("nux.identity_pending"), retryAfter: nil)
+                return .replied(.later("nux.identity_pending"), retryAfter: nil, isAcceptedPoll: false)
             }
             let outcome = await device.sendDeviceCall(
                 call,
@@ -1504,14 +1520,14 @@ final class NuxDevice {
                 ifInstallId: installId,
                 ifDistinctIds: allowedIds
             )
-            return .replied(outcome.reply, retryAfter: outcome.retryAfter)
+            return .replied(outcome.reply, retryAfter: outcome.retryAfter, isAcceptedPoll: outcome.isAcceptedPoll)
         }
         let result = await withTaskCancellationHandler {
             await request.value
         } onCancel: {
             request.cancel()
         }
-        guard case .replied(let reply, let retryAfter) = result else {
+        guard case .replied(let reply, let retryAfter, let isAcceptedPoll) = result else {
             if case .skippedBeforeSend = result {
                 let outcome = deliveryGate.cancelUnstartedAttempt(for: call, epoch: epoch)
                 if !ended, deliveryGate.isCurrent(epoch: epoch),
@@ -1521,20 +1537,22 @@ final class NuxDevice {
             } else {
                 deliveryGate.abandonAttempt(for: call, epoch: epoch)
             }
-            return
+            return false
         }
         guard !ended, deliveryGate.recordEpoch == epoch else {
             deliveryGate.abandonAttempt(for: call, epoch: epoch)
-            return
+            return false
         }
-        _ = await applyCallOutcome(call, reply: reply, wasArrival: true, epoch: epoch)
+        let settled = await applyCallOutcome(call, reply: reply, wasArrival: true, epoch: epoch)
         handleDeviceCallPollFollowUp(
             call: call,
             reply: reply,
             retryAfter: retryAfter,
+            isAcceptedPoll: isAcceptedPoll,
             epoch: epoch,
             deviceSync: deviceSync
         )
+        return settled && !isAcceptedPoll
     }
 
     private func askAboutCallsViaDeviceSync(_ deviceSync: any NuxSyncChannel) async {
@@ -1587,6 +1605,7 @@ final class NuxDevice {
                     call: ask.call,
                     reply: posted.reply,
                     retryAfter: posted.retryAfter,
+                    isAcceptedPoll: posted.isAcceptedPoll,
                     epoch: epoch,
                     deviceSync: deviceSync
                 )
@@ -1603,6 +1622,7 @@ final class NuxDevice {
         call: NuxieMachineCallID,
         reply: NuxReply,
         retryAfter: TimeInterval?,
+        isAcceptedPoll: Bool,
         epoch: UInt64,
         deviceSync: any NuxSyncChannel
     ) {
@@ -1612,7 +1632,7 @@ final class NuxDevice {
             pendingCallRetries.removeValue(forKey: call)?.cancel()
             return
         }
-        if let retryAfter {
+        if isAcceptedPoll, let retryAfter {
             pendingCallPollActive.insert(call)
             pendingCallRetryCount[call] = 0
             scheduleDeviceCallRetry(call, delay: retryAfter, epoch: epoch, deviceSync: deviceSync)
@@ -1624,7 +1644,8 @@ final class NuxDevice {
             if attempt < 5 {
                 pendingCallRetryCount[call] = attempt + 1
                 let backoff = min(30.0, pow(2.0, Double(attempt)))
-                scheduleDeviceCallRetry(call, delay: backoff, epoch: epoch, deviceSync: deviceSync)
+                let delay = max(backoff, retryAfter ?? 0)
+                scheduleDeviceCallRetry(call, delay: delay, epoch: epoch, deviceSync: deviceSync)
             } else {
                 pendingCallPollActive.remove(call)
                 pendingCallRetryCount.removeValue(forKey: call)
@@ -1643,7 +1664,7 @@ final class NuxDevice {
     ) {
         guard !ended, !refused, deliveryGate.recordEpoch == epoch,
               !deliveryGate.isSettled(call, epoch: epoch) else { return }
-        let clamped = max(0.05, min(delay, 30.0))
+        let clamped = max(0.05, min(delay, 60.0))
         let nanos = UInt64(clamped * 1_000_000_000)
         pendingCallRetries[call]?.cancel()
         pendingCallRetries[call] = Task { @MainActor [weak self] in
@@ -1653,10 +1674,8 @@ final class NuxDevice {
             guard !self.ended, !self.refused,
                   self.deliveryGate.recordEpoch == epoch,
                   !self.deliveryGate.isSettled(call, epoch: epoch) else { return }
-            await self.postCallArrivalViaDeviceSync(call, epoch: epoch, deviceSync: deviceSync)
-            if !self.ended, !self.refused,
-               self.deliveryGate.recordEpoch == epoch,
-               self.deliveryGate.isSettled(call, epoch: epoch) {
+            let settled = await self.postCallArrivalViaDeviceSync(call, epoch: epoch, deviceSync: deviceSync)
+            if settled, !self.ended, !self.refused, self.deliveryGate.recordEpoch == epoch {
                 self.walk { await $0.askAboutCallsViaDeviceSync(deviceSync) }
             }
         }
@@ -1668,9 +1687,9 @@ final class NuxDevice {
         deviceSync: any NuxSyncChannel,
         ifInstallId: UUID,
         ifDistinctIds: Set<String>
-    ) async -> (reply: NuxReply, retryAfter: TimeInterval?) {
+    ) async -> (reply: NuxReply, retryAfter: TimeInterval?, isAcceptedPoll: Bool) {
         assert(!NuxDeviceLane.entered, "a request was made from inside a lane entry")
-        if let code = refusal.code { return (.refused(code), nil) }
+        if let code = refusal.code { return (.refused(code), nil, false) }
         let callId = SyncCallId(record: call.record, generation: call.generation, counter: call.counter)
         do {
             let response = try await deviceSync.callServer(
@@ -1682,16 +1701,23 @@ final class NuxDevice {
                 ifDistinctIds: Array(ifDistinctIds)
             )
             guard let askedData = response.askedData else {
-                return (.later("nux.call_malformed_asked"), nil)
+                return (.later("nux.call_malformed_asked"), nil, false)
             }
             let retryAfter: TimeInterval? = response.isRunning ? (response.retryAfter ?? 1.0) : nil
-            return (.answer(askedData), retryAfter)
+            return (.answer(askedData), retryAfter, response.isRunning)
         } catch let error as NuxieSyncApiError {
-            return (mapNuxieSyncApiErrorToNuxReply(error), nil)
+            let retryAfter: TimeInterval?
+            switch error {
+            case .rateLimited(let delay, _), .serviceUnavailable(let delay, _):
+                retryAfter = delay
+            default:
+                retryAfter = nil
+            }
+            return (mapNuxieSyncApiErrorToNuxReply(error), retryAfter, false)
         } catch let error as SyncCoordinatorError {
-            return (mapSyncCoordinatorErrorToNuxReply(error), nil)
+            return (mapSyncCoordinatorErrorToNuxReply(error), nil, false)
         } catch {
-            return (.later(String(describing: error)), nil)
+            return (.later(String(describing: error)), nil, false)
         }
     }
 
