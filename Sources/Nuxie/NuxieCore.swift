@@ -308,19 +308,31 @@ final class NuxieCore: @unchecked Sendable {
         // Start Nux runner + cache-first publication hydration!
         if let runner {
             let services = nuxExperienceServices()
-            let initialId = identity.snapshot()
             let defaultEnv = syncCoordinator.defaultPublicationEnvironment
             let cachedSnapshot = initialSnapshot
 
-            let obsTask = Task { [weak self] in
-                guard !Task.isCancelled else { return }
+            // Serialize initial identity + runner.begin on the FIFO facade lane so an
+            // immediate post-setup `identify()` or `reset()` always runs strictly after it.
+            let runnerReady = AsyncStream<Void>.makeStream()
+            let enqueued = enqueueFacadeOperation { [weak self] in
+                defer {
+                    runnerReady.continuation.yield(())
+                    runnerReady.continuation.finish()
+                }
+                guard let self else { return }
+                let currentId = self.identity.snapshot()
                 await MainActor.run {
                     runner.presence(here: true)
-                    runner.personIs(initialId.personGeneration, distinctId: initialId.distinctId)
+                    runner.personIs(currentId.personGeneration, distinctId: currentId.distinctId)
                 }
-                guard !Task.isCancelled else { return }
                 await runner.begin(services)
+            }
+            if !enqueued {
+                runnerReady.continuation.finish()
+            }
 
+            let obsTask = Task { [weak self] in
+                for await _ in runnerReady.stream { break }
                 guard let self, !Task.isCancelled else { return }
                 // Atomic replay subscription eliminates any gap between runner.begin() and live updates.
                 let stream = await self.syncCoordinator.stateUpdates(replayCurrent: true)

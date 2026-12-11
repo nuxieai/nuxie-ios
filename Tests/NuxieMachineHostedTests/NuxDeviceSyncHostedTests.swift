@@ -1078,5 +1078,77 @@ final class NuxDeviceSyncHostedTests: XCTestCase {
         }
         relaunchedDevice.end()
     }
+
+    func testDismissEmitsAndSyncsSaidEndingAndReleasesHeldCopy() async throws {
+        let api = MockDeviceApi()
+        let (published, assetBase, publications) = try devicePublished(for: ["two-starts-first"])
+        let pub = try XCTUnwrap(publications.first)
+        await api.configure(
+            published: published,
+            assetBaseUrl: assetBase,
+            answers: [
+                pub.experienceId: SyncPlanAnswer(plan: pub.plan.sha256, answer: Vectors.answerCurrentHex)
+            ]
+        )
+
+        let (coordinator, _) = try makeCoordinator(api: api)
+        let installId = await coordinator.installState().installId
+        let channel = DefaultNuxSyncChannel(coordinator: coordinator)
+
+        let presenting = UIViewController()
+        window = try sceneWindow(presenting)
+        let host = NuxHost(presentingFrom: { presenting })
+        host.personIs(1, distinctId: "anon-device-sync")
+        await host.begin(NuxExperienceServices(
+            directory: directory,
+            files: files,
+            store: NoStore(),
+            install: installId,
+            tracks: NoTracks(),
+            syncChannel: channel
+        ))
+
+        _ = try await coordinator.sync(open: true)
+        try await waitAsync("launch synced") {
+            let reqs = await api.syncRequests
+            return reqs.contains { req in
+                req.items.contains { item in
+                    if case .nux(.word, _, _, _) = item.payload { return true }
+                    return false
+                }
+            }
+        }
+
+        await host.offer(NuxEvent(name: "opened", at: Date().addingTimeInterval(5), values: [:], person: 1))
+        try await waitUntil("sheet is presented") {
+            guard let sheet = presenting.presentedViewController else { return false }
+            return !sheet.isBeingPresented && sheet.transitionCoordinator == nil
+        }
+        try await waitAsync("start synced") {
+            let reqs = await api.syncRequests
+            return reqs.contains { req in
+                req.items.contains { item in
+                    if case .nux(.start, _, _, _) = item.payload { return true }
+                    return false
+                }
+            }
+        }
+
+        await host.dismiss()
+        try await waitUntil("sheet dismissed") { presenting.presentedViewController == nil }
+        try await waitAsync("Said::Ending synced via /v1/sync") {
+            let reqs = await api.syncRequests
+            return reqs.contains { req in
+                req.items.contains { item in
+                    if case .nux(.ending, _, _, _) = item.payload { return true }
+                    return false
+                }
+            }
+        }
+        let held = await host.collectHeldCopiesForTesting()
+        XCTAssertTrue(held.copies.isEmpty, "dismiss() must release the dismissed copy from have")
+
+        await host.end()
+    }
 }
 #endif

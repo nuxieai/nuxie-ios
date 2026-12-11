@@ -564,6 +564,28 @@ package final class NuxieMachineSheetPresenter: NSObject, UISheetPresentationCon
         }
     }
 
+    /// Programmatically dismiss the currently presented Experience through the
+    /// machine so the session produces a normal `Said::Ending` report whenever
+    /// the Experience accepts dismissal. Waits for the delivery turn to finish.
+    package func dismissPresented() async {
+        guard !ended, let loop, let root = state.wanted.first?.shown else { return }
+        let edge = loop.edge
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            loop.delivery.post({ now -> NuxieMachineSwipeDid in
+                let did = await edge.swipe(.down, on: root, now: now)
+                if did == .delivered(.stays) {
+                    await edge.closed(root, now: now)
+                }
+                return did
+            }, then: { [weak self] did in
+                if let self, !self.ended {
+                    self.swiped(root, did, native: false)
+                }
+                continuation.resume()
+            })
+        }
+    }
+
     /// End the record now, wherever it is, for a host that is shutting
     /// down: its pages go without animation, at once, or one still coming
     /// up as soon as it is up; the loop stops and the

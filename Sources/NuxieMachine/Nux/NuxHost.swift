@@ -516,11 +516,22 @@ package final class NuxHost: NuxExperienceRunner {
             return
         }
         let device = presented.device
-        close(presented)
-        settle()
-        await presented.ending.wait()
-        if let device {
-            await device.releaseDismissedCopy()
+        let dismissedCopy = await device?.heldCopyForSync()
+        if let presenter = presented.presenter {
+            await presenter.dismissPresented()
+            settle()
+        }
+        // If the Experience declined programmatic swipe/close (e.g. `swipe="none"`),
+        // force-close its sheet and release only the exact copy we dismissed.
+        if !presented.closing, presented.presenter?.status.record.isFinal != true {
+            close(presented)
+            settle()
+            await presented.ending.wait()
+            if let device, let dismissedCopy {
+                await device.releaseDismissedCopy(matching: dismissedCopy)
+            }
+        } else {
+            await presented.ending.wait()
         }
     }
 

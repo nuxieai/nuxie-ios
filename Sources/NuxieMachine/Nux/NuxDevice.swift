@@ -715,17 +715,21 @@ final class NuxDevice {
         }
     }
 
-    /// Release any still-held machine copy after an SDK-driven `dismiss()` has
-    /// closed the sheet and returned the session, so `have` stops advertising
-    /// the dismissed copy and the server learns it ended.
-    func releaseDismissedCopy() async {
+    /// Release any still-held machine copy matching `expected` after a fallback
+    /// SDK `dismiss()` closed a non-dismissible sheet, so `have` stops advertising
+    /// the dismissed copy without ever touching a replacement record.
+    func releaseDismissedCopy(matching expected: NuxieMachineHeldCopy) async {
         guard !ended, !refused else { return }
         do {
-            let hadCopy = try await call(again: false) { session -> (Bool, [NuxieMachineRow]) in
-                guard try session.heldCopy() != nil else { return (false, []) }
+            let released = try await call(again: false) { session -> (Bool, [NuxieMachineRow]) in
+                guard let current = try session.heldCopy(),
+                      current.record == expected.record,
+                      current.generation == expected.generation else {
+                    return (false, [])
+                }
                 return (true, try session.hostFault(.firstFrameDeadline))
             }
-            if hadCopy {
+            if released {
                 await letGoIfDone()
                 if let deviceSync {
                     walk { _ = await $0.postNowViaDeviceSync(deviceSync) }
@@ -1013,11 +1017,12 @@ final class NuxDevice {
         } else {
             pendingAnswer = nil
         }
-        if needsReportRetirement || pendingAnswer != nil {
-            spawn { device in
-                if needsReportRetirement {
-                    await device.reconcilePendingAcknowledgedReports(deviceSync)
-                }
+        if needsReportRetirement {
+            // Serialize report retirement and dedup pruning through the same `walk`
+            // queue as `postNowViaDeviceSync` so a retry post cannot retain a
+            // pre-retirement report list across a dedup prune.
+            walk { device in
+                await device.reconcilePendingAcknowledgedReports(deviceSync)
                 if let pendingAnswer {
                     await device.applyExternalDeviceAnswer(
                         pendingAnswer.planAnswer,
@@ -1026,6 +1031,15 @@ final class NuxDevice {
                         syncSequence: pendingAnswer.syncSequence
                     )
                 }
+            }
+        } else if let pendingAnswer {
+            spawn { device in
+                await device.applyExternalDeviceAnswer(
+                    pendingAnswer.planAnswer,
+                    data: pendingAnswer.data,
+                    sentHeld: pendingAnswer.sentHeld,
+                    syncSequence: pendingAnswer.syncSequence
+                )
             }
         }
         let before = copyTail
@@ -1086,17 +1100,21 @@ final class NuxDevice {
               syncSequence > (lastAppliedAnswer?.syncSequence ?? 0) else { return }
         do {
             let handedIn = try await lane { device -> Bool in
-                guard !device.ended, !device.askUnderWay, device.standing == .settled else { return false }
-                return try await device.run(again: false) { session in
+                guard !device.ended, !device.askUnderWay, device.standing == .settled,
+                      syncSequence > (device.lastAppliedAnswer?.syncSequence ?? 0) else { return false }
+                let applied = try await device.run(again: false) { session in
                     guard try session.askIfCurrent() != nil else { return (false, []) }
                     let currentHeld = try session.heldCopy()
                     guard Self.heldCopyMatches(currentHeld, sent: sentHeld) else { return (false, []) }
                     return (true, try session.answer(data))
                 }
+                if applied {
+                    device.lastAppliedAnswer = (syncSequence, planAnswer)
+                    device.owesAsk = false
+                }
+                return applied
             }
             guard handedIn, !ended else { return }
-            lastAppliedAnswer = (syncSequence, planAnswer)
-            owesAsk = false
             await letGoIfDone()
         } catch {
             fail(error, doing: "an external sync answer")
@@ -1636,6 +1654,11 @@ final class NuxDevice {
                   self.deliveryGate.recordEpoch == epoch,
                   !self.deliveryGate.isSettled(call, epoch: epoch) else { return }
             await self.postCallArrivalViaDeviceSync(call, epoch: epoch, deviceSync: deviceSync)
+            if !self.ended, !self.refused,
+               self.deliveryGate.recordEpoch == epoch,
+               self.deliveryGate.isSettled(call, epoch: epoch) {
+                self.walk { await $0.askAboutCallsViaDeviceSync(deviceSync) }
+            }
         }
     }
 
