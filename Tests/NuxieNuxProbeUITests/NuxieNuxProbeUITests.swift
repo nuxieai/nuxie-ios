@@ -209,9 +209,13 @@ final class NuxieNuxProbeUITests: XCTestCase {
         let app = launch()
         _ = try waitForProducts(app)
         let log = app.textViews["nux-probe-log"]
-        waitUntil(app, "the Experience's session opened (asked, then took a copy)", timeout: 60) {
+        waitUntil(app, "the Experience's session opened via Sync or Nux transport", timeout: 60) {
             let text = log.value as? String ?? ""
-            return text.contains("/nux ask_if_current 200") && text.contains("/nux take_copy 200")
+            let legacyReady = text.contains("/nux ask_if_current 200") && text.contains("/nux take_copy 200")
+            let syncReady = text.split(separator: "\n").contains { line in
+                line.contains("/v1/sync") && line.contains("word") && line.contains(" 200")
+            }
+            return legacyReady || syncReady
         }
         return app
     }
@@ -259,11 +263,15 @@ final class NuxieNuxProbeUITests: XCTestCase {
         // being NUXIE_NUX_INGEST's, such as localhost or 127.0.0.1.
         let host = ProcessInfo.processInfo.environment["NUXIE_NUX_INGEST"]
             .flatMap { URL(string: $0)?.host } ?? "localhost"
-        let report = "POST \(host)/purchase "
-        waitUntil(app, "the purchase taken by the server (POST /purchase 200)", timeout: 120) {
-            self.probeLog(app).contains(report + "200")
+        let legacyReport = "POST \(host)/purchase "
+        let syncReport = "POST \(host)/v1/purchase "
+        waitUntil(app, "the purchase taken by the server (POST /v1/purchase 200)", timeout: 120) {
+            let text = self.probeLog(app)
+            return text.contains(syncReport + "200") || text.contains(legacyReport + "200")
         }
-        let line = probeLog(app).split(separator: "\n").last { $0.contains(report) }
+        let line = probeLog(app).split(separator: "\n").last {
+            $0.contains(syncReport) || $0.contains(legacyReport)
+        }
         print("NUX-PROBE purchase report: \(line.map(String.init) ?? "none")")
     }
 

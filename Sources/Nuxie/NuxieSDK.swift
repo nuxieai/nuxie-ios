@@ -121,12 +121,15 @@ public final class NuxieSDK: @unchecked Sendable {
                 overrides: overrides
             )
 
+            // Enqueue startup runner bootstrap on the FIFO lane before publishing `core`
+            // so a concurrent `identify()` or `reset()` can never interleave ahead of it.
+            newCore.start()
+
             lock.withLock {
                 core = newCore
                 isSettingUp = false
             }
 
-            newCore.start()
             LogInfo("Nuxie SDK \(SDKVersion.current) initialized")
         } catch {
             lock.withLock {

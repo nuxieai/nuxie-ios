@@ -375,6 +375,15 @@ final class NuxProbeNetwork: URLProtocol {
         let method = request.httpMethod ?? "GET"
         let url = request.url
         let path = url.map { "\($0.host ?? "")\($0.path)" } ?? "?"
+        if url?.path.hasSuffix("/v1/sync") == true {
+            guard request.value(forHTTPHeaderField: "Content-Encoding") == nil, let body,
+                  let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let items = json["items"] as? [[String: Any]] else {
+                return "\(method) \(path)"
+            }
+            let kinds = items.compactMap { $0["kind"] as? String }
+            return kinds.isEmpty ? "\(method) \(path)" : "\(method) \(path) [\(kinds.joined(separator: ","))]"
+        }
         guard url?.path.hasSuffix("/nux") == true else { return "\(method) \(path)" }
         guard request.value(forHTTPHeaderField: "Content-Encoding") == nil, let body,
               let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
