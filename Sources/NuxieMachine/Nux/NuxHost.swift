@@ -1328,6 +1328,7 @@ package final class NuxHost: NuxExperienceRunner {
         // still inform already-open devices without relisting withdrawn Experiences.
         let effectiveAssetBase = snapshot.assetBaseUrl
             ?? snapshot.published?.assetBaseUrl.flatMap(SyncEndpoints.validatedOrigin)
+            ?? services.syncChannel?.fallbackAssetBaseURL
         let defaultEnv = services.syncChannel?.defaultPublicationEnvironment ?? "live"
         if mayListPublications, let published = snapshot.published, let assetBase = effectiveAssetBase {
             let publications = published.experiences.compactMap {

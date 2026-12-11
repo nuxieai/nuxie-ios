@@ -3,6 +3,7 @@ import Foundation
 /// Bridge between `SyncCoordinator` (`Nuxie`) and `NuxHost` / `NuxDevice` (`NuxieMachine`).
 package protocol NuxSyncChannel: Sendable {
     var defaultPublicationEnvironment: String { get }
+    var fallbackAssetBaseURL: URL? { get }
     func currentState() async -> SyncStateSnapshot
     func installState() async -> SyncInstallState
     func stateUpdates(replayCurrent: Bool) async -> AsyncStream<SyncStateSnapshot>
@@ -48,6 +49,8 @@ package protocol NuxSyncChannel: Sendable {
 }
 
 extension NuxSyncChannel {
+    package var fallbackAssetBaseURL: URL? { nil }
+
     @discardableResult
     package func sync(open: Bool?) async throws -> SyncStateSnapshot {
         try await sync(open: open, forceFullSync: false)
@@ -57,9 +60,11 @@ extension NuxSyncChannel {
 /// Default `NuxSyncChannel` backed directly by `SyncCoordinator`.
 package final class DefaultNuxSyncChannel: NuxSyncChannel, Sendable {
     private let coordinator: SyncCoordinator
+    package let fallbackAssetBaseURL: URL?
 
-    package init(coordinator: SyncCoordinator) {
+    package init(coordinator: SyncCoordinator, fallbackAssetBaseURL: URL? = nil) {
         self.coordinator = coordinator
+        self.fallbackAssetBaseURL = fallbackAssetBaseURL
     }
 
     package var defaultPublicationEnvironment: String {

@@ -347,6 +347,10 @@ final class NuxieCore: @unchecked Sendable {
                     guard !Task.isCancelled else { break }
                     if snap.isTombstoned {
                         lastDeliveredKey = nil
+                        // Fence legacy tombstone withdrawal to the active tombstoned install so a
+                        // delayed observer tick after `reset()` cannot clear the new install.
+                        let liveInstall = await self.syncCoordinator.installState()
+                        guard liveInstall.isTombstoned, snap.installId == liveInstall.installId else { continue }
                         let admission = self.nextNuxAdmission()
                         await runner.withdraw(admission: admission, reason: .cleared)
                         continue

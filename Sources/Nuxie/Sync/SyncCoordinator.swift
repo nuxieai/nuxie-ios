@@ -145,6 +145,12 @@ package actor SyncCoordinator {
     // MARK: - State & Observation
 
     package func currentState() async -> SyncStateSnapshot {
+        // Return the last published stamped snapshot directly whenever available and
+        // matching tombstone state so an in-progress store write ahead of `publish(_:)`
+        // can never be stamped with the previous publication's sequence.
+        if let published = lastPublishedSnapshot, published.isTombstoned == locallyTombstoned {
+            return published
+        }
         while true {
             let seqBefore = lastPublishedStateSequence
             var snap: SyncStateSnapshot
@@ -160,8 +166,6 @@ package actor SyncCoordinator {
             } else {
                 snap = await store.snapshot()
             }
-            // Never pair pre-suspension store contents with a newer sequence that
-            // published while we awaited the store actor.
             if lastPublishedStateSequence == seqBefore {
                 snap.stateSequence = seqBefore
                 return snap

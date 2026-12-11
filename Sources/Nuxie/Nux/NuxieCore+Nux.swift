@@ -24,7 +24,10 @@ extension NuxieCore {
             install: initialInstallId,
             tracks: tracks,
             transport: NuxNoServer(),
-            syncChannel: DefaultNuxSyncChannel(coordinator: syncCoordinator),
+            syncChannel: DefaultNuxSyncChannel(
+                coordinator: syncCoordinator,
+                fallbackAssetBaseURL: configuration.apiEndpoint
+            ),
             sleepProvider: sleepProvider
         )
     }
