@@ -1,0 +1,37 @@
+{
+  "note": "A published Experience whose start component draws an animated nuxie/graphics canvas backed by a compiled Luau node script (scripts/gradient.luau) and a compiled multi-target WGSL fragment shader (shaders/gradient.wgsl). plan.bin and views.bin were built by `nux build` from Fixtures/canvas-shader at nuxieDevCommit (plan format 26, views format 5 (zero-.riv empty-surface), matching the staged machine library at nuxie-dev cfb5d2575ad and runtime 4d7096b9073). The compiled script and shader envelopes are placed under nux/assets/sha256/<sha256> and manifest.json lists those server publication keys, matching apps/nuxie-experience-authority/src/repo/nux.rs. The identity fields are what a server adds when it publishes the build.",
+  "nuxieDevCommit": "cfb5d2575ad948bfe86959690dd51a0c36c32317",
+  "source": "this suite's Fixtures/canvas-shader",
+  "command": "nux build Tests/NuxieMachineTests/Fixtures/canvas-shader <output> --experience canvas-shader, with nux built from the parent at nuxieDevCommit, then each asset moved from sha256/<h> to nux/assets/sha256/<h> and its manifest key set to match",
+  "identity": {
+    "experienceId": "exp_canvas_shader",
+    "experienceVersionId": "expv_canvas_shader_1",
+    "versionNumber": 1,
+    "environment": "test",
+    "appPlatformId": "app_ios",
+    "buildId": "build_canvas_shader_1"
+  },
+  "files": {
+    "manifest.json": {
+      "sha256": "609dbcae28b2ac08177d4e49318cd7954daa80afa7fd320ddf799d69ef3b335e",
+      "sizeBytes": 835
+    },
+    "nux/assets/sha256/83db69e7f20b1224201b03027df689a5a28356faf1346c8851fb6339d1bbbee4": {
+      "sha256": "83db69e7f20b1224201b03027df689a5a28356faf1346c8851fb6339d1bbbee4",
+      "sizeBytes": 2403
+    },
+    "nux/assets/sha256/c1cfc36c4882e36be2624be0e0312df4ea7a44197c0ac679c6ee635c7c2187ba": {
+      "sha256": "c1cfc36c4882e36be2624be0e0312df4ea7a44197c0ac679c6ee635c7c2187ba",
+      "sizeBytes": 5645
+    },
+    "plan.bin": {
+      "sha256": "b9850c104e00952d9214eb905c12c9379fb7350e7b5857ff308d848c327f1638",
+      "sizeBytes": 2642
+    },
+    "views.bin": {
+      "sha256": "2cf6947192017f15b4e07649d8c16338178302eb69f57753d3c8242d486448ca",
+      "sizeBytes": 99
+    }
+  },
+  "nuxieRuntimeCommit": "4d7096b907319bc3c7cba660a4dfa62a535bd2ff"
+}

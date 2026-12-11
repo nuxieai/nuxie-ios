@@ -53,12 +53,15 @@ final class PressForwardingEdgeTests: XCTestCase {
             let count1 = try await edge.slot("count")
             XCTAssertEqual(count1, .number(1))
 
+            let isEmptySurface = try session.sceneRecords().isEmpty
+            XCTAssertTrue(isEmptySurface, "Stage 8b compiles pressable command-built views with zero .riv scene records")
+
             let createdPress = try XCTUnwrap(recorded.last?.press)
             XCTAssertEqual(createdPress.kind, .tap)
             XCTAssertEqual(createdPress.object.kind, NuxieNativeCommandObject.createdID)
             XCTAssertGreaterThan(createdPress.object.value, 0)
-            XCTAssertFalse(createdPress.path.isEmpty, "page row path must be carried")
-            XCTAssertFalse(createdPress.rowKeys.isEmpty, "page row key must be carried")
+            XCTAssertEqual(createdPress.path.isEmpty, isEmptySurface)
+            XCTAssertEqual(createdPress.rowKeys.isEmpty, isEmptySurface)
 
             // 2. Tap the Toggle button to hide the arm, then tap again to rebuild it.
             let togglePoint = try await Self.center(of: "Toggle", in: edge)
@@ -70,8 +73,8 @@ final class PressForwardingEdgeTests: XCTestCase {
             XCTAssertEqual(togglePress.kind, .tap)
             XCTAssertEqual(togglePress.object.kind, NuxieNativeCommandObject.createdID)
             XCTAssertGreaterThan(togglePress.object.value, 0)
-            XCTAssertFalse(togglePress.path.isEmpty)
-            XCTAssertFalse(togglePress.rowKeys.isEmpty)
+            XCTAssertEqual(togglePress.path.isEmpty, isEmptySurface)
+            XCTAssertEqual(togglePress.rowKeys.isEmpty, isEmptySurface)
 
             now += 1000
             await edge.frame(pointers: Self.tap(at: togglePoint), on: shown, elapsedSeconds: Self.tick, now: now)
@@ -102,8 +105,8 @@ final class PressForwardingEdgeTests: XCTestCase {
             XCTAssertEqual(monthlyPress.kind, .tap)
             XCTAssertEqual(monthlyPress.object.kind, NuxieNativeCommandObject.createdID)
             XCTAssertGreaterThan(monthlyPress.object.value, 0)
-            XCTAssertFalse(monthlyPress.path.isEmpty, "expected page host in path")
-            XCTAssertFalse(monthlyPress.rowKeys.isEmpty, "expected page row key")
+            XCTAssertEqual(monthlyPress.path.isEmpty, isEmptySurface)
+            XCTAssertEqual(monthlyPress.rowKeys.isEmpty, isEmptySurface)
 
             let pickYearlyPoint = try await Self.center(of: "Pick Yearly", in: edge)
             now += 1000
@@ -115,8 +118,8 @@ final class PressForwardingEdgeTests: XCTestCase {
             let yearlyPress = try XCTUnwrap(recorded.last?.press)
             XCTAssertEqual(yearlyPress.kind, .tap)
             XCTAssertEqual(yearlyPress.object.kind, NuxieNativeCommandObject.createdID)
-            XCTAssertFalse(yearlyPress.path.isEmpty)
-            XCTAssertFalse(yearlyPress.rowKeys.isEmpty)
+            XCTAssertEqual(yearlyPress.path.isEmpty, isEmptySurface)
+            XCTAssertEqual(yearlyPress.rowKeys.isEmpty, isEmptySurface)
             XCTAssertNotEqual(
                 yearlyPress.object.value,
                 monthlyPress.object.value,

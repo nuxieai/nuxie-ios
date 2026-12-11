@@ -32,13 +32,16 @@ class SlimRuntimeContractTests(unittest.TestCase):
 
         CONTRACT.validate_symbols(header, exports)
 
-    def test_accepts_the_single_authored_data_extension_symbol(self) -> None:
+    def test_accepts_the_authored_data_extension_symbols(self) -> None:
         header = """
         NuxStatus nux_product_file_import_configured(
             NuxRenderer *renderer, const uint8_t *bytes, size_t len);
+        NuxStatus nux_product_file_register_shader(
+            NuxFile *file, NuxStringView name, const uint8_t *bytes, size_t len);
         """
         exports = """
         _nux_product_file_import_configured
+        _nux_product_file_register_shader
         """
 
         CONTRACT.validate_symbols(header, exports)

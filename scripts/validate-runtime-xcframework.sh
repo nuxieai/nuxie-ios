@@ -282,6 +282,7 @@ for archive in "${archives[@]}"; do
     require_symbol "${archive}" _nux_view_model_instance_snapshot
     require_symbol "${archive}" _nux_renderer_new_metal
     require_symbol "${archive}" _nux_product_file_import_configured
+    require_symbol "${archive}" _nux_product_file_register_shader
 done
 
 if [[ "${simulator_only}" -eq 1 ]]; then
