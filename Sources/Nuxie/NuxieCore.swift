@@ -46,6 +46,7 @@ final class NuxieCore: @unchecked Sendable {
     let systemEvents: SystemEventSink
     let appLifecycleTracker: AppLifecycleTracker
     let lifecycleObserver: NuxieLifecycleObserver
+    let nuxExperiences: (any NuxExperienceRunner)?
 
     let initialInstallId: UUID
     private let initialSnapshot: SyncStateSnapshot
@@ -221,7 +222,23 @@ final class NuxieCore: @unchecked Sendable {
         }
 
         let suppressBackground = internalConfig.suppressBackgroundWork
-        let runner = configuration.nuxExperiences
+        let runner: (any NuxExperienceRunner)?
+        if let configuredRunner = configuration.nuxExperiences {
+            runner = configuredRunner
+        } else {
+            #if NUXIE_MACHINE_ENABLED && canImport(NuxieMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUXIE_MACHINE_SIM_X86_64)
+            if Thread.isMainThread {
+                runner = MainActor.assumeIsolated { NuxHost() }
+            } else {
+                runner = DispatchQueue.main.sync {
+                    MainActor.assumeIsolated { NuxHost() }
+                }
+            }
+            #else
+            runner = nil
+            #endif
+        }
+        self.nuxExperiences = runner
         let lifecycleContinuation = continuation!
         self.lifecycleObserver = NuxieLifecycleObserver(
             appLifecycleTracker: lifecycleTracker,
@@ -290,7 +307,7 @@ final class NuxieCore: @unchecked Sendable {
     func start() {
         let suppressBackground = configuration.internalConfiguration.suppressBackgroundWork
         let initialSnapshot = self.initialSnapshot
-        let runner = configuration.nuxExperiences
+        let runner = nuxExperiences
         var tasks: [Task<Void, Never>] = []
 
         // Start FeatureService live observation + deadline timer.
@@ -426,7 +443,7 @@ final class NuxieCore: @unchecked Sendable {
         await syncCoordinator.stopForeground()
         await features.stop()
         await transactionObserver.stop()
-        if let runner = configuration.nuxExperiences {
+        if let runner = nuxExperiences {
             await runner.end()
         }
         await syncStore.close()

@@ -1,6 +1,6 @@
-#if os(iOS) && !targetEnvironment(macCatalyst)
+#if NUXIE_MACHINE_ENABLED && canImport(NuxieMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUXIE_MACHINE_SIM_X86_64)
 import Foundation
-import Nuxie
+import NuxieMachine
 import os
 import UIKit
 
@@ -29,7 +29,7 @@ import UIKit
 ///   it tells the session ([`reconcile(_:)`]), as each walk reaches its
 ///   presence, as she leaves, as the session is lent or given back, and as
 ///   it is made again. The session takes the same value again as nothing
-///   (`nux_machine.h`).
+///   (`NuxieMachineSession`).
 /// - **Requests** are one slot for each kind: the ask (a newer ask
 ///   supersedes one still out, and that one's late answer is dropped),
 ///   reports (one post at a time, oldest first; a post asked for while one
@@ -47,7 +47,7 @@ import UIKit
 ///   or `askWait` passed; it is let go when the server says it is over.
 ///
 /// After every call that delivers something, and after `reached` and `say`,
-/// the session's disk is written again (`nux_machine.h`, THE DEVICE AND THE
+/// the session's disk is written again (`NuxieMachineSession`, THE DEVICE AND THE
 /// SERVER, step 1): by the edge after each of its deliveries, and here after
 /// each call the device makes ([`keep(_:)`]). Each write that changed the
 /// bytes is a step that may have left something unsaid, so the device says
@@ -609,7 +609,7 @@ final class NuxDevice {
         }
     }
 
-    /// Post `call`'s arrival bytes (`nux_machine_call_arrival`) to `POST /nux`
+    /// Post `call`'s arrival bytes (`NuxieMachineSession.callArrival`) to `POST /nux`
     /// as kind `call_arrival`, sharing one epoch-scoped per-call attempt state
     /// (`deliveryGate`) with `askAboutCallsNow`.
     ///
@@ -946,7 +946,7 @@ final class NuxDevice {
         }
     }
 
-    /// The live copy this session currently holds (`nux_machine_held_copy`),
+    /// The live copy this session currently holds (`NuxieMachineSession.heldCopy`),
     /// for `POST /v1/sync`'s `have` list.
     func heldCopyForSync() async -> NuxieMachineHeldCopy? {
         guard !ended, !refused else { return nil }
@@ -3184,7 +3184,7 @@ final class NuxDiskFence: @unchecked Sendable {
     }
 }
 extension NuxieMachineSaidKind {
-    /// Maps a CAPI `NUX_MACHINE_SAID_*` kind to `POST /v1/sync`'s `SyncNuxSaidKind`.
+    /// Maps a machine said kind to `POST /v1/sync`'s `SyncNuxSaidKind`.
     /// Returns `nil` for `.told` (which is not sent as an individual item on `/v1/sync`).
     package var deviceSyncKind: SyncNuxSaidKind? {
         switch self {
@@ -3196,6 +3196,19 @@ extension NuxieMachineSaidKind {
         case .note: return .note
         case .send: return .send
         case .ending: return .ending
+        }
+    }
+}
+
+extension NuxieMachineServerCallOutcome {
+    package init(_ reply: NuxReply) {
+        switch reply {
+        case .answer(let bytes):
+            self = .answer(bytes)
+        case .later:
+            self = .keepOut
+        case .notCurrent, .faulted, .refused:
+            self = .offline
         }
     }
 }

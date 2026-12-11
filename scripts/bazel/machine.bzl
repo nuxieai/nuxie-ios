@@ -27,12 +27,12 @@ def nuxie_machine_module(name):
         testonly = _TESTS_ONLY,
         module_name = "NuxieMachine",
         package_name = "Nuxie",
-        srcs = native.glob(["*.swift", "Nux/*.swift"]),
+        srcs = native.glob(["*.swift"]),
         copts = ["-swift-version", "5", "-strict-concurrency=complete"],
-        # Nuxie only for the slot of the Experience that takes addresses;
-        # Nuxie never depends on this module.
-        deps = ["//:Nuxie", "//:NuxieRuntime", "@nuxie_machine//:machine"],
+        # NuxieMachine is independent of Nuxie; Nuxie depends on NuxieMachine on iOS.
+        deps = ["//:NuxieRuntime", "@nuxie_machine//:machine"],
         visibility = [
+            "//:__pkg__",
             "//Sources/NuxieMachineTestSupport:__pkg__",
             "//Tests/ExperienceRuntimeHostApp/Machine:__pkg__",
             "//Tests/NuxieMachineHostedTests:__pkg__",

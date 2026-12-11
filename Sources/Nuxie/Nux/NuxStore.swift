@@ -1,6 +1,6 @@
-#if os(iOS) && !targetEnvironment(macCatalyst)
+#if NUXIE_MACHINE_ENABLED && canImport(NuxieMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUXIE_MACHINE_SIM_X86_64)
 import Foundation
-import Nuxie
+import NuxieMachine
 
 /// The store a Nux Experience's `nuxie/store` calls reach: `product`,
 /// `purchase` and `restore`, each answered through the app's store

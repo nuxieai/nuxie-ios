@@ -53,30 +53,118 @@ apple_static_xcframework_import(
     testonly = {testonly},
     xcframework_imports = glob(["NuxMachine.xcframework/**"]),
 )
+filegroup(
+    name = "xcframework",
+    testonly = {testonly},
+    srcs = glob(["NuxMachine.xcframework/**"]),
+)
 """
 
+_UNSTAGED_MACHINE_MESSAGE = "No NuxMachine xcframework is staged at .artifacts/NuxMachine.xcframework. Stage one with `make stage-machine-xcframework NUX_MACHINE_XCFRAMEWORK=<path to a built NuxMachine.xcframework>`. NUXIE_MACHINE_USE_LOCAL=0 selects the pinned release machine instead."
+
+_COMPILER_HEADER_PATHS = [
+    "ios-arm64/Headers/nux_machine_compile.h",
+    "ios-arm64-simulator/Headers/nux_machine_compile.h",
+    "ios-arm64_x86_64-simulator/Headers/nux_machine_compile.h",
+    "ios-x86_64-simulator/Headers/nux_machine_compile.h",
+]
+
+def _bundle_carries_compiler(ctx, bundle):
+    """Return True if any slice in bundle carries nux_machine_compile.h."""
+    for rel in _COMPILER_HEADER_PATHS:
+        if bundle.get_child(rel).exists:
+            return True
+    for slice_name in ["ios-arm64", "ios-arm64-simulator", "ios-arm64_x86_64-simulator", "ios-x86_64-simulator"]:
+        modulemap = bundle.get_child(slice_name + "/Headers/module.modulemap")
+        if modulemap.exists and "nux_machine_compile.h" in ctx.read(modulemap):
+            return True
+    return False
+
+def _detect_machine_simulator_archs(ctx, bundle):
+    """Detect simulator architectures present in NuxMachine.xcframework."""
+    archs = []
+    # Check both single-arch and fat simulator slice identifiers.
+    sim_arm64 = bundle.get_child("ios-arm64-simulator")
+    sim_fat = bundle.get_child("ios-arm64_x86_64-simulator")
+    sim_x86_64 = bundle.get_child("ios-x86_64-simulator")
+    if sim_arm64.exists or sim_fat.exists:
+        archs.append("arm64")
+    if sim_x86_64.exists or sim_fat.exists:
+        archs.append("x86_64")
+    if not archs:
+        info = bundle.get_child("Info.plist")
+        if info.exists:
+            text = ctx.read(info)
+            if "ios-arm64" in text and "simulator" in text:
+                archs.append("arm64")
+            if "x86_64" in text and "simulator" in text:
+                archs.append("x86_64")
+    return archs
+
 def _machine_repository_impl(ctx):
+    metadata_path = ctx.path(ctx.attr.machine_metadata) if ctx.attr.machine_metadata else None
+    metadata = json.decode(ctx.read(metadata_path)) if metadata_path and metadata_path.exists else {}
     staged = ctx.path(ctx.attr.metadata).dirname.dirname.get_child(".artifacts/NuxMachine.xcframework")
     # Watched whether or not it exists, so staging or removing the library
     # changes the graph on the next command.
     ctx.watch(staged)
+    local = ctx.getenv("NUXIE_MACHINE_USE_LOCAL", "")
+    if local not in ["", "0", "1"]:
+        fail("NUXIE_MACHINE_USE_LOCAL must be unset, 1 or 0")
     purpose = None
-    if staged.exists:
+    available = False
+    simulator_archs = []
+    if local == "1":
+        if not staged.exists:
+            fail(_UNSTAGED_MACHINE_MESSAGE)
+        use_local = True
+    elif local == "0":
+        use_local = False
+    else:
+        use_local = staged.exists
+
+    if use_local:
         ctx.watch_tree(staged)
         ctx.symlink(staged, "NuxMachine.xcframework")
         # The library says what it is by its headers: only the tests-only
         # library carries the compiler's header.
-        compiler = staged.get_child("ios-arm64-simulator/Headers/nux_machine_compile.h")
-        purpose = "tests-only" if compiler.exists else "product"
+        purpose = "tests-only" if _bundle_carries_compiler(ctx, staged) else "product"
+        available = True
+        simulator_archs = _detect_machine_simulator_archs(ctx, staged)
         ctx.file("BUILD.bazel", _MACHINE_BUILD.format(testonly = repr(purpose == "tests-only")))
+    elif metadata.get("url") and metadata.get("checksum"):
+        ctx.download_and_extract(
+            url = metadata["url"],
+            sha256 = metadata["checksum"],
+            type = "zip",
+        )
+        extracted = ctx.path("NuxMachine.xcframework")
+        if not extracted.get_child("Info.plist").exists:
+            fail("The pinned machine archive did not contain NuxMachine.xcframework")
+        # Release pins must always be product archives, never tests-only compiler archives.
+        archive_meta = ctx.path("NuxMachine.metadata.json")
+        if archive_meta.exists:
+            archive_purpose = json.decode(ctx.read(archive_meta)).get("purpose")
+            if archive_purpose != "product":
+                fail("The pinned NuxMachine release archive declares purpose " + repr(archive_purpose) + "; release pins require 'product'")
+        if _bundle_carries_compiler(ctx, extracted):
+            fail("The pinned NuxMachine release archive carries nux_machine_compile.h (tests-only); release pins require a product archive")
+        purpose = "product"
+        available = True
+        simulator_archs = _detect_machine_simulator_archs(ctx, extracted)
+        ctx.file("BUILD.bazel", _MACHINE_BUILD.format(testonly = "False"))
     else:
         ctx.file("BUILD.bazel", "")
-    ctx.file("staged.bzl", "MACHINE_STAGED = " + repr(staged.exists) + "\n" +
-             "MACHINE_PURPOSE = " + repr(purpose) + "\n")
+    ctx.file("staged.bzl", "MACHINE_STAGED = " + repr(available) + "\n" +
+             "MACHINE_PURPOSE = " + repr(purpose) + "\n" +
+             "MACHINE_SIMULATOR_ARCHS = " + repr(simulator_archs) + "\n")
 
 _machine_repository = repository_rule(
     implementation = _machine_repository_impl,
-    attrs = {"metadata": attr.label(allow_single_file = True, mandatory = True)},
+    attrs = {
+        "metadata": attr.label(allow_single_file = True, mandatory = True),
+        "machine_metadata": attr.label(allow_single_file = True),
+    },
 )
 
 _runtime_repository = repository_rule(
@@ -89,9 +177,18 @@ def _runtime_impl(ctx):
     if len(artifacts) != 1:
         fail("Exactly one immutable runtime artifact must be selected")
     _runtime_repository(name = "nuxie_runtime_release", metadata = artifacts[0].metadata)
-    _machine_repository(name = "nuxie_machine", metadata = artifacts[0].metadata)
+    _machine_repository(
+        name = "nuxie_machine",
+        metadata = artifacts[0].metadata,
+        machine_metadata = artifacts[0].machine_metadata,
+    )
 
 runtime = module_extension(
     implementation = _runtime_impl,
-    tag_classes = {"artifact": tag_class(attrs = {"metadata": attr.label(mandatory = True)})},
+    tag_classes = {
+        "artifact": tag_class(attrs = {
+            "metadata": attr.label(mandatory = True),
+            "machine_metadata": attr.label(),
+        }),
+    },
 )

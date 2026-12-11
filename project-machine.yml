@@ -1,45 +1,19 @@
-# The Nux machine's modules in the Xcode project. `make generate` includes
-# this file only while the machine's tests-only library is staged at
-# .artifacts/NuxMachine.xcframework, as Bazel and the package declare them
-# only then (scripts/bazel/machine.bzl): the NuxieMachine module, its test
-# support and the runtime host app's machine screens, linked into the host
-# app. Without that library the project is what it was without the machine.
+# The Nux machine's test support and probe targets in the Xcode project.
+# `make generate` includes this file only while the machine's tests-only
+# library is staged at .artifacts/NuxMachine.xcframework (alongside
+# project-machine-sdk.yml, which wires NuxieMachine into NuxieSDK).
 #
 # The NuxieNuxProbe scheme runs the host app against a local ingest with
 # Stillwater's StoreKit configuration (docs/nux-local-run.md). It launches
 # without the debugger attached.
 
-# Each machine target finds the machine's C module (NuxMachineC) in the
-# staged library's slice for the SDK being built, and the host app links that
-# slice's archive. The library is not given to Xcode as an xcframework: Xcode
-# copies each static xcframework's headers into one include folder, and the
-# machine's module map and the runtime's would collide there.
-
 targets:
-  NuxieMachine:
-    type: library.static
-    platform: iOS
-    sources:
-      - path: Sources/NuxieMachine
-        name: NuxieMachine
-        excludes:
-          - BUILD.bazel
-    dependencies:
-      - target: NuxieSDK
-        link: false
-      - target: NuxieRuntime
-        link: false
+  # In tests-only probe builds, force-load NuxieMachine into Nuxie.framework so
+  # NuxieExperienceRuntimeHostApp reuses the SDK's single copy of NuxieMachine
+  # without duplicate Objective-C class registrations.
+  NuxieSDK:
     settings:
-      "SWIFT_INCLUDE_PATHS[sdk=iphonesimulator*]": $(inherited) $(SRCROOT)/.artifacts/NuxMachine.xcframework/ios-arm64-simulator/Headers
-      "SWIFT_INCLUDE_PATHS[sdk=iphoneos*]": $(inherited) $(SRCROOT)/.artifacts/NuxMachine.xcframework/ios-arm64/Headers
-      PRODUCT_NAME: NuxieMachine
-      PRODUCT_MODULE_NAME: NuxieMachine
-      SWIFT_PACKAGE_NAME: Nuxie
-      SWIFT_STRICT_CONCURRENCY: complete
-      SWIFT_VERSION: 5.9
-      SUPPORTS_MACCATALYST: NO
-      CODE_SIGN_STYLE: Automatic
-      CODE_SIGN_IDENTITY: ""
+      NUXIE_MACHINE_FORCE_LOAD: -Wl,-force_load,$(BUILT_PRODUCTS_DIR)/libNuxieMachine.a
 
   NuxieMachineTestSupport:
     type: library.static
@@ -55,8 +29,8 @@ targets:
       - target: NuxieMachine
         link: false
     settings:
-      "SWIFT_INCLUDE_PATHS[sdk=iphonesimulator*]": $(inherited) $(SRCROOT)/.artifacts/NuxMachine.xcframework/ios-arm64-simulator/Headers
-      "SWIFT_INCLUDE_PATHS[sdk=iphoneos*]": $(inherited) $(SRCROOT)/.artifacts/NuxMachine.xcframework/ios-arm64/Headers
+      "SWIFT_INCLUDE_PATHS[sdk=iphonesimulator*]": $(inherited) $(SRCROOT)/${NUXIE_MACHINE_SIM_HEADERS}
+      "SWIFT_INCLUDE_PATHS[sdk=iphoneos*]": $(inherited) $(SRCROOT)/${NUXIE_MACHINE_DEV_HEADERS}
       PRODUCT_NAME: NuxieMachineTestSupport
       PRODUCT_MODULE_NAME: NuxieMachineTestSupport
       SWIFT_PACKAGE_NAME: Nuxie
@@ -82,8 +56,8 @@ targets:
       - target: NuxieMachineTestSupport
         link: false
     settings:
-      "SWIFT_INCLUDE_PATHS[sdk=iphonesimulator*]": $(inherited) $(SRCROOT)/.artifacts/NuxMachine.xcframework/ios-arm64-simulator/Headers
-      "SWIFT_INCLUDE_PATHS[sdk=iphoneos*]": $(inherited) $(SRCROOT)/.artifacts/NuxMachine.xcframework/ios-arm64/Headers
+      "SWIFT_INCLUDE_PATHS[sdk=iphonesimulator*]": $(inherited) $(SRCROOT)/${NUXIE_MACHINE_SIM_HEADERS}
+      "SWIFT_INCLUDE_PATHS[sdk=iphoneos*]": $(inherited) $(SRCROOT)/${NUXIE_MACHINE_DEV_HEADERS}
       PRODUCT_NAME: NuxieMachineHost
       PRODUCT_MODULE_NAME: NuxieMachineHost
       SWIFT_PACKAGE_NAME: Nuxie
@@ -94,12 +68,14 @@ targets:
       CODE_SIGN_IDENTITY: ""
 
   # Added to the host app's own dependencies and settings in project.yml.
-  # The app links the machine's library itself.
+  # NuxieSDK owns the single linked copy of NuxieMachine; the host links only
+  # its test-support targets and the compiler archive symbols they call.
   NuxieExperienceRuntimeHostApp:
     dependencies:
       - target: NuxieMachineHost
       - target: NuxieMachineTestSupport
       - target: NuxieMachine
+        link: false
     # The machine screens read their programs from the bundle's root
     # (stillwater/main.nux, bytes/<folder>/manifest.json and the like), where
     # the Bazel graph puts Tests/NuxieMachineTests/Fixtures
@@ -113,10 +89,10 @@ targets:
         basedOnDependencyAnalysis: false
     settings:
       ENABLE_USER_SCRIPT_SANDBOXING: NO
-      "SWIFT_INCLUDE_PATHS[sdk=iphonesimulator*]": $(inherited) $(SRCROOT)/.artifacts/NuxMachine.xcframework/ios-arm64-simulator/Headers
-      "SWIFT_INCLUDE_PATHS[sdk=iphoneos*]": $(inherited) $(SRCROOT)/.artifacts/NuxMachine.xcframework/ios-arm64/Headers
-      "OTHER_LDFLAGS[sdk=iphonesimulator*]": $(inherited) $(SRCROOT)/.artifacts/NuxMachine.xcframework/ios-arm64-simulator/libnux_machine_capi.a
-      "OTHER_LDFLAGS[sdk=iphoneos*]": $(inherited) $(SRCROOT)/.artifacts/NuxMachine.xcframework/ios-arm64/libnux_machine_capi.a
+      "SWIFT_INCLUDE_PATHS[sdk=iphonesimulator*]": $(inherited) $(SRCROOT)/${NUXIE_MACHINE_SIM_HEADERS}
+      "SWIFT_INCLUDE_PATHS[sdk=iphoneos*]": $(inherited) $(SRCROOT)/${NUXIE_MACHINE_DEV_HEADERS}
+      "OTHER_LDFLAGS[sdk=iphonesimulator*]": $(inherited) $(SRCROOT)/${NUXIE_MACHINE_SIM_LIB}
+      "OTHER_LDFLAGS[sdk=iphoneos*]": $(inherited) $(SRCROOT)/${NUXIE_MACHINE_DEV_LIB}
 
   # The probe launched from a UI test, which makes the StoreKit session the
   # app is answered from (docs/nux-local-run.md). Not part of any suite: it

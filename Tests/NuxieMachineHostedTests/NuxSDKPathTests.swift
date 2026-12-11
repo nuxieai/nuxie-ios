@@ -1,6 +1,6 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import Foundation
-@_spi(Testing) import Nuxie
+@_spi(Testing) @testable import Nuxie
 import NuxieMachine
 import NuxieMachineTestSupport
 import OSLog
@@ -196,6 +196,52 @@ final class NuxSDKPathTests: XCTestCase {
         }
         let held = await host.host.collectHeldCopiesForTesting()
         XCTAssertTrue(held.copies.isEmpty, "dismiss() must release the dismissed machine copy from have")
+        window.isHidden = true
+    }
+
+    /// Setting up `NuxieSDK` without injecting `configuration.nuxExperiences`
+    /// automatically wires `NuxHost` as the default runner on iOS and presents
+    /// a published Experience from the key window's top view controller.
+    func testSetupWithoutExplicitRunnerWiresDefaultNuxHostAndPresentsExperience() async throws {
+        let presenting = UIViewController()
+        let window = try sceneWindow(presenting)
+        let previousKeyWindow = window.windowScene?.windows.first(where: \.isKeyWindow)
+        window.makeKeyAndVisible()
+        addTeardownBlock {
+            await MainActor.run {
+                window.isHidden = true
+                previousKeyWindow?.makeKeyAndVisible()
+            }
+        }
+
+        try NuxFolderNetwork.serve(["two-starts-first"], under: bytesFolder("two-starts-first").deletingLastPathComponent())
+        let sessions = URLSessionConfiguration.ephemeral
+        sessions.protocolClasses = [NuxFolderNetwork.self]
+        let configuration = NuxieConfiguration(apiKey: "nux-sdk-default-host")
+        configuration.environment = .development
+        configuration.logLevel = .debug
+        configuration.testingOverrides.apiEndpoint = NuxFolderNetwork.apiEndpoint
+        configuration.testingOverrides.urlSession = URLSession(configuration: sessions)
+        configuration.testingOverrides.customStoragePath = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nux-sdk-default-host/\(UUID().uuidString)", isDirectory: true)
+        XCTAssertNil(configuration.nuxExperiences)
+
+        try NuxieSDK.shared.setup(with: configuration)
+        addTeardownBlock { await NuxieSDK.shared.shutdown() }
+
+        XCTAssertTrue(NuxieSDK.shared.activeNuxExperiences is NuxHost, "setup(with:) must wire NuxHost by default")
+
+        let deadline = Date().addingTimeInterval(20)
+        while presenting.presentedViewController == nil, Date() < deadline {
+            NuxieSDK.shared.trigger("opened")
+            try await Task.sleep(nanoseconds: 500_000_000)
+        }
+        XCTAssertNotNil(presenting.presentedViewController, "default NuxHost did not present published experience")
+
+        await NuxieSDK.shared.dismiss()
+        try await waitUntil("the experience sheet is dismissed") {
+            presenting.presentedViewController == nil
+        }
         window.isHidden = true
     }
 }

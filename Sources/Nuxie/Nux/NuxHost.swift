@@ -1,7 +1,7 @@
-#if os(iOS) && !targetEnvironment(macCatalyst)
+#if NUXIE_MACHINE_ENABLED && canImport(NuxieMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUXIE_MACHINE_SIM_X86_64)
 import Foundation
 import Network
-import Nuxie
+import NuxieMachine
 import os
 import UIKit
 
@@ -13,7 +13,7 @@ import UIKit
 ///   fetched first, then each picture and font in the background
 ///   ([`NuxFiles`]). Once the plan and views are on the device the
 ///   Experience is open: a session reads which events its client starts on
-///   (`nux_machine_start_event`). The files and disks of publications no
+///   (`NuxieMachineSession.startEvents`). The files and disks of publications no
 ///   longer listed go once a profile says so: not before a profile has
 ///   been heard since the host began, and not while the same person's
 ///   profile is away.
@@ -1425,6 +1425,7 @@ package final class NuxHost: NuxExperienceRunner {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let window = scenes.first { $0.activationState == .foregroundActive }?.windows.first(where: \.isKeyWindow)
             ?? scenes.flatMap(\.windows).first(where: \.isKeyWindow)
+            ?? (UIApplication.shared.delegate?.window ?? nil)
         var top = window?.rootViewController
         while let presented = top?.presentedViewController, !presented.isBeingDismissed { top = presented }
         return top

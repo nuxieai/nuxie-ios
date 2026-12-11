@@ -1,8 +1,6 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import CoreText
 import Foundation
-import enum Nuxie.ExperienceAddresses
-import protocol Nuxie.ExperienceAddressTaker
 import NuxieRuntime
 import os
 import UIKit
@@ -1568,19 +1566,19 @@ private final class NuxieMachineSheetSchedule {
 /// before it is suspended. Ended once: when the walk is done, or when UIKit
 /// says the time is up.
 @MainActor
-final class NuxieMachineBackgroundTask {
+package final class NuxieMachineBackgroundTask {
     private var identifier = UIBackgroundTaskIdentifier.invalid
 
-    init(named name: String) {
+    package init(named name: String) {
         identifier = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
             MainActor.assumeIsolated { self?.end() }
         }
     }
 
     /// Whether it is still held: neither ended nor taken back by the system.
-    var held: Bool { identifier != .invalid }
+    package var held: Bool { identifier != .invalid }
 
-    func end() {
+    package func end() {
         guard identifier != .invalid else { return }
         UIApplication.shared.endBackgroundTask(identifier)
         identifier = .invalid
@@ -1631,7 +1629,7 @@ package enum NuxieMachineBeginning: Equatable, Sendable {
     case copy(Data)
 
     /// What it is, for the log.
-    var said: String {
+    package var said: String {
         switch self {
         case .event(let event, _): event
         case .copy: "a copy"

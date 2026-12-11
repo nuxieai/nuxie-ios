@@ -1,5 +1,5 @@
 """Native Apple build targets and the existing source-based test fixture seam."""
-load("@nuxie_machine//:staged.bzl", "MACHINE_PURPOSE")
+load("@nuxie_machine//:staged.bzl", "MACHINE_PURPOSE", "MACHINE_SIMULATOR_ARCHS", "MACHINE_STAGED")
 load("@nuxie_runtime_release//:source-root.bzl", "SDK_SOURCE_ROOT")
 load("@rules_apple//apple:providers.bzl", "AppleBundleInfo")
 load("@rules_apple//apple/testing/default_runner:ios_xctestrun_runner.bzl", "ios_xctestrun_runner")
@@ -25,7 +25,7 @@ def _runtime_imports_aspect_impl(target, ctx):
     files = []
     if SwiftInfo in target:
         for module in target[SwiftInfo].direct_modules:
-            if module.name == "NuxieRuntime" and module.swift:
+            if module.name in ("NuxieRuntime", "NuxieMachine") and module.swift:
                 files.extend([module.swift.swiftmodule, module.swift.swiftdoc])
     transitive = []
     for name in ["deps", "artifact"]:
@@ -163,6 +163,54 @@ sdk_framework_module = rule(
 # machine.bzl loads it in turn.
 _MACHINE_HOST = "//Tests/ExperienceRuntimeHostApp/Machine:NuxieMachineHost"
 _MACHINE_FIXTURES = "//Tests/NuxieMachineTests:NuxieMachineTests_fixtures"
+
+def _sdk_nuxie_machine_select(value):
+    if not MACHINE_STAGED:
+        return []
+    branches = {
+        "@apple_support//configs:ios_arm64": value,
+        "@apple_support//configs:ios_arm64e": value,
+        "//conditions:default": [],
+    }
+    if "arm64" in MACHINE_SIMULATOR_ARCHS:
+        branches["@apple_support//configs:ios_sim_arm64"] = value
+    if "x86_64" in MACHINE_SIMULATOR_ARCHS:
+        branches["@apple_support//configs:ios_x86_64"] = value
+    return select(branches)
+
+def sdk_nuxie_machine_deps():
+    """The Nuxie module's iOS-only dependency on NuxieMachine for architectures the machine artifact supports."""
+    return _sdk_nuxie_machine_select(["//Sources/NuxieMachine"])
+
+def sdk_nuxie_machine_copts():
+    """Swift compiler flags enabling NuxieMachine integration on architectures that link NuxieMachine."""
+    if not MACHINE_STAGED:
+        return []
+    branches = {
+        "@apple_support//configs:ios_arm64": ["-DNUXIE_MACHINE_ENABLED"],
+        "@apple_support//configs:ios_arm64e": ["-DNUXIE_MACHINE_ENABLED"],
+        "//conditions:default": [],
+    }
+    if "arm64" in MACHINE_SIMULATOR_ARCHS:
+        branches["@apple_support//configs:ios_sim_arm64"] = ["-DNUXIE_MACHINE_ENABLED"]
+    if "x86_64" in MACHINE_SIMULATOR_ARCHS:
+        branches["@apple_support//configs:ios_x86_64"] = ["-DNUXIE_MACHINE_ENABLED", "-DNUXIE_MACHINE_SIM_X86_64"]
+    return select(branches)
+
+def sdk_nuxie_machine_defines():
+    """Swift defines enabling NuxieMachine integration on architectures that link NuxieMachine."""
+    if not MACHINE_STAGED:
+        return []
+    branches = {
+        "@apple_support//configs:ios_arm64": ["NUXIE_MACHINE_ENABLED"],
+        "@apple_support//configs:ios_arm64e": ["NUXIE_MACHINE_ENABLED"],
+        "//conditions:default": [],
+    }
+    if "arm64" in MACHINE_SIMULATOR_ARCHS:
+        branches["@apple_support//configs:ios_sim_arm64"] = ["NUXIE_MACHINE_ENABLED"]
+    if "x86_64" in MACHINE_SIMULATOR_ARCHS:
+        branches["@apple_support//configs:ios_x86_64"] = ["NUXIE_MACHINE_ENABLED", "NUXIE_MACHINE_SIM_X86_64"]
+    return select(branches)
 
 def sdk_machine_host_deps(deps):
     """The runtime host app's module deps, with the machine's host screen when the tests-only library is staged."""
