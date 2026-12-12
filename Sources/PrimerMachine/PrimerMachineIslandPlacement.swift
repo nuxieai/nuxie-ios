@@ -26,6 +26,32 @@ package protocol PrimerMachineIslandView: UIView {
     func takeFocusPolicy(_ focus: PrimerMachineFieldFocus)
 }
 
+/// Shared editable field interface implemented by both platform
+/// [`PrimerMachineIslandField`] and custom engine-drawn
+/// [`PrimerMachineDrawnField`] views so tap-to-focus, double-tap word
+/// selection, keyboard avoidance, sheet detent raising, owed-focus recovery,
+/// and VoiceOver substitution follow one code path.
+@MainActor
+package protocol PrimerMachineEditableFieldView: PrimerMachineIslandView {
+    /// The island box this field sits over.
+    var box: NuxieNativeSceneObject { get }
+    /// Whether the field is enabled and may receive focus.
+    var isEnabledForFocus: Bool { get }
+    /// Whether the field obscures its text (password).
+    var isObscuredField: Bool { get }
+    /// Told when editing begins (`true`) or ends (`false`).
+    var onEditing: (@MainActor (Bool) -> Void)? { get set }
+    /// Focus the field at `point` in the field's local bounds.
+    func focus(at point: CGPoint, selectWord: Bool)
+    /// Select the word at `point` in the field's local bounds while focused.
+    @discardableResult
+    func selectWord(at point: CGPoint) -> Bool
+    /// Stand for `node` in VoiceOver reading order.
+    func read(as node: NuxieNativeSemanticNode?,
+              focused: ExperienceSemanticAccessibilityElement.Focused?,
+              scroll: ExperienceSemanticAccessibilityElement.Scroll?)
+}
+
 /// Structured non-fatal diagnostic emitted once per `(shown, box)` when the
 /// engine draws an island whose platform view cannot be placed. Carries only
 /// presentation and scene-object identifiers — never field text.
@@ -147,7 +173,7 @@ package final class PrimerMachineIslandsView: UIView, UIGestureRecognizerDelegat
     /// double-tap. Carries only a weak reference, point, and timestamp — never
     /// field text.
     private struct FocusGrant {
-        weak var field: PrimerMachineIslandField?
+        weak var field: (any PrimerMachineEditableFieldView)?
         let point: CGPoint
         let timestamp: TimeInterval
     }
@@ -241,15 +267,15 @@ package final class PrimerMachineIslandsView: UIView, UIGestureRecognizerDelegat
     /// draws under, masks included, and inside the islands view, which cuts
     /// every field at the surface's edge. None when the point meets no
     /// field, or while their Screen cannot be reached, covered ([`reach`]).
-    package func focusTarget(at point: CGPoint) -> PrimerMachineIslandField? {
+    package func focusTarget(at point: CGPoint) -> (any PrimerMachineEditableFieldView)? {
         guard reach(), bounds.contains(point) else { return nil }
         // Each field's outermost view, its first holder or its transform wrapper,
         // is one of the islands view's own; the last of those is in front.
         for top in subviews.reversed() {
             guard let entry = placed.values.first(where: { ($0.holders.first ?? $0.transformWrapper) === top }),
-                  let field = entry.field as? PrimerMachineIslandField, field.superview != nil, !field.isHidden,
-                  !entry.transformWrapper.isHidden,
-                  field.alpha >= 0.01, field.isEnabled,
+                  let field = entry.field as? any PrimerMachineEditableFieldView, field.superview != nil,
+                  !field.isHidden, !entry.transformWrapper.isHidden,
+                  field.alpha >= 0.01, field.isEnabledForFocus,
                   field.bounds.contains(convert(point, to: field)),
                   entry.holders.allSatisfy({ $0.point(inside: convert(point, to: $0), with: nil) })
             else { continue }
@@ -305,7 +331,7 @@ package final class PrimerMachineIslandsView: UIView, UIGestureRecognizerDelegat
               let grant = lastFocusGrant,
               let field = grant.field,
               field.isFirstResponder,
-              !field.isSecureTextEntry
+              !field.isObscuredField
         else { return false }
         let elapsed = now() - grant.timestamp
         guard elapsed >= 0, elapsed <= Self.doubleTapInterval,
@@ -374,7 +400,7 @@ package final class PrimerMachineIslandsView: UIView, UIGestureRecognizerDelegat
         guard let grant = lastFocusGrant,
               let field = grant.field,
               field.isFirstResponder,
-              !field.isSecureTextEntry,
+              !field.isObscuredField,
               focusTarget(at: point) === field
         else { return false }
         let elapsed = timestamp - grant.timestamp
@@ -383,11 +409,11 @@ package final class PrimerMachineIslandsView: UIView, UIGestureRecognizerDelegat
     }
 
     private func consumeDoubleTapFollowUp(
-        for field: PrimerMachineIslandField,
+        for field: any PrimerMachineEditableFieldView,
         at point: CGPoint,
         timestamp: TimeInterval
     ) -> Bool {
-        guard !field.isSecureTextEntry,
+        guard !field.isObscuredField,
               let grant = lastFocusGrant,
               grant.field === field
         else { return false }
@@ -467,7 +493,7 @@ package final class PrimerMachineIslandsView: UIView, UIGestureRecognizerDelegat
                             field.focus(at: localPoint, selectWord: true)
                         } else {
                             field.focus(at: localPoint, selectWord: false)
-                            if !wasFocused, field.isFirstResponder, !field.isSecureTextEntry {
+                            if !wasFocused, field.isFirstResponder, !field.isObscuredField {
                                 lastFocusGrant = FocusGrant(field: field, point: hold.point, timestamp: hold.timestamp)
                             } else {
                                 lastFocusGrant = nil

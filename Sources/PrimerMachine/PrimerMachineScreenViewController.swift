@@ -68,8 +68,8 @@ package final class PrimerMachineScreenViewController: UIViewController {
             guard reachable != oldValue else { return }
             if !reachable {
                 owedWaitsForCover = false
-                if let field = focusedField, let shown = fieldOwners[field.island.box] {
-                    owed = (box: field.island.box, shown: shown)
+                if let field = focusedField, let shown = fieldOwners[field.box] {
+                    owed = (box: field.box, shown: shown)
                     field.resignFirstResponder()
                 }
             } else {
@@ -107,6 +107,12 @@ package final class PrimerMachineScreenViewController: UIViewController {
 
     /// Pointers that arrived and wait for the next frame.
     fileprivate var pointers: [NuxieNativePointerEvent] = []
+    /// Targeted UTF-16 text edits queued by custom drawn inputs for the next frame.
+    fileprivate var textEdits: [NuxieNativeTextEdit] = []
+    /// Per-box counts of queued text edits in `textEdits`, used to settle echo suppression.
+    fileprivate var pendingTextEditCounts: [NuxieNativeSceneObject: Int] = [:]
+    /// Focus/key inputs queued by custom drawn inputs (such as Return) for the next frame.
+    fileprivate var focusInputs: [NuxieNativeFocusInput] = []
     /// A screen reader's tap that waits for the next frame ([`activate`]).
     /// At most one: a tap is asked of the snapshot shown now, and queuing it
     /// spends that snapshot, so a second activation of the same snapshot is
@@ -169,6 +175,9 @@ package final class PrimerMachineScreenViewController: UIViewController {
     /// Told once per `(shown, box)` when an island on this Screen cannot be
     /// placed. Non-fatal; carries only presentation and scene-object identifiers.
     package var onIslandUnplaced: (@MainActor (PrimerMachineUnplacedIsland) -> Void)?
+    /// Told when a native platform control reports a changed intrinsic size
+    /// (in points) for `box`. Invoked alongside edge natural-size updates.
+    package var onIslandNaturalSize: (@MainActor (NuxieNativeSceneObject, CGSize) -> Void)?
 
     /// What shows over the surface.
     private enum Shell {
@@ -215,8 +224,16 @@ package final class PrimerMachineScreenViewController: UIViewController {
     /// heard on the surface, which the islands view listens on, and a tap on
     /// no field ends the focused one's editing.
     private let islands: PrimerMachineIslandsView
-    /// The field over each island the last frame read, by its box.
+    /// The platform text field over each `.input` island the last frame read, by its box.
     private var fields: [NuxieNativeSceneObject: PrimerMachineIslandField] = [:]
+    /// The custom engine-drawn input proxy over each drawn field the last frame read, by its box.
+    private var drawnFields: [NuxieNativeSceneObject: PrimerMachineDrawnField] = [:]
+    /// The native platform control over each `.button`/`.toggle`/`.slider`/`.select` island, by its box.
+    private var platformControls: [NuxieNativeSceneObject: any PrimerMachinePlatformControlView] = [:]
+    /// Last intrinsic size reported per platform control box, for deduplication.
+    private var reportedNaturalSizes: [NuxieNativeSceneObject: CGSize] = [:]
+    /// Most recently drawn runtime, used for synchronous `UITextInput` geometry reads.
+    private weak var currentRuntime: NuxieNativeRuntime?
     /// Each island's frame as the last frame read it, by its box.
     private var islandFrames: [NuxieNativeSceneObject: NuxieNativeIslandFrame] = [:]
     /// The faces the presentation's fields draw with, by their place in the
@@ -656,13 +673,17 @@ package final class PrimerMachineScreenViewController: UIViewController {
     /// measures the content again, forward and back. The fields are placed
     /// from every frame, a step's included.
     fileprivate func draw(_ runtime: NuxieNativeRuntime, islands reads: [PrimerMachineIslandRead],
+                          drawnFields drawnReads: [PrimerMachineDrawnFieldRead] = [],
+                          completedTextEdits: [NuxieNativeSceneObject: Int] = [:],
                           covered: Set<PrimerMachineShown>, stepping: Bool) async throws -> PrimerMachineDrawn {
+        currentRuntime = runtime
         guard let size = sized else { return .unsized }
         guard let drawable = surface.metalLayer.nextDrawable() else { return .again }
         let completion = PrimerMachineFrameCompletion()
+        let islandBoxes = reads.map(\.island.box) + drawnReads.map(\.field.box)
         let frame = try await runtime.renderFrame(
             layoutScaleFactor: size.scale, drawable: .available(NuxieNativeDrawable(drawable)),
-            clearColor: canvas, capturesSemantics: true, islands: reads.map(\.island.box),
+            clearColor: canvas, capturesSemantics: true, islands: islandBoxes,
             completion: { completion.fire() })
         await completion.wait()
         try Self.requireHealthy(frame.outcome, doing: "render")
@@ -670,7 +691,8 @@ package final class PrimerMachineScreenViewController: UIViewController {
         framesDrawn += 1
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        placeFields(reads, covered: covered)
+        completePendingTextEdits(completedTextEdits)
+        placeIslands(reads, drawnFields: drawnReads, covered: covered)
         CATransaction.commit()
         drawnAt = size
         if shell != .none, assets == .ready { reveal() }
@@ -730,6 +752,22 @@ package final class PrimerMachineScreenViewController: UIViewController {
             }
             controls[node] = field
             field.read(as: capture.tree.nodes.first(where: { $0.id == node }), focused: focused, scroll: scroll)
+        }
+        for (box, drawn) in drawnFields {
+            guard let node = capture.islandNodes[box] else {
+                drawn.read(as: nil, focused: nil, scroll: nil)
+                continue
+            }
+            controls[node] = drawn
+            drawn.read(as: capture.tree.nodes.first(where: { $0.id == node }), focused: focused, scroll: scroll)
+        }
+        for (box, control) in platformControls {
+            guard let node = capture.islandNodes[box] else {
+                control.read(as: nil, focused: nil, scroll: nil)
+                continue
+            }
+            controls[node] = control
+            control.read(as: capture.tree.nodes.first(where: { $0.id == node }), focused: focused, scroll: scroll)
         }
         semantics.update(capture: capture, nativeControls: controls, project: { [surface] node in
             Self.projection(for: node, on: surface.bounds)
@@ -925,6 +963,29 @@ package final class PrimerMachineScreenViewController: UIViewController {
         return semanticTap.map { [$0] } ?? []
     }
 
+    /// The targeted UTF-16 text edits queued by custom drawn fields since the
+    /// last frame, along with per-box edit counts for echo-suppression settlement.
+    package func takeTextEdits() -> (edits: [NuxieNativeTextEdit], counts: [NuxieNativeSceneObject: Int]) {
+        defer {
+            textEdits = []
+            pendingTextEditCounts = [:]
+        }
+        return (textEdits, pendingTextEditCounts)
+    }
+
+    /// The focus/key inputs queued by custom drawn fields (such as Return).
+    package func takeFocusInputs() -> [NuxieNativeFocusInput] {
+        defer { focusInputs = [] }
+        return focusInputs
+    }
+
+    /// Settle pending edit counts on drawn fields after a frame carrying them finishes.
+    package func completePendingTextEdits(_ counts: [NuxieNativeSceneObject: Int]) {
+        for (box, count) in counts {
+            drawnFields[box]?.completePendingEdits(count)
+        }
+    }
+
     /// What the screen reader has asked of this Screen's `scroll`s and has
     /// not been sent, for checks.
     package var screenReaderScrolling: PrimerMachineScreenReaderScrolling { scrolling }
@@ -932,71 +993,122 @@ package final class PrimerMachineScreenViewController: UIViewController {
     /// The screen reader's tap queued for the next frame, for checks.
     package var queuedTap: PrimerMachineSemanticTap? { semanticTap }
 
-    /// Whether input waits for the next frame: pointers, a tap, or, while
-    /// the Screen can be stepped, a move of a `scroll` the screen reader
-    /// asked for.
-    package var hasInput: Bool { !pointers.isEmpty || semanticTap != nil || (hasSize && scrolling.wantsFrames) }
+    /// Whether input waits for the next frame: pointers, a tap, drawn-field
+    /// text edits/keys, or, while the Screen can be stepped, a move of a
+    /// `scroll` the screen reader asked for.
+    package var hasInput: Bool {
+        !pointers.isEmpty || semanticTap != nil || !textEdits.isEmpty || !focusInputs.isEmpty
+            || (hasSize && scrolling.wantsFrames)
+    }
 
     // MARK: The islands
 
-    /// Place the platform's field over each island `reads` holds, read
-    /// after the step this frame drew: those of the page's top
-    /// presentation, the only one with islands (`primer_machine.h`, ISLANDS).
-    /// A field for each new island, whose edits go to the presentation the
-    /// island belongs to, the island's look, whether its presentation's
-    /// fields may hold the focus and the Experience's text taken by each,
-    /// and each placed where the engine drew its box
-    /// ([`PrimerMachineIslandsView.place(_:)`]). One field stands for each
-    /// box: a box is an object of the page's one player, so two
-    /// presentations never share one.
-    ///
-    /// A field whose island left the frame goes, and the page follows the
-    /// focused field for the keyboard ([`riseInputs`]). So the keyboard goes
-    /// as a row arrives over the field's presentation, in the frame whose
-    /// round mounts the row, and as the field's own row begins to leave,
-    /// whatever popped it; ending the editing commits any marked text as an
-    /// edit, which the edge hears for a presentation still shown and drops
-    /// for a row leaving ([`PrimerMachineEdge.control`]). `covered` holds
-    /// the page's presentations a row is drawn over, as the edge says with
-    /// the frame ([`PrimerMachineFrame.covered`]). A focused field whose
-    /// presentation is covered is owed the keyboard ([`owed`]), paid in the
-    /// frame that reads its box again, once the row over it has left
-    /// ([`payOwed(transitionEnded:)`]). A field owed it whose box is not
-    /// read while its presentation is not covered was taken away, its
-    /// input gone or its own row popped, and nothing is owed. The draw
-    /// calls it with the frame's islands for the page
-    /// ([`PrimerMachineFrame.islands`]).
+    /// Convenience entry point for placing platform islands alone.
     package func placeFields(_ reads: [PrimerMachineIslandRead], covered: Set<PrimerMachineShown>) {
-        let boxes = Set(reads.map(\.island.box))
-        if let focused = focusedField, focused.isFirstResponder, !boxes.contains(focused.island.box),
-           let owner = fieldOwners[focused.island.box], covered.contains(owner) {
-            owed = (box: focused.island.box, shown: owner)
+        placeIslands(reads, drawnFields: [], covered: covered)
+    }
+
+    /// Mount, update, and remove all platform islands (`input`, `button`,
+    /// `toggle`, `slider`, `select`) and custom engine-drawn inputs
+    /// (`appearance="custom"`), feeding changed platform control intrinsic
+    /// sizes back to the engine and preserving keyboard rise, sheet detents,
+    /// and owed-focus recovery across covers and rows.
+    package func placeIslands(
+        _ reads: [PrimerMachineIslandRead],
+        drawnFields drawnReads: [PrimerMachineDrawnFieldRead] = [],
+        covered: Set<PrimerMachineShown>
+    ) {
+        let inputBoxes = Set(reads.filter { $0.island.controlKind == .input }.map(\.island.box))
+        let controlBoxes = Set(reads.filter { $0.island.controlKind != .input }.map(\.island.box))
+        let drawnBoxes = Set(drawnReads.map(\.field.box))
+        let editableBoxes = inputBoxes.union(drawnBoxes)
+
+        if let focused = focusedField, focused.isFirstResponder, !editableBoxes.contains(focused.box),
+           let owner = fieldOwners[focused.box], covered.contains(owner) {
+            owed = (box: focused.box, shown: owner)
         }
-        if let claim = owed, !boxes.contains(claim.box), !covered.contains(claim.shown) {
+        if let claim = owed, !editableBoxes.contains(claim.box), !covered.contains(claim.shown) {
             owed = nil
         }
-        for box in Array(fields.keys) where !boxes.contains(box) {
+
+        for box in Array(fields.keys) where !inputBoxes.contains(box) {
             fields[box] = nil
-            fieldOwners[box] = nil
+            if !editableBoxes.contains(box) { fieldOwners[box] = nil }
         }
+        for box in Array(drawnFields.keys) where !drawnBoxes.contains(box) {
+            drawnFields[box] = nil
+            if !editableBoxes.contains(box) { fieldOwners[box] = nil }
+        }
+        for box in Array(platformControls.keys) where !controlBoxes.contains(box) {
+            platformControls[box] = nil
+            reportedNaturalSizes[box] = nil
+        }
+
         islandFrames = [:]
         var placed: [(box: NuxieNativeSceneObject, field: UIView, frame: NuxieNativeIslandFrame,
                       shown: PrimerMachineShown)] = []
+
         for read in reads {
             let box = read.island.box
-            let field = fields[box] ?? makeField(for: read.island, of: read.shown)
-            fields[box] = field
-            fieldOwners[box] = read.shown
-            field.follow(read.island)
-            field.apply(look: read.look, placeholder: read.placeholder, kind: read.island.kind,
-                        face: faces[read.look.fontAsset]?.font)
-            field.takeFocusPolicy(read.focus)
-            field.write(read.text)
-            islandFrames[box] = read.frame
-            placed.append((box: box, field: field as UIView, frame: read.frame, shown: read.shown))
+            switch read.island.controlKind {
+            case .input:
+                let field = fields[box] ?? makeField(for: read.island, of: read.shown)
+                fields[box] = field
+                fieldOwners[box] = read.shown
+                field.follow(read.island)
+                field.apply(look: read.look, placeholder: read.placeholder, kind: read.island.kind,
+                            face: faces[read.look.fontAsset]?.font)
+                field.takeFocusPolicy(read.focus)
+                field.write(read.text)
+                islandFrames[box] = read.frame
+                placed.append((box: box, field: field as UIView, frame: read.frame, shown: read.shown))
+            case .button, .toggle, .slider, .select:
+                let existing = platformControls[box]
+                let control: any PrimerMachinePlatformControlView
+                if let existing, existing.controlKind == read.island.controlKind {
+                    control = existing
+                } else {
+                    control = makePlatformControl(for: read.island, of: read.shown)
+                    reportedNaturalSizes[box] = nil
+                }
+                platformControls[box] = control
+                control.follow(read.island)
+                control.takeFocusPolicy(read.focus)
+                if let state = read.state {
+                    control.apply(state: state)
+                }
+                let measured = control.measureIntrinsicSize()
+                if (measured.width > 0 || measured.height > 0), reportedNaturalSizes[box] != measured {
+                    reportedNaturalSizes[box] = measured
+                    reportNaturalSize(measured, for: box)
+                }
+                islandFrames[box] = read.frame
+                placed.append((box: box, field: control as UIView, frame: read.frame, shown: read.shown))
+            }
         }
+
+        for read in drawnReads {
+            let box = read.field.box
+            let drawn = drawnFields[box] ?? makeDrawnField(for: read.field)
+            drawnFields[box] = drawn
+            fieldOwners[box] = read.shown
+            drawn.follow(read.field)
+            drawn.apply(look: read.look, placeholder: read.placeholder, kind: read.field.kind, frame: read.frame)
+            drawn.takeFocusPolicy(read.focus)
+            drawn.reconcile(text: read.text, state: read.state)
+            islandFrames[box] = read.frame
+            placed.append((box: box, field: drawn as UIView, frame: read.frame, shown: read.shown))
+        }
+
         islands.place(placed)
-        riseInputs.boxes = fields.mapValues { $0.convert($0.bounds, to: content) }
+        var boxesForRise: [NuxieNativeSceneObject: CGRect] = [:]
+        for (box, field) in fields {
+            boxesForRise[box] = field.convert(field.bounds, to: content)
+        }
+        for (box, drawn) in drawnFields {
+            boxesForRise[box] = drawn.convert(drawn.bounds, to: content)
+        }
+        riseInputs.boxes = boxesForRise
         payOwed()
     }
 
@@ -1017,6 +1129,78 @@ package final class PrimerMachineScreenViewController: UIViewController {
     /// placed it. For checks.
     package func field(for box: NuxieNativeSceneObject) -> PrimerMachineIslandField? {
         fields[box]
+    }
+
+    /// The custom drawn field over `box`, as the last frame placed it. For checks.
+    package func drawnField(for box: NuxieNativeSceneObject) -> PrimerMachineDrawnField? {
+        drawnFields[box]
+    }
+
+    /// The native platform control over `box`, as the last frame placed it. For checks.
+    package func platformControl(for box: NuxieNativeSceneObject) -> (any PrimerMachinePlatformControlView)? {
+        platformControls[box]
+    }
+
+    private func makePlatformControl(
+        for island: PrimerMachineIsland,
+        of shown: PrimerMachineShown
+    ) -> any PrimerMachinePlatformControlView {
+        let edge = loop?.edge
+        let call: @MainActor (PrimerMachineControl, NuxieNativeSceneObject, Int64) async -> Void = { edit, object, now in
+            await edge?.control(edit, field: object, on: shown, now: now)
+        }
+        switch island.controlKind {
+        case .button, .input:
+            return PrimerMachineIslandButton(island: island, delivery: delivery, call: call)
+        case .toggle:
+            return PrimerMachineIslandToggle(island: island, delivery: delivery, call: call)
+        case .slider:
+            return PrimerMachineIslandSlider(island: island, delivery: delivery, call: call)
+        case .select:
+            return PrimerMachineIslandSelect(island: island, delivery: delivery, call: call)
+        }
+    }
+
+    private func makeDrawnField(for descriptor: PrimerMachineDrawnFieldDescriptor) -> PrimerMachineDrawnField {
+        let box = descriptor.box
+        let targetField = descriptor.field
+        let geometry = PrimerMachineDrawnFieldGeometryProvider(
+            caretRect: { [weak self] offset in
+                self?.currentRuntime?.textInputCaretRectSync(for: targetField, utf16Offset: offset)
+            },
+            selectionRects: { [weak self] start, end in
+                self?.currentRuntime?.textInputSelectionRectsSync(for: targetField, start: start, end: end) ?? []
+            },
+            offsetAt: { [weak self] worldPoint in
+                self?.currentRuntime?.textInputOffsetSync(for: targetField, at: worldPoint)
+            }
+        )
+        let drawn = PrimerMachineDrawnField(
+            field: descriptor,
+            geometryProvider: geometry,
+            onTextEdit: { [weak self] edit in
+                guard let self, let loop = self.loop, !loop.stopped else { return }
+                self.textEdits.append(edit)
+                self.pendingTextEditCounts[box, default: 0] += 1
+                loop.requestFrame()
+            },
+            onFocusInput: { [weak self] focusInput in
+                guard let self, let loop = self.loop, !loop.stopped else { return }
+                self.focusInputs.append(focusInput)
+                loop.requestFrame()
+            }
+        )
+        drawn.onEditing = { [weak self] began in self?.editing(began, in: box) }
+        return drawn
+    }
+
+    private func reportNaturalSize(_ size: CGSize, for box: NuxieNativeSceneObject) {
+        onIslandNaturalSize?(box, size)
+        guard let edge = loop?.edge else { return }
+        let page = shown
+        delivery.post { now in
+            await edge.setIslandNaturalSize(box, size: size, on: page, now: now)
+        }
     }
 
     /// A field for `island` of the presentation `shown`, the page's bottom
@@ -1059,9 +1243,14 @@ package final class PrimerMachineScreenViewController: UIViewController {
         if began { segment.raiseForTyping() } else { segment.typingEnded() }
     }
 
+    /// The editable field (platform or custom drawn) for `box`.
+    private func editableField(for box: NuxieNativeSceneObject) -> (any PrimerMachineEditableFieldView)? {
+        fields[box] ?? drawnFields[box]
+    }
+
     /// The field of this Screen that has the keyboard, if one has.
-    private var focusedField: PrimerMachineIslandField? {
-        riseInputs.focus.flatMap { fields[$0] }
+    private var focusedField: (any PrimerMachineEditableFieldView)? {
+        riseInputs.focus.flatMap { editableField(for: $0) }
     }
 
     /// Pay the keyboard to the field owed it ([`owed`]), the one rule for
@@ -1087,7 +1276,7 @@ package final class PrimerMachineScreenViewController: UIViewController {
             wait(for: transition)
             return
         }
-        guard let field = fields[claim.box], fieldOwners[claim.box] == claim.shown else { return }
+        guard let field = editableField(for: claim.box), fieldOwners[claim.box] == claim.shown else { return }
         owed = nil
         refocus(field)
     }
@@ -1135,9 +1324,9 @@ package final class PrimerMachineScreenViewController: UIViewController {
     /// in the last frame, drawn and placeable, nothing in the window has
     /// the focus, and its presentation's fields may take it
     /// ([`PrimerMachineIslandField.canBecomeFirstResponder`]).
-    private func refocus(_ field: PrimerMachineIslandField) {
-        let box = field.island.box
-        guard fields[box] === field, let frame = islandFrames[box], frame.visible, frame.placeable,
+    private func refocus(_ field: any PrimerMachineEditableFieldView) {
+        let box = field.box
+        guard editableField(for: box) === field, let frame = islandFrames[box], frame.visible, frame.placeable,
               let window = container.window, Self.firstResponder(in: window) == nil else { return }
         field.becomeFirstResponder()
     }
@@ -1426,6 +1615,9 @@ package final class PrimerMachineScreenLoop {
         notificationTokens = []
         for screen in screens {
             screen.pointers = []
+            screen.textEdits = []
+            screen.pendingTextEditCounts = [:]
+            screen.focusInputs = []
             screen.semanticTap = nil
             screen.scrolling = PrimerMachineScreenReaderScrolling()
         }
@@ -1446,7 +1638,9 @@ package final class PrimerMachineScreenLoop {
         lastTimestamp = timestamp
         lane.post { [weak self] in
             await self?.runFrame(pointers: input.pointers, semanticTaps: input.semanticTaps,
-                                 scrolls: input.scrolls, touched: input.touching?.shown,
+                                 scrolls: input.scrolls, focusInputs: input.focusInputs,
+                                 textEdits: input.textEdits, textEditCounts: input.textEditCounts,
+                                 touched: input.touching?.shown,
                                  touching: input.touching, elapsedSeconds: elapsed)
         }
     }
@@ -1460,27 +1654,39 @@ package final class PrimerMachineScreenLoop {
     /// and the tap it queued is dropped, so it cannot keep the loop from
     /// resting; its pointers go as before.
     package func takeInput() -> (touching: PrimerMachineScreenViewController?, pointers: [NuxieNativePointerEvent],
-                                 scrolls: [PrimerMachineScrollRequest], semanticTaps: [PrimerMachineSemanticTap]) {
-        guard let touching = screens.last(where: { $0.hasInput }) else { return (nil, [], [], []) }
+                                 scrolls: [PrimerMachineScrollRequest], semanticTaps: [PrimerMachineSemanticTap],
+                                 focusInputs: [NuxieNativeFocusInput], textEdits: [NuxieNativeTextEdit],
+                                 textEditCounts: [NuxieNativeSceneObject: Int]) {
+        guard let touching = screens.last(where: { $0.hasInput }) else {
+            return (nil, [], [], [], [], [], [:])
+        }
         let pointers = touching.takePointers()
+        let takenText = touching.takeTextEdits()
+        let focusInputs = touching.takeFocusInputs()
         guard touching.hasSize else {
             _ = touching.takeSemanticTaps()
-            return (touching, pointers, [], [])
+            return (touching, pointers, [], [], focusInputs, takenText.edits, takenText.counts)
         }
         // The scrolls first: a tap that waited behind a reveal joins the
         // queued tap there.
         let scrolls = touching.takeScrolls()
-        return (touching, pointers, scrolls, touching.takeSemanticTaps())
+        return (touching, pointers, scrolls, touching.takeSemanticTaps(),
+                focusInputs, takenText.edits, takenText.counts)
     }
 
     private func runFrame(pointers: [NuxieNativePointerEvent], semanticTaps: [PrimerMachineSemanticTap],
-                          scrolls: [PrimerMachineScrollRequest], touched: PrimerMachineShown?,
+                          scrolls: [PrimerMachineScrollRequest],
+                          focusInputs: [NuxieNativeFocusInput] = [],
+                          textEdits: [NuxieNativeTextEdit] = [],
+                          textEditCounts: [NuxieNativeSceneObject: Int] = [:],
+                          touched: PrimerMachineShown?,
                           touching: PrimerMachineScreenViewController?, elapsedSeconds: Float) async {
         let frame: PrimerMachineFrame
         var doing = "resize"
         let now = clock()
         await before(now)
         guard !stopped else {
+            touching?.completePendingTextEdits(textEditCounts)
             frameInFlight = false
             return
         }
@@ -1488,6 +1694,7 @@ package final class PrimerMachineScreenLoop {
         // Whether this frame placed the fields of the Screen whose pointers
         // it carries.
         var touchingPlaced = false
+        var touchingEditsSettled = false
         do {
             // Each presentation's Screen this frame steps, sized before the
             // step lays it out whenever its view has a size, drawn only when
@@ -1510,6 +1717,7 @@ package final class PrimerMachineScreenLoop {
                 stepped.append((screen, runtime))
             }
             frame = await edge.frame(pointers: pointers, semanticTaps: semanticTaps, scrolls: scrolls,
+                                     focusInputs: focusInputs, textEdits: textEdits,
                                      on: touched, elapsedSeconds: elapsedSeconds, now: now)
             doing = "render"
             for (screen, runtime) in stepped where screen.isDrawable && !stopped {
@@ -1518,14 +1726,23 @@ package final class PrimerMachineScreenLoop {
                 // only the Screen the frame sized and stepped is drawn.
                 let after = await edge.screen(for: screen.shown)
                 if let after, after === runtime {
+                    let completed = screen === touching ? textEditCounts : [:]
                     let drawn = try await screen.draw(after, islands: frame.islands[screen.shown] ?? [],
+                                                      drawnFields: frame.drawnFields[screen.shown] ?? [],
+                                                      completedTextEdits: completed,
                                                       covered: frame.covered[screen.shown] ?? [],
                                                       stepping: frame.stepping.contains(screen.shown))
                     if drawn == .again { frameRequested = true }
-                    if drawn == .placed, screen === touching { touchingPlaced = true }
+                    if drawn == .placed, screen === touching {
+                        touchingPlaced = true
+                        touchingEditsSettled = true
+                    }
                 } else if after != nil {
                     frameRequested = true
                 }
+            }
+            if let touching, !touchingEditsSettled, !textEditCounts.isEmpty {
+                touching.completePendingTextEdits(textEditCounts)
             }
             // Each Screen the frame stepped hears what came of the screen
             // reader's moves it carried, and whether it settled, after its

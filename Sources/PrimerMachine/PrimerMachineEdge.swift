@@ -95,11 +95,15 @@ package enum PrimerMachineControlDid: Equatable, Sendable {
     case stopped
 }
 
-/// Which of a person's acts in the platform's field an edit was, as the
+/// Which of a person's acts in a platform control an edit was, as the
 /// log records it: never its text.
 package enum PrimerMachineControlEvent: Equatable, Sendable {
     case change
     case submit
+    case press
+    case toggle
+    case slide
+    case select
 }
 
 /// Whether a presentation's fields may take the keyboard's focus, as a
@@ -118,13 +122,22 @@ package enum PrimerMachineFieldFocus: Equatable, Sendable {
     case kept
 }
 
-/// One island of a presentation, read after its last step in a frame: the
-/// presentation it belongs to, whether that presentation's fields may hold
-/// the focus, the `input` it is, where its box sits and the clips over it,
-/// its field's look, and the field's text and its placeholder's.
+/// One platform island of a presentation, read after its last step in a frame:
+/// the presentation it belongs to, whether that presentation's fields may hold
+/// the focus, the control it is, where its box sits and the clips over it,
+/// its text-field look/text (for `.input`), or its live control state (for
+/// `.button`, `.toggle`, `.slider`, `.select`).
 package struct PrimerMachineIslandRead: Equatable, Sendable {
+    /// Empty text-field look placeholder used for non-input platform controls.
+    package static let emptyLook = NuxieNativeTextFieldLook(
+        renderRevision: 0, fontAsset: UInt32.max, fontFromHost: false, fontSize: 0,
+        hasWeight: false, weight: 0, letterSpacing: 0, color: 0, hasPlaceholder: false,
+        placeholderColor: 0, align: 0, obscured: false, maxCharacters: 0, disabled: false,
+        valueLength: 0, placeholderLength: 0
+    )
+
     /// The presentation the island belongs to: the native page's bottom
-    /// entry, or a row drawn inside the page. Its field's edits go to it
+    /// entry, or a row drawn inside the page. Its control events go to it
     /// ([`PrimerMachineEdge.control`]).
     package let shown: PrimerMachineShown
     /// Whether the fields of `shown` may hold the focus after this frame
@@ -135,14 +148,65 @@ package struct PrimerMachineIslandRead: Equatable, Sendable {
     package let look: NuxieNativeTextFieldLook
     package let text: String
     package let placeholder: String?
+    /// Live evaluated state for `.button`, `.toggle`, `.slider`, and `.select`
+    /// platform controls; `nil` for `.input`.
+    package let state: PrimerMachineIslandState?
 
     package init(shown: PrimerMachineShown, focus: PrimerMachineFieldFocus, island: PrimerMachineIsland,
-                 frame: NuxieNativeIslandFrame, look: NuxieNativeTextFieldLook, text: String, placeholder: String?) {
+                 frame: NuxieNativeIslandFrame, look: NuxieNativeTextFieldLook, text: String, placeholder: String?,
+                 state: PrimerMachineIslandState? = nil) {
         self.shown = shown
         self.focus = focus
         self.island = island
         self.frame = frame
         self.look = look
+        self.text = text
+        self.placeholder = placeholder
+        self.state = state
+    }
+
+    package init(shown: PrimerMachineShown, focus: PrimerMachineFieldFocus, island: PrimerMachineIsland,
+                 frame: NuxieNativeIslandFrame, state: PrimerMachineIslandState) {
+        self.shown = shown
+        self.focus = focus
+        self.island = island
+        self.frame = frame
+        self.look = Self.emptyLook
+        self.text = ""
+        self.placeholder = state.placeholder
+        self.state = state
+    }
+}
+
+/// One custom engine-drawn `input` (`appearance="custom"`), read after the
+/// last step of a frame: its box/field/placeholder addresses, placement frame,
+/// text-field look, live UTF-16 editing state, and text.
+package struct PrimerMachineDrawnFieldRead: Equatable, Sendable {
+    package let shown: PrimerMachineShown
+    package let focus: PrimerMachineFieldFocus
+    package let field: PrimerMachineDrawnFieldDescriptor
+    package let frame: NuxieNativeIslandFrame
+    package let look: NuxieNativeTextFieldLook
+    package let state: NuxieNativeTextInputState
+    package let text: String
+    package let placeholder: String?
+
+    package init(
+        shown: PrimerMachineShown,
+        focus: PrimerMachineFieldFocus,
+        field: PrimerMachineDrawnFieldDescriptor,
+        frame: NuxieNativeIslandFrame,
+        look: NuxieNativeTextFieldLook,
+        state: NuxieNativeTextInputState,
+        text: String,
+        placeholder: String?
+    ) {
+        self.shown = shown
+        self.focus = focus
+        self.field = field
+        self.frame = frame
+        self.look = look
+        self.state = state
         self.text = text
         self.placeholder = placeholder
     }
@@ -435,6 +499,10 @@ package struct PrimerMachineFrame: Equatable, Sendable {
     /// clips over it, its look and its text. A password's text is here too,
     /// so nothing logs a frame's islands.
     package let islands: [PrimerMachineShown: [PrimerMachineIslandRead]]
+    /// Each native page's custom engine-drawn `input` fields, by its bottom
+    /// entry, read after its last step in this frame. Password text is never
+    /// logged.
+    package let drawnFields: [PrimerMachineShown: [PrimerMachineDrawnFieldRead]]
     /// Each native page's presentations that a row is drawn over, by the
     /// page's bottom entry, as the frame's islands were read: every
     /// presentation of the page beneath its top, and the top too while a
@@ -464,6 +532,7 @@ package struct PrimerMachineFrame: Equatable, Sendable {
     package init(reported: [String], keepGoing: Bool, scrolled: [PrimerMachineScrolled] = [],
                  settled: Set<PrimerMachineShown> = [],
                  islands: [PrimerMachineShown: [PrimerMachineIslandRead]] = [:],
+                 drawnFields: [PrimerMachineShown: [PrimerMachineDrawnFieldRead]] = [:],
                  covered: [PrimerMachineShown: Set<PrimerMachineShown>],
                  stepping: Set<PrimerMachineShown> = [],
                  takenPointers: [Int32] = [], touchesForwarded: Bool = false) {
@@ -472,6 +541,7 @@ package struct PrimerMachineFrame: Equatable, Sendable {
         self.scrolled = scrolled
         self.settled = settled
         self.islands = islands
+        self.drawnFields = drawnFields
         self.covered = covered
         self.stepping = stepping
         self.takenPointers = takenPointers
@@ -657,6 +727,8 @@ package actor PrimerMachineEdge {
     private let writers: NuxieNativeSceneWriterFunctions
     /// Delivers one tap press from a step result to `primer_machine_scene_press`.
     private let deliverPress: @Sendable (NuxieNativePress, PrimerMachineShown, Int64) throws -> [PrimerMachineRow]
+    /// Delivers one slider press from a step result to `primer_machine_scene_slide`.
+    private let deliverSlide: @Sendable (NuxieNativePress, PrimerMachineShown, Int64) throws -> [PrimerMachineRow]
 
     /// Where this edge asks its host for a frame ([`waitsForFrame`]).
     package nonisolated let frameAsks = PrimerMachineFrameAsks()
@@ -703,6 +775,8 @@ package actor PrimerMachineEdge {
         /// `nil` when the records declare no video assets or the page is held
         /// for its required files.
         var videoPlayback: PrimerMachineVideoPlayback?
+        /// Last host-measured natural size sent per island box, for deduplication.
+        var naturalSizes: [NuxieNativeSceneObject: CGSize] = [:]
     }
 
     /// The native pages the edge holds, bottom first: after every
@@ -966,6 +1040,7 @@ package actor PrimerMachineEdge {
             writers: writers,
             videoDecoderPool: videoDecoderPool,
             deliverPress: { try session.scenePress($0, on: $1, now: $2) },
+            deliverSlide: { try session.sceneSlide($0, on: $1, now: $2) },
             onReport: onReport
         )
     }
@@ -980,6 +1055,7 @@ package actor PrimerMachineEdge {
         writers: NuxieNativeSceneWriterFunctions = .engine,
         videoDecoderPool: ExperienceVideoDecoderPool? = nil,
         deliverPress: @escaping @Sendable (NuxieNativePress, PrimerMachineShown, Int64) throws -> [PrimerMachineRow],
+        deliverSlide: (@Sendable (NuxieNativePress, PrimerMachineShown, Int64) throws -> [PrimerMachineRow])? = nil,
         onReport: @escaping @Sendable (PrimerMachineEdgeReport) -> Void
     ) {
         self.session = session
@@ -991,6 +1067,7 @@ package actor PrimerMachineEdge {
         self.writers = writers
         self.videoDecoderPool = videoDecoderPool
         self.deliverPress = deliverPress
+        self.deliverSlide = deliverSlide ?? { try session.sceneSlide($0, on: $1, now: $2) }
         self.owner = onReport
     }
 
@@ -1235,6 +1312,8 @@ package actor PrimerMachineEdge {
         pointers: [NuxieNativePointerEvent] = [],
         semanticTaps: [PrimerMachineSemanticTap] = [],
         scrolls: [PrimerMachineScrollRequest] = [],
+        focusInputs: [NuxieNativeFocusInput] = [],
+        textEdits: [NuxieNativeTextEdit] = [],
         on touched: PrimerMachineShown? = nil,
         elapsedSeconds: Float,
         now: Int64
@@ -1248,7 +1327,13 @@ package actor PrimerMachineEdge {
             let stopped = Stepped(reported: [], keepGoing: false,
                                   scrolled: scrolls.map { PrimerMachineScrolled($0, .refused) }, covered: [:])
             let stepped = await deliver(turn, stopped: stopped) { delivery in
-                var forwarded = Input(pointers: pointers, semanticTaps: semanticTaps, scrolls: scrolls)
+                var forwarded = Input(
+                    pointers: pointers,
+                    semanticTaps: semanticTaps,
+                    scrolls: scrolls,
+                    focusInputs: focusInputs,
+                    textEdits: textEdits
+                )
                 var dropped: [PrimerMachineScrolled] = []
                 if !forwarded.isEmpty, touched == nil || !holds(touched) {
                     log.append(.droppedTouches(touched))
@@ -1276,10 +1361,54 @@ package actor PrimerMachineEdge {
             let stepping = Set(screens.filter { $0.step != nil }.map(\.presented.shown))
             return PrimerMachineFrame(reported: stepped.reported, keepGoing: stepped.keepGoing,
                                      scrolled: stepped.scrolled, settled: stepped.settled,
-                                     islands: stepped.islands, covered: stepped.covered,
+                                     islands: stepped.islands, drawnFields: stepped.drawnFields,
+                                     covered: stepped.covered,
                                      stepping: closedScreen ? [] : stepping,
                                      takenPointers: stepped.takenPointers,
                                      touchesForwarded: stepped.touchesForwarded)
+        }
+    }
+
+    /// Report a host-measured intrinsic natural size (in points) for a platform
+    /// control island on `page`, triggering a `dt = 0` settle step and asking
+    /// for a redraw frame when the size changed.
+    @discardableResult
+    package func setIslandNaturalSize(
+        _ object: NuxieNativeSceneObject,
+        size: CGSize?,
+        on page: PrimerMachineShown,
+        now: Int64
+    ) async -> Bool {
+        await inTurn { turn in
+            await deliver(turn, stopped: false) { delivery in
+                guard let index = screens.firstIndex(where: { $0.presented.shown == page }),
+                      let player = screens[index].player else {
+                    return false
+                }
+                if screens[index].naturalSizes[object] == size {
+                    return false
+                }
+                do {
+                    try await player.setIslandNaturalSize(object, size: size)
+                } catch {
+                    fail(PrimerMachineEdgeFault(code: "engine.island",
+                        detail: "set island natural size on \(page.instance): \(error)"), &delivery)
+                    return false
+                }
+                screens[index].naturalSizes[object] = size
+                screens[index].undrawn = true
+                var scrolled: [PrimerMachineScrolled] = []
+                do {
+                    try session.setNow(now)
+                } catch {
+                    await refused(error, doing: "the moment \(now)", now: now, &delivery)
+                    return false
+                }
+                _ = await stepPlayer(player, of: page, Input(), elapsedSeconds: 0, now: now,
+                                     scrolled: &scrolled, &delivery)
+                frameAsks.ask()
+                return fault == nil
+            }
         }
     }
 
@@ -1572,6 +1701,10 @@ package actor PrimerMachineEdge {
                 switch edit {
                 case .change: event = .change
                 case .submit: event = .submit
+                case .press: event = .press
+                case .toggle: event = .toggle
+                case .slide: event = .slide
+                case .select: event = .select
                 }
                 let rows: [PrimerMachineRow]
                 do {
@@ -2006,8 +2139,13 @@ package actor PrimerMachineEdge {
         var pointers: [NuxieNativePointerEvent] = []
         var semanticTaps: [PrimerMachineSemanticTap] = []
         var scrolls: [PrimerMachineScrollRequest] = []
+        var focusInputs: [NuxieNativeFocusInput] = []
+        var textEdits: [NuxieNativeTextEdit] = []
 
-        var isEmpty: Bool { pointers.isEmpty && semanticTaps.isEmpty && scrolls.isEmpty }
+        var isEmpty: Bool {
+            pointers.isEmpty && semanticTaps.isEmpty && scrolls.isEmpty
+                && focusInputs.isEmpty && textEdits.isEmpty
+        }
     }
 
     /// What a frame's steps did: the events reported, whether the engine
@@ -2020,6 +2158,7 @@ package actor PrimerMachineEdge {
         var scrolled: [PrimerMachineScrolled] = []
         var settled: Set<PrimerMachineShown> = []
         var islands: [PrimerMachineShown: [PrimerMachineIslandRead]] = [:]
+        var drawnFields: [PrimerMachineShown: [PrimerMachineDrawnFieldRead]] = [:]
         var covered: [PrimerMachineShown: Set<PrimerMachineShown>]
         var takenPointers: [Int32] = []
         var touchesForwarded = false
@@ -2113,7 +2252,7 @@ package actor PrimerMachineEdge {
             guard let step = await stepPlayer(player, of: shown, forwarded, elapsedSeconds: elapsedSeconds,
                                               now: now, scrolled: &scrolled, &delivery) else { continue }
             reported += step.events.map(\.name)
-            reported += step.presses.compactMap { $0.kind == .tap ? "tap" : nil }
+            reported += step.presses.compactMap { Self.reportedPressName($0.kind) }
             keepGoing = keepGoing || step.keepGoing
             settled[shown] = step.settled
             if shown == touched {
@@ -2142,7 +2281,7 @@ package actor PrimerMachineEdge {
                 guard let step = await stepPlayer(player, of: shown, Input(), elapsedSeconds: 0, now: now,
                                                   scrolled: &scrolled, &delivery) else { continue }
                 reported += step.events.map(\.name)
-                reported += step.presses.compactMap { $0.kind == .tap ? "tap" : nil }
+                reported += step.presses.compactMap { Self.reportedPressName($0.kind) }
                 keepGoing = keepGoing || step.keepGoing
                 settled[shown] = step.settled
                 if shown == touched {
@@ -2161,26 +2300,34 @@ package actor PrimerMachineEdge {
         }
         guard fault == nil else { return Stepped(reported: [], keepGoing: false, scrolled: scrolled, covered: [:]) }
         var islands: [PrimerMachineShown: [PrimerMachineIslandRead]] = [:]
+        var drawnFields: [PrimerMachineShown: [PrimerMachineDrawnFieldRead]] = [:]
         var covered: [PrimerMachineShown: Set<PrimerMachineShown>] = [:]
         for (shown, player) in players where settled[shown] != nil {
-            // The page's islands are its top presentation's: the session
-            // answers none for every other presentation the page shows, so
-            // each is asked, bottom first, and each read names its own.
+            // The page's islands and drawn fields are its top presentation's:
+            // the session answers none for every other presentation the page
+            // shows, so each is asked, bottom first, and each read names its own.
             var read: [PrimerMachineIslandRead] = []
+            var drawnRead: [PrimerMachineDrawnFieldRead] = []
             for member in drawn(in: shown) {
                 guard let own = await readIslands(of: member, in: shown, on: player, now: now, &delivery) else {
                     return Stepped(reported: [], keepGoing: false, scrolled: scrolled, covered: [:])
                 }
                 read += own
+                guard let ownDrawn = await readDrawnFields(of: member, in: shown, on: player, now: now, &delivery) else {
+                    return Stepped(reported: [], keepGoing: false, scrolled: scrolled, covered: [:])
+                }
+                drawnRead += ownDrawn
             }
             if !read.isEmpty { islands[shown] = read }
+            if !drawnRead.isEmpty { drawnFields[shown] = drawnRead }
             guard let over = await coveredPresentations(in: shown, now: now, &delivery) else {
                 return Stepped(reported: [], keepGoing: false, scrolled: scrolled, covered: [:])
             }
             if !over.isEmpty { covered[shown] = over }
         }
         return Stepped(reported: reported, keepGoing: keepGoing, scrolled: scrolled,
-                       settled: Set(settled.filter(\.value).keys), islands: islands, covered: covered,
+                       settled: Set(settled.filter(\.value).keys), islands: islands,
+                       drawnFields: drawnFields, covered: covered,
                        takenPointers: taken, touchesForwarded: reached)
     }
 
@@ -2237,9 +2384,16 @@ package actor PrimerMachineEdge {
             guard showing().contains(where: { $0.shown == shown }) else { return [] }
         }
         let held: [PrimerMachineIsland]
+        var statesByIndex: [Int: PrimerMachineIslandState] = [:]
         do {
             let count = try session.islandCount(for: shown)
-            held = try (0..<count).map { try session.island(at: $0, for: shown) }
+            held = try (0..<count).map { index in
+                let island = try session.island(at: index, for: shown)
+                if island.controlKind != .input {
+                    statesByIndex[index] = try session.islandState(at: index, for: shown)
+                }
+                return island
+            }
         } catch PrimerMachineError.unknownInstance where shown != page {
             return []
         } catch {
@@ -2249,27 +2403,98 @@ package actor PrimerMachineEdge {
         guard !held.isEmpty else { return [] }
         do {
             let frames = try await player.islandFrames(held.map(\.box))
-            let looks = try await player.textFields(held.map {
-                NuxieNativeTextFieldObjects(field: $0.field, placeholder: $0.placeholder)
-            })
+            let inputIndices = held.indices.filter { held[$0].controlKind == .input }
+            let inputLooks = inputIndices.isEmpty
+                ? []
+                : try await player.textFields(inputIndices.map { idx in
+                    NuxieNativeTextFieldObjects(field: held[idx].field, placeholder: held[idx].placeholder)
+                })
+            var lookByIndex: [Int: NuxieNativeTextFieldLook] = [:]
+            for (offset, idx) in inputIndices.enumerated() {
+                lookByIndex[idx] = inputLooks[offset]
+            }
             let fieldFocus = focus(in: page)
             var read: [PrimerMachineIslandRead] = []
             for (index, island) in held.enumerated() {
-                let text = try await player.sceneText(island.field)
-                let placeholder: String?
-                if let object = island.placeholder {
-                    placeholder = try await player.sceneText(object)
-                } else {
-                    placeholder = nil
+                if island.controlKind == .input, let look = lookByIndex[index] {
+                    let text = try await player.sceneText(island.field)
+                    let placeholder: String?
+                    if let object = island.placeholder {
+                        placeholder = try await player.sceneText(object)
+                    } else {
+                        placeholder = nil
+                    }
+                    read.append(PrimerMachineIslandRead(shown: shown, focus: fieldFocus, island: island,
+                                                       frame: frames[index], look: look, text: text,
+                                                       placeholder: placeholder))
+                } else if let state = statesByIndex[index] {
+                    read.append(PrimerMachineIslandRead(shown: shown, focus: fieldFocus, island: island,
+                                                       frame: frames[index], state: state))
                 }
-                read.append(PrimerMachineIslandRead(shown: shown, focus: fieldFocus, island: island,
-                                                   frame: frames[index], look: looks[index], text: text,
-                                                   placeholder: placeholder))
             }
             return read
         } catch {
             fail(PrimerMachineEdgeFault(code: "engine.island",
                 detail: "read the islands of \(shown.instance): \(error)"), &delivery)
+            return nil
+        }
+    }
+
+    /// Custom engine-drawn `input` fields (`appearance="custom"`) of `shown`,
+    /// read after the last step of `page`'s player in this frame.
+    private func readDrawnFields(
+        of shown: PrimerMachineShown,
+        in page: PrimerMachineShown,
+        on player: NuxieNativeRuntime,
+        now: Int64,
+        _ delivery: inout Delivery
+    ) async -> [PrimerMachineDrawnFieldRead]? {
+        if shown == page {
+            guard showing().contains(where: { $0.shown == shown }) else { return [] }
+        }
+        let held: [PrimerMachineDrawnFieldDescriptor]
+        do {
+            let count = try session.drawnFieldCount(for: shown)
+            held = try (0..<count).map { try session.drawnField(at: $0, for: shown) }
+        } catch PrimerMachineError.unknownInstance where shown != page {
+            return []
+        } catch {
+            await refused(error, doing: "the drawn fields of \(shown.instance)", now: now, &delivery)
+            return nil
+        }
+        guard !held.isEmpty else { return [] }
+        do {
+            let frames = try await player.islandFrames(held.map(\.box))
+            let looks = try await player.textFields(held.map {
+                NuxieNativeTextFieldObjects(field: $0.field, placeholder: $0.placeholder)
+            })
+            let fieldFocus = focus(in: page)
+            var read: [PrimerMachineDrawnFieldRead] = []
+            read.reserveCapacity(held.count)
+            for (index, field) in held.enumerated() {
+                let state = try await player.textInputState(for: field.field)
+                let text = try await player.sceneText(field.field)
+                let placeholder: String?
+                if let object = field.placeholder {
+                    placeholder = try await player.sceneText(object)
+                } else {
+                    placeholder = nil
+                }
+                read.append(PrimerMachineDrawnFieldRead(
+                    shown: shown,
+                    focus: fieldFocus,
+                    field: field,
+                    frame: frames[index],
+                    look: looks[index],
+                    state: state,
+                    text: text,
+                    placeholder: placeholder
+                ))
+            }
+            return read
+        } catch {
+            fail(PrimerMachineEdgeFault(code: "engine.island",
+                detail: "read the drawn fields of \(shown.instance): \(error)"), &delivery)
             return nil
         }
     }
@@ -2325,7 +2550,12 @@ package actor PrimerMachineEdge {
         }
         let step: NuxieNativePlayerStepResult
         do {
-            step = try await player.step(pointers: input.pointers, elapsedSeconds: elapsedSeconds)
+            step = try await player.step(
+                pointers: input.pointers,
+                focusInputs: input.focusInputs,
+                textEdits: input.textEdits,
+                elapsedSeconds: elapsedSeconds
+            )
         } catch {
             let failed = PrimerMachineEdgeFault(code: "engine.step", detail: "\(error)")
             if let rows = try? session.rows(), case .end(.fault, _)? = rows.last {
@@ -2368,9 +2598,18 @@ package actor PrimerMachineEdge {
         return step
     }
 
-    /// Forward each tap press from a step result to `primer_machine_scene_press`,
-    /// handling each call's effect rows before the next. Field change and
-    /// submit kinds are left for the field islands. A press on a page that has
+    private static func reportedPressName(_ kind: NuxieNativePressKind) -> String? {
+        switch kind {
+        case .tap: return "tap"
+        case .slide: return "slide"
+        case .change, .submit: return nil
+        }
+    }
+
+    /// Forward each tap press (`primer_machine_scene_press`) and slider drag
+    /// press (`primer_machine_scene_slide`) from a step result, handling each
+    /// call's effect rows before the next. Field change and submit kinds are
+    /// left for the field islands / driver path. A press on a page that has
     /// ended (`unknownInstance`) is passed over with no fault.
     private func forwardPresses(
         _ presses: [NuxieNativePress],
@@ -2378,15 +2617,23 @@ package actor PrimerMachineEdge {
         now: Int64,
         _ delivery: inout Delivery
     ) async -> Bool {
-        for press in presses where press.kind == .tap {
+        for press in presses where press.kind == .tap || press.kind == .slide {
             guard fault == nil else { return false }
             let rows: [PrimerMachineRow]
             do {
-                rows = try deliverPress(press, shown, now)
+                switch press.kind {
+                case .tap:
+                    rows = try deliverPress(press, shown, now)
+                case .slide:
+                    rows = try deliverSlide(press, shown, now)
+                case .change, .submit:
+                    continue
+                }
             } catch PrimerMachineError.unknownInstance {
                 return true
             } catch {
-                await refused(error, doing: "a press on \(shown.instance)", now: now, &delivery)
+                let kindName = press.kind == .slide ? "slide" : "press"
+                await refused(error, doing: "a \(kindName) on \(shown.instance)", now: now, &delivery)
                 return false
             }
             await apply(rows, now: now, &delivery)

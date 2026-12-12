@@ -1,0 +1,952 @@
+#if os(iOS) && !targetEnvironment(macCatalyst)
+import CoreGraphics
+import NuxieRuntime
+import UIKit
+
+/// UTF-16 code-unit position inside a [`PrimerMachineDrawnField`].
+@MainActor
+package final class PrimerMachineTextPosition: UITextPosition {
+    package let offset: Int
+
+    package init(offset: Int) {
+        self.offset = offset
+        super.init()
+    }
+}
+
+/// UTF-16 code-unit range inside a [`PrimerMachineDrawnField`].
+@MainActor
+package final class PrimerMachineTextRange: UITextRange {
+    package let range: NSRange
+
+    package init(range: NSRange) {
+        self.range = range
+        super.init()
+    }
+
+    override package var start: UITextPosition {
+        PrimerMachineTextPosition(offset: range.location)
+    }
+
+    override package var end: UITextPosition {
+        PrimerMachineTextPosition(offset: range.location + range.length)
+    }
+
+    override package var isEmpty: Bool {
+        range.length == 0
+    }
+}
+
+/// One selection highlight rectangle inside a [`PrimerMachineDrawnField`].
+@MainActor
+package final class PrimerMachineTextSelectionRect: UITextSelectionRect {
+    private let _rect: CGRect
+    private let _writingDirection: NSWritingDirection
+    private let _containsStart: Bool
+    private let _containsEnd: Bool
+
+    package init(
+        rect: CGRect,
+        writingDirection: NSWritingDirection,
+        containsStart: Bool,
+        containsEnd: Bool
+    ) {
+        self._rect = rect
+        self._writingDirection = writingDirection
+        self._containsStart = containsStart
+        self._containsEnd = containsEnd
+        super.init()
+    }
+
+    override package var rect: CGRect { _rect }
+    override package var writingDirection: NSWritingDirection { _writingDirection }
+    override package var containsStart: Bool { _containsStart }
+    override package var containsEnd: Bool { _containsEnd }
+    override package var isVertical: Bool { false }
+}
+
+/// Synchronous world-space geometry queries backing `UITextInput` on a
+/// [`PrimerMachineDrawnField`].
+@MainActor
+package struct PrimerMachineDrawnFieldGeometryProvider {
+    package let caretRect: @MainActor (UInt32) -> NuxieNativeTextInputRect?
+    package let selectionRects: @MainActor (UInt32, UInt32) -> [NuxieNativeTextInputRect]
+    package let offsetAt: @MainActor (CGPoint) -> UInt32?
+
+    package init(
+        caretRect: @escaping @MainActor (UInt32) -> NuxieNativeTextInputRect?,
+        selectionRects: @escaping @MainActor (UInt32, UInt32) -> [NuxieNativeTextInputRect],
+        offsetAt: @escaping @MainActor (CGPoint) -> UInt32?
+    ) {
+        self.caretRect = caretRect
+        self.selectionRects = selectionRects
+        self.offsetAt = offsetAt
+    }
+}
+
+/// Transparent `UITextInput` proxy over an engine-drawn `input`
+/// (`appearance="custom"`).
+///
+/// The engine draws all text, caret, selection, placeholder, and marked-text
+/// underline. This view supplies the native iOS keyboard, IME composition,
+/// `UITextInteraction` loupe/selection handles/edit menu, VoiceOver semantics,
+/// and keyboard/sheet avoidance, forwarding every edit as targeted UTF-16
+/// [`NuxieNativeTextEdit`] operations into the page's step.
+@MainActor
+package final class PrimerMachineDrawnField: UIView, UITextInput, UITextInteractionDelegate,
+                                             PrimerMachineEditableFieldView {
+    /// GLFW key code for Return/Enter (`GLFW_KEY_ENTER`).
+    package static let enterKeyCode: UInt16 = 257
+
+    /// The drawn field addresses read from the latest frame.
+    package private(set) var field: PrimerMachineDrawnFieldDescriptor
+    package var box: NuxieNativeSceneObject { field.box }
+    package var requiresFirstResponderForHitTest: Bool { true }
+    package var isEnabledForFocus: Bool { !isDisabled }
+    package var isObscuredField: Bool { isObscured }
+
+    /// Told when the person begins (`true`) or ends (`false`) editing.
+    package var onEditing: (@MainActor (Bool) -> Void)?
+
+    /// Queues a targeted UTF-16 text edit for the page's next step.
+    private let onTextEdit: @MainActor (NuxieNativeTextEdit) -> Void
+    /// Queues a focus/key input (such as Return) for the page's next step.
+    private let onFocusInput: @MainActor (NuxieNativeFocusInput) -> Void
+    /// Live runtime geometry queries in world-space coordinates.
+    package var geometryProvider: PrimerMachineDrawnFieldGeometryProvider?
+
+    /// Mirror buffer of the field's UTF-16 text.
+    package private(set) var bufferText: String = ""
+    /// Current selection range in UTF-16 code units.
+    package private(set) var selectionRange: NSRange = NSRange(location: 0, length: 0)
+    /// Current marked/composing text range in UTF-16 code units, if any.
+    package private(set) var markedRangeValue: NSRange?
+    /// Number of queued text edits not yet carried through a settled frame.
+    package private(set) var pendingEdits: Int = 0
+    /// Focus policy read from the latest frame.
+    package private(set) var presentationFocus: PrimerMachineFieldFocus = .open
+
+    /// Padding and border insets inside the placed box.
+    package var contentInset: UIEdgeInsets = .zero
+
+    // MARK: UITextInputTraits
+
+    package var keyboardType: UIKeyboardType = .default
+    package var autocapitalizationType: UITextAutocapitalizationType = .sentences
+    package var autocorrectionType: UITextAutocorrectionType = .default
+    package var spellCheckingType: UITextSpellCheckingType = .default
+    package var textContentType: UITextContentType?
+    package var returnKeyType: UIReturnKeyType = .done
+    package var isSecureTextEntry: Bool = false
+
+    private var customInputAccessoryView: UIView?
+    override package var inputAccessoryView: UIView? {
+        get { customInputAccessoryView }
+        set { customInputAccessoryView = newValue }
+    }
+
+    // MARK: UITextInput state
+
+    package weak var inputDelegate: (any UITextInputDelegate)?
+    package var markedTextStyle: [NSAttributedString.Key: Any]?
+    private lazy var stringTokenizer = UITextInputStringTokenizer(textInput: self)
+    package var tokenizer: any UITextInputTokenizer { stringTokenizer }
+
+    private var compositionBaseLength: Int = 0
+    private var maxCharacters: UInt32 = 0
+    private var isObscured: Bool = false
+    private var isDisabled: Bool = false
+    private var appliedKind: PrimerMachineFieldKind?
+    private var appliedPlaceholder: String?
+    private var latestFrame: NuxieNativeIslandFrame?
+    private var latestLook: NuxieNativeTextFieldLook?
+    private var textInteraction: UITextInteraction?
+
+    private var readerNode: NuxieNativeSemanticNode?
+    private var readerFocused: ExperienceSemanticAccessibilityElement.Focused?
+    private var readerScrolled: ExperienceSemanticAccessibilityElement.Scroll?
+
+    package init(
+        field: PrimerMachineDrawnFieldDescriptor,
+        geometryProvider: PrimerMachineDrawnFieldGeometryProvider? = nil,
+        onTextEdit: @escaping @MainActor (NuxieNativeTextEdit) -> Void,
+        onFocusInput: @escaping @MainActor (NuxieNativeFocusInput) -> Void
+    ) {
+        self.field = field
+        self.geometryProvider = geometryProvider
+        self.onTextEdit = onTextEdit
+        self.onFocusInput = onFocusInput
+        super.init(frame: .zero)
+        backgroundColor = .clear
+        isOpaque = false
+        isAccessibilityElement = true
+        let interaction = UITextInteraction(for: .editable)
+        interaction.textInput = self
+        interaction.delegate = self
+        addInteraction(interaction)
+        textInteraction = interaction
+        applyKeyboard(for: field.kind)
+        updateAccessibilityProperties()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    package func follow(_ field: PrimerMachineDrawnFieldDescriptor) {
+        if self.field != field { self.field = field }
+    }
+
+    package func applyContentInset(_ insets: UIEdgeInsets) {
+        contentInset = insets
+    }
+
+    package func takeFocusPolicy(_ focus: PrimerMachineFieldFocus) {
+        presentationFocus = focus
+    }
+
+    /// Apply look, placeholder, placement frame, and kind from the latest frame.
+    package func apply(
+        look: NuxieNativeTextFieldLook,
+        placeholder: String?,
+        kind: PrimerMachineFieldKind,
+        frame: NuxieNativeIslandFrame
+    ) {
+        latestLook = look
+        latestFrame = frame
+        maxCharacters = look.maxCharacters
+        isObscured = look.obscured
+        isSecureTextEntry = look.obscured
+        isDisabled = look.disabled
+        appliedPlaceholder = placeholder
+        tintColor = PrimerMachineIslandField.color(look.color)
+        if appliedKind != kind {
+            applyKeyboard(for: kind)
+        }
+        if isDisabled, isFirstResponder {
+            resignFirstResponder()
+        }
+        updateAccessibilityProperties()
+    }
+
+    /// Record that `count` previously enqueued text edits have been stepped by a frame.
+    package func completePendingEdits(_ count: Int) {
+        guard count > 0 else { return }
+        pendingEdits = max(0, pendingEdits - count)
+    }
+
+    /// Reconcile local mirror buffer with the engine's authoritative state after a step.
+    /// Notifies `inputDelegate` on outside machine writes without queuing feedback edits.
+    package func reconcile(text: String, state: NuxieNativeTextInputState) {
+        guard pendingEdits == 0 else { return }
+        // Do not clobber active local IME composition while the engine also holds marked text.
+        if markedRangeValue != nil, state.markedRange != nil {
+            return
+        }
+        let targetNS = text as NSString
+        let targetLength = targetNS.length
+        let clampedStart = min(Int(state.selectionStart), targetLength)
+        let clampedEnd = min(max(clampedStart, Int(state.selectionEnd)), targetLength)
+        let nextSelection = NSRange(location: clampedStart, length: clampedEnd - clampedStart)
+        let nextMarked: NSRange? = state.markedRange.map { range in
+            let start = min(Int(range.lowerBound), targetLength)
+            let end = min(max(start, Int(range.upperBound)), targetLength)
+            return NSRange(location: start, length: end - start)
+        }
+
+        let textChanged = !Self.sameUTF16(bufferText, text) || markedRangeValue != nextMarked
+        let selectionChanged = selectionRange != nextSelection
+        guard textChanged || selectionChanged else { return }
+
+        if textChanged { inputDelegate?.textWillChange(self) }
+        if selectionChanged { inputDelegate?.selectionWillChange(self) }
+
+        bufferText = text
+        selectionRange = nextSelection
+        markedRangeValue = nextMarked
+        if nextMarked == nil {
+            compositionBaseLength = targetLength
+        }
+
+        if selectionChanged { inputDelegate?.selectionDidChange(self) }
+        if textChanged { inputDelegate?.textDidChange(self) }
+        updateAccessibilityProperties()
+    }
+
+    // MARK: Focus & Gestures
+
+    override package var canBecomeFirstResponder: Bool {
+        presentationFocus == .open && !isDisabled
+    }
+
+    @discardableResult
+    override package func becomeFirstResponder() -> Bool {
+        let wasFirst = isFirstResponder
+        guard super.becomeFirstResponder() else { return false }
+        if !wasFirst {
+            emitTextEdit(.focus(field.field))
+            onEditing?(true)
+        }
+        return true
+    }
+
+    @discardableResult
+    override package func resignFirstResponder() -> Bool {
+        let wasFirst = isFirstResponder
+        if wasFirst, markedRangeValue != nil {
+            unmarkText()
+        }
+        let resigned = super.resignFirstResponder()
+        if wasFirst && resigned {
+            emitTextEdit(.blur(field.field))
+            onEditing?(false)
+        }
+        return resigned
+    }
+
+    /// Suppress ancestor scroll/sheet pan gestures while focused so selection
+    /// handles and loupe drags do not pan the page or dismiss a sheet.
+    override package func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer is UIPanGestureRecognizer, !(gestureRecognizer is UIScreenEdgePanGestureRecognizer),
+           let view = gestureRecognizer.view, !view.isDescendant(of: self) {
+            return false
+        }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+
+    package func interactionShouldBegin(_ interaction: UITextInteraction, at point: CGPoint) -> Bool {
+        isFirstResponder && !isDisabled
+    }
+
+    package func focus(at point: CGPoint, selectWord: Bool = false) {
+        guard becomeFirstResponder() else { return }
+        if selectWord, let word = wordRange(at: point) {
+            selectedTextRange = word
+        } else if let position = closestPosition(to: point) {
+            selectedTextRange = textRange(from: position, to: position)
+        }
+    }
+
+    @discardableResult
+    package func selectWord(at point: CGPoint) -> Bool {
+        guard isFirstResponder else { return false }
+        if let word = wordRange(at: point) {
+            selectedTextRange = word
+            return true
+        }
+        if let position = closestPosition(to: point) {
+            selectedTextRange = textRange(from: position, to: position)
+        }
+        return false
+    }
+
+    package func wordRange(at point: CGPoint) -> UITextRange? {
+        guard !isObscured else { return nil }
+        guard let closest = closestPosition(to: point) else { return nil }
+        let word = tokenizer.rangeEnclosingPosition(closest, with: .word, inDirection: .storage(.forward))
+            ?? tokenizer.rangeEnclosingPosition(closest, with: .word, inDirection: .storage(.backward))
+        guard let word, !word.isEmpty else { return nil }
+        return word
+    }
+
+    // MARK: Keyboard
+
+    private func applyKeyboard(for kind: PrimerMachineFieldKind) {
+        appliedKind = kind
+        let config = PrimerMachineIslandField.keyboardConfig(for: kind)
+        keyboardType = config.keyboardType
+        autocapitalizationType = config.autocapitalizationType
+        autocorrectionType = config.autocorrectionType
+        spellCheckingType = config.autocorrectionType == .no ? .no : .default
+        textContentType = config.textContentType
+        returnKeyType = config.returnKeyType
+        customInputAccessoryView = config.needsDoneBar ? makeDoneBar() : nil
+        if isFirstResponder { reloadInputViews() }
+    }
+
+    private func makeDoneBar() -> UIToolbar {
+        let bar = UIToolbar(frame: CGRect(x: 0, y: 0, width: 320, height: 44))
+        let done = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in
+            self?.returned()
+        })
+        done.style = .done
+        bar.items = [UIBarButtonItem(systemItem: .flexibleSpace), done]
+        bar.sizeToFit()
+        return bar
+    }
+
+    package func returned() {
+        if markedRangeValue != nil {
+            unmarkText()
+            return
+        }
+        onFocusInput(.key(code: Self.enterKeyCode, modifiers: 0, pressed: true, repeated: false))
+        onFocusInput(.key(code: Self.enterKeyCode, modifiers: 0, pressed: false, repeated: false))
+        resignFirstResponder()
+    }
+
+    // MARK: UIKeyInput
+
+    package var hasText: Bool {
+        !bufferText.isEmpty
+    }
+
+    package func insertText(_ text: String) {
+        guard !isDisabled else { return }
+        if text == "\n" || text == "\r" || text == "\r\n" {
+            returned()
+            return
+        }
+        let singleLine = Self.stripLineBreaks(text)
+        let targetRange: NSRange
+        if let marked = markedRangeValue {
+            markedRangeValue = nil
+            targetRange = marked
+            emitTextEdit(.cancel(field.field))
+        } else {
+            targetRange = clampedRange(selectionRange)
+        }
+        applyReplacement(in: targetRange, with: singleLine)
+    }
+
+    package func deleteBackward() {
+        guard !isDisabled else { return }
+        if let marked = markedRangeValue, marked.length > 0 {
+            let ns = bufferText as NSString
+            let deleteAt = max(marked.location, min(selectionRange.location, marked.location + marked.length))
+            if deleteAt > marked.location {
+                let seqRange = ns.rangeOfComposedCharacterSequence(at: deleteAt - 1)
+                let clippedStart = max(marked.location, seqRange.location)
+                let clippedLength = max(0, deleteAt - clippedStart)
+                let updated = ns.replacingCharacters(
+                    in: NSRange(location: clippedStart, length: clippedLength),
+                    with: ""
+                )
+                let newMarkedLen = marked.length - clippedLength
+                if newMarkedLen == 0 {
+                    bufferText = updated
+                    markedRangeValue = nil
+                    selectionRange = NSRange(location: marked.location, length: 0)
+                    emitTextEdit(.cancel(field.field))
+                } else {
+                    let markedSlice = (updated as NSString).substring(
+                        with: NSRange(location: marked.location, length: newMarkedLen)
+                    )
+                    let relCaret = clippedStart - marked.location
+                    bufferText = updated
+                    markedRangeValue = NSRange(location: marked.location, length: newMarkedLen)
+                    selectionRange = NSRange(location: clippedStart, length: 0)
+                    emitTextEdit(.mark(
+                        field.field,
+                        text: markedSlice,
+                        selectionStart: UInt32(relCaret),
+                        selectionEnd: UInt32(relCaret)
+                    ))
+                }
+                updateAccessibilityProperties()
+                return
+            }
+        }
+
+        let current = clampedRange(selectionRange)
+        let deleteRange: NSRange
+        if current.length > 0 {
+            deleteRange = current
+        } else if current.location > 0 {
+            let ns = bufferText as NSString
+            deleteRange = ns.rangeOfComposedCharacterSequence(at: current.location - 1)
+        } else {
+            return
+        }
+        applyReplacement(in: deleteRange, with: "")
+    }
+
+    // MARK: UITextInput Editing
+
+    package func text(in range: UITextRange) -> String? {
+        guard let nsRange = nsRange(from: range) else { return nil }
+        return (bufferText as NSString).substring(with: nsRange)
+    }
+
+    package func replace(_ range: UITextRange, withText text: String) {
+        guard !isDisabled, let nsRange = nsRange(from: range) else { return }
+        let singleLine = Self.stripLineBreaks(text)
+        if markedRangeValue != nil {
+            markedRangeValue = nil
+            emitTextEdit(.cancel(field.field))
+        }
+        applyReplacement(in: nsRange, with: singleLine)
+    }
+
+    package var selectedTextRange: UITextRange? {
+        get {
+            PrimerMachineTextRange(range: clampedRange(selectionRange))
+        }
+        set {
+            guard let newValue, let next = nsRange(from: newValue) else { return }
+            guard next != selectionRange else { return }
+            selectionRange = next
+            emitTextEdit(.select(
+                field.field,
+                start: UInt32(next.location),
+                end: UInt32(next.location + next.length)
+            ))
+        }
+    }
+
+    package var markedTextRange: UITextRange? {
+        markedRangeValue.map { PrimerMachineTextRange(range: clampedRange($0)) }
+    }
+
+    package func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+        guard !isDisabled else { return }
+        let text = Self.stripLineBreaks(markedText ?? "")
+        let textLen = (text as NSString).length
+        let ns = bufferText as NSString
+
+        let markedLocation: Int
+        if let existing = markedRangeValue {
+            let clamped = clampedRange(existing)
+            bufferText = ns.replacingCharacters(in: clamped, with: text)
+            markedLocation = clamped.location
+        } else {
+            compositionBaseLength = ns.length
+            let clamped = clampedRange(selectionRange)
+            bufferText = ns.replacingCharacters(in: clamped, with: text)
+            markedLocation = clamped.location
+        }
+
+        let selStart = min(max(0, selectedRange.location), textLen)
+        let selEnd = min(max(selStart, selectedRange.location + max(0, selectedRange.length)), textLen)
+        markedRangeValue = textLen > 0 ? NSRange(location: markedLocation, length: textLen) : nil
+        selectionRange = NSRange(location: markedLocation + selStart, length: selEnd - selStart)
+
+        if textLen > 0 {
+            emitTextEdit(.mark(
+                field.field,
+                text: text,
+                selectionStart: UInt32(selStart),
+                selectionEnd: UInt32(selEnd)
+            ))
+        } else {
+            emitTextEdit(.cancel(field.field))
+        }
+        updateAccessibilityProperties()
+    }
+
+    package func unmarkText() {
+        guard let marked = markedRangeValue else { return }
+        let clamped = clampedRange(marked)
+        markedRangeValue = nil
+        emitTextEdit(.commit(field.field))
+        cutCommittedComposition(clamped)
+        compositionBaseLength = (bufferText as NSString).length
+        updateAccessibilityProperties()
+    }
+
+    /// Cancel an active IME composition and remove its marked text.
+    package func cancelComposition() {
+        guard let marked = markedRangeValue else { return }
+        let clamped = clampedRange(marked)
+        markedRangeValue = nil
+        let ns = bufferText as NSString
+        bufferText = ns.replacingCharacters(in: clamped, with: "")
+        selectionRange = NSRange(location: clamped.location, length: 0)
+        emitTextEdit(.cancel(field.field))
+        updateAccessibilityProperties()
+    }
+
+    private func applyReplacement(in range: NSRange, with rawText: String) {
+        let clamped = clampedRange(range)
+        let ns = bufferText as NSString
+        let oldLen = ns.length
+        let kept: String
+        let limit = Int(maxCharacters)
+        if limit > 0, markedRangeValue == nil {
+            let nextLen = oldLen - clamped.length + (rawText as NSString).length
+            if nextLen > limit && nextLen > oldLen {
+                let room = max(0, limit - (oldLen - clamped.length))
+                kept = PrimerMachineIslandField.prefix(of: rawText, fitting: room)
+                if kept.isEmpty && clamped.length == 0 {
+                    return
+                }
+            } else {
+                kept = rawText
+            }
+        } else {
+            kept = rawText
+        }
+
+        bufferText = ns.replacingCharacters(in: clamped, with: kept)
+        let newCaret = clamped.location + (kept as NSString).length
+        selectionRange = NSRange(location: newCaret, length: 0)
+        compositionBaseLength = (bufferText as NSString).length
+
+        emitTextEdit(.replace(
+            field.field,
+            start: UInt32(clamped.location),
+            end: UInt32(clamped.location + clamped.length),
+            text: kept
+        ))
+        updateAccessibilityProperties()
+    }
+
+    private func cutCommittedComposition(_ committed: NSRange) {
+        let limit = Int(maxCharacters)
+        let ns = bufferText as NSString
+        let outside = ns.length - committed.length
+        guard limit > 0, ns.length > limit, ns.length > compositionBaseLength, outside >= 0 else { return }
+        let slice = ns.substring(with: committed)
+        let kept = PrimerMachineIslandField.prefix(of: slice, fitting: max(0, limit - outside))
+        let keptLen = (kept as NSString).length
+        guard keptLen < committed.length else { return }
+        let cutStart = committed.location + keptLen
+        let cutEnd = committed.location + committed.length
+        bufferText = ns.replacingCharacters(in: NSRange(location: cutStart, length: cutEnd - cutStart), with: "")
+        selectionRange = NSRange(location: cutStart, length: 0)
+        emitTextEdit(.replace(
+            field.field,
+            start: UInt32(cutStart),
+            end: UInt32(cutEnd),
+            text: ""
+        ))
+    }
+
+    // MARK: UITextInput Positions & Ranges
+
+    package var beginningOfDocument: UITextPosition {
+        PrimerMachineTextPosition(offset: 0)
+    }
+
+    package var endOfDocument: UITextPosition {
+        PrimerMachineTextPosition(offset: utf16Length)
+    }
+
+    package func textRange(from fromPosition: UITextPosition, to toPosition: UITextPosition) -> UITextRange? {
+        guard let from = (fromPosition as? PrimerMachineTextPosition)?.offset,
+              let to = (toPosition as? PrimerMachineTextPosition)?.offset else { return nil }
+        let low = min(max(0, min(from, to)), utf16Length)
+        let high = min(max(low, max(from, to)), utf16Length)
+        return PrimerMachineTextRange(range: NSRange(location: low, length: high - low))
+    }
+
+    package func position(from position: UITextPosition, offset: Int) -> UITextPosition? {
+        guard let base = (position as? PrimerMachineTextPosition)?.offset else { return nil }
+        let target = base + offset
+        guard target >= 0, target <= utf16Length else { return nil }
+        return PrimerMachineTextPosition(offset: target)
+    }
+
+    package func position(
+        from position: UITextPosition,
+        in direction: UITextLayoutDirection,
+        offset: Int
+    ) -> UITextPosition? {
+        switch direction {
+        case .right, .down:
+            return self.position(from: position, offset: offset)
+        case .left, .up:
+            return self.position(from: position, offset: -offset)
+        @unknown default:
+            return nil
+        }
+    }
+
+    package func compare(_ position: UITextPosition, to other: UITextPosition) -> ComparisonResult {
+        let a = (position as? PrimerMachineTextPosition)?.offset ?? 0
+        let b = (other as? PrimerMachineTextPosition)?.offset ?? 0
+        if a < b { return .orderedAscending }
+        if a > b { return .orderedDescending }
+        return .orderedSame
+    }
+
+    package func offset(from: UITextPosition, to toPosition: UITextPosition) -> Int {
+        let a = (from as? PrimerMachineTextPosition)?.offset ?? 0
+        let b = (toPosition as? PrimerMachineTextPosition)?.offset ?? 0
+        return b - a
+    }
+
+    package func position(
+        within range: UITextRange,
+        farthestIn direction: UITextLayoutDirection
+    ) -> UITextPosition? {
+        guard let nsRange = nsRange(from: range) else { return nil }
+        switch direction {
+        case .left, .up:
+            return PrimerMachineTextPosition(offset: nsRange.location)
+        case .right, .down:
+            return PrimerMachineTextPosition(offset: nsRange.location + nsRange.length)
+        @unknown default:
+            return PrimerMachineTextPosition(offset: nsRange.location)
+        }
+    }
+
+    package func characterRange(
+        byExtending position: UITextPosition,
+        in direction: UITextLayoutDirection
+    ) -> UITextRange? {
+        guard let offset = (position as? PrimerMachineTextPosition)?.offset else { return nil }
+        let clamped = min(max(0, offset), utf16Length)
+        switch direction {
+        case .left, .up:
+            return PrimerMachineTextRange(range: NSRange(location: 0, length: clamped))
+        case .right, .down:
+            return PrimerMachineTextRange(range: NSRange(location: clamped, length: utf16Length - clamped))
+        @unknown default:
+            return PrimerMachineTextRange(range: NSRange(location: clamped, length: 0))
+        }
+    }
+
+    package func baseWritingDirection(
+        for position: UITextPosition,
+        in direction: UITextStorageDirection
+    ) -> NSWritingDirection {
+        .natural
+    }
+
+    package func setBaseWritingDirection(_ writingDirection: NSWritingDirection, for range: UITextRange) {}
+
+    // MARK: UITextInput Geometry
+
+    package func caretRect(for position: UITextPosition) -> CGRect {
+        let offset = min(max(0, (position as? PrimerMachineTextPosition)?.offset ?? 0), utf16Length)
+        if let world = geometryProvider?.caretRect(UInt32(offset)) {
+            let local = world.rect.applying(worldToLocalTransform)
+            if local.width.isFinite, local.height.isFinite, local.origin.x.isFinite, local.origin.y.isFinite {
+                return CGRect(
+                    x: local.origin.x,
+                    y: local.origin.y,
+                    width: max(2, local.width),
+                    height: max(1, local.height)
+                )
+            }
+        }
+        let content = bounds.inset(by: contentInset)
+        let lineHeight = max(1, min(content.height, CGFloat(latestLook?.fontSize ?? 17) * 1.2))
+        let y = content.minY + max(0, (content.height - lineHeight) / 2)
+        return CGRect(x: content.minX, y: y, width: 2, height: lineHeight)
+    }
+
+    package func selectionRects(for range: UITextRange) -> [UITextSelectionRect] {
+        guard let nsRange = nsRange(from: range), nsRange.length > 0 else { return [] }
+        let start = UInt32(nsRange.location)
+        let end = UInt32(nsRange.location + nsRange.length)
+        guard let rects = geometryProvider?.selectionRects(start, end), !rects.isEmpty else {
+            return []
+        }
+        let toLocal = worldToLocalTransform
+        return rects.map { item in
+            let local = item.rect.applying(toLocal)
+            return PrimerMachineTextSelectionRect(
+                rect: local,
+                writingDirection: item.isRightToLeft ? .rightToLeft : .leftToRight,
+                containsStart: item.containsStart,
+                containsEnd: item.containsEnd
+            )
+        }
+    }
+
+    package func firstRect(for range: UITextRange) -> CGRect {
+        if let first = selectionRects(for: range).first {
+            return first.rect
+        }
+        return caretRect(for: range.start)
+    }
+
+    package func closestPosition(to point: CGPoint) -> UITextPosition? {
+        let worldPoint = point.applying(localToWorldTransform)
+        if let offset = geometryProvider?.offsetAt(worldPoint) {
+            return PrimerMachineTextPosition(offset: min(Int(offset), utf16Length))
+        }
+        let content = bounds.inset(by: contentInset)
+        return PrimerMachineTextPosition(offset: point.x <= content.minX ? 0 : utf16Length)
+    }
+
+    package func closestPosition(to point: CGPoint, within range: UITextRange) -> UITextPosition? {
+        guard let nsRange = nsRange(from: range) else { return closestPosition(to: point) }
+        let base = (closestPosition(to: point) as? PrimerMachineTextPosition)?.offset ?? nsRange.location
+        let clamped = min(max(nsRange.location, base), nsRange.location + nsRange.length)
+        return PrimerMachineTextPosition(offset: clamped)
+    }
+
+    package func characterRange(at point: CGPoint) -> UITextRange? {
+        guard let pos = closestPosition(to: point) as? PrimerMachineTextPosition else { return nil }
+        if pos.offset < utf16Length {
+            let seq = (bufferText as NSString).rangeOfComposedCharacterSequence(at: pos.offset)
+            return PrimerMachineTextRange(range: seq)
+        }
+        return PrimerMachineTextRange(range: NSRange(location: pos.offset, length: 0))
+    }
+
+    // MARK: Edit Menu & Password Redaction
+
+    override package func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(copy(_:)) || action == #selector(cut(_:)) {
+            guard !isObscured, selectionRange.length > 0 else { return false }
+            return action == #selector(copy(_:)) || !isDisabled
+        }
+        if action == #selector(paste(_:)) {
+            return !isDisabled && UIPasteboard.general.hasStrings
+        }
+        if action == #selector(select(_:)) {
+            return !isObscured && hasText && selectionRange.length == 0
+        }
+        if action == #selector(selectAll(_:)) {
+            return hasText && selectionRange.length < utf16Length
+        }
+        return false
+    }
+
+    override package func copy(_ sender: Any?) {
+        guard !isObscured else { return }
+        let range = clampedRange(selectionRange)
+        guard range.length > 0 else { return }
+        UIPasteboard.general.string = (bufferText as NSString).substring(with: range)
+    }
+
+    override package func cut(_ sender: Any?) {
+        guard !isObscured, !isDisabled else { return }
+        let range = clampedRange(selectionRange)
+        guard range.length > 0 else { return }
+        UIPasteboard.general.string = (bufferText as NSString).substring(with: range)
+        applyReplacement(in: range, with: "")
+    }
+
+    override package func paste(_ sender: Any?) {
+        guard !isDisabled, let pasted = UIPasteboard.general.string, !pasted.isEmpty else { return }
+        insertText(pasted)
+    }
+
+    override package func select(_ sender: Any?) {
+        guard !isObscured, hasText else { return }
+        let pos = PrimerMachineTextPosition(offset: clampedRange(selectionRange).location)
+        if let word = tokenizer.rangeEnclosingPosition(pos, with: .word, inDirection: .storage(.forward))
+            ?? tokenizer.rangeEnclosingPosition(pos, with: .word, inDirection: .storage(.backward)),
+           !word.isEmpty {
+            selectedTextRange = word
+        } else {
+            selectAll(sender)
+        }
+    }
+
+    override package func selectAll(_ sender: Any?) {
+        guard hasText else { return }
+        selectedTextRange = PrimerMachineTextRange(range: NSRange(location: 0, length: utf16Length))
+    }
+
+    // MARK: Accessibility (VoiceOver)
+
+    package func read(
+        as node: NuxieNativeSemanticNode?,
+        focused: ExperienceSemanticAccessibilityElement.Focused?,
+        scroll: ExperienceSemanticAccessibilityElement.Scroll?
+    ) {
+        readerNode = node
+        readerFocused = node == nil ? nil : focused
+        readerScrolled = node == nil ? nil : scroll
+        updateAccessibilityProperties()
+    }
+
+    override package func accessibilityActivate() -> Bool {
+        guard !isFirstResponder, !isDisabled,
+              ExperienceSemanticAccessibilityElement.allowsAccessibilityAction(in: self)
+        else { return false }
+        return becomeFirstResponder()
+    }
+
+    override package func accessibilityElementDidBecomeFocused() {
+        super.accessibilityElementDidBecomeFocused()
+        ExperienceSemanticAccessibilityElement.readerFocus(
+            true, on: readerNode,
+            read: ExperienceSemanticAccessibilityElement.isRead(readerNode),
+            in: self, focused: readerFocused
+        )
+    }
+
+    override package func accessibilityElementDidLoseFocus() {
+        super.accessibilityElementDidLoseFocus()
+        ExperienceSemanticAccessibilityElement.readerFocus(
+            false, on: readerNode,
+            read: ExperienceSemanticAccessibilityElement.isRead(readerNode),
+            in: self, focused: readerFocused
+        )
+    }
+
+    override package func accessibilityScroll(_ direction: UIAccessibilityScrollDirection) -> Bool {
+        ExperienceSemanticAccessibilityElement.readerScroll(
+            direction, on: readerNode,
+            read: ExperienceSemanticAccessibilityElement.isRead(readerNode),
+            in: self, scroll: readerScrolled
+        )
+    }
+
+    private func updateAccessibilityProperties() {
+        var traits: UIAccessibilityTraits = []
+        if isDisabled {
+            traits.insert(.notEnabled)
+        }
+        if field.kind == .search {
+            traits.insert(.searchField)
+        }
+        accessibilityTraits = traits
+        if let label = readerNode?.label, !label.isEmpty {
+            accessibilityLabel = label
+        } else if let placeholder = appliedPlaceholder, !placeholder.isEmpty {
+            accessibilityLabel = placeholder
+        } else {
+            accessibilityLabel = nil
+        }
+        // Password text is never exposed to VoiceOver.
+        accessibilityValue = isObscured ? nil : (bufferText.isEmpty ? nil : bufferText)
+    }
+
+    // MARK: Helpers
+
+    private var utf16Length: Int {
+        (bufferText as NSString).length
+    }
+
+    private func clampedRange(_ range: NSRange) -> NSRange {
+        let total = utf16Length
+        let start = min(max(0, range.location), total)
+        let end = min(max(start, range.location + max(0, range.length)), total)
+        return NSRange(location: start, length: end - start)
+    }
+
+    private func nsRange(from range: UITextRange) -> NSRange? {
+        guard let start = (range.start as? PrimerMachineTextPosition)?.offset,
+              let end = (range.end as? PrimerMachineTextPosition)?.offset else { return nil }
+        let low = min(max(0, min(start, end)), utf16Length)
+        let high = min(max(low, max(start, end)), utf16Length)
+        return NSRange(location: low, length: high - low)
+    }
+
+    private var localToWorldTransform: CGAffineTransform {
+        guard let frame = latestFrame else { return .identity }
+        return CGAffineTransform(translationX: frame.frame.minX, y: frame.frame.minY)
+            .concatenating(frame.worldTransform)
+    }
+
+    private var worldToLocalTransform: CGAffineTransform {
+        let t = localToWorldTransform
+        let det = t.a * t.d - t.b * t.c
+        guard det.isFinite, det != 0 else { return .identity }
+        return t.inverted()
+    }
+
+    private func emitTextEdit(_ edit: NuxieNativeTextEdit) {
+        pendingEdits += 1
+        onTextEdit(edit)
+    }
+
+    private static func stripLineBreaks(_ text: String) -> String {
+        text.replacingOccurrences(of: "\r\n", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+            .replacingOccurrences(of: "\r", with: "")
+    }
+
+    private static func sameUTF16(_ a: String, _ b: String) -> Bool {
+        a.utf16.elementsEqual(b.utf16)
+    }
+}
+#endif

@@ -929,10 +929,8 @@ package final class PrimerMachineSession: @unchecked Sendable {
     /// call that steps or reports.
     ///
     /// Passes an extended `PrimerMachineIsland` buffer large enough to receive
-    /// Stage 4e's trailing `field_created_id` and `placeholder_created_id`
-    /// fields (for command-created `input` elements where `box.object_kind == 2`),
-    /// while staying ABI-compatible with libraries built against the earlier
-    /// struct size through `kind`.
+    /// trailing `field_created_id`, `placeholder_created_id`, and `control_kind`
+    /// fields while staying ABI-compatible with earlier struct sizes.
     package func island(at index: Int, for shown: PrimerMachineShown) throws -> PrimerMachineIsland {
         let layout = PrimerMachineSceneObjects.islandLayout
         return try withUnsafeTemporaryAllocation(byteCount: layout.bufferSize, alignment: layout.alignment) { raw in
@@ -950,10 +948,81 @@ package final class PrimerMachineSession: @unchecked Sendable {
         }
     }
 
-    /// Hands the person's edit, or Return, in the field over an island to
-    /// the machine. What it writes lands in the presentation's next round.
+    /// Live evaluated state of the platform island at `index` of `shown`,
+    /// including all live `option` rows when `controlKind == .select`.
+    package func islandState(at index: Int, for shown: PrimerMachineShown) throws -> PrimerMachineIslandState {
+        var rawState = PrimerMachineC.PrimerMachineIslandState()
+        rawState.struct_size = UInt32(MemoryLayout<PrimerMachineC.PrimerMachineIslandState>.size)
+        try PrimerMachineError.check(
+            primer_machine_scene_island_state(handle, shown.journey, shown.instance, index, &rawState)
+        )
+        guard let controlKind = PrimerMachineIslandControlKind(rawValue: rawState.control_kind) else {
+            throw PrimerMachineError.unknownAnswer(UInt32(rawState.control_kind))
+        }
+        let label = PrimerMachineStrings.copy(ptr: rawState.label, len: rawState.label_len) ?? ""
+        let placeholder = PrimerMachineStrings.copy(ptr: rawState.placeholder, len: rawState.placeholder_len)
+        let selectValue = PrimerMachineStrings.copy(ptr: rawState.select_value, len: rawState.select_value_len)
+        let sliderStep = rawState.has_slider_step ? rawState.slider_step : nil
+        var options: [PrimerMachineIslandOption] = []
+        options.reserveCapacity(rawState.option_count)
+        for optionIndex in 0..<rawState.option_count {
+            var rawOption = PrimerMachineC.PrimerMachineIslandOption()
+            rawOption.struct_size = UInt32(MemoryLayout<PrimerMachineC.PrimerMachineIslandOption>.size)
+            try PrimerMachineError.check(
+                primer_machine_scene_island_option(
+                    handle, shown.journey, shown.instance, index, optionIndex, &rawOption
+                )
+            )
+            let optionValue = PrimerMachineStrings.copy(ptr: rawOption.value, len: rawOption.value_len) ?? ""
+            let optionLabel = PrimerMachineStrings.copy(ptr: rawOption.label, len: rawOption.label_len) ?? ""
+            options.append(PrimerMachineIslandOption(
+                value: optionValue,
+                label: optionLabel,
+                disabled: rawOption.disabled
+            ))
+        }
+        return PrimerMachineIslandState(
+            controlKind: controlKind,
+            disabled: rawState.disabled,
+            checked: rawState.checked,
+            sliderValue: rawState.slider_value,
+            sliderMin: rawState.slider_min,
+            sliderMax: rawState.slider_max,
+            sliderStep: sliderStep,
+            label: label,
+            placeholder: placeholder,
+            selectValue: selectValue,
+            options: options
+        )
+    }
+
+    /// How many engine-drawn `input` fields (`appearance="custom"`) the
+    /// presentation `shown` has (top presentation only, matching islands).
+    package func drawnFieldCount(for shown: PrimerMachineShown) throws -> Int {
+        var count = 0
+        try PrimerMachineError.check(
+            primer_machine_scene_drawn_field_count(handle, shown.journey, shown.instance, &count)
+        )
+        return count
+    }
+
+    /// The engine-drawn `input` field at `index` of `shown`.
+    package func drawnField(at index: Int, for shown: PrimerMachineShown) throws -> PrimerMachineDrawnFieldDescriptor {
+        var raw = PrimerMachineC.PrimerMachineDrawnField()
+        raw.struct_size = UInt32(MemoryLayout<PrimerMachineC.PrimerMachineDrawnField>.size)
+        try PrimerMachineError.check(
+            primer_machine_scene_drawn_field(handle, shown.journey, shown.instance, index, &raw)
+        )
+        return try PrimerMachineSceneObjects.decodeDrawnField(raw)
+    }
+
+    /// Hands a person's act in a platform control over an island to the machine.
+    /// What it writes lands in the presentation's next round.
     package func control(_ edit: PrimerMachineControl, field: NuxieNativeSceneObject, for shown: PrimerMachineShown,
                          now: Int64) throws -> [PrimerMachineRow] {
+        if case .slide(let value) = edit, !value.isFinite {
+            throw PrimerMachineError.controlDoesNotFit
+        }
         let status: UInt32 = PrimerMachineSceneObjects.lend(field) { object in
             switch edit {
             case .change(let text):
@@ -965,9 +1034,35 @@ package final class PrimerMachineSession: @unchecked Sendable {
             case .submit:
                 return primer_machine_control(handle, shown.journey, shown.instance, object,
                                            UInt32(PRIMER_MACHINE_CONTROL_SUBMIT), nil, 0, now)
+            case .press:
+                return primer_machine_control(handle, shown.journey, shown.instance, object,
+                                           UInt32(PRIMER_MACHINE_CONTROL_PRESS), nil, 0, now)
+            case .toggle(let isOn):
+                let bytes = Array((isOn ? "true" : "false").utf8)
+                return bytes.withUnsafeBufferPointer { bytes in
+                    primer_machine_control(handle, shown.journey, shown.instance, object,
+                                        UInt32(PRIMER_MACHINE_CONTROL_TOGGLE), bytes.baseAddress, bytes.count, now)
+                }
+            case .slide(let value):
+                let bytes = Array(Self.formatFiniteNumber(value).utf8)
+                return bytes.withUnsafeBufferPointer { bytes in
+                    primer_machine_control(handle, shown.journey, shown.instance, object,
+                                        UInt32(PRIMER_MACHINE_CONTROL_SLIDE), bytes.baseAddress, bytes.count, now)
+                }
+            case .select(let value):
+                let bytes = Array(value.utf8)
+                return bytes.withUnsafeBufferPointer { bytes in
+                    primer_machine_control(handle, shown.journey, shown.instance, object,
+                                        UInt32(PRIMER_MACHINE_CONTROL_SELECT), bytes.baseAddress, bytes.count, now)
+                }
             }
         }
         return try delivered(status)
+    }
+
+    private static func formatFiniteNumber(_ value: Double) -> String {
+        if value == 0 { return "0" }
+        return String(value)
     }
 
     /// Forward a committed CSS `DragSource` swipe from the engine's step result
@@ -1019,6 +1114,29 @@ package final class PrimerMachineSession: @unchecked Sendable {
     {
         let status = PrimerMachineSceneObjects.lend(object) { lent in
             primer_machine_scene_press(handle, shown.journey, shown.instance, lent, now)
+        }
+        return try delivered(status)
+    }
+
+    /// Deliver a slider track tap/drag from the engine's step result
+    /// (`primer_machine_scene_slide`), with normalized position in `[0, 1]`.
+    package func sceneSlide(_ press: NuxieNativePress, on shown: PrimerMachineShown, now: Int64) throws
+        -> [PrimerMachineRow]
+    {
+        let object = try PrimerMachineSceneObjects.sceneObject(for: press)
+        return try sceneSlide(object, normalized: Double(press.value), on: shown, now: now)
+    }
+
+    /// Deliver a slider track tap/drag on `object` with normalized position
+    /// in `[0, 1]` on the native page whose bottom entry is `shown`, at `now`.
+    package func sceneSlide(
+        _ object: NuxieNativeSceneObject,
+        normalized: Double,
+        on shown: PrimerMachineShown,
+        now: Int64
+    ) throws -> [PrimerMachineRow] {
+        let status = PrimerMachineSceneObjects.lend(object) { lent in
+            primer_machine_scene_slide(handle, shown.journey, shown.instance, lent, normalized, now)
         }
         return try delivered(status)
     }
@@ -1820,24 +1938,114 @@ package enum PrimerMachineFontStyle: String, Equatable, Sendable {
     case italic
 }
 
-/// One `input` a phone host may draw as the platform's own field
-/// (`PrimerMachineIsland`), its addresses copied out of the session: `box` is
-/// the object to place the field over, `field` the engine's text input
-/// inside it, the object an edit is sent for, and `placeholder` the text
-/// that shows its placeholder, when it has one. All three share `box`'s
-/// path and row keys.
-package struct PrimerMachineIsland: Equatable, Sendable {
+/// Which platform control a `PrimerMachineIsland` describes (`PRIMER_MACHINE_ISLAND_CONTROL_*`).
+package enum PrimerMachineIslandControlKind: UInt8, Equatable, Sendable {
+    case input = 0
+    case button = 1
+    case toggle = 2
+    case slider = 3
+    case select = 4
+}
+
+/// One live `option` of a platform `select` island (`PrimerMachineIslandOption`).
+package struct PrimerMachineIslandOption: Equatable, Sendable {
+    package let value: String
+    package let label: String
+    package let disabled: Bool
+
+    package init(value: String, label: String, disabled: Bool = false) {
+        self.value = value
+        self.label = label
+        self.disabled = disabled
+    }
+}
+
+/// Live evaluated state of a platform control island (`PrimerMachineIslandState`).
+package struct PrimerMachineIslandState: Equatable, Sendable {
+    package let controlKind: PrimerMachineIslandControlKind
+    package let disabled: Bool
+    package let checked: Bool
+    package let sliderValue: Double
+    package let sliderMin: Double
+    package let sliderMax: Double
+    package let sliderStep: Double?
+    package let label: String
+    package let placeholder: String?
+    package let selectValue: String?
+    package let options: [PrimerMachineIslandOption]
+
+    package init(
+        controlKind: PrimerMachineIslandControlKind,
+        disabled: Bool = false,
+        checked: Bool = false,
+        sliderValue: Double = 0,
+        sliderMin: Double = 0,
+        sliderMax: Double = 1,
+        sliderStep: Double? = nil,
+        label: String = "",
+        placeholder: String? = nil,
+        selectValue: String? = nil,
+        options: [PrimerMachineIslandOption] = []
+    ) {
+        self.controlKind = controlKind
+        self.disabled = disabled
+        self.checked = checked
+        self.sliderValue = sliderValue
+        self.sliderMin = sliderMin
+        self.sliderMax = sliderMax
+        self.sliderStep = sliderStep
+        self.label = label
+        self.placeholder = placeholder
+        self.selectValue = selectValue
+        self.options = options
+    }
+}
+
+/// One engine-drawn `input` (`appearance="custom"`), excluded from platform `islands`.
+package struct PrimerMachineDrawnFieldDescriptor: Equatable, Sendable {
     package let box: NuxieNativeSceneObject
     package let field: NuxieNativeSceneObject
     package let placeholder: NuxieNativeSceneObject?
     package let kind: PrimerMachineFieldKind
 
-    package init(box: NuxieNativeSceneObject, field: NuxieNativeSceneObject,
-                 placeholder: NuxieNativeSceneObject?, kind: PrimerMachineFieldKind) {
+    package init(
+        box: NuxieNativeSceneObject,
+        field: NuxieNativeSceneObject,
+        placeholder: NuxieNativeSceneObject? = nil,
+        kind: PrimerMachineFieldKind = .text
+    ) {
         self.box = box
         self.field = field
         self.placeholder = placeholder
         self.kind = kind
+    }
+}
+
+/// One control a phone host may draw as the platform's own view
+/// (`PrimerMachineIsland`), its addresses copied out of the session: `box` is
+/// the object to place the control over, `field` the target sent to
+/// `primer_machine_control` (the engine's text input for `.input`, equal to
+/// `box` for `.button`/`.toggle`/`.slider`/`.select`), and `placeholder` the
+/// text that shows an input's placeholder when it has one.
+package struct PrimerMachineIsland: Equatable, Sendable {
+    package let box: NuxieNativeSceneObject
+    package let field: NuxieNativeSceneObject
+    package let placeholder: NuxieNativeSceneObject?
+    package let kind: PrimerMachineFieldKind
+    package let controlKind: PrimerMachineIslandControlKind
+
+    package init(
+        box: NuxieNativeSceneObject,
+        field: NuxieNativeSceneObject,
+        placeholder: NuxieNativeSceneObject?,
+        kind: PrimerMachineFieldKind,
+        controlKind: PrimerMachineIslandControlKind = .input
+    ) {
+        self.box = box
+        self.field = field
+        self.placeholder = placeholder
+        self.kind = kind
+        self.controlKind = controlKind
     }
 }
 
@@ -1852,26 +2060,30 @@ package enum PrimerMachineFieldKind: UInt32, Sendable {
     case number = 6
 }
 
-/// A person's act in the platform's field over an island: its whole text
-/// after an edit, or Return.
+/// A person's act in a platform control over an island.
 package enum PrimerMachineControl: Equatable, Sendable {
     case change(String)
     case submit
+    case press
+    case toggle(Bool)
+    case slide(Double)
+    case select(String)
 }
 
 /// Scene objects across the interface: copied out of what the session
 /// lends, and lent in for the length of one call. Internal, not private, so
 /// the machine suite can check the bridge directly.
 enum PrimerMachineSceneObjects {
-    /// C ABI layout of `PrimerMachineIsland` through Stage 4e's trailing
-    /// `field_created_id` and `placeholder_created_id` (`uint64_t`) fields,
-    /// compatible with both the original header (through `kind`) and the
-    /// extended Stage 4e header.
+    /// C ABI layout of `PrimerMachineIsland` through trailing
+    /// `field_created_id`, `placeholder_created_id`, and `control_kind` fields,
+    /// compatible with earlier struct sizes.
     struct IslandLayout {
         let minSize: Int
         let fieldCreatedIDOffset: Int
         let placeholderCreatedIDOffset: Int
         let extendedSize: Int
+        let controlKindOffset: Int
+        let controlKindMinSize: Int
         let bufferSize: Int
         let alignment: Int
     }
@@ -1883,21 +2095,26 @@ enum PrimerMachineSceneObjects {
         let fieldCreatedIDOffset = (minSize + u64Align - 1) & ~(u64Align - 1)
         let placeholderCreatedIDOffset = fieldCreatedIDOffset + MemoryLayout<UInt64>.size
         let extendedSize = placeholderCreatedIDOffset + MemoryLayout<UInt64>.size
-        let bufferSize = max(MemoryLayout<PrimerMachineC.PrimerMachineIsland>.size, extendedSize)
+        let controlKindOffset = extendedSize
+        let controlKindMinSize = controlKindOffset + MemoryLayout<UInt8>.size
         let alignment = max(MemoryLayout<PrimerMachineC.PrimerMachineIsland>.alignment, u64Align)
+        let paddedControlKindSize = (controlKindMinSize + alignment - 1) & ~(alignment - 1)
+        let bufferSize = max(MemoryLayout<PrimerMachineC.PrimerMachineIsland>.size, paddedControlKindSize)
         return IslandLayout(
             minSize: minSize,
             fieldCreatedIDOffset: fieldCreatedIDOffset,
             placeholderCreatedIDOffset: placeholderCreatedIDOffset,
             extendedSize: extendedSize,
+            controlKindOffset: controlKindOffset,
+            controlKindMinSize: controlKindMinSize,
             bufferSize: bufferSize,
             alignment: alignment
         )
     }()
 
     /// Decode a `PrimerMachineIsland` written by `primer_machine_scene_island` into
-    /// Swift `PrimerMachineIsland`, resolving command-created `field_created_id`
-    /// and `placeholder_created_id` when `box.object_kind == 2`.
+    /// Swift `PrimerMachineIsland`, resolving command-created `field_created_id`,
+    /// `placeholder_created_id`, and `control_kind`.
     static func decodeIsland(from raw: UnsafeRawBufferPointer) throws -> PrimerMachineIsland {
         let layout = islandLayout
         guard raw.count >= layout.bufferSize else {
@@ -1925,6 +2142,16 @@ enum PrimerMachineSceneObjects {
         let placeholderCreatedID = hasCreatedIDs
             ? raw.load(fromByteOffset: layout.placeholderCreatedIDOffset, as: UInt64.self)
             : 0
+        let controlKind: PrimerMachineIslandControlKind
+        if writtenSize >= layout.controlKindMinSize {
+            let rawKind = raw.load(fromByteOffset: layout.controlKindOffset, as: UInt8.self)
+            guard let parsed = PrimerMachineIslandControlKind(rawValue: rawKind) else {
+                throw PrimerMachineError.unknownAnswer(UInt32(rawKind))
+            }
+            controlKind = parsed
+        } else {
+            controlKind = .input
+        }
         return try makeIsland(
             box: box,
             fieldLocalID: header.field,
@@ -1933,7 +2160,38 @@ enum PrimerMachineSceneObjects {
             kind: kind,
             hasCreatedIDs: hasCreatedIDs,
             fieldCreatedID: fieldCreatedID,
-            placeholderCreatedID: placeholderCreatedID
+            placeholderCreatedID: placeholderCreatedID,
+            controlKind: controlKind
+        )
+    }
+
+    static func decodeDrawnField(_ raw: PrimerMachineC.PrimerMachineDrawnField) throws -> PrimerMachineDrawnFieldDescriptor {
+        guard let kind = PrimerMachineFieldKind(rawValue: raw.kind) else {
+            throw PrimerMachineError.unknownAnswer(raw.kind)
+        }
+        let hasPlaceholder: Bool
+        switch raw.has_placeholder {
+        case 0: hasPlaceholder = false
+        case 1: hasPlaceholder = true
+        default: throw PrimerMachineError.unknownAnswer(raw.has_placeholder)
+        }
+        let box = try copy(raw.box)
+        let island = try makeIsland(
+            box: box,
+            fieldLocalID: raw.field,
+            hasPlaceholder: hasPlaceholder,
+            placeholderLocalID: raw.placeholder,
+            kind: kind,
+            hasCreatedIDs: true,
+            fieldCreatedID: raw.field_created_id,
+            placeholderCreatedID: raw.placeholder_created_id,
+            controlKind: .input
+        )
+        return PrimerMachineDrawnFieldDescriptor(
+            box: island.box,
+            field: island.field,
+            placeholder: island.placeholder,
+            kind: island.kind
         )
     }
 
@@ -1945,10 +2203,14 @@ enum PrimerMachineSceneObjects {
         kind: PrimerMachineFieldKind,
         hasCreatedIDs: Bool,
         fieldCreatedID: UInt64,
-        placeholderCreatedID: UInt64
+        placeholderCreatedID: UInt64,
+        controlKind: PrimerMachineIslandControlKind = .input
     ) throws -> PrimerMachineIsland {
         if box.objectKind == NuxieNativeCommandObject.createdID {
-            guard hasCreatedIDs, fieldCreatedID != 0 else {
+            let resolvedFieldCreatedID = (controlKind != .input && fieldCreatedID == 0)
+                ? box.createdID
+                : fieldCreatedID
+            guard hasCreatedIDs, resolvedFieldCreatedID != 0 else {
                 throw PrimerMachineError.islandDoesNotFit
             }
             if hasPlaceholder, placeholderCreatedID == 0 {
@@ -1958,7 +2220,7 @@ enum PrimerMachineSceneObjects {
                 localID: 0,
                 path: box.path,
                 rowKeys: box.rowKeys,
-                createdID: fieldCreatedID,
+                createdID: resolvedFieldCreatedID,
                 objectKind: NuxieNativeCommandObject.createdID
             )
             let placeholder = hasPlaceholder
@@ -1970,7 +2232,9 @@ enum PrimerMachineSceneObjects {
                     objectKind: NuxieNativeCommandObject.createdID
                 )
                 : nil
-            return PrimerMachineIsland(box: box, field: field, placeholder: placeholder, kind: kind)
+            return PrimerMachineIsland(
+                box: box, field: field, placeholder: placeholder, kind: kind, controlKind: controlKind
+            )
         }
         let field = NuxieNativeSceneObject(
             localID: Int(fieldLocalID),
@@ -1988,10 +2252,12 @@ enum PrimerMachineSceneObjects {
                 objectKind: box.objectKind
             )
             : nil
-        return PrimerMachineIsland(box: box, field: field, placeholder: placeholder, kind: kind)
+        return PrimerMachineIsland(
+            box: box, field: field, placeholder: placeholder, kind: kind, controlKind: controlKind
+        )
     }
 
-    /// Test helper: populates an actual `PrimerMachineIsland` raw C buffer (at
+    /// Test helper: populates a `PrimerMachineIsland` raw C buffer (at
     /// `structSize` bytes) and runs `decodeIsland(from:)` over it.
     static func decodeIslandForTesting(
         structSize: Int,
@@ -2001,7 +2267,8 @@ enum PrimerMachineSceneObjects {
         placeholderLocalID: UInt32,
         kind: UInt32,
         fieldCreatedID: UInt64,
-        placeholderCreatedID: UInt64
+        placeholderCreatedID: UInt64,
+        controlKind: UInt8 = 0
     ) throws -> PrimerMachineIsland {
         let layout = islandLayout
         return try lend(box) { lentBox in
@@ -2018,6 +2285,9 @@ enum PrimerMachineSceneObjects {
                 if structSize >= layout.extendedSize {
                     raw.storeBytes(of: fieldCreatedID, toByteOffset: layout.fieldCreatedIDOffset, as: UInt64.self)
                     raw.storeBytes(of: placeholderCreatedID, toByteOffset: layout.placeholderCreatedIDOffset, as: UInt64.self)
+                }
+                if structSize >= layout.controlKindMinSize {
+                    raw.storeBytes(of: controlKind, toByteOffset: layout.controlKindOffset, as: UInt8.self)
                 }
                 return try decodeIsland(from: UnsafeRawBufferPointer(raw))
             }
@@ -2376,8 +2646,13 @@ private enum PrimerMachineStrings {
 
     /// A borrowed string, copied; `nil` when the interface gave none.
     static func copy(_ string: PrimerMachineC.PrimerMachineStr) -> String? {
-        guard let pointer = string.ptr else { return nil }
-        return String(decoding: UnsafeBufferPointer(start: pointer, count: string.len), as: UTF8.self)
+        copy(ptr: string.ptr, len: string.len)
+    }
+
+    /// A borrowed UTF-8 slice, copied; `nil` when `ptr` is null.
+    static func copy(ptr: UnsafePointer<UInt8>?, len: Int) -> String? {
+        guard let pointer = ptr else { return nil }
+        return String(decoding: UnsafeBufferPointer(start: pointer, count: len), as: UTF8.self)
     }
 }
 #endif
