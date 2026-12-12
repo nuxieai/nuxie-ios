@@ -1149,15 +1149,28 @@ package final class PrimerMachineScreenViewController: UIViewController {
         let call: @MainActor (PrimerMachineControl, NuxieNativeSceneObject, Int64) async -> Void = { edit, object, now in
             await edge?.control(edit, field: object, on: shown, now: now)
         }
+        let control: any PrimerMachinePlatformControlView
         switch island.controlKind {
         case .button, .input:
-            return PrimerMachineIslandButton(island: island, delivery: delivery, call: call)
+            control = PrimerMachineIslandButton(island: island, delivery: delivery, call: call)
         case .toggle:
-            return PrimerMachineIslandToggle(island: island, delivery: delivery, call: call)
+            control = PrimerMachineIslandToggle(island: island, delivery: delivery, call: call)
         case .slider:
-            return PrimerMachineIslandSlider(island: island, delivery: delivery, call: call)
+            control = PrimerMachineIslandSlider(island: island, delivery: delivery, call: call)
         case .select:
-            return PrimerMachineIslandSelect(island: island, delivery: delivery, call: call)
+            control = PrimerMachineIslandSelect(island: island, delivery: delivery, call: call)
+        }
+        control.onInteract = { [weak self] in
+            self?.blurFocusedFieldForControlInteraction()
+        }
+        return control
+    }
+
+    private func blurFocusedFieldForControlInteraction() {
+        if let field = focusedField, field.isFirstResponder {
+            field.resignFirstResponder()
+        } else {
+            content.endEditing(false)
         }
     }
 
@@ -1166,23 +1179,30 @@ package final class PrimerMachineScreenViewController: UIViewController {
         let targetField = descriptor.field
         let geometry = PrimerMachineDrawnFieldGeometryProvider(
             caretRect: { [weak self] offset in
-                self?.currentRuntime?.textInputCaretRectSync(for: targetField, utf16Offset: offset)
+                guard let self else { return nil }
+                let liveField = self.drawnFields[box]?.field.field ?? targetField
+                return self.currentRuntime?.textInputCaretRectSync(for: liveField, utf16Offset: offset)
             },
             selectionRects: { [weak self] start, end in
-                self?.currentRuntime?.textInputSelectionRectsSync(for: targetField, start: start, end: end) ?? []
+                guard let self else { return [] }
+                let liveField = self.drawnFields[box]?.field.field ?? targetField
+                return self.currentRuntime?.textInputSelectionRectsSync(for: liveField, start: start, end: end) ?? []
             },
             offsetAt: { [weak self] worldPoint in
-                self?.currentRuntime?.textInputOffsetSync(for: targetField, at: worldPoint)
+                guard let self else { return nil }
+                let liveField = self.drawnFields[box]?.field.field ?? targetField
+                return self.currentRuntime?.textInputOffsetSync(for: liveField, at: worldPoint)
             }
         )
         let drawn = PrimerMachineDrawnField(
             field: descriptor,
             geometryProvider: geometry,
             onTextEdit: { [weak self] edit in
-                guard let self, let loop = self.loop, !loop.stopped else { return }
+                guard let self, let loop = self.loop, !loop.stopped else { return false }
                 self.textEdits.append(edit)
                 self.pendingTextEditCounts[box, default: 0] += 1
                 loop.requestFrame()
+                return true
             },
             onFocusInput: { [weak self] focusInput in
                 guard let self, let loop = self.loop, !loop.stopped else { return }
@@ -1614,6 +1634,7 @@ package final class PrimerMachineScreenLoop {
         notificationTokens.forEach(NotificationCenter.default.removeObserver)
         notificationTokens = []
         for screen in screens {
+            screen.completePendingTextEdits(screen.pendingTextEditCounts)
             screen.pointers = []
             screen.textEdits = []
             screen.pendingTextEditCounts = [:]
@@ -1759,6 +1780,9 @@ package final class PrimerMachineScreenLoop {
                 touching.frameEnded(frame.scrolled, settled: false)
             }
         } catch {
+            if let touching, !touchingEditsSettled, !textEditCounts.isEmpty {
+                touching.completePendingTextEdits(textEditCounts)
+            }
             frameInFlight = false
             let fault = error as? PrimerMachineEdgeFault
                 ?? PrimerMachineEdgeFault(code: "engine.\(doing)", detail: "\(error)")

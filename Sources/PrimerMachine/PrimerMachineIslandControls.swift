@@ -10,6 +10,9 @@ package protocol PrimerMachinePlatformControlView: PrimerMachineIslandView {
     var island: PrimerMachineIsland { get }
     /// Which platform control kind this view implements.
     var controlKind: PrimerMachineIslandControlKind { get }
+    /// Told when the user begins interacting with this platform control so any
+    /// focused text field on the screen can resign first responder.
+    var onInteract: (@MainActor () -> Void)? { get set }
     /// Follow an updated island address from the latest frame.
     func follow(_ island: PrimerMachineIsland)
     /// Apply live evaluated state from the latest frame.
@@ -85,11 +88,14 @@ package final class PrimerMachineIslandButton: UIButton, PrimerMachinePlatformCo
     package var controlKind: PrimerMachineIslandControlKind { .button }
     package var requiresFirstResponderForHitTest: Bool { false }
     package private(set) var editsWaiting = 0
+    package var onInteract: (@MainActor () -> Void)?
 
     private let delivery: PrimerMachineDelivery
     private let call: @MainActor (PrimerMachineControl, NuxieNativeSceneObject, Int64) async -> Void
+    private let defaultContentInsets: NSDirectionalEdgeInsets
     private var appliedState: PrimerMachineIslandState?
     private var contentInsetValue: UIEdgeInsets = .zero
+    private var cachedIntrinsicSize: CGSize?
     private var reader = PlatformControlReaderBridge()
 
     package init(
@@ -100,10 +106,14 @@ package final class PrimerMachineIslandButton: UIButton, PrimerMachinePlatformCo
         self.island = island
         self.delivery = delivery
         self.call = call
-        super.init(frame: .zero)
         var config = UIButton.Configuration.filled()
         config.cornerStyle = .medium
+        self.defaultContentInsets = config.contentInsets
+        super.init(frame: .zero)
         configuration = config
+        addAction(UIAction { [weak self] _ in
+            self?.onInteract?()
+        }, for: .touchDown)
         addAction(UIAction { [weak self] _ in
             self?.sendPress()
         }, for: .touchUpInside)
@@ -120,15 +130,22 @@ package final class PrimerMachineIslandButton: UIButton, PrimerMachinePlatformCo
     package func applyContentInset(_ insets: UIEdgeInsets) {
         guard contentInsetValue != insets else { return }
         contentInsetValue = insets
-        if insets != .zero, var config = configuration {
+        applyCurrentContentInsets()
+    }
+
+    private func applyCurrentContentInsets() {
+        guard var config = configuration else { return }
+        if contentInsetValue == .zero {
+            config.contentInsets = defaultContentInsets
+        } else {
             config.contentInsets = NSDirectionalEdgeInsets(
-                top: max(0, insets.top),
-                leading: max(0, insets.left),
-                bottom: max(0, insets.bottom),
-                trailing: max(0, insets.right)
+                top: max(0, contentInsetValue.top),
+                leading: max(0, contentInsetValue.left),
+                bottom: max(0, contentInsetValue.bottom),
+                trailing: max(0, contentInsetValue.right)
             )
-            configuration = config
         }
+        configuration = config
     }
 
     package func takeFocusPolicy(_ focus: PrimerMachineFieldFocus) {}
@@ -138,16 +155,47 @@ package final class PrimerMachineIslandButton: UIButton, PrimerMachinePlatformCo
         appliedState = state
         var config = configuration ?? UIButton.Configuration.filled()
         config.title = state.label
+        config.contentInsets = defaultContentInsets
         configuration = config
+        cachedIntrinsicSize = sanitizedIntrinsicSize(
+            sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude,
+                                height: CGFloat.greatestFiniteMagnitude))
+        )
+        if contentInsetValue != .zero {
+            applyCurrentContentInsets()
+        }
         isEnabled = !state.disabled
         if reader.node == nil {
             accessibilityLabel = state.label.isEmpty ? nil : state.label
         }
     }
 
+    override package func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if traitCollection.preferredContentSizeCategory != previousTraitCollection?.preferredContentSizeCategory {
+            recomputeIntrinsicSizeWithoutCSSInsets()
+        }
+    }
+
+    private func recomputeIntrinsicSizeWithoutCSSInsets() {
+        guard var config = configuration else { return }
+        let saved = config.contentInsets
+        config.contentInsets = defaultContentInsets
+        configuration = config
+        cachedIntrinsicSize = sanitizedIntrinsicSize(
+            sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude,
+                                height: CGFloat.greatestFiniteMagnitude))
+        )
+        if saved != defaultContentInsets {
+            config.contentInsets = saved
+            configuration = config
+        }
+    }
+
     package func measureIntrinsicSize() -> CGSize {
-        sanitizedIntrinsicSize(sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude,
-                                                   height: CGFloat.greatestFiniteMagnitude)))
+        if let cachedIntrinsicSize { return cachedIntrinsicSize }
+        recomputeIntrinsicSizeWithoutCSSInsets()
+        return cachedIntrinsicSize ?? .zero
     }
 
     package func read(as node: NuxieNativeSemanticNode?,
@@ -176,6 +224,7 @@ package final class PrimerMachineIslandButton: UIButton, PrimerMachinePlatformCo
     }
 
     private func sendPress() {
+        onInteract?()
         editsWaiting += 1
         let target = island.field
         delivery.post({ [call] now in
@@ -199,6 +248,7 @@ package final class PrimerMachineIslandToggle: UISwitch, PrimerMachinePlatformCo
     package var controlKind: PrimerMachineIslandControlKind { .toggle }
     package var requiresFirstResponderForHitTest: Bool { false }
     package private(set) var editsWaiting = 0
+    package var onInteract: (@MainActor () -> Void)?
 
     private let delivery: PrimerMachineDelivery
     private let call: @MainActor (PrimerMachineControl, NuxieNativeSceneObject, Int64) async -> Void
@@ -214,6 +264,7 @@ package final class PrimerMachineIslandToggle: UISwitch, PrimerMachinePlatformCo
         self.delivery = delivery
         self.call = call
         super.init(frame: .zero)
+        addTarget(self, action: #selector(interactionBegan), for: .touchDown)
         addTarget(self, action: #selector(valueDidChange), for: .valueChanged)
     }
 
@@ -278,7 +329,12 @@ package final class PrimerMachineIslandToggle: UISwitch, PrimerMachinePlatformCo
         reader.scroll(direction, in: self)
     }
 
+    @objc private func interactionBegan() {
+        onInteract?()
+    }
+
     @objc package func valueDidChange() {
+        onInteract?()
         let next = isOn
         editsWaiting += 1
         let target = island.field
@@ -304,6 +360,7 @@ package final class PrimerMachineIslandSlider: UISlider, PrimerMachinePlatformCo
     package var requiresFirstResponderForHitTest: Bool { false }
     package private(set) var editsWaiting = 0
     package private(set) var isActivelyDragging = false
+    package var onInteract: (@MainActor () -> Void)?
 
     private let delivery: PrimerMachineDelivery
     private let call: @MainActor (PrimerMachineControl, NuxieNativeSceneObject, Int64) async -> Void
@@ -343,6 +400,9 @@ package final class PrimerMachineIslandSlider: UISlider, PrimerMachinePlatformCo
 
     package func apply(state: PrimerMachineIslandState) {
         isEnabled = !state.disabled
+        if state.disabled {
+            isActivelyDragging = false
+        }
         appliedLabel = state.label
         if reader.node == nil {
             accessibilityLabel = state.label.isEmpty ? nil : state.label
@@ -403,8 +463,19 @@ package final class PrimerMachineIslandSlider: UISlider, PrimerMachinePlatformCo
         reader.scroll(direction, in: self)
     }
 
+    override package func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+        super.endTracking(touch, with: event)
+        isActivelyDragging = false
+    }
+
+    override package func cancelTracking(with event: UIEvent?) {
+        super.cancelTracking(with: event)
+        isActivelyDragging = false
+    }
+
     @objc package func dragBegan() {
         isActivelyDragging = true
+        onInteract?()
     }
 
     @objc package func dragEnded() {
@@ -412,6 +483,7 @@ package final class PrimerMachineIslandSlider: UISlider, PrimerMachinePlatformCo
     }
 
     @objc package func valueDidChange() {
+        onInteract?()
         let snapped = Self.snapped(Double(value), min: minDouble, max: maxDouble, step: stepDouble)
         let snappedFloat = Float(snapped)
         if value != snappedFloat {
@@ -460,13 +532,16 @@ package final class PrimerMachineIslandSelect: UIButton, PrimerMachinePlatformCo
     package var controlKind: PrimerMachineIslandControlKind { .select }
     package var requiresFirstResponderForHitTest: Bool { false }
     package private(set) var editsWaiting = 0
+    package var onInteract: (@MainActor () -> Void)?
 
     private let delivery: PrimerMachineDelivery
     private let call: @MainActor (PrimerMachineControl, NuxieNativeSceneObject, Int64) async -> Void
+    private let defaultContentInsets: NSDirectionalEdgeInsets
     private var appliedState: PrimerMachineIslandState?
     private var currentOptions: [PrimerMachineIslandOption] = []
     private var currentSelection: String?
     private var contentInsetValue: UIEdgeInsets = .zero
+    private var cachedIntrinsicSize: CGSize?
     private var reader = PlatformControlReaderBridge()
 
     package init(
@@ -477,15 +552,22 @@ package final class PrimerMachineIslandSelect: UIButton, PrimerMachinePlatformCo
         self.island = island
         self.delivery = delivery
         self.call = call
-        super.init(frame: .zero)
         var config = UIButton.Configuration.gray()
         config.cornerStyle = .medium
         if #available(iOS 16.0, *) {
             config.indicator = .popup
         }
+        self.defaultContentInsets = config.contentInsets
+        super.init(frame: .zero)
         configuration = config
         showsMenuAsPrimaryAction = true
         changesSelectionAsPrimaryAction = true
+        addAction(UIAction { [weak self] _ in
+            self?.onInteract?()
+        }, for: .touchDown)
+        addAction(UIAction { [weak self] _ in
+            self?.onInteract?()
+        }, for: .menuActionTriggered)
     }
 
     required init?(coder: NSCoder) {
@@ -499,15 +581,22 @@ package final class PrimerMachineIslandSelect: UIButton, PrimerMachinePlatformCo
     package func applyContentInset(_ insets: UIEdgeInsets) {
         guard contentInsetValue != insets else { return }
         contentInsetValue = insets
-        if insets != .zero, var config = configuration {
+        applyCurrentContentInsets()
+    }
+
+    private func applyCurrentContentInsets() {
+        guard var config = configuration else { return }
+        if contentInsetValue == .zero {
+            config.contentInsets = defaultContentInsets
+        } else {
             config.contentInsets = NSDirectionalEdgeInsets(
-                top: max(0, insets.top),
-                leading: max(0, insets.left),
-                bottom: max(0, insets.bottom),
-                trailing: max(0, insets.right)
+                top: max(0, contentInsetValue.top),
+                leading: max(0, contentInsetValue.left),
+                bottom: max(0, contentInsetValue.bottom),
+                trailing: max(0, contentInsetValue.right)
             )
-            configuration = config
         }
+        configuration = config
     }
 
     package func takeFocusPolicy(_ focus: PrimerMachineFieldFocus) {}
@@ -545,11 +634,41 @@ package final class PrimerMachineIslandSelect: UIButton, PrimerMachinePlatformCo
         let title = resolvedTitle(for: selectedValue, state: state)
         var config = configuration ?? UIButton.Configuration.gray()
         config.title = title
+        config.contentInsets = defaultContentInsets
         configuration = config
+        cachedIntrinsicSize = sanitizedIntrinsicSize(
+            sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude,
+                                height: CGFloat.greatestFiniteMagnitude))
+        )
+        if contentInsetValue != .zero {
+            applyCurrentContentInsets()
+        }
         if reader.node == nil {
             accessibilityLabel = state.label.isEmpty ? title : state.label
         }
         accessibilityValue = selectedOption(for: selectedValue, in: state.options)?.label
+    }
+
+    override package func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if traitCollection.preferredContentSizeCategory != previousTraitCollection?.preferredContentSizeCategory {
+            recomputeIntrinsicSizeWithoutCSSInsets()
+        }
+    }
+
+    private func recomputeIntrinsicSizeWithoutCSSInsets() {
+        guard var config = configuration else { return }
+        let saved = config.contentInsets
+        config.contentInsets = defaultContentInsets
+        configuration = config
+        cachedIntrinsicSize = sanitizedIntrinsicSize(
+            sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude,
+                                height: CGFloat.greatestFiniteMagnitude))
+        )
+        if saved != defaultContentInsets {
+            config.contentInsets = saved
+            configuration = config
+        }
     }
 
     private func selectedOption(
@@ -574,8 +693,9 @@ package final class PrimerMachineIslandSelect: UIButton, PrimerMachinePlatformCo
     }
 
     package func measureIntrinsicSize() -> CGSize {
-        sanitizedIntrinsicSize(sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude,
-                                                   height: CGFloat.greatestFiniteMagnitude)))
+        if let cachedIntrinsicSize { return cachedIntrinsicSize }
+        recomputeIntrinsicSizeWithoutCSSInsets()
+        return cachedIntrinsicSize ?? .zero
     }
 
     package func read(as node: NuxieNativeSemanticNode?,
@@ -608,6 +728,7 @@ package final class PrimerMachineIslandSelect: UIButton, PrimerMachinePlatformCo
     }
 
     private func choose(optionValue: String) {
+        onInteract?()
         currentSelection = optionValue
         if let state = appliedState {
             rebuildMenuAndTitle(state: state)
