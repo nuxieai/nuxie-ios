@@ -119,7 +119,7 @@ final class VideoEdgeTests: XCTestCase {
             ]
         }
         let manifest: [String: Any] = [
-            "schema": "nuxie.pr-publication.v1",
+            "schema": "nuxie.nux-publication.v1",
             "experienceId": "exp_video",
             "experienceVersionId": "ver_1",
             "versionNumber": 1,

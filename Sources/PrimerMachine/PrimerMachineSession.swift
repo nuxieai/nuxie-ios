@@ -96,7 +96,7 @@ package final class PrimerMachineSession: @unchecked Sendable {
         var count = 0
         try PrimerMachineError.check(primer_machine_start_count(handle, &count))
         return try (0..<count).map { index in
-            var event = PrimerMachineStr(ptr: nil, len: 0)
+            var event = PrimerMachineC.PrimerMachineStr(ptr: nil, len: 0)
             var place: UInt32 = 0
             try PrimerMachineError.check(primer_machine_start_event(handle, index, &event, &place))
             return PrimerMachineStart(event: PrimerMachineStrings.copy(event) ?? "",
@@ -143,8 +143,8 @@ package final class PrimerMachineSession: @unchecked Sendable {
             var generation: UInt32 = 0
             var counter: UInt64 = 0
             var at: Int64 = 0
-            var name = PrimerMachineStr(ptr: nil, len: 0)
-            var properties = PrimerMachineStr(ptr: nil, len: 0)
+            var name = PrimerMachineC.PrimerMachineStr(ptr: nil, len: 0)
+            var properties = PrimerMachineC.PrimerMachineStr(ptr: nil, len: 0)
             try PrimerMachineError.check(primer_machine_track(handle, index, &record, &generation, &counter, &at,
                                                           &name, &properties))
             return PrimerMachineTrack(record: record, generation: generation, counter: counter, at: at,
@@ -267,7 +267,7 @@ package final class PrimerMachineSession: @unchecked Sendable {
         var count = 0
         try PrimerMachineError.check(primer_machine_call_ask_count(handle, &count))
         return try (0..<count).map { index in
-            var id = PrimerMachineCallId(record: 0, generation: 0, counter: 0)
+            var id = PrimerMachineC.PrimerMachineCallId(record: 0, generation: 0, counter: 0)
             var bytes: UnsafePointer<UInt8>?
             var length = 0
             try PrimerMachineError.check(primer_machine_call_ask(handle, index, &id, &bytes, &length))
@@ -285,7 +285,7 @@ package final class PrimerMachineSession: @unchecked Sendable {
     /// unanswered server send out, and `bytesRefused` if the arrival does not
     /// encode.
     package func callArrival(for call: PrimerMachineCallID) throws -> Data {
-        let id = PrimerMachineCallId(record: call.record, generation: call.generation, counter: call.counter)
+        let id = PrimerMachineC.PrimerMachineCallId(record: call.record, generation: call.generation, counter: call.counter)
         var bytes: UnsafePointer<UInt8>?
         var length = 0
         try PrimerMachineError.check(primer_machine_call_arrival(handle, id, &bytes, &length))
@@ -297,9 +297,9 @@ package final class PrimerMachineSession: @unchecked Sendable {
     /// `apps/nuxie-device` `POST /v1/call`. Reading changes nothing in the
     /// session and leaves its effect rows intact.
     package func callArrivalJSON(for call: PrimerMachineCallID) throws -> PrimerMachineCallArrivalJSON {
-        let id = PrimerMachineCallId(record: call.record, generation: call.generation, counter: call.counter)
-        var send = PrimerMachineStr(ptr: nil, len: 0)
-        var arguments = PrimerMachineStr(ptr: nil, len: 0)
+        let id = PrimerMachineC.PrimerMachineCallId(record: call.record, generation: call.generation, counter: call.counter)
+        var send = PrimerMachineC.PrimerMachineStr(ptr: nil, len: 0)
+        var arguments = PrimerMachineC.PrimerMachineStr(ptr: nil, len: 0)
         try PrimerMachineError.check(primer_machine_call_arrival_json(handle, id, &send, &arguments))
         return PrimerMachineCallArrivalJSON(
             send: PrimerMachineStrings.copy(send) ?? "",
@@ -323,7 +323,7 @@ package final class PrimerMachineSession: @unchecked Sendable {
     package func asked(_ call: PrimerMachineCallID, answer: Data, now: Int64) throws
         -> (answered: PrimerMachineAsked?, rows: [PrimerMachineRow])
     {
-        let id = PrimerMachineCallId(record: call.record, generation: call.generation, counter: call.counter)
+        let id = PrimerMachineC.PrimerMachineCallId(record: call.record, generation: call.generation, counter: call.counter)
         let unwritten = UInt32.max
         var answered = unwritten
         let rows = try delivered(Self.lend(answer) { primer_machine_asked(handle, id, $0, $1, now, &answered) })
@@ -371,12 +371,12 @@ package final class PrimerMachineSession: @unchecked Sendable {
     /// declines the start (`fields`).
     package func start(event: String, values: [PrimerMachineNamedValue] = [], now: Int64) throws
         -> [PrimerMachineRow] {
-        var declined = PrimerMachineStr(ptr: nil, len: 0)
-        var droppedLines = PrimerMachineStr(ptr: nil, len: 0)
+        var declined = PrimerMachineC.PrimerMachineStr(ptr: nil, len: 0)
+        var droppedLines = PrimerMachineC.PrimerMachineStr(ptr: nil, len: 0)
         let lent = [event] + values.flatMap { [$0.name, $0.value.lentText] }
         let status = PrimerMachineStrings.lend(lent) { views in
             let carried = values.enumerated().map { at, value in
-                PrimerMachineNamedValue(name: views[1 + 2 * at], value: value.value.carried(views[2 + 2 * at]))
+                PrimerMachineC.PrimerMachineNamedValue(name: views[1 + 2 * at], value: value.value.carried(views[2 + 2 * at]))
             }
             return carried.withUnsafeBufferPointer { carried in
                 primer_machine_start_with(handle, views[0], carried.baseAddress, carried.count, now,
@@ -447,7 +447,7 @@ package final class PrimerMachineSession: @unchecked Sendable {
     package func reply(_ call: PrimerMachineCallID, _ reply: PrimerMachineReply, now: Int64) throws
         -> [PrimerMachineRow]
     {
-        let id = PrimerMachineCallId(record: call.record, generation: call.generation, counter: call.counter)
+        let id = PrimerMachineC.PrimerMachineCallId(record: call.record, generation: call.generation, counter: call.counter)
         let status: UInt32
         switch reply {
         case .answer(let fields):
@@ -459,7 +459,7 @@ package final class PrimerMachineSession: @unchecked Sendable {
             }
         case .failure(let failure):
             status = PrimerMachineStrings.lend([failure.reason, failure.message]) { views in
-                var carried = PrimerMachineFailure(code: failure.code.carried, reason: views[0], message: views[1])
+                var carried = PrimerMachineC.PrimerMachineFailure(code: failure.code.carried, reason: views[0], message: views[1])
                 return primer_machine_reply(handle, id, nil, 0, &carried, now)
             }
         }
@@ -507,8 +507,8 @@ package final class PrimerMachineSession: @unchecked Sendable {
     /// another is handed in.
     package func clock(_ clock: PrimerClock, now: Int64) throws -> [PrimerMachineRow] {
         let box = PrimerMachineClockBox(clock)
-        var carried = PrimerMachineClock(
-            struct_size: UInt32(MemoryLayout<PrimerMachineClock>.size),
+        var carried = PrimerMachineC.PrimerMachineClock(
+            struct_size: UInt32(MemoryLayout<PrimerMachineC.PrimerMachineClock>.size),
             context: Unmanaged.passUnretained(box).toOpaque(),
             next_time_of_day: { context, after, hour, minute, at in
                 guard let context, let at else { return false }
@@ -580,7 +580,7 @@ package final class PrimerMachineSession: @unchecked Sendable {
         return try (0..<count).map { index in
             var journey: UInt64 = 0
             var instance: UInt64 = 0
-            var route = PrimerMachineStr(ptr: nil, len: 0)
+            var route = PrimerMachineC.PrimerMachineStr(ptr: nil, len: 0)
             var presentation: UInt32 = 0
             try PrimerMachineError.check(
                 primer_machine_presented(handle, index, &journey, &instance, &route, &presentation))
@@ -644,7 +644,7 @@ package final class PrimerMachineSession: @unchecked Sendable {
     /// The route presented on top and its instance, or none.
     package func topRoute() throws -> (route: String, instance: UInt64)? {
         var has = false
-        var route = PrimerMachineStr(ptr: nil, len: 0)
+        var route = PrimerMachineC.PrimerMachineStr(ptr: nil, len: 0)
         var instance: UInt64 = 0
         try PrimerMachineError.check(primer_machine_top_route(handle, &has, &route, &instance))
         return has ? (PrimerMachineStrings.copy(route) ?? "", instance) : nil
@@ -652,7 +652,7 @@ package final class PrimerMachineSession: @unchecked Sendable {
 
     /// The value of the root slot named `name` in the record.
     package func slot(_ name: String) throws -> PrimerMachineValue {
-        var value = PrimerMachineValue(kind: 0, boolean: false, number: 0, text: PrimerMachineStr(ptr: nil, len: 0))
+        var value = PrimerMachineC.PrimerMachineValue(kind: 0, boolean: false, number: 0, text: PrimerMachineC.PrimerMachineStr(ptr: nil, len: 0))
         let status = PrimerMachineStrings.lend([name]) { views in
             primer_machine_slot(handle, views[0], &value)
         }
@@ -703,7 +703,7 @@ package final class PrimerMachineSession: @unchecked Sendable {
         try PrimerMachineError.check(primer_machine_scene_asset_count(handle, &count))
         return try (0..<count).map { position -> PrimerMachineSceneAsset in
             var kind: UInt32 = 0
-            var path = PrimerMachineStr(ptr: nil, len: 0)
+            var path = PrimerMachineC.PrimerMachineStr(ptr: nil, len: 0)
             try PrimerMachineError.check(primer_machine_scene_asset(handle, position, &kind, &path))
             switch kind {
             case PrimerMachineStatus.assetPlatformFont:
@@ -757,7 +757,7 @@ package final class PrimerMachineSession: @unchecked Sendable {
         -> NuxieNativePlayerDriver
     {
         var calls = Self.writerCalls(writers)
-        var driver = PrimerMachinePlayerDriver()
+        var driver = PrimerMachineC.PrimerMachinePlayerDriver()
         try PrimerMachineError.check(primer_machine_scene_driver(handle, shown.journey, shown.instance, &calls, &driver))
         guard let drive = unsafeBitCast(driver.drive, to: UnsafeRawPointer?.self) else {
             throw PrimerMachineError.nullArgument
@@ -769,8 +769,8 @@ package final class PrimerMachineSession: @unchecked Sendable {
     /// The scene writer table handed to `primer_machine_scene_driver`: each
     /// field takes the engine function in `writers` with the layout the
     /// header gives it. The machine refuses a table with any field NULL.
-    static func writerCalls(_ writers: NuxieNativeSceneWriterFunctions) -> PrimerMachineSceneWriterCalls {
-        var calls = PrimerMachineSceneWriterCalls()
+    static func writerCalls(_ writers: NuxieNativeSceneWriterFunctions) -> PrimerMachineC.PrimerMachineSceneWriterCalls {
+        var calls = PrimerMachineC.PrimerMachineSceneWriterCalls()
         calls.set_number = unsafeBitCast(writers.setNumber, to: type(of: calls.set_number))
         calls.set_unsigned = unsafeBitCast(writers.setUnsigned, to: type(of: calls.set_unsigned))
         calls.set_bool = unsafeBitCast(writers.setBool, to: type(of: calls.set_bool))
@@ -827,7 +827,7 @@ package final class PrimerMachineSession: @unchecked Sendable {
     /// The name of the page's keyed list, the list the engine's keyed
     /// collapse takes. Throws `noArtboard` when no view is drawn.
     package func pageList() throws -> String {
-        var name = PrimerMachineStr(ptr: nil, len: 0)
+        var name = PrimerMachineC.PrimerMachineStr(ptr: nil, len: 0)
         try PrimerMachineError.check(primer_machine_scene_page_list(handle, &name))
         return PrimerMachineStrings.copy(name) ?? ""
     }
@@ -871,8 +871,8 @@ package final class PrimerMachineSession: @unchecked Sendable {
     /// carries (`fadeCarrying`); one that leaves `other` 0 and `name` empty
     /// is the plain fade.
     package func rowStep(for shown: PrimerMachineShown) throws -> PrimerMachineRowStep {
-        var out = PrimerMachineRowStep()
-        out.struct_size = UInt32(MemoryLayout<PrimerMachineRowStep>.size)
+        var out = PrimerMachineC.PrimerMachineRowStep()
+        out.struct_size = UInt32(MemoryLayout<PrimerMachineC.PrimerMachineRowStep>.size)
         try PrimerMachineError.check(primer_machine_scene_row_step(handle, shown.journey, shown.instance, &out))
         switch out.style {
         case PrimerMachineStatus.rowStepCut:
@@ -943,7 +943,7 @@ package final class PrimerMachineSession: @unchecked Sendable {
                 shown.journey,
                 shown.instance,
                 index,
-                raw.baseAddress!.assumingMemoryBound(to: PrimerMachineIsland.self)
+                raw.baseAddress!.assumingMemoryBound(to: PrimerMachineC.PrimerMachineIsland.self)
             )
             try PrimerMachineError.check(status)
             return try PrimerMachineSceneObjects.decodeIsland(from: UnsafeRawBufferPointer(raw))
@@ -1048,13 +1048,13 @@ package final class PrimerMachineSession: @unchecked Sendable {
     /// `index`: `count` nodes in pre-order, each read by `node`, made into
     /// the named values they are, a shape's and a list's holding theirs.
     private func fields(count: (inout Int) -> UInt32,
-                        node: (Int, inout PrimerMachineArgument) -> UInt32) throws -> [PrimerMachineField] {
+                        node: (Int, inout PrimerMachineC.PrimerMachineArgument) -> UInt32) throws -> [PrimerMachineField] {
         var total = 0
         try PrimerMachineError.check(count(&total))
         var nodes: [(name: String, value: PrimerMachineArgumentNode)] = []
         for at in 0..<total {
-            var read = PrimerMachineArgument(name: PrimerMachineStr(ptr: nil, len: 0), kind: 0, boolean: false, number: 0,
-                                          milliseconds: 0, text: PrimerMachineStr(ptr: nil, len: 0), children: 0)
+            var read = PrimerMachineC.PrimerMachineArgument(name: PrimerMachineC.PrimerMachineStr(ptr: nil, len: 0), kind: 0, boolean: false, number: 0,
+                                          milliseconds: 0, text: PrimerMachineC.PrimerMachineStr(ptr: nil, len: 0), children: 0)
             try PrimerMachineError.check(node(at, &read))
             nodes.append((PrimerMachineStrings.copy(read.name) ?? "", try PrimerMachineArgumentNode(read)))
         }
@@ -1090,7 +1090,7 @@ package final class PrimerMachineSession: @unchecked Sendable {
         try PrimerMachineError.check(primer_machine_effect_kind(handle, index, &kind))
         switch kind {
         case PrimerMachineStatus.rowPresent:
-            var route = PrimerMachineStr(ptr: nil, len: 0)
+            var route = PrimerMachineC.PrimerMachineStr(ptr: nil, len: 0)
             var instance: UInt64 = 0
             var presentation: UInt32 = 0
             try PrimerMachineError.check(primer_machine_effect_present(handle, index, &route, &instance, &presentation))
@@ -1102,12 +1102,12 @@ package final class PrimerMachineSession: @unchecked Sendable {
             return .pop(instance: instance)
         case PrimerMachineStatus.rowDismiss:
             var has = false
-            var reason = PrimerMachineStr(ptr: nil, len: 0)
+            var reason = PrimerMachineC.PrimerMachineStr(ptr: nil, len: 0)
             try PrimerMachineError.check(primer_machine_effect_dismiss(handle, index, &has, &reason))
             return .dismiss(reason: has ? PrimerMachineStrings.copy(reason) ?? "" : nil)
         case PrimerMachineStatus.rowCall:
-            var id = PrimerMachineCallId(record: 0, generation: 0, counter: 0)
-            var name = PrimerMachineStr(ptr: nil, len: 0)
+            var id = PrimerMachineC.PrimerMachineCallId(record: 0, generation: 0, counter: 0)
+            var name = PrimerMachineC.PrimerMachineStr(ptr: nil, len: 0)
             var awaited = false
             var place: UInt32 = 0
             try PrimerMachineError.check(primer_machine_effect_call(handle, index, &id, &name, &awaited, &place))
@@ -1131,7 +1131,7 @@ package final class PrimerMachineSession: @unchecked Sendable {
         case PrimerMachineStatus.rowEnd:
             var reason: UInt32 = 0
             var has = false
-            var fault = PrimerMachineStr(ptr: nil, len: 0)
+            var fault = PrimerMachineC.PrimerMachineStr(ptr: nil, len: 0)
             try PrimerMachineError.check(primer_machine_effect_end(handle, index, &reason, &has, &fault))
             return .end(reason: PrimerMachineEnding(rawValue: reason) ?? .unknown,
                         fault: has ? PrimerMachineStrings.copy(fault) ?? "" : nil)
@@ -1260,7 +1260,7 @@ private enum PrimerMachineArgumentNode {
     case shape(children: Int)
     case list(children: Int)
 
-    init(_ node: PrimerMachineArgument) throws {
+    init(_ node: PrimerMachineC.PrimerMachineArgument) throws {
         switch node.kind {
         case PrimerMachineStatus.valueBoolean: self = .leaf(.bool(node.boolean))
         case PrimerMachineStatus.valueNumber: self = .leaf(.number(node.number))
@@ -1427,7 +1427,7 @@ package enum PrimerMachineValue: Equatable, Sendable {
     /// An optional that holds nothing.
     case nothing
 
-    fileprivate init(_ value: PrimerMachineValue) throws {
+    fileprivate init(_ value: PrimerMachineC.PrimerMachineValue) throws {
         switch value.kind {
         case PrimerMachineStatus.valueBoolean: self = .bool(value.boolean)
         case PrimerMachineStatus.valueNumber: self = .number(value.number)
@@ -1448,19 +1448,19 @@ package enum PrimerMachineValue: Equatable, Sendable {
     }
 
     /// This value as a reply's field, with `text` the string lent for it.
-    fileprivate func carried(_ text: PrimerMachineStr) -> PrimerMachineValue {
-        let none = PrimerMachineStr(ptr: nil, len: 0)
+    fileprivate func carried(_ text: PrimerMachineC.PrimerMachineStr) -> PrimerMachineC.PrimerMachineValue {
+        let none = PrimerMachineC.PrimerMachineStr(ptr: nil, len: 0)
         return switch self {
         case .bool(let value):
-            PrimerMachineValue(kind: PrimerMachineStatus.valueBoolean, boolean: value, number: 0, text: none)
+            PrimerMachineC.PrimerMachineValue(kind: PrimerMachineStatus.valueBoolean, boolean: value, number: 0, text: none)
         case .number(let value):
-            PrimerMachineValue(kind: PrimerMachineStatus.valueNumber, boolean: false, number: value, text: none)
+            PrimerMachineC.PrimerMachineValue(kind: PrimerMachineStatus.valueNumber, boolean: false, number: value, text: none)
         case .text:
-            PrimerMachineValue(kind: PrimerMachineStatus.valueText, boolean: false, number: 0, text: text)
+            PrimerMachineC.PrimerMachineValue(kind: PrimerMachineStatus.valueText, boolean: false, number: 0, text: text)
         case .enumeration:
-            PrimerMachineValue(kind: PrimerMachineStatus.valueEnum, boolean: false, number: 0, text: text)
+            PrimerMachineC.PrimerMachineValue(kind: PrimerMachineStatus.valueEnum, boolean: false, number: 0, text: text)
         case .nothing:
-            PrimerMachineValue(kind: PrimerMachineStatus.valueNone, boolean: false, number: 0, text: none)
+            PrimerMachineC.PrimerMachineValue(kind: PrimerMachineStatus.valueNone, boolean: false, number: 0, text: none)
         }
     }
 }
@@ -1706,9 +1706,9 @@ package struct PrimerMachineEnvironment: Equatable, Sendable {
     /// is made. Each style's size and weight goes in the place the header
     /// gives that style. Internal, not file-private, so the machine suite
     /// can read what is sent.
-    var carried: PrimerMachineEnvironment {
-        var carried = PrimerMachineEnvironment()
-        carried.struct_size = UInt32(MemoryLayout<PrimerMachineEnvironment>.size)
+    var carried: PrimerMachineC.PrimerMachineEnvironment {
+        var carried = PrimerMachineC.PrimerMachineEnvironment()
+        carried.struct_size = UInt32(MemoryLayout<PrimerMachineC.PrimerMachineEnvironment>.size)
         carried.dark = dark
         carried.platform_controls = platformControls
         carried.text_size = textSize
@@ -1756,9 +1756,9 @@ package struct PrimerMachineScreenPlace: Equatable, Sendable {
 
     /// The place as the header lays it out: the one place the struct is
     /// made.
-    fileprivate var carried: PrimerMachinePlace {
-        PrimerMachinePlace(
-            struct_size: UInt32(MemoryLayout<PrimerMachinePlace>.size),
+    fileprivate var carried: PrimerMachineC.PrimerMachinePlace {
+        PrimerMachineC.PrimerMachinePlace(
+            struct_size: UInt32(MemoryLayout<PrimerMachineC.PrimerMachinePlace>.size),
             inset_top: top,
             inset_right: right,
             inset_bottom: bottom,
@@ -1877,14 +1877,14 @@ enum PrimerMachineSceneObjects {
     }
 
     static let islandLayout: IslandLayout = {
-        let kindOffset = MemoryLayout<PrimerMachineIsland>.offset(of: \.kind)!
+        let kindOffset = MemoryLayout<PrimerMachineC.PrimerMachineIsland>.offset(of: \.kind)!
         let minSize = kindOffset + MemoryLayout<UInt32>.size
         let u64Align = MemoryLayout<UInt64>.alignment
         let fieldCreatedIDOffset = (minSize + u64Align - 1) & ~(u64Align - 1)
         let placeholderCreatedIDOffset = fieldCreatedIDOffset + MemoryLayout<UInt64>.size
         let extendedSize = placeholderCreatedIDOffset + MemoryLayout<UInt64>.size
-        let bufferSize = max(MemoryLayout<PrimerMachineIsland>.size, extendedSize)
-        let alignment = max(MemoryLayout<PrimerMachineIsland>.alignment, u64Align)
+        let bufferSize = max(MemoryLayout<PrimerMachineC.PrimerMachineIsland>.size, extendedSize)
+        let alignment = max(MemoryLayout<PrimerMachineC.PrimerMachineIsland>.alignment, u64Align)
         return IslandLayout(
             minSize: minSize,
             fieldCreatedIDOffset: fieldCreatedIDOffset,
@@ -1903,7 +1903,7 @@ enum PrimerMachineSceneObjects {
         guard raw.count >= layout.bufferSize else {
             throw PrimerMachineError.islandDoesNotFit
         }
-        let header = raw.load(as: PrimerMachineIsland.self)
+        let header = raw.load(as: PrimerMachineC.PrimerMachineIsland.self)
         let writtenSize = Int(header.struct_size)
         guard writtenSize >= layout.minSize else {
             throw PrimerMachineError.islandDoesNotFit
@@ -2007,14 +2007,14 @@ enum PrimerMachineSceneObjects {
         return try lend(box) { lentBox in
             try withUnsafeTemporaryAllocation(byteCount: layout.bufferSize, alignment: layout.alignment) { raw in
                 raw.initializeMemory(as: UInt8.self, repeating: 0)
-                var header = PrimerMachineIsland()
+                var header = PrimerMachineC.PrimerMachineIsland()
                 header.struct_size = UInt32(structSize)
                 header.box = lentBox.pointee
                 header.field = fieldLocalID
                 header.has_placeholder = hasPlaceholder
                 header.placeholder = placeholderLocalID
                 header.kind = kind
-                raw.storeBytes(of: header, as: PrimerMachineIsland.self)
+                raw.storeBytes(of: header, as: PrimerMachineC.PrimerMachineIsland.self)
                 if structSize >= layout.extendedSize {
                     raw.storeBytes(of: fieldCreatedID, toByteOffset: layout.fieldCreatedIDOffset, as: UInt64.self)
                     raw.storeBytes(of: placeholderCreatedID, toByteOffset: layout.placeholderCreatedIDOffset, as: UInt64.self)
@@ -2066,7 +2066,7 @@ enum PrimerMachineSceneObjects {
     }
 
     /// A borrowed object, copied.
-    static func copy(_ object: PrimerMachineSceneObject) throws -> NuxieNativeSceneObject {
+    static func copy(_ object: PrimerMachineC.PrimerMachineSceneObject) throws -> NuxieNativeSceneObject {
         guard object.path_len == 0 || object.path != nil, object.row_key_count == 0 || object.row_keys != nil else {
             throw PrimerMachineError.nullArgument
         }
@@ -2091,9 +2091,9 @@ enum PrimerMachineSceneObjects {
 
     /// `object` as a `PrimerMachineSceneObject`, alive while `body` runs.
     static func lend<Result>(_ object: NuxieNativeSceneObject,
-                             _ body: (UnsafePointer<PrimerMachineSceneObject>) throws -> Result) rethrows -> Result {
+                             _ body: (UnsafePointer<PrimerMachineC.PrimerMachineSceneObject>) throws -> Result) rethrows -> Result {
         let path = object.path.map {
-            PrimerMachineScenePathSegment(artboard_global_id: $0.artboardGlobalID, local_id: $0.localID)
+            PrimerMachineC.PrimerMachineScenePathSegment(artboard_global_id: $0.artboardGlobalID, local_id: $0.localID)
         }
         let keys = object.rowKeys.map { Array($0.key) }
         let keyBuffers = keys.map { key -> UnsafeMutableBufferPointer<UInt8> in
@@ -2103,13 +2103,13 @@ enum PrimerMachineSceneObjects {
         }
         defer { keyBuffers.forEach { $0.deallocate() } }
         let rowKeys = zip(object.rowKeys, keyBuffers).map { row, buffer in
-            PrimerMachineSceneRowKey(artboard_global_id: row.artboardGlobalID, host_local_id: row.hostLocalID,
-                                  key: PrimerMachineBytes(data: UnsafePointer(buffer.baseAddress), len: row.key.count))
+            PrimerMachineC.PrimerMachineSceneRowKey(artboard_global_id: row.artboardGlobalID, host_local_id: row.hostLocalID,
+                                  key: PrimerMachineC.PrimerMachineBytes(data: UnsafePointer(buffer.baseAddress), len: row.key.count))
         }
         return try path.withUnsafeBufferPointer { path in
             try rowKeys.withUnsafeBufferPointer { rowKeys in
-                var lent = PrimerMachineSceneObject(
-                    struct_size: UInt32(MemoryLayout<PrimerMachineSceneObject>.size),
+                var lent = PrimerMachineC.PrimerMachineSceneObject(
+                    struct_size: UInt32(MemoryLayout<PrimerMachineC.PrimerMachineSceneObject>.size),
                     local_id: object.localID,
                     path: path.baseAddress,
                     path_len: path.count,
@@ -2360,7 +2360,7 @@ private enum PrimerMachineStatus {
 private enum PrimerMachineStrings {
     /// Each string's UTF-8 bytes as a `PrimerMachineStr`, alive while `body`
     /// runs.
-    static func lend<Result>(_ strings: [String], _ body: ([PrimerMachineStr]) throws -> Result) rethrows -> Result {
+    static func lend<Result>(_ strings: [String], _ body: ([PrimerMachineC.PrimerMachineStr]) throws -> Result) rethrows -> Result {
         let buffers = strings.map { string -> UnsafeMutableBufferPointer<UInt8> in
             let bytes = Array(string.utf8)
             let buffer = UnsafeMutableBufferPointer<UInt8>.allocate(capacity: max(bytes.count, 1))
@@ -2369,13 +2369,13 @@ private enum PrimerMachineStrings {
         }
         defer { buffers.forEach { $0.deallocate() } }
         let views = zip(strings, buffers).map { string, buffer in
-            PrimerMachineStr(ptr: UnsafePointer(buffer.baseAddress), len: string.utf8.count)
+            PrimerMachineC.PrimerMachineStr(ptr: UnsafePointer(buffer.baseAddress), len: string.utf8.count)
         }
         return try body(views)
     }
 
     /// A borrowed string, copied; `nil` when the interface gave none.
-    static func copy(_ string: PrimerMachineStr) -> String? {
+    static func copy(_ string: PrimerMachineC.PrimerMachineStr) -> String? {
         guard let pointer = string.ptr else { return nil }
         return String(decoding: UnsafeBufferPointer(start: pointer, count: string.len), as: UTF8.self)
     }
