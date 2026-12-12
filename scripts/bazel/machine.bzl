@@ -2,15 +2,15 @@
 runtime host app's screen for it and its UI test.
 
 The module is declared whenever a machine library is staged at
-.artifacts/NuxMachine.xcframework: the product library (no compiler) or the
-tests-only one (the .nux compiler and a fixed stand-in world). Everything
+.artifacts/PrimerMachine.xcframework: the product library (no compiler) or the
+tests-only one (the .pr compiler and a fixed stand-in world). Everything
 else here exists only while the tests-only library is staged, and the
 module itself is testonly then. With nothing staged these macros declare
 nothing, so the SDK's graph is the graph without the machine. Nothing in
 the Nuxie product depends on them.
 """
 
-load("@nuxie_machine//:staged.bzl", "MACHINE_PURPOSE", "MACHINE_STAGED")
+load("@primer_machine//:staged.bzl", "MACHINE_PURPOSE", "MACHINE_STAGED")
 load("@rules_apple//apple:ios.bzl", "ios_ui_test", "ios_unit_test")
 load("@rules_apple//apple:resources.bzl", "apple_resource_group")
 load("@rules_swift//swift:swift_library.bzl", "swift_library")
@@ -18,29 +18,29 @@ load("//scripts/bazel:sdk.bzl", "sdk_ios_test_runner", "sdk_test_library")
 
 _TESTS_ONLY = MACHINE_PURPOSE == "tests-only"
 
-def nuxie_machine_module(name):
+def primer_machine_module(name):
     """The Swift module over the machine's C interface and the engine."""
     if not MACHINE_STAGED:
         return
     swift_library(
         name = name,
         testonly = _TESTS_ONLY,
-        module_name = "NuxieMachine",
+        module_name = "PrimerMachine",
         package_name = "Nuxie",
         srcs = native.glob(["*.swift"]),
         copts = ["-swift-version", "5", "-strict-concurrency=complete"],
-        # NuxieMachine is independent of Nuxie; Nuxie depends on NuxieMachine on iOS.
-        deps = ["//:NuxieRuntime", "@nuxie_machine//:machine"],
+        # PrimerMachine is independent of Nuxie; Nuxie depends on PrimerMachine on iOS.
+        deps = ["//:NuxieRuntime", "@primer_machine//:machine"],
         visibility = [
             "//:__pkg__",
-            "//Sources/NuxieMachineTestSupport:__pkg__",
+            "//Sources/PrimerMachineTestSupport:__pkg__",
             "//Tests/ExperienceRuntimeHostApp/Machine:__pkg__",
-            "//Tests/NuxieMachineHostedTests:__pkg__",
-            "//Tests/NuxieMachineTests:__pkg__",
+            "//Tests/PrimerMachineHostedTests:__pkg__",
+            "//Tests/PrimerMachineTests:__pkg__",
         ],
     )
 
-def nuxie_machine_test_support(name):
+def primer_machine_test_support(name):
     """The compile session, the stand-in store and the fixture readers the tests and host use."""
     if not _TESTS_ONLY:
         return
@@ -51,15 +51,15 @@ def nuxie_machine_test_support(name):
         package_name = "Nuxie",
         srcs = native.glob(["*.swift"]),
         copts = ["-swift-version", "5", "-strict-concurrency=complete"],
-        deps = ["//:Nuxie", "//Sources/NuxieMachine", "@nuxie_machine//:machine"],
+        deps = ["//:Nuxie", "//Sources/PrimerMachine", "@primer_machine//:machine"],
         visibility = [
             "//Tests/ExperienceRuntimeHostApp/Machine:__pkg__",
-            "//Tests/NuxieMachineHostedTests:__pkg__",
-            "//Tests/NuxieMachineTests:__pkg__",
+            "//Tests/PrimerMachineHostedTests:__pkg__",
+            "//Tests/PrimerMachineTests:__pkg__",
         ],
     )
 
-def nuxie_machine_tests(name):
+def primer_machine_tests(name):
     """The simulator suite that drives the plan's compiled views with the machine."""
     if not _TESTS_ONLY:
         return
@@ -71,8 +71,8 @@ def nuxie_machine_tests(name):
         deps = [
             "//:Nuxie",
             "//:NuxieRuntime",
-            "//Sources/NuxieMachine",
-            "//Sources/NuxieMachineTestSupport",
+            "//Sources/PrimerMachine",
+            "//Sources/PrimerMachineTestSupport",
         ],
     )
     apple_resource_group(
@@ -102,7 +102,7 @@ def nuxie_machine_tests(name):
         size = "large",
     )
 
-def nuxie_machine_hosted_tests(name):
+def primer_machine_hosted_tests(name):
     """The Nux host's tests, run in the runtime host app.
 
     A record's pages come up and go only in a window of an app's scene, and
@@ -118,8 +118,8 @@ def nuxie_machine_hosted_tests(name):
         deps = [
             "//:Nuxie",
             "//:NuxieRuntime",
-            "//Sources/NuxieMachine",
-            "//Sources/NuxieMachineTestSupport",
+            "//Sources/PrimerMachine",
+            "//Sources/PrimerMachineTestSupport",
         ],
     )
     sdk_ios_test_runner(
@@ -139,7 +139,7 @@ def nuxie_machine_hosted_tests(name):
         size = "large",
     )
 
-def nuxie_machine_host(name):
+def primer_machine_host(name):
     """The runtime host app's screen that starts a record and presents its sheet."""
     if not _TESTS_ONLY:
         return
@@ -150,11 +150,11 @@ def nuxie_machine_host(name):
         package_name = "Nuxie",
         srcs = native.glob(["*.swift"]),
         copts = ["-swift-version", "5", "-strict-concurrency=complete"],
-        deps = ["//:Nuxie", "//Sources/NuxieMachine", "//Sources/NuxieMachineTestSupport"],
+        deps = ["//:Nuxie", "//Sources/PrimerMachine", "//Sources/PrimerMachineTestSupport"],
         visibility = ["//:__pkg__"],
     )
 
-def nuxie_machine_ui_tests(name):
+def primer_machine_ui_tests(name):
     """The UI test that plays the paywall as a sheet in the runtime host app."""
     if not _TESTS_ONLY:
         return

@@ -360,7 +360,7 @@ final class SyncCoordinatorTests: XCTestCase {
     func testOutOfScopeForegroundNuxReportDefersWithoutAssigningWireN() async throws {
         let (api, store, coordinator) = try makeStack(initialDistinctId: "user_A")
         let installId = await coordinator.installState().installId
-        let noteBytes = Data([0x4e, 0x55, 0x58, 0x43, 1, 5, 0, 6])
+        let noteBytes = Data([0x50, 0x52, 0x4d, 0x43, 1, 5, 0, 6])
 
         _ = try await coordinator.enqueueNuxReport(
             sessionId: "s1",
@@ -437,7 +437,7 @@ final class SyncCoordinatorTests: XCTestCase {
 
     func testNuxSyncChannelCallServerParsesJSONObject() async throws {
         let (api, _, coordinator) = try makeStack(initialDistinctId: "user_1")
-        let channel = DefaultNuxSyncChannel(coordinator: coordinator)
+        let channel = DefaultPrimerSyncChannel(coordinator: coordinator)
         let installId = await channel.installState().installId
 
         let response = try await channel.callServer(

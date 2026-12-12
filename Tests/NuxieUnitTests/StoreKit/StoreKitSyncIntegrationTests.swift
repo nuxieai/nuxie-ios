@@ -156,7 +156,7 @@ final class StoreKitSyncIntegrationTests: XCTestCase {
             period: .month
         )
         product.purchaseContext = PurchaseCommercialContext(
-            offer: .nux(NuxPurchaseOffer(
+            offer: .nux(PrimerPurchaseOffer(
                 experienceId: "exp_1",
                 experienceVersionId: "ver_1",
                 appPlatformId: "ios",
@@ -210,7 +210,7 @@ final class StoreKitSyncIntegrationTests: XCTestCase {
             distinctId: "buyer_a",
             appAccountToken: token,
             commercialContext: PurchaseCommercialContext(
-                offer: .nux(NuxPurchaseOffer(
+                offer: .nux(PrimerPurchaseOffer(
                     experienceId: "exp_1",
                     experienceVersionId: "ver_1",
                     appPlatformId: "ios",

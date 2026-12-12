@@ -93,7 +93,7 @@ final class NativeStoreKitServiceFixture: @unchecked Sendable {
     ) async throws -> StoreProduct {
         var product = try await store.product(id: id)
         product.purchaseContext = PurchaseCommercialContext(
-            offer: .nux(NuxPurchaseOffer(
+            offer: .nux(PrimerPurchaseOffer(
                 experienceId: "storekit-test-experience",
                 experienceVersionId: "storekit-test-version",
                 appPlatformId: "ios",

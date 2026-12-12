@@ -34,7 +34,7 @@ public final class NuxieSDK: @unchecked Sendable {
         lock.withLock { core != nil }
     }
 
-    internal var activeNuxExperiences: (any NuxExperienceRunner)? {
+    internal var activeNuxExperiences: (any PrimerExperienceRunner)? {
         lock.withLock { core?.nuxExperiences }
     }
 
@@ -313,7 +313,7 @@ public final class NuxieSDK: @unchecked Sendable {
 
         identityAdmissionLock.withLock {
             let idSnapshot = activeCore.identity.snapshot()
-            let nuxEvent = NuxEvent(name: trimmed, properties: sanitized, at: now, person: idSnapshot.personGeneration)
+            let nuxEvent = PrimerEvent(name: trimmed, properties: sanitized, at: now, person: idSnapshot.personGeneration)
             activeCore.enqueueFacadeOperation {
                 do {
                     _ = try await activeCore.syncCoordinator.trackEvent(

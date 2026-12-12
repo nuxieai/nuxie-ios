@@ -72,7 +72,7 @@ package actor SyncCoordinator {
     private let store: SyncStore
     private let config: SyncCoordinatorConfiguration
 
-    /// Default environment for `NuxPublication` manifests that omit `environment`.
+    /// Default environment for `PrimerPublication` manifests that omit `environment`.
     package nonisolated var defaultPublicationEnvironment: String {
         api.apiKey.hasPrefix("pk_test_") ? "test" : "live"
     }
@@ -347,7 +347,7 @@ package actor SyncCoordinator {
         experience: String,
         plan: String,
         reportNumber: UInt64,
-        kind: SyncNuxSaidKind,
+        kind: SyncPrimerSaidKind,
         saidExperience: String?,
         saidPlan: String?,
         said: Data,

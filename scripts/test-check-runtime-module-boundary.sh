@@ -206,31 +206,31 @@ grep -Fq 'The legacy authenticated hydrator is forbidden from product source.' \
     "${temporary}/legacy-hydrator.log"
 
 : >"${product_forbidden}"
-printf '%s\n' '@_implementationOnly import NuxMachineC' >"${product_forbidden}"
+printf '%s\n' '@_implementationOnly import PrimerMachineC' >"${product_forbidden}"
 if run_boundary >"${temporary}/product-machine-c.log" 2>&1; then
-    echo "runtime boundary accepted a direct NuxMachineC import in Sources/Nuxie" >&2
+    echo "runtime boundary accepted a direct PrimerMachineC import in Sources/Nuxie" >&2
     exit 1
 fi
-grep -Fq 'The Nuxie SDK imports a native C/FFI module directly; import NuxieRuntime or NuxieMachine instead.' \
+grep -Fq 'The Nuxie SDK imports a native C/FFI module directly; import NuxieRuntime or PrimerMachine instead.' \
     "${temporary}/product-machine-c.log"
 
 : >"${product_forbidden}"
-printf '%s\n' 'let _ = nux_machine_open()' >"${product_forbidden}"
+printf '%s\n' 'let _ = primer_machine_open()' >"${product_forbidden}"
 if run_boundary >"${temporary}/product-machine-symbol.log" 2>&1; then
-    echo "runtime boundary accepted a raw nux_machine_* symbol in Sources/Nuxie" >&2
+    echo "runtime boundary accepted a raw primer_machine_* symbol in Sources/Nuxie" >&2
     exit 1
 fi
-grep -Fq 'The Nuxie SDK names raw runtime ABI symbols; move that use behind Sources/NuxieRuntime or Sources/NuxieMachine.' \
+grep -Fq 'The Nuxie SDK names raw runtime ABI symbols; move that use behind Sources/NuxieRuntime or Sources/PrimerMachine.' \
     "${temporary}/product-machine-symbol.log"
 
 : >"${product_forbidden}"
-machine_forbidden="${fixture}/Sources/NuxieMachine/ForbiddenMachineCImport.swift"
-printf '%s\n' '@_implementationOnly import NuxMachineC' >"${machine_forbidden}"
+machine_forbidden="${fixture}/Sources/PrimerMachine/ForbiddenMachineCImport.swift"
+printf '%s\n' '@_implementationOnly import PrimerMachineC' >"${machine_forbidden}"
 if run_boundary >"${temporary}/machine-second-c.log" 2>&1; then
-    echo "runtime boundary accepted a second NuxMachineC importer in Sources/NuxieMachine" >&2
+    echo "runtime boundary accepted a second PrimerMachineC importer in Sources/PrimerMachine" >&2
     exit 1
 fi
-grep -Fq 'Only Sources/NuxieMachine/NuxieMachineSession.swift (and test support) may import NuxMachineC.' \
+grep -Fq 'Only Sources/PrimerMachine/PrimerMachineSession.swift (and test support) may import PrimerMachineC.' \
     "${temporary}/machine-second-c.log"
 rm -f "${machine_forbidden}"
 

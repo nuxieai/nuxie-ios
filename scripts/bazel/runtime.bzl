@@ -1,7 +1,7 @@
 """Import the staged runtime by default, or the explicit pinned release.
 
 The same extension looks for the Nux machine's tests-only library at
-.artifacts/NuxMachine.xcframework. Its repository always exists; it holds the
+.artifacts/PrimerMachine.xcframework. Its repository always exists; it holds the
 library and says MACHINE_STAGED = True only when one is staged, so the
 machine's packages declare targets only then.
 """
@@ -51,37 +51,37 @@ package(default_visibility = ["//visibility:public"])
 apple_static_xcframework_import(
     name = "machine",
     testonly = {testonly},
-    xcframework_imports = glob(["NuxMachine.xcframework/**"]),
+    xcframework_imports = glob(["PrimerMachine.xcframework/**"]),
 )
 filegroup(
     name = "xcframework",
     testonly = {testonly},
-    srcs = glob(["NuxMachine.xcframework/**"]),
+    srcs = glob(["PrimerMachine.xcframework/**"]),
 )
 """
 
-_UNSTAGED_MACHINE_MESSAGE = "No NuxMachine xcframework is staged at .artifacts/NuxMachine.xcframework. Stage one with `make stage-machine-xcframework NUX_MACHINE_XCFRAMEWORK=<path to a built NuxMachine.xcframework>`. NUXIE_MACHINE_USE_LOCAL=0 selects the pinned release machine instead."
+_UNSTAGED_MACHINE_MESSAGE = "No PrimerMachine xcframework is staged at .artifacts/PrimerMachine.xcframework. Stage one with `make stage-machine-xcframework PRIMER_MACHINE_XCFRAMEWORK=<path to a built PrimerMachine.xcframework>`. PRIMER_MACHINE_USE_LOCAL=0 selects the pinned release machine instead."
 
 _COMPILER_HEADER_PATHS = [
-    "ios-arm64/Headers/nux_machine_compile.h",
-    "ios-arm64-simulator/Headers/nux_machine_compile.h",
-    "ios-arm64_x86_64-simulator/Headers/nux_machine_compile.h",
-    "ios-x86_64-simulator/Headers/nux_machine_compile.h",
+    "ios-arm64/Headers/primer_machine_compile.h",
+    "ios-arm64-simulator/Headers/primer_machine_compile.h",
+    "ios-arm64_x86_64-simulator/Headers/primer_machine_compile.h",
+    "ios-x86_64-simulator/Headers/primer_machine_compile.h",
 ]
 
 def _bundle_carries_compiler(ctx, bundle):
-    """Return True if any slice in bundle carries nux_machine_compile.h."""
+    """Return True if any slice in bundle carries primer_machine_compile.h."""
     for rel in _COMPILER_HEADER_PATHS:
         if bundle.get_child(rel).exists:
             return True
     for slice_name in ["ios-arm64", "ios-arm64-simulator", "ios-arm64_x86_64-simulator", "ios-x86_64-simulator"]:
         modulemap = bundle.get_child(slice_name + "/Headers/module.modulemap")
-        if modulemap.exists and "nux_machine_compile.h" in ctx.read(modulemap):
+        if modulemap.exists and "primer_machine_compile.h" in ctx.read(modulemap):
             return True
     return False
 
 def _detect_machine_simulator_archs(ctx, bundle):
-    """Detect simulator architectures present in NuxMachine.xcframework."""
+    """Detect simulator architectures present in PrimerMachine.xcframework."""
     archs = []
     # Check both single-arch and fat simulator slice identifiers.
     sim_arm64 = bundle.get_child("ios-arm64-simulator")
@@ -104,13 +104,13 @@ def _detect_machine_simulator_archs(ctx, bundle):
 def _machine_repository_impl(ctx):
     metadata_path = ctx.path(ctx.attr.machine_metadata) if ctx.attr.machine_metadata else None
     metadata = json.decode(ctx.read(metadata_path)) if metadata_path and metadata_path.exists else {}
-    staged = ctx.path(ctx.attr.metadata).dirname.dirname.get_child(".artifacts/NuxMachine.xcframework")
+    staged = ctx.path(ctx.attr.metadata).dirname.dirname.get_child(".artifacts/PrimerMachine.xcframework")
     # Watched whether or not it exists, so staging or removing the library
     # changes the graph on the next command.
     ctx.watch(staged)
-    local = ctx.getenv("NUXIE_MACHINE_USE_LOCAL", "")
+    local = ctx.getenv("PRIMER_MACHINE_USE_LOCAL", "")
     if local not in ["", "0", "1"]:
-        fail("NUXIE_MACHINE_USE_LOCAL must be unset, 1 or 0")
+        fail("PRIMER_MACHINE_USE_LOCAL must be unset, 1 or 0")
     purpose = None
     available = False
     simulator_archs = []
@@ -125,7 +125,7 @@ def _machine_repository_impl(ctx):
 
     if use_local:
         ctx.watch_tree(staged)
-        ctx.symlink(staged, "NuxMachine.xcframework")
+        ctx.symlink(staged, "PrimerMachine.xcframework")
         # The library says what it is by its headers: only the tests-only
         # library carries the compiler's header.
         purpose = "tests-only" if _bundle_carries_compiler(ctx, staged) else "product"
@@ -138,17 +138,17 @@ def _machine_repository_impl(ctx):
             sha256 = metadata["checksum"],
             type = "zip",
         )
-        extracted = ctx.path("NuxMachine.xcframework")
+        extracted = ctx.path("PrimerMachine.xcframework")
         if not extracted.get_child("Info.plist").exists:
-            fail("The pinned machine archive did not contain NuxMachine.xcframework")
+            fail("The pinned machine archive did not contain PrimerMachine.xcframework")
         # Release pins must always be product archives, never tests-only compiler archives.
-        archive_meta = ctx.path("NuxMachine.metadata.json")
+        archive_meta = ctx.path("PrimerMachine.metadata.json")
         if archive_meta.exists:
             archive_purpose = json.decode(ctx.read(archive_meta)).get("purpose")
             if archive_purpose != "product":
-                fail("The pinned NuxMachine release archive declares purpose " + repr(archive_purpose) + "; release pins require 'product'")
+                fail("The pinned PrimerMachine release archive declares purpose " + repr(archive_purpose) + "; release pins require 'product'")
         if _bundle_carries_compiler(ctx, extracted):
-            fail("The pinned NuxMachine release archive carries nux_machine_compile.h (tests-only); release pins require a product archive")
+            fail("The pinned PrimerMachine release archive carries primer_machine_compile.h (tests-only); release pins require a product archive")
         purpose = "product"
         available = True
         simulator_archs = _detect_machine_simulator_archs(ctx, extracted)
@@ -178,7 +178,7 @@ def _runtime_impl(ctx):
         fail("Exactly one immutable runtime artifact must be selected")
     _runtime_repository(name = "nuxie_runtime_release", metadata = artifacts[0].metadata)
     _machine_repository(
-        name = "nuxie_machine",
+        name = "primer_machine",
         metadata = artifacts[0].metadata,
         machine_metadata = artifacts[0].machine_metadata,
     )

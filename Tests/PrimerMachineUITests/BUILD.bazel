@@ -1,0 +1,4 @@
+load("//scripts/bazel:machine.bzl", "primer_machine_ui_tests")
+
+# Declares the UI test only when the machine's tests-only library is staged.
+primer_machine_ui_tests(name = "PrimerMachineUITests")

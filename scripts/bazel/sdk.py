@@ -27,7 +27,7 @@ from simulator_selection import select_simulator
 
 ROOT = Path(__file__).resolve().parents[2]
 UNSTAGED_RUNTIME_MESSAGE = "No NuxieRuntime xcframework is staged at .artifacts/NuxieRuntime.xcframework. Stage one with `make stage-runtime-xcframework NUXIE_RUNTIME_XCFRAMEWORK=<path to a built NuxieRuntime.xcframework>`. NUXIE_RUNTIME_USE_LOCAL=0 selects the pinned release runtime instead."
-UNSTAGED_MACHINE_MESSAGE = "No NuxMachine xcframework is staged at .artifacts/NuxMachine.xcframework. Stage one with `make stage-machine-xcframework NUX_MACHINE_XCFRAMEWORK=<path to a built NuxMachine.xcframework>`. NUXIE_MACHINE_USE_LOCAL=0 selects the pinned release machine instead."
+UNSTAGED_MACHINE_MESSAGE = "No PrimerMachine xcframework is staged at .artifacts/PrimerMachine.xcframework. Stage one with `make stage-machine-xcframework PRIMER_MACHINE_XCFRAMEWORK=<path to a built PrimerMachine.xcframework>`. PRIMER_MACHINE_USE_LOCAL=0 selects the pinned release machine instead."
 PLATFORMS = {
     "ios-device": {"arm64": "ios_arm64"},
     "ios-simulator": {"arm64": "ios_sim_arm64", "x86_64": "ios_x86_64"},
@@ -47,12 +47,12 @@ SUITES = {
     # Exists only while the Nux machine's tests-only library is staged: the
     # edge's simulator suite, the Nux host's tests in the host app, and the
     # paywall played as a sheet in the host app.
-    "machine": ["//Tests/NuxieMachineTests:NuxieMachineTests", "//Tests/NuxieMachineHostedTests:NuxieMachineHostedTests",
-                "//Tests/NuxieMachineUITests:NuxieMachineUITests"],
+    "machine": ["//Tests/PrimerMachineTests:PrimerMachineTests", "//Tests/PrimerMachineHostedTests:PrimerMachineHostedTests",
+                "//Tests/PrimerMachineUITests:PrimerMachineUITests"],
 }
-STAGED_MACHINE = ".artifacts/NuxMachine.xcframework"
+STAGED_MACHINE = ".artifacts/PrimerMachine.xcframework"
 # Only the tests-only library carries the compiler's header.
-MACHINE_COMPILER_HEADER = "ios-arm64-simulator/Headers/nux_machine_compile.h"
+MACHINE_COMPILER_HEADER = "ios-arm64-simulator/Headers/primer_machine_compile.h"
 SCHEMES = {
     "NuxieRuntimeExecutorTests": "runtime-executor",
     "NuxieRuntimeExecutorMacTests": "macos-runtime-executor",
@@ -239,13 +239,13 @@ def runtime_slice(runtime: Path, sdk_platform: str, architectures: list[str]) ->
 
 def machine_root(flags: list[str]) -> Path:
     roots = set()
-    for file in outputs("@nuxie_machine//:xcframework", flags):
+    for file in outputs("@primer_machine//:xcframework", flags):
         for ancestor in file.parents:
-            if ancestor.name == "NuxMachine.xcframework":
+            if ancestor.name == "PrimerMachine.xcframework":
                 roots.add(ancestor)
                 break
     if len(roots) != 1:
-        raise ValueError("Expected exactly one NuxMachine XCFramework")
+        raise ValueError("Expected exactly one PrimerMachine XCFramework")
     return roots.pop()
 
 
@@ -254,7 +254,7 @@ def stage_framework_dependencies(target: str, flags: list[str], sdk_platform: st
     run(bazel_command() + ["build", *flags,
         "--aspects=//scripts/bazel:sdk.bzl%sdk_runtime_imports_aspect",
         "--output_groups=sdk_runtime_imports", "//:" + target])
-    files = outputs(f'filter("^(//:NuxieRuntime|//Sources/NuxieMachine:NuxieMachine)$", deps(//:{target}))', flags)
+    files = outputs(f'filter("^(//:NuxieRuntime|//Sources/PrimerMachine:PrimerMachine)$", deps(//:{target}))', flags)
     modules = [source for source in files if source.name == "NuxieRuntime.swiftmodule"]
     if len(modules) != 1 or not modules[0].is_file():
         raise ValueError("The built SDK framework requires its configured NuxieRuntime Swift module")
@@ -415,8 +415,8 @@ def runtime_dependencies(directory: Path, sdk_platform: str, architectures: list
 
 
 def machine_dependencies(directory: Path, sdk_platform: str, architectures: list[str]) -> dict:
-    """Select compile/link inputs from the actual NuxMachine XCFramework slice metadata."""
-    machine = directory / "runtime/NuxMachine.xcframework"
+    """Select compile/link inputs from the actual PrimerMachine XCFramework slice metadata."""
+    machine = directory / "runtime/PrimerMachine.xcframework"
     library = runtime_slice(machine, sdk_platform, architectures)
     slice_path = machine / library["LibraryIdentifier"]
     native_archive = slice_path / library["LibraryPath"]
@@ -424,7 +424,7 @@ def machine_dependencies(directory: Path, sdk_platform: str, architectures: list
     modulemap = headers / "module.modulemap"
     if not native_archive.is_file() or not modulemap.is_file():
         raise ValueError("The pinned machine slice must contain its static archive and C ABI module map")
-    return {"module": "NuxMachineC", "library": native_archive.relative_to(directory).as_posix(),
+    return {"module": "PrimerMachineC", "library": native_archive.relative_to(directory).as_posix(),
             "headers": headers.relative_to(directory).as_posix(),
             "moduleMap": modulemap.relative_to(directory).as_posix(),
             "architectures": list(architectures),
@@ -475,8 +475,8 @@ def source_identity(excluded: list[Path]) -> tuple[str, bool, str]:
 def preparation_output(args: argparse.Namespace) -> Path:
     if os.environ.get("NUXIE_RUNTIME_USE_LOCAL", "1") != "0":
         raise ValueError("Distribution preparation requires NUXIE_RUNTIME_USE_LOCAL=0 for the pinned release; use build/test for a local runtime")
-    if os.environ.get("NUXIE_MACHINE_USE_LOCAL") == "1":
-        raise ValueError("Distribution preparation cannot use a local NuxMachine stage; unset NUXIE_MACHINE_USE_LOCAL or set NUXIE_MACHINE_USE_LOCAL=0")
+    if os.environ.get("PRIMER_MACHINE_USE_LOCAL") == "1":
+        raise ValueError("Distribution preparation cannot use a local PrimerMachine stage; unset PRIMER_MACHINE_USE_LOCAL or set PRIMER_MACHINE_USE_LOCAL=0")
     output = Path(args.output).expanduser().resolve()
     if ROOT.resolve().is_relative_to(output):
         raise ValueError("Choose a dedicated artifact output directory")
@@ -508,7 +508,7 @@ def prepare(args: argparse.Namespace) -> None:
             machine_architectures: list[str] = []
             for architecture in architectures:
                 # Distribution preparation must ignore any gitignored local machine stage.
-                flags = options(args.configuration, sdk_platform, architecture) + ["--repo_env=NUXIE_MACHINE_USE_LOCAL=0"]
+                flags = options(args.configuration, sdk_platform, architecture) + ["--repo_env=PRIMER_MACHINE_USE_LOCAL=0"]
                 run(bazel_command() + ["build", *flags, "//:" + target])
                 with tempfile.TemporaryDirectory(prefix="framework-", dir=temporary) as extracted:
                     framework = extract_framework(owning_archive(outputs("//:" + target, flags), target), Path(extracted))
@@ -518,13 +518,13 @@ def prepare(args: argparse.Namespace) -> None:
                 static_directory.mkdir(parents=True)
                 export_modules = [("Nuxie", "^//:Nuxie$"), ("NuxieRuntime", "^//:NuxieRuntime$")]
                 if sdk_platform != "macos":
-                    export_modules.append(("NuxieMachine", "^//Sources/NuxieMachine:NuxieMachine$"))
+                    export_modules.append(("PrimerMachine", "^//Sources/PrimerMachine:PrimerMachine$"))
                 for module, pattern in export_modules:
                     # These are the exact configured modules linked into the
                     # selected framework, including its deployment target.
                     selection = f'filter("{pattern}", deps(//:{target}))'
                     module_outputs = outputs(selection, flags)
-                    if module == "NuxieMachine" and module_outputs:
+                    if module == "PrimerMachine" and module_outputs:
                         machine_architectures.append(architecture)
                         machine_flags_for_copy = flags
                     for source in module_outputs:
@@ -541,7 +541,7 @@ def prepare(args: argparse.Namespace) -> None:
                         elif source.suffix == ".h":
                             product["swiftHeaders"].append(reference)
             if machine_architectures:
-                product["swiftDependencies"].append("NuxieMachine")
+                product["swiftDependencies"].append("PrimerMachine")
                 machine_linked_products[len(products)] = machine_architectures
             resources = [path for path in (stage / product["framework"]).rglob("Nuxie_Nuxie.bundle")
                          if path.is_dir() and not path.is_symlink()]
@@ -555,7 +555,7 @@ def prepare(args: argparse.Namespace) -> None:
                 run([str(ROOT / "scripts/verify-customer-framework.sh"), str(stage / product["framework"])])
         shutil.copytree(runtime_root(flags), stage / "runtime/NuxieRuntime.xcframework", symlinks=True)
         if machine_flags_for_copy is not None:
-            shutil.copytree(machine_root(machine_flags_for_copy), stage / "runtime/NuxMachine.xcframework", symlinks=True)
+            shutil.copytree(machine_root(machine_flags_for_copy), stage / "runtime/PrimerMachine.xcframework", symlinks=True)
         for index, product in enumerate(products):
             native_deps = [runtime_dependencies(stage, product["platform"], product["architectures"])]
             if index in machine_linked_products:
@@ -584,7 +584,7 @@ def prepare(args: argparse.Namespace) -> None:
 
 
 def staged_machine_purpose(bundle: Path) -> str | None:
-    """Resolve 'tests-only' or 'product' from NuxMachine.xcframework/Info.plist (following symlinks)."""
+    """Resolve 'tests-only' or 'product' from PrimerMachine.xcframework/Info.plist (following symlinks)."""
     info_plist = bundle / "Info.plist"
     if not info_plist.is_file():
         return None
@@ -593,15 +593,15 @@ def staged_machine_purpose(bundle: Path) -> str | None:
         if library.get("SupportedPlatform") != "ios":
             continue
         headers = bundle / library["LibraryIdentifier"] / library.get("HeadersPath", "")
-        if (headers / "nux_machine_compile.h").is_file():
+        if (headers / "primer_machine_compile.h").is_file():
             return "tests-only"
     return "product"
 
 
 def validate_machine_selection(command: str) -> None:
-    selection = os.environ.get("NUXIE_MACHINE_USE_LOCAL", "")
+    selection = os.environ.get("PRIMER_MACHINE_USE_LOCAL", "")
     if selection not in ("", "0", "1"):
-        raise ValueError("NUXIE_MACHINE_USE_LOCAL must be unset, 1 or 0")
+        raise ValueError("PRIMER_MACHINE_USE_LOCAL must be unset, 1 or 0")
     if selection == "1" and command != "prepare" and not (ROOT / STAGED_MACHINE).is_dir():
         raise ValueError(UNSTAGED_MACHINE_MESSAGE)
 
@@ -628,10 +628,10 @@ def pool_dispatch(args):
     route_options = {}
     # The pool ships the staged runtime itself; the machine's staged library
     # travels as a declared input for dev builds/tests, never for release
-    # distribution preparation or when NUXIE_MACHINE_USE_LOCAL=0.
+    # distribution preparation or when PRIMER_MACHINE_USE_LOCAL=0.
     if (
         args.command != "prepare"
-        and os.environ.get("NUXIE_MACHINE_USE_LOCAL") != "0"
+        and os.environ.get("PRIMER_MACHINE_USE_LOCAL") != "0"
         and (ROOT / STAGED_MACHINE).is_dir()
     ):
         route_options["input_files"] = {STAGED_MACHINE: ROOT / STAGED_MACHINE}
@@ -701,11 +701,11 @@ def main() -> None:
             if args.command == "test" and args.scheme:
                 args.suite = SCHEMES[args.scheme]
             if args.command == "test" and args.suite == "machine" \
-                    and (os.environ.get("NUXIE_MACHINE_USE_LOCAL") == "0"
+                    and (os.environ.get("PRIMER_MACHINE_USE_LOCAL") == "0"
                          or staged_machine_purpose(ROOT / STAGED_MACHINE) != "tests-only"):
                 raise ValueError("The machine suite needs the Nux machine's tests-only library staged at "
                                  + STAGED_MACHINE + "; stage one with "
-                                 + "`make stage-machine-xcframework NUX_MACHINE_XCFRAMEWORK=<path>`.")
+                                 + "`make stage-machine-xcframework PRIMER_MACHINE_XCFRAMEWORK=<path>`.")
             if args.command == "test" and args.suite == "all":
                 if args.platform:
                     parser.error("Use an explicit test suite when selecting one platform")
