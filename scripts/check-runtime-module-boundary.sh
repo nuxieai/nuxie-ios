@@ -19,14 +19,14 @@ find_swift_importers() {
     } | LC_ALL=C sort -u
 }
 
-sdk_ffi_imports="$(find_swift_importers 'NuxieRuntimeC|NuxieRuntimeFFI|NuxieProductFFI|NuxMachineC' Sources/Nuxie)"
+sdk_ffi_imports="$(find_swift_importers 'NuxieRuntimeC|NuxieRuntimeFFI|NuxieProductFFI|PrimerMachineC' Sources/Nuxie)"
 if [[ -n "${sdk_ffi_imports}" ]]; then
-    echo "The Nuxie SDK imports a native C/FFI module directly; import NuxieRuntime or NuxieMachine instead." >&2
+    echo "The Nuxie SDK imports a native C/FFI module directly; import NuxieRuntime or PrimerMachine instead." >&2
     printf '%s\n' "${sdk_ffi_imports}" >&2
     exit 1
 fi
 
-if rg -n '(?:^|;)[[:space:]]*(?:(?:(?:private|fileprivate|internal|package|public)|@[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?)[[:space:]]+)*@_exported[[:space:]]+(?:(?:(?:private|fileprivate|internal|package|public)|@[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?)[[:space:]]+)*import[[:space:]]+(?:NuxieRuntimeC|NuxieRuntimeFFI|NuxieProductFFI|NuxMachineC)(?:\.|[[:space:];]|$)' Sources; then
+if rg -n '(?:^|;)[[:space:]]*(?:(?:(?:private|fileprivate|internal|package|public)|@[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?)[[:space:]]+)*@_exported[[:space:]]+(?:(?:(?:private|fileprivate|internal|package|public)|@[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?)[[:space:]]+)*import[[:space:]]+(?:NuxieRuntimeC|NuxieRuntimeFFI|NuxieProductFFI|PrimerMachineC)(?:\.|[[:space:];]|$)' Sources; then
     echo "The runtime FFI must not be re-exported through a Swift module." >&2
     exit 1
 fi
@@ -52,12 +52,12 @@ if [[ "${capi_imports}" != "${allowed_capi_imports}" ]]; then
     exit 1
 fi
 
-machine_capi_imports="$(find_swift_importers 'NuxMachineC' Sources)"
+machine_capi_imports="$(find_swift_importers 'PrimerMachineC' Sources)"
 unexpected_machine_capi_imports="$(
-    printf '%s\n' "${machine_capi_imports}" | awk 'NF && $0 != "Sources/NuxieMachine/NuxieMachineSession.swift" && $0 != "Sources/NuxieMachineTestSupport/NuxieMachineCompile.swift"'
+    printf '%s\n' "${machine_capi_imports}" | awk 'NF && $0 != "Sources/PrimerMachine/PrimerMachineSession.swift" && $0 != "Sources/PrimerMachineTestSupport/PrimerMachineCompile.swift"'
 )"
 if [[ -n "${unexpected_machine_capi_imports}" ]]; then
-    echo "Only Sources/NuxieMachine/NuxieMachineSession.swift (and test support) may import NuxMachineC." >&2
+    echo "Only Sources/PrimerMachine/PrimerMachineSession.swift (and test support) may import PrimerMachineC." >&2
     printf '%s\n' "${unexpected_machine_capi_imports}" >&2
     exit 1
 fi
@@ -95,8 +95,8 @@ if rg -n '/experiences/.*/versions|\bexperienceVersion\(experienceId:|\bapiKeyIn
     exit 1
 fi
 
-if rg -n -P '\bnux_(?!report_dedup\b|captured_tracks\b)[a-z0-9_]+\b|\bNux(ByteView|ExperienceContext|Screen|Apple|Operation|Flow|File(?!s\b|Fault\b)|Artboard|Player|ViewModel|Renderer|Metal|Capi)[A-Za-z0-9_]*\b' Sources/Nuxie; then
-    echo "The Nuxie SDK names raw runtime ABI symbols; move that use behind Sources/NuxieRuntime or Sources/NuxieMachine." >&2
+if rg -n -P '\bnux_(?!report_dedup\b|captured_tracks\b)[a-z0-9_]+\b|\bprimer_machine_[a-z0-9_]+\b|\bNux(ByteView|ExperienceContext|Screen|Apple|Operation|Flow|File(?!s\b|Fault\b)|Artboard|Player|ViewModel|Renderer|Metal|Capi)[A-Za-z0-9_]*\b' Sources/Nuxie; then
+    echo "The Nuxie SDK names raw runtime ABI symbols; move that use behind Sources/NuxieRuntime or Sources/PrimerMachine." >&2
     exit 1
 fi
 
@@ -197,24 +197,24 @@ if nuxie_runtime_edges != [["NuxieRuntime", None]]:
     )
     raise SystemExit(1)
 
-if "NuxieMachine" in targets:
-    if not has_exact_ios_dependency("NuxieMachine", "NuxMachineBinary"):
+if "PrimerMachine" in targets:
+    if not has_exact_ios_dependency("PrimerMachine", "PrimerMachineBinary"):
         print(
-            "NuxMachineBinary must remain an iOS-only dependency of NuxieMachine.",
+            "PrimerMachineBinary must remain an iOS-only dependency of PrimerMachine.",
             file=sys.stderr,
         )
         raise SystemExit(1)
-    if not has_exact_ios_dependency("Nuxie", "NuxieMachine"):
+    if not has_exact_ios_dependency("Nuxie", "PrimerMachine"):
         print(
-            "Nuxie must depend on NuxieMachine on iOS only when NuxieMachine is available.",
+            "Nuxie must depend on PrimerMachine on iOS only when PrimerMachine is available.",
             file=sys.stderr,
         )
         raise SystemExit(1)
-    for item in targets["NuxieMachine"].get("dependencies", []):
+    for item in targets["PrimerMachine"].get("dependencies", []):
         edge = item.get("target") or item.get("byName")
         if isinstance(edge, list) and edge and edge[0] == "Nuxie":
             print(
-                "NuxieMachine must not depend on Nuxie (cycle forbidden).",
+                "PrimerMachine must not depend on Nuxie (cycle forbidden).",
                 file=sys.stderr,
             )
             raise SystemExit(1)

@@ -225,15 +225,15 @@ final class NuxieSDKTests: XCTestCase {
         overrides.api = api
         try NuxieSDK.shared.setup(with: config, overrides: overrides)
 
-        #if NUXIE_MACHINE_ENABLED && canImport(NuxieMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUXIE_MACHINE_SIM_X86_64)
+        #if PRIMER_MACHINE_ENABLED && canImport(PrimerMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || PRIMER_MACHINE_SIM_X86_64)
         XCTAssertTrue(
-            NuxieSDK.shared.activeNuxExperiences is NuxHost,
-            "NuxieCore must wire NuxHost() by default on iOS when NuxieMachine is linked"
+            NuxieSDK.shared.activeNuxExperiences is PrimerHost,
+            "NuxieCore must wire PrimerHost() by default on iOS when PrimerMachine is linked"
         )
         #else
         XCTAssertNil(
             NuxieSDK.shared.activeNuxExperiences,
-            "Without NuxieMachine (or on macOS), default runner must remain nil"
+            "Without PrimerMachine (or on macOS), default runner must remain nil"
         )
         #endif
 
@@ -247,17 +247,17 @@ final class NuxieSDKTests: XCTestCase {
         try NuxieSDK.shared.setup(with: overrideConfig, overrides: overrides)
         XCTAssertTrue(
             NuxieSDK.shared.activeNuxExperiences === customRunner,
-            "Explicit configuration.nuxExperiences must take precedence over the default NuxHost()"
+            "Explicit configuration.nuxExperiences must take precedence over the default PrimerHost()"
         )
     }
 }
 
-private final class CustomTestNuxRunner: NuxExperienceRunner {
-    func begin(_ services: NuxExperienceServices) async {}
+private final class CustomTestNuxRunner: PrimerExperienceRunner {
+    func begin(_ services: PrimerExperienceServices) async {}
     func personIs(_ person: UInt64) {}
     func presence(here: Bool) {}
-    func profile(_ publications: [NuxPublication], assetBase: URL, person: UInt64, admission: UInt64) async {}
-    func withdraw(admission: UInt64, reason: NuxWithdrawal) async {}
-    func offer(_ event: NuxEvent) async {}
+    func profile(_ publications: [PrimerPublication], assetBase: URL, person: UInt64, admission: UInt64) async {}
+    func withdraw(admission: UInt64, reason: PrimerWithdrawal) async {}
+    func offer(_ event: PrimerEvent) async {}
     func end() async {}
 }

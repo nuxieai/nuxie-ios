@@ -1,0 +1,133 @@
+{
+  "note": "Stillwater for the Nux machine suite and the runtime host app: the paywall and its record, drawn from its .pr source alone. The six .pr files are copied byte for byte from the stillwater fixture folder of the parent's .pr compiler crate at parentCommit, each named here by its git blob id. The plan is the five program files; main.test.pr holds the folder's tests and is copied for provenance only, never handed to the session or compiled on the device. The plan's views are compiled on the device; nothing else is published.",
+  "plan": {
+    "root": "main",
+    "app": "app",
+    "experience": "stillwater",
+    "version": 1
+  },
+  "parentCommit": "f59e5874d235c101507db8311341391c72123121",
+  "files": {
+    "done.pr": {
+      "sha256": "d6ceb7869b9e26abeb73f55c8c8232f1c5da5ed8c157c004b219bae74b988240",
+      "sizeBytes": 273,
+      "parentBlob": "76603e14d7797ce5afc2add3e77013b364cbaea9"
+    },
+    "main.pr": {
+      "sha256": "d06d52fdacabba42daaec23dd8fe5876232b2e1454a54683fad959c1c6eb5a77",
+      "sizeBytes": 4598,
+      "parentBlob": "ffa4b82f0c382df96e7e9afd897e6dac2aede594"
+    },
+    "main.test.pr": {
+      "sha256": "6369dfb750d539cd26e51893236b4d7b292a9fb933b14bd8792588d093737e2d",
+      "sizeBytes": 8039,
+      "parentBlob": "1b72110846ed0670531025e4a044206a69584dae"
+    },
+    "paywall.pr": {
+      "sha256": "a8bc5e537011618c7bc66e3ab268fa43f5350527517641f612ef7fa05fdd6de8",
+      "sizeBytes": 3777,
+      "parentBlob": "2fe4dc799dadb492d477e0a2f9a9fd170ba9d68e"
+    },
+    "plan-card.pr": {
+      "sha256": "80544029b69942551809d79512bb26f4fd0f0ddf3e6f210ca519150df1a89b75",
+      "sizeBytes": 817,
+      "parentBlob": "6024a49a626e76d8065589a0ce826ab6e3c2adc9"
+    },
+    "screens.pr": {
+      "sha256": "0d5aa7bbda0f50a7f92ba313b1138686a63f879bcc7f8029be6427924cde9a80",
+      "sizeBytes": 747,
+      "parentBlob": "429e66e482e6b57b4f90b3b7e4480a50ba95e854"
+    }
+  },
+  "palette": {
+    "note": "Every color of Stillwater's theme, in paywall.pr, is a light-dark() pair; the machine draws the half for the scheme the client is in. Each pair's files are those whose styles or views draw with it (plan-card.pr uses the paywall's theme).",
+    "pairs": {
+      "night": {
+        "light": "#f6f8f7",
+        "dark": "#0d1214",
+        "files": [
+          "paywall.pr"
+        ]
+      },
+      "panel": {
+        "light": "#ffffff",
+        "dark": "#151c1f",
+        "files": [
+          "plan-card.pr"
+        ]
+      },
+      "edge": {
+        "light": "#dde4e1",
+        "dark": "#232c30",
+        "files": [
+          "plan-card.pr"
+        ]
+      },
+      "mint": {
+        "light": "#2f7d63",
+        "dark": "#9fcdb9",
+        "files": [
+          "paywall.pr",
+          "plan-card.pr"
+        ]
+      },
+      "mint_off": {
+        "light": "#a9c4b9",
+        "dark": "#4f665e",
+        "files": [
+          "paywall.pr"
+        ]
+      },
+      "ring": {
+        "light": "#a9c6ba",
+        "dark": "#4f6b61",
+        "files": [
+          "paywall.pr"
+        ]
+      },
+      "radio": {
+        "light": "#9aa7a3",
+        "dark": "#5d6a67",
+        "files": [
+          "plan-card.pr"
+        ]
+      },
+      "ink": {
+        "light": "#16211d",
+        "dark": "#eef3f1",
+        "files": [
+          "paywall.pr",
+          "plan-card.pr"
+        ]
+      },
+      "soft": {
+        "light": "#3c4a46",
+        "dark": "#c9d3d0",
+        "files": [
+          "paywall.pr"
+        ]
+      },
+      "quiet": {
+        "light": "#5f6c68",
+        "dark": "#8a9794",
+        "files": [
+          "paywall.pr"
+        ]
+      },
+      "faint": {
+        "light": "#7d8986",
+        "dark": "#6c7875",
+        "files": [
+          "paywall.pr"
+        ]
+      },
+      "alarm": {
+        "light": "#b4472e",
+        "dark": "#f0a28e",
+        "files": [
+          "paywall.pr"
+        ]
+      }
+    }
+  }
+}

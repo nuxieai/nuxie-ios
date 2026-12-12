@@ -426,7 +426,7 @@ class NativeCommandSelectionTests(unittest.TestCase):
                 with self.subTest(arguments=arguments), patch.object(Path, "home", return_value=home), \
                         patch("sys.argv", ["sdk.py", "test", *arguments]), \
                         patch.dict(os.environ, {"_NUXIE_POOL_NESTED": "0"}), patch.object(sdk, "run") as run, \
-                        patch.object(sdk, "STAGED_MACHINE", "missing/NuxMachine.xcframework"):
+                        patch.object(sdk, "STAGED_MACHINE", "missing/PrimerMachine.xcframework"):
                     sdk.main()
                     run.assert_not_called()
                     actual = json.loads(receipt.read_text())
@@ -444,9 +444,9 @@ class NativeCommandSelectionTests(unittest.TestCase):
                 " Path(" + repr(str(receipt)) + ").write_text(json.dumps({k: str(v) for k, v in kwargs.get('input_files', {}).items()}))\n"
                 " return 0\n")
             staged = home / "checkout"
-            headers = staged / ".artifacts/NuxMachine.xcframework/ios-arm64-simulator/Headers"
+            headers = staged / ".artifacts/PrimerMachine.xcframework/ios-arm64-simulator/Headers"
             headers.mkdir(parents=True)
-            (headers / "nux_machine_compile.h").write_text("")
+            (headers / "primer_machine_compile.h").write_text("")
             for arguments in (["--suite", "machine"], ["--gate"]):
                 with self.subTest(arguments=arguments), patch.object(Path, "home", return_value=home), \
                         patch("sys.argv", ["sdk.py", "test", *arguments]), \
@@ -455,7 +455,7 @@ class NativeCommandSelectionTests(unittest.TestCase):
                     sdk.main()
                     run.assert_not_called()
                     self.assertEqual(json.loads(receipt.read_text()), {
-                        ".artifacts/NuxMachine.xcframework": str(staged / ".artifacts/NuxMachine.xcframework")})
+                        ".artifacts/PrimerMachine.xcframework": str(staged / ".artifacts/PrimerMachine.xcframework")})
 
     def test_nested_pool_frontend_does_not_submit_itself_again(self):
         with patch.dict(os.environ, {'_NUXIE_POOL_NESTED': '1'}):
@@ -564,18 +564,18 @@ class NativeCommandSelectionTests(unittest.TestCase):
 
     # The parallel lines are copied from a machine UI run with Xcode's
     # parallel testing on (pool request f1d461a1), which has no count line.
-    PARALLEL_CLONE = "Clone 1 of NuxieSDKTest-5fc46178d2724179a97d31ce89192e76 - NuxieMachineUITests-Runner (88694)"
+    PARALLEL_CLONE = "Clone 1 of NuxieSDKTest-5fc46178d2724179a97d31ce89192e76 - PrimerMachineUITests-Runner (88694)"
     PARALLEL_START = ("** TEST EXECUTE SUCCEEDED **\n\nTesting started\n"
                       f"Test suite 'StillwaterPaywallPlansUITests' started on '{PARALLEL_CLONE}'\n")
 
     def verify_ui_log(self, text):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            log = root / "Tests/NuxieMachineUITests/NuxieMachineUITests/test.log"
+            log = root / "Tests/PrimerMachineUITests/PrimerMachineUITests/test.log"
             log.parent.mkdir(parents=True)
             log.write_text(text)
             with patch.object(sdk, "run", return_value=str(root)):
-                sdk.verify_test_results(["//Tests/NuxieMachineUITests:NuxieMachineUITests"])
+                sdk.verify_test_results(["//Tests/PrimerMachineUITests:PrimerMachineUITests"])
 
     def test_a_parallel_log_whose_tests_all_pass_counts_them_as_executed(self):
         self.verify_ui_log(self.PARALLEL_START
@@ -662,7 +662,7 @@ class NativeCommandSelectionTests(unittest.TestCase):
             build.assert_called_once_with(["bazel", "build", *flags,
                 "--aspects=//scripts/bazel:sdk.bzl%sdk_runtime_imports_aspect",
                 "--output_groups=sdk_runtime_imports", "//:NuxieSDK"])
-            outputs.assert_called_once_with('filter("^(//:NuxieRuntime|//Sources/NuxieMachine:NuxieMachine)$", deps(//:NuxieSDK))', flags)
+            outputs.assert_called_once_with('filter("^(//:NuxieRuntime|//Sources/PrimerMachine:PrimerMachine)$", deps(//:NuxieSDK))', flags)
             self.assertEqual((stage / "NuxieRuntime.swiftmodule").read_bytes(), module.read_bytes())
             self.assertEqual((stage / "runtime-headers/nux.h").read_text(), "simulator C ABI")
 
@@ -670,7 +670,7 @@ class NativeCommandSelectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             runtime_module = root / "compiled/NuxieRuntime.swiftmodule"
-            machine_module = root / "compiled/NuxieMachine.swiftmodule"
+            machine_module = root / "compiled/PrimerMachine.swiftmodule"
             runtime_module.parent.mkdir()
             runtime_module.write_bytes(b"configured runtime module")
             machine_module.write_bytes(b"configured machine module")
@@ -692,18 +692,18 @@ class NativeCommandSelectionTests(unittest.TestCase):
                     patch.object(sdk, "bazel_command", return_value=["bazel"]), \
                     patch.object(sdk, "run"):
                 sdk.stage_framework_dependencies("NuxieSDK", flags, "ios-simulator", stage)
-            outputs.assert_called_once_with('filter("^(//:NuxieRuntime|//Sources/NuxieMachine:NuxieMachine)$", deps(//:NuxieSDK))', flags)
-            self.assertEqual((stage / "NuxieMachine.swiftmodule").read_bytes(), machine_module.read_bytes())
+            outputs.assert_called_once_with('filter("^(//:NuxieRuntime|//Sources/PrimerMachine:PrimerMachine)$", deps(//:NuxieSDK))', flags)
+            self.assertEqual((stage / "PrimerMachine.swiftmodule").read_bytes(), machine_module.read_bytes())
 
     def test_preparation_rejects_local_machine_override_and_skips_pool_machine_stage(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             with patch.object(sdk, "ROOT", root), patch.dict(os.environ, {
                 "NUXIE_RUNTIME_USE_LOCAL": "0",
-                "NUXIE_MACHINE_USE_LOCAL": "1",
+                "PRIMER_MACHINE_USE_LOCAL": "1",
             }):
                 args = argparse.Namespace(output=str(root / "out"))
-                with self.assertRaisesRegex(ValueError, "cannot use a local NuxMachine stage"):
+                with self.assertRaisesRegex(ValueError, "cannot use a local PrimerMachine stage"):
                     sdk.preparation_output(args)
 
     def test_consumer_checker_supports_per_architecture_machine_dependencies(self):
@@ -720,8 +720,8 @@ class NativeCommandSelectionTests(unittest.TestCase):
             for name in ("PrivacyInfo.xcprivacy", "timezone-bundle.json", "LICENSE-unicode.txt"):
                 (res / name).write_text("ok")
             (root / "runtime/NuxieRuntime.xcframework/sim/Headers").mkdir(parents=True)
-            (root / "runtime/NuxMachine.xcframework/sim/Headers").mkdir(parents=True)
-            for arch, mods in (("arm64", ("Nuxie", "NuxieRuntime", "NuxieMachine")), ("x86_64", ("Nuxie", "NuxieRuntime"))):
+            (root / "runtime/PrimerMachine.xcframework/sim/Headers").mkdir(parents=True)
+            for arch, mods in (("arm64", ("Nuxie", "NuxieRuntime", "PrimerMachine")), ("x86_64", ("Nuxie", "NuxieRuntime"))):
                 static = root / f"ios-simulator/Release/static/{arch}"
                 static.mkdir(parents=True)
                 (static / "Nuxie.h").write_bytes(b"// header")
@@ -734,11 +734,11 @@ class NativeCommandSelectionTests(unittest.TestCase):
                     "configuration": "Release",
                     "framework": "ios-simulator/Release/Nuxie.framework",
                     "architectures": ["arm64", "x86_64"],
-                    "swiftDependencies": ["NuxieRuntime", "NuxieMachine"],
+                    "swiftDependencies": ["NuxieRuntime", "PrimerMachine"],
                     "swiftModules": [
                         {"module": "Nuxie", "architecture": "arm64", "path": "ios-simulator/Release/static/arm64/Nuxie.swiftmodule"},
                         {"module": "NuxieRuntime", "architecture": "arm64", "path": "ios-simulator/Release/static/arm64/NuxieRuntime.swiftmodule"},
-                        {"module": "NuxieMachine", "architecture": "arm64", "path": "ios-simulator/Release/static/arm64/NuxieMachine.swiftmodule"},
+                        {"module": "PrimerMachine", "architecture": "arm64", "path": "ios-simulator/Release/static/arm64/PrimerMachine.swiftmodule"},
                         {"module": "Nuxie", "architecture": "x86_64", "path": "ios-simulator/Release/static/x86_64/Nuxie.swiftmodule"},
                         {"module": "NuxieRuntime", "architecture": "x86_64", "path": "ios-simulator/Release/static/x86_64/NuxieRuntime.swiftmodule"},
                     ],
@@ -749,7 +749,7 @@ class NativeCommandSelectionTests(unittest.TestCase):
                     "resourceBundles": ["ios-simulator/Release/Nuxie_Nuxie.bundle"],
                     "nativeDependencies": [
                         {"module": "NuxieRuntimeC", "headers": "runtime/NuxieRuntime.xcframework/sim/Headers"},
-                        {"module": "NuxMachineC", "headers": "runtime/NuxMachine.xcframework/sim/Headers", "architectures": ["arm64"]},
+                        {"module": "PrimerMachineC", "headers": "runtime/PrimerMachine.xcframework/sim/Headers", "architectures": ["arm64"]},
                     ],
                 }],
             }
@@ -761,36 +761,36 @@ class NativeCommandSelectionTests(unittest.TestCase):
                 check_consumer.verify(manifest_path, "ios-simulator", "Release", "arm64")
                 check_consumer.verify(manifest_path, "ios-simulator", "Release", "x86_64")
             self.assertEqual(len(calls), 4)
-            # arm64 includes NuxMachineC headers; x86_64 does not
-            self.assertIn(str(root / "runtime/NuxMachine.xcframework/sim/Headers"), calls[0])
-            self.assertNotIn(str(root / "runtime/NuxMachine.xcframework/sim/Headers"), calls[2])
+            # arm64 includes PrimerMachineC headers; x86_64 does not
+            self.assertIn(str(root / "runtime/PrimerMachine.xcframework/sim/Headers"), calls[0])
+            self.assertNotIn(str(root / "runtime/PrimerMachine.xcframework/sim/Headers"), calls[2])
 
     def test_validate_machine_selection_rejects_missing_local_stage_before_pool(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            with patch.object(sdk, "ROOT", root), patch.dict(os.environ, {"NUXIE_MACHINE_USE_LOCAL": "1"}):
-                with self.assertRaisesRegex(ValueError, "No NuxMachine xcframework is staged"):
+            with patch.object(sdk, "ROOT", root), patch.dict(os.environ, {"PRIMER_MACHINE_USE_LOCAL": "1"}):
+                with self.assertRaisesRegex(ValueError, "No PrimerMachine xcframework is staged"):
                     sdk.validate_machine_selection("build")
-            with patch.object(sdk, "ROOT", root), patch.dict(os.environ, {"NUXIE_MACHINE_USE_LOCAL": "bogus"}):
-                with self.assertRaisesRegex(ValueError, "NUXIE_MACHINE_USE_LOCAL must be unset, 1 or 0"):
+            with patch.object(sdk, "ROOT", root), patch.dict(os.environ, {"PRIMER_MACHINE_USE_LOCAL": "bogus"}):
+                with self.assertRaisesRegex(ValueError, "PRIMER_MACHINE_USE_LOCAL must be unset, 1 or 0"):
                     sdk.validate_machine_selection("build")
 
     def test_staged_machine_purpose_reads_universal_simulator_slice_and_symlinks(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            bundle = root / "real/NuxMachine.xcframework"
+            bundle = root / "real/PrimerMachine.xcframework"
             headers = bundle / "ios-arm64_x86_64-simulator/Headers"
             headers.mkdir(parents=True)
-            (headers / "nux_machine_compile.h").write_text("")
+            (headers / "primer_machine_compile.h").write_text("")
             (bundle / "Info.plist").write_bytes(plistlib.dumps({"AvailableLibraries": [
                 {"LibraryIdentifier": "ios-arm64_x86_64-simulator", "HeadersPath": "Headers",
                  "SupportedPlatform": "ios", "SupportedPlatformVariant": "simulator",
                  "SupportedArchitectures": ["arm64", "x86_64"]},
             ]}))
-            link = root / "NuxMachine.xcframework"
+            link = root / "PrimerMachine.xcframework"
             link.symlink_to(bundle)
             self.assertEqual(sdk.staged_machine_purpose(link), "tests-only")
-            (headers / "nux_machine_compile.h").unlink()
+            (headers / "primer_machine_compile.h").unlink()
             self.assertEqual(sdk.staged_machine_purpose(link), "product")
 
 

@@ -5,7 +5,7 @@ struct IdentitySnapshot: Equatable, Sendable {
     let distinctId: String
     let anonymousId: String
     let isIdentified: Bool
-    /// Monotonic local generation bumped on every `identify` and `reset`, used by `NuxExperienceRunner`
+    /// Monotonic local generation bumped on every `identify` and `reset`, used by `PrimerExperienceRunner`
     /// and `TransactionService` to reject work belonging to a previous person.
     let personGeneration: UInt64
 }
@@ -14,7 +14,7 @@ struct IdentitySnapshot: Equatable, Sendable {
 ///
 /// Durable identity lives in `SyncStore` (`install_meta.initial_distinct_id` and
 /// `install_meta.current_distinct_id`). `IdentityService` mirrors the active values synchronously
-/// in memory so `getDistinctId()`, `getAnonymousId()`, `isIdentified`, and `NuxExperienceRunner`
+/// in memory so `getDistinctId()`, `getAnonymousId()`, `isIdentified`, and `PrimerExperienceRunner`
 /// person checks stay 0ms non-blocking.
 final class IdentityService: @unchecked Sendable {
     private let lock = NSLock()

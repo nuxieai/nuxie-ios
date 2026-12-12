@@ -1,0 +1,4 @@
+load("//scripts/bazel:machine.bzl", "primer_machine_module")
+
+# Declares the module only when a machine library is staged at .artifacts/PrimerMachine.xcframework.
+primer_machine_module(name = "PrimerMachine")

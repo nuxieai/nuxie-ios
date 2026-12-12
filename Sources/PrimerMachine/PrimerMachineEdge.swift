@@ -1,0 +1,3484 @@
+#if os(iOS) && !targetEnvironment(macCatalyst)
+import Foundation
+import NuxieRuntime
+import os
+
+/// Why the edge tells its owner a dismissal.
+package enum PrimerMachineEdgeDismissal: Equatable, Sendable {
+    /// The machine's `dismiss` row, with its reason or none.
+    case machine(reason: String?)
+    /// The edge stopped on a fault.
+    case fault(PrimerMachineEdgeFault)
+}
+
+/// One presentation's identity, which the session never gives again: the
+/// Journey that presented it (the session's count of Journeys started) and
+/// its instance (which the record numbers afresh and never reuses). Two
+/// Journeys can present the same instance number; the Journey tells them
+/// apart.
+package struct PrimerMachineShown: Hashable, Sendable {
+    package let journey: UInt64
+    package let instance: UInt64
+
+    package init(journey: UInt64, instance: UInt64) {
+        self.journey = journey
+        self.instance = instance
+    }
+}
+
+/// One presentation of what is shown: its identity, its route, how the
+/// route is presented, the native page it is drawn in, the heights a sheet
+/// may rest at, what a swipe down on a sheet does now, and what a swipe
+/// back from the edge on a pushed page does now.
+package struct PrimerMachinePresented: Equatable, Sendable {
+    package let shown: PrimerMachineShown
+    package let route: String
+    package let presentation: PrimerMachinePresentation
+    /// The heights the presentation may rest at, in the order its row of
+    /// the router's table writes them. None when the row writes none, and
+    /// for every presentation of a plan with `routes`.
+    package let detents: [PrimerMachineDetent]
+    /// What a swipe down on the sheet does now, as the machine answers it
+    /// (`primer_machine_swipe_would`), read with what is shown after every
+    /// delivery and every round. `nil` for anything that is not a sheet.
+    package let swipeDown: PrimerMachineSwipeWould?
+    /// What a swipe back from the edge on the page does now, as the machine
+    /// answers it (`primer_machine_swipe_would` with the back gesture), read
+    /// with what is shown after every delivery and every round. `nil` for
+    /// anything not shown as a push: a sheet, a cover, and the first page
+    /// of the Experience, which arrives as a cover.
+    package let swipeBack: PrimerMachineSwipeWould?
+    /// The native page the presentation is drawn in, by its bottom entry,
+    /// as the session names it (`primer_machine_scene_native_page`): the
+    /// presentation itself for a page's own bottom entry, which the platform
+    /// presents, and the page beneath for a row drawn inside it.
+    package let page: PrimerMachineShown
+
+    package init(shown: PrimerMachineShown, route: String, presentation: PrimerMachinePresentation,
+                 detents: [PrimerMachineDetent] = [], swipeDown: PrimerMachineSwipeWould? = nil,
+                 swipeBack: PrimerMachineSwipeWould? = nil, page: PrimerMachineShown? = nil) {
+        self.shown = shown
+        self.route = route
+        self.presentation = presentation
+        self.detents = detents
+        self.swipeDown = swipeDown
+        self.swipeBack = swipeBack
+        self.page = page ?? shown
+    }
+
+    /// Whether the presentation is a native page's own bottom entry.
+    package var isPage: Bool { page == shown }
+}
+
+/// What came of a swipe the edge was asked to deliver.
+package enum PrimerMachineSwipeDid: Equatable, Sendable {
+    /// It was delivered, and this is what the machine did with it, which
+    /// can differ from what the presentation's `swipeDown` or `swipeBack`
+    /// last said.
+    case delivered(PrimerMachineSwipeWould)
+    /// The edge no longer holds the presentation: nothing was delivered.
+    case dropped
+    /// Nothing was delivered: the edge had stopped or closed, or the
+    /// session refused the swipe, which stopped it.
+    case stopped
+}
+
+/// What came of an edit the edge was asked to send ([`PrimerMachineEdge.control`]).
+package enum PrimerMachineControlDid: Equatable, Sendable {
+    /// It was sent to the machine, and the rows it left were applied.
+    case delivered
+    /// The session no longer shows the presentation (a row popped from its
+    /// page among them), or the field is no island of it: nothing was sent.
+    case dropped
+    /// Nothing was sent: the edge had stopped or closed, or the session
+    /// refused the edit, which stopped it.
+    case stopped
+}
+
+/// Which of a person's acts in the platform's field an edit was, as the
+/// log records it: never its text.
+package enum PrimerMachineControlEvent: Equatable, Sendable {
+    case change
+    case submit
+}
+
+/// Whether a presentation's fields may take the keyboard's focus, as a
+/// frame leaves it: the edge's one answer ([`PrimerMachineEdge.focus(in:)`]),
+/// carried on each island's read. Every way a field takes the focus reads
+/// it ([`PrimerMachineIslandField.canBecomeFirstResponder`],
+/// [`PrimerMachineIslandField.take(_:)`]). Only the top presentation of a
+/// native page has islands, so a field whose presentation is covered by a
+/// row, or is a row leaving, is not read at all: the frame takes it away,
+/// and the keyboard with it.
+package enum PrimerMachineFieldFocus: Equatable, Sendable {
+    /// The fields may take the focus and keep it: their page is at rest.
+    case open
+    /// The fields keep a focus one of them has and take none: a step plays
+    /// inside their page, so a page mid-step focuses nothing.
+    case kept
+}
+
+/// One island of a presentation, read after its last step in a frame: the
+/// presentation it belongs to, whether that presentation's fields may hold
+/// the focus, the `input` it is, where its box sits and the clips over it,
+/// its field's look, and the field's text and its placeholder's.
+package struct PrimerMachineIslandRead: Equatable, Sendable {
+    /// The presentation the island belongs to: the native page's bottom
+    /// entry, or a row drawn inside the page. Its field's edits go to it
+    /// ([`PrimerMachineEdge.control`]).
+    package let shown: PrimerMachineShown
+    /// Whether the fields of `shown` may hold the focus after this frame
+    /// ([`PrimerMachineEdge.focus(in:)`]).
+    package let focus: PrimerMachineFieldFocus
+    package let island: PrimerMachineIsland
+    package let frame: NuxieNativeIslandFrame
+    package let look: NuxieNativeTextFieldLook
+    package let text: String
+    package let placeholder: String?
+
+    package init(shown: PrimerMachineShown, focus: PrimerMachineFieldFocus, island: PrimerMachineIsland,
+                 frame: NuxieNativeIslandFrame, look: NuxieNativeTextFieldLook, text: String, placeholder: String?) {
+        self.shown = shown
+        self.focus = focus
+        self.island = island
+        self.frame = frame
+        self.look = look
+        self.text = text
+        self.placeholder = placeholder
+    }
+}
+
+/// A row the edge tells its owner, as the edge applied it.
+package enum PrimerMachineHostRow: Equatable, Sendable {
+    /// The machine's `dismiss`, with its reason or none, told when the
+    /// delivery closed a presentation the owner was shown. What is shown is
+    /// the report's stack; this row says why it changed.
+    case dismiss(reason: String?)
+    /// The record asks for a `wake` at this moment, or at none.
+    case wakeAt(Int64?)
+    /// The record ended normally: finished or exited.
+    case end(PrimerMachineEnding)
+    /// Where the files the shown pages need stand, told when it changes
+    /// ([`PrimerMachineAssets`]).
+    case assets(PrimerMachineAssets)
+}
+
+/// Where the folder's files that the shown pages draw stand, by path: what
+/// the loading and recovery screens show.
+package enum PrimerMachineAssets: Equatable, Sendable {
+    /// A page is held for these paths, whose bytes have not arrived.
+    case waiting([String])
+    /// Every file is in, and no page is held.
+    case ready
+    /// A page is held, and these paths failed; the rest are kept or still
+    /// coming.
+    case failed([PrimerMachineAssetFailure])
+}
+
+/// One file the byte source could not give, and why.
+package struct PrimerMachineAssetFailure: Equatable, Sendable {
+    /// Its path in the folder (`assets/hero.png`).
+    package let path: String
+    package let reason: ExperienceShellRecoveryReason
+
+    package init(path: String, reason: ExperienceShellRecoveryReason) {
+        self.path = path
+        self.reason = reason
+    }
+}
+
+/// What one delivery tells the edge's owner, once, when it is over: what is
+/// shown and the rows the owner performs, the fault that stopped the edge,
+/// or that a start did not happen. A fault replaces the rest, since nothing
+/// survives it: nothing is shown once the edge has stopped.
+package enum PrimerMachineEdgeReport: Equatable, Sendable {
+    /// What the edge shows now that the delivery is over, bottom first, and
+    /// the delivery's rows for the owner, in order. At most one row is a
+    /// `dismiss`: the machine's first in the delivery.
+    case delivered(shown: [PrimerMachinePresented], rows: [PrimerMachineHostRow])
+    /// The edge stopped on this fault in the delivery.
+    case fault(PrimerMachineEdgeFault)
+    /// The start did not happen, and nothing is wrong: no entry starts on
+    /// the event (no reason), or the machine declined it for a reason that
+    /// says nothing is wrong (`once`, `if`, `unstarted` and the rest). The
+    /// session holds what it held, nothing was applied, and the edge goes
+    /// on: a later start is delivered. With a record already open, what it
+    /// shows is as the owner was last told, and the delivery tells nothing
+    /// else: where the files stand, if that changed meanwhile, is told by
+    /// the next delivery.
+    case notStarted(reason: String?)
+
+    /// The one dismissal this report tells, if any: the fault's, or the
+    /// machine's `dismiss`. A start that did not happen tells none.
+    package var dismissal: PrimerMachineEdgeDismissal? {
+        switch self {
+        case .fault(let fault):
+            return .fault(fault)
+        case .delivered(_, let rows):
+            for case .dismiss(let reason) in rows { return .machine(reason: reason) }
+            return nil
+        case .notStarted:
+            return nil
+        }
+    }
+}
+
+/// What stopped the edge: a code, and what the edge was doing.
+package struct PrimerMachineEdgeFault: Error, Equatable, Sendable {
+    /// `machine.<status>` for a call the session refused, the row's own code
+    /// for a record that ended in a fault, `store.<why>` for a call the store
+    /// could not perform, `engine.<why>` for the engine, and `edge.<why>` for
+    /// a row or an event this edge cannot perform.
+    package let code: String
+    package let detail: String
+
+    package init(code: String, detail: String) {
+        self.code = code
+        self.detail = detail
+    }
+}
+
+/// One thing the edge did, in order.
+package enum PrimerMachineEdgeEntry: Equatable, Sendable {
+    /// The machine's `present` row: it presented `route` as `instance`.
+    /// The row is recorded and not acted on; what is opened is what the
+    /// session shows when the delivery is over ([`opened`]).
+    case present(route: String, instance: UInt64, presentation: PrimerMachinePresentation)
+    /// The machine's `pop` row, recorded and not acted on.
+    case pop(instance: UInt64)
+    /// The machine's `dismiss` row, recorded; its reason is told to the
+    /// owner when the delivery closed something.
+    case dismiss(reason: String?)
+    /// The sync opened this presentation: the session shows it and the edge
+    /// did not hold it. A presentation held for its files is opened when
+    /// they are in.
+    case opened(PrimerMachineShown)
+    /// The sync took this presentation with no player: a file its page
+    /// draws has no bytes yet.
+    case held(PrimerMachineShown)
+    /// The owner was told where the files stand.
+    case assets(PrimerMachineAssets)
+    /// The host reported its own fault with no presentation held for its
+    /// files: every page had opened, so there was nothing to give up on.
+    case droppedExit
+    /// The sync closed this presentation: the edge held it and the session
+    /// no longer shows it, or a fault closed everything.
+    case gone(PrimerMachineShown)
+    /// A call went to the store.
+    case call(PrimerMachineCall)
+    /// The store's reply to a call (the answer's fields or a failure),
+    /// delivered in its own delivery after the frame that took it (an
+    /// awaited call's to the session).
+    case reply(PrimerMachineCallID, PrimerMachineReply)
+    /// The store answered a call whose send is no longer out: the record
+    /// that issued it has ended, and the machine dropped the call with it,
+    /// or a newer send into the same mutation (or `none` assigned to it)
+    /// let it go. The reply is dropped, whatever record is open by then.
+    /// `reply` is none when the store could not perform a retired call.
+    case dropped(PrimerMachineCallID, reply: PrimerMachineReply?)
+    /// The person closed a presentation the edge no longer holds. The close
+    /// belongs to it, so it goes to no one.
+    case droppedClose(PrimerMachineShown)
+    /// A swipe on this presentation was delivered, and the machine did
+    /// this with it.
+    case swipe(PrimerMachineShown, PrimerMachineSwipeGesture, did: PrimerMachineSwipeWould)
+    /// A swipe on a presentation the edge no longer holds. It belongs to
+    /// that presentation, so it goes to no one.
+    case droppedSwipe(PrimerMachineShown)
+    /// The address of a link the person opened was delivered, and the
+    /// machine took it or did not.
+    case navigate(String, taken: Bool)
+    /// A person's edit in the platform's field over an island of this
+    /// presentation was sent to the machine. Its text is never recorded.
+    case control(PrimerMachineShown, PrimerMachineControlEvent)
+    /// An edit in a field that is no island of the presentation named, or
+    /// of one the session no longer shows, a row leaving its page among
+    /// them. It goes to no one, and it is no fault.
+    case droppedControl(PrimerMachineShown)
+    /// Pointers or a screen reader's taps that touched the presentation
+    /// named (none when nothing was shown) arrived in a frame where the edge
+    /// does not hold it. They belong to the Screen the person touched, so
+    /// they go to no one; the frame still runs.
+    case droppedTouches(PrimerMachineShown?)
+    /// Pointers or a screen reader's requests that touched the native page
+    /// named arrived while a step plays inside it. No input reaches a page
+    /// during a step, so they go to no one; the frame still runs.
+    case touchesDuringStep(PrimerMachineShown)
+    /// The phase of the row named was written (`primer_machine_scene_row_phase`),
+    /// and whether the session held anything for it: false for a row that
+    /// cuts, whose step is then one batch with no wait.
+    case rowPhase(PrimerMachineShown, PrimerMachineRowPhase, held: Bool)
+    /// A row step began on the row named (`nux_player_step_begin_row`): the
+    /// arriving row forward, the row beneath back.
+    case rowStepBegan(PrimerMachineShown)
+    /// The row step on the row named ended (`nux_player_step_end_row`): its
+    /// half was over, or, when `watchdog` is true, its watchdog ran out.
+    case rowStepEnded(PrimerMachineShown, watchdog: Bool)
+    /// A step between two rows began (`nux_player_step_begin_between`),
+    /// from the row it leaves to the row it arrives at: the row beneath to
+    /// the arriving row forward, the leaving row to the row it returns to
+    /// back. The step's name is the session's, and is not recorded.
+    case rowStepBetweenBegan(from: PrimerMachineShown, to: PrimerMachineShown)
+    /// The session was told the step between two rows of the row named
+    /// began (`primer_machine_scene_row_begun`): the arriving row forward, the
+    /// leaving row back. What the step carries moved with it, and the rows
+    /// the call gave were applied after this entry.
+    case rowBegun(PrimerMachineShown)
+    /// The step between the two rows named ended
+    /// (`nux_player_step_end_between`): its half was over, or, when
+    /// `watchdog` is true, its watchdog ran out.
+    case rowStepBetweenEnded(from: PrimerMachineShown, to: PrimerMachineShown, watchdog: Bool)
+    /// The engine refused to begin the step of the row named (a flight
+    /// whose box is empty at take-off, for one), so the step was shown as a
+    /// cut: an arriving row put at rest at once and the row beneath put to
+    /// sleep, or a leaving row told left at once. No end call follows.
+    case rowStepRefused(PrimerMachineShown)
+    /// The row named was put to sleep (`asleep` true) or woken
+    /// (`nux_player_set_keyed_row_collapsed`).
+    case rowAsleep(PrimerMachineShown, Bool)
+    /// The session was told the row named has left its page
+    /// (`primer_machine_scene_row_left`).
+    case rowLeft(PrimerMachineShown)
+    /// The engine refused a screen reader's tap on node `node` of the
+    /// presentation named: the snapshot it was asked of is no longer the
+    /// player's, or the node is gone or no longer offers a tap. The tap is
+    /// dropped and never sent again as a touch; the frame still runs.
+    case refusedSemanticTap(PrimerMachineShown, node: UInt32)
+    /// The engine refused a screen reader's move of a `scroll` of the
+    /// presentation named ([`PrimerMachineScrollRequest`]): its snapshot is
+    /// no longer the player's, or the node or region is gone. The frame
+    /// still runs, and the outcome goes back to the component that asked
+    /// ([`PrimerMachineFrame.scrolled`]).
+    case refusedScroll(PrimerMachineShown, PrimerMachineScrollRequest)
+    /// The session took the client's environment ([`environment`]): before
+    /// a start, kept for its first frame; with a record open, delivered to
+    /// it.
+    case environment(PrimerMachineEnvironment)
+    /// The session took where the person is, in the app or away
+    /// ([`presence`]): before a start, kept for it; with a record open,
+    /// delivered to it.
+    case presence(here: Bool)
+    /// The session took where the presentation is shown ([`place`]),
+    /// delivered to the record.
+    case place(PrimerMachineShown, PrimerMachineScreenPlace)
+    /// A place for a presentation the edge no longer holds. It belongs to
+    /// that presentation, so it goes to no one.
+    case droppedPlace(PrimerMachineShown)
+    /// The record asks for a `wake` at this moment, or at none. The host's
+    /// timer delivers it ([`wake`]).
+    case wakeAt(Int64?)
+    case end(reason: PrimerMachineEnding, fault: String?)
+    case note(PrimerMachineNote)
+    /// The machine's `hand over` row: this copy's part on this device is
+    /// over (it shows nothing, owes nothing and awaits nothing), and the
+    /// record has not ended. The ending it owes the server changed the disk,
+    /// so the device says it and posts it after this delivery; once the
+    /// server takes it the session lets the copy go, and the device's host
+    /// ends the record (`PrimerDevice`). The edge records the row.
+    case handOver
+    /// The machine's `save` row: the slots the step changed that the record
+    /// saves, by name. The device says them to the server; this host keeps
+    /// nothing of its own from them.
+    case save([PrimerMachineField])
+    /// The session took what the host said of the world ([`world`]).
+    case world(PrimerMachineWorldWord)
+}
+
+/// What a host says of the world (`primer_machine.h`, THE WORLD), besides
+/// whether the person is in the app and the client's environment.
+package enum PrimerMachineWorldWord: Equatable, Sendable {
+    /// Whether nothing else is in the way: false while another Experience's
+    /// page is showing.
+    case clear(Bool)
+    /// Whether the device has a connection.
+    case online(Bool)
+    /// The person's clock.
+    case clock(PrimerClock)
+}
+
+/// A screen reader's tap on one node of a presentation's semantic snapshot:
+/// the snapshot it was asked of and the node. A frame queues it on that
+/// presentation's player before the step ([`PrimerMachineEdge.frame`]), so
+/// the node's own listener hears it, never what is drawn at its place.
+package struct PrimerMachineSemanticTap: Equatable, Sendable {
+    package let captureID: UUID
+    package let nodeID: UInt32
+
+    package init(captureID: UUID, nodeID: UInt32) {
+        self.captureID = captureID
+        self.nodeID = nodeID
+    }
+}
+
+/// What one frame did.
+package struct PrimerMachineFrame: Equatable, Sendable {
+    /// The engine events and press taps the Screen reported in this frame, in
+    /// order, reserved events included.
+    package let reported: [String]
+    /// The engine's step: whether the engine itself needs another frame (an
+    /// animation still running). Whatever the edge has waiting for a frame
+    /// it asks for on its own ([`PrimerMachineEdge.frameAsks`]).
+    package let keepGoing: Bool
+    /// What came of each screen reader's move of a `scroll` the frame
+    /// carried, in order; a frame that dropped them answers each refused.
+    package let scrolled: [PrimerMachineScrolled]
+    /// The presentations whose last step in this frame reported itself
+    /// settled: nothing in its player, a settling scroller included, needs
+    /// another step.
+    package let settled: Set<PrimerMachineShown>
+    /// Each native page's islands, by its bottom entry, read after its last
+    /// step in this frame, so they match what is drawn: the islands of the
+    /// page's top presentation, its bottom entry or the row mounted last
+    /// while it is not leaving, which alone has any (`primer_machine.h`,
+    /// ISLANDS), each naming the presentation it belongs to and whether
+    /// that presentation's fields may hold the focus, where it sits, the
+    /// clips over it, its look and its text. A password's text is here too,
+    /// so nothing logs a frame's islands.
+    package let islands: [PrimerMachineShown: [PrimerMachineIslandRead]]
+    /// Each native page's presentations that a row is drawn over, by the
+    /// page's bottom entry, as the frame's islands were read: every
+    /// presentation of the page beneath its top, and the top too while a
+    /// row leaving is drawn over it or a round the session holds for the
+    /// page has not yet given it its islands back (`primer_machine.h`,
+    /// ISLANDS). A covered presentation has no islands for that reason
+    /// alone; one not here that has none has no input placed. A page with
+    /// none covered is not here.
+    package let covered: [PrimerMachineShown: Set<PrimerMachineShown>]
+    /// The native pages, by their bottom entries, inside which a step still
+    /// plays when the frame is over. Such a page takes no input, and its
+    /// Screen shows the screen reader nothing until the step ends.
+    package let stepping: Set<PrimerMachineShown>
+    /// The pointers of the frame's touches that a scroll took in the
+    /// presentation they touched, each once, in the order the engine listed
+    /// them across its steps in this frame: each such press is no longer a
+    /// tap. A pointer is listed in the frame whose move started the scroll,
+    /// and in none after it.
+    package let takenPointers: [Int32]
+    /// Whether the frame's touches reached the step of the presentation
+    /// they touched. Not when they were dropped: no presentation held them,
+    /// a step played inside its page, or it ended earlier in the frame.
+    /// Only a tap whose touches reached its page is focus
+    /// ([`PrimerMachineIslandsView.heard(_:taken:placed:forwarded:)`]).
+    package let touchesForwarded: Bool
+
+    package init(reported: [String], keepGoing: Bool, scrolled: [PrimerMachineScrolled] = [],
+                 settled: Set<PrimerMachineShown> = [],
+                 islands: [PrimerMachineShown: [PrimerMachineIslandRead]] = [:],
+                 covered: [PrimerMachineShown: Set<PrimerMachineShown>],
+                 stepping: Set<PrimerMachineShown> = [],
+                 takenPointers: [Int32] = [], touchesForwarded: Bool = false) {
+        self.reported = reported
+        self.keepGoing = keepGoing
+        self.scrolled = scrolled
+        self.settled = settled
+        self.islands = islands
+        self.covered = covered
+        self.stepping = stepping
+        self.takenPointers = takenPointers
+        self.touchesForwarded = touchesForwarded
+    }
+}
+
+/// Where an edge asks its host for a frame. The edge asks whenever it leaves
+/// work that only a frame consumes ([`PrimerMachineEdge`]'s rule for frames);
+/// the host runs a frame for each ask, on its own schedule. An ask made
+/// before a host listens is heard when it starts to, so none is lost to the
+/// order the two are made in.
+package final class PrimerMachineFrameAsks: @unchecked Sendable {
+    private let lock = NSLock()
+    private var listener: (@Sendable () -> Void)?
+    private var unheard = false
+
+    package init() {}
+
+    /// Hear every ask from now on, on whatever thread the edge asks on, in
+    /// place of any listener before.
+    package func listen(_ listener: @escaping @Sendable () -> Void) {
+        let missed = lock.withLock { () -> Bool in
+            self.listener = listener
+            defer { unheard = false }
+            return unheard
+        }
+        if missed { listener() }
+    }
+
+    fileprivate func ask() {
+        let listener = lock.withLock { () -> (@Sendable () -> Void)? in
+            if self.listener == nil { unheard = true }
+            return self.listener
+        }
+        listener?()
+    }
+}
+
+/// What a `call_arrival` post came to for the call it carried: the one rule
+/// shared by `PrimerMachineEdge` and `PrimerDevice`.
+///
+/// - `answer`: the server answered with conversation `Asked` bytes to hand to
+///   `primer_machine_asked`.
+/// - `keepOut`: nothing proved a refusal (timeout, disconnect
+///   mid-request, 404, 409 merge, 429, 5xx, malformed 200). Keep the call out
+///   without marking its arrival taken so the next walk posts `call_arrival`
+///   again (`Arrived::Again`).
+/// - `offline`: a proven refusal or never posted (no connection before any post).
+///   Settle `offline` at once.
+/// - `handled`: the host (`PrimerDevice`) already applied the outcome through its
+///   own admission gate (`admit(.askedReply)`) and lane.
+package enum PrimerMachineServerCallOutcome: Equatable, Sendable {
+    case answer(Data)
+    case keepOut
+    case offline
+    case handled
+}
+
+/// The edge between one session of the Nux machine and the engine, with no
+/// window. Each presentation the session shows is drawn from the plan's own
+/// compiled views: a player of its own on the compiled records, at the
+/// records' page, whose one row is the presented component, mounted by the
+/// driver's first round, with the platform's own font loaded into the
+/// records' font asset and the session's driver for that presentation set
+/// on it once, when the sync opens it. From then on the step itself carries
+/// the machine: the engine's reports go to the driver, tap presses from the
+/// step result go to `primer_machine_scene_press`, and held writes land in the
+/// frame's settling passes, so the frame drawn after a step shows them. The
+/// sync frees a presentation's player when the session no longer shows it.
+///
+/// One frame: step each presentation's player with the pointers that
+/// arrived; start each `call` at the store; record `wake at`, `end` and
+/// `note`. The edge has no window and no clock: its owner draws
+/// [`screen(for:)`] for each presentation it shows, schedules frames,
+/// performs the rows each delivery reports and delivers `wake` when the
+/// moment comes. The log is the record of what the edge did, for checks; an
+/// owner acts only on what it is told.
+///
+/// Two rules make a delivery (a start, a frame, a wake, a close,
+/// a store's answer) one whole thing:
+///
+/// 1. Deliveries never overlap. Every entry point runs inside one turn
+///    ([`inTurn`], the edge's only serial mechanism), and a [`Delivery`] is
+///    made only by [`deliver`], which takes the turn's token. A delivery
+///    runs from its first row to its last, its owner told, before the next
+///    turn begins; requests that arrive meanwhile wait in arrival order.
+///    The session reads and [`close`] take a turn too, so they never see a
+///    delivery half applied.
+/// 2. A delivery never waits on the store. A `call` row hands the call to
+///    the store at once, in row order, and the store's work runs in a task
+///    of its own while the delivery goes on. When the store
+///    answers, the answer waits in the edge's mailbox
+///    ([`arrived`], which applies nothing, tells the owner nothing and asks
+///    the host for the frame that will deliver it). Each frame's
+///    turn takes the answers that arrived before it began, delivers the
+///    frame, then delivers each answer as its own delivery, in arrival
+///    order. So an answer is applied right after the step of the first frame
+///    that begins after it arrived: that step draws what the call's own
+///    writes show (a busy button) before the answer's writes replace it, on
+///    the step after.
+///
+///    The byte source is waited on the same way. The start asks it for every
+///    file the views draw, each in a task of its own ([`ask`]), and goes on.
+///    A presentation the session shows before every file is in is held with
+///    no player ([`Screen.player`]), and the owner is told where the files
+///    stand ([`PrimerMachineAssets`]). Each answer is kept as it arrives
+///    ([`assetArrived`], which applies nothing and asks for a frame), and the
+///    next frame's turn opens the held players once every file is in
+///    ([`settleAssets`]). A file the source could not give is a failed path,
+///    told by path; [`refreshAssets`] asks again for those, and only those.
+///
+/// A third says what is shown: what the session's record presents, never
+/// what the rows say one by one. A delivery's rows are a log of what the
+/// machine did during it, and the record's presented stack is where they
+/// left it. So the rows are applied in order, `present`, `pop` and
+/// `dismiss` only recorded, and when the delivery is over one sync
+/// ([`sync`]) compares that stack with the presentations the edge holds, by
+/// identity ([`PrimerMachineShown`]): it closes the ones that are gone, from
+/// the top, and opens the ones that are missing, bottom first. The edge
+/// keeps nothing about a presentation that the sync did not open. So a
+/// presentation begun and ended in one delivery is never opened; one shown
+/// again is a new presentation, opened from nothing; and a fault, which
+/// leaves nothing shown, closes everything once.
+///
+/// What arrives later belongs to what it was for, never to whatever is open
+/// by then:
+///
+/// - An answer belongs to the record that issued its call. The edge keeps
+///   the open record's calls it has started and not yet answered
+///   ([`unanswered`]); the record's `end` row retires them all, as the
+///   machine drops them. An answer to a retired call is recorded as
+///   [`dropped`](PrimerMachineEdgeEntry.dropped): nothing applied, no one
+///   told, no fault. So is one the session no longer has out (a newer send
+///   into the same mutation let it go), which only the session can tell.
+/// - A touch belongs to the presentation the person touched, and a close to
+///   the one the host names. Once the session no longer shows that
+///   presentation, each is recorded as dropped and goes to no one.
+///
+/// A host may rest between frames, so one rule says when it must not: only a
+/// frame consumes some of the edge's work, and the edge asks for a frame
+/// ([`frameAsks`]) wherever it leaves such work waiting ([`waitsForFrame`]:
+/// at the end of each delivery and when a store's answer arrives). A host
+/// keeps no record of what the edge has waiting; it runs a frame for each
+/// ask, and otherwise only for its own reasons (a touch, the engine's
+/// `keepGoing`, a new size).
+///
+/// Nothing is ignored silently. A call the session refuses, a row this edge
+/// cannot perform and a call the store cannot perform are faults, and every fault takes one path
+/// ([`fail`]): the edge stops and records the code. A stopped edge, or a
+/// closed one, delivers nothing more. A start the machine says did not
+/// happen, with nothing wrong, is not a refusal: it is reported, and the
+/// edge goes on ([`start`]).
+///
+/// The owner hears one report per delivery that did something for it, told
+/// once when the delivery is over ([`deliver`], the only place the owner is
+/// called): what is shown and the rows it performs (`wake at`, a normal
+/// `end`, and the machine's first `dismiss`, for its reason), the fault, or
+/// that a start did not happen.
+/// A fault in the delivery, from the machine, the store, the engine or this
+/// edge, makes the report the fault, whatever rows came before it, so every
+/// fault reaches the owner and as the fault. The log keeps every row either
+/// way.
+package actor PrimerMachineEdge {
+    private let session: PrimerMachineSession
+    private let store: any PrimerMachineStore
+    /// Where the bytes of the folder's files a view shows come from.
+    private let bytes: any PrimerMachineByteSource
+    /// The owner, told only by [`deliver`].
+    private let owner: @Sendable (PrimerMachineEdgeReport) -> Void
+    /// Where the device's disk is kept, handed its bytes after every
+    /// delivery ([`deliver`]), and true once they are written; none for an
+    /// edge whose host keeps nothing.
+    private let keepDisk: (@Sendable (Data) -> Bool)?
+    /// Where the tracks the session lists go, after every delivery whose
+    /// disk was written ([`deliver`]).
+    private let tracked: (@Sendable ([PrimerMachineTrack]) -> Void)?
+    /// Where a server-placed send into a mutation posts its arrival bytes
+    /// (`POST /nux`, kind `call_arrival`); none for an edge with no connection
+    /// to a server, which answers every server call `offline` at once.
+    private let serverCall: (@Sendable (PrimerMachineCallID, Data) async -> PrimerMachineServerCallOutcome)?
+    /// The engine's scene writer table handed to each page's driver.
+    private let writers: NuxieNativeSceneWriterFunctions
+    /// Delivers one tap press from a step result to `primer_machine_scene_press`.
+    private let deliverPress: @Sendable (NuxieNativePress, PrimerMachineShown, Int64) throws -> [PrimerMachineRow]
+
+    /// Where this edge asks its host for a frame ([`waitsForFrame`]).
+    package nonisolated let frameAsks = PrimerMachineFrameAsks()
+
+    /// Everything that belongs to one native page, in one value: made
+    /// whole by the sync that opens it and dropped whole by the sync that
+    /// closes it ([`sync`]). What outlives a page (the session, the
+    /// record's calls, the mailbox, the log) is kept outside it. The rows
+    /// drawn inside the page over its bottom entry are its own: they arrive
+    /// and leave by steps its player plays ([`followRows`]), and go with it.
+    private struct Screen {
+        /// What the session last showed of the page's bottom entry: its
+        /// identity never changes, and the sync takes its `swipeDown` and
+        /// `swipeBack` afresh after every delivery.
+        var presented: PrimerMachinePresented
+        /// The presentation's player, with the session's driver for this
+        /// presentation set on it. None while the presentation is held for
+        /// its files: nothing is stepped or drawn for it until they are in.
+        var player: NuxieNativeRuntime?
+        /// The color the presentation's surface is cleared to before each
+        /// draw, read with its artboard when its player opened, and set with
+        /// it. 0 while it is held for its files, when nothing is drawn.
+        var canvas: UInt32
+        /// The faces of the records, by their place in the session's list of
+        /// assets, each made once when the player opened and freed with the
+        /// presentation. None while it is held for its files.
+        var faces: [UInt32: PrimerMachineFace]
+        /// Whether the player has not stepped since it opened, so it has
+        /// drawn nothing yet. A step clears it. The writes the session holds
+        /// for the presentation are not here: the session is asked for them
+        /// ([`owesStep`]). Set again by a call on the engine that changes
+        /// the page outside a round (a row step begun or ended, a row put
+        /// to sleep or woken), so the frame steps it before it is drawn.
+        var undrawn: Bool
+        /// The rows drawn inside the page over its bottom entry, bottom
+        /// first, as the edge last followed them: a row is here from its
+        /// first phase write, which releases its mount, and gone from the
+        /// moment its leaving begins. A row the session shows past these
+        /// waits, unmounted, until the step playing ends.
+        var rows: [PrimerMachinePresented] = []
+        /// The step playing inside the page, if one is.
+        var step: RowStep?
+        /// The video playback host for `Video` occurrences in `player`, or
+        /// `nil` when the records declare no video assets or the page is held
+        /// for its required files.
+        var videoPlayback: PrimerMachineVideoPlayback?
+    }
+
+    /// The native pages the edge holds, bottom first: after every
+    /// delivery, the pages the session shows.
+    private var screens: [Screen] = []
+
+    /// The bottom entry of the native page on top, while one is shown: the
+    /// presentation a host names when the person closes it ([`closed`]) or
+    /// touches it ([`frame`]).
+    package var shown: PrimerMachineShown? { screens.last?.presented.shown }
+    /// What the edge shows, bottom first: each native page's bottom entry,
+    /// then the rows drawn inside it.
+    package var stack: [PrimerMachinePresented] { screens.flatMap { [$0.presented] + $0.rows } }
+    /// The open record's calls the edge has started at the store and not
+    /// yet delivered an answer for. The record's `end` row retires them all.
+    private var unanswered: Set<PrimerMachineCallID> = []
+    /// Everything the edge did, in order.
+    package private(set) var log: [PrimerMachineEdgeEntry] = []
+    /// What stopped the edge, once something has.
+    package private(set) var fault: PrimerMachineEdgeFault?
+    /// Whether [`close`] has run.
+    private var closedScreen = false
+
+    /// Whether a turn is held, and the turns waiting for it in arrival
+    /// order.
+    private var turnHeld = false
+    private var waitingTurns: [CheckedContinuation<Void, Never>] = []
+
+    /// The store's answers that arrived and wait for the next frame's turn,
+    /// in arrival order.
+    private var mailbox: [Answer] = []
+    /// The store's work in flight, by call, until its answer arrives.
+    private var working: [PrimerMachineCallID: Task<Void, Never>] = [:]
+    /// The underlying tasks returned by `store.perform(_:)`, canceled when the
+    /// edge closes so pending deadlines do not outlive a closed session.
+    private var storeTasks: [PrimerMachineCallID: Task<PrimerMachineReply, any Error>] = [:]
+    /// In-flight `call_arrival` posts, canceled when the edge closes.
+    private var serverTasks: [PrimerMachineCallID: Task<Void, Never>] = [:]
+    /// Number of in-flight `call_arrival` posts, for tests.
+    package var serverCallsInFlight: Int { serverTasks.count }
+
+    /// The folder paths of the required files the views draw, faces and
+    /// pictures, in the scene's order. Read at the start.
+    private var paths: [String] = []
+    /// The folder paths of the videos the views declare, in the scene's order.
+    /// Videos fetch in parallel with required files and never block opening a
+    /// page or showing its poster.
+    private var videoPaths: [String] = []
+    /// Whether the person is currently in the app (`presence(here:)`).
+    private var isHere = true
+    /// Shared decoder pool governing live video decoders across all screens, or
+    /// `nil` to use `ExperienceVideoDecoderPool.shared` on the main actor.
+    private let videoDecoderPool: ExperienceVideoDecoderPool?
+    /// The bytes the source gave, by path.
+    private var supplied: [String: Data] = [:]
+    /// The paths the source could not give, and why.
+    private var failed: [String: ExperienceShellRecoveryReason] = [:]
+    /// The asks in flight, by path, until their answer arrives.
+    private var fetching: [String: Task<Void, Never>] = [:]
+    /// Whether an answer arrived that no frame's turn has looked at yet.
+    private var assetNews = false
+    /// Where the files stand, as the owner was last told.
+    private var assetsTold: PrimerMachineAssets = .ready
+
+    /// Whether work only a frame consumes is waiting for one, the one rule
+    /// a host's frames follow. A frame consumes three things:
+    ///
+    /// - a step owed ([`owesStep`]), which only a frame's step pays;
+    /// - a store's answer in the mailbox, which only a frame's turn
+    ///   delivers;
+    /// - a byte source's answer ([`assetNews`]), which only a frame's turn
+    ///   acts on.
+    ///
+    /// Everything else a frame does is asked for by its host: the pointers
+    /// it carries, the engine's own `keepGoing`, a new size. A call still in
+    /// flight is not on the list: it waits on the store, not on a frame, and
+    /// its answer asks when it arrives. A stopped or closed edge delivers
+    /// nothing, so nothing of it waits.
+    ///
+    /// The edge asks for a frame ([`askIfWaiting`]) wherever it can leave
+    /// this true: at the end of each delivery, the only place a step comes
+    /// to be owed (a frame's rounds included), and when an answer arrives,
+    /// the only place the mailbox fills and the byte source's answers are
+    /// kept. So a host that runs a frame for each ask never rests while it
+    /// holds, and keeps no state of its own about it.
+    ///
+    /// A page inside which a step plays waits for frames until it ends, and
+    /// so does a page whose rows the session changed since the edge last
+    /// followed them: only a frame's step takes a row's arrival or leaving
+    /// ([`followRows`]).
+    private var waitsForFrame: Bool {
+        guard fault == nil, !closedScreen else { return false }
+        if !mailbox.isEmpty || assetNews || screens.contains(where: owesStep) { return true }
+        if screens.contains(where: { $0.step != nil }) { return true }
+        let wanted = showing()
+        return screens.contains { screen in
+            screen.player != nil && Self.rows(of: screen.presented.shown, in: wanted).map(\.shown)
+                != screen.rows.map(\.shown)
+        }
+    }
+
+    /// The rows of `wanted` drawn inside the native page `page`, bottom
+    /// first, as the session names each one's page.
+    private static func rows(of page: PrimerMachineShown,
+                             in wanted: [PrimerMachinePresented]) -> [PrimerMachinePresented] {
+        wanted.filter { $0.page == page && !$0.isPage }
+    }
+
+    /// Whether the presentation `screen` owes a step: something it has not
+    /// drawn waits for one. That is what the edge knows of
+    /// ([`Screen.undrawn`]), and whether the session
+    /// holds writes for the presentation that only its player's next round
+    /// applies (`primer_machine.h`, THE DRIVER PATH, step 8). Any delivery can
+    /// leave such writes, a round of another presentation's player
+    /// included, so the session is asked each time and the edge keeps no
+    /// account of them.
+    ///
+    /// A read that fails for another reason than the two that mean nothing
+    /// is held counts as owed: the frame it asks for meets the failure in
+    /// its step, as a fault ([`stepPlayers`]). A presentation held for its
+    /// files owes nothing: it has no player to step, and the writes held for
+    /// it land in its player's first step.
+    private func owesStep(_ screen: Screen) -> Bool {
+        guard screen.player != nil else { return false }
+        if screen.undrawn { return true }
+        return (try? holdsWrites(screen.presented.shown)) ?? true
+    }
+
+    /// Whether the native page `page` has not stepped since the edge
+    /// opened it or changed it on the engine ([`Screen.undrawn`]).
+    private func undrawn(_ page: PrimerMachineShown) -> Bool {
+        screens.first(where: { $0.presented.shown == page })?.undrawn ?? false
+    }
+
+    /// Whether the session holds writes for the presentation `shown`
+    /// that no round has applied. A session that has ended, or no longer
+    /// shows the presentation, holds none for it.
+    private func holdsWrites(_ shown: PrimerMachineShown) throws -> Bool {
+        do {
+            return try session.holdsWrites(for: shown)
+        } catch PrimerMachineError.ended, PrimerMachineError.unknownInstance {
+            return false
+        }
+    }
+
+    /// The store's or server's answer to one call: a direct reply (or why the
+    /// store could not perform the call), or the server's `Asked` bytes to a
+    /// `call_arrival` post.
+    private struct Answer {
+        enum Outcome {
+            case reply(Result<PrimerMachineReply, any Error>)
+            case asked(Data)
+        }
+
+        let call: PrimerMachineCall
+        let outcome: Outcome
+    }
+
+    /// Proof that the holder is inside a turn. Only [`inTurn`] makes one,
+    /// and [`deliver`] takes one.
+    private struct Turn {
+        fileprivate init() {}
+    }
+
+    /// What one delivery tells the owner, decided as its rows and faults
+    /// apply and told once when it is over.
+    private struct Delivery {
+        /// What the edge showed when the delivery began.
+        let before: [PrimerMachinePresented]
+        private var rows: [PrimerMachineHostRow] = []
+        private var fault: PrimerMachineEdgeFault?
+        /// A start that did not happen, with the machine's reason if it gave
+        /// one: none for any other delivery.
+        private var unstarted: NotStarted?
+
+        struct NotStarted {
+            let reason: String?
+        }
+
+        /// Only [`deliver`] makes one.
+        fileprivate init(_ turn: Turn, before: [PrimerMachinePresented]) {
+            self.before = before
+        }
+
+        /// A row the owner performs. The machine's first `dismiss` stands:
+        /// a later one in the same delivery is not told again.
+        mutating func told(_ row: PrimerMachineHostRow) {
+            if case .dismiss = row, rows.contains(where: { if case .dismiss = $0 { true } else { false } }) {
+                return
+            }
+            rows.append(row)
+        }
+
+        /// The fault that stopped the edge in this delivery, over every row
+        /// before it.
+        mutating func faulted(_ fault: PrimerMachineEdgeFault) {
+            if self.fault == nil { self.fault = fault }
+        }
+
+        /// The delivery was a start that did not happen, for `reason`.
+        mutating func didNotStart(reason: String?) {
+            unstarted = NotStarted(reason: reason)
+        }
+
+        /// Whether the delivery was a start that did not happen.
+        var isUnstarted: Bool { unstarted != nil }
+
+        /// What the owner hears once the sync has run and the edge shows
+        /// `shown`: the fault; or that the start did not happen; or what is
+        /// shown and the rows, when either changed anything (what a swipe
+        /// down on a sheet, or back on a pushed page, would do among it); or
+        /// nothing. A dismissal is told only when the delivery closed a
+        /// presentation the owner was shown: one begun and dismissed in the
+        /// same delivery never reached it.
+        func report(showing shown: [PrimerMachinePresented]) -> PrimerMachineEdgeReport? {
+            if let fault { return .fault(fault) }
+            if let unstarted { return .notStarted(reason: unstarted.reason) }
+            let after = shown.map(\.shown)
+            let closed = before.contains { !after.contains($0.shown) }
+            let told = rows.filter { row in
+                if case .dismiss = row { return closed }
+                return true
+            }
+            guard !told.isEmpty || shown != before else { return nil }
+            return .delivered(shown: shown, rows: told)
+        }
+    }
+
+    /// An edge over `session`, opened and told the world by its host and
+    /// handed over whole: nothing else calls it from here. Each
+    /// presentation is drawn from the session's records by a player the
+    /// session drives, with the bytes of each file it shows from `bytes`,
+    /// asked for at the start. `keepDisk` is handed what the device keeps
+    /// (`primer_machine_disk`) after every delivery, and says whether it wrote
+    /// it. Once it has, `tracked` is handed the tracks the session lists
+    /// (`primer_machine_track`), so a track reaches the host only from a disk
+    /// that holds it; a delivery whose disk is not written hands none, and
+    /// the next one that is hands them all again. `onReport` hears one
+    /// report per delivery that did something for it: the fault when the
+    /// delivery ended in one, otherwise what is shown and the rows it
+    /// performs, in order. It is called inside the edge's turn, so it must
+    /// not wait on the edge.
+    package init(
+        session: PrimerMachineSession,
+        store: any PrimerMachineStore,
+        bytes: any PrimerMachineByteSource,
+        keepDisk: (@Sendable (Data) -> Bool)? = nil,
+        tracked: (@Sendable ([PrimerMachineTrack]) -> Void)? = nil,
+        serverCall: (@Sendable (PrimerMachineCallID, Data) async -> PrimerMachineServerCallOutcome)? = nil,
+        writers: NuxieNativeSceneWriterFunctions = .engine,
+        videoDecoderPool: ExperienceVideoDecoderPool? = nil,
+        onReport: @escaping @Sendable (PrimerMachineEdgeReport) -> Void
+    ) {
+        self.init(
+            session: session,
+            store: store,
+            bytes: bytes,
+            keepDisk: keepDisk,
+            tracked: tracked,
+            serverCall: serverCall,
+            writers: writers,
+            videoDecoderPool: videoDecoderPool,
+            deliverPress: { try session.scenePress($0, on: $1, now: $2) },
+            onReport: onReport
+        )
+    }
+
+    init(
+        session: PrimerMachineSession,
+        store: any PrimerMachineStore,
+        bytes: any PrimerMachineByteSource,
+        keepDisk: (@Sendable (Data) -> Bool)? = nil,
+        tracked: (@Sendable ([PrimerMachineTrack]) -> Void)? = nil,
+        serverCall: (@Sendable (PrimerMachineCallID, Data) async -> PrimerMachineServerCallOutcome)? = nil,
+        writers: NuxieNativeSceneWriterFunctions = .engine,
+        videoDecoderPool: ExperienceVideoDecoderPool? = nil,
+        deliverPress: @escaping @Sendable (NuxieNativePress, PrimerMachineShown, Int64) throws -> [PrimerMachineRow],
+        onReport: @escaping @Sendable (PrimerMachineEdgeReport) -> Void
+    ) {
+        self.session = session
+        self.store = store
+        self.bytes = bytes
+        self.keepDisk = keepDisk
+        self.tracked = tracked
+        self.serverCall = serverCall
+        self.writers = writers
+        self.videoDecoderPool = videoDecoderPool
+        self.deliverPress = deliverPress
+        self.owner = onReport
+    }
+
+    /// What the owner draws for the presentation on top, between
+    /// deliveries: the player of its compiled view while one is shown. None
+    /// when nothing is shown, while it is held for its files, or once the
+    /// edge has closed.
+    package func screen() async -> NuxieNativeRuntime? {
+        await inTurn { _ in closedScreen ? nil : screens.last?.player }
+    }
+
+    /// What the owner draws for the presentation `shown`: its player while
+    /// the edge holds it, and none while it is held for its files or once
+    /// the sync has closed it. A Screen on its way off screen draws nothing
+    /// more, so a presentation that replaced it never shows in it.
+    package func screen(for shown: PrimerMachineShown) async -> NuxieNativeRuntime? {
+        await inTurn { _ in
+            guard !closedScreen else { return nil }
+            return screens.first(where: { $0.presented.shown == shown })?.player
+        }
+    }
+
+    /// What the owner draws for the presentation `shown`, the color it
+    /// clears its surface to first and the faces its fields draw with, in
+    /// one turn: its player, canvas and faces while the edge holds it, and
+    /// none while it is held for its files or once the sync has closed it,
+    /// as [`screen(for:)`] gives the player. The faces are keyed by their
+    /// place in the records' assets, as a field's look names its font
+    /// (`NuxieNativeTextFieldLook.fontAsset`).
+    package func drawing(for shown: PrimerMachineShown) async
+        -> (player: NuxieNativeRuntime, canvas: UInt32, faces: [UInt32: PrimerMachineFace])? {
+        await inTurn { _ in
+            guard !closedScreen, let screen = screens.first(where: { $0.presented.shown == shown }),
+                  let player = screen.player else { return nil }
+            return (player, screen.canvas, screen.faces)
+        }
+    }
+
+    /// The host saw the event `event`, with its `values` by name, at `now`
+    /// (milliseconds since the Unix epoch), and the machine's rows for it
+    /// are applied. What the machine did not deliver of the values is
+    /// logged, a line for each. The byte source is
+    /// asked first for each file the views draw that it has not given yet,
+    /// and the start does not wait for its answers.
+    ///
+    /// A start that did not happen is no fault: no entry starts on the
+    /// event, or the machine declined it for a reason that says nothing is
+    /// wrong (`once`, `if`, `unstarted` and the rest). Then nothing is
+    /// applied, the session holds what it held, the files already asked
+    /// for stay asked for, and the owner hears
+    /// [`notStarted`](PrimerMachineEdgeReport.notStarted); the edge is not
+    /// stopped, so a later start is delivered. A start declined for a
+    /// reason that says something is wrong is a fault, `machine.declined`,
+    /// whose detail names the reason.
+    package func start(event: String, values: [PrimerMachineNamedValue] = [], now: Int64) async {
+        await inTurn { turn in
+            await deliver(turn, stopped: ()) { delivery in
+                guard await askForFiles(now: now, &delivery) else { return }
+                let rows: [PrimerMachineRow]
+                do {
+                    rows = try session.start(event: event, values: values, now: now)
+                    logDropped(event)
+                } catch PrimerMachineError.notStarted(let reason) {
+                    logDropped(event)
+                    didNotStart(event, reason: reason, said: reason ?? "no reason given", &delivery)
+                    return
+                } catch PrimerMachineError.unknownEvent {
+                    didNotStart(event, reason: nil, said: "no entry starts on it", &delivery)
+                    return
+                } catch {
+                    logDropped(event)
+                    await refused(error, doing: "start on \(event)", now: now, &delivery)
+                    return
+                }
+                await apply(rows, now: now, &delivery)
+            }
+        }
+    }
+
+    /// A record begins on `copy`, the copy the server gave a device that
+    /// held none (`primer_machine_copy`), at `now`: a delivery like a start
+    /// ([`start(event:values:now:)`]), the byte source asked first for each
+    /// file the views draw. A copy the session does not take (none, or one
+    /// it may not open now) starts nothing and is no fault: nothing is
+    /// applied and the owner hears
+    /// [`notStarted`](PrimerMachineEdgeReport.notStarted). Bytes that are no
+    /// copy of this plan's record are a fault, `machine.bytes_refused`.
+    package func copy(_ copy: Data, now: Int64) async {
+        await inTurn { turn in
+            await deliver(turn, stopped: ()) { delivery in
+                guard await askForFiles(now: now, &delivery) else { return }
+                let rows: [PrimerMachineRow]
+                do {
+                    rows = try session.copy(copy, now: now)
+                    if rows.isEmpty, try !session.recordOpen() {
+                        didNotStart("a copy", reason: "not_taken", said: "the copy was not taken", &delivery)
+                        return
+                    }
+                } catch {
+                    await refused(error, doing: "the copy", now: now, &delivery)
+                    return
+                }
+                await apply(rows, now: now, &delivery)
+            }
+        }
+    }
+
+    /// Read which files the views draw and ask the byte source for each it
+    /// has not given yet, without waiting for its answers: the first part
+    /// of a start. False once a refusal has faulted the delivery.
+    private func askForFiles(now: Int64, _ delivery: inout Delivery) async -> Bool {
+        do {
+            var required: [String] = []
+            var videos: [String] = []
+            for asset in try session.sceneAssets() {
+                switch asset {
+                case .platformFont: break
+                case .font(let path), .picture(let path), .script(let path), .shader(let path): required.append(path)
+                case .video(let path): videos.append(path)
+                }
+            }
+            paths = required
+            videoPaths = videos
+        } catch {
+            await refused(error, doing: "the scene's assets", now: now, &delivery)
+            return false
+        }
+        for path in paths + videoPaths where supplied[path] == nil && failed[path] == nil && fetching[path] == nil {
+            ask(path)
+        }
+        return true
+    }
+
+    /// A call of the device's on the session this edge holds
+    /// (`primer_machine.h`, THE DEVICE AND THE SERVER), at `now`, in a turn:
+    /// `body` makes it and gives back its answer and the rows it left. The
+    /// rows are applied as a delivery's, so what they show is shown and the
+    /// owner hears the report; the disk is written after. Once the edge has
+    /// stopped or closed, the call is still made, since the device's talk
+    /// with the server outlives the record, and the disk written and its
+    /// tracks handed, but its rows go to no one. A refusal is thrown to the caller and stops
+    /// nothing here, but for a call that ended the session: its rows, which
+    /// end in its fault, are applied as any delivery's fault is, so the
+    /// record ends in it, and the refusal is thrown too.
+    package func server<Value: Sendable>(
+        now: Int64, _ body: @Sendable (PrimerMachineSession) throws -> (Value, [PrimerMachineRow])
+    ) async throws -> Value {
+        guard let value = try await server(now: now, when: { true }, body) else {
+            throw CancellationError()
+        }
+        return value
+    }
+
+    /// Like [`server(now:_:)`], but checks `admitted` inside the edge's turn
+    /// right before invoking `body`: when `admitted()` returns `false`, nothing
+    /// runs on the session and `nil` is returned without writing the disk or
+    /// syncing.
+    package func server<Value: Sendable>(
+        now: Int64,
+        when admitted: @Sendable () -> Bool,
+        _ body: @Sendable (PrimerMachineSession) throws -> (Value, [PrimerMachineRow])
+    ) async throws -> Value? {
+        try await inTurn { turn in
+            guard admitted() else { return nil }
+            guard fault == nil, !closedScreen else {
+                let (value, rows) = try body(session)
+                if !rows.isEmpty {
+                    Self.logger.info("server call on a stopped edge: \(rows.count) rows go to no one")
+                }
+                if keepDisk?(try session.disk()) == true { handTracks() }
+                return value
+            }
+            var outcome: Result<Value, any Error> = .failure(CancellationError())
+            await deliver(turn, stopped: ()) { delivery in
+                do {
+                    let (value, rows) = try body(session)
+                    outcome = .success(value)
+                    await apply(rows, now: now, &delivery)
+                } catch {
+                    outcome = .failure(error)
+                    if case PrimerMachineError.faulted = error {
+                        await refused(error, doing: "the device's call", now: now, &delivery)
+                    }
+                }
+            }
+            return try outcome.get()
+        }
+    }
+
+    /// What the last start on `event` did not deliver of its values, one
+    /// line each, for the log.
+    private func logDropped(_ event: String) {
+        for line in session.dropped.split(separator: "\n") {
+            Self.logger.info("start on \(event, privacy: .public): value \(line, privacy: .public)")
+        }
+    }
+
+    /// The start on `event` did not happen, for `reason` (`said` in words
+    /// for the log), and nothing is wrong: one info line, and the delivery's
+    /// report says so. Nothing is applied and nothing stops.
+    private func didNotStart(_ event: String, reason: String?, said: String, _ delivery: inout Delivery) {
+        Self.logger.info("start on \(event, privacy: .public) did not happen: \(said, privacy: .public)")
+        delivery.didNotStart(reason: reason)
+    }
+
+    private static let logger = Logger(subsystem: "io.nuxie.sdk", category: "PrimerMachine")
+
+    /// One frame. `now` is the clock the machine reads, and `elapsedSeconds`
+    /// the time the engine advances by. The frame's turn delivers the frame;
+    /// then, when the byte source answered before the turn began, one
+    /// delivery that acts on its answers ([`settleAssets`]); then each store
+    /// answer that arrived before the turn began, each as its own delivery.
+    /// A player that the byte source's answers open is stepped by the next
+    /// frame, so its host can size it first.
+    ///
+    /// `pointers` touched the Screen of the presentation `touched`: the one
+    /// the person's view showed when they arrived. They reach the engine
+    /// only while the edge holds that presentation when the frame steps it;
+    /// a delivery since (a wake that ended it, or replaced it with another)
+    /// leaves them going to no one, recorded as dropped, and the frame runs
+    /// without them. Pointers that touched no presentation go to no one
+    /// either.
+    ///
+    /// `semanticTaps` are a screen reader's taps on that same presentation,
+    /// each on one node of the snapshot it was asked of, and go where its
+    /// pointers go. Each is queued on the presentation's player before the
+    /// step that carries the pointers, so the node's own listener hears it
+    /// in that step. One the engine refuses (the snapshot is no longer the
+    /// player's, or the node is gone or offers no tap) is recorded as
+    /// [`refusedSemanticTap`](PrimerMachineEdgeEntry.refusedSemanticTap) and
+    /// dropped, never sent as a touch.
+    ///
+    /// `scrolls` are a screen reader's moves of that presentation's
+    /// `scroll`s, a reveal or a page, each asked of a snapshot, and go where
+    /// its pointers go. Each is sent to the player after the taps and before
+    /// the step; what came of each is in the frame's
+    /// [`scrolled`](PrimerMachineFrame.scrolled), and one the engine refuses
+    /// is also recorded as
+    /// [`refusedScroll`](PrimerMachineEdgeEntry.refusedScroll).
+    @discardableResult
+    package func frame(
+        pointers: [NuxieNativePointerEvent] = [],
+        semanticTaps: [PrimerMachineSemanticTap] = [],
+        scrolls: [PrimerMachineScrollRequest] = [],
+        on touched: PrimerMachineShown? = nil,
+        elapsedSeconds: Float,
+        now: Int64
+    ) async -> PrimerMachineFrame {
+        await inTurn { turn in
+            // Answers that arrive during this turn wait for the next frame.
+            let answers = mailbox
+            mailbox = []
+            let news = assetNews
+            assetNews = false
+            let stopped = Stepped(reported: [], keepGoing: false,
+                                  scrolled: scrolls.map { PrimerMachineScrolled($0, .refused) }, covered: [:])
+            let stepped = await deliver(turn, stopped: stopped) { delivery in
+                var forwarded = Input(pointers: pointers, semanticTaps: semanticTaps, scrolls: scrolls)
+                var dropped: [PrimerMachineScrolled] = []
+                if !forwarded.isEmpty, touched == nil || !holds(touched) {
+                    log.append(.droppedTouches(touched))
+                    dropped = scrolls.map { PrimerMachineScrolled($0, .refused) }
+                    forwarded = Input()
+                } else if !forwarded.isEmpty, let touched, stepping(touched) {
+                    log.append(.touchesDuringStep(touched))
+                    dropped = scrolls.map { PrimerMachineScrolled($0, .refused) }
+                    forwarded = Input()
+                }
+                var result = await step(forwarded, on: touched, elapsedSeconds: elapsedSeconds, now: now, &delivery)
+                result.scrolled = dropped + result.scrolled
+                return result
+            }
+            if news {
+                await deliver(turn, stopped: ()) { delivery in
+                    await settleAssets(&delivery)
+                }
+            }
+            for arrived in answers {
+                await deliver(turn, stopped: ()) { delivery in
+                    await answer(arrived, now: now, &delivery)
+                }
+            }
+            let stepping = Set(screens.filter { $0.step != nil }.map(\.presented.shown))
+            return PrimerMachineFrame(reported: stepped.reported, keepGoing: stepped.keepGoing,
+                                     scrolled: stepped.scrolled, settled: stepped.settled,
+                                     islands: stepped.islands, covered: stepped.covered,
+                                     stepping: closedScreen ? [] : stepping,
+                                     takenPointers: stepped.takenPointers,
+                                     touchesForwarded: stepped.touchesForwarded)
+        }
+    }
+
+    /// The moment the record asked for with its last `wake at` has come:
+    /// the machine's rows for it are applied. A host's timer delivers it;
+    /// the edge keeps no clock of its own.
+    ///
+    /// `now` must be that moment. The machine takes a wake only at the
+    /// moment it last asked for, and no event earlier than its last step; a
+    /// wake at any other moment changes nothing. So a host delivers a wake
+    /// before any frame or close whose `now` has passed its moment, and one
+    /// that comes back late delivers each wake at its own moment, in order.
+    package func wake(now: Int64) async {
+        await inTurn { turn in
+            await deliver(turn, stopped: ()) { delivery in
+                let rows: [PrimerMachineRow]
+                do {
+                    rows = try session.wake(now: now)
+                } catch {
+                    await refused(error, doing: "wake", now: now, &delivery)
+                    return
+                }
+                await apply(rows, now: now, &delivery)
+            }
+        }
+    }
+
+    /// The person is in the app (`here` true) or has left it, at `now`: a
+    /// delivery like a wake. Leaving tells an open record she is away. Coming
+    /// back delivers, inside this one call, each wake the record asked for at
+    /// or before `now`, at its own moment and with her still away, and then
+    /// tells the record she is here; their rows arrive together, in order,
+    /// and are applied as a wake's are, so the last `wake at` among them is
+    /// the one the record waits for. The same value again changes nothing.
+    ///
+    /// `now` follows the same rule as a wake's. A host tells it before
+    /// delivering any wake of its own at that moment, so the missed wakes
+    /// are judged with her away.
+    package func presence(here: Bool, now: Int64) async {
+        await inTurn { turn in
+            await deliver(turn, stopped: ()) { delivery in
+                let rows: [PrimerMachineRow]
+                do {
+                    rows = try session.presence(here: here, now: now)
+                } catch {
+                    await refused(error, doing: "presence", now: now, &delivery)
+                    return
+                }
+                isHere = here
+                log.append(.presence(here: here))
+                await apply(rows, now: now, &delivery)
+            }
+        }
+    }
+
+    /// What the host says of the world changed, at `now` (`primer_machine.h`,
+    /// THE WORLD): whether the screen is clear of another Experience's page,
+    /// whether the device has a connection, or the person's clock. A
+    /// delivery like a wake: with a record open it is told, and its rows are
+    /// applied; before the first start the session keeps it. The same value
+    /// again does nothing.
+    package func world(_ word: PrimerMachineWorldWord, now: Int64) async {
+        await inTurn { turn in
+            await deliver(turn, stopped: ()) { delivery in
+                let rows: [PrimerMachineRow]
+                do {
+                    switch word {
+                    case .clear(let clear): rows = try session.clear(clear, now: now)
+                    case .online(let online): rows = try session.online(online, now: now)
+                    case .clock(let clock): rows = try session.clock(clock, now: now)
+                    }
+                } catch {
+                    await refused(error, doing: "the world", now: now, &delivery)
+                    return
+                }
+                log.append(.world(word))
+                await apply(rows, now: now, &delivery)
+            }
+        }
+    }
+
+    /// The client's environment is now `environment`, at `now`: a delivery
+    /// like a wake. Before the first start the session keeps it and the
+    /// start's first frame is drawn in it; with a record open, what follows
+    /// it is written in each presentation's next round, and the edge asks
+    /// for the frame that draws it ([`waitsForFrame`]). The same environment
+    /// again writes nothing. One environment holds for the whole session:
+    /// every presentation of it, sheets and covers alike, is drawn in it.
+    ///
+    /// `now` follows the same rule as a wake's: no earlier than the last
+    /// call that handed in a moment.
+    package func environment(_ environment: PrimerMachineEnvironment, now: Int64) async {
+        await inTurn { turn in
+            await deliver(turn, stopped: ()) { delivery in
+                let rows: [PrimerMachineRow]
+                do {
+                    rows = try session.environment(environment, now: now)
+                } catch {
+                    await refused(error, doing: "the environment", now: now, &delivery)
+                    return
+                }
+                log.append(.environment(environment))
+                await apply(rows, now: now, &delivery)
+            }
+        }
+    }
+
+    /// The presentation `shown` is now shown in `place`, at `now`: a
+    /// delivery like a close. Each presentation is told its own, before its
+    /// first frame is drawn and again whenever its insets or its size
+    /// change; what follows it is written in that presentation's next round,
+    /// and the edge asks for the frame that draws it ([`waitsForFrame`]). The
+    /// same place again writes nothing, and a place writes nothing on
+    /// another presentation. The edge holds no rule about which insets a
+    /// presentation gets: its owner says.
+    ///
+    /// A presentation the edge no longer holds takes no place: the place
+    /// leaves with its presentation, and a late one is recorded as dropped.
+    /// `now` follows the same rule as a wake's.
+    package func place(_ place: PrimerMachineScreenPlace, for shown: PrimerMachineShown, now: Int64) async {
+        await inTurn { turn in
+            await deliver(turn, stopped: ()) { delivery in
+                guard holds(shown) else {
+                    log.append(.droppedPlace(shown))
+                    return
+                }
+                let rows: [PrimerMachineRow]
+                do {
+                    rows = try session.place(place, for: shown.instance, now: now)
+                } catch {
+                    await refused(error, doing: "the place of \(shown.instance)", now: now, &delivery)
+                    return
+                }
+                log.append(.place(shown, place))
+                await apply(rows, now: now, &delivery)
+            }
+        }
+    }
+
+    /// The person closed the presentation `closing` with a system gesture.
+    /// One the edge no longer holds (the machine closed it first, or its
+    /// Journey is over) takes no close: it is recorded as dropped.
+    package func closed(_ closing: PrimerMachineShown, now: Int64) async {
+        await inTurn { turn in
+            await deliver(turn, stopped: ()) { delivery in
+                guard holds(closing) else {
+                    log.append(.droppedClose(closing))
+                    return
+                }
+                let rows: [PrimerMachineRow]
+                do {
+                    rows = try session.closed(instance: closing.instance, now: now)
+                } catch {
+                    await refused(error, doing: "closed", now: now, &delivery)
+                    return
+                }
+                await apply(rows, now: now, &delivery)
+            }
+        }
+    }
+
+    /// The person asked to try again: a delivery that asks the byte source
+    /// again for each path that failed, and only those. The answers kept
+    /// stay kept, and asks still in flight are not made twice. The owner is
+    /// told the files are being waited for again.
+    package func refreshAssets() async {
+        await inTurn { turn in
+            await deliver(turn, stopped: ()) { _ in
+                for path in paths + videoPaths where failed[path] != nil {
+                    failed[path] = nil
+                    ask(path)
+                }
+            }
+        }
+    }
+
+    /// The host cannot go on with the open record, for the reason `fault`,
+    /// at `now`: the person closed the loading screen of a presentation held
+    /// for its files. A delivery like a close: the session's rows (a dismiss,
+    /// then an end in the fault) are applied, so the edge stops on the
+    /// record's own fault and the sync closes everything. The session reads
+    /// no clock for it; `now` is the moment the delivery is made at, as for
+    /// a close.
+    ///
+    /// With no presentation held for its files, every page has opened and
+    /// there is nothing to give up on: it is recorded as dropped and goes to
+    /// no one.
+    package func hostFault(_ fault: PrimerMachineHostFault, now: Int64) async {
+        await inTurn { turn in
+            await deliver(turn, stopped: ()) { delivery in
+                guard screens.contains(where: { $0.player == nil }) else {
+                    log.append(.droppedExit)
+                    return
+                }
+                let rows: [PrimerMachineRow]
+                do {
+                    rows = try session.hostFault(fault)
+                } catch {
+                    await refused(error, doing: "the host's fault \(fault)", now: now, &delivery)
+                    return
+                }
+                await apply(rows, now: now, &delivery)
+            }
+        }
+    }
+
+    /// The person swiped the presentation `swiped` with `gesture`: a
+    /// delivery like a close. The swipe goes to the presentation at its
+    /// place in what the session shows now, found by its identity, and the
+    /// machine decides what it does: a press of the control its row's
+    /// `swipe=` names, a close, or nothing. What it did is given back, as
+    /// the machine says it; the next sync shows the rest. A host calls this
+    /// once for a gesture: at the gesture when the native dismissal was
+    /// held, or at its completion when it ran, and never `closed` beside
+    /// it. One the edge no longer holds takes no swipe: it is recorded as
+    /// dropped.
+    @discardableResult
+    package func swipe(_ gesture: PrimerMachineSwipeGesture, on swiped: PrimerMachineShown,
+                       now: Int64) async -> PrimerMachineSwipeDid {
+        await inTurn { turn in
+            await deliver(turn, stopped: .stopped) { delivery in
+                guard holds(swiped), let index = showing().firstIndex(where: { $0.shown == swiped }) else {
+                    log.append(.droppedSwipe(swiped))
+                    return .dropped
+                }
+                let did: PrimerMachineSwipeWould
+                let rows: [PrimerMachineRow]
+                do {
+                    (did, rows) = try session.swipe(at: index, gesture, now: now)
+                } catch {
+                    await refused(error, doing: "the swipe \(gesture) on \(swiped.instance)", now: now, &delivery)
+                    return .stopped
+                }
+                log.append(.swipe(swiped, gesture, did: did))
+                await apply(rows, now: now, &delivery)
+                return .delivered(did)
+            }
+        }
+    }
+
+    /// The person opened a link whose address is `address` (the path, then
+    /// an optional `?query`, as written): a delivery like a close. The
+    /// machine takes it while a record is open and its root hears
+    /// `navigate` for that address; then its `on navigate` runs as one
+    /// step, whose rows are applied, and the next sync shows the rest.
+    /// Whether it was taken is given back, as the machine says it. One not
+    /// taken delivers nothing. A stopped or closed edge takes nothing, and
+    /// a call the session refuses is a fault like any other.
+    @discardableResult
+    package func navigate(to address: String, now: Int64) async -> Bool {
+        await inTurn { turn in
+            await deliver(turn, stopped: false) { delivery in
+                let taken: Bool
+                let rows: [PrimerMachineRow]
+                do {
+                    (taken, rows) = try session.navigate(to: address, now: now)
+                } catch {
+                    await refused(error, doing: "the address of an opened link", now: now, &delivery)
+                    return false
+                }
+                log.append(.navigate(address, taken: taken))
+                await apply(rows, now: now, &delivery)
+                return taken
+            }
+        }
+    }
+
+    /// Sends the field's whole text, or its submit, to the Experience. Each
+    /// edit is sent in order; none is merged with the next. A field that is
+    /// no island of the presentation is dropped and recorded, not a fault,
+    /// and so is a field of a presentation the session no longer shows: a
+    /// row leaving its page takes no edit. The log never holds the text.
+    ///
+    /// `field` is an island's `field` as a frame's islands gave it
+    /// ([`PrimerMachineFrame.islands`]), and `shown` the presentation that
+    /// read names, the page's bottom entry or a row drawn inside it. It is a
+    /// delivery like a swipe: the rows it leaves are applied,
+    /// and what it writes is held for the presentation, which then owes a
+    /// step, so the delivery asks for the frame that applies it.
+    @discardableResult
+    package func control(_ edit: PrimerMachineControl, field: NuxieNativeSceneObject, on shown: PrimerMachineShown,
+                         now: Int64) async -> PrimerMachineControlDid {
+        await inTurn { turn in
+            await deliver(turn, stopped: .stopped) { delivery in
+                guard takesEdits(shown) else {
+                    log.append(.droppedControl(shown))
+                    return .dropped
+                }
+                let event: PrimerMachineControlEvent
+                switch edit {
+                case .change: event = .change
+                case .submit: event = .submit
+                }
+                let rows: [PrimerMachineRow]
+                do {
+                    rows = try session.control(edit, field: field, for: shown, now: now)
+                } catch PrimerMachineError.notAnIsland {
+                    log.append(.droppedControl(shown))
+                    return .dropped
+                } catch {
+                    await refused(error, doing: "the \(event) in a field of \(shown.instance)", now: now, &delivery)
+                    return .stopped
+                }
+                log.append(.control(shown, event))
+                await apply(rows, now: now, &delivery)
+                return .delivered
+            }
+        }
+    }
+
+    /// Returns once the byte source has answered every ask the edge made
+    /// and each answer has been kept. It takes no turn: the answers arrive
+    /// without one. For a check that needs to know which frame acts on
+    /// them.
+    package func assetsAnswered() async {
+        while let work = fetching.values.first {
+            await work.value
+        }
+    }
+
+    /// Whether work only a frame consumes waits for one ([`waitsForFrame`]),
+    /// between deliveries. For checks: a host runs frames by the edge's asks
+    /// ([`frameAsks`]) and never needs to read this.
+    package func waitingForFrame() async -> Bool {
+        await inTurn { _ in waitsForFrame }
+    }
+
+    /// Whether the session's record is open, between deliveries. For checks:
+    /// the edge decides nothing by it, since it does not say which record.
+    package func recordOpen() async throws -> Bool {
+        try await inTurn { _ in try session.recordOpen() }
+    }
+
+    /// Run `body` holding the edge's turn, as a delivery in flight holds
+    /// it. For checks: a check can make a delivery wait for it.
+    package func holdingTurn(_ body: @Sendable () async -> Void) async {
+        await inTurn { _ in await body() }
+    }
+
+    /// The value of the root slot named `name` in the session's record,
+    /// between deliveries.
+    package func slot(_ name: String) async throws -> PrimerMachineValue {
+        try await inTurn { _ in try session.slot(name) }
+    }
+
+    /// The route the session presents on top, and its instance, between
+    /// deliveries.
+    package func topRoute() async throws -> (route: String, instance: UInt64)? {
+        try await inTurn { _ in try session.topRoute() }
+    }
+
+    /// Returns once every call the edge started at the store has been
+    /// answered and its answer waits for a frame (or has been delivered). It
+    /// takes no turn: the answers arrive without one. For a check that needs
+    /// to know which frame delivers an answer.
+    package func storeAnswered() async {
+        while let work = working.values.first {
+            await work.value
+        }
+    }
+
+    /// Snapshot of video playback state across all open screens, for tests and
+    /// diagnostics.
+    package func videoStats() async -> PrimerMachineVideoStats {
+        await inTurn { _ in
+            guard !closedScreen else { return .empty }
+            var activeDecoders = 0
+            var tempURLs: [URL] = []
+            var pending = 0
+            var delivered: UInt64 = 0
+            var failedIDs: Set<UInt32> = []
+            var suspensions: Set<UInt32> = []
+            var observers = 0
+            var blocked = 0
+            var lastPixelSize: CGSize?
+            var lastFailure: String?
+            for screen in screens {
+                guard let video = screen.videoPlayback else { continue }
+                let s = await video.stats
+                activeDecoders += s.activeDecoderCount
+                tempURLs += s.activeTempFileURLs
+                pending += s.pendingPrepareCount
+                delivered += s.deliveredFrames
+                failedIDs.formUnion(s.failedAssetIDs)
+                suspensions.formUnion(s.suspensionReasons)
+                observers += s.observerCount
+                blocked += s.resourceBlockedCount
+                if let size = s.lastPresentedPixelSize {
+                    lastPixelSize = size
+                }
+                if let reason = s.lastFailureReason {
+                    lastFailure = reason
+                }
+            }
+            return PrimerMachineVideoStats(
+                activeDecoderCount: activeDecoders,
+                activeTempFileURLs: tempURLs.sorted { $0.path < $1.path },
+                pendingPrepareCount: pending,
+                deliveredFrames: delivered,
+                failedAssetIDs: failedIDs,
+                suspensionReasons: suspensions,
+                observerCount: observers,
+                resourceBlockedCount: blocked,
+                lastPresentedPixelSize: lastPixelSize,
+                lastFailureReason: lastFailure
+            )
+        }
+    }
+
+    /// Snapshot of video playback state for one presentation, for tests.
+    package func videoStats(for shown: PrimerMachineShown) async -> PrimerMachineVideoStats? {
+        await inTurn { _ in
+            guard !closedScreen,
+                  let video = screens.first(where: { $0.presented.shown == shown })?.videoPlayback
+            else { return nil }
+            return await video.stats
+        }
+    }
+
+    /// Close the Screen on the engine, after the delivery in progress. The
+    /// edge delivers nothing more, and answers that arrive later are not
+    /// delivered. Each presentation's player is freed here, from the top,
+    /// before the session, which is freed with the edge. Asks of the byte
+    /// source still in flight are cancelled, and their answers not kept.
+    package func close() async throws {
+        try await inTurn { _ in
+            closedScreen = true
+            mailbox = []
+            for task in storeTasks.values { task.cancel() }
+            storeTasks.removeAll()
+            for task in serverTasks.values { task.cancel() }
+            serverTasks.removeAll()
+            stopFetching()
+            let closing = screens.reversed()
+            screens = []
+            for screen in closing {
+                await screen.videoPlayback?.close()
+                try await screen.player?.close()
+            }
+        }
+    }
+
+    // MARK: Turns and deliveries
+
+    /// The edge's one serial mechanism. Runs `body` holding the turn, after
+    /// every turn asked for before it; a turn asked for meanwhile waits, and
+    /// is handed the turn in arrival order when this one is over. Every
+    /// entry point runs inside one, so nothing the edge does overlaps a
+    /// delivery, however the actor interleaves its suspensions.
+    private func inTurn<Value>(_ body: (Turn) async throws -> Value) async rethrows -> Value {
+        if turnHeld {
+            await withCheckedContinuation { waitingTurns.append($0) }
+        } else {
+            turnHeld = true
+        }
+        defer {
+            // The next waiting turn takes it over still held, so no turn
+            // asked for later can start in between.
+            if waitingTurns.isEmpty {
+                turnHeld = false
+            } else {
+                waitingTurns.removeFirst().resume()
+            }
+        }
+        return try await body(Turn())
+    }
+
+    /// One delivery, inside a turn, unless the edge has stopped or closed:
+    /// its rows are applied, then the sync shows what the session shows
+    /// ([`sync`]), then the owner is told the report it decided, if any.
+    /// The one place the owner is called, and the one place a [`Delivery`]
+    /// is made.
+    private func deliver<Value>(
+        _ turn: Turn,
+        stopped: Value,
+        _ body: (inout Delivery) async -> Value
+    ) async -> Value {
+        guard fault == nil, !closedScreen else { return stopped }
+        var delivery = Delivery(turn, before: stack)
+        let result = await body(&delivery)
+        if let keepDisk {
+            do {
+                if keepDisk(try session.disk()) { handTracks() }
+            } catch {
+                Self.logger.error("disk not read: \(String(describing: error), privacy: .public)")
+            }
+        }
+        await sync(&delivery)
+        if let report = delivery.report(showing: stack) {
+            owner(report)
+        }
+        askIfWaiting()
+        return result
+    }
+
+    /// Hand the host the tracks the session lists, the disk that holds them
+    /// just written. One the session cannot list is logged; the next
+    /// delivery lists them again.
+    private func handTracks() {
+        guard let tracked else { return }
+        do {
+            tracked(try session.tracks())
+        } catch {
+            Self.logger.error("tracks not read: \(String(describing: error), privacy: .public)")
+        }
+    }
+
+    /// Ask the host for a frame when work only a frame consumes waits for
+    /// one ([`waitsForFrame`]). Called where such work is left: at the end
+    /// of each delivery ([`deliver`]) and when an answer arrives
+    /// ([`arrived`]).
+    private func askIfWaiting() {
+        if waitsForFrame { frameAsks.ask() }
+    }
+
+    /// Whether the edge holds the native page whose bottom entry is
+    /// `shown`.
+    private func holds(_ shown: PrimerMachineShown?) -> Bool {
+        screens.contains { $0.presented.shown == shown }
+    }
+
+    /// Whether a field of the presentation `shown` takes an edit: the
+    /// session shows it, as a native page's bottom entry or a row inside
+    /// one, on top of its page or beneath a row, where a field that gave up
+    /// the keyboard as the row arrived commits its marked text as it goes
+    /// (`primer_machine.h`, `primer_machine_control`). A row popped from its page
+    /// takes none from the pop on, while it leaves and before its leaving
+    /// begins (`primer_machine.h`, ROWS INSIDE A PAGE).
+    private func takesEdits(_ shown: PrimerMachineShown) -> Bool {
+        showing().contains { $0.shown == shown }
+    }
+
+    /// Whether a step plays inside the native page `page`.
+    private func stepping(_ page: PrimerMachineShown) -> Bool {
+        screens.contains { $0.presented.shown == page && $0.step != nil }
+    }
+
+    /// Whether the fields of the top presentation of the native page
+    /// `page`, the only one with islands, may hold the keyboard's focus:
+    /// the one owner of that answer, read with every frame's islands
+    /// ([`PrimerMachineIslandRead.focus`]).
+    ///
+    /// - While a step plays inside the page, a row arriving or leaving, its
+    ///   fields keep a focus they have and take none
+    ///   ([`PrimerMachineFieldFocus.kept`]): a page mid-step focuses nothing.
+    /// - Otherwise they may take it and keep it ([`PrimerMachineFieldFocus.open`]).
+    ///
+    /// A field whose presentation a row covers, or that is a row leaving,
+    /// has no island from the round that covers it or the delivery that
+    /// pops it, so no frame reads it and its field goes, whatever popped or
+    /// covered it.
+    private func focus(in page: PrimerMachineShown) -> PrimerMachineFieldFocus {
+        stepping(page) ? .kept : .open
+    }
+
+    /// What the session shows now, bottom first: empty once a fault has
+    /// stopped the edge, since nothing outlives a fault.
+    private func showing() -> [PrimerMachinePresented] {
+        guard fault == nil else { return [] }
+        return (try? session.presented()) ?? []
+    }
+
+    // MARK: The sync
+
+    /// Show what the session shows, once a delivery's rows are applied:
+    /// compare the record's presented stack with the presentations the edge
+    /// holds, by identity, keep what both have from the bottom up, close the
+    /// rest the edge holds from the top, and open the rest the session
+    /// shows, bottom first. A fault leaves the session showing nothing, so
+    /// it closes everything, once. Opening that fails is a fault, which then
+    /// closes everything too.
+    ///
+    /// Only native pages are compared here. A page's rows are followed by
+    /// the frame that steps it ([`followRows`]), since only a step can play
+    /// a row's arrival or leaving.
+    private func sync(_ delivery: inout Delivery) async {
+        let wanted = showing().filter(\.isPage)
+        let keep = held(of: wanted)
+        // What a swipe down would do is read again with what is shown: a
+        // kept presentation takes the session's answer as it is now.
+        for index in 0..<keep { screens[index].presented = wanted[index] }
+        await closeScreens(keeping: keep, &delivery)
+        guard fault == nil else {
+            await closeScreens(keeping: 0, &delivery)
+            return
+        }
+        for presented in wanted.dropFirst(keep) {
+            await open(presented, &delivery)
+            guard fault == nil else {
+                await closeScreens(keeping: 0, &delivery)
+                return
+            }
+        }
+        await syncVideoSuspension()
+        tellAssets(&delivery)
+    }
+
+    /// Keep every open screen's video host aligned with cover and app-presence
+    /// suspension: covered pages below the top pause with reason 1, the top
+    /// page clears reason 1, and every page mirrors `!isHere` on reason 2.
+    private func syncVideoSuspension() async {
+        guard fault == nil, !closedScreen else { return }
+        let topIndex = screens.count - 1
+        for (index, screen) in screens.enumerated() {
+            guard let video = screen.videoPlayback else { continue }
+            let covered = index < topIndex
+            await video.setSuspended(reason: 1, enabled: covered)
+            await video.setSuspended(reason: 2, enabled: !isHere)
+        }
+    }
+
+    /// Tell the owner where the files stand, when that changed since it was
+    /// last told: what the edge holds after the sync, never what the
+    /// answers said one by one ([`assetsNow`]).
+    ///
+    /// A start that did not happen tells nothing but that, so it does not
+    /// take this as told: the next delivery tells it. A change to where the
+    /// files stand comes from a byte source's answer, which asks for a
+    /// frame, and that frame's delivery tells it.
+    private func tellAssets(_ delivery: inout Delivery) {
+        guard !delivery.isUnstarted, let now = assetsNow(), now != assetsTold else { return }
+        assetsTold = now
+        log.append(.assets(now))
+        delivery.told(.assets(now))
+    }
+
+    /// Where the files stand for what the edge holds: ready when no
+    /// presentation is held for them; otherwise the paths that failed, in
+    /// the scene's order, while any has; otherwise the paths still coming.
+    /// Nothing while every file is in and the presentations held for them
+    /// have not opened yet: the frame's next delivery opens them
+    /// ([`settleAssets`]) and says ready, and until then nothing the owner
+    /// shows would change.
+    private func assetsNow() -> PrimerMachineAssets? {
+        guard screens.contains(where: { $0.player == nil }) else { return .ready }
+        let failures = paths.compactMap { path in
+            failed[path].map { PrimerMachineAssetFailure(path: path, reason: $0) }
+        }
+        guard failures.isEmpty else { return .failed(failures) }
+        let coming = paths.filter { supplied[$0] == nil }
+        return coming.isEmpty ? nil : .waiting(coming)
+    }
+
+    /// How many of `wanted`, from the bottom, the edge already holds, by
+    /// identity.
+    private func held(of wanted: [PrimerMachinePresented]) -> Int {
+        var keep = 0
+        while keep < screens.count, keep < wanted.count, screens[keep].presented.shown == wanted[keep].shown {
+            keep += 1
+        }
+        return keep
+    }
+
+    /// Open one presentation the session shows and the edge does not hold,
+    /// over those below it, with a player of its own. While a file its views
+    /// draw has no bytes, it is held with no player instead: the session
+    /// shows it all the same, and it opens once the files are in
+    /// ([`settleAssets`]).
+    private func open(_ presented: PrimerMachinePresented, _ delivery: inout Delivery) async {
+        guard paths.allSatisfy({ supplied[$0] != nil }) else {
+            screens.append(Screen(presented: presented, player: nil, canvas: 0, faces: [:], undrawn: true))
+            log.append(.held(presented.shown))
+            return
+        }
+        guard let opened = await openPlayer(for: presented, &delivery) else { return }
+        screens.append(Screen(presented: presented, player: opened.player, canvas: opened.canvas,
+                              faces: opened.faces, undrawn: true, videoPlayback: opened.videoPlayback))
+        log.append(.opened(presented.shown))
+    }
+
+    /// A frame's delivery for the byte source's answers: supplies newly
+    /// arrived video bytes (or failures) to already-open video hosts, and once
+    /// every required file is in, opens each presentation held for them,
+    /// bottom first. Opening that fails is a fault, as in the sync. The sync
+    /// after it tells the owner where the files stand: ready, still coming, or
+    /// the paths that failed.
+    private func settleAssets(_ delivery: inout Delivery) async {
+        if !videoPaths.isEmpty {
+            for screen in screens {
+                guard let video = screen.videoPlayback else { continue }
+                for path in videoPaths {
+                    if let data = supplied[path] {
+                        await video.updateSource(path: path, bytes: data, failed: false)
+                    } else if failed[path] != nil {
+                        await video.updateSource(path: path, bytes: nil, failed: true)
+                    }
+                }
+            }
+        }
+        guard paths.allSatisfy({ supplied[$0] != nil }) else { return }
+        for index in screens.indices where screens[index].player == nil {
+            let presented = screens[index].presented
+            guard let opened = await openPlayer(for: presented, &delivery) else { return }
+            screens[index].player = opened.player
+            screens[index].canvas = opened.canvas
+            screens[index].faces = opened.faces
+            screens[index].videoPlayback = opened.videoPlayback
+            log.append(.opened(presented.shown))
+        }
+    }
+
+    /// Close every presentation the edge holds above the first `keep`, from
+    /// the top: each goes whole, its video decoders and player freed, which
+    /// releases its driver; the session outlives them.
+    private func closeScreens(keeping keep: Int, _ delivery: inout Delivery) async {
+        while screens.count > keep {
+            let gone = screens.removeLast()
+            log.append(.gone(gone.presented.shown))
+            await gone.videoPlayback?.close()
+            do {
+                try await gone.player?.close()
+            } catch {
+                fail(PrimerMachineEdgeFault(code: "engine.close", detail: "\(error)"), &delivery)
+            }
+        }
+    }
+
+    // MARK: Frames
+
+    /// What a frame carries to the presentation it touched: the pointers,
+    /// the screen reader's taps and its moves of a `scroll` that arrived for
+    /// it.
+    private struct Input {
+        var pointers: [NuxieNativePointerEvent] = []
+        var semanticTaps: [PrimerMachineSemanticTap] = []
+        var scrolls: [PrimerMachineScrollRequest] = []
+
+        var isEmpty: Bool { pointers.isEmpty && semanticTaps.isEmpty && scrolls.isEmpty }
+    }
+
+    /// What a frame's steps did: the events reported, whether the engine
+    /// keeps going, what came of the screen reader's moves, which
+    /// presentations settled, which of the touched presentation's
+    /// pointers a scroll took, and whether the touches reached its step.
+    private struct Stepped {
+        var reported: [String]
+        var keepGoing: Bool
+        var scrolled: [PrimerMachineScrolled] = []
+        var settled: Set<PrimerMachineShown> = []
+        var islands: [PrimerMachineShown: [PrimerMachineIslandRead]] = [:]
+        var covered: [PrimerMachineShown: Set<PrimerMachineShown>]
+        var takenPointers: [Int32] = []
+        var touchesForwarded = false
+    }
+
+    /// A frame's delivery: step the players of the presentations the edge
+    /// holds. With nothing presented, nothing is drawn and nothing reports.
+    private func step(
+        _ input: Input,
+        on touched: PrimerMachineShown?,
+        elapsedSeconds: Float,
+        now: Int64,
+        _ delivery: inout Delivery
+    ) async -> Stepped {
+        guard !screens.isEmpty else {
+            return Stepped(reported: [], keepGoing: false,
+                           scrolled: input.scrolls.map { PrimerMachineScrolled($0, .refused) }, covered: [:])
+        }
+        return await stepPlayers(input, on: touched, elapsedSeconds: elapsedSeconds, now: now, &delivery)
+    }
+
+    /// The most settling passes one frame runs ([`stepPlayers`]). The
+    /// engine bounds a step's driver rounds the same way. A frame that
+    /// still owes steps after the last pass ends there: the writes stay
+    /// held, the edge asks for another frame, and that frame's steps apply
+    /// them.
+    private static let settlingPasses = 8
+
+    /// A frame: tell the session the moment, and step
+    /// each presentation's player, bottom first. Each step carries the
+    /// machine: the session's driver hears the engine's reports and its
+    /// writes land in the same step, before it returns. Then the rows the
+    /// step left are applied. A player whose presentation the session no
+    /// longer shows (an earlier step of this frame ended it) is not stepped:
+    /// its rounds would do nothing, and the sync closes it. The pointers and
+    /// the screen reader's taps go to the step of the presentation they
+    /// touched.
+    ///
+    /// A round of one presentation can hold writes for another, one already
+    /// stepped in this frame among them (a tap on a sheet that changes what
+    /// the cover under it shows). So the frame settles before it is drawn:
+    /// it asks the session which presentations hold writes and steps those
+    /// players again, bottom first, with no time and no touches, until none
+    /// does, at most [`settlingPasses`] times. The frame drawn shows what the
+    /// machine wrote in it, on every Screen.
+    ///
+    /// After every step of a page's player, its rows are followed
+    /// ([`followRows`]): a row's arrival or leaving begins, a step playing
+    /// inside the page is watched, and one whose half is over ends. What
+    /// those calls write is held for the page, or changes it on the engine,
+    /// so the page owes another step, which the settling passes pay before
+    /// the frame is drawn.
+    ///
+    /// A step that failed because a round failed has ended the session by
+    /// its one fault path, and its rows end in that fault; they are applied,
+    /// which stops the edge, and the sync then frees every player.
+    private func stepPlayers(
+        _ input: Input,
+        on touched: PrimerMachineShown?,
+        elapsedSeconds: Float,
+        now: Int64,
+        _ delivery: inout Delivery
+    ) async -> Stepped {
+        let unsent = input.scrolls.map { PrimerMachineScrolled($0, .refused) }
+        do {
+            try session.setNow(now)
+        } catch {
+            await refused(error, doing: "the moment \(now)", now: now, &delivery)
+            return Stepped(reported: [], keepGoing: false, scrolled: unsent, covered: [:])
+        }
+        var reported: [String] = []
+        var keepGoing = false
+        var scrolled: [PrimerMachineScrolled] = []
+        var settled: [PrimerMachineShown: Bool] = [:]
+        // The pointers the touched presentation's steps listed, each once.
+        var taken: [Int32] = []
+        // Whether the touches reached the touched presentation's step.
+        var reached = false
+        var waiting = input
+        // A presentation held for its files has no player and is not stepped.
+        let players = screens.compactMap { screen in
+            screen.player.map { (shown: screen.presented.shown, player: $0) }
+        }
+        for (shown, player) in players {
+            guard fault == nil else { break }
+            var forwarded = Input()
+            if shown == touched {
+                forwarded = waiting
+                waiting = Input()
+            }
+            guard let step = await stepPlayer(player, of: shown, forwarded, elapsedSeconds: elapsedSeconds,
+                                              now: now, scrolled: &scrolled, &delivery) else { continue }
+            reported += step.events.map(\.name)
+            reported += step.presses.compactMap { $0.kind == .tap ? "tap" : nil }
+            keepGoing = keepGoing || step.keepGoing
+            settled[shown] = step.settled
+            if shown == touched {
+                reached = !forwarded.isEmpty
+                for pointer in step.takenPointers where !taken.contains(pointer) { taken.append(pointer) }
+            }
+            await followRows(of: shown, now: now, &delivery)
+        }
+        if !waiting.isEmpty, fault == nil {
+            // The presentation they touched ended earlier in this frame.
+            log.append(.droppedTouches(touched))
+        }
+        scrolled += waiting.scrolls.map { PrimerMachineScrolled($0, .refused) }
+        for _ in 0..<Self.settlingPasses {
+            guard fault == nil else { break }
+            let owing: [(shown: PrimerMachineShown, player: NuxieNativeRuntime)]
+            do {
+                owing = try players.filter { try undrawn($0.shown) || holdsWrites($0.shown) }
+            } catch {
+                await refused(error, doing: "which presentations hold writes", now: now, &delivery)
+                break
+            }
+            guard !owing.isEmpty else { break }
+            for (shown, player) in owing {
+                guard fault == nil else { break }
+                guard let step = await stepPlayer(player, of: shown, Input(), elapsedSeconds: 0, now: now,
+                                                  scrolled: &scrolled, &delivery) else { continue }
+                reported += step.events.map(\.name)
+                reported += step.presses.compactMap { $0.kind == .tap ? "tap" : nil }
+                keepGoing = keepGoing || step.keepGoing
+                settled[shown] = step.settled
+                if shown == touched {
+                    for pointer in step.takenPointers where !taken.contains(pointer) { taken.append(pointer) }
+                }
+                await followRows(of: shown, now: now, &delivery)
+            }
+        }
+        guard fault == nil else { return Stepped(reported: [], keepGoing: false, scrolled: scrolled, covered: [:]) }
+        // Step video decoders after all scene steps and row transitions settle,
+        // right before the host renders the frame.
+        for screen in screens {
+            guard fault == nil, let video = screen.videoPlayback else { continue }
+            let videoActive = await video.tick()
+            keepGoing = keepGoing || videoActive
+        }
+        guard fault == nil else { return Stepped(reported: [], keepGoing: false, scrolled: scrolled, covered: [:]) }
+        var islands: [PrimerMachineShown: [PrimerMachineIslandRead]] = [:]
+        var covered: [PrimerMachineShown: Set<PrimerMachineShown>] = [:]
+        for (shown, player) in players where settled[shown] != nil {
+            // The page's islands are its top presentation's: the session
+            // answers none for every other presentation the page shows, so
+            // each is asked, bottom first, and each read names its own.
+            var read: [PrimerMachineIslandRead] = []
+            for member in drawn(in: shown) {
+                guard let own = await readIslands(of: member, in: shown, on: player, now: now, &delivery) else {
+                    return Stepped(reported: [], keepGoing: false, scrolled: scrolled, covered: [:])
+                }
+                read += own
+            }
+            if !read.isEmpty { islands[shown] = read }
+            guard let over = await coveredPresentations(in: shown, now: now, &delivery) else {
+                return Stepped(reported: [], keepGoing: false, scrolled: scrolled, covered: [:])
+            }
+            if !over.isEmpty { covered[shown] = over }
+        }
+        return Stepped(reported: reported, keepGoing: keepGoing, scrolled: scrolled,
+                       settled: Set(settled.filter(\.value).keys), islands: islands, covered: covered,
+                       takenPointers: taken, touchesForwarded: reached)
+    }
+
+    /// The presentations the native page `page` shows: its bottom entry and
+    /// its rows. A row leaving it has no islands (`primer_machine.h`,
+    /// ISLANDS), so it is not here.
+    private func drawn(in page: PrimerMachineShown) -> [PrimerMachineShown] {
+        guard let screen = screens.first(where: { $0.presented.shown == page }) else { return [] }
+        return [page] + screen.rows.map(\.shown)
+    }
+
+    /// The presentations of the native page `page` that a row is drawn
+    /// over, as its islands are read after the frame's rounds: the one fact
+    /// of whether a presentation has no islands because something is over
+    /// it ([`PrimerMachineFrame.covered`]). Every presentation beneath the
+    /// top, the row mounted last or the bottom entry, is covered; so is the
+    /// top while a row leaves over it, from the delivery that pops the row
+    /// until the round that removes it, and while the page still owes a
+    /// round, whose writes the session holds and whose islands it has not
+    /// yet given (`primer_machine.h`, ISLANDS). A row is in the page's rows
+    /// from its first phase write, which the frame's settling rounds mount
+    /// before the islands are read. None, with the edge stopped, when the
+    /// session cannot say whether the page holds writes.
+    private func coveredPresentations(in page: PrimerMachineShown, now: Int64,
+                                      _ delivery: inout Delivery) async -> Set<PrimerMachineShown>? {
+        guard let screen = screens.first(where: { $0.presented.shown == page }) else { return [] }
+        let members = drawn(in: page)
+        var over = Set(members.dropLast())
+        let owes: Bool
+        do {
+            owes = try screen.undrawn || holdsWrites(page)
+        } catch {
+            await refused(error, doing: "whether page \(page.instance) holds writes", now: now, &delivery)
+            return nil
+        }
+        if let top = members.last, owes || !(screen.step?.leaving.isEmpty ?? true) { over.insert(top) }
+        return over
+    }
+
+    /// The islands of the presentation `shown`, drawn in the native page
+    /// `page`, read after the last step of the page's player in this frame,
+    /// from that step, so they match what is drawn: each island's addresses
+    /// copied out of the session, then its frame and clips, its field's
+    /// look and the field's and placeholder's text from the player. A page
+    /// the session no longer shows has none, and so has a row the session
+    /// no longer knows. Only the top of the page has any, as the session
+    /// holds them: a presentation a row is mounted over has none from the
+    /// round that mounts it (`primer_machine.h`, ISLANDS). Each read carries
+    /// whether the page's fields may hold the focus ([`focus(in:)`]). None,
+    /// with the edge stopped, when a read fails.
+    private func readIslands(of shown: PrimerMachineShown, in page: PrimerMachineShown, on player: NuxieNativeRuntime,
+                             now: Int64, _ delivery: inout Delivery) async -> [PrimerMachineIslandRead]? {
+        if shown == page {
+            guard showing().contains(where: { $0.shown == shown }) else { return [] }
+        }
+        let held: [PrimerMachineIsland]
+        do {
+            let count = try session.islandCount(for: shown)
+            held = try (0..<count).map { try session.island(at: $0, for: shown) }
+        } catch PrimerMachineError.unknownInstance where shown != page {
+            return []
+        } catch {
+            await refused(error, doing: "the islands of \(shown.instance)", now: now, &delivery)
+            return nil
+        }
+        guard !held.isEmpty else { return [] }
+        do {
+            let frames = try await player.islandFrames(held.map(\.box))
+            let looks = try await player.textFields(held.map {
+                NuxieNativeTextFieldObjects(field: $0.field, placeholder: $0.placeholder)
+            })
+            let fieldFocus = focus(in: page)
+            var read: [PrimerMachineIslandRead] = []
+            for (index, island) in held.enumerated() {
+                let text = try await player.sceneText(island.field)
+                let placeholder: String?
+                if let object = island.placeholder {
+                    placeholder = try await player.sceneText(object)
+                } else {
+                    placeholder = nil
+                }
+                read.append(PrimerMachineIslandRead(shown: shown, focus: fieldFocus, island: island,
+                                                   frame: frames[index], look: looks[index], text: text,
+                                                   placeholder: placeholder))
+            }
+            return read
+        } catch {
+            fail(PrimerMachineEdgeFault(code: "engine.island",
+                detail: "read the islands of \(shown.instance): \(error)"), &delivery)
+            return nil
+        }
+    }
+
+    /// One step of the player of the presentation `shown`, then the rows it
+    /// left applied. None when the session no longer shows the
+    /// presentation (it is not stepped) or the step faulted.
+    ///
+    /// The screen reader's taps in `input` are queued on the player first,
+    /// so the step hears them with its pointers. A tap the engine refuses is
+    /// recorded and dropped; the step runs without it. Its moves of a
+    /// `scroll` are sent next, each answered in `scrolled`; one asked of a
+    /// snapshot an earlier call spent is answered stale, for the component
+    /// to ask again of the next.
+    private func stepPlayer(
+        _ player: NuxieNativeRuntime,
+        of shown: PrimerMachineShown,
+        _ input: Input,
+        elapsedSeconds: Float,
+        now: Int64,
+        scrolled: inout [PrimerMachineScrolled],
+        _ delivery: inout Delivery
+    ) async -> NuxieNativePlayerStepResult? {
+        guard showing().contains(where: { $0.shown == shown }) else {
+            scrolled += input.scrolls.map { PrimerMachineScrolled($0, .refused) }
+            return nil
+        }
+        for tap in input.semanticTaps {
+            do {
+                try await player.queueSemanticAction(captureID: tap.captureID, nodeID: tap.nodeID, action: .tap)
+            } catch {
+                log.append(.refusedSemanticTap(shown, node: tap.nodeID))
+            }
+        }
+        for request in input.scrolls {
+            let moved: Bool
+            do {
+                switch request {
+                case .reveal(let captureID, let nodeID):
+                    moved = try await player.revealSemanticNode(captureID: captureID, nodeID: nodeID)
+                case .page(let captureID, let region, let dx, let dy):
+                    moved = try await player.scrollRegion(captureID: captureID, region: region, dx: dx, dy: dy)
+                }
+            } catch NuxieNativeRuntimeError.callFailed(let diagnostic) where diagnostic.status == .handleMismatch {
+                scrolled.append(PrimerMachineScrolled(request, .stale))
+                continue
+            } catch {
+                log.append(.refusedScroll(shown, request))
+                scrolled.append(PrimerMachineScrolled(request, .refused))
+                continue
+            }
+            scrolled.append(PrimerMachineScrolled(request, moved ? .moved : .stayed))
+        }
+        let step: NuxieNativePlayerStepResult
+        do {
+            step = try await player.step(pointers: input.pointers, elapsedSeconds: elapsedSeconds)
+        } catch {
+            let failed = PrimerMachineEdgeFault(code: "engine.step", detail: "\(error)")
+            if let rows = try? session.rows(), case .end(.fault, _)? = rows.last {
+                await apply(rows, now: now, &delivery, then: failed)
+            } else {
+                fail(failed, &delivery)
+            }
+            return nil
+        }
+        // The step's first round applied everything held for the
+        // presentation, and its later rounds applied their own writes.
+        if let index = screens.firstIndex(where: { $0.presented.shown == shown }) {
+            screens[index].undrawn = false
+        }
+        let rows: [PrimerMachineRow]
+        do {
+            rows = try session.rows()
+        } catch {
+            await refused(error, doing: "the step's rows", now: now, &delivery)
+            return nil
+        }
+        await apply(rows, now: now, &delivery)
+        // Forward each committed CSS `DragSource` swipe from this step. Each
+        // `primer_machine_scene_swipe` call delivers and replaces the session's
+        // effect rows, so read and apply its rows after every call rather than
+        // once after the loop. Any scene writes held by the swipe's action are
+        // applied in this same frame by `stepPlayers`'s `holdsWrites` loop.
+        for swipe in step.swipes {
+            guard fault == nil, showing().contains(where: { $0.shown == shown }) else { break }
+            let swipeRows: [PrimerMachineRow]
+            do {
+                swipeRows = try session.sceneSwipe(swipe.object, direction: swipe.direction, on: shown, now: now)
+            } catch {
+                await refused(error, doing: "a scene swipe on \(shown.instance)", now: now, &delivery)
+                return nil
+            }
+            await apply(swipeRows, now: now, &delivery)
+        }
+        guard await forwardPresses(step.presses, on: shown, now: now, &delivery) else { return nil }
+        return step
+    }
+
+    /// Forward each tap press from a step result to `primer_machine_scene_press`,
+    /// handling each call's effect rows before the next. Field change and
+    /// submit kinds are left for the field islands. A press on a page that has
+    /// ended (`unknownInstance`) is passed over with no fault.
+    private func forwardPresses(
+        _ presses: [NuxieNativePress],
+        on shown: PrimerMachineShown,
+        now: Int64,
+        _ delivery: inout Delivery
+    ) async -> Bool {
+        for press in presses where press.kind == .tap {
+            guard fault == nil else { return false }
+            let rows: [PrimerMachineRow]
+            do {
+                rows = try deliverPress(press, shown, now)
+            } catch PrimerMachineError.unknownInstance {
+                return true
+            } catch {
+                await refused(error, doing: "a press on \(shown.instance)", now: now, &delivery)
+                return false
+            }
+            await apply(rows, now: now, &delivery)
+        }
+        return fault == nil
+    }
+
+    /// Test seam: forward synthetic step presses through `forwardPresses` in a
+    /// delivery turn.
+    func forwardStepPresses(_ presses: [NuxieNativePress], on shown: PrimerMachineShown, now: Int64) async {
+        await inTurn { turn in
+            await deliver(turn, stopped: ()) { delivery in
+                _ = await forwardPresses(presses, on: shown, now: now, &delivery)
+            }
+        }
+    }
+
+    /// A store's answer, as its own delivery. An answer to a retired call
+    /// is dropped: the record that issued it has ended, the machine dropped
+    /// the call with it, and a store that failed for it has nothing left to
+    /// fail. Otherwise the call is the open record's own and unanswered: a
+    /// store that could not perform it is a fault, an unawaited call's
+    /// reply is recorded, and an awaited call's goes to the session as it
+    /// came, the answer's fields or the store's failure.
+    ///
+    /// The session may no longer have that send out: a newer send into the
+    /// same mutation let it go, or `none` was assigned to it. The call was
+    /// still performed, and its reply is a late one, not a refusal: the
+    /// session answers `unknown_call`, and the reply is dropped as one to a
+    /// retired call is, nothing applied and no fault. Only the session can
+    /// tell, so the edge asks it first and logs the reply after: `.reply`
+    /// for one it took or refused, `.dropped` for one it did not have out.
+    /// Any other refusal (`reply_does_not_fit` included) is a fault.
+    private func answer(_ answer: Answer, now: Int64, _ delivery: inout Delivery) async {
+        let call = answer.call
+        guard unanswered.remove(call.id) != nil else {
+            let reply: PrimerMachineReply?
+            if case .reply(let result) = answer.outcome { reply = try? result.get() } else { reply = nil }
+            log.append(.dropped(call.id, reply: reply))
+            return
+        }
+        switch answer.outcome {
+        case .reply(let result):
+            let reply: PrimerMachineReply
+            switch result {
+            case .success(let given):
+                reply = given
+            case .failure(PrimerMachineStoreFault.unknownExtern(let name)):
+                fail(PrimerMachineEdgeFault(code: "store.unknown-extern",
+                    detail: "the store cannot perform \(name)"), &delivery)
+                return
+            case .failure(let error):
+                fail(PrimerMachineEdgeFault(code: "store.failed", detail: "\(call.externName): \(error)"), &delivery)
+                return
+            }
+            guard call.awaited else {
+                log.append(.reply(call.id, reply))
+                return
+            }
+            let rows: [PrimerMachineRow]
+            do {
+                rows = try session.reply(call.id, reply, now: now)
+            } catch PrimerMachineError.unknownCall, PrimerMachineError.noRecord {
+                log.append(.dropped(call.id, reply: reply))
+                return
+            } catch {
+                log.append(.reply(call.id, reply))
+                await refused(error, doing: "the reply \(reply)", now: now, &delivery)
+                return
+            }
+            log.append(.reply(call.id, reply))
+            await apply(rows, now: now, &delivery)
+        case .asked(let bytes):
+            guard call.awaited else { return }
+            let outcome: (answered: PrimerMachineAsked?, rows: [PrimerMachineRow])
+            do {
+                outcome = try session.asked(call.id, answer: bytes, now: now)
+            } catch PrimerMachineError.unknownCall, PrimerMachineError.noRecord {
+                log.append(.dropped(call.id, reply: nil))
+                return
+            } catch PrimerMachineError.bytesRefused {
+                await replyOffline(call, now: now, &delivery)
+                return
+            } catch {
+                await refused(error, doing: "the server's answer to \(call.externName)", now: now, &delivery)
+                return
+            }
+            switch outcome.answered {
+            case .replied:
+                await apply(outcome.rows, now: now, &delivery)
+            case .waits:
+                // The server took the arrival and is still running it. Leave
+                // the call out for the ask-about-call walk to ask later.
+                break
+            case .offline:
+                await replyOffline(call, now: now, &delivery)
+            case nil:
+                // Too much unsaid: apply any rows and let the next walk ask again.
+                await apply(outcome.rows, now: now, &delivery)
+            }
+        }
+    }
+
+    private func replyOffline(_ call: PrimerMachineCall, now: Int64, _ delivery: inout Delivery) async {
+        let reply = PrimerMachineReply.failure(Self.offline)
+        let rows: [PrimerMachineRow]
+        do {
+            rows = try session.reply(call.id, reply, now: now)
+        } catch PrimerMachineError.unknownCall, PrimerMachineError.noRecord {
+            log.append(.dropped(call.id, reply: reply))
+            return
+        } catch {
+            log.append(.reply(call.id, reply))
+            await refused(error, doing: "the offline reply to \(call.externName)", now: now, &delivery)
+            return
+        }
+        log.append(.reply(call.id, reply))
+        await apply(rows, now: now, &delivery)
+    }
+
+    /// The server call was either left out (`.later`) or handled by the host
+    /// (`PrimerDevice`) through its own admission gate: clear the edge's pending
+    /// task state without settling the call offline.
+    private func serverCallFinished(_ id: PrimerMachineCallID) {
+        working[id] = nil
+        serverTasks[id] = nil
+        unanswered.remove(id)
+    }
+
+    /// The store or server answered `call`: the answer waits for the next
+    /// frame's turn, and the host is asked for that frame. It applies nothing
+    /// and tells the owner nothing, so it needs no turn. An answer for a
+    /// stopped or closed edge is not kept.
+    private func arrived(_ call: PrimerMachineCall, _ outcome: Answer.Outcome) {
+        working[call.id] = nil
+        storeTasks[call.id] = nil
+        serverTasks[call.id] = nil
+        guard fault == nil, !closedScreen else { return }
+        mailbox.append(Answer(call: call, outcome: outcome))
+        askIfWaiting()
+    }
+
+    // MARK: Rows inside a page
+
+    /// A step playing inside a native page: a row arriving over the rows
+    /// beneath it, or the top row leaving to the row beneath. Each row's
+    /// own state machine plays its half on the phase written to it, and
+    /// says when the half is over (`primer_machine_scene_row_half`). An
+    /// arrival's step begins only once the round its first phase write
+    /// released has mounted it. Which step plays is the session's choice
+    /// ([`PrimerMachineSession.rowStep(for:)`]), read once, right after the
+    /// phase write that starts it.
+    private struct RowStep {
+        /// The engine's call a step begins and ends with.
+        enum Engine {
+            /// A row step (`nux_player_step_begin_row`) on the row named,
+            /// mounted by `key`: the arriving row forward, the row beneath
+            /// back. A cut and a fade play on one.
+            case row(PrimerMachineShown, key: Data)
+            /// A step between two rows (`nux_player_step_begin_between`),
+            /// named `name`, from the row `outgoing` to the row `incoming`,
+            /// each mounted by its key. A `move` plays on one, and a fade
+            /// that carries plays one at once before its row step.
+            case between(outgoing: PrimerMachineShown, outgoingKey: Data, incoming: PrimerMachineShown,
+                         incomingKey: Data, name: String)
+        }
+
+        /// The row whose half the step waits on: the arriving row forward,
+        /// the leaving top row back.
+        let waitsOn: PrimerMachineShown
+        /// The half that ends the step.
+        let half: PrimerMachineRowHalf
+        /// The step the session chose.
+        let played: PrimerMachineRowStep
+        /// The engine's call the step begins and ends with.
+        let engine: Engine
+        /// For a fade that carries (`fadeCarrying`), the step between the
+        /// two rows that is begun, said to have begun and ended at once,
+        /// right before the fade's own begin, so what it carries lands with
+        /// no motion. Always a step between two rows; none for every other
+        /// step.
+        let carriesAtOnce: Engine?
+        /// The rows that arrived beneath the arriving one in the same
+        /// action: put to sleep once the round that mounts them has run, and
+        /// before the step begins, so they are never shown. None back.
+        let beneath: [PrimerMachineShown]
+        /// The rows put to sleep once the step ends: the row that was on
+        /// top. None back.
+        let sleepers: [PrimerMachineShown]
+        /// The rows that left the page, top last, told left once the step
+        /// ends.
+        let leaving: [PrimerMachineShown]
+        /// Whether the engine's step has begun. An arrival waits for the
+        /// round that mounts its row first.
+        var begun: Bool
+        /// The frame moment at which the watchdog ends the step, once it has
+        /// begun.
+        var deadline: Int64
+
+        /// Whether the step waits on its row's half: every step but a cut,
+        /// which is one batch.
+        var waits: Bool { played != .cut }
+
+        /// How long the half the step waits on lasts, in milliseconds: a
+        /// fade's half, or a move's whole length.
+        var length: Int64 {
+            switch played {
+            case .cut: 0
+            case .fade(let entering, let exiting), .fadeCarrying(_, _, let entering, let exiting):
+                half == .entered ? entering : exiting
+            case .move(_, _, let length): length
+            }
+        }
+    }
+
+    /// How long past a step's own length the watchdog waits, in
+    /// milliseconds.
+    private static let watchdogMargin: Int64 = 250
+
+    /// Follow the rows the session shows inside the native page `page`,
+    /// after a step of its player in a frame at `now`. The one place a
+    /// row's arrival or leaving begins and ends.
+    ///
+    /// While a step plays inside the page, its row's half is watched, and
+    /// the step ends once the row says the half is over or the watchdog
+    /// runs out; any change to the page's rows meanwhile waits in the
+    /// session until it has ended. So a row never goes from exiting
+    /// straight to entering: a row that left is told left at the end of its
+    /// own step and arrives in none, and a row shown again is a new row.
+    ///
+    /// A row presented meanwhile is not phased until the step has ended,
+    /// so it is not mounted or drawn before its own arrival begins; one
+    /// popped before then was never mounted, and the session forgets it
+    /// with no leaving.
+    ///
+    /// Otherwise the session's rows are compared with the ones the edge
+    /// followed, by identity, from the bottom up. Rows the session shows
+    /// past those make a forward step for the top one; rows the edge
+    /// followed past those, with none arriving, make a back step for the top
+    /// one. The step is the session's answer once the arriving or leaving
+    /// row's phase is written ([`PrimerMachineSession.rowStep(for:)`]): a
+    /// fade and a move wait on the row's half, and a cut is one batch.
+    private func followRows(of page: PrimerMachineShown, now: Int64, _ delivery: inout Delivery) async {
+        guard fault == nil, let index = screens.firstIndex(where: { $0.presented.shown == page }),
+              let player = screens[index].player else { return }
+        let wanted = showing()
+        // A page an earlier round closed goes with the sync, its rows with it.
+        guard wanted.contains(where: { $0.shown == page }) else { return }
+        if let step = screens[index].step {
+            await watch(step, in: page, player: player, now: now, &delivery)
+            return
+        }
+        let rows = Self.rows(of: page, in: wanted)
+        let had = screens[index].rows
+        var keep = 0
+        while keep < had.count, keep < rows.count, had[keep].shown == rows[keep].shown { keep += 1 }
+        let leaving = had.dropFirst(keep).map(\.shown)
+        let arriving = rows.dropFirst(keep).map(\.shown)
+        guard let top = arriving.last ?? leaving.last else {
+            // The same rows: take what the session says of them now.
+            screens[index].rows = rows
+            return
+        }
+        if arriving.isEmpty {
+            await back(from: top, to: rows.last?.shown ?? page, leaving: leaving, in: page, rows: rows,
+                       player: player, now: now, &delivery)
+            return
+        }
+        await forward(top, over: had.last?.shown ?? page, arrivingBeneath: Array(arriving.dropLast()),
+                      leaving: leaving, in: page, rows: rows, now: now, &delivery)
+    }
+
+    /// A forward step inside the page `page`: the row `top` arrives over
+    /// `beneath`, the row that was on top, which sleeps once it has, and
+    /// `leaving` (a replaced row) leaves when it ends. Each row's first
+    /// phase write releases its mount: a row arriving beneath the top one
+    /// cuts, is written idle and is put to sleep before the step begins, and
+    /// the arriving row is written entering, which chooses its step. A
+    /// `move` names the session's `other` as the row it leaves, and so does
+    /// the step a fade that carries plays at once before it. The page
+    /// then holds writes and owes a step, whose round mounts the rows, the
+    /// arriving one at the start of its step; the step begins once that
+    /// round has run ([`watch`]).
+    private func forward(_ top: PrimerMachineShown, over beneath: PrimerMachineShown,
+                         arrivingBeneath: [PrimerMachineShown], leaving: [PrimerMachineShown],
+                         in page: PrimerMachineShown, rows: [PrimerMachinePresented], now: Int64,
+                         _ delivery: inout Delivery) async {
+        for row in arrivingBeneath {
+            guard await writePhase(.idle, of: row, now: now, &delivery) != nil else { return }
+        }
+        guard let key = await rowKey(of: top, now: now, &delivery),
+              let held = await writePhase(.entering, of: top, now: now, &delivery),
+              let played = await chosenStep(of: top, held: held, now: now, &delivery) else { return }
+        let engine: RowStep.Engine
+        var carriesAtOnce: RowStep.Engine?
+        switch played {
+        case .move(let other, let name, _):
+            guard let otherKey = await rowKey(of: other, now: now, &delivery) else { return }
+            engine = .between(outgoing: other, outgoingKey: otherKey, incoming: top, incomingKey: key, name: name)
+        case .fadeCarrying(let other, let name, _, _):
+            guard let otherKey = await rowKey(of: other, now: now, &delivery) else { return }
+            engine = .row(top, key: key)
+            carriesAtOnce = .between(outgoing: other, outgoingKey: otherKey, incoming: top, incomingKey: key, name: name)
+        case .cut, .fade:
+            engine = .row(top, key: key)
+        }
+        let step = RowStep(waitsOn: top, half: .entered, played: played, engine: engine, carriesAtOnce: carriesAtOnce,
+                           beneath: arrivingBeneath, sleepers: [beneath], leaving: leaving, begun: false, deadline: now)
+        changeScreen(page) { screen in
+            screen.rows = rows
+            screen.step = step
+            screen.undrawn = true
+        }
+    }
+
+    /// Begin the arrival `step` inside the page `page`, once the round its
+    /// phase write released has run: nothing is held for the page. Before
+    /// that the engine refuses the key, which is not mounted yet, so the
+    /// page's next step runs the round and this is asked again after it.
+    /// The rows that arrived beneath the arriving one are put to sleep
+    /// first. A fade that carries first carries at once ([`carryAtOnce`]).
+    /// A move the engine accepts is said to have begun for the arriving row
+    /// ([`said(began:now:_:)`]) before anything else. A cut ends in the same
+    /// batch; a fade or a move waits on its half from here. A begin the
+    /// engine refuses is shown as a cut, and nothing is said to have begun.
+    private func mounted(_ step: RowStep, in page: PrimerMachineShown, player: NuxieNativeRuntime, now: Int64,
+                         _ delivery: inout Delivery) async {
+        let mounting: Bool
+        do {
+            mounting = try holdsWrites(page)
+        } catch {
+            await refused(error, doing: "whether row \(step.waitsOn.instance) is mounted", now: now, &delivery)
+            return
+        }
+        guard !mounting else { return }
+        if !step.beneath.isEmpty {
+            guard let list = await pageList(now: now, &delivery) else { return }
+            for row in step.beneath {
+                guard let key = await rowKey(of: row, now: now, &delivery),
+                      await sleep(row, true, key: key, list: list, player: player, &delivery) else { return }
+            }
+        }
+        if let carry = step.carriesAtOnce {
+            guard await carryAtOnce(carry, of: step.waitsOn, player: player, now: now, &delivery) else { return }
+        }
+        switch await begin(step.engine, of: step.waitsOn, player: player, &delivery) {
+        case .failed:
+            return
+        case .refused:
+            await shownAsCut(step, in: page, player: player, now: now, &delivery)
+            return
+        case .began:
+            if case .between = step.engine {
+                guard await said(began: step.waitsOn, now: now, &delivery) else { return }
+            }
+        }
+        guard step.waits else {
+            await finish(step, in: page, watchdog: false, player: player, now: now, &delivery)
+            return
+        }
+        var begun = step
+        begun.begun = true
+        begun.deadline = now + step.length + Self.watchdogMargin
+        changeScreen(page) { screen in
+            screen.step = begun
+            screen.undrawn = true
+        }
+    }
+
+    /// A back step inside the page `page`: `leaving` leave it, `top` the
+    /// one on top, and `destination` is shown again. The destination is
+    /// woken and the top row's phase written to exiting, which chooses its
+    /// step: a cut or a fade begins a row step on the destination, and a
+    /// `move` a step between the top row and the session's `other`, said to
+    /// have begun for the top row once the engine accepts it. A fade that
+    /// carries first carries at once ([`carryAtOnce`]), then fades on the
+    /// destination. A cut makes the same calls in one batch, its step ended
+    /// as soon as it has begun. A begin the engine refuses is shown as a
+    /// cut, and nothing is said to have begun.
+    private func back(from top: PrimerMachineShown, to destination: PrimerMachineShown,
+                      leaving: [PrimerMachineShown], in page: PrimerMachineShown, rows: [PrimerMachinePresented],
+                      player: NuxieNativeRuntime, now: Int64, _ delivery: inout Delivery) async {
+        guard let list = await pageList(now: now, &delivery),
+              let key = await rowKey(of: destination, now: now, &delivery),
+              await sleep(destination, false, key: key, list: list, player: player, &delivery),
+              let held = await writePhase(.exiting, of: top, now: now, &delivery),
+              let played = await chosenStep(of: top, held: held, now: now, &delivery) else { return }
+        let engine: RowStep.Engine
+        var carriesAtOnce: RowStep.Engine?
+        switch played {
+        case .move(let other, let name, _):
+            guard let topKey = await rowKey(of: top, now: now, &delivery),
+                  let otherKey = await rowKey(of: other, now: now, &delivery) else { return }
+            engine = .between(outgoing: top, outgoingKey: topKey, incoming: other, incomingKey: otherKey, name: name)
+        case .fadeCarrying(let other, let name, _, _):
+            guard let topKey = await rowKey(of: top, now: now, &delivery),
+                  let otherKey = await rowKey(of: other, now: now, &delivery) else { return }
+            engine = .row(destination, key: key)
+            carriesAtOnce = .between(outgoing: top, outgoingKey: topKey, incoming: other, incomingKey: otherKey,
+                                     name: name)
+        case .cut, .fade:
+            engine = .row(destination, key: key)
+        }
+        var step = RowStep(waitsOn: top, half: .exited, played: played, engine: engine, carriesAtOnce: carriesAtOnce,
+                           beneath: [], sleepers: [], leaving: leaving, begun: true, deadline: now)
+        changeScreen(page) { screen in
+            screen.rows = rows
+            screen.undrawn = true
+        }
+        if let carry = step.carriesAtOnce {
+            guard await carryAtOnce(carry, of: top, player: player, now: now, &delivery) else { return }
+        }
+        switch await begin(step.engine, of: top, player: player, &delivery) {
+        case .failed:
+            return
+        case .refused:
+            await shownAsCut(step, in: page, player: player, now: now, &delivery)
+            return
+        case .began:
+            if case .between = step.engine {
+                guard await said(began: top, now: now, &delivery) else { return }
+            }
+        }
+        guard step.waits else {
+            await finish(step, in: page, watchdog: false, player: player, now: now, &delivery)
+            return
+        }
+        step.deadline = now + step.length + Self.watchdogMargin
+        changeScreen(page) { $0.step = step }
+    }
+
+    /// Watch the step playing inside the page `page` at the frame moment
+    /// `now`: an arrival whose step has not begun begins it once its row is
+    /// mounted; otherwise the step ends once its row says its half is over,
+    /// or at its deadline, whichever comes first.
+    private func watch(_ step: RowStep, in page: PrimerMachineShown, player: NuxieNativeRuntime, now: Int64,
+                       _ delivery: inout Delivery) async {
+        guard step.begun else {
+            await mounted(step, in: page, player: player, now: now, &delivery)
+            return
+        }
+        let half: PrimerMachineRowHalf?
+        do {
+            half = try session.rowHalf(for: step.waitsOn)
+        } catch {
+            await refused(error, doing: "the half of row \(step.waitsOn.instance)", now: now, &delivery)
+            return
+        }
+        let over = half == step.half
+        guard over || now >= step.deadline else { return }
+        await finish(step, in: page, watchdog: !over, player: player, now: now, &delivery)
+    }
+
+    /// End `step` inside the page `page`: an arriving row that waited on
+    /// its half is written idle, the engine's step ends, the row beneath an
+    /// arrival sleeps, and each row that left is told so. The page then
+    /// owes a step, which applies all of it before the frame is drawn.
+    private func finish(_ step: RowStep, in page: PrimerMachineShown, watchdog: Bool,
+                        player: NuxieNativeRuntime, now: Int64, _ delivery: inout Delivery) async {
+        changeScreen(page) { $0.step = nil }
+        if step.waits, step.half == .entered {
+            guard await writePhase(.idle, of: step.waitsOn, now: now, &delivery) != nil else { return }
+        }
+        guard await end(step.engine, of: step.waitsOn, watchdog: watchdog, player: player, &delivery),
+              await putAway(step, player: player, now: now, &delivery) else { return }
+        changeScreen(page) { $0.undrawn = true }
+    }
+
+    /// Show `step`, whose begin the engine refused, as a cut (`primer_machine.h`,
+    /// ROWS INSIDE A PAGE): after an entering write, the arriving row is
+    /// written idle and the row beneath put to sleep; after an exiting one,
+    /// every row that left is told so. Nothing began, so no end call
+    /// follows. The page then owes a step, which draws the row at rest; a
+    /// page the refusal leaves unable to step fails in that step, as any
+    /// other does.
+    private func shownAsCut(_ step: RowStep, in page: PrimerMachineShown, player: NuxieNativeRuntime, now: Int64,
+                            _ delivery: inout Delivery) async {
+        log.append(.rowStepRefused(step.waitsOn))
+        changeScreen(page) { $0.step = nil }
+        if step.half == .entered {
+            guard await writePhase(.idle, of: step.waitsOn, now: now, &delivery) != nil else { return }
+        }
+        guard await putAway(step, player: player, now: now, &delivery) else { return }
+        changeScreen(page) { $0.undrawn = true }
+    }
+
+    /// Once `step` is over, put the row that was on top beneath an arrival
+    /// to sleep, and tell each row that left the page it has. False, with
+    /// the edge stopped, when a call is refused.
+    private func putAway(_ step: RowStep, player: NuxieNativeRuntime, now: Int64,
+                         _ delivery: inout Delivery) async -> Bool {
+        if !step.sleepers.isEmpty {
+            guard let list = await pageList(now: now, &delivery) else { return false }
+            for sleeper in step.sleepers {
+                guard let key = await rowKey(of: sleeper, now: now, &delivery),
+                      await sleep(sleeper, true, key: key, list: list, player: player, &delivery) else { return false }
+            }
+        }
+        for row in step.leaving {
+            guard await left(row, now: now, &delivery) else { return false }
+        }
+        return true
+    }
+
+    /// Change the Screen of the native page `page`, while the edge holds it.
+    private func changeScreen(_ page: PrimerMachineShown, _ change: (inout Screen) -> Void) {
+        guard let index = screens.firstIndex(where: { $0.presented.shown == page }) else { return }
+        change(&screens[index])
+    }
+
+    /// The key the row of `row` is mounted by in its page's list, as the
+    /// session gives it. None, with the edge stopped, when it refuses.
+    private func rowKey(of row: PrimerMachineShown, now: Int64, _ delivery: inout Delivery) async -> Data? {
+        do {
+            return try session.rowKey(for: row)
+        } catch {
+            await refused(error, doing: "the key of row \(row.instance)", now: now, &delivery)
+            return nil
+        }
+    }
+
+    /// The name of the page's keyed list, as the session gives it.
+    private func pageList(now: Int64, _ delivery: inout Delivery) async -> String? {
+        do {
+            return try session.pageList()
+        } catch {
+            await refused(error, doing: "the page's list", now: now, &delivery)
+            return nil
+        }
+    }
+
+    /// The step the session chose for `row` by the phase write that
+    /// answered `held`. None, with the edge stopped, when the session
+    /// refuses, or when what it chose disagrees with what the write held:
+    /// a fade and a move hold a phase, and a cut holds none (`primer_machine.h`,
+    /// ROWS INSIDE A PAGE).
+    private func chosenStep(of row: PrimerMachineShown, held: Bool, now: Int64,
+                            _ delivery: inout Delivery) async -> PrimerMachineRowStep? {
+        let played: PrimerMachineRowStep
+        do {
+            played = try session.rowStep(for: row)
+        } catch {
+            await refused(error, doing: "the step of row \(row.instance)", now: now, &delivery)
+            return nil
+        }
+        guard held == (played != .cut) else {
+            fail(PrimerMachineEdgeFault(code: "edge.row-step",
+                detail: "row \(row.instance) plays \(played), and its phase write held "
+                    + (held ? "a phase" : "none")), &delivery)
+            return nil
+        }
+        return played
+    }
+
+    /// Write `phase` for `row`: whether the session held it, which is
+    /// whether the row's step waits. None, with the edge stopped, when the
+    /// session refuses it.
+    private func writePhase(_ phase: PrimerMachineRowPhase, of row: PrimerMachineShown, now: Int64,
+                            _ delivery: inout Delivery) async -> Bool? {
+        do {
+            let held = try session.rowPhase(phase, for: row)
+            log.append(.rowPhase(row, phase, held: held))
+            return held
+        } catch {
+            await refused(error, doing: "the \(phase) phase of row \(row.instance)", now: now, &delivery)
+            return nil
+        }
+    }
+
+    /// Tell the session `row` has left its page. A row whose page is gone
+    /// answers that the session does not know it, which is no fault: the
+    /// page took it. False, with the edge stopped, for any other refusal.
+    private func left(_ row: PrimerMachineShown, now: Int64, _ delivery: inout Delivery) async -> Bool {
+        do {
+            try session.rowLeft(row)
+            log.append(.rowLeft(row))
+        } catch PrimerMachineError.unknownInstance {
+            return true
+        } catch {
+            await refused(error, doing: "that row \(row.instance) left", now: now, &delivery)
+            return false
+        }
+        return true
+    }
+
+    /// What a begin of a step came to.
+    private enum Begin {
+        case began
+        /// The engine refused it as an invalid argument (a flight whose box
+        /// is empty at take-off, a step already running, a key it does not
+        /// know): the step is shown as a cut.
+        case refused
+        /// Anything else went wrong, and the edge stopped.
+        case failed
+    }
+
+    /// Begin the engine's call `engine` of the step of `row`: a row step, or
+    /// a step between two rows. Only the engine's invalid-argument status is
+    /// a refusal; a closed player, a missing handle or any other failure
+    /// stops the edge.
+    private func begin(_ engine: RowStep.Engine, of row: PrimerMachineShown, player: NuxieNativeRuntime,
+                       _ delivery: inout Delivery) async -> Begin {
+        do {
+            switch engine {
+            case .row(_, let key):
+                try await player.stepBeginRow(incomingKey: key)
+            case .between(_, let outgoingKey, _, let incomingKey, let name):
+                try await player.stepBeginBetween(outgoingKey: outgoingKey, incomingKey: incomingKey, stepName: name)
+            }
+        } catch NuxieNativeRuntimeError.callFailed(let diagnostic) where diagnostic.status == .invalidArgument {
+            return .refused
+        } catch {
+            fail(PrimerMachineEdgeFault(code: "engine.row-step",
+                detail: "begin the step of row \(row.instance): \(error)"), &delivery)
+            return .failed
+        }
+        switch engine {
+        case .row(let row, _):
+            log.append(.rowStepBegan(row))
+        case .between(let outgoing, _, let incoming, _, _):
+            log.append(.rowStepBetweenBegan(from: outgoing, to: incoming))
+        }
+        return .began
+    }
+
+    /// End the engine's call `engine` of the step of `row`, with the keys
+    /// and name it began with. False, with the edge stopped, when the engine
+    /// refuses it.
+    private func end(_ engine: RowStep.Engine, of row: PrimerMachineShown, watchdog: Bool,
+                     player: NuxieNativeRuntime, _ delivery: inout Delivery) async -> Bool {
+        do {
+            switch engine {
+            case .row(_, let key):
+                try await player.stepEndRow(incomingKey: key)
+            case .between(_, let outgoingKey, _, let incomingKey, let name):
+                try await player.stepEndBetween(outgoingKey: outgoingKey, incomingKey: incomingKey, stepName: name)
+            }
+        } catch {
+            fail(PrimerMachineEdgeFault(code: "engine.row-step",
+                detail: "end the step of row \(row.instance): \(error)"), &delivery)
+            return false
+        }
+        switch engine {
+        case .row(let row, _):
+            log.append(.rowStepEnded(row, watchdog: watchdog))
+        case .between(let outgoing, _, let incoming, _, _):
+            log.append(.rowStepBetweenEnded(from: outgoing, to: incoming, watchdog: watchdog))
+        }
+        return true
+    }
+
+    /// Tell the session the step between two rows of `row` began, right
+    /// after the engine accepted its begin (`primer_machine.h`, ROWS INSIDE A
+    /// PAGE): the arriving row forward, the leaving row back. The call
+    /// delivers, so its rows are applied after it is logged; the rows of
+    /// the player's step before it were applied when that step ran. False,
+    /// with the edge stopped, when the session refuses it or its rows end in
+    /// a fault.
+    private func said(began row: PrimerMachineShown, now: Int64, _ delivery: inout Delivery) async -> Bool {
+        let rows: [PrimerMachineRow]
+        do {
+            rows = try session.rowBegun(row, now: now)
+        } catch {
+            await refused(error, doing: "that the step of row \(row.instance) began", now: now, &delivery)
+            return false
+        }
+        log.append(.rowBegun(row))
+        await apply(rows, now: now, &delivery)
+        return fault == nil
+    }
+
+    /// The step between two rows, `between`, of a fade that carries
+    /// (`fadeCarrying`), played in one go before the fade's own begin, with
+    /// no round of the page between: begun, said to have begun for `row`
+    /// and ended, so what it carries lands with no motion (`primer_machine.h`,
+    /// ROWS INSIDE A PAGE). A begin the engine refuses carries nothing and is
+    /// not said to have begun: the fade plays as it would have. False, with
+    /// the edge stopped, when a call fails.
+    private func carryAtOnce(_ between: RowStep.Engine, of row: PrimerMachineShown, player: NuxieNativeRuntime,
+                             now: Int64, _ delivery: inout Delivery) async -> Bool {
+        switch await begin(between, of: row, player: player, &delivery) {
+        case .failed:
+            return false
+        case .refused:
+            return true
+        case .began:
+            break
+        }
+        guard await said(began: row, now: now, &delivery) else { return false }
+        return await end(between, of: row, watchdog: false, player: player, &delivery)
+    }
+
+    /// Put `row`, mounted by `key` in the page's list `list`, to sleep, or
+    /// wake it. False, with the edge stopped, when the engine refuses it.
+    private func sleep(_ row: PrimerMachineShown, _ asleep: Bool, key: Data, list: String,
+                       player: NuxieNativeRuntime, _ delivery: inout Delivery) async -> Bool {
+        do {
+            try await player.setKeyedRowCollapsed(list: list, key: key, collapsed: asleep)
+        } catch {
+            fail(PrimerMachineEdgeFault(code: "engine.row-step",
+                detail: "\(asleep ? "put row \(row.instance) to sleep" : "wake row \(row.instance)"): \(error)"),
+                &delivery)
+            return false
+        }
+        log.append(.rowAsleep(row, asleep))
+        return true
+    }
+
+    // MARK: The byte source
+
+    /// Ask the byte source for the file at `path`: the work starts in a task
+    /// of its own, as a store's call does ([`perform`]), and whatever asked
+    /// goes on. Its answer arrives later ([`assetArrived`]).
+    private func ask(_ path: String) {
+        let source = bytes
+        // The task holds the edge weakly: an edge let go of takes no answer.
+        // It is recorded before this method returns, and its answer needs
+        // the actor, so the answer cannot arrive before it is recorded.
+        fetching[path] = Task { [weak self] in
+            let answer: Result<Data, any Error>
+            do {
+                answer = .success(try await source.bytes(for: path))
+            } catch {
+                answer = .failure(error)
+            }
+            await self?.assetArrived(path, answer)
+        }
+    }
+
+    /// The byte source answered for `path`: its bytes are kept, or, when it
+    /// had none, why ([`ExperienceShellRecoveryReason`]). It opens nothing,
+    /// tells the owner nothing and takes no turn; it asks the host for the
+    /// frame whose turn acts on it ([`settleAssets`]). An answer for a
+    /// stopped or closed edge is not kept.
+    private func assetArrived(_ path: String, _ answer: Result<Data, any Error>) {
+        fetching[path] = nil
+        guard fault == nil, !closedScreen else { return }
+        switch answer {
+        case .success(let given) where !given.isEmpty:
+            supplied[path] = given
+        case .success:
+            failed[path] = .unavailable
+        case .failure(let error):
+            failed[path] = ExperienceShellRecoveryReason(error: error)
+        }
+        assetNews = true
+        askIfWaiting()
+    }
+
+    /// Cancel every ask in flight: the edge has stopped or closed, and
+    /// keeps no answer.
+    private func stopFetching() {
+        for work in fetching.values { work.cancel() }
+        fetching = [:]
+        assetNews = false
+    }
+
+    // MARK: Rows
+
+    /// Apply one call's rows, in order, up to the first that faults, which
+    /// stops the edge. `after` is a fault that follows the rows, if one does.
+    ///
+    /// - `present`, `pop` and `dismiss` are recorded and not acted on: what
+    ///   is shown is the session's, and the sync shows it when the delivery
+    ///   is over. A `dismiss` gives the owner its reason ([`Delivery`]).
+    /// - `call`, `wake at`, `end` and `note` are performed in order.
+    ///
+    /// The log takes every row applied. A record that ended in a fault logs
+    /// its `end` too: it is the record's own last row.
+    private func apply(_ rows: [PrimerMachineRow], now: Int64, _ delivery: inout Delivery,
+                       then after: PrimerMachineEdgeFault? = nil) async {
+        for row in rows {
+            guard fault == nil else { return }
+            switch row {
+            case .present(let route, let instance, let presentation):
+                log.append(.present(route: route, instance: instance, presentation: presentation))
+            case .pop(let instance):
+                log.append(.pop(instance: instance))
+            case .dismiss(let reason):
+                log.append(.dismiss(reason: reason))
+                delivery.told(.dismiss(reason: reason))
+            case .call(let call):
+                perform(call, &delivery)
+            case .wakeAt(let moment):
+                log.append(.wakeAt(moment))
+                delivery.told(.wakeAt(moment))
+            case .end(let reason, let code):
+                // The record's unanswered calls are retired with it: the
+                // machine drops them, and their answers are dropped here.
+                unanswered.removeAll()
+                log.append(.end(reason: reason, fault: code))
+                guard reason == .finished || reason == .exited else {
+                    fail(PrimerMachineEdgeFault(code: code ?? "machine.fault", detail: "the record ended in a fault"),
+                         &delivery)
+                    return
+                }
+                delivery.told(.end(reason))
+            case .note(let note):
+                log.append(.note(note))
+            case .handOver:
+                // The device posts the ending this leaves owed (see the
+                // entry): nothing is faulted and nothing new is told to the
+                // owner.
+                log.append(.handOver)
+            case .save(let fields):
+                // The device says the saved slots to the server as well;
+                // this host keeps nothing of its own from them.
+                log.append(.save(fields))
+            case .unknown:
+                fail(PrimerMachineEdgeFault(code: "edge.unhandled-row", detail: "\(row)"), &delivery)
+                return
+            }
+        }
+        if let after { fail(after, &delivery) }
+    }
+
+    /// A `call` row: client calls go to the store in row order; server-placed
+    /// sends with an answer post their arrival bytes (`primer_machine_call_arrival`)
+    /// through `serverCall` and read the server's `Asked` reply (`primer_machine_asked`).
+    /// Without a server connection, for a server source read that has no arrival
+    /// bytes, or on a proven refusal (`PrimerMachineServerCallOutcome.offline`),
+    /// the call is answered with `Self.offline`. On `.keepOut` (`.later`) or
+    /// `.handled`, the edge leaves the call out without settling it offline.
+    private func perform(_ call: PrimerMachineCall, _ delivery: inout Delivery) {
+        log.append(.call(call))
+        unanswered.insert(call.id)
+        guard call.place == .client else {
+            guard call.awaited, let serverCall else {
+                working[call.id] = Task { [weak self] in
+                    await self?.arrived(call, .reply(.success(.failure(Self.offline))))
+                }
+                return
+            }
+            let arrival: Data
+            do {
+                arrival = try session.callArrival(for: call.id)
+            } catch {
+                // Prepared server source reads (such as `assigned`) and calls
+                // with no arrival bytes settle offline at once.
+                working[call.id] = Task { [weak self] in
+                    await self?.arrived(call, .reply(.success(.failure(Self.offline))))
+                }
+                return
+            }
+            let task = Task { [weak self] in
+                let outcome = await serverCall(call.id, arrival)
+                switch outcome {
+                case .answer(let bytes):
+                    await self?.arrived(call, .asked(bytes))
+                case .keepOut, .handled:
+                    await self?.serverCallFinished(call.id)
+                case .offline:
+                    await self?.arrived(call, .reply(.success(.failure(Self.offline))))
+                }
+            }
+            serverTasks[call.id] = task
+            working[call.id] = task
+            return
+        }
+        // The store takes the call here, on the actor, as the delivery's rows
+        // come, so it sees a delivery's calls in their rows' order; its work
+        // runs in the task it gives back, beside the others' (the store's
+        // `perform`).
+        let work = store.perform(call)
+        storeTasks[call.id] = work
+        // The task holds the edge weakly: an edge let go of takes no answer.
+        // It is recorded before this method returns, and its answer needs
+        // the actor, so the answer cannot arrive before it is recorded.
+        working[call.id] = Task { [weak self] in
+            let reply: Result<PrimerMachineReply, any Error>
+            do {
+                reply = .success(try await work.value)
+            } catch {
+                reply = .failure(error)
+            }
+            await self?.arrived(call, .reply(reply))
+        }
+    }
+
+    /// The answer to a call that runs on the server, from a client host with
+    /// no connection to one. Its source is `offline_failure()` in the
+    /// parent's machine harness, the value its client host gives. The Nux
+    /// device replies with it too, to a send the server says never arrived.
+    package static let offline = PrimerMachineFailure(
+        code: .offline, reason: "offline", message: "You're offline. Try again when you're connected.")
+
+    /// A call the session refused, after the rows `earlier` that calls of
+    /// the same delivery made. A call that ended the session still left
+    /// rows, which end in its fault; they follow `earlier`, and all of them
+    /// are applied as one delivery that ends in the fault ([`apply`]).
+    private func refused(_ error: Error, doing what: String, now: Int64, after earlier: [PrimerMachineRow] = [],
+                         _ delivery: inout Delivery) async {
+        var rows = earlier
+        if case PrimerMachineError.faulted(let left) = error { rows += left }
+        let code = (error as? PrimerMachineError)?.code ?? "unknown"
+        await apply(rows, now: now, &delivery, then: PrimerMachineEdgeFault(code: "machine.\(code)",
+            detail: "the session refused \(what): \(error)"))
+    }
+
+    /// The one path for faults: the edge stops, records the code, and the
+    /// delivery's report becomes the fault. The first fault is the one
+    /// kept; a later one in the same delivery changes nothing, and a stopped
+    /// edge delivers nothing more. Answers waiting for a frame go with it,
+    /// and asks of the byte source in flight are cancelled. The delivery's
+    /// sync then closes everything.
+    private func fail(_ fault: PrimerMachineEdgeFault, _ delivery: inout Delivery) {
+        guard self.fault == nil else { return }
+        self.fault = fault
+        mailbox = []
+        stopFetching()
+        delivery.faulted(fault)
+    }
+
+    // MARK: Compiled views
+
+    /// A presentation the session shows, opened by the sync or, once its
+    /// files are in, by [`settleAssets`]: a player on the compiled records,
+    /// at the records' page, the same artboard for every presentation, whose
+    /// row for this presentation is made from its component's artboard by
+    /// the driver's first round, with every asset of the
+    /// records filled ([`openRecords`]) and the session's driver for this
+    /// presentation set on it once, with the canvas its surface is cleared
+    /// to, and the records' faces ([`openRecords`]). The writes the
+    /// presenting step made, and any made while it was held, are held for
+    /// that driver and land in the player's first step. None, with the edge
+    /// stopped, when any of it fails.
+    private func openPlayer(for presented: PrimerMachinePresented, _ delivery: inout Delivery) async
+        -> (player: NuxieNativeRuntime, canvas: UInt32, faces: [UInt32: PrimerMachineFace],
+            videoPlayback: PrimerMachineVideoPlayback?)? {
+        let route = presented.route
+        let player: NuxieNativeRuntime
+        let faces: [UInt32: PrimerMachineFace]
+        let videoSources: [PrimerMachineVideoSource]
+        let canvas: UInt32
+        do {
+            let records = try session.sceneRecords()
+            let artboard = try session.sceneArtboard(for: presented.shown)
+            canvas = session.sceneCanvas(for: presented)
+            let assets = try session.sceneAssets()
+            let opened = try await Self.openRecords(
+                records, artboard: artboard, assets: assets, supplied: supplied, failed: failed
+            )
+            player = opened.player
+            faces = opened.faces
+            videoSources = opened.videos
+        } catch PrimerMachineError.noArtboard {
+            fail(PrimerMachineEdgeFault(code: "edge.no-view",
+                detail: "present \(route) as \(presented.shown.instance); its component has no view"), &delivery)
+            return nil
+        } catch {
+            fail(Self.openFault(error, doing: "open \(route)"), &delivery)
+            return nil
+        }
+        do {
+            let driver = try session.sceneDriver(for: presented.shown, writers: writers)
+            try await player.setDriver(driver)
+        } catch {
+            try? await player.close()
+            fail(Self.openFault(error, doing: "drive \(route)"), &delivery)
+            return nil
+        }
+        do {
+            // Before the first step, as the engine asks: the tree follows
+            // every step from the first.
+            try await player.enableSemantics()
+        } catch {
+            try? await player.close()
+            fail(Self.openFault(error, doing: "read \(route) aloud"), &delivery)
+            return nil
+        }
+        let videoPlayback: PrimerMachineVideoPlayback?
+        if videoSources.isEmpty {
+            videoPlayback = nil
+        } else {
+            let asks = frameAsks
+            let customPool = videoDecoderPool
+            videoPlayback = await MainActor.run {
+                PrimerMachineVideoPlayback(
+                    runtime: player,
+                    sources: videoSources,
+                    viewport: CGRect(x: 0, y: 0, width: 390, height: 844),
+                    decoderPool: customPool ?? .shared,
+                    onNeedsFrame: { asks.ask() }
+                )
+            }
+        }
+        return (player, canvas, faces, videoPlayback)
+    }
+
+    private static func openFault(_ error: any Error, doing what: String) -> PrimerMachineEdgeFault {
+        if let fault = error as? PrimerMachineEdgeFault { return fault }
+        if let refused = error as? PrimerMachineError {
+            return PrimerMachineEdgeFault(code: "machine.\(refused.code)", detail: "the session refused to \(what)")
+        }
+        return PrimerMachineEdgeFault(code: "engine.open", detail: "\(what): \(error)")
+    }
+
+    /// The compiled records opened on the engine at `artboard`, on its state
+    /// machine, with no view model, and every asset the records hold filled
+    /// before the import, as the session lists them by position
+    /// (`assets`): nothing is drawn with a face or a picture missing, and
+    /// nothing arrives later. A platform font, the face of a text with no
+    /// `font-family`, is this device's system face in the style the row
+    /// names, upright or italic, supplied as the SDK supplies a published
+    /// Screen's System font; a scene with no such text has no platform font
+    /// and takes no lease of it, and one with only italic such text takes
+    /// only the italic face. Each face and
+    /// each picture is the bytes the byte source gave for its path in the
+    /// folder (`supplied`); nothing is asked here, and the edge calls this
+    /// only once every path has its bytes. The positions stay here: they
+    /// become the import's asset ordinals and nothing else sees them. The
+    /// records' own catalog ([`NuxieNativeRuntime.inspectAssets`]) is read
+    /// to give the import what it expects. Records that hold an asset the
+    /// session's list does not name, or a path with no bytes, stop the edge
+    /// with `edge.unsupplied-asset`, naming it.
+    ///
+    /// Each face the import is given, a folder's or the platform's, is also
+    /// made a `CGFont` here, once, by its position: the face a platform
+    /// field draws with when its look names that font. A face whose bytes
+    /// hold none is left out, and its field draws in the system font.
+    private static func openRecords(_ records: Data, artboard: Int, assets: [PrimerMachineSceneAsset],
+                                    supplied: [String: Data],
+                                    failed: [String: ExperienceShellRecoveryReason]) async throws
+        -> (player: NuxieNativeRuntime, faces: [UInt32: PrimerMachineFace], videos: [PrimerMachineVideoSource]) {
+        var external: [Int: Data] = [:]
+        var platformFont: [(position: Int, style: PrimerMachineFontStyle)] = []
+        var videos: [PrimerMachineVideoSource] = []
+        for (position, asset) in assets.enumerated() {
+            switch asset {
+            case .platformFont(let style):
+                platformFont.append((position, style))
+            case .font(let path), .picture(let path), .script(let path), .shader(let path):
+                guard let given = supplied[path] else {
+                    throw PrimerMachineEdgeFault(code: "edge.unsupplied-asset",
+                        detail: "no bytes for \(path), which a view shows")
+                }
+                external[position] = given
+            case .video(let path):
+                videos.append(PrimerMachineVideoSource(
+                    assetID: UInt32(position),
+                    path: path,
+                    bytes: supplied[path],
+                    fetchFailed: failed[path] != nil
+                ))
+            }
+        }
+        let expected = try await NuxieNativeRuntime.inspectAssets(bytes: records)
+        if let unnamed = expected.first(where: { $0.ordinal >= assets.count }) {
+            throw PrimerMachineEdgeFault(code: "edge.unsupplied-asset",
+                detail: "the records hold asset \(unnamed.ordinal) (\(unnamed.name)), which the session's list "
+                    + "does not name")
+        }
+        var leases: [ExperienceRuntimeSystemFontCache.Lease] = []
+        do {
+            for (position, style) in platformFont {
+                // The regular weight: a compiled view names no weight.
+                let lease = try ExperienceRuntimeSystemFontCache.shared.prepare(weight: "400", style: style.rawValue)
+                leases.append(lease)
+                external[position] = lease.candidate.bytes
+            }
+        } catch {
+            ExperienceRuntimeSystemFontCache.shared.didFailImport(leases)
+            throw error
+        }
+        do {
+            // A phone's size in points until the owner lays it out at its
+            // view's size, before the first step.
+            let player = try await NuxieNativeRuntime.open(
+                bytes: records, artboardIndex: artboard, player: .defaultScene, pixelWidth: 390, pixelHeight: 844,
+                importMode: .configured(
+                    moduleName: "nuxie",
+                    expectedAssets: expected,
+                    externalAssets: external,
+                    videoEnabled: !videos.isEmpty
+                ))
+            ExperienceRuntimeSystemFontCache.shared.didImport(leases)
+            var faces: [UInt32: PrimerMachineFace] = [:]
+            for (position, asset) in assets.enumerated() {
+                switch asset {
+                case .font, .platformFont:
+                    if let bytes = external[position], let face = PrimerMachineFace(bytes) {
+                        faces[UInt32(position)] = face
+                    }
+                case .picture, .video, .script, .shader:
+                    break
+                }
+            }
+            return (player, faces, videos)
+        } catch {
+            ExperienceRuntimeSystemFontCache.shared.didFailImport(leases)
+            throw error
+        }
+    }
+}
+#endif

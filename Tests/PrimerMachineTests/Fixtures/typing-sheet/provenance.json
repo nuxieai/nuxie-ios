@@ -1,0 +1,24 @@
+{
+  "note": "A router for the Nux machine suite's typing checks, each `input` a platform field on a native island: a cover, home, with the Name field, the name as text under it (`typed`), and Write x, Offer, Cover and Long; a sheet, plans, that rests at 320 points, medium and large, whose swipe presses its close, with its children kept at their size, the Code field at its top and the Low field, bound to the same code, from 312 to 372 points down the sheet, so at 320 points it reaches past the sheet's edge; a cover, over, whose Close goes back; and a sheet, long, at medium and large, a scroll holding the Note field at its top, its Close under it, and 900 points of page, whose swipe presses its close. The event onboarding_completed opens home. Written for this suite and checked with nux check at nuxieDevCommit, where the program compiled and its five tests passed. The plan is the two program files; main.test.pr holds the folder's tests and is copied for provenance only, never handed to the session or compiled on the device.",
+  "plan": {
+    "root": "main",
+    "app": "app",
+    "experience": "typing-sheet",
+    "version": 1
+  },
+  "nuxieDevCommit": "13c7af056241",
+  "files": {
+    "main.pr": {
+      "sha256": "bfa48dd3bcbdd8820402ad68c9542fcd2cfb085033795a9d342bf8d6b9faff6b",
+      "sizeBytes": 1203
+    },
+    "main.test.pr": {
+      "sha256": "8da2979ce2e6a9e1062c6ce76414ac1bd797d70d02c1d46a46f56e3bc5758d82",
+      "sizeBytes": 980
+    },
+    "pages.pr": {
+      "sha256": "2807d095ffe3022a4b002f9f06a696971fa924227f96251da06a863295c4fce6",
+      "sizeBytes": 2440
+    }
+  }
+}

@@ -46,7 +46,7 @@ final class NuxieCore: @unchecked Sendable {
     let systemEvents: SystemEventSink
     let appLifecycleTracker: AppLifecycleTracker
     let lifecycleObserver: NuxieLifecycleObserver
-    let nuxExperiences: (any NuxExperienceRunner)?
+    let nuxExperiences: (any PrimerExperienceRunner)?
 
     let initialInstallId: UUID
     private let initialSnapshot: SyncStateSnapshot
@@ -77,7 +77,7 @@ final class NuxieCore: @unchecked Sendable {
         self.contextBuilder = NuxieContextBuilder()
 
         let internalConfig = configuration.internalConfiguration
-        let dbURL = NuxInstall.syncDatabaseURL(
+        let dbURL = PrimerInstall.syncDatabaseURL(
             storagePath: internalConfig.customStoragePath,
             apiKey: configuration.apiKey,
             endpoint: configuration.apiEndpoint
@@ -222,16 +222,16 @@ final class NuxieCore: @unchecked Sendable {
         }
 
         let suppressBackground = internalConfig.suppressBackgroundWork
-        let runner: (any NuxExperienceRunner)?
+        let runner: (any PrimerExperienceRunner)?
         if let configuredRunner = configuration.nuxExperiences {
             runner = configuredRunner
         } else {
-            #if NUXIE_MACHINE_ENABLED && canImport(NuxieMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUXIE_MACHINE_SIM_X86_64)
+            #if PRIMER_MACHINE_ENABLED && canImport(PrimerMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || PRIMER_MACHINE_SIM_X86_64)
             if Thread.isMainThread {
-                runner = MainActor.assumeIsolated { NuxHost() }
+                runner = MainActor.assumeIsolated { PrimerHost() }
             } else {
                 runner = DispatchQueue.main.sync {
-                    MainActor.assumeIsolated { NuxHost() }
+                    MainActor.assumeIsolated { PrimerHost() }
                 }
             }
             #else
@@ -243,7 +243,7 @@ final class NuxieCore: @unchecked Sendable {
         self.lifecycleObserver = NuxieLifecycleObserver(
             appLifecycleTracker: lifecycleTracker,
             onForeground: {
-                // Deliver presence synchronously on MainActor per NuxExperienceRunner contract.
+                // Deliver presence synchronously on MainActor per PrimerExperienceRunner contract.
                 if let runner {
                     if Thread.isMainThread {
                         MainActor.assumeIsolated { runner.presence(here: true) }
@@ -461,14 +461,14 @@ final class NuxieCore: @unchecked Sendable {
     private func deliverPublications(
         _ published: SyncPublished,
         assetBase: URL?,
-        to runner: any NuxExperienceRunner,
+        to runner: any PrimerExperienceRunner,
         defaultEnv: String
     ) async {
         let resolvedBase = assetBase
             ?? published.assetBaseUrl.flatMap(SyncEndpoints.validatedOrigin)
             ?? configuration.apiEndpoint
         let publications = published.experiences.compactMap {
-            NuxPublication(syncEntry: $0, defaultEnvironment: defaultEnv)
+            PrimerPublication(syncEntry: $0, defaultEnvironment: defaultEnv)
         }
         let person = identity.snapshot().personGeneration
         let admission = nextNuxAdmission()

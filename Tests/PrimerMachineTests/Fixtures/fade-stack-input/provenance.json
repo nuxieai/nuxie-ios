@@ -1,0 +1,24 @@
+{
+  "note": "Rows with their own fields inside a native page, for the Nux machine suite (UNIV-7550, UNIV-7573): a paywall into a promo code, a gift and a team's offer. paywall, the first page, a cover, holds the Email input, a price line, and three buttons that show what the rows wrote: Have a promo code?, which becomes Code <code> applied, Send as a gift, which becomes Gift for <name>, and Join with a team invite, which becomes Joined your team. promo, a fade row inside the cover's page, holds the Promo code input (Return applies it), Apply code and Cancel; Cancel drops what was typed. SPRING, this season's code, applies itself: a task of the root runs Apply code 800 ms after code becomes SPRING, so the row fades out with no tap. gift, a none row inside the cover's page, holds the Recipient input and Done. team, a see-through fade row with no input, holds a card with Join and Not now over a dimmed paywall. A task of the root pushes it 800 ms after Email becomes ada@mossbank.com, once only. Join with a team invite pushes promo and team over the paywall in one step, so team arrives over promo. Each input is written by its own change= action, so a row's field writes its row's state and never the paywall's. The event onboarding_completed opens paywall. Written for this suite. Checked with nux check at nuxieDevCommit: the program compiles, and its 14 tests pass. The plan is the two program files; main.test.pr holds the folder's tests and is copied for provenance only, never handed to the session or compiled on the device.",
+  "plan": {
+    "root": "main",
+    "app": "app",
+    "experience": "fade-stack-input",
+    "version": 1
+  },
+  "nuxieDevCommit": "13c7af056241",
+  "files": {
+    "main.pr": {
+      "sha256": "d6ddab6b8b9bce919d2ae144ea35ea4d139ca561d179dcf2c226ff90d4eb2ee0",
+      "sizeBytes": 2452
+    },
+    "main.test.pr": {
+      "sha256": "0237752ea8602b35bb705ad2e5d45abdb13fdd6b23ac923fef7f8702657b1413",
+      "sizeBytes": 3854
+    },
+    "pages.pr": {
+      "sha256": "9b58532160da057f4535dbebfbb55fcce6afb14d5f2ac7ae579e9d8c82ddd9c6",
+      "sizeBytes": 3524
+    }
+  }
+}

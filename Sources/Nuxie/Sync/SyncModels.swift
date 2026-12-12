@@ -294,7 +294,7 @@ package struct HeldCopies: Equatable, Sendable {
     }
 }
 
-package enum SyncNuxSaidKind: String, Codable, Equatable, Sendable {
+package enum SyncPrimerSaidKind: String, Codable, Equatable, Sendable {
     case word
     case start
     case opened
@@ -303,7 +303,7 @@ package enum SyncNuxSaidKind: String, Codable, Equatable, Sendable {
     case send
     case ending
 
-    package static let conversationMagic: [UInt8] = [0x4e, 0x55, 0x58, 0x43] // "NUXC"
+    package static let conversationMagic: [UInt8] = [0x50, 0x52, 0x4d, 0x43] // "PRMC"
     package static let conversationSaidKindByte: UInt8 = 1
     package static let conversationVersion: UInt16 = 5
     package static let conversationHeaderLength: Int = 7
@@ -327,7 +327,7 @@ package enum SyncItemPayload: Codable, Equatable, Sendable {
     case set(set: [String: AnyCodable], setOnce: [String: AnyCodable])
     case identify(id: String)
     case reset(id: String)
-    case nux(kind: SyncNuxSaidKind, experience: String?, plan: String?, said: Data)
+    case nux(kind: SyncPrimerSaidKind, experience: String?, plan: String?, said: Data)
 
     package var kindName: String {
         switch self {
@@ -433,7 +433,7 @@ package enum SyncItemPayload: Codable, Equatable, Sendable {
         case "reset":
             self = .reset(id: try container.decode(String.self, forKey: .id))
         default:
-            guard let nuxKind = SyncNuxSaidKind(rawValue: kind) else {
+            guard let nuxKind = SyncPrimerSaidKind(rawValue: kind) else {
                 throw DecodingError.dataCorruptedError(
                     forKey: .kind,
                     in: container,

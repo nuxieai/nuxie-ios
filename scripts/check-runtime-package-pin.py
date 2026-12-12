@@ -131,8 +131,8 @@ if (
 def package_environment(local_selection=None):
     environment = dict(os.environ)
     environment.pop("NUXIE_RUNTIME_USE_LOCAL", None)
-    # Isolate runtime-only temp fixtures from any caller NUXIE_MACHINE_USE_LOCAL=1 override.
-    environment["NUXIE_MACHINE_USE_LOCAL"] = "0"
+    # Isolate runtime-only temp fixtures from any caller PRIMER_MACHINE_USE_LOCAL=1 override.
+    environment["PRIMER_MACHINE_USE_LOCAL"] = "0"
     if local_selection is not None:
         environment["NUXIE_RUNTIME_USE_LOCAL"] = local_selection
     return environment
@@ -232,7 +232,7 @@ with tempfile.TemporaryDirectory(prefix="nuxie-runtime-package-pin-") as tempora
         "No NuxieRuntime xcframework is staged at .artifacts/NuxieRuntime.xcframework.",
     )
 
-# Also verify Package.swift's pinned NuxMachine target stays in lockstep with
+# Also verify Package.swift's pinned PrimerMachine target stays in lockstep with
 # Runtime/machine-artifact.json so SwiftPM manifest caching never drifts.
 machine_metadata_path = metadata_path.with_name("machine-artifact.json")
 try:
@@ -245,7 +245,7 @@ if not all(isinstance(machine_metadata[key], str) for key in machine_metadata):
     fail("machine artifact metadata values must be strings")
 
 machine_env = package_environment("0")
-machine_env["NUXIE_MACHINE_USE_LOCAL"] = "0"
+machine_env["PRIMER_MACHINE_USE_LOCAL"] = "0"
 machine_manifest = json.loads(
     subprocess.run(
         package_command(package_root),
@@ -259,7 +259,7 @@ machine_manifest = json.loads(
 machine_targets = [
     target
     for target in machine_manifest.get("targets", [])
-    if target.get("name") == "NuxMachineBinary"
+    if target.get("name") == "PrimerMachineBinary"
 ]
 if machine_metadata["url"] or machine_metadata["checksum"] or machine_metadata["release"]:
     if not (machine_metadata["url"] and machine_metadata["checksum"] and machine_metadata["release"]):
@@ -267,14 +267,14 @@ if machine_metadata["url"] or machine_metadata["checksum"] or machine_metadata["
     if re.fullmatch(r"[0-9a-f]{64}", machine_metadata["checksum"]) is None:
         fail("machine-artifact.json checksum is not a lowercase SHA-256")
     if len(machine_targets) != 1:
-        fail("Package.swift must declare NuxMachineBinary when machine-artifact.json is populated")
+        fail("Package.swift must declare PrimerMachineBinary when machine-artifact.json is populated")
     if (
         machine_targets[0].get("url") != machine_metadata["url"]
         or machine_targets[0].get("checksum") != machine_metadata["checksum"]
     ):
-        fail("Package.swift NuxMachineBinary pin differs from Runtime/machine-artifact.json")
+        fail("Package.swift PrimerMachineBinary pin differs from Runtime/machine-artifact.json")
 else:
     if machine_targets:
-        fail("Package.swift declares a pinned NuxMachineBinary while Runtime/machine-artifact.json is empty")
+        fail("Package.swift declares a pinned PrimerMachineBinary while Runtime/machine-artifact.json is empty")
 
 print(f"Runtime package pin passed: {metadata['release']} URL and checksum are atomic")

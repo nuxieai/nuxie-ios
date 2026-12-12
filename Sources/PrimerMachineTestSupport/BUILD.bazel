@@ -1,0 +1,4 @@
+load("//scripts/bazel:machine.bzl", "primer_machine_test_support")
+
+# Declares the test support only when the machine's tests-only library is staged.
+primer_machine_test_support(name = "PrimerMachineTestSupport")

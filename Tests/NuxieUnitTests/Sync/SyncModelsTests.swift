@@ -20,11 +20,11 @@ final class SyncModelsTests: XCTestCase {
     }
 
     func testHexRoundTrip() {
-        let bytes = Data([0x00, 0x4e, 0x55, 0x58, 0x43, 0xff])
+        let bytes = Data([0x00, 0x50, 0x52, 0x4d, 0x43, 0xff])
         let hex = SyncHex.encode(bytes)
-        XCTAssertEqual(hex, "004e555843ff")
+        XCTAssertEqual(hex, "0050524d43ff")
         XCTAssertEqual(SyncHex.decode(hex), bytes)
-        XCTAssertEqual(SyncHex.decode("004E555843FF"), bytes)
+        XCTAssertEqual(SyncHex.decode("0050524D43FF"), bytes)
         XCTAssertNil(SyncHex.decode("abc"))
         XCTAssertNil(SyncHex.decode("zzzz"))
     }
@@ -41,8 +41,8 @@ final class SyncModelsTests: XCTestCase {
 
     func testSyncItemAllPayloadsRoundTrip() throws {
         let at = Date(timeIntervalSince1970: 1_735_689_600.25)
-        let startSaid = Data([0x4e, 0x55, 0x58, 0x43, 1, 5, 0, 3, 0xaa])
-        let wordSaid = Data([0x4e, 0x55, 0x58, 0x43, 1, 5, 0, 1, 0xbb])
+        let startSaid = Data([0x50, 0x52, 0x4d, 0x43, 1, 5, 0, 3, 0xaa])
+        let wordSaid = Data([0x50, 0x52, 0x4d, 0x43, 1, 5, 0, 1, 0xbb])
         let items: [SyncItem] = [
             SyncItem(n: 1, payload: .event(name: "purchase_tap", at: at, properties: ["plan": AnyCodable("pro")], edgeSent: true)),
             SyncItem(n: 2, payload: .set(set: ["tier": AnyCodable("gold")], setOnce: ["first": AnyCodable(true)])),
@@ -62,7 +62,7 @@ final class SyncModelsTests: XCTestCase {
     }
 
     func testSyncNuxSaidKindMatchesV5ConversationWireTags() {
-        let cases: [(SyncNuxSaidKind, UInt8)] = [
+        let cases: [(SyncPrimerSaidKind, UInt8)] = [
             (.word, 1),
             (.start, 3),
             (.opened, 4),
@@ -141,7 +141,7 @@ final class SyncModelsTests: XCTestCase {
         XCTAssertEqual(response.facts?.assignments["exp_ab"]?.variant, "B")
 
         let entry = try XCTUnwrap(response.published?.experiences.first)
-        let pub = try XCTUnwrap(NuxPublication(syncEntry: entry, defaultEnvironment: "live"))
+        let pub = try XCTUnwrap(PrimerPublication(syncEntry: entry, defaultEnvironment: "live"))
         XCTAssertEqual(pub.experienceId, "exp_1")
         XCTAssertEqual(pub.experienceVersionId, "ver_1")
         XCTAssertEqual(pub.environment, "live")
@@ -156,7 +156,7 @@ final class SyncModelsTests: XCTestCase {
             views: SyncPublishedFile(key: "v", sha256: validHash, sizeBytes: 10)
         )
         let badEntry = SyncPublishedExperience(experience: "exp_1", version: "v1", manifest: badManifest)
-        XCTAssertNil(NuxPublication(syncEntry: badEntry, defaultEnvironment: "test"))
+        XCTAssertNil(PrimerPublication(syncEntry: badEntry, defaultEnvironment: "test"))
 
         let mismatchedManifest = SyncPublishedManifest(
             plan: SyncPublishedFile(key: "p", sha256: validHash, sizeBytes: 10),
@@ -164,6 +164,6 @@ final class SyncModelsTests: XCTestCase {
             experienceId: "other_exp"
         )
         let mismatched = SyncPublishedExperience(experience: "exp_1", version: "v1", manifest: mismatchedManifest)
-        XCTAssertNil(NuxPublication(syncEntry: mismatched, defaultEnvironment: "test"))
+        XCTAssertNil(PrimerPublication(syncEntry: mismatched, defaultEnvironment: "test"))
     }
 }

@@ -95,13 +95,13 @@ struct PurchaseStorageScope: Codable, Equatable, Hashable, Sendable {
 /// Where a purchase was offered.
 enum PurchaseOffer: Codable, Equatable, Sendable {
     /// A Nux Experience version, as its publication lists it.
-    case nux(NuxPurchaseOffer)
+    case nux(PrimerPurchaseOffer)
     /// Direct / standalone product checkout.
     case direct(productId: String)
 }
 
 /// The Nux Experience version a purchase was offered by.
-struct NuxPurchaseOffer: Codable, Equatable, Sendable {
+struct PrimerPurchaseOffer: Codable, Equatable, Sendable {
     let experienceId: String
     let experienceVersionId: String
     let appPlatformId: String

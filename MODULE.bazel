@@ -42,4 +42,4 @@ runtime.artifact(
     metadata = "//:Runtime/artifact.json",
     machine_metadata = "//:Runtime/machine-artifact.json",
 )
-use_repo(runtime, "nuxie_machine", "nuxie_runtime_release")
+use_repo(runtime, "primer_machine", "nuxie_runtime_release")

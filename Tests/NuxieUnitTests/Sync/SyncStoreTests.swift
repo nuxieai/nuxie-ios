@@ -203,7 +203,7 @@ final class SyncStoreTests: XCTestCase {
     func testNuxReportDedupAndAreTakenSurviveReopen() async throws {
         let store = try makeStore(initialDistinctId: "user_nux")
         let installId = await store.installState().installId
-        let noteBytes = Data([0x4e, 0x55, 0x58, 0x43, 1, 5, 0, 6])
+        let noteBytes = Data([0x50, 0x52, 0x4d, 0x43, 1, 5, 0, 6])
 
         let first = try await store.enqueueNuxReport(
             sessionId: "s1",
@@ -405,7 +405,7 @@ final class SyncStoreTests: XCTestCase {
     func testAcknowledgeGapAdvancesServerIdentityWhenRetiringIdentify() async throws {
         let store = try makeStore(initialDistinctId: "user_A")
         let installId = await store.installState().installId
-        let noteBytes = Data([0x4e, 0x55, 0x58, 0x43, 1, 5, 0, 6])
+        let noteBytes = Data([0x50, 0x52, 0x4d, 0x43, 1, 5, 0, 6])
 
         _ = try await store.enqueueSyncItem(.identify(id: "user_B"))
         _ = try await store.enqueueNuxReport(
@@ -445,7 +445,7 @@ final class SyncStoreTests: XCTestCase {
     func testPrepareSyncBatchSendsIdentityPrefixBeforeDeferringOutOfScopeNux() async throws {
         let store = try makeStore(initialDistinctId: "user_A")
         let installId = await store.installState().installId
-        let noteBytes = Data([0x4e, 0x55, 0x58, 0x43, 1, 5, 0, 6])
+        let noteBytes = Data([0x50, 0x52, 0x4d, 0x43, 1, 5, 0, 6])
 
         _ = try await store.enqueueSyncItem(.identify(id: "user_B"))
         _ = try await store.enqueueNuxReport(

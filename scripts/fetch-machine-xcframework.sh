@@ -27,8 +27,8 @@ resolved_xcframework_destination="$(
     cd "$(dirname "${xcframework_destination}")"
     printf '%s/%s\n' "$(pwd -P)" "$(basename "${xcframework_destination}")"
 )"
-if [[ "${resolved_archive_destination}" != "${expected_artifacts_dir}/NuxMachine.xcframework.zip" ]] \
-    || [[ "${resolved_xcframework_destination}" != "${expected_artifacts_dir}/NuxMachine.xcframework" ]]; then
+if [[ "${resolved_archive_destination}" != "${expected_artifacts_dir}/PrimerMachine.xcframework.zip" ]] \
+    || [[ "${resolved_xcframework_destination}" != "${expected_artifacts_dir}/PrimerMachine.xcframework" ]]; then
     echo "Machine fetch destinations must be the repository .artifacts paths" >&2
     exit 1
 fi
@@ -39,8 +39,8 @@ expected_checksum="$(python3 "${script_dir}/json-scalar.py" "${metadata}" checks
 release="$(python3 "${script_dir}/json-scalar.py" "${metadata}" release string)"
 
 if [[ -z "${release}" || -z "${url}" || -z "${expected_checksum}" ]]; then
-    echo "No NuxMachine release is pinned in ${metadata} yet (UNIV-7665)." >&2
-    echo "Stage a local build with: make stage-machine-xcframework NUX_MACHINE_XCFRAMEWORK=<path to NuxMachine.xcframework>" >&2
+    echo "No PrimerMachine release is pinned in ${metadata} yet (UNIV-7665)." >&2
+    echo "Stage a local build with: make stage-machine-xcframework PRIMER_MACHINE_XCFRAMEWORK=<path to PrimerMachine.xcframework>" >&2
     exit 1
 fi
 if [[ ! "${url}" =~ ^https://github\.com/nuxieai/[^/]+/releases/download/${release}/[^/]+\.zip$ ]]; then
@@ -55,7 +55,7 @@ fi
 artifacts_dir="${expected_artifacts_dir}"
 temporary="$(mktemp -d "${artifacts_dir}/.machine-fetch.XXXXXX")"
 trap 'rm -rf "${temporary}"' EXIT
-candidate_archive="${temporary}/NuxMachine.xcframework.zip"
+candidate_archive="${temporary}/PrimerMachine.xcframework.zip"
 
 if [[ "${fresh_download}" != "--fresh" ]] \
     && [[ -f "${archive_destination}" ]] \
@@ -77,23 +77,23 @@ fi
 unpacked="${temporary}/unpacked"
 mkdir -p "${unpacked}"
 ditto -x -k "${candidate_archive}" "${unpacked}"
-candidate_xcframework="${unpacked}/NuxMachine.xcframework"
+candidate_xcframework="${unpacked}/PrimerMachine.xcframework"
 if [[ ! -d "${candidate_xcframework}" ]]; then
-    echo "Machine archive does not contain top-level NuxMachine.xcframework" >&2
+    echo "Machine archive does not contain top-level PrimerMachine.xcframework" >&2
     exit 1
 fi
 
 # Release archives fetched through Runtime/machine-artifact.json must always be
 # product builds (never tests-only compiler-bearing archives).
-if [[ -f "${unpacked}/NuxMachine.metadata.json" ]]; then
-    archive_purpose="$(python3 "${script_dir}/json-scalar.py" "${unpacked}/NuxMachine.metadata.json" purpose string)"
+if [[ -f "${unpacked}/PrimerMachine.metadata.json" ]]; then
+    archive_purpose="$(python3 "${script_dir}/json-scalar.py" "${unpacked}/PrimerMachine.metadata.json" purpose string)"
     if [[ "${archive_purpose}" != "product" ]]; then
         echo "Machine release archive declares purpose '${archive_purpose}'; release pins require 'product'" >&2
         exit 1
     fi
 fi
-product_metadata="${temporary}/NuxMachine.product.metadata.json"
-printf '{"purpose":"product","module":"NuxMachineC"}\n' > "${product_metadata}"
+product_metadata="${temporary}/PrimerMachine.product.metadata.json"
+printf '{"purpose":"product","module":"PrimerMachineC"}\n' > "${product_metadata}"
 python3 "${script_dir}/verify-machine-xcframework.py" \
     "${candidate_xcframework}" \
     "${product_metadata}"
@@ -102,10 +102,10 @@ rm -f "${archive_destination}"
 rm -rf "${xcframework_destination}"
 mv "${candidate_archive}" "${archive_destination}"
 mv "${candidate_xcframework}" "${xcframework_destination}"
-if [[ -f "${unpacked}/NuxMachine.metadata.json" ]]; then
-    mv -f "${unpacked}/NuxMachine.metadata.json" "${expected_artifacts_dir}/NuxMachine.metadata.json"
+if [[ -f "${unpacked}/PrimerMachine.metadata.json" ]]; then
+    mv -f "${unpacked}/PrimerMachine.metadata.json" "${expected_artifacts_dir}/PrimerMachine.metadata.json"
 else
-    mv -f "${product_metadata}" "${expected_artifacts_dir}/NuxMachine.metadata.json"
+    mv -f "${product_metadata}" "${expected_artifacts_dir}/PrimerMachine.metadata.json"
 fi
 rm -f "${repo_root}/.build/manifest.db"
 echo "Staged ${release} at ${xcframework_destination}"

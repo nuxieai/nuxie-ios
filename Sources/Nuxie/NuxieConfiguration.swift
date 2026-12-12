@@ -94,8 +94,8 @@ public final class NuxieConfiguration {
     /// Optional purchase delegate for RevenueCat, Superwall, or custom checkout.
     public var purchaseDelegate: NuxiePurchaseDelegate?
 
-    /// Package-internal Nux Experience runner (supplied by `NuxieMachine`).
-    package var nuxExperiences: (any NuxExperienceRunner)?
+    /// Package-internal Nux Experience runner (supplied by `PrimerMachine`).
+    package var nuxExperiences: (any PrimerExperienceRunner)?
 
     public init(apiKey: String) {
         self.apiKey = apiKey
@@ -113,7 +113,7 @@ struct NuxieSetupConfiguration: Sendable {
     let redactSensitiveData: Bool
     let purchaseHandlingMode: NuxieConfiguration.PurchaseHandlingMode
     let purchaseDelegate: NuxiePurchaseDelegate?
-    let nuxExperiences: (any NuxExperienceRunner)?
+    let nuxExperiences: (any PrimerExperienceRunner)?
     let internalConfiguration: NuxieInternalConfiguration
 
     init(from builder: NuxieConfiguration) {

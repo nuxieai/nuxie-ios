@@ -1,4 +1,0 @@
-load("//scripts/bazel:machine.bzl", "nuxie_machine_ui_tests")
-
-# Declares the UI test only when the machine's tests-only library is staged.
-nuxie_machine_ui_tests(name = "NuxieMachineUITests")

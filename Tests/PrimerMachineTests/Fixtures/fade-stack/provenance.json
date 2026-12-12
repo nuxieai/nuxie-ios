@@ -1,0 +1,24 @@
+{
+  "note": "Scenario (a) of the motion plan for the Nux machine suite's rows drawn inside a page. welcome, the first page, a cover. goal, a fade row inside the cover's page, with its own Back; its Sleep better pushes note and its Focus at work replaces it with focus. note, a none row whose Done takes it away and whose Show me how pushes focus. focus, a fade row whose Start over goes back to welcome, taking every row above it at once. plans, a sheet that rests at fit-content, whose row says swipe=\"close\"; details, a fade row inside the sheet's page, taller than plans, with its own close. The event onboarding_completed opens welcome. Quick start fades goal in and arms a task that presents note 60 ms later; Quick look also arms one that pops note 60 ms after that, both inside goal's fade. Written for this suite. Checked with nux check at nuxieDevCommit: the program compiles, and its 9 tests pass. The plan is the two program files; main.test.pr holds the folder's tests and is copied for provenance only, never handed to the session or compiled on the device.",
+  "plan": {
+    "root": "main",
+    "app": "app",
+    "experience": "fade-stack",
+    "version": 1
+  },
+  "nuxieDevCommit": "e75d8de2d1ed",
+  "files": {
+    "main.pr": {
+      "sha256": "2bb68983586537ef66c92b8e7e54c74ff4f7403bac50f7e270ef5733da48187b",
+      "sizeBytes": 1902
+    },
+    "main.test.pr": {
+      "sha256": "f1160cf21239288c620c44c354ca22cee220c1a5983d2b3d07429f847a8422ef",
+      "sizeBytes": 1584
+    },
+    "pages.pr": {
+      "sha256": "0607b2eef69390bf7380ec4a6493ebe0417ef7d33b524b00b5547cb517f7ac7f",
+      "sizeBytes": 3699
+    }
+  }
+}

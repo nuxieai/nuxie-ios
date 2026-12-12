@@ -321,7 +321,7 @@ package actor SyncStore {
         experience: String,
         plan: String,
         reportNumber: UInt64,
-        kind: SyncNuxSaidKind,
+        kind: SyncPrimerSaidKind,
         saidExperience: String?,
         saidPlan: String?,
         said: Data,
@@ -723,7 +723,7 @@ package actor SyncStore {
             targetDistinctId = baseDistinctId
         }
 
-        let containsNux = batchRows.contains { SyncNuxSaidKind(rawValue: $0.kind) != nil }
+        let containsNux = batchRows.contains { SyncPrimerSaidKind(rawValue: $0.kind) != nil }
         let needsEdgeDrain: Bool
         if requireEmptyEdgeBeforeDrainSensitive {
             let hasDrainSensitive = containsIdentity || batchRows.contains { $0.kind == "event" && $0.edgeSent }
@@ -1838,7 +1838,7 @@ package actor SyncStore {
     }
 
     private func updateCurrentDistinctIdLocked(db: OpaquePointer, distinctId: String) throws -> SyncInstallState {
-        // Preserve personGeneration through an anonymous user's first sign-in (matching NuxExperienceRunner contract);
+        // Preserve personGeneration through an anonymous user's first sign-in (matching PrimerExperienceRunner contract);
         // only advance when switching from one already-identified person to a different distinct ID.
         let wasAlreadyIdentified = (cachedInstall.currentDistinctId != cachedInstall.initialDistinctId)
             && !cachedInstall.currentDistinctId.hasPrefix("$anon_")
@@ -1957,7 +1957,7 @@ package actor SyncStore {
         sessionId: String,
         experience: String,
         plan: String,
-        kind: SyncNuxSaidKind,
+        kind: SyncPrimerSaidKind,
         saidExperience: String?,
         saidPlan: String?,
         said: Data
@@ -1971,15 +1971,15 @@ package actor SyncStore {
         guard isValidKey(sessionId), isValidKey(experience), isValidKey(plan) else {
             throw SyncStoreError.invalidState("Nux report dedup key fields must be non-empty without NUL")
         }
-        let headerLen = SyncNuxSaidKind.conversationHeaderLength
+        let headerLen = SyncPrimerSaidKind.conversationHeaderLength
         guard said.count > headerLen else {
             throw SyncStoreError.invalidState("Nux report said payload is truncated")
         }
         let bytes = Array(said.prefix(headerLen + 1))
         let version = UInt16(bytes[5]) | (UInt16(bytes[6]) << 8)
-        guard Array(bytes[0..<4]) == SyncNuxSaidKind.conversationMagic,
-              bytes[4] == SyncNuxSaidKind.conversationSaidKindByte,
-              version == SyncNuxSaidKind.conversationVersion else {
+        guard Array(bytes[0..<4]) == SyncPrimerSaidKind.conversationMagic,
+              bytes[4] == SyncPrimerSaidKind.conversationSaidKindByte,
+              version == SyncPrimerSaidKind.conversationVersion else {
             throw SyncStoreError.invalidState("Nux report said payload has invalid conversation header or version")
         }
         guard bytes[headerLen] == kind.wireTag else {

@@ -1,8 +1,8 @@
 @_spi(Testing) import Nuxie
 import SwiftUI
 import UIKit
-#if canImport(NuxieMachineHost)
-import NuxieMachineHost
+#if canImport(PrimerMachineHost)
+import PrimerMachineHost
 #endif
 
 @main
@@ -19,24 +19,24 @@ struct NuxieExperienceRuntimeHostApp: App {
 
 private struct ExperienceRuntimeHostView: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UIViewController {
-        #if canImport(NuxieMachineHost)
+        #if canImport(PrimerMachineHost)
         if ProcessInfo.processInfo.arguments.contains("--nuxie-machine-paywall") {
             if ProcessInfo.processInfo.arguments.contains("--nuxie-machine-navigate") {
                 MachineLinksSDK.setUp()
             }
-            return UINavigationController(rootViewController: NuxieMachineHostViewController())
+            return UINavigationController(rootViewController: PrimerMachineHostViewController())
         }
         if ProcessInfo.processInfo.arguments.contains("--nuxie-machine-counter") {
-            return UINavigationController(rootViewController: NuxieMachineCounterHostViewController())
+            return UINavigationController(rootViewController: PrimerMachineCounterHostViewController())
         }
         if ProcessInfo.processInfo.arguments.contains("--nuxie-machine-gallery") {
-            return UINavigationController(rootViewController: NuxieMachineGalleryHostViewController())
+            return UINavigationController(rootViewController: PrimerMachineGalleryHostViewController())
         }
         if ProcessInfo.processInfo.arguments.contains("--nuxie-nux-folder") {
-            return UINavigationController(rootViewController: NuxieNuxHostViewController())
+            return UINavigationController(rootViewController: NuxiePrimerHostViewController())
         }
         if ProcessInfo.processInfo.arguments.contains("--nuxie-nux-ingest") {
-            return UINavigationController(rootViewController: NuxieNuxIngestHostViewController())
+            return UINavigationController(rootViewController: NuxiePrimerIngestHostViewController())
         }
         #endif
         let controller = UIViewController()
@@ -47,7 +47,7 @@ private struct ExperienceRuntimeHostView: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}
 }
 
-#if canImport(NuxieMachineHost)
+#if canImport(PrimerMachineHost)
 private enum MachineLinksSDK {
     @MainActor
     static func setUp() {

@@ -32,8 +32,8 @@ def verify(manifest_path: Path, platform: str, configuration: str, architecture:
     modules = {item["module"]: root / item["path"] for item in product["swiftModules"]
                if item["architecture"] == architecture}
     expected_modules = {"Nuxie", "NuxieRuntime"}
-    if any(dep.get("module") == "NuxMachineC" for dep in active_native):
-        expected_modules.add("NuxieMachine")
+    if any(dep.get("module") == "PrimerMachineC" for dep in active_native):
+        expected_modules.add("PrimerMachine")
     if set(modules) != expected_modules or not all(path.is_file() for path in modules.values()):
         raise ValueError(
             f"The prepared SDK must include Swift modules {sorted(expected_modules)} for {architecture}; got {sorted(modules)}"
@@ -66,8 +66,8 @@ def verify(manifest_path: Path, platform: str, configuration: str, architecture:
         runtime_modules = stage / "runtime-modules"
         runtime_modules.mkdir()
         (runtime_modules / "NuxieRuntime.swiftmodule").symlink_to(modules["NuxieRuntime"])
-        if "NuxieMachine" in modules:
-            (runtime_modules / "NuxieMachine.swiftmodule").symlink_to(modules["NuxieMachine"])
+        if "PrimerMachine" in modules:
+            (runtime_modules / "PrimerMachine.swiftmodule").symlink_to(modules["PrimerMachine"])
         checked(common + ["-F", str(framework.parent), "-I", str(runtime_modules), str(consumer)])
         checked(common + ["-I", str(modules["Nuxie"].parent), str(consumer)])
     print(f"SDK consumer imports passed: {platform}/{configuration}/{architecture}, framework and static modules")
