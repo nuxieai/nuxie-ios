@@ -1,6 +1,6 @@
 {
   "note": "A published Experience whose start component shows one made picture from .nuxie/media/<sha256>.png. plan.bin and views.bin were built by `nux build` from Fixtures/made-picture at nuxieDevCommit (plan format 25, views format 2, matching the staged machine library at nuxie-dev f59e5874d23 and runtime aa397fb69f3). The picture bytes are placed under nux/assets/sha256/<sha256> and manifest.json lists that server publication key, matching apps/nuxie-experience-authority/src/repo/nux.rs. The identity fields are what a server adds when it publishes the build.",
-  "nuxieDevCommit": "f59e5874d235c101507db8311341391c72123121",
+  "nuxieDevCommit": "181be415bcbccc68f241b26d23b55f9048066ac2",
   "source": "this suite's Fixtures/made-picture",
   "command": "nux build Tests/NuxieMachineTests/Fixtures/made-picture <output> --experience made-picture, with nux built from the parent at nuxieDevCommit, then the asset moved from sha256/<h> to nux/assets/sha256/<h> and its manifest key set to match",
   "identity": {
@@ -13,21 +13,21 @@
   },
   "files": {
     "manifest.json": {
-      "sha256": "ab3196ee24357e407e33e463e3338258b0f826d327b28c1dc1a17e6b8445b1fe",
+      "sha256": "e5de757a07aaea53fb19eddec12313556c70ba959485801bf0801a94cddeddc3",
       "sizeBytes": 607
     },
     "plan.bin": {
-      "sha256": "4236cd9bf52e6a6eb9e49b6467f27f22897b94ebff2645d5078e21a302dfd414",
+      "sha256": "a4dc2aa4759beed3d3692dd9e8e5311c0f48235dccabb4ca372ea8ffe8a93d13",
       "sizeBytes": 2064
     },
     "views.bin": {
-      "sha256": "effa1e79b43c5ffd1fb72c2a7415d8d3e049b7f1305da42d36b8e5c6245b3e72",
-      "sizeBytes": 506
+      "sha256": "b2c302558cfb674441b0876de32c7358d0e0cec281695f7e8bf90e8e15358bc8",
+      "sizeBytes": 141
     },
     "nux/assets/sha256/bbd19cd88f82bd05a2d5b1f9f0e414f0ae0099eed91b335e25446cadffbb0a1f": {
       "sha256": "bbd19cd88f82bd05a2d5b1f9f0e414f0ae0099eed91b335e25446cadffbb0a1f",
       "sizeBytes": 197
     }
   },
-  "nuxieRuntimeCommit": "aa397fb69f35a0cd12736774419c0f4a63268e3b"
+  "nuxieRuntimeCommit": "5277c4ae27f667460fd33548ead17e9dcf61bf2c"
 }

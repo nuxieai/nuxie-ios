@@ -43,7 +43,7 @@ final class PrimerStoreTests: XCTestCase {
 
     /// The version the store's record runs.
     private static let version = try! JSONDecoder().decode(PrimerPublication.self, from: Data("""
-        {"schema": "nuxie.pr-publication.v1", "experienceId": "exp_paywall", "experienceVersionId": "ver_paywall_3",
+        {"schema": "nuxie.nux-publication.v1", "experienceId": "exp_paywall", "experienceVersionId": "ver_paywall_3",
          "versionNumber": 3, "environment": "test", "appPlatformId": "app_ios", "buildId": "build_3",
          "plan": {"key": "plan.bin", "sha256": "\(String(repeating: "a", count: 64))", "sizeBytes": 1},
          "views": {"key": "views.bin", "sha256": "\(String(repeating: "b", count: 64))", "sizeBytes": 1},

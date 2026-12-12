@@ -125,7 +125,7 @@ final class PrimerFilesTests: XCTestCase {
         let picture = Data("a picture".utf8)
         try put(picture, at: "pictures/a.png")
         let publication = try JSONDecoder().decode(PrimerPublication.self, from: Data("""
-            {"schema": "nuxie.pr-publication.v1", "experienceId": "exp_1", "experienceVersionId": "ver_1",
+            {"schema": "nuxie.nux-publication.v1", "experienceId": "exp_1", "experienceVersionId": "ver_1",
              "versionNumber": 1, "environment": "test", "appPlatformId": "app_1", "buildId": "build_1",
              "plan": {"key": "plan.bin", "sha256": "\(String(repeating: "a", count: 64))", "sizeBytes": 1},
              "views": {"key": "views.bin", "sha256": "\(String(repeating: "b", count: 64))", "sizeBytes": 1},

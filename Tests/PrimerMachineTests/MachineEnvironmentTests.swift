@@ -14,9 +14,9 @@ final class MachineEnvironmentTests: XCTestCase {
     /// Oracle: the header's `PrimerMachineEnvironment`, whose
     /// `platform_controls` a host that places no fields leaves false.
     func test_environment_sends_platform_controls_false() {
-        let carried = PrimerMachineEnvironment(dark: false, textSize: 17).carried
+        let carried = PrimerMachine.PrimerMachineEnvironment(dark: false, textSize: 17).carried
         XCTAssertEqual(carried.platform_controls, false)
-        XCTAssertEqual(carried.struct_size, UInt32(MemoryLayout<PrimerMachineEnvironment>.size))
+        XCTAssertEqual(carried.struct_size, UInt32(MemoryLayout<PrimerMachineC.PrimerMachineEnvironment>.size))
     }
 
     /// The presenter places the platform's own field over each `input`
@@ -40,15 +40,15 @@ final class MachineEnvironmentTests: XCTestCase {
     /// `reduce_motion`, true when the person has asked the device to reduce
     /// motion.
     func test_environment_carries_reduce_motion() {
-        var environment = PrimerMachineEnvironment(dark: false, textSize: 17)
+        var environment = PrimerMachine.PrimerMachineEnvironment(dark: false, textSize: 17)
         XCTAssertFalse(environment.reduceMotion)
         XCTAssertEqual(environment.carried.reduce_motion, false)
         environment.reduceMotion = true
         let carried = environment.carried
         XCTAssertEqual(carried.reduce_motion, true)
-        XCTAssertEqual(carried.struct_size, UInt32(MemoryLayout<PrimerMachineEnvironment>.size))
-        XCTAssertEqual(MemoryLayout<PrimerMachineEnvironment>.offset(of: \PrimerMachineEnvironment.reduce_motion),
-                       MemoryLayout<PrimerMachineEnvironment>.offset(of: \PrimerMachineEnvironment.style_weights)!
+        XCTAssertEqual(carried.struct_size, UInt32(MemoryLayout<PrimerMachineC.PrimerMachineEnvironment>.size))
+        XCTAssertEqual(MemoryLayout<PrimerMachineC.PrimerMachineEnvironment>.offset(of: \PrimerMachineC.PrimerMachineEnvironment.reduce_motion),
+                       MemoryLayout<PrimerMachineC.PrimerMachineEnvironment>.offset(of: \PrimerMachineC.PrimerMachineEnvironment.style_weights)!
                            + 11 * MemoryLayout<Double>.size,
                        "reduce_motion is not the field after the eleven weights")
     }

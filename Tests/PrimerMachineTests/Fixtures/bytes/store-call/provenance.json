@@ -1,6 +1,6 @@
 {
   "note": "Three nuxie/store products a client reads as it starts on `onboarding_completed`. Built by `nux build` from the source folder at nuxieDevCommit: plan.bin, views.bin, each drawn file under sha256/, and manifest.json, which names them. The identity fields are what a server adds when it publishes the build; the tests read the manifest with them as a profile's publication, the folder as the asset base.",
-  "nuxieDevCommit": "f59e5874d235c101507db8311341391c72123121",
+  "nuxieDevCommit": "181be415bcbccc68f241b26d23b55f9048066ac2",
   "source": "this suite's Fixtures/store-call",
   "command": "nux build <source> <output>, with nux built from the parent at nuxieDevCommit",
   "identity": {
@@ -13,17 +13,17 @@
   },
   "files": {
     "manifest.json": {
-      "sha256": "77cdde9b9eb3a7783a493c5a22d7e63643bcfb9c297362df408ab9ae4de76cc0",
-      "sizeBytes": 289
+      "sha256": "a6f20bcd35758f7f7d901f2ad80bc1fb0cb4a4ee3160cdaf555b8fa823fbc5c1",
+      "sizeBytes": 288
     },
     "plan.bin": {
-      "sha256": "99353efe13e56e58ba18d6f1a8b211aeb04ba89e3c0019c053093e1f42992313",
+      "sha256": "4d53dbaa6ac5a4648677343113b4edc620039d194b12bc65b05c36ec805a12e1",
       "sizeBytes": 3798
     },
     "views.bin": {
-      "sha256": "0c4bed204a7bc835c1be304bdd48c01814684cdd0e8e470b5b41efdfab176dbb",
-      "sizeBytes": 330
+      "sha256": "c22d516d87e788b9e5a985801db1b60833fbce2a693587f8acc35d4e99aec53a",
+      "sizeBytes": 61
     }
   },
-  "nuxieRuntimeCommit": "aa397fb69f35a0cd12736774419c0f4a63268e3b"
+  "nuxieRuntimeCommit": "5277c4ae27f667460fd33548ead17e9dcf61bf2c"
 }

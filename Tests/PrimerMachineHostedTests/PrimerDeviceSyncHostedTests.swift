@@ -315,7 +315,7 @@ final class PrimerDeviceSyncHostedTests: XCTestCase {
             let reqs = await api.syncRequests
             return reqs.contains { req in
                 req.items.contains { item in
-                    if case .pr(.word, let exp, let plan, _) = item.payload {
+                    if case .nux(.word, let exp, let plan, _) = item.payload {
                         return exp == nil && plan == nil
                     }
                     return false
@@ -331,7 +331,7 @@ final class PrimerDeviceSyncHostedTests: XCTestCase {
             let reqs = await api.syncRequests
             return reqs.contains { req in
                 req.items.contains { item in
-                    if case .pr(.start, let exp, let plan, _) = item.payload {
+                    if case .nux(.start, let exp, let plan, _) = item.payload {
                         return exp == pub.experienceId && plan == pub.plan.sha256
                     }
                     return false
@@ -385,7 +385,7 @@ final class PrimerDeviceSyncHostedTests: XCTestCase {
             let reqs = await api.syncRequests
             return reqs.contains { req in
                 req.items.contains { item in
-                    if case .pr(.word, _, _, _) = item.payload { return true }
+                    if case .nux(.word, _, _, _) = item.payload { return true }
                     return false
                 }
             }
@@ -397,7 +397,7 @@ final class PrimerDeviceSyncHostedTests: XCTestCase {
             let reqs = await api.syncRequests
             return reqs.contains { req in
                 req.items.contains { item in
-                    if case .pr(.start, _, _, _) = item.payload { return true }
+                    if case .nux(.start, _, _, _) = item.payload { return true }
                     return false
                 }
             }
@@ -463,7 +463,7 @@ final class PrimerDeviceSyncHostedTests: XCTestCase {
             let reqs = await api.syncRequests
             return reqs.contains { req in
                 req.items.contains { item in
-                    if case .pr(.word, _, _, _) = item.payload { return true }
+                    if case .nux(.word, _, _, _) = item.payload { return true }
                     return false
                 }
             }
@@ -595,7 +595,7 @@ final class PrimerDeviceSyncHostedTests: XCTestCase {
             let reqs = await api.syncRequests
             return reqs.contains { req in
                 req.items.contains { item in
-                    if case .pr(.word, _, _, _) = item.payload { return true }
+                    if case .nux(.word, _, _, _) = item.payload { return true }
                     return false
                 }
             }
@@ -696,7 +696,7 @@ final class PrimerDeviceSyncHostedTests: XCTestCase {
             let reqs = await api.syncRequests
             return reqs.contains { req in
                 req.items.contains { item in
-                    if case .pr(.word, _, _, _) = item.payload { return true }
+                    if case .nux(.word, _, _, _) = item.payload { return true }
                     return false
                 }
             }
@@ -750,7 +750,7 @@ final class PrimerDeviceSyncHostedTests: XCTestCase {
             let reqs = await api.syncRequests
             return reqs.contains { req in
                 req.items.contains { item in
-                    if case .pr(.word, _, _, _) = item.payload { return true }
+                    if case .nux(.word, _, _, _) = item.payload { return true }
                     return false
                 }
             }
@@ -762,7 +762,7 @@ final class PrimerDeviceSyncHostedTests: XCTestCase {
             let reqs = await api.syncRequests
             return reqs.contains { req in
                 req.items.contains { item in
-                    if case .pr(.start, _, _, _) = item.payload { return true }
+                    if case .nux(.start, _, _, _) = item.payload { return true }
                     return false
                 }
             }
@@ -888,7 +888,7 @@ final class PrimerDeviceSyncHostedTests: XCTestCase {
             let reqs = await api.syncRequests
             return reqs.contains { req in
                 req.items.contains { item in
-                    if case .pr(.word, _, _, _) = item.payload { return true }
+                    if case .nux(.word, _, _, _) = item.payload { return true }
                     return false
                 }
             }
@@ -1069,7 +1069,7 @@ final class PrimerDeviceSyncHostedTests: XCTestCase {
         // under a new sync item number > maxPreRelaunchN!
         let unsaidPayloads = Set(unsaidBefore.map(\.bytes))
         for item in postRelaunchItems where item.n > maxPreRelaunchN {
-            if case .pr(_, _, _, let saidData) = item.payload {
+            if case .nux(_, _, _, let saidData) = item.payload {
                 XCTAssertFalse(
                     unsaidPayloads.contains(saidData),
                     "previously acknowledged report must not be re-enqueued under new n=\(item.n) after failed disk write"
@@ -1113,7 +1113,7 @@ final class PrimerDeviceSyncHostedTests: XCTestCase {
             let reqs = await api.syncRequests
             return reqs.contains { req in
                 req.items.contains { item in
-                    if case .pr(.word, _, _, _) = item.payload { return true }
+                    if case .nux(.word, _, _, _) = item.payload { return true }
                     return false
                 }
             }
@@ -1128,7 +1128,7 @@ final class PrimerDeviceSyncHostedTests: XCTestCase {
             let reqs = await api.syncRequests
             return reqs.contains { req in
                 req.items.contains { item in
-                    if case .pr(.start, _, _, _) = item.payload { return true }
+                    if case .nux(.start, _, _, _) = item.payload { return true }
                     return false
                 }
             }
@@ -1140,7 +1140,7 @@ final class PrimerDeviceSyncHostedTests: XCTestCase {
             let reqs = await api.syncRequests
             return reqs.contains { req in
                 req.items.contains { item in
-                    if case .pr(.ending, _, _, _) = item.payload { return true }
+                    if case .nux(.ending, _, _, _) = item.payload { return true }
                     return false
                 }
             }
