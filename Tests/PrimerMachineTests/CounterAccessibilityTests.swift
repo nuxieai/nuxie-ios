@@ -426,7 +426,7 @@ final class CounterAccessibilityTests: XCTestCase {
     static func scrollBelowAHeader() throws -> PrimerMachinePlanSource {
         func text(_ name: String) throws -> String {
             let url = try XCTUnwrap(Bundle(for: Counter.self).url(
-                forResource: name, withExtension: "nux", subdirectory: "views-scroll"),
+                forResource: name, withExtension: "pr", subdirectory: "views-scroll"),
                 "the test bundle carries views-scroll/\(name).pr")
             return try String(contentsOf: url, encoding: .utf8)
         }

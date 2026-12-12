@@ -1,5 +1,5 @@
 {
-  "note": "A cover with a bidirectional swipeable card (`swiperight`, `swipeleft`, `-nux-drag-timeline`) and a `for`-row list of swipeable cards, used by `SwipeCardUITests` to prove real finger swipes on a live iOS simulator.",
+  "note": "A cover with a bidirectional swipeable card (`swiperight`, `swipeleft`, `-primer-drag-timeline`) and a `for`-row list of swipeable cards, used by `SwipeCardUITests` to prove real finger swipes on a live iOS simulator.",
   "plan": {
     "root": "main",
     "app": "app",

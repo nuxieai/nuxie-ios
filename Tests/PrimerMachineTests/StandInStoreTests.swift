@@ -16,7 +16,7 @@ final class StandInStoreTests: XCTestCase {
     /// `main.pr` declares them, which is the order the reads ask.
     private static func stillwaterProductIDs() throws -> [String] {
         let url = try XCTUnwrap(Bundle(for: StandInStoreTests.self).url(
-            forResource: "main", withExtension: "nux", subdirectory: "stillwater"),
+            forResource: "main", withExtension: "pr", subdirectory: "stillwater"),
             "the test bundle carries stillwater/main.pr")
         let text = try String(contentsOf: url, encoding: .utf8)
         return text.components(separatedBy: "\n").compactMap { line -> String? in

@@ -755,7 +755,7 @@ enum PrimerMachineScrollSheetFixture {
 
     static func load(from bundle: Bundle) throws -> PrimerMachinePlanSource {
         func text(_ name: String) throws -> String {
-            guard let url = bundle.url(forResource: name, withExtension: "nux", subdirectory: folder)
+            guard let url = bundle.url(forResource: name, withExtension: "pr", subdirectory: folder)
             else { throw Missing(what: "\(name).pr is not in the app bundle") }
             return String(decoding: try Data(contentsOf: url), as: UTF8.self)
         }
