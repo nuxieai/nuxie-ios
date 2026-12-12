@@ -185,6 +185,95 @@ final class IslandFieldTests: XCTestCase {
         XCTAssertEqual(selection.1, 5, "\(selection)")
     }
 
+    /// UNIV-7536: `focus(at:selectWord: true)` selects the word under the tap
+    /// ("world", offsets 6..<11), while single-tap `focus(at:)` places a
+    /// collapsed caret at the nearer word edge.
+    @MainActor
+    func test_focus_selecting_word_selects_word_under_tap_while_single_tap_places_caret() throws {
+        let (field, _) = Self.field(text: "hello world again")
+        let window = Self.window(holding: field)
+        defer {
+            field.resignFirstResponder()
+            window.isHidden = true
+        }
+        field.frame = CGRect(x: 20, y: 200, width: 280, height: 44)
+        window.layoutIfNeeded()
+
+        let pointInWorld = CGPoint(x: 56.1, y: 22)
+        field.focus(at: pointInWorld, selectWord: false)
+        XCTAssertTrue(field.isFirstResponder)
+        let caret = try XCTUnwrap(Typing.selection(in: field))
+        XCTAssertEqual(caret.0, 6)
+        XCTAssertEqual(caret.1, 6)
+
+        field.resignFirstResponder()
+        field.focus(at: pointInWorld, selectWord: true)
+        XCTAssertTrue(field.isFirstResponder)
+        let selected = try XCTUnwrap(Typing.selection(in: field))
+        XCTAssertEqual(selected.0, 6)
+        XCTAssertEqual(selected.1, 11)
+    }
+
+    /// UNIV-7536 edge cases: empty field, whitespace, and password field
+    /// never select a word or expose password word boundaries.
+    @MainActor
+    func test_select_word_edge_cases_empty_whitespace_and_password_field() throws {
+        // 1. Empty field.
+        do {
+            let (field, _) = Self.field(text: "")
+            let window = Self.window(holding: field)
+            defer {
+                field.resignFirstResponder()
+                window.isHidden = true
+            }
+            field.frame = CGRect(x: 20, y: 200, width: 280, height: 44)
+            window.layoutIfNeeded()
+            field.focus(at: CGPoint(x: 10, y: 22), selectWord: true)
+            XCTAssertTrue(field.isFirstResponder)
+            XCTAssertNil(field.wordRange(at: CGPoint(x: 10, y: 22)))
+            let selection = try XCTUnwrap(Typing.selection(in: field))
+            XCTAssertEqual(selection.0, 0)
+            XCTAssertEqual(selection.1, 0)
+        }
+
+        // 2. Whitespace-only field and wide whitespace gap between words.
+        do {
+            let (spaces, _) = Self.field(text: "     ")
+            let window = Self.window(holding: spaces)
+            defer {
+                spaces.resignFirstResponder()
+                window.isHidden = true
+            }
+            spaces.frame = CGRect(x: 20, y: 200, width: 280, height: 44)
+            window.layoutIfNeeded()
+            spaces.focus(at: CGPoint(x: 10, y: 22), selectWord: true)
+            XCTAssertTrue(spaces.isFirstResponder)
+            XCTAssertNil(spaces.wordRange(at: CGPoint(x: 10, y: 22)))
+            let selection = try XCTUnwrap(Typing.selection(in: spaces))
+            XCTAssertEqual(selection.0, selection.1)
+        }
+
+        // 3. Password field: obscured, wordRange returns nil and double-tap
+        // does not select a word or leak text.
+        do {
+            let (password, _) = Self.field(kind: .password, text: "hunter2 secret")
+            let window = Self.window(holding: password)
+            defer {
+                password.resignFirstResponder()
+                window.isHidden = true
+            }
+            password.apply(look: Hand.look(obscured: true), placeholder: nil, kind: .password, face: nil)
+            password.frame = CGRect(x: 20, y: 200, width: 280, height: 44)
+            window.layoutIfNeeded()
+            password.focus(at: CGPoint(x: 20, y: 22), selectWord: true)
+            XCTAssertTrue(password.isFirstResponder)
+            XCTAssertTrue(password.isSecureTextEntry)
+            XCTAssertNil(password.wordRange(at: CGPoint(x: 20, y: 22)))
+            let selection = try XCTUnwrap(Typing.selection(in: password))
+            XCTAssertEqual(selection.0, selection.1)
+        }
+    }
+
     /// The screen reader's activation focuses an enabled field that is not
     /// focused, and says it did. A disabled field, and one on a Screen
     /// whose elements are hidden, answer false and stay unfocused. Oracle:

@@ -55,6 +55,29 @@ package final class PrimerTracks: @unchecked Sendable {
         }
     }
 
+    /// Capture a single host-originated Experience event (for example, a
+    /// non-fatal diagnostic such as `island.unplaced`) through the ordered
+    /// track service queue, deduped by its `eventId`.
+    package func capture(_ track: PrimerTrack, settled: (@Sendable (Bool) -> Void)? = nil) {
+        lock.lock()
+        defer { lock.unlock() }
+        let fresh = handed.insert(track.eventId).inserted
+        guard fresh || settled != nil else { return }
+        let before = last
+        let service = service
+        last = Task { [weak self] in
+            await before?.value
+            if fresh {
+                if await service.capture(track) {
+                    self?.markCaptured(track.eventId)
+                } else {
+                    self?.forget(track.eventId)
+                }
+            }
+            settled?(self?.allCaptured([track.eventId]) ?? false)
+        }
+    }
+
     /// Whether each of the tracks `listed` of the Experience `experience`
     /// has been captured in this launch.
     package func captured(_ listed: [PrimerMachineTrack], experience: String) -> Bool {

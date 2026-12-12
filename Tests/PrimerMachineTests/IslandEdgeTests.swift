@@ -1,6 +1,8 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import CoreGraphics
 import Foundation
+import Nuxie
+import UIKit
 import XCTest
 import PrimerMachine
 import PrimerMachineTestSupport
@@ -191,6 +193,100 @@ final class IslandEdgeTests: XCTestCase {
             XCTAssertEqual(name, .text(""))
             try await run.close()
         } catch {
+            try? await run.close()
+            throw error
+        }
+    }
+
+    /// UNIV-7301: An unplaceable island reported by `PrimerMachineScreenViewController`
+    /// flows through `onIslandUnplaced` into `PrimerTracks` -> `PrimerTrackService`
+    /// as a non-fatal `island.unplaced` event once per `(showing, island)`,
+    /// resets on a new showing, never carries field text, and ends/dismisses nothing.
+    @MainActor
+    func test_unplaced_island_emits_non_fatal_track_once_per_showing_and_dismisses_nothing() async throws {
+        final class RecordingTracks: PrimerTrackService, @unchecked Sendable {
+            private let lock = NSLock()
+            private var captured: [PrimerTrack] = []
+            var all: [PrimerTrack] { lock.withLock { captured } }
+            func capture(_ track: PrimerTrack) async -> Bool {
+                lock.withLock { captured.append(track) }
+                return true
+            }
+        }
+
+        let run = try FieldRun(folder: "one-input")
+        let loop = PrimerMachineScreenLoop(edge: run.edge, clock: { run.advance() })
+        var window: UIWindow?
+        do {
+            let first = try await run.begin(platformControls: true)
+            let presented = try await run.presented()
+            let read = try XCTUnwrap(first.islands[presented.shown]?.first)
+            let controller = PrimerMachineScreenViewController(presenting: presented, loop: loop)
+            let shownWindow = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+            window = shownWindow
+            shownWindow.rootViewController = controller
+            shownWindow.isHidden = false
+            controller.view.setNeedsLayout()
+            shownWindow.layoutIfNeeded()
+
+            let service = RecordingTracks()
+            let tracks = PrimerTracks(service: service, install: UUID())
+            controller.onIslandUnplaced = { event in
+                tracks.capture(PrimerTrack(
+                    name: "island.unplaced",
+                    properties: PrimerHost.unplacedIslandProperties(event),
+                    experienceId: "typing",
+                    eventId: UUID(),
+                    at: Date(),
+                    person: 42
+                ))
+            }
+
+            let secretText = "private-token-xyz"
+            let unplaceableFrame = Hand.frame(placeable: false)
+            let firstShowing = presented.shown
+            let secondShowing = PrimerMachineShown(journey: firstShowing.journey, instance: firstShowing.instance + 1)
+
+            // Repeated unplaceable frames for the same (showing, island) emit once.
+            for _ in 0..<3 {
+                controller.placeFields([
+                    Hand.read(read.island, of: firstShowing, frame: unplaceableFrame, look: read.look, text: secretText),
+                ], covered: [])
+            }
+            // A new showing for the same box emits again.
+            controller.placeFields([
+                Hand.read(read.island, of: secondShowing, frame: unplaceableFrame, look: read.look, text: secretText),
+            ], covered: [])
+            await tracks.drain()
+
+            XCTAssertEqual(service.all.count, 2)
+            XCTAssertEqual(service.all.map(\.name), ["island.unplaced", "island.unplaced"])
+            XCTAssertEqual(service.all.map(\.experienceId), ["typing", "typing"])
+            XCTAssertEqual(service.all.map(\.person), [42, 42])
+            XCTAssertNotEqual(service.all[0].eventId, service.all[1].eventId)
+
+            let expectedPath = PrimerMachineIslandsView.boxPath(read.island.box)
+            for (index, showing) in [firstShowing, secondShowing].enumerated() {
+                let raw = service.all[index].properties
+                XCTAssertFalse(raw.contains(secretText), "island.unplaced leaked field text: \(raw)")
+                let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any])
+                XCTAssertEqual(json["journey"] as? Int, Int(showing.journey))
+                XCTAssertEqual(json["instance"] as? Int, Int(showing.instance))
+                XCTAssertEqual(json["island"] as? String, expectedPath)
+            }
+
+            // Non-fatal: loop is still running, screen stays presented, edge has no fault.
+            XCTAssertFalse(loop.stopped)
+            XCTAssertTrue(shownWindow.rootViewController === controller)
+            let fault = await run.edge.fault
+            XCTAssertNil(fault)
+
+            loop.stop()
+            shownWindow.isHidden = true
+            try await run.close()
+        } catch {
+            loop.stop()
+            window?.isHidden = true
             try? await run.close()
             throw error
         }

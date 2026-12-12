@@ -182,6 +182,9 @@ package final class PrimerHost: PrimerExperienceRunner {
         /// For `deviceSync` copies, the offered server record `(id, generation)` to
         /// revalidate immediately before starting.
         let offeredCopyIdentity: (id: UInt64, generation: UInt32)?
+        /// Unplaceable islands already reported for this record's showing,
+        /// deduped once per `(shown, box)` and reset automatically on a new record.
+        var unplacedIslands: Set<PrimerMachineUnplacedIsland> = []
 
         init(experience: Listed, person: UInt64, phase: Phase,
              offeredCopyIdentity: (id: UInt64, generation: UInt32)? = nil) {
@@ -898,6 +901,10 @@ package final class PrimerHost: PrimerExperienceRunner {
         }
         let presenter = PrimerMachineSheetPresenter(host: host) { [weak self] _ in self?.settle() }
         presenter.onScreenClaim = { [weak self] _ in self?.settle() }
+        presenter.onIslandUnplaced = { [weak self, weak record] event in
+            guard let self, let record else { return }
+            self.islandUnplaced(event, in: record)
+        }
         presenter.blocked = true
         record.presenter = presenter
         record.device = device
@@ -940,6 +947,38 @@ package final class PrimerHost: PrimerExperienceRunner {
             self?.settle()
         }
         return true
+    }
+
+    /// Capture a non-fatal `island.unplaced` Experience event once per
+    /// `(showing, island)`, ending and dismissing nothing. Carries only
+    /// presentation and scene-object identifiers — never field text.
+    private func islandUnplaced(_ event: PrimerMachineUnplacedIsland, in record: PrimerRecord) {
+        guard !record.closing, let tracks else { return }
+        guard record.unplacedIslands.insert(event).inserted else { return }
+        let track = PrimerTrack(
+            name: "island.unplaced",
+            properties: Self.unplacedIslandProperties(event),
+            experienceId: record.id,
+            eventId: UUID(),
+            at: Date(),
+            person: record.person
+        )
+        tracks.capture(track)
+    }
+
+    /// JSON properties for `island.unplaced`: presentation and scene-object
+    /// path identifiers only, never field text.
+    package static func unplacedIslandProperties(_ event: PrimerMachineUnplacedIsland) -> String {
+        let object: [String: Any] = [
+            "instance": event.shown.instance,
+            "island": event.path,
+            "journey": event.shown.journey,
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
+              let json = String(data: data, encoding: .utf8) else {
+            return "{}"
+        }
+        return json
     }
 
     /// Give the screen to the first record, in the profile's order, that

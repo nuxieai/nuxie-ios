@@ -9,6 +9,69 @@ import UIKit.UIGestureRecognizerSubclass
 /// listens: the PrimerMachine log, as the presenter writes it.
 private let islandLogger = Logger(subsystem: "io.nuxie.sdk", category: "PrimerMachine")
 
+/// An island view placed by [`PrimerMachineIslandsView`] over an engine scene
+/// object. Focus-gated text fields set [`requiresFirstResponderForHitTest`] to
+/// `true` so drags over an unfocused field scroll the page; direct-interaction
+/// platform controls (`UIButton`, `UISwitch`, `UISlider`, menus) set it to
+/// `false` so touches reach them directly.
+@MainActor
+package protocol PrimerMachineIslandView: UIView {
+    /// Whether touches reach this island view only while it (or a descendant)
+    /// is first responder.
+    var requiresFirstResponderForHitTest: Bool { get }
+    /// Apply the box's content insets (padding and borders) inside the placed
+    /// bounds.
+    func applyContentInset(_ insets: UIEdgeInsets)
+    /// Take the presentation's focus policy as read by the latest frame.
+    func takeFocusPolicy(_ focus: PrimerMachineFieldFocus)
+}
+
+/// Structured non-fatal diagnostic emitted once per `(shown, box)` when the
+/// engine draws an island whose platform view cannot be placed. Carries only
+/// presentation and scene-object identifiers — never field text.
+package struct PrimerMachineUnplacedIsland: Equatable, Hashable, Sendable {
+    /// The presentation (`journey`, `instance`) owning the island.
+    package let shown: PrimerMachineShown
+    /// The unplaceable island's scene-object identity.
+    package let box: NuxieNativeSceneObject
+    /// Stable path identifier (`<artboardGlobalID>:<localID>/.../<leaf>`).
+    package let path: String
+
+    package init(shown: PrimerMachineShown, box: NuxieNativeSceneObject, path: String) {
+        self.shown = shown
+        self.box = box
+        self.path = path
+    }
+
+    /// The warning log line (`machine.island.unplaced <journey>.<instance> <path>`).
+    package var logLine: String {
+        "machine.island.unplaced \(shown.journey).\(shown.instance) \(path)"
+    }
+}
+
+/// Transparent wrapper sitting between the innermost [`PrimerMachineIslandHolder`]
+/// (or [`PrimerMachineIslandsView`]) and the island view itself. It carries the
+/// box's affine placement transform and position (`anchorPoint = .zero`), keeping
+/// the island view's own `transform == .identity` so UIKit selection rects and
+/// handles are never distorted under non-uniform scale or skew.
+@MainActor
+private final class PrimerMachineIslandTransformWrapper: UIView {
+    init() {
+        super.init(frame: .zero)
+        backgroundColor = .clear
+        isOpaque = false
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        return hit === self ? nil : hit
+    }
+}
+
 /// The Screen's islands, over its surface and the surface's size. It cuts
 /// every field at the surface's edge, since the engine lists no clip that
 /// holds the whole surface. Each field sits on its input's whole box, its
@@ -42,16 +105,57 @@ package final class PrimerMachineIslandsView: UIView, UIGestureRecognizerDelegat
         islandLogger.warning("\(line, privacy: .public)")
     }
 
-    /// One island's field and the holders it draws under, outermost first.
+    /// Told once per `(shown, box)` when an island cannot be placed, in
+    /// addition to [`report`]. Carries only presentation and scene-object
+    /// identifiers — never field text.
+    package var onUnplaced: ((PrimerMachineUnplacedIsland) -> Void)?
+
+    /// Standard double-tap window (seconds) and maximum touch separation
+    /// (points in the islands view) for completing a double-tap on a field
+    /// that was unfocused on the first tap.
+    package static let doubleTapInterval: TimeInterval = 0.35
+    package static let doubleTapMaxDistance: CGFloat = 45.0
+
+    /// Monotonic clock in seconds used to time double-tap follow-ups.
+    /// Overridable by tests for deterministic timing.
+    package var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+
+    /// One island's view, its transform wrapper, and the clip holders it draws
+    /// under, outermost first.
     private struct Placed {
         let field: UIView
+        let transformWrapper: UIView
         var holders: [PrimerMachineIslandHolder]
     }
 
-    /// Each island's field, by its box.
+    /// Deduplication key for unplaced islands: once per `(shown, box)`.
+    private struct UnplacedKey: Hashable {
+        let shown: PrimerMachineShown
+        let box: NuxieNativeSceneObject
+    }
+
+    /// A tap recognized on the surface and waiting for the frame carrying its
+    /// lift.
+    private struct HeldTap {
+        let pointer: Int32
+        let point: CGPoint
+        let timestamp: TimeInterval
+    }
+
+    /// The most recent tap that transitioned an unfocused field into focus,
+    /// used to recognize a rapid second tap on the same field as a word-select
+    /// double-tap. Carries only a weak reference, point, and timestamp — never
+    /// field text.
+    private struct FocusGrant {
+        weak var field: PrimerMachineIslandField?
+        let point: CGPoint
+        let timestamp: TimeInterval
+    }
+
+    /// Each island's placed views, by its box.
     private var placed: [NuxieNativeSceneObject: Placed] = [:]
-    /// The boxes already reported as unplaceable on this page.
-    private var reported: Set<NuxieNativeSceneObject> = []
+    /// The `(shown, box)` pairs already reported as unplaceable.
+    private var reported: Set<UnplacedKey> = []
     /// Whether the Screen these islands are on can be reached now, not
     /// covered: the Screen's own fact, read here
     /// ([`PrimerMachineScreenViewController.reachable`]). Its owner sets it
@@ -59,11 +163,16 @@ package final class PrimerMachineIslandsView: UIView, UIGestureRecognizerDelegat
     package var reach: () -> Bool = { true }
     /// The tap that focuses a field, on the surface, once it listens.
     private var tap: PrimerMachineFieldTap?
-    /// A tap recognized and not yet heard lifting: its touch's pointer and
-    /// its point in the islands view, nothing else. Whether it focuses, and
-    /// which field, is decided at the frame that carries its lift
-    /// ([`heard(_:taken:placed:forwarded:)`]).
-    private var held: (pointer: Int32, point: CGPoint)?
+    /// A single-tap recognizer on the islands view itself that completes a
+    /// double-tap when the second tap lands directly on a field that just
+    /// gained focus from the first tap.
+    private var followUpTap: UITapGestureRecognizer?
+    /// Taps recognized on the surface and not yet heard lifting, in order.
+    /// Whether each focuses or selects a word is decided at the frame that
+    /// carries its lift ([`heard(_:taken:placed:forwarded:)`]).
+    private var held: [HeldTap] = []
+    /// The most recent unfocused-to-focused tap grant.
+    private var lastFocusGrant: FocusGrant?
     /// The pointers a scroll took whose lift no frame has carried yet.
     private var taken: Set<Int32> = []
 
@@ -74,21 +183,34 @@ package final class PrimerMachineIslandsView: UIView, UIGestureRecognizerDelegat
         backgroundColor = .clear
         isOpaque = false
         clipsToBounds = true
+        let followUp = UITapGestureRecognizer(target: self, action: #selector(recognizedFollowUp(_:)))
+        followUp.cancelsTouchesInView = false
+        followUp.delaysTouchesEnded = false
+        followUp.delegate = self
+        addGestureRecognizer(followUp)
+        followUpTap = followUp
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
-    /// Only the focused field, or a view inside it, is hit, and only while
-    /// the Screen can be reached ([`reach`]). Any other touch goes past the
-    /// islands, to the surface.
+    /// Direct-interaction island views (`requiresFirstResponderForHitTest == false`)
+    /// are hit directly; focus-gated island views (text fields) are hit only
+    /// while first responder, and only while the Screen can be reached
+    /// ([`reach`]). Any other touch goes past the islands, to the surface.
     override package func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard reach() else { return nil }
         let hit = super.hitTest(point, with: event)
         var view = hit
         while let current = view, current !== self {
-            if current.isFirstResponder { return hit }
+            if let island = current as? any PrimerMachineIslandView {
+                if !island.requiresFirstResponderForHitTest || island.isFirstResponder {
+                    return hit
+                }
+            } else if current.isFirstResponder {
+                return hit
+            }
             view = current.superview
         }
         return nil
@@ -102,11 +224,12 @@ package final class PrimerMachineIslandsView: UIView, UIGestureRecognizerDelegat
     /// field, or while their Screen cannot be reached, covered ([`reach`]).
     package func focusTarget(at point: CGPoint) -> PrimerMachineIslandField? {
         guard reach(), bounds.contains(point) else { return nil }
-        // Each field's outermost view, its first holder or itself, is one
-        // of the islands view's own; the last of those is in front.
+        // Each field's outermost view, its first holder or its transform wrapper,
+        // is one of the islands view's own; the last of those is in front.
         for top in subviews.reversed() {
-            guard let entry = placed.values.first(where: { ($0.holders.first ?? $0.field) === top }),
+            guard let entry = placed.values.first(where: { ($0.holders.first ?? $0.transformWrapper) === top }),
                   let field = entry.field as? PrimerMachineIslandField, field.superview != nil, !field.isHidden,
+                  !entry.transformWrapper.isHidden,
                   field.alpha >= 0.01, field.isEnabled,
                   field.bounds.contains(convert(point, to: field)),
                   entry.holders.allSatisfy({ $0.point(inside: convert(point, to: $0), with: nil) })
@@ -135,11 +258,37 @@ package final class PrimerMachineIslandsView: UIView, UIGestureRecognizerDelegat
         self.tap = tap
     }
 
-    /// The tap takes a touch only where it can decide something: one that
-    /// meets a field, or any while one of these fields is focused.
+    /// The surface tap takes a touch only where it can decide something: one
+    /// that meets a field, or any while one of these fields is focused. The
+    /// follow-up tap takes a touch only while a freshly focused field is within
+    /// the double-tap window and proximity.
     package func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        guard gestureRecognizer === tap else { return true }
-        return takesTap(at: touch.location(in: self))
+        if gestureRecognizer === tap {
+            return takesTap(at: touch.location(in: self))
+        }
+        if gestureRecognizer === followUpTap {
+            return canCompleteDoubleTap(at: touch.location(in: self), timestamp: now())
+        }
+        return true
+    }
+
+    /// While [`followUpTap`] is active for the second tap of an unfocused
+    /// double-tap, require the field's own single-tap recognizer to wait for
+    /// it so UIKit does not collapse the word selection back to a caret.
+    package func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        guard gestureRecognizer === followUpTap,
+              let grant = lastFocusGrant,
+              let field = grant.field,
+              field.isFirstResponder,
+              now() - grant.timestamp <= Self.doubleTapInterval,
+              otherGestureRecognizer is UITapGestureRecognizer,
+              let otherView = otherGestureRecognizer.view,
+              otherView.isDescendant(of: field)
+        else { return false }
+        return true
     }
 
     /// Whether a tap at `point` may focus or blur: it meets a field
@@ -159,6 +308,27 @@ package final class PrimerMachineIslandsView: UIView, UIGestureRecognizerDelegat
         tapped(pointer: pointer, at: tap.location(in: self))
     }
 
+    @objc private func recognizedFollowUp(_ tap: UITapGestureRecognizer) {
+        guard tap.state == .ended else { return }
+        _ = focusedTap(at: tap.location(in: self))
+    }
+
+    /// A tap recognized directly on a focused field at `point` in the islands
+    /// view. If it falls within the double-tap interval and distance of a
+    /// recent unfocused-to-focused tap on the same field, selects the word at
+    /// `point` and returns `true`; otherwise returns `false`.
+    @discardableResult
+    package func focusedTap(at point: CGPoint) -> Bool {
+        let timestamp = now()
+        guard let field = lastFocusGrant?.field,
+              field.isFirstResponder,
+              focusTarget(at: point) === field,
+              consumeDoubleTapFollowUp(for: field, at: point, timestamp: timestamp)
+        else { return false }
+        field.selectWord(at: convert(point, to: field))
+        return true
+    }
+
     /// A tap was recognized at `point`, its touch the engine's `pointer`:
     /// held, with nothing decided yet. UIKit recognizes a tap as the finger
     /// lifts, before the engine has stepped the lift, and one quick flick
@@ -167,7 +337,34 @@ package final class PrimerMachineIslandsView: UIView, UIGestureRecognizerDelegat
     /// The action UIKit sends for the tap runs as it hears the lift, before
     /// the surface's next frame, so no frame has carried the lift yet.
     package func tapped(pointer: Int32, at point: CGPoint) {
-        held = (pointer, point)
+        held.removeAll { $0.pointer == pointer }
+        held.append(HeldTap(pointer: pointer, point: point, timestamp: now()))
+    }
+
+    private func canCompleteDoubleTap(at point: CGPoint, timestamp: TimeInterval) -> Bool {
+        guard let grant = lastFocusGrant,
+              let field = grant.field,
+              field.isFirstResponder,
+              focusTarget(at: point) === field
+        else { return false }
+        let elapsed = timestamp - grant.timestamp
+        guard elapsed >= 0, elapsed <= Self.doubleTapInterval else { return false }
+        return hypot(point.x - grant.point.x, point.y - grant.point.y) <= Self.doubleTapMaxDistance
+    }
+
+    private func consumeDoubleTapFollowUp(
+        for field: PrimerMachineIslandField,
+        at point: CGPoint,
+        timestamp: TimeInterval
+    ) -> Bool {
+        guard let grant = lastFocusGrant, grant.field === field else { return false }
+        let elapsed = timestamp - grant.timestamp
+        guard elapsed >= 0,
+              elapsed <= Self.doubleTapInterval,
+              hypot(point.x - grant.point.x, point.y - grant.point.y) <= Self.doubleTapMaxDistance
+        else { return false }
+        lastFocusGrant = nil
+        return true
     }
 
     /// A frame carried `pointers` to the engine, and a scroll took
@@ -227,12 +424,24 @@ package final class PrimerMachineIslandsView: UIView, UIGestureRecognizerDelegat
             if tap?.pointer == pointer { tap?.takenByScroll() }
         }
         for event in pointers where event.kind == .up || event.kind == .exit {
-            if let hold = held, hold.pointer == event.pointerID {
-                held = nil
+            if let index = held.firstIndex(where: { $0.pointer == event.pointerID }) {
+                let hold = held.remove(at: index)
                 if placed, forwarded, event.kind == .up, !taken.contains(event.pointerID) {
                     if let field = focusTarget(at: hold.point) {
-                        field.focus(at: convert(hold.point, to: field))
+                        let wasFocused = field.isFirstResponder
+                        let localPoint = convert(hold.point, to: field)
+                        if consumeDoubleTapFollowUp(for: field, at: hold.point, timestamp: hold.timestamp) {
+                            field.focus(at: localPoint, selectWord: true)
+                        } else {
+                            field.focus(at: localPoint, selectWord: false)
+                            if !wasFocused, field.isFirstResponder {
+                                lastFocusGrant = FocusGrant(field: field, point: hold.point, timestamp: hold.timestamp)
+                            } else {
+                                lastFocusGrant = nil
+                            }
+                        }
                     } else {
+                        lastFocusGrant = nil
                         focusedField?.resignFirstResponder()
                     }
                 }
@@ -253,8 +462,10 @@ package final class PrimerMachineIslandsView: UIView, UIGestureRecognizerDelegat
                                     shown: PrimerMachineShown)]) {
         let boxes = Set(islands.map { $0.box })
         for (box, gone) in placed where !boxes.contains(box) {
+            if gone.field === lastFocusGrant?.field { lastFocusGrant = nil }
             if gone.field.isFirstResponder { gone.field.resignFirstResponder() }
             gone.field.removeFromSuperview()
+            gone.transformWrapper.removeFromSuperview()
             for holder in gone.holders.reversed() { holder.removeFromSuperview() }
             placed[box] = nil
         }
@@ -269,30 +480,45 @@ package final class PrimerMachineIslandsView: UIView, UIGestureRecognizerDelegat
         placed[box]?.holders ?? []
     }
 
-    /// Place one field over `box`, an island of `shown`, as `frame` says, or
-    /// hide it. A field shown for the first time joins the islands, hidden
-    /// or not. The field's bounds are the box's size, and its top left is
-    /// the box's, through the box's world transform and back through the
-    /// innermost clip's. A platform field keeps its text in the box's
-    /// content, inset by the box's padding and borders.
+    /// The transform wrapper carrying the affine placement transform for `box`.
+    /// For checks.
+    package func transformWrapper(for box: NuxieNativeSceneObject) -> UIView? {
+        placed[box]?.transformWrapper
+    }
+
+    /// Place one island view over `box`, an island of `shown`, as `frame` says,
+    /// or hide it. A view shown for the first time joins the islands inside its
+    /// dedicated transform wrapper, hidden or not. The wrapper carries the box's
+    /// size, position (`anchorPoint = .zero`), and affine transform relative to
+    /// the innermost clip holder, while the island view keeps `transform == .identity`
+    /// and `frame == CGRect(origin: .zero, size: box.size)`.
     private func place(_ field: UIView, for box: NuxieNativeSceneObject, of shown: PrimerMachineShown,
                        at frame: NuxieNativeIslandFrame) {
-        var entry = placed[box] ?? Placed(field: field, holders: [])
+        var entry = placed[box] ?? Placed(field: field, transformWrapper: PrimerMachineIslandTransformWrapper(),
+                                          holders: [])
         defer { placed[box] = entry }
-        if field.superview == nil { addSubview(field) }
+        if entry.transformWrapper.superview == nil { addSubview(entry.transformWrapper) }
+        if field.superview !== entry.transformWrapper { entry.transformWrapper.addSubview(field) }
         // Drawn nowhere: hidden, and nothing else of the frame is read.
         guard frame.visible else {
             field.isHidden = true
+            entry.transformWrapper.isHidden = true
             return
         }
         guard frame.placeable else {
             field.isHidden = true
-            if reported.insert(box).inserted { report(Self.unplaced(box, of: shown)) }
+            entry.transformWrapper.isHidden = true
+            if reported.insert(UnplacedKey(shown: shown, box: box)).inserted {
+                let event = PrimerMachineUnplacedIsland(shown: shown, box: box, path: Self.boxPath(box))
+                report(event.logLine)
+                onUnplaced?(event)
+            }
             return
         }
         let world = frame.worldTransform
         guard world.a * world.d - world.b * world.c != 0 else {
             field.isHidden = true
+            entry.transformWrapper.isHidden = true
             return
         }
         let clips = frame.clips
@@ -307,32 +533,36 @@ package final class PrimerMachineIslandsView: UIView, UIGestureRecognizerDelegat
             parent = holder
             outer = clip.transform
         }
-        if field.superview !== parent { parent.addSubview(field) }
-        let box = frame.frame
+        if entry.transformWrapper.superview !== parent { parent.addSubview(entry.transformWrapper) }
+        if field.superview !== entry.transformWrapper { entry.transformWrapper.addSubview(field) }
+        let boxRect = frame.frame
         let content = frame.content
-        (field as? PrimerMachineIslandField)?.contentInset = UIEdgeInsets(
-            top: content.minY - box.minY, left: content.minX - box.minX,
-            bottom: box.maxY - content.maxY, right: box.maxX - content.maxX)
-        let placement = CGAffineTransform(translationX: box.minX, y: box.minY)
+        let insets = UIEdgeInsets(
+            top: content.minY - boxRect.minY, left: content.minX - boxRect.minX,
+            bottom: boxRect.maxY - content.maxY, right: boxRect.maxX - content.maxX)
+        (field as? any PrimerMachineIslandView)?.applyContentInset(insets)
+        let placement = CGAffineTransform(translationX: boxRect.minX, y: boxRect.minY)
             .concatenating(world).concatenating(outer.inverted())
-        field.layer.anchorPoint = .zero
-        field.bounds = CGRect(x: 0, y: 0, width: box.width, height: box.height)
-        field.layer.position = CGPoint(x: placement.tx, y: placement.ty)
-        field.transform = CGAffineTransform(a: placement.a, b: placement.b, c: placement.c, d: placement.d,
-                                            tx: 0, ty: 0)
+        let size = boxRect.size
+        entry.transformWrapper.layer.anchorPoint = .zero
+        entry.transformWrapper.bounds = CGRect(origin: .zero, size: size)
+        entry.transformWrapper.layer.position = CGPoint(x: placement.tx, y: placement.ty)
+        entry.transformWrapper.transform = CGAffineTransform(
+            a: placement.a, b: placement.b, c: placement.c, d: placement.d, tx: 0, ty: 0)
+        entry.transformWrapper.isHidden = false
+        if field.transform != .identity { field.transform = .identity }
+        field.frame = CGRect(origin: .zero, size: size)
         field.alpha = CGFloat(frame.opacity)
         field.isHidden = false
     }
 
-    /// The report for `box`, an island of `shown`: the presentation, then
-    /// the box's path, each nested artboard as `<artboardGlobalID>:<localID>`,
-    /// then the box's own local id (or `c<createdID>` for a command-created
-    /// box), joined by `/`.
-    private static func unplaced(_ box: NuxieNativeSceneObject, of shown: PrimerMachineShown) -> String {
+    /// The path identifier for `box`: each nested artboard as
+    /// `<artboardGlobalID>:<localID>`, then the box's own local id (or
+    /// `c<createdID>` for a command-created box), joined by `/`.
+    package static func boxPath(_ box: NuxieNativeSceneObject) -> String {
         let leaf = box.objectKind == NuxieNativeCommandObject.createdID ? "c\(box.createdID)" : "\(box.localID)"
-        let path = (box.path.map { "\($0.artboardGlobalID):\($0.localID)" } + [leaf])
+        return (box.path.map { "\($0.artboardGlobalID):\($0.localID)" } + [leaf])
             .joined(separator: "/")
-        return "machine.island.unplaced \(shown.journey).\(shown.instance) \(path)"
     }
 }
 

@@ -166,6 +166,9 @@ package final class PrimerMachineScreenViewController: UIViewController {
     package var onRefresh: (@MainActor () -> Void)?
     /// Told when the person taps the close on the recovery screen.
     package var onExit: (@MainActor () -> Void)?
+    /// Told once per `(shown, box)` when an island on this Screen cannot be
+    /// placed. Non-fatal; carries only presentation and scene-object identifiers.
+    package var onIslandUnplaced: (@MainActor (PrimerMachineUnplacedIsland) -> Void)?
 
     /// What shows over the surface.
     private enum Shell {
@@ -286,6 +289,9 @@ package final class PrimerMachineScreenViewController: UIViewController {
         self.islands = PrimerMachineIslandsView()
         self.delivery = loop.delivery
         super.init(nibName: nil, bundle: nil)
+        self.islands.onUnplaced = { [weak self] event in
+            self?.onIslandUnplaced?(event)
+        }
     }
 
     /// Take what the session shows of this presentation now: what a swipe
@@ -984,7 +990,7 @@ package final class PrimerMachineScreenViewController: UIViewController {
             field.follow(read.island)
             field.apply(look: read.look, placeholder: read.placeholder, kind: read.island.kind,
                         face: faces[read.look.fontAsset]?.font)
-            field.take(read.focus)
+            field.takeFocusPolicy(read.focus)
             field.write(read.text)
             islandFrames[box] = read.frame
             placed.append((box: box, field: field as UIView, frame: read.frame, shown: read.shown))
