@@ -26,7 +26,7 @@ final class PrimerMachineDrawnFieldTests: XCTestCase {
         var focusInputs: [NuxieNativeFocusInput] = []
         let drawn = PrimerMachineDrawnField(
             field: descriptor,
-            onTextEdit: { edits.append($0) },
+            onTextEdit: { edits.append($0); return true },
             onFocusInput: { focusInputs.append($0) }
         )
         drawn.apply(
@@ -76,7 +76,7 @@ final class PrimerMachineDrawnFieldTests: XCTestCase {
         var focusInputs: [NuxieNativeFocusInput] = []
         let drawn = PrimerMachineDrawnField(
             field: descriptor,
-            onTextEdit: { edits.append($0) },
+            onTextEdit: { edits.append($0); return true },
             onFocusInput: { focusInputs.append($0) }
         )
         drawn.apply(
@@ -119,7 +119,6 @@ final class PrimerMachineDrawnFieldTests: XCTestCase {
             .replace(descriptor.field, start: 0, end: 0, text: "ab"),
             .mark(descriptor.field, text: "cdef", selectionStart: 4, selectionEnd: 4),
             .commit(descriptor.field),
-            .replace(descriptor.field, start: 5, end: 6, text: ""),
             .mark(descriptor.field, text: "xy", selectionStart: 2, selectionEnd: 2),
             .cancel(descriptor.field),
         ])
@@ -135,7 +134,7 @@ final class PrimerMachineDrawnFieldTests: XCTestCase {
         var edits: [NuxieNativeTextEdit] = []
         let drawn = PrimerMachineDrawnField(
             field: descriptor,
-            onTextEdit: { edits.append($0) },
+            onTextEdit: { edits.append($0); return true },
             onFocusInput: { _ in }
         )
         drawn.apply(look: Hand.look(maxCharacters: 4), placeholder: nil, kind: .text, frame: Hand.frame())
@@ -167,7 +166,7 @@ final class PrimerMachineDrawnFieldTests: XCTestCase {
         )
         let drawn = PrimerMachineDrawnField(
             field: descriptor,
-            onTextEdit: { _ in },
+            onTextEdit: { _ in true },
             onFocusInput: { _ in }
         )
         drawn.apply(look: Hand.look(obscured: true), placeholder: "Password", kind: .password, frame: Hand.frame())
@@ -202,7 +201,7 @@ final class PrimerMachineDrawnFieldTests: XCTestCase {
         var edits: [NuxieNativeTextEdit] = []
         let drawn = PrimerMachineDrawnField(
             field: descriptor,
-            onTextEdit: { edits.append($0) },
+            onTextEdit: { edits.append($0); return true },
             onFocusInput: { _ in }
         )
         let delegate = SpyTextInputDelegate()
@@ -269,7 +268,7 @@ final class PrimerMachineDrawnFieldTests: XCTestCase {
         let drawn = PrimerMachineDrawnField(
             field: descriptor,
             geometryProvider: provider,
-            onTextEdit: { _ in },
+            onTextEdit: { _ in true },
             onFocusInput: { _ in }
         )
         let frame = Hand.frame(world: CGAffineTransform(translationX: 20, y: 120))
@@ -438,6 +437,238 @@ final class PrimerMachineDrawnFieldTests: XCTestCase {
         let restored = try XCTUnwrap(controller.drawnField(for: box))
         XCTAssertTrue(restored.isFirstResponder, "removing in-page cover row must pay owed focus back to drawn field")
         restored.resignFirstResponder()
+    }
+
+    // MARK: - Codex Review Regressions (P1-1 through P1-4, P2-3, P2-4, P2-5, P2-6)
+
+    @MainActor
+    func test_insertText_and_replace_during_middle_composition_emit_only_replace_without_cancel() throws {
+        let descriptor = PrimerMachineDrawnFieldDescriptor(
+            box: Hand.box(400), field: Hand.box(401), placeholder: nil, kind: .text
+        )
+        var edits: [NuxieNativeTextEdit] = []
+        let drawn = PrimerMachineDrawnField(
+            field: descriptor,
+            onTextEdit: { edits.append($0); return true },
+            onFocusInput: { _ in }
+        )
+        drawn.apply(look: Hand.look(), placeholder: nil, kind: .text, frame: Hand.frame())
+        drawn.insertText("Hello World")
+        // Place caret between "Hello" and " World" (offset 5), compose "ni", commit via insertText("X").
+        let pos5 = try XCTUnwrap(drawn.position(from: drawn.beginningOfDocument, offset: 5))
+        drawn.selectedTextRange = drawn.textRange(from: pos5, to: pos5)
+        drawn.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0))
+        XCTAssertEqual(drawn.bufferText, "Helloni World")
+        edits.removeAll()
+
+        drawn.insertText("X")
+        XCTAssertEqual(drawn.bufferText, "HelloX World")
+        XCTAssertNil(drawn.markedRangeValue)
+        XCTAssertEqual(edits, [.replace(descriptor.field, start: 5, end: 7, text: "X")])
+
+        // Compose again in the middle and replace via UITextInput.replace(_:withText:).
+        drawn.setMarkedText("zz", selectedRange: NSRange(location: 2, length: 0))
+        XCTAssertEqual(drawn.bufferText, "HelloXzz World")
+        edits.removeAll()
+        let markRange = try XCTUnwrap(drawn.markedTextRange)
+        drawn.replace(markRange, withText: "Y")
+        XCTAssertEqual(drawn.bufferText, "HelloXY World")
+        XCTAssertNil(drawn.markedRangeValue)
+        XCTAssertEqual(edits, [.replace(descriptor.field, start: 6, end: 8, text: "Y")])
+    }
+
+    @MainActor
+    func test_unmarkText_past_maxCharacters_in_middle_preserves_suffix_and_emits_only_commit() throws {
+        let descriptor = PrimerMachineDrawnFieldDescriptor(
+            box: Hand.box(410), field: Hand.box(411), placeholder: nil, kind: .text
+        )
+        var edits: [NuxieNativeTextEdit] = []
+        let drawn = PrimerMachineDrawnField(
+            field: descriptor,
+            onTextEdit: { edits.append($0); return true },
+            onFocusInput: { _ in }
+        )
+        drawn.apply(look: Hand.look(maxCharacters: 5), placeholder: nil, kind: .text, frame: Hand.frame())
+        drawn.insertText("ab")
+        let pos1 = try XCTUnwrap(drawn.position(from: drawn.beginningOfDocument, offset: 1))
+        drawn.selectedTextRange = drawn.textRange(from: pos1, to: pos1)
+        drawn.setMarkedText("123456", selectedRange: NSRange(location: 6, length: 0))
+        XCTAssertEqual(drawn.bufferText, "a123456b")
+        edits.removeAll()
+
+        drawn.unmarkText()
+        XCTAssertEqual(drawn.bufferText, "a123b")
+        XCTAssertEqual(drawn.selectionRange, NSRange(location: 4, length: 0))
+        XCTAssertNil(drawn.markedRangeValue)
+        XCTAssertEqual(edits, [.commit(descriptor.field)])
+    }
+
+    @MainActor
+    func test_clearing_marked_text_emits_empty_mark_not_cancel_and_deletes_selected_subrange() throws {
+        let descriptor = PrimerMachineDrawnFieldDescriptor(
+            box: Hand.box(420), field: Hand.box(421), placeholder: nil, kind: .text
+        )
+        var edits: [NuxieNativeTextEdit] = []
+        let drawn = PrimerMachineDrawnField(
+            field: descriptor,
+            onTextEdit: { edits.append($0); return true },
+            onFocusInput: { _ in }
+        )
+        drawn.apply(look: Hand.look(), placeholder: nil, kind: .text, frame: Hand.frame())
+        drawn.insertText("Hello World")
+        let pos6 = try XCTUnwrap(drawn.position(from: drawn.beginningOfDocument, offset: 6))
+        let pos11 = try XCTUnwrap(drawn.position(from: drawn.beginningOfDocument, offset: 11))
+        drawn.selectedTextRange = drawn.textRange(from: pos6, to: pos11)
+        drawn.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0))
+        XCTAssertEqual(drawn.bufferText, "Hello ni")
+        edits.removeAll()
+
+        // Clearing via setMarkedText("", ...) emits empty .mark, NOT .cancel.
+        drawn.setMarkedText("", selectedRange: NSRange(location: 0, length: 0))
+        XCTAssertEqual(drawn.bufferText, "Hello ")
+        XCTAssertNil(drawn.markedRangeValue)
+        XCTAssertEqual(edits, [.mark(descriptor.field, text: "", selectionStart: 0, selectionEnd: 0)])
+
+        // Deleting a non-empty subrange inside marked text deletes that subrange.
+        drawn.setMarkedText("abcd", selectedRange: NSRange(location: 1, length: 2))
+        XCTAssertEqual(drawn.bufferText, "Hello abcd")
+        edits.removeAll()
+        drawn.deleteBackward()
+        XCTAssertEqual(drawn.bufferText, "Hello ad")
+        XCTAssertEqual(drawn.markedRangeValue, NSRange(location: 6, length: 2))
+        XCTAssertEqual(edits, [.mark(descriptor.field, text: "ad", selectionStart: 1, selectionEnd: 1)])
+
+        // Backspacing the remaining marked chars down to empty emits empty .mark, NOT .cancel.
+        drawn.deleteBackward()
+        XCTAssertEqual(drawn.bufferText, "Hello d")
+        let pos7 = try XCTUnwrap(drawn.position(from: drawn.beginningOfDocument, offset: 7))
+        drawn.selectedTextRange = drawn.textRange(from: pos7, to: pos7)
+        edits.removeAll()
+        drawn.deleteBackward()
+        XCTAssertEqual(drawn.bufferText, "Hello ")
+        XCTAssertNil(drawn.markedRangeValue)
+        XCTAssertEqual(edits, [.mark(descriptor.field, text: "", selectionStart: 0, selectionEnd: 0)])
+    }
+
+    @MainActor
+    func test_overflow_safe_clamping_for_nsNotFound_and_extreme_offsets() throws {
+        let descriptor = PrimerMachineDrawnFieldDescriptor(
+            box: Hand.box(430), field: Hand.box(431), placeholder: nil, kind: .text
+        )
+        let drawn = PrimerMachineDrawnField(
+            field: descriptor,
+            onTextEdit: { _ in true },
+            onFocusInput: { _ in }
+        )
+        drawn.apply(look: Hand.look(), placeholder: nil, kind: .text, frame: Hand.frame())
+        drawn.insertText("abc")
+
+        // NSNotFound selectedRange in setMarkedText must clamp safely without overflow.
+        drawn.setMarkedText("de", selectedRange: NSRange(location: NSNotFound, length: 5))
+        XCTAssertEqual(drawn.bufferText, "abcde")
+        XCTAssertEqual(drawn.selectionRange, NSRange(location: 5, length: 0))
+
+        // Extreme offsets in position(from:offset:) and position(from:in:offset:) return nil without overflow.
+        XCTAssertNil(drawn.position(from: drawn.endOfDocument, offset: Int.max))
+        XCTAssertNil(drawn.position(from: drawn.beginningOfDocument, offset: Int.min))
+        XCTAssertNil(drawn.position(from: drawn.beginningOfDocument, in: .left, offset: Int.min))
+    }
+
+    @MainActor
+    func test_pendingEdits_never_leaks_when_rejected_or_when_loop_stops() throws {
+        let descriptor = PrimerMachineDrawnFieldDescriptor(
+            box: Hand.box(440), field: Hand.box(441), placeholder: nil, kind: .text
+        )
+        let rejected = PrimerMachineDrawnField(
+            field: descriptor,
+            onTextEdit: { _ in false },
+            onFocusInput: { _ in }
+        )
+        rejected.apply(look: Hand.look(), placeholder: nil, kind: .text, frame: Hand.frame())
+        rejected.insertText("abc")
+        XCTAssertEqual(rejected.pendingEdits, 0, "rejected edits must not increment pendingEdits")
+
+        // Loop stop settles pendingTextEditCounts back to 0 on mounted drawn fields.
+        let run = try FieldRun(folder: "one-input")
+        let loop = PrimerMachineScreenLoop(edge: run.edge, clock: { 8000 })
+        let shown = PrimerMachineShown(journey: 1, instance: 1)
+        let presented = PrimerMachinePresented(shown: shown, route: "main", presentation: .cover)
+        let controller = PrimerMachineScreenViewController(presenting: presented, loop: loop)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.isHidden = false
+        defer { window.isHidden = true }
+        controller.view.setNeedsLayout()
+        window.layoutIfNeeded()
+        loop.screens = [controller]
+
+        let read = PrimerMachineDrawnFieldRead(
+            shown: shown,
+            focus: .open,
+            field: descriptor,
+            frame: Hand.frame(),
+            look: Hand.look(),
+            state: NuxieNativeTextInputState(),
+            text: "",
+            placeholder: nil
+        )
+        controller.placeIslands([], drawnFields: [read], covered: [])
+        let drawn = try XCTUnwrap(controller.drawnField(for: descriptor.box))
+        drawn.insertText("hi")
+        XCTAssertEqual(drawn.pendingEdits, 1)
+        loop.stop()
+        XCTAssertEqual(drawn.pendingEdits, 0, "loop.stop() must settle pendingEdits on mounted drawn fields")
+
+        // Edits after loop.stop() are rejected and do not increment pendingEdits.
+        drawn.insertText("!")
+        XCTAssertEqual(drawn.pendingEdits, 0)
+    }
+
+    @MainActor
+    func test_non_uitextinput_mutations_notify_inputDelegate_and_obscured_toggle_preserves_state() throws {
+        let descriptor = PrimerMachineDrawnFieldDescriptor(
+            box: Hand.box(450), field: Hand.box(451), placeholder: nil, kind: .text
+        )
+        let drawn = PrimerMachineDrawnField(
+            field: descriptor,
+            onTextEdit: { _ in true },
+            onFocusInput: { _ in }
+        )
+        let delegate = SpyTextInputDelegate()
+        drawn.inputDelegate = delegate
+        drawn.apply(look: Hand.look(), placeholder: nil, kind: .text, frame: Hand.frame())
+        let window = IslandFieldTests.window(holding: drawn)
+        defer { window.isHidden = true }
+
+        drawn.insertText("hello world")
+        delegate.events.removeAll()
+
+        drawn.selectAll(nil)
+        XCTAssertEqual(delegate.events, ["selectionWillChange", "selectionDidChange"])
+
+        delegate.events.removeAll()
+        drawn.cut(nil)
+        XCTAssertEqual(delegate.events, ["textWillChange", "selectionWillChange", "selectionDidChange", "textDidChange"])
+        XCTAssertEqual(drawn.bufferText, "")
+
+        delegate.events.removeAll()
+        drawn.paste(nil)
+        XCTAssertEqual(delegate.events, ["textWillChange", "selectionWillChange", "selectionDidChange", "textDidChange"])
+        XCTAssertEqual(drawn.bufferText, "hello world")
+
+        drawn.setMarkedText("xy", selectedRange: NSRange(location: 2, length: 0))
+        delegate.events.removeAll()
+        drawn.cancelComposition()
+        XCTAssertEqual(delegate.events, ["textWillChange", "selectionWillChange", "selectionDidChange", "textDidChange"])
+        XCTAssertEqual(drawn.bufferText, "hello world")
+
+        // Toggling obscured on a focused field with unchanged kind flips isSecureTextEntry cleanly.
+        XCTAssertTrue(drawn.becomeFirstResponder())
+        XCTAssertFalse(drawn.isSecureTextEntry)
+        drawn.apply(look: Hand.look(obscured: true), placeholder: nil, kind: .text, frame: Hand.frame())
+        XCTAssertTrue(drawn.isSecureTextEntry)
+        XCTAssertNil(drawn.accessibilityValue)
+        drawn.resignFirstResponder()
     }
 }
 

@@ -109,7 +109,8 @@ package final class PrimerMachineDrawnField: UIView, UITextInput, UITextInteract
     package var onEditing: (@MainActor (Bool) -> Void)?
 
     /// Queues a targeted UTF-16 text edit for the page's next step.
-    private let onTextEdit: @MainActor (NuxieNativeTextEdit) -> Void
+    /// Returns `true` when the edit was accepted and queued for stepping.
+    private let onTextEdit: @MainActor (NuxieNativeTextEdit) -> Bool
     /// Queues a focus/key input (such as Return) for the page's next step.
     private let onFocusInput: @MainActor (NuxieNativeFocusInput) -> Void
     /// Live runtime geometry queries in world-space coordinates.
@@ -169,7 +170,7 @@ package final class PrimerMachineDrawnField: UIView, UITextInput, UITextInteract
     package init(
         field: PrimerMachineDrawnFieldDescriptor,
         geometryProvider: PrimerMachineDrawnFieldGeometryProvider? = nil,
-        onTextEdit: @escaping @MainActor (NuxieNativeTextEdit) -> Void,
+        onTextEdit: @escaping @MainActor (NuxieNativeTextEdit) -> Bool,
         onFocusInput: @escaping @MainActor (NuxieNativeFocusInput) -> Void
     ) {
         self.field = field
@@ -212,6 +213,7 @@ package final class PrimerMachineDrawnField: UIView, UITextInput, UITextInteract
         kind: PrimerMachineFieldKind,
         frame: NuxieNativeIslandFrame
     ) {
+        let obscuredChanged = isSecureTextEntry != look.obscured
         latestLook = look
         latestFrame = frame
         maxCharacters = look.maxCharacters
@@ -222,6 +224,8 @@ package final class PrimerMachineDrawnField: UIView, UITextInput, UITextInteract
         tintColor = PrimerMachineIslandField.color(look.color)
         if appliedKind != kind {
             applyKeyboard(for: kind)
+        } else if obscuredChanged, isFirstResponder {
+            reloadInputViews()
         }
         if isDisabled, isFirstResponder {
             resignFirstResponder()
@@ -321,9 +325,10 @@ package final class PrimerMachineDrawnField: UIView, UITextInput, UITextInteract
     package func focus(at point: CGPoint, selectWord: Bool = false) {
         guard becomeFirstResponder() else { return }
         if selectWord, let word = wordRange(at: point) {
-            selectedTextRange = word
-        } else if let position = closestPosition(to: point) {
-            selectedTextRange = textRange(from: position, to: position)
+            setSelectedTextRangeNotifyingDelegate(word)
+        } else if let position = closestPosition(to: point),
+                  let caret = textRange(from: position, to: position) {
+            setSelectedTextRangeNotifyingDelegate(caret)
         }
     }
 
@@ -331,11 +336,12 @@ package final class PrimerMachineDrawnField: UIView, UITextInput, UITextInteract
     package func selectWord(at point: CGPoint) -> Bool {
         guard isFirstResponder else { return false }
         if let word = wordRange(at: point) {
-            selectedTextRange = word
+            setSelectedTextRangeNotifyingDelegate(word)
             return true
         }
-        if let position = closestPosition(to: point) {
-            selectedTextRange = textRange(from: position, to: position)
+        if let position = closestPosition(to: point),
+           let caret = textRange(from: position, to: position) {
+            setSelectedTextRangeNotifyingDelegate(caret)
         }
         return false
     }
@@ -401,8 +407,7 @@ package final class PrimerMachineDrawnField: UIView, UITextInput, UITextInteract
         let targetRange: NSRange
         if let marked = markedRangeValue {
             markedRangeValue = nil
-            targetRange = marked
-            emitTextEdit(.cancel(field.field))
+            targetRange = clampedRange(marked)
         } else {
             targetRange = clampedRange(selectionRange)
         }
@@ -411,40 +416,52 @@ package final class PrimerMachineDrawnField: UIView, UITextInput, UITextInteract
 
     package func deleteBackward() {
         guard !isDisabled else { return }
-        if let marked = markedRangeValue, marked.length > 0 {
-            let ns = bufferText as NSString
-            let deleteAt = max(marked.location, min(selectionRange.location, marked.location + marked.length))
-            if deleteAt > marked.location {
-                let seqRange = ns.rangeOfComposedCharacterSequence(at: deleteAt - 1)
-                let clippedStart = max(marked.location, seqRange.location)
-                let clippedLength = max(0, deleteAt - clippedStart)
-                let updated = ns.replacingCharacters(
-                    in: NSRange(location: clippedStart, length: clippedLength),
-                    with: ""
-                )
-                let newMarkedLen = marked.length - clippedLength
-                if newMarkedLen == 0 {
-                    bufferText = updated
-                    markedRangeValue = nil
-                    selectionRange = NSRange(location: marked.location, length: 0)
-                    emitTextEdit(.cancel(field.field))
+        if let rawMarked = markedRangeValue {
+            let marked = clampedRange(rawMarked)
+            if marked.length > 0 {
+                let ns = bufferText as NSString
+                let sel = clampedRange(selectionRange)
+                let markedEnd = marked.location + marked.length
+                let deleteRange: NSRange?
+                if sel.length > 0, sel.location >= marked.location, sel.location + sel.length <= markedEnd {
+                    deleteRange = sel
                 } else {
-                    let markedSlice = (updated as NSString).substring(
-                        with: NSRange(location: marked.location, length: newMarkedLen)
-                    )
-                    let relCaret = clippedStart - marked.location
-                    bufferText = updated
-                    markedRangeValue = NSRange(location: marked.location, length: newMarkedLen)
-                    selectionRange = NSRange(location: clippedStart, length: 0)
-                    emitTextEdit(.mark(
-                        field.field,
-                        text: markedSlice,
-                        selectionStart: UInt32(relCaret),
-                        selectionEnd: UInt32(relCaret)
-                    ))
+                    let deleteAt = max(marked.location, min(sel.location, markedEnd))
+                    if deleteAt > marked.location {
+                        let seqRange = ns.rangeOfComposedCharacterSequence(at: deleteAt - 1)
+                        let clippedStart = max(marked.location, seqRange.location)
+                        let clippedLength = max(0, deleteAt - clippedStart)
+                        deleteRange = clippedLength > 0 ? NSRange(location: clippedStart, length: clippedLength) : nil
+                    } else {
+                        deleteRange = nil
+                    }
                 }
-                updateAccessibilityProperties()
-                return
+                if let deleteRange, deleteRange.length > 0 {
+                    let updated = ns.replacingCharacters(in: deleteRange, with: "")
+                    let newMarkedLen = marked.length - deleteRange.length
+                    if newMarkedLen == 0 {
+                        bufferText = updated
+                        markedRangeValue = nil
+                        selectionRange = NSRange(location: marked.location, length: 0)
+                        emitTextEdit(.mark(field.field, text: "", selectionStart: 0, selectionEnd: 0))
+                    } else {
+                        let markedSlice = (updated as NSString).substring(
+                            with: NSRange(location: marked.location, length: newMarkedLen)
+                        )
+                        let relCaret = deleteRange.location - marked.location
+                        bufferText = updated
+                        markedRangeValue = NSRange(location: marked.location, length: newMarkedLen)
+                        selectionRange = NSRange(location: deleteRange.location, length: 0)
+                        emitTextEdit(.mark(
+                            field.field,
+                            text: markedSlice,
+                            selectionStart: UInt32(relCaret),
+                            selectionEnd: UInt32(relCaret)
+                        ))
+                    }
+                    updateAccessibilityProperties()
+                    return
+                }
             }
         }
 
@@ -471,10 +488,7 @@ package final class PrimerMachineDrawnField: UIView, UITextInput, UITextInteract
     package func replace(_ range: UITextRange, withText text: String) {
         guard !isDisabled, let nsRange = nsRange(from: range) else { return }
         let singleLine = Self.stripLineBreaks(text)
-        if markedRangeValue != nil {
-            markedRangeValue = nil
-            emitTextEdit(.cancel(field.field))
-        }
+        markedRangeValue = nil
         applyReplacement(in: nsRange, with: singleLine)
     }
 
@@ -517,20 +531,17 @@ package final class PrimerMachineDrawnField: UIView, UITextInput, UITextInteract
         }
 
         let selStart = min(max(0, selectedRange.location), textLen)
-        let selEnd = min(max(selStart, selectedRange.location + max(0, selectedRange.length)), textLen)
+        let selLength = min(max(0, selectedRange.length), textLen - selStart)
+        let selEnd = selStart + selLength
         markedRangeValue = textLen > 0 ? NSRange(location: markedLocation, length: textLen) : nil
-        selectionRange = NSRange(location: markedLocation + selStart, length: selEnd - selStart)
+        selectionRange = NSRange(location: markedLocation + selStart, length: selLength)
 
-        if textLen > 0 {
-            emitTextEdit(.mark(
-                field.field,
-                text: text,
-                selectionStart: UInt32(selStart),
-                selectionEnd: UInt32(selEnd)
-            ))
-        } else {
-            emitTextEdit(.cancel(field.field))
-        }
+        emitTextEdit(.mark(
+            field.field,
+            text: text,
+            selectionStart: UInt32(selStart),
+            selectionEnd: UInt32(selEnd)
+        ))
         updateAccessibilityProperties()
     }
 
@@ -539,7 +550,7 @@ package final class PrimerMachineDrawnField: UIView, UITextInput, UITextInteract
         let clamped = clampedRange(marked)
         markedRangeValue = nil
         emitTextEdit(.commit(field.field))
-        cutCommittedComposition(clamped)
+        cutCommittedCompositionLocally(clamped)
         compositionBaseLength = (bufferText as NSString).length
         updateAccessibilityProperties()
     }
@@ -548,12 +559,14 @@ package final class PrimerMachineDrawnField: UIView, UITextInput, UITextInteract
     package func cancelComposition() {
         guard let marked = markedRangeValue else { return }
         let clamped = clampedRange(marked)
-        markedRangeValue = nil
-        let ns = bufferText as NSString
-        bufferText = ns.replacingCharacters(in: clamped, with: "")
-        selectionRange = NSRange(location: clamped.location, length: 0)
-        emitTextEdit(.cancel(field.field))
-        updateAccessibilityProperties()
+        withTextAndSelectionChangeNotification {
+            markedRangeValue = nil
+            let ns = bufferText as NSString
+            bufferText = ns.replacingCharacters(in: clamped, with: "")
+            selectionRange = NSRange(location: clamped.location, length: 0)
+            emitTextEdit(.cancel(field.field))
+            updateAccessibilityProperties()
+        }
     }
 
     private func applyReplacement(in range: NSRange, with rawText: String) {
@@ -591,7 +604,9 @@ package final class PrimerMachineDrawnField: UIView, UITextInput, UITextInteract
         updateAccessibilityProperties()
     }
 
-    private func cutCommittedComposition(_ committed: NSRange) {
+    /// Mirrors the engine's `Commit` max-character trim locally without
+    /// emitting a redundant `.replace`.
+    private func cutCommittedCompositionLocally(_ committed: NSRange) {
         let limit = Int(maxCharacters)
         let ns = bufferText as NSString
         let outside = ns.length - committed.length
@@ -604,12 +619,6 @@ package final class PrimerMachineDrawnField: UIView, UITextInput, UITextInteract
         let cutEnd = committed.location + committed.length
         bufferText = ns.replacingCharacters(in: NSRange(location: cutStart, length: cutEnd - cutStart), with: "")
         selectionRange = NSRange(location: cutStart, length: 0)
-        emitTextEdit(.replace(
-            field.field,
-            start: UInt32(cutStart),
-            end: UInt32(cutEnd),
-            text: ""
-        ))
     }
 
     // MARK: UITextInput Positions & Ranges
@@ -632,8 +641,8 @@ package final class PrimerMachineDrawnField: UIView, UITextInput, UITextInteract
 
     package func position(from position: UITextPosition, offset: Int) -> UITextPosition? {
         guard let base = (position as? PrimerMachineTextPosition)?.offset else { return nil }
-        let target = base + offset
-        guard target >= 0, target <= utf16Length else { return nil }
+        let (target, overflow) = base.addingReportingOverflow(offset)
+        guard !overflow, target >= 0, target <= utf16Length else { return nil }
         return PrimerMachineTextPosition(offset: target)
     }
 
@@ -646,7 +655,9 @@ package final class PrimerMachineDrawnField: UIView, UITextInput, UITextInteract
         case .right, .down:
             return self.position(from: position, offset: offset)
         case .left, .up:
-            return self.position(from: position, offset: -offset)
+            let (negated, overflow) = 0.subtractingReportingOverflow(offset)
+            guard !overflow else { return nil }
+            return self.position(from: position, offset: negated)
         @unknown default:
             return nil
         }
@@ -809,12 +820,16 @@ package final class PrimerMachineDrawnField: UIView, UITextInput, UITextInteract
         let range = clampedRange(selectionRange)
         guard range.length > 0 else { return }
         UIPasteboard.general.string = (bufferText as NSString).substring(with: range)
-        applyReplacement(in: range, with: "")
+        withTextAndSelectionChangeNotification {
+            applyReplacement(in: range, with: "")
+        }
     }
 
     override package func paste(_ sender: Any?) {
         guard !isDisabled, let pasted = UIPasteboard.general.string, !pasted.isEmpty else { return }
-        insertText(pasted)
+        withTextAndSelectionChangeNotification {
+            insertText(pasted)
+        }
     }
 
     override package func select(_ sender: Any?) {
@@ -823,7 +838,7 @@ package final class PrimerMachineDrawnField: UIView, UITextInput, UITextInteract
         if let word = tokenizer.rangeEnclosingPosition(pos, with: .word, inDirection: .storage(.forward))
             ?? tokenizer.rangeEnclosingPosition(pos, with: .word, inDirection: .storage(.backward)),
            !word.isEmpty {
-            selectedTextRange = word
+            setSelectedTextRangeNotifyingDelegate(word)
         } else {
             selectAll(sender)
         }
@@ -831,7 +846,9 @@ package final class PrimerMachineDrawnField: UIView, UITextInput, UITextInteract
 
     override package func selectAll(_ sender: Any?) {
         guard hasText else { return }
-        selectedTextRange = PrimerMachineTextRange(range: NSRange(location: 0, length: utf16Length))
+        setSelectedTextRangeNotifyingDelegate(
+            PrimerMachineTextRange(range: NSRange(location: 0, length: utf16Length))
+        )
     }
 
     // MARK: Accessibility (VoiceOver)
@@ -909,8 +926,8 @@ package final class PrimerMachineDrawnField: UIView, UITextInput, UITextInteract
     private func clampedRange(_ range: NSRange) -> NSRange {
         let total = utf16Length
         let start = min(max(0, range.location), total)
-        let end = min(max(start, range.location + max(0, range.length)), total)
-        return NSRange(location: start, length: end - start)
+        let length = min(max(0, range.length), total - start)
+        return NSRange(location: start, length: length)
     }
 
     private func nsRange(from range: UITextRange) -> NSRange? {
@@ -934,9 +951,25 @@ package final class PrimerMachineDrawnField: UIView, UITextInput, UITextInteract
         return t.inverted()
     }
 
+    private func setSelectedTextRangeNotifyingDelegate(_ range: UITextRange) {
+        guard let next = nsRange(from: range), next != selectionRange else { return }
+        inputDelegate?.selectionWillChange(self)
+        selectedTextRange = range
+        inputDelegate?.selectionDidChange(self)
+    }
+
+    private func withTextAndSelectionChangeNotification(_ body: () -> Void) {
+        inputDelegate?.textWillChange(self)
+        inputDelegate?.selectionWillChange(self)
+        body()
+        inputDelegate?.selectionDidChange(self)
+        inputDelegate?.textDidChange(self)
+    }
+
     private func emitTextEdit(_ edit: NuxieNativeTextEdit) {
-        pendingEdits += 1
-        onTextEdit(edit)
+        if onTextEdit(edit) {
+            pendingEdits += 1
+        }
     }
 
     private static func stripLineBreaks(_ text: String) -> String {

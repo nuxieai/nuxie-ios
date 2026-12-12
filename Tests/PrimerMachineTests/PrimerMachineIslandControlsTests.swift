@@ -409,6 +409,146 @@ final class PrimerMachineIslandControlsTests: XCTestCase {
         }
     }
 
+    // MARK: - Codex Review Regressions (P2-1, P2-2, P2-6)
+
+    @MainActor
+    func test_button_and_select_intrinsic_size_invariant_across_content_insets_and_reset_on_zero() throws {
+        let lane = PrimerMachineLane()
+        let delivery = PrimerMachineDelivery(lane: lane, clock: { 9000 })
+
+        let buttonIsland = PrimerMachineIsland(
+            box: Hand.box(501), field: Hand.box(501), placeholder: nil, kind: .text, controlKind: .button
+        )
+        let button = PrimerMachineIslandButton(island: buttonIsland, delivery: delivery) { _, _, _ in }
+        button.apply(state: PrimerMachineIslandState(controlKind: .button, label: "Continue"))
+        let defaultButtonInsets = try XCTUnwrap(button.configuration?.contentInsets)
+        let baseButtonSize = button.measureIntrinsicSize()
+
+        button.applyContentInset(UIEdgeInsets(top: 12, left: 28, bottom: 12, right: 28))
+        XCTAssertEqual(button.measureIntrinsicSize(), baseButtonSize,
+                       "button intrinsic size must stay invariant when CSS content insets change")
+        XCTAssertEqual(button.configuration?.contentInsets.leading, 28)
+
+        button.applyContentInset(.zero)
+        XCTAssertEqual(button.configuration?.contentInsets, defaultButtonInsets,
+                       "button content insets must reset to configuration defaults on .zero")
+        XCTAssertEqual(button.measureIntrinsicSize(), baseButtonSize)
+
+        let selectIsland = PrimerMachineIsland(
+            box: Hand.box(502), field: Hand.box(502), placeholder: nil, kind: .text, controlKind: .select
+        )
+        let select = PrimerMachineIslandSelect(island: selectIsland, delivery: delivery) { _, _, _ in }
+        select.apply(state: PrimerMachineIslandState(
+            controlKind: .select, label: "Plan", selectValue: "pro",
+            options: [PrimerMachineIslandOption(value: "pro", label: "Pro")]
+        ))
+        let defaultSelectInsets = try XCTUnwrap(select.configuration?.contentInsets)
+        let baseSelectSize = select.measureIntrinsicSize()
+
+        select.applyContentInset(UIEdgeInsets(top: 10, left: 24, bottom: 10, right: 24))
+        XCTAssertEqual(select.measureIntrinsicSize(), baseSelectSize,
+                       "select intrinsic size must stay invariant when CSS content insets change")
+        XCTAssertEqual(select.configuration?.contentInsets.leading, 24)
+
+        select.applyContentInset(.zero)
+        XCTAssertEqual(select.configuration?.contentInsets, defaultSelectInsets,
+                       "select content insets must reset to configuration defaults on .zero")
+        XCTAssertEqual(select.measureIntrinsicSize(), baseSelectSize)
+    }
+
+    @MainActor
+    func test_platform_control_interaction_blurs_focused_text_field_and_slider_disabling_mid_drag_clears_drag() throws {
+        let run = try FieldRun(folder: "one-input")
+        let loop = PrimerMachineScreenLoop(edge: run.edge, clock: { 9100 })
+        let shown = PrimerMachineShown(journey: 1, instance: 1)
+        let presented = PrimerMachinePresented(shown: shown, route: "main", presentation: .cover)
+        let controller = PrimerMachineScreenViewController(presenting: presented, loop: loop)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.isHidden = false
+        defer {
+            loop.stop()
+            window.isHidden = true
+        }
+        controller.view.setNeedsLayout()
+        window.layoutIfNeeded()
+
+        let inputBox = Hand.box(510)
+        let buttonBox = Hand.box(511)
+        let toggleBox = Hand.box(512)
+        let sliderBox = Hand.box(513)
+        let selectBox = Hand.box(514)
+
+        let reads: [PrimerMachineIslandRead] = [
+            Hand.read(Hand.island(510), of: shown, frame: Hand.frame(world: CGAffineTransform(translationX: 20, y: 40))),
+            PrimerMachineIslandRead(
+                shown: shown, focus: .open,
+                island: PrimerMachineIsland(box: buttonBox, field: buttonBox, placeholder: nil, kind: .text, controlKind: .button),
+                frame: Hand.frame(world: CGAffineTransform(translationX: 20, y: 100)),
+                state: PrimerMachineIslandState(controlKind: .button, label: "Go")
+            ),
+            PrimerMachineIslandRead(
+                shown: shown, focus: .open,
+                island: PrimerMachineIsland(box: toggleBox, field: toggleBox, placeholder: nil, kind: .text, controlKind: .toggle),
+                frame: Hand.frame(world: CGAffineTransform(translationX: 20, y: 160)),
+                state: PrimerMachineIslandState(controlKind: .toggle, checked: false, label: "Sync")
+            ),
+            PrimerMachineIslandRead(
+                shown: shown, focus: .open,
+                island: PrimerMachineIsland(box: sliderBox, field: sliderBox, placeholder: nil, kind: .text, controlKind: .slider),
+                frame: Hand.frame(world: CGAffineTransform(translationX: 20, y: 220)),
+                state: PrimerMachineIslandState(controlKind: .slider, sliderValue: 10, sliderMin: 0, sliderMax: 100, label: "Level")
+            ),
+            PrimerMachineIslandRead(
+                shown: shown, focus: .open,
+                island: PrimerMachineIsland(box: selectBox, field: selectBox, placeholder: nil, kind: .text, controlKind: .select),
+                frame: Hand.frame(world: CGAffineTransform(translationX: 20, y: 280)),
+                state: PrimerMachineIslandState(
+                    controlKind: .select, label: "Role", selectValue: "a",
+                    options: [
+                        PrimerMachineIslandOption(value: "a", label: "A"),
+                        PrimerMachineIslandOption(value: "b", label: "B"),
+                    ]
+                )
+            ),
+        ]
+        controller.placeIslands(reads, covered: [])
+
+        let field = try XCTUnwrap(controller.field(for: inputBox))
+        let button = try XCTUnwrap(controller.platformControl(for: buttonBox) as? PrimerMachineIslandButton)
+        let toggle = try XCTUnwrap(controller.platformControl(for: toggleBox) as? PrimerMachineIslandToggle)
+        let slider = try XCTUnwrap(controller.platformControl(for: sliderBox) as? PrimerMachineIslandSlider)
+        let select = try XCTUnwrap(controller.platformControl(for: selectBox) as? PrimerMachineIslandSelect)
+
+        // Interacting with each platform control blurs the focused text field.
+        try Typing.focus(field)
+        XCTAssertTrue(field.isFirstResponder)
+        button.triggerPress()
+        XCTAssertFalse(field.isFirstResponder, "pressing platform button must blur focused field")
+
+        try Typing.focus(field)
+        toggle.setOn(true, animated: false)
+        toggle.valueDidChange()
+        XCTAssertFalse(field.isFirstResponder, "toggling platform switch must blur focused field")
+
+        try Typing.focus(field)
+        slider.dragBegan()
+        XCTAssertFalse(field.isFirstResponder, "dragging platform slider must blur focused field")
+
+        // Disabling slider mid-drag clears active dragging so authoritative machine value applies.
+        XCTAssertTrue(slider.isActivelyDragging)
+        slider.apply(state: PrimerMachineIslandState(
+            controlKind: .slider, disabled: true, sliderValue: 80, sliderMin: 0, sliderMax: 100, label: "Level"
+        ))
+        XCTAssertFalse(slider.isActivelyDragging)
+        XCTAssertFalse(slider.isEnabled)
+        XCTAssertEqual(slider.value, 80, accuracy: 1e-3)
+
+        try Typing.focus(field)
+        select.selectOption(value: "b")
+        XCTAssertFalse(field.isFirstResponder, "selecting option in platform select must blur focused field")
+    }
+
     // MARK: Helpers
 
     private static func minimalPlan() -> PrimerMachinePlanSource {
