@@ -136,7 +136,7 @@ enum PrimerMachineGalleryFixture {
     static func load(from bundle: Bundle) throws -> PrimerMachinePlanSource {
         let files = try sources.map { path in
             let name = (path as NSString).deletingPathExtension
-            guard let url = bundle.url(forResource: name, withExtension: "nux", subdirectory: folder)
+            guard let url = bundle.url(forResource: name, withExtension: "pr", subdirectory: folder)
             else { throw Missing(what: "\(path) is not in the app bundle") }
             return PrimerMachineSourceFile(path: path, text: String(decoding: try Data(contentsOf: url), as: UTF8.self))
         }

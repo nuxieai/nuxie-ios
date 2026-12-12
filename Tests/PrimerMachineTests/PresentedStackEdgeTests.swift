@@ -879,7 +879,7 @@ private final class Stack {
     static func plan() throws -> PrimerMachinePlanSource {
         func text(_ name: String) throws -> String {
             let url = try XCTUnwrap(Bundle(for: Stack.self).url(
-                forResource: name, withExtension: "nux", subdirectory: "two-screens"),
+                forResource: name, withExtension: "pr", subdirectory: "two-screens"),
                 "the test bundle carries two-screens/\(name).pr")
             return try String(contentsOf: url, encoding: .utf8)
         }
@@ -894,7 +894,7 @@ private final class Stack {
     static func routerPlan() throws -> PrimerMachinePlanSource {
         func text(_ name: String) throws -> String {
             let url = try XCTUnwrap(Bundle(for: Stack.self).url(
-                forResource: name, withExtension: "nux", subdirectory: "router-sheet"),
+                forResource: name, withExtension: "pr", subdirectory: "router-sheet"),
                 "the test bundle carries router-sheet/\(name).pr")
             return try String(contentsOf: url, encoding: .utf8)
         }
@@ -909,7 +909,7 @@ private final class Stack {
     static func routerPushPlan() throws -> PrimerMachinePlanSource {
         func text(_ name: String) throws -> String {
             let url = try XCTUnwrap(Bundle(for: Stack.self).url(
-                forResource: name, withExtension: "nux", subdirectory: "router-push"),
+                forResource: name, withExtension: "pr", subdirectory: "router-push"),
                 "the test bundle carries router-push/\(name).pr")
             return try String(contentsOf: url, encoding: .utf8)
         }

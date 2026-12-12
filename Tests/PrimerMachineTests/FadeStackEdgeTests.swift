@@ -811,7 +811,7 @@ final class Fades {
     private static func files(_ folder: String) throws -> [(path: String, text: String)] {
         try ["main", "pages"].map { name in
             let url = try XCTUnwrap(Bundle(for: Fades.self).url(
-                forResource: name, withExtension: "nux", subdirectory: folder),
+                forResource: name, withExtension: "pr", subdirectory: folder),
                 "the test bundle carries \(folder)/\(name).pr")
             return ("\(name).pr", try String(contentsOf: url, encoding: .utf8))
         }

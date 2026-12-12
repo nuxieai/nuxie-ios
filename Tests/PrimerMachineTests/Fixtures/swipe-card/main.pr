@@ -49,7 +49,7 @@ component Home
       text `Accepted ${accepted}` id="accepted" color=#ffffff font-size=20
       text `Skipped ${skipped}` id="skipped" color=#ffffff font-size=20
       box id="indicator" width=260 height=20 background-color=#22c55e animation="drag_tint linear" animation-timeline="--swipe" animation-range="0 160"
-      box id="card" width=260 height=80 background-color=#2f7d63 swiperight=on_accept("root") swipeleft=on_skip("root") -nux-drag-timeline="--swipe x"
+      box id="card" width=260 height=80 background-color=#2f7d63 swiperight=on_accept("root") swipeleft=on_skip("root") -primer-drag-timeline="--swipe x"
         text "Offer Card" color=#ffffff font-size=20
       column id="list" width=260 gap=12
         for offer in offers key=offer.id

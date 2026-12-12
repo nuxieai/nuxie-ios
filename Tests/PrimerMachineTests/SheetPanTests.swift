@@ -268,7 +268,7 @@ final class SheetPanTests: XCTestCase {
     static func viewsScroll() throws -> PrimerMachinePlanSource {
         let files = try ["main", "paywall", "plan-card"].map { name in
             let url = try XCTUnwrap(Bundle(for: SheetPanTests.self).url(
-                forResource: name, withExtension: "nux", subdirectory: "views-scroll"),
+                forResource: name, withExtension: "pr", subdirectory: "views-scroll"),
                 "the test bundle carries views-scroll/\(name).pr")
             return PrimerMachineSourceFile(path: "\(name).pr", text: try String(contentsOf: url, encoding: .utf8))
         }

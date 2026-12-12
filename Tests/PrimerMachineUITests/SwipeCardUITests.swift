@@ -2,14 +2,14 @@ import UIKit
 import XCTest
 
 /// A Nux Experience with CSS `DragSource` swipe cards (`swiperight`,
-/// `swipeleft`, and `-nux-drag-timeline`) played in the runtime host app on a
+/// `swipeleft`, and `-primer-drag-timeline`) played in the runtime host app on a
 /// live iOS simulator with real finger gestures.
 ///
 /// The host launches with `--nuxie-machine-paywall --nuxie-machine-swipe-card`;
 /// "Finish onboarding" starts a record with `onboarding_completed`, which opens
 /// `Home` as a cover containing:
 /// - a root card `"Offer Card"` (`swiperight=on_accept("root")`,
-///   `swipeleft=on_skip("root")`, `-nux-drag-timeline="--swipe x"`) driving a
+///   `swipeleft=on_skip("root")`, `-primer-drag-timeline="--swipe x"`) driving a
 ///   green drag-timeline indicator bar;
 /// - two `for`-row cards `"Alpha"` and `"Beta"`, each supporting
 ///   `swiperight` and `swipeleft`;

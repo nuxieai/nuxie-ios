@@ -397,7 +397,7 @@ final class Counter {
     static func counterPlan() throws -> PrimerMachinePlanSource {
         func text(_ name: String) throws -> String {
             let url = try XCTUnwrap(Bundle(for: Counter.self).url(
-                forResource: name, withExtension: "nux", subdirectory: "views-slice-1"),
+                forResource: name, withExtension: "pr", subdirectory: "views-slice-1"),
                 "the test bundle carries views-slice-1/\(name).pr")
             return try String(contentsOf: url, encoding: .utf8)
         }

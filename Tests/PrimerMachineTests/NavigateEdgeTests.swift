@@ -347,7 +347,7 @@ final class NavigateEdgeTests: XCTestCase {
     static func linkedPlan() throws -> PrimerMachinePlanSource {
         func text(_ name: String) throws -> String {
             let url = try XCTUnwrap(Bundle(for: NavigateOwner.self).url(
-                forResource: name, withExtension: "nux", subdirectory: "router-navigate"),
+                forResource: name, withExtension: "pr", subdirectory: "router-navigate"),
                 "the test bundle carries router-navigate/\(name).pr")
             return try String(contentsOf: url, encoding: .utf8)
         }
