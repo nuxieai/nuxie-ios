@@ -406,11 +406,145 @@ package struct NuxieNativeSwipe: Equatable, Sendable {
     }
 }
 
+/// Targeted UTF-16 text-input edit kinds (`NUX_PLAYER_TEXT_EDIT_*`).
+package enum NuxieNativeTextEditKind: UInt32, Equatable, Sendable {
+    case focus = 1
+    case blur = 2
+    case select = 3
+    case replace = 4
+    case mark = 5
+    case commit = 6
+    case cancel = 7
+}
+
+/// One targeted UTF-16 text-input edit submitted in `NuxPlayerStep.text_edits`.
+package struct NuxieNativeTextEdit: Equatable, Sendable {
+    package let target: NuxieNativeSceneObject
+    package let kind: NuxieNativeTextEditKind
+    package let rangeStart: UInt32
+    package let rangeEnd: UInt32
+    package let selectionStart: UInt32
+    package let selectionEnd: UInt32
+    package let text: String
+
+    package init(
+        target: NuxieNativeSceneObject,
+        kind: NuxieNativeTextEditKind,
+        rangeStart: UInt32 = 0,
+        rangeEnd: UInt32 = 0,
+        selectionStart: UInt32 = 0,
+        selectionEnd: UInt32 = 0,
+        text: String = ""
+    ) {
+        self.target = target
+        self.kind = kind
+        self.rangeStart = rangeStart
+        self.rangeEnd = rangeEnd
+        self.selectionStart = selectionStart
+        self.selectionEnd = selectionEnd
+        self.text = text
+    }
+
+    package static func focus(_ target: NuxieNativeSceneObject) -> Self {
+        Self(target: target, kind: .focus)
+    }
+
+    package static func blur(_ target: NuxieNativeSceneObject) -> Self {
+        Self(target: target, kind: .blur)
+    }
+
+    package static func select(_ target: NuxieNativeSceneObject, start: UInt32, end: UInt32) -> Self {
+        Self(target: target, kind: .select, selectionStart: start, selectionEnd: end)
+    }
+
+    package static func replace(
+        _ target: NuxieNativeSceneObject,
+        start: UInt32,
+        end: UInt32,
+        text: String
+    ) -> Self {
+        Self(target: target, kind: .replace, rangeStart: start, rangeEnd: end, text: text)
+    }
+
+    package static func mark(
+        _ target: NuxieNativeSceneObject,
+        text: String,
+        selectionStart: UInt32,
+        selectionEnd: UInt32
+    ) -> Self {
+        Self(
+            target: target,
+            kind: .mark,
+            selectionStart: selectionStart,
+            selectionEnd: selectionEnd,
+            text: text
+        )
+    }
+
+    package static func commit(_ target: NuxieNativeSceneObject) -> Self {
+        Self(target: target, kind: .commit)
+    }
+
+    package static func cancel(_ target: NuxieNativeSceneObject) -> Self {
+        Self(target: target, kind: .cancel)
+    }
+}
+
+/// Step-named UTF-16 editing and composition state for one `TextInput` (`NuxTextInputState`).
+package struct NuxieNativeTextInputState: Equatable, Sendable {
+    package let renderRevision: UInt64
+    package let focused: Bool
+    package let obscured: Bool
+    package let utf16Length: UInt32
+    package let selectionStart: UInt32
+    package let selectionEnd: UInt32
+    package let markedRange: Range<UInt32>?
+
+    package init(
+        renderRevision: UInt64 = 0,
+        focused: Bool = false,
+        obscured: Bool = false,
+        utf16Length: UInt32 = 0,
+        selectionStart: UInt32 = 0,
+        selectionEnd: UInt32 = 0,
+        markedRange: Range<UInt32>? = nil
+    ) {
+        self.renderRevision = renderRevision
+        self.focused = focused
+        self.obscured = obscured
+        self.utf16Length = utf16Length
+        self.selectionStart = selectionStart
+        self.selectionEnd = selectionEnd
+        self.markedRange = markedRange
+    }
+}
+
+/// World-space rectangle for a `TextInput` caret or selection run (`NuxTextInputRect`).
+package struct NuxieNativeTextInputRect: Equatable, Sendable {
+    package let rect: CGRect
+    package let isRightToLeft: Bool
+    package let containsStart: Bool
+    package let containsEnd: Bool
+
+    package init(
+        rect: CGRect,
+        isRightToLeft: Bool = false,
+        containsStart: Bool = false,
+        containsEnd: Bool = false
+    ) {
+        self.rect = rect
+        self.isRightToLeft = isRightToLeft
+        self.containsStart = containsStart
+        self.containsEnd = containsEnd
+    }
+}
+
 /// Press kinds reported by `NuxPlayerPress.kind` (`NUX_PLAYER_PRESS_*`).
 package enum NuxieNativePressKind: UInt32, Equatable, Sendable {
     case tap = 0
     case change = 1
     case submit = 2
+    case slide = 4
 }
 
 /// An object reference from a command receipt or press report
@@ -438,19 +572,23 @@ package struct NuxieNativePress: Equatable, Sendable {
     package let text: String?
     package let path: [NuxieNativeSceneObject.PathSegment]
     package let rowKeys: [NuxieNativeSceneObject.RowKey]
+    /// Normalized slider position in `[0, 1]` for `.slide` presses (0 otherwise).
+    package let value: Float
 
     package init(
         kind: NuxieNativePressKind,
         object: NuxieNativeCommandObject,
         text: String? = nil,
         path: [NuxieNativeSceneObject.PathSegment] = [],
-        rowKeys: [NuxieNativeSceneObject.RowKey] = []
+        rowKeys: [NuxieNativeSceneObject.RowKey] = [],
+        value: Float = 0
     ) {
         self.kind = kind
         self.object = object
         self.text = text
         self.path = path
         self.rowKeys = rowKeys
+        self.value = value
     }
 }
 
@@ -1430,9 +1568,27 @@ package actor NuxieNativeRuntime {
         if recordsRowWrites { rowWriteLog += identities }
     }
 
+    private final class SyncStateRef: @unchecked Sendable {
+        private let lock = NSLock()
+        private var state: NuxieNativeRuntimeState?
+
+        init(_ state: NuxieNativeRuntimeState) {
+            self.state = state
+        }
+
+        func get() -> NuxieNativeRuntimeState? {
+            lock.withLock { state }
+        }
+
+        func clear() {
+            lock.withLock { state = nil }
+        }
+    }
+
     private let executor: NuxieRuntimePinnedThreadExecutor
     private let preparedFile: NuxieNativePreparedFile?
     private var state: NuxieNativeRuntimeState?
+    private let syncStateRef: SyncStateRef
 
     fileprivate init(
         executor: NuxieRuntimePinnedThreadExecutor,
@@ -1441,6 +1597,7 @@ package actor NuxieNativeRuntime {
     ) {
         self.executor = executor
         self.state = state
+        self.syncStateRef = SyncStateRef(state)
         self.preparedFile = preparedFile
     }
 
@@ -1651,6 +1808,7 @@ package actor NuxieNativeRuntime {
         inputs: [NuxieNativePlayerInput] = [],
         pointers: [NuxieNativePointerEvent] = [],
         focusInputs: [NuxieNativeFocusInput] = [],
+        textEdits: [NuxieNativeTextEdit] = [],
         elapsedSeconds: Float,
         correlationID: UInt64 = 0,
         textRunNames: [String] = []
@@ -1661,6 +1819,7 @@ package actor NuxieNativeRuntime {
                 inputs: inputs,
                 pointers: pointers,
                 focusInputs: focusInputs,
+                textEdits: textEdits,
                 elapsedSeconds: elapsedSeconds,
                 correlationID: correlationID,
                 textRunNames: textRunNames
@@ -1673,6 +1832,7 @@ package actor NuxieNativeRuntime {
         inputs: [NuxieNativePlayerInput] = [],
         pointers: [NuxieNativePointerEvent] = [],
         focusInputs: [NuxieNativeFocusInput] = [],
+        textEdits: [NuxieNativeTextEdit] = [],
         elapsedSeconds: Float,
         correlationID: UInt64 = 0,
         textRunNames: [String] = []
@@ -1680,10 +1840,93 @@ package actor NuxieNativeRuntime {
         let state = try requireState()
         return try await executor.call {
             let result = try state.step(inputs: inputs, pointers: pointers, focusInputs: focusInputs,
-                elapsedSeconds: elapsedSeconds, correlationID: correlationID, textRunNames: textRunNames)
+                textEdits: textEdits, elapsedSeconds: elapsedSeconds, correlationID: correlationID,
+                textRunNames: textRunNames)
             // Snapshot failure must not discard effects already committed by the step.
             let snapshot = try? state.viewModel?.snapshot()
             return (result, snapshot)
+        }
+    }
+
+    /// Set or clear a host-measured intrinsic natural size in points for a `LayoutBox`
+    /// island. Takes effect on the next `step`.
+    package func setIslandNaturalSize(_ object: NuxieNativeSceneObject, size: CGSize?) async throws {
+        let state = try requireState()
+        try await executor.call { try state.steppedPlayer.setIslandNaturalSize(object, size: size) }
+    }
+
+    /// Read step-named UTF-16 editing and composition state for `object` from the last step.
+    package func textInputState(for object: NuxieNativeSceneObject) async throws -> NuxieNativeTextInputState {
+        let state = try requireState()
+        return try await executor.call { try state.steppedPlayer.textInputState(for: object) }
+    }
+
+    /// Read the world-space caret rectangle at `utf16Offset` inside `object` from the last step.
+    package func textInputCaretRect(
+        for object: NuxieNativeSceneObject,
+        utf16Offset: UInt32
+    ) async throws -> NuxieNativeTextInputRect {
+        let state = try requireState()
+        return try await executor.call {
+            try state.steppedPlayer.textInputCaretRect(for: object, utf16Offset: utf16Offset)
+        }
+    }
+
+    /// Read world-space selection rectangles for UTF-16 range `[start, end)` inside `object`
+    /// from the last step.
+    package func textInputSelectionRects(
+        for object: NuxieNativeSceneObject,
+        start: UInt32,
+        end: UInt32
+    ) async throws -> [NuxieNativeTextInputRect] {
+        let state = try requireState()
+        return try await executor.call {
+            try state.steppedPlayer.textInputSelectionRects(for: object, start: start, end: end)
+        }
+    }
+
+    /// Hit-test a world-space point inside `object` from the last step to the closest UTF-16 offset.
+    package func textInputOffset(
+        for object: NuxieNativeSceneObject,
+        at point: CGPoint
+    ) async throws -> UInt32 {
+        let state = try requireState()
+        return try await executor.call {
+            try state.steppedPlayer.textInputOffset(for: object, at: point)
+        }
+    }
+
+    /// Synchronous variant of `textInputCaretRect` for UIKit `UITextInput` callbacks.
+    package nonisolated func textInputCaretRectSync(
+        for object: NuxieNativeSceneObject,
+        utf16Offset: UInt32
+    ) -> NuxieNativeTextInputRect? {
+        guard let state = syncStateRef.get() else { return nil }
+        return try? executor.callSync {
+            try state.steppedPlayer.textInputCaretRect(for: object, utf16Offset: utf16Offset)
+        }
+    }
+
+    /// Synchronous variant of `textInputSelectionRects` for UIKit `UITextInput` callbacks.
+    package nonisolated func textInputSelectionRectsSync(
+        for object: NuxieNativeSceneObject,
+        start: UInt32,
+        end: UInt32
+    ) -> [NuxieNativeTextInputRect]? {
+        guard let state = syncStateRef.get() else { return nil }
+        return try? executor.callSync {
+            try state.steppedPlayer.textInputSelectionRects(for: object, start: start, end: end)
+        }
+    }
+
+    /// Synchronous variant of `textInputOffset` for UIKit `UITextInput` callbacks.
+    package nonisolated func textInputOffsetSync(
+        for object: NuxieNativeSceneObject,
+        at point: CGPoint
+    ) -> UInt32? {
+        guard let state = syncStateRef.get() else { return nil }
+        return try? executor.callSync {
+            try state.steppedPlayer.textInputOffset(for: object, at: point)
         }
     }
 
@@ -2051,6 +2294,7 @@ package actor NuxieNativeRuntime {
 
     package func close() async throws {
         removedRowSnapshots.removeAll()
+        syncStateRef.clear()
         guard let state else { return }
         self.state = nil
         if preparedFile == nil {
@@ -2318,6 +2562,7 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
         inputs: [NuxieNativePlayerInput],
         pointers: [NuxieNativePointerEvent],
         focusInputs: [NuxieNativeFocusInput] = [],
+        textEdits: [NuxieNativeTextEdit] = [],
         elapsedSeconds: Float,
         correlationID: UInt64,
         textRunNames: [String] = []
@@ -2335,7 +2580,8 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
         var hostCommands: [NuxieNativeHostCommand] = []
         var viewModelChanges: [NuxieNativeViewModelChange] = []
         var textGeometry = NuxieNativeTextGeometryCapture.notRequested
-        let stepsAuxiliary = auxiliaryPlayersNeedInitialStep || !inputs.isEmpty || !pointers.isEmpty || !focusInputs.isEmpty
+        let stepsAuxiliary = auxiliaryPlayersNeedInitialStep || !inputs.isEmpty || !pointers.isEmpty
+            || !focusInputs.isEmpty || !textEdits.isEmpty
         let finalPlayerIndex = stepsAuxiliary ? players.count - 1 : 0
 
         for (index, player) in players.enumerated() {
@@ -2344,7 +2590,8 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
                !auxiliaryPlayersNeedInitialStep,
                inputs.isEmpty,
                pointers.isEmpty,
-               focusInputs.isEmpty {
+               focusInputs.isEmpty,
+               textEdits.isEmpty {
                 continue
             }
             let result = try player.step(
@@ -2360,6 +2607,7 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
                 ),
                 pointers: pointers,
                 focusInputs: index == focusPlayerIndex ? focusInputs : [],
+                textEdits: index == 0 ? textEdits : [],
                 elapsedSeconds: isAuxiliary ? 0 : elapsedSeconds,
                 correlationID: correlationID,
                 textRunNames: index == finalPlayerIndex ? textRunNames : []
@@ -3763,49 +4011,177 @@ private final class NuxieNativePlayerHandle: @unchecked Sendable {
         inputs: [NuxieNativePlayerInput],
         pointers: [NuxieNativePointerEvent],
         focusInputs: [NuxieNativeFocusInput] = [],
+        textEdits: [NuxieNativeTextEdit] = [],
         elapsedSeconds: Float,
         correlationID: UInt64,
         textRunNames: [String] = []
     ) throws -> NuxieNativePlayerStepResult {
         let stateMachine = try !focusInputs.isEmpty && info().kind == .stateMachine
         return try withNativeFocusInputs(stateMachine ? focusInputs : []) { focusBuffer in
-            try withNativeInputChanges(inputs) { nativeInputs in
-                let nativePointers = pointers.map {
-                    NuxPlayerPointerEvent(
-                        kind: $0.kind.rawValue,
-                        x: $0.x,
-                        y: $0.y,
-                        pointer_id: $0.pointerID,
-                        timestamp_seconds: $0.timestamp
-                    )
-                }
-                return try nativeInputs.withUnsafeBufferPointer { inputBuffer in
-                    try nativePointers.withUnsafeBufferPointer { pointerBuffer in
-                        var step = NuxPlayerStep()
-                        step.struct_size = UInt32(MemoryLayout<NuxPlayerStep>.size)
-                        step.inputs = inputBuffer.baseAddress
-                        step.input_count = inputBuffer.count
-                        step.pointers = pointerBuffer.baseAddress
-                        step.pointer_count = pointerBuffer.count
-                        step.focus_inputs = focusBuffer.baseAddress
-                        step.focus_input_count = focusBuffer.count
-                        step.elapsed_seconds = elapsedSeconds
-                        step.correlation_id = correlationID
-                        var result: OpaquePointer?
-                        let status = nux_player_step(try owned.require(), &step, &result)
-                        guard let result else {
-                            throw nativeFailure(status: status, operation: "step player")
+            try withNativeTextEdits(textEdits) { textEditBuffer in
+                try withNativeInputChanges(inputs) { nativeInputs in
+                    let nativePointers = pointers.map {
+                        NuxPlayerPointerEvent(
+                            kind: $0.kind.rawValue,
+                            x: $0.x,
+                            y: $0.y,
+                            pointer_id: $0.pointerID,
+                            timestamp_seconds: $0.timestamp
+                        )
+                    }
+                    return try nativeInputs.withUnsafeBufferPointer { inputBuffer in
+                        try nativePointers.withUnsafeBufferPointer { pointerBuffer in
+                            var step = NuxPlayerStep()
+                            step.struct_size = UInt32(MemoryLayout<NuxPlayerStep>.size)
+                            step.inputs = inputBuffer.baseAddress
+                            step.input_count = inputBuffer.count
+                            step.pointers = pointerBuffer.baseAddress
+                            step.pointer_count = pointerBuffer.count
+                            step.focus_inputs = focusBuffer.baseAddress
+                            step.focus_input_count = focusBuffer.count
+                            step.text_edits = textEditBuffer.baseAddress
+                            step.text_edit_count = textEditBuffer.count
+                            step.elapsed_seconds = elapsedSeconds
+                            step.correlation_id = correlationID
+                            var result: OpaquePointer?
+                            let status = nux_player_step(try owned.require(), &step, &result)
+                            guard let result else {
+                                throw nativeFailure(status: status, operation: "step player")
+                            }
+                            let ownedResult = NuxieNativePlayerStepResultHandle(result)
+                            let earlier = lastStep
+                            lastStep = ownedResult
+                            try? earlier?.close()
+                            return try ownedResult.copy(callStatus: status,
+                                player: try owned.require(), textRunNames: textRunNames)
                         }
-                        let ownedResult = NuxieNativePlayerStepResultHandle(result)
-                        let earlier = lastStep
-                        lastStep = ownedResult
-                        try? earlier?.close()
-                        return try ownedResult.copy(callStatus: status,
-                            player: try owned.require(), textRunNames: textRunNames)
                     }
                 }
             }
         }
+    }
+
+    func setIslandNaturalSize(_ object: NuxieNativeSceneObject, size: CGSize?) throws {
+        let player = try owned.require()
+        let storage = NuxieNativeBorrowedStorage()
+        defer { withExtendedLifetime(storage) {} }
+        var native = storage.sceneObject(object)
+        if let size {
+            let width = Float(size.width)
+            let height = Float(size.height)
+            guard width.isFinite, height.isFinite, width >= 0, height >= 0 else {
+                throw NuxieNativeRuntimeError.invalidNativeValue("island natural size must be finite and non-negative")
+            }
+            try requireOK(
+                nux_player_island_natural_size_set(player, &native, 1, width, height),
+                operation: "set island natural size"
+            )
+        } else {
+            try requireOK(
+                nux_player_island_natural_size_set(player, &native, 0, 0, 0),
+                operation: "clear island natural size"
+            )
+        }
+    }
+
+    func textInputState(for object: NuxieNativeSceneObject) throws -> NuxieNativeTextInputState {
+        let player = try owned.require()
+        let step = try requireLastStep()
+        let storage = NuxieNativeBorrowedStorage()
+        defer { withExtendedLifetime(storage) {} }
+        var native = storage.sceneObject(object)
+        var state = NuxTextInputState()
+        state.struct_size = UInt32(MemoryLayout<NuxTextInputState>.size)
+        try requireOK(
+            nux_player_text_input_state(player, step, &native, &state),
+            operation: "read text input state"
+        )
+        let markedRange: Range<UInt32>? = state.has_marked == 1
+            ? state.marked_start..<max(state.marked_start, state.marked_end)
+            : nil
+        return NuxieNativeTextInputState(
+            renderRevision: state.render_revision,
+            focused: state.focused == 1,
+            obscured: state.obscured == 1,
+            utf16Length: state.utf16_length,
+            selectionStart: state.selection_start,
+            selectionEnd: state.selection_end,
+            markedRange: markedRange
+        )
+    }
+
+    func textInputCaretRect(
+        for object: NuxieNativeSceneObject,
+        utf16Offset: UInt32
+    ) throws -> NuxieNativeTextInputRect {
+        let player = try owned.require()
+        let step = try requireLastStep()
+        let storage = NuxieNativeBorrowedStorage()
+        defer { withExtendedLifetime(storage) {} }
+        var native = storage.sceneObject(object)
+        var rect = NuxTextInputRect()
+        rect.struct_size = UInt32(MemoryLayout<NuxTextInputRect>.size)
+        try requireOK(
+            nux_player_text_input_caret_rect(player, step, &native, utf16Offset, &rect),
+            operation: "read text input caret rect"
+        )
+        return NuxieNativeTextInputRect(
+            rect: nuxieRect(minX: rect.min_x, minY: rect.min_y, maxX: rect.max_x, maxY: rect.max_y),
+            isRightToLeft: rect.writing_direction == 1,
+            containsStart: rect.contains_start == 1,
+            containsEnd: rect.contains_end == 1
+        )
+    }
+
+    func textInputSelectionRects(
+        for object: NuxieNativeSceneObject,
+        start: UInt32,
+        end: UInt32
+    ) throws -> [NuxieNativeTextInputRect] {
+        let player = try owned.require()
+        let step = try requireLastStep()
+        let storage = NuxieNativeBorrowedStorage()
+        defer { withExtendedLifetime(storage) {} }
+        var native = storage.sceneObject(object)
+        var total = 0
+        try requireOK(
+            nux_player_text_input_selection_rects(player, step, &native, start, end, nil, 0, &total),
+            operation: "count text input selection rects"
+        )
+        guard total > 0 else { return [] }
+        var blank = NuxTextInputRect()
+        blank.struct_size = UInt32(MemoryLayout<NuxTextInputRect>.size)
+        var rects = [NuxTextInputRect](repeating: blank, count: total)
+        var written = 0
+        let status = rects.withUnsafeMutableBufferPointer { buffer in
+            nux_player_text_input_selection_rects(
+                player, step, &native, start, end, buffer.baseAddress, buffer.count, &written
+            )
+        }
+        try requireOK(status, operation: "read text input selection rects")
+        let count = min(written, rects.count)
+        return rects[..<count].map { rect in
+            NuxieNativeTextInputRect(
+                rect: nuxieRect(minX: rect.min_x, minY: rect.min_y, maxX: rect.max_x, maxY: rect.max_y),
+                isRightToLeft: rect.writing_direction == 1,
+                containsStart: rect.contains_start == 1,
+                containsEnd: rect.contains_end == 1
+            )
+        }
+    }
+
+    func textInputOffset(for object: NuxieNativeSceneObject, at point: CGPoint) throws -> UInt32 {
+        let player = try owned.require()
+        let step = try requireLastStep()
+        let storage = NuxieNativeBorrowedStorage()
+        defer { withExtendedLifetime(storage) {} }
+        var native = storage.sceneObject(object)
+        var offset: UInt32 = 0
+        try requireOK(
+            nux_player_text_input_offset_at(player, step, &native, Float(point.x), Float(point.y), &offset),
+            operation: "hit test text input offset"
+        )
+        return offset
     }
 
     func focusState() throws -> NuxieNativeFocusState {
@@ -4176,6 +4552,8 @@ private final class NuxieNativePlayerStepResultHandle {
                 kind = .change
             case UInt32(NUX_PLAYER_PRESS_SUBMIT):
                 kind = .submit
+            case UInt32(NUX_PLAYER_PRESS_SLIDE):
+                kind = .slide
             default:
                 throw NuxieNativeRuntimeError.invalidNativeValue(
                     "unknown player press kind \(view.kind)"
@@ -4209,7 +4587,8 @@ private final class NuxieNativePlayerStepResultHandle {
                 object: NuxieNativeCommandObject(kind: view.object.kind, value: view.object.value),
                 text: text,
                 path: path,
-                rowKeys: rowKeys
+                rowKeys: rowKeys,
+                value: view.value
             )
         }
         // Whether nothing in the player needs another step, apart from
@@ -4901,6 +5280,39 @@ private func withNativeFocusInputs<T>(
             textBytes += count
             value.kind = NUX_PLAYER_FOCUS_KIND_TEXT.rawValue
             value.text = storage.stringView(text)
+        }
+        return value
+    }
+    return try native.withUnsafeBufferPointer(operation)
+}
+
+private func withNativeTextEdits<T>(
+    _ edits: [NuxieNativeTextEdit],
+    _ operation: (UnsafeBufferPointer<NuxPlayerTextEdit>) throws -> T
+) throws -> T {
+    guard edits.count <= Int(NUX_PLAYER_STEP_MAX_TEXT_EDITS) else {
+        throw NuxieNativeRuntimeError.invalidNativeValue("too many text edits")
+    }
+    let storage = NuxieNativeBorrowedStorage()
+    defer { withExtendedLifetime(storage) {} }
+    var textBytes = 0
+    let native = try edits.map { edit -> NuxPlayerTextEdit in
+        var value = NuxPlayerTextEdit()
+        value.struct_size = UInt32(MemoryLayout<NuxPlayerTextEdit>.size)
+        value.target = storage.sceneObject(edit.target)
+        value.kind = edit.kind.rawValue
+        value.range_start = edit.rangeStart
+        value.range_end = edit.rangeEnd
+        value.sel_start = edit.selectionStart
+        value.sel_end = edit.selectionEnd
+        if edit.kind == .replace || edit.kind == .mark {
+            let count = edit.text.utf8.count
+            guard count <= NuxieNativeFocusLimits.textBytesPerInput,
+                  textBytes <= NuxieNativeFocusLimits.textBytesPerStep - count else {
+                throw NuxieNativeRuntimeError.invalidNativeValue("text edit exceeds step limits")
+            }
+            textBytes += count
+            value.text = storage.stringView(edit.text)
         }
         return value
     }

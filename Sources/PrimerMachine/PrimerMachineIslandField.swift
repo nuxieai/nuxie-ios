@@ -33,9 +33,12 @@ package struct PrimerMachineFace: @unchecked Sendable {
 /// and reaches the Experience there ([`call`]). What the Experience holds
 /// comes back with each frame ([`write(_:)`]).
 @MainActor
-package final class PrimerMachineIslandField: UITextField, UITextFieldDelegate, PrimerMachineIslandView {
+package final class PrimerMachineIslandField: UITextField, UITextFieldDelegate, PrimerMachineEditableFieldView {
     /// The island the field stands over, as the last frame read it.
     package private(set) var island: PrimerMachineIsland
+    package var box: NuxieNativeSceneObject { island.box }
+    package var isEnabledForFocus: Bool { isEnabled }
+    package var isObscuredField: Bool { isSecureTextEntry }
 
     /// Told when the person begins editing in the field (true) and when
     /// the editing ends (false).
@@ -332,41 +335,98 @@ package final class PrimerMachineIslandField: UITextField, UITextFieldDelegate, 
                 blue: CGFloat(argb & 0xff) / 255, alpha: CGFloat(argb >> 24) / 255)
     }
 
+    /// Keyboard traits for an input `kind`, shared with [`PrimerMachineDrawnField`].
+    package struct KeyboardConfig {
+        package let keyboardType: UIKeyboardType
+        package let autocapitalizationType: UITextAutocapitalizationType
+        package let autocorrectionType: UITextAutocorrectionType
+        package let textContentType: UITextContentType?
+        package let returnKeyType: UIReturnKeyType
+        package let needsDoneBar: Bool
+    }
+
+    /// Keyboard traits for `kind`: Search for search, Done for the rest,
+    /// Done accessory bar for phone/number pads, no autocap/autocorrect for passwords.
+    package static func keyboardConfig(for kind: PrimerMachineFieldKind) -> KeyboardConfig {
+        switch kind {
+        case .text:
+            return KeyboardConfig(
+                keyboardType: .default,
+                autocapitalizationType: .sentences,
+                autocorrectionType: .default,
+                textContentType: nil,
+                returnKeyType: .done,
+                needsDoneBar: false
+            )
+        case .email:
+            return KeyboardConfig(
+                keyboardType: .emailAddress,
+                autocapitalizationType: .none,
+                autocorrectionType: .no,
+                textContentType: nil,
+                returnKeyType: .done,
+                needsDoneBar: false
+            )
+        case .password:
+            return KeyboardConfig(
+                keyboardType: .default,
+                autocapitalizationType: .none,
+                autocorrectionType: .no,
+                textContentType: .password,
+                returnKeyType: .done,
+                needsDoneBar: false
+            )
+        case .search:
+            return KeyboardConfig(
+                keyboardType: .webSearch,
+                autocapitalizationType: .sentences,
+                autocorrectionType: .default,
+                textContentType: nil,
+                returnKeyType: .search,
+                needsDoneBar: false
+            )
+        case .tel:
+            return KeyboardConfig(
+                keyboardType: .phonePad,
+                autocapitalizationType: .sentences,
+                autocorrectionType: .default,
+                textContentType: nil,
+                returnKeyType: .done,
+                needsDoneBar: true
+            )
+        case .url:
+            return KeyboardConfig(
+                keyboardType: .URL,
+                autocapitalizationType: .none,
+                autocorrectionType: .default,
+                textContentType: nil,
+                returnKeyType: .done,
+                needsDoneBar: false
+            )
+        case .number:
+            return KeyboardConfig(
+                keyboardType: .decimalPad,
+                autocapitalizationType: .sentences,
+                autocorrectionType: .default,
+                textContentType: nil,
+                returnKeyType: .done,
+                needsDoneBar: true
+            )
+        }
+    }
+
     /// The keyboard for `kind`, and its Return key: Search for a search,
     /// Done for the rest. A phone number and a number have no Return key,
     /// so they get a bar with Done above the keyboard. A password never
     /// capitalizes or corrects, on every iOS version, because this says so.
     private func keyboard(for kind: PrimerMachineFieldKind) {
-        keyboardType = .default
-        autocapitalizationType = .sentences
-        autocorrectionType = .default
-        textContentType = nil
-        returnKeyType = .done
-        inputAccessoryView = nil
-        switch kind {
-        case .text:
-            break
-        case .email:
-            keyboardType = .emailAddress
-            autocapitalizationType = .none
-            autocorrectionType = .no
-        case .password:
-            autocapitalizationType = .none
-            autocorrectionType = .no
-            textContentType = .password
-        case .search:
-            keyboardType = .webSearch
-            returnKeyType = .search
-        case .tel:
-            keyboardType = .phonePad
-            inputAccessoryView = doneBar()
-        case .url:
-            keyboardType = .URL
-            autocapitalizationType = .none
-        case .number:
-            keyboardType = .decimalPad
-            inputAccessoryView = doneBar()
-        }
+        let config = Self.keyboardConfig(for: kind)
+        keyboardType = config.keyboardType
+        autocapitalizationType = config.autocapitalizationType
+        autocorrectionType = config.autocorrectionType
+        textContentType = config.textContentType
+        returnKeyType = config.returnKeyType
+        inputAccessoryView = config.needsDoneBar ? doneBar() : nil
         if isFirstResponder { reloadInputViews() }
     }
 

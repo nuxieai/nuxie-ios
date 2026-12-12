@@ -6,7 +6,7 @@
 _Static_assert(NUX_CAPI_ABI_VERSION == 4, "unexpected portable ABI version");
 _Static_assert(sizeof(NuxStatus) == sizeof(uint32_t), "status must be fixed-width");
 _Static_assert(sizeof(struct NuxStringView) == 16, "unexpected string-view layout");
-_Static_assert(sizeof(struct NuxPlayerStep) == 72, "unexpected player-step layout");
+_Static_assert(sizeof(struct NuxPlayerStep) == 88, "unexpected player-step layout");
 _Static_assert(sizeof(struct NuxRendererOutcome) == 48, "unexpected renderer outcome layout");
 _Static_assert(sizeof(struct NuxMetalRenderOperation) == 72, "unexpected Metal operation layout");
 _Static_assert(offsetof(struct NuxMetalRenderOperation, drawable) == 8, "drawable prefix moved");
