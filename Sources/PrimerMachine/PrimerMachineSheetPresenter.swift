@@ -399,6 +399,10 @@ package final class PrimerMachineSheetPresenter: NSObject, UISheetPresentationCo
     /// each time either changes.
     package var onScreenClaim: (@MainActor (PrimerMachineScreenClaim) -> Void)?
 
+    /// Told once per `(shown, box)` when an island on any presented Screen
+    /// cannot be placed. Non-fatal; ends and dismisses nothing.
+    package var onIslandUnplaced: (@MainActor (PrimerMachineUnplacedIsland) -> Void)?
+
     /// What the presenter last told [`onScreenClaim`].
     private var claimed = PrimerMachineScreenClaim(wants: false, showing: false)
 
@@ -841,6 +845,7 @@ package final class PrimerMachineSheetPresenter: NSObject, UISheetPresentationCo
                                                           recoveryDelay: recoveryAffordanceDelay)
         controller.onRefresh = { [weak self] in self?.send(.refreshTapped) }
         controller.onExit = { [weak self] in self?.send(.exitTapped) }
+        controller.onIslandUnplaced = { [weak self] event in self?.onIslandUnplaced?(event) }
         controller.statusText = Self.describe(status)
         applyColorSchemeMode(to: controller)
         controller.onEnvironmentChange = { [weak self] in self?.environmentChanged() }

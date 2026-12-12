@@ -113,5 +113,69 @@ final class IslandAccessibilityTests: XCTestCase {
             throw error
         }
     }
+
+    /// Wave 3 prep (UNIV-7520 / UNIV-7170): `ExperienceSemanticAccessibilityContainer`
+    /// substitutes `nativeControls[node.id]` for any semantic role present in
+    /// `nativeControls` (button, switch, slider, textField), while omitting
+    /// textField nodes that lack a native control and projecting other roles
+    /// without native controls as synthetic semantic elements.
+    @MainActor
+    func test_accessibility_container_substitutes_native_controls_for_any_role() throws {
+        let hostView = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let container = ExperienceSemanticAccessibilityContainer(
+            view: hostView, focusedElement: { nil }, moveFocus: { _ in }, layoutChanged: {}, pageScrolled: { _ in }
+        )
+        container.setActive(true)
+
+        let nodes = [
+            NuxieNativeSemanticNode(
+                id: 1, parentID: nil, siblingIndex: 0, role: NuxieNativeSemanticRole.button.rawValue,
+                stateFlags: 0, traitFlags: 0, headingLevel: 0, actions: 1 << NuxieNativeSemanticAction.tap.rawValue,
+                bounds: CGRect(x: 20, y: 20, width: 120, height: 44), label: "Native Button", value: "", hint: "",
+                scrollRegion: nil
+            ),
+            NuxieNativeSemanticNode(
+                id: 2, parentID: nil, siblingIndex: 1, role: NuxieNativeSemanticRole.switchControl.rawValue,
+                stateFlags: 0, traitFlags: 0, headingLevel: 0, actions: 1 << NuxieNativeSemanticAction.tap.rawValue,
+                bounds: CGRect(x: 20, y: 80, width: 60, height: 32), label: "Notifications", value: "", hint: "",
+                scrollRegion: nil
+            ),
+            NuxieNativeSemanticNode(
+                id: 3, parentID: nil, siblingIndex: 2, role: NuxieNativeSemanticRole.textField.rawValue,
+                stateFlags: 0, traitFlags: 0, headingLevel: 0, actions: 0,
+                bounds: CGRect(x: 20, y: 130, width: 200, height: 44), label: "Unbacked Input", value: "", hint: "",
+                scrollRegion: nil
+            ),
+            NuxieNativeSemanticNode(
+                id: 4, parentID: nil, siblingIndex: 3, role: NuxieNativeSemanticRole.button.rawValue,
+                stateFlags: 0, traitFlags: 0, headingLevel: 0, actions: 1 << NuxieNativeSemanticAction.tap.rawValue,
+                bounds: CGRect(x: 20, y: 190, width: 120, height: 44), label: "Drawn Button", value: "", hint: "",
+                scrollRegion: nil
+            ),
+        ]
+        let capture = NuxieNativeSemanticCapture(
+            id: UUID(),
+            tree: try NuxieNativeSemanticTree(renderRevision: 1, treeVersion: 1, nodes: nodes),
+            fieldsByTextRun: [:],
+            scrollRegions: [],
+            islandNodes: [:]
+        )
+
+        let nativeButton = UIButton(frame: CGRect(x: 20, y: 20, width: 120, height: 44))
+        let nativeSwitch = UISwitch(frame: CGRect(x: 20, y: 80, width: 60, height: 32))
+        container.update(
+            capture: capture,
+            nativeControls: [1: nativeButton, 2: nativeSwitch],
+            project: { PrimerMachineScreenViewController.projection(for: $0, on: hostView.bounds) },
+            submit: { _, _, _ in false }
+        )
+
+        let elements = try XCTUnwrap(hostView.accessibilityElements)
+        XCTAssertEqual(elements.count, 3)
+        XCTAssertTrue((elements[0] as AnyObject) === nativeButton)
+        XCTAssertTrue((elements[1] as AnyObject) === nativeSwitch)
+        let drawn = try XCTUnwrap(elements[2] as? UIAccessibilityElement)
+        XCTAssertEqual(drawn.accessibilityLabel, "Drawn Button")
+    }
 }
 #endif

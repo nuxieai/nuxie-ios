@@ -255,8 +255,10 @@ final class CommandTreeIslandTests: XCTestCase {
             (box: boxA, field: fieldA, frame: placeable, shown: shown),
             (box: boxB, field: fieldB, frame: placeable, shown: shown),
         ])
-        XCTAssertTrue(fieldA.superview === view)
-        XCTAssertTrue(fieldB.superview === view)
+        XCTAssertTrue(fieldA.superview === view.transformWrapper(for: boxA))
+        XCTAssertTrue(view.transformWrapper(for: boxA)?.superview === view)
+        XCTAssertTrue(fieldB.superview === view.transformWrapper(for: boxB))
+        XCTAssertTrue(view.transformWrapper(for: boxB)?.superview === view)
         XCTAssertFalse(fieldA.isHidden)
         XCTAssertFalse(fieldB.isHidden)
     }

@@ -40,14 +40,18 @@ final class IslandPlacementTests: XCTestCase {
             let islands = Hand.islands()
             let (field, _) = IslandFieldTests.field()
             islands.place([(read.island.box, field, read.frame, shown)])
-            XCTAssertTrue(field.superview === islands, "a field under no clip is in a holder: \(String(describing: field.superview))")
+            let wrapper = try XCTUnwrap(islands.transformWrapper(for: read.island.box))
+            XCTAssertTrue(wrapper.superview === islands, "a wrapper under no clip is in a holder: \(String(describing: wrapper.superview))")
+            XCTAssertTrue(field.superview === wrapper, "a field is not inside its transform wrapper: \(String(describing: field.superview))")
             XCTAssertEqual(islands.holders(for: read.island.box).count, 0)
-            IslandEdgeTests.assertRect(field.bounds, CGRect(x: 0, y: 0, width: 280, height: 44))
-            Hand.assertPoint(field.layer.position, CGPoint(x: 20, y: 120))
+            IslandEdgeTests.assertRect(wrapper.bounds, CGRect(x: 0, y: 0, width: 280, height: 44))
+            Hand.assertPoint(wrapper.layer.position, CGPoint(x: 20, y: 120))
+            IslandEdgeTests.assertTransform(wrapper.transform, .identity)
+            XCTAssertEqual(wrapper.layer.anchorPoint, .zero)
+            IslandEdgeTests.assertRect(field.frame, CGRect(x: 0, y: 0, width: 280, height: 44))
             IslandEdgeTests.assertRect(field.editingRect(forBounds: field.bounds),
                                        CGRect(x: 12, y: 12, width: 256, height: 20))
             IslandEdgeTests.assertTransform(field.transform, .identity)
-            XCTAssertEqual(field.layer.anchorPoint, .zero)
             XCTAssertFalse(field.isHidden)
             XCTAssertEqual(field.alpha, 1)
             try await run.close()
@@ -81,17 +85,23 @@ final class IslandPlacementTests: XCTestCase {
             let holders = islands.holders(for: name.island.box)
             XCTAssertEqual(holders.count, 1)
             let holder = try XCTUnwrap(holders.first)
+            let nameWrapper = try XCTUnwrap(islands.transformWrapper(for: name.island.box))
             XCTAssertTrue(holder.superview === islands)
-            XCTAssertTrue(nameField.superview === holder)
+            XCTAssertTrue(nameWrapper.superview === holder)
+            XCTAssertTrue(nameField.superview === nameWrapper)
             IslandEdgeTests.assertRect(holder.bounds, CGRect(x: 0, y: 0, width: 390, height: 300))
             Hand.assertPoint(holder.layer.position, CGPoint(x: 0, y: 100))
             IslandEdgeTests.assertTransform(holder.transform, .identity)
             XCTAssertTrue(holder.clipsToBounds)
-            Hand.assertPoint(nameField.layer.position, CGPoint(x: 20, y: 20))
+            Hand.assertPoint(nameWrapper.layer.position, CGPoint(x: 20, y: 20))
+            IslandEdgeTests.assertTransform(nameField.transform, .identity)
 
             XCTAssertEqual(islands.holders(for: mail.island.box).count, 0)
-            XCTAssertTrue(mailField.superview === islands)
-            Hand.assertPoint(mailField.layer.position, CGPoint(x: 20, y: 420))
+            let mailWrapper = try XCTUnwrap(islands.transformWrapper(for: mail.island.box))
+            XCTAssertTrue(mailWrapper.superview === islands)
+            XCTAssertTrue(mailField.superview === mailWrapper)
+            Hand.assertPoint(mailWrapper.layer.position, CGPoint(x: 20, y: 420))
+            IslandEdgeTests.assertTransform(mailField.transform, .identity)
             try await run.close()
         } catch {
             try? await run.close()
@@ -113,31 +123,98 @@ final class IslandPlacementTests: XCTestCase {
                                                                  CGRect(x: 0, y: 0, width: 390, height: 300))]),
                         Hand.page)])
         XCTAssertEqual(islands.holders(for: box).count, 1)
-        guard let holder = islands.holders(for: box).first else { return }
+        guard let holder = islands.holders(for: box).first,
+              let wrapper = islands.transformWrapper(for: box) else {
+            return XCTFail("missing holder or transform wrapper")
+        }
         IslandEdgeTests.assertRect(holder.bounds, CGRect(x: 0, y: 0, width: 390, height: 300))
         Hand.assertPoint(holder.layer.position, CGPoint(x: 0, y: 100))
         XCTAssertTrue(holder.clipsToBounds)
-        XCTAssertTrue(field.superview === holder)
-        Hand.assertPoint(field.layer.position, CGPoint(x: 20, y: 280))
-        IslandEdgeTests.assertRect(field.bounds, CGRect(x: 0, y: 0, width: 280, height: 44))
-        XCTAssertEqual(field.layer.position.y + field.bounds.height, 324, accuracy: 0.01)
+        XCTAssertTrue(wrapper.superview === holder)
+        XCTAssertTrue(field.superview === wrapper)
+        Hand.assertPoint(wrapper.layer.position, CGPoint(x: 20, y: 280))
+        IslandEdgeTests.assertRect(field.frame, CGRect(x: 0, y: 0, width: 280, height: 44))
+        XCTAssertEqual(wrapper.layer.position.y + wrapper.bounds.height, 324, accuracy: 0.01)
     }
 
     /// A box turned 30 degrees about its origin at (100, 200), its content
-    /// at (13, 9), 187 by 35: the field takes the turn whole, and its top
-    /// left lands where the turn takes the box's origin, at (100, 200).
+    /// at (13, 9), 187 by 35: the transform wrapper takes the turn whole and
+    /// sits at (100, 200), while the field keeps identity transform and local
+    /// frame origin at zero.
     @MainActor
-    func test_a_turned_field_is_placed_with_its_turn() {
+    func test_a_turned_field_is_placed_with_its_turn() throws {
         let islands = Hand.islands()
         let field = UIView()
-        islands.place([(Hand.box(7), field, Hand.frame(world: Hand.turned, content: Hand.turnedContent), Hand.page)])
-        XCTAssertEqual(field.transform.a, 0.8660254, accuracy: 0.00001)
-        XCTAssertEqual(field.transform.b, 0.5, accuracy: 0.00001)
-        XCTAssertEqual(field.transform.c, -0.5, accuracy: 0.00001)
-        XCTAssertEqual(field.transform.d, 0.8660254, accuracy: 0.00001)
-        XCTAssertEqual(field.layer.position.x, 100, accuracy: 0.0001)
-        XCTAssertEqual(field.layer.position.y, 200, accuracy: 0.0001)
+        let box = Hand.box(7)
+        islands.place([(box, field, Hand.frame(world: Hand.turned, content: Hand.turnedContent), Hand.page)])
+        let wrapper = try XCTUnwrap(islands.transformWrapper(for: box))
+        XCTAssertTrue(field.superview === wrapper)
+        XCTAssertEqual(wrapper.transform.a, 0.8660254, accuracy: 0.00001)
+        XCTAssertEqual(wrapper.transform.b, 0.5, accuracy: 0.00001)
+        XCTAssertEqual(wrapper.transform.c, -0.5, accuracy: 0.00001)
+        XCTAssertEqual(wrapper.transform.d, 0.8660254, accuracy: 0.00001)
+        XCTAssertEqual(wrapper.layer.position.x, 100, accuracy: 0.0001)
+        XCTAssertEqual(wrapper.layer.position.y, 200, accuracy: 0.0001)
+        IslandEdgeTests.assertTransform(field.transform, .identity)
+        IslandEdgeTests.assertRect(field.frame, CGRect(origin: .zero, size: wrapper.bounds.size))
         XCTAssertFalse(field.isHidden)
+    }
+
+    /// UNIV-7279: Non-uniform scale (sx: 1.5, sy: 0.75) lives on the transform
+    /// wrapper while the text field keeps `transform == .identity` and
+    /// `frame == CGRect(origin: .zero, size: box.size)`, and local-point
+    /// conversion accurately maps scaled island coordinates back into the field.
+    @MainActor
+    func test_non_uniform_scale_isolates_transform_on_wrapper_and_preserves_local_point_conversion() throws {
+        let islands = Hand.islands()
+        let (field, _) = IslandFieldTests.field(text: "hello world")
+        let box = Hand.box(7)
+        let scaled = CGAffineTransform(a: 1.5, b: 0, c: 0, d: 0.75, tx: 20, ty: 120)
+        islands.place([(box, field, Hand.frame(world: scaled), Hand.page)])
+
+        let wrapper = try XCTUnwrap(islands.transformWrapper(for: box))
+        XCTAssertTrue(wrapper.superview === islands)
+        XCTAssertTrue(field.superview === wrapper)
+        XCTAssertEqual(wrapper.layer.anchorPoint, .zero)
+        IslandEdgeTests.assertRect(wrapper.bounds, CGRect(x: 0, y: 0, width: 280, height: 44))
+        Hand.assertPoint(wrapper.layer.position, CGPoint(x: 20, y: 120))
+        IslandEdgeTests.assertTransform(wrapper.transform, CGAffineTransform(a: 1.5, b: 0, c: 0, d: 0.75, tx: 0, ty: 0))
+
+        IslandEdgeTests.assertTransform(field.transform, .identity)
+        IslandEdgeTests.assertRect(field.frame, CGRect(x: 0, y: 0, width: 280, height: 44))
+
+        // Local (100, 20) -> world (20 + 1.5*100, 120 + 0.75*20) = (170, 135).
+        let worldPoint = CGPoint(x: 170, y: 135)
+        Hand.assertPoint(islands.convert(worldPoint, to: field), CGPoint(x: 100, y: 20))
+        XCTAssertTrue(islands.focusTarget(at: worldPoint) === field)
+        // Scaled height is 44 * 0.75 = 33 (y 120..153), so y = 160 is outside even though unscaled y 164 would be inside.
+        XCTAssertNil(islands.focusTarget(at: CGPoint(x: 170, y: 160)))
+    }
+
+    /// UNIV-7279: Skew transform lives on the transform wrapper while the text
+    /// field keeps `transform == .identity`, and local-point conversion maps
+    /// skewed island coordinates accurately into the field.
+    @MainActor
+    func test_skew_transform_isolates_transform_on_wrapper_and_preserves_local_point_conversion() throws {
+        let islands = Hand.islands()
+        let (field, _) = IslandFieldTests.field(text: "skewed")
+        let box = Hand.box(7)
+        let skew = CGAffineTransform(a: 1, b: 0.25, c: 0.5, d: 1, tx: 40, ty: 80)
+        islands.place([(box, field, Hand.frame(world: skew), Hand.page)])
+
+        let wrapper = try XCTUnwrap(islands.transformWrapper(for: box))
+        XCTAssertTrue(field.superview === wrapper)
+        IslandEdgeTests.assertTransform(wrapper.transform, CGAffineTransform(a: 1, b: 0.25, c: 0.5, d: 1, tx: 0, ty: 0))
+        Hand.assertPoint(wrapper.layer.position, CGPoint(x: 40, y: 80))
+        IslandEdgeTests.assertTransform(field.transform, .identity)
+        IslandEdgeTests.assertRect(field.frame, CGRect(x: 0, y: 0, width: 280, height: 44))
+
+        // Local (100, 20) -> x = 1*100 + 0.5*20 + 40 = 150, y = 0.25*100 + 1*20 + 80 = 125.
+        let worldPoint = CGPoint(x: 150, y: 125)
+        Hand.assertPoint(islands.convert(worldPoint, to: field), CGPoint(x: 100, y: 20))
+        XCTAssertTrue(islands.focusTarget(at: worldPoint) === field)
+        // Local (100, -10) -> x = 135, y = 95 (outside field bounds).
+        XCTAssertNil(islands.focusTarget(at: CGPoint(x: 135, y: 95)))
     }
 
     /// Two clips: a square one over (0, 100, 390, 300) on the page, and
@@ -176,8 +253,13 @@ final class IslandPlacementTests: XCTestCase {
         XCTAssertEqual(holders[1].transform.d, 0.9848078, accuracy: 0.00001)
         XCTAssertTrue(holders[1].layer.mask is CAShapeLayer, "the round clip has no path mask")
 
-        XCTAssertTrue(field.superview === holders[1])
-        Hand.assertPoint(field.layer.position, CGPoint(x: 20, y: 30))
+        guard let wrapper = islands.transformWrapper(for: box) else {
+            return XCTFail("missing transform wrapper")
+        }
+        XCTAssertTrue(wrapper.superview === holders[1])
+        XCTAssertTrue(field.superview === wrapper)
+        Hand.assertPoint(wrapper.layer.position, CGPoint(x: 20, y: 30))
+        IslandEdgeTests.assertTransform(wrapper.transform, .identity)
         IslandEdgeTests.assertTransform(field.transform, .identity)
     }
 
@@ -247,14 +329,16 @@ final class IslandPlacementTests: XCTestCase {
     /// past its bottom: the field is shown, at (20, 830), its bottom at 874,
     /// and the islands view, the surface's size, cuts it at 844.
     @MainActor
-    func test_the_islands_are_cut_at_the_surface_s_edge() {
+    func test_the_islands_are_cut_at_the_surface_s_edge() throws {
         let islands = Hand.islands()
         let field = UIView()
-        islands.place([(Hand.box(7), field, Hand.frame(world: CGAffineTransform(translationX: 20, y: 830)), Hand.page)])
+        let box = Hand.box(7)
+        islands.place([(box, field, Hand.frame(world: CGAffineTransform(translationX: 20, y: 830)), Hand.page)])
+        let wrapper = try XCTUnwrap(islands.transformWrapper(for: box))
         XCTAssertTrue(islands.clipsToBounds)
         IslandEdgeTests.assertRect(islands.bounds, CGRect(x: 0, y: 0, width: 390, height: 844))
-        Hand.assertPoint(field.layer.position, CGPoint(x: 20, y: 830))
-        XCTAssertEqual(field.layer.position.y + field.bounds.height, 874, accuracy: 0.01)
+        Hand.assertPoint(wrapper.layer.position, CGPoint(x: 20, y: 830))
+        XCTAssertEqual(wrapper.layer.position.y + wrapper.bounds.height, 874, accuracy: 0.01)
         XCTAssertFalse(field.isHidden)
     }
 
@@ -652,6 +736,181 @@ final class IslandPlacementTests: XCTestCase {
         XCTAssertFalse(own.isHidden)
         XCTAssertTrue(rows.isHidden)
         XCTAssertEqual(reports, ["machine.island.unplaced 1.4 9"])
+    }
+
+    // MARK: Double-tap on unfocused field (UNIV-7536)
+
+    /// UNIV-7536 (Case A): First tap on an unfocused field lands in frame 1 and
+    /// places a caret; a rapid second tap on the now-focused field within the
+    /// double-tap window and distance selects the word under the tap.
+    @MainActor
+    func test_double_tap_on_unfocused_field_selects_word_on_focused_follow_up() throws {
+        let page = try TapPage()
+        defer { page.close() }
+        var clock: TimeInterval = 100.0
+        page.islands.now = { clock }
+        page.field.write("hello world again")
+        page.window.layoutIfNeeded()
+
+        // Field is at (20, 120) with 12pt content inset; x = 20 + 12 + 56.1 = 88.1 hits "world" (6..<11).
+        let tapPoint = CGPoint(x: 88.1, y: 142)
+        page.islands.tapped(pointer: 1, at: tapPoint)
+        page.islands.heard([Self.pointer(.down, 1, y: 142), Self.pointer(.up, 1, y: 142)],
+                           taken: [], placed: true, forwarded: true)
+        XCTAssertTrue(page.field.isFirstResponder)
+        let firstSelection = try XCTUnwrap(Typing.selection(in: page.field))
+        XCTAssertEqual(firstSelection.0, firstSelection.1, "single tap must place a caret, not select a word")
+
+        clock += 0.15
+        XCTAssertTrue(page.islands.focusedTap(at: CGPoint(x: tapPoint.x + 2, y: tapPoint.y)))
+        let secondSelection = try XCTUnwrap(Typing.selection(in: page.field))
+        XCTAssertEqual(secondSelection.0, 6)
+        XCTAssertEqual(secondSelection.1, 11)
+        // A third tap does not re-consume the grant.
+        clock += 0.10
+        XCTAssertFalse(page.islands.focusedTap(at: tapPoint))
+    }
+
+    /// UNIV-7536 (Case B): Both taps arrive on the surface before the first
+    /// tap's frame lands (pointer 1 and pointer 2 processed in order): the
+    /// field focuses and selects the word under the second tap.
+    @MainActor
+    func test_double_tap_on_unfocused_field_selects_word_when_second_tap_precedes_first_frame() throws {
+        let page = try TapPage()
+        defer { page.close() }
+        var clock: TimeInterval = 200.0
+        page.islands.now = { clock }
+        page.field.write("hello world again")
+        page.window.layoutIfNeeded()
+
+        let tapPoint = CGPoint(x: 88.1, y: 142)
+        page.islands.tapped(pointer: 1, at: tapPoint)
+        clock += 0.12
+        page.islands.tapped(pointer: 2, at: CGPoint(x: tapPoint.x + 3, y: tapPoint.y))
+
+        page.islands.heard([
+            Self.pointer(.down, 1, y: 142), Self.pointer(.up, 1, y: 142),
+            Self.pointer(.down, 2, y: 142), Self.pointer(.up, 2, y: 142),
+        ], taken: [], placed: true, forwarded: true)
+
+        XCTAssertTrue(page.field.isFirstResponder)
+        let selection = try XCTUnwrap(Typing.selection(in: page.field))
+        XCTAssertEqual(selection.0, 6)
+        XCTAssertEqual(selection.1, 11)
+    }
+
+    /// UNIV-7536: Slow taps (> doubleTapInterval) and distant taps (> doubleTapMaxDistance)
+    /// do NOT select a word.
+    @MainActor
+    func test_slow_or_distant_second_tap_does_not_select_word() throws {
+        let page = try TapPage()
+        defer { page.close() }
+        var clock: TimeInterval = 300.0
+        page.islands.now = { clock }
+        page.field.write("hello world again")
+        page.window.layoutIfNeeded()
+
+        let tapPoint = CGPoint(x: 88.1, y: 142)
+        // Slow second tap: elapsed 0.50s > 0.35s.
+        page.islands.tapped(pointer: 1, at: tapPoint)
+        page.islands.heard([Self.pointer(.down, 1, y: 142), Self.pointer(.up, 1, y: 142)],
+                           taken: [], placed: true, forwarded: true)
+        clock += 0.50
+        XCTAssertFalse(page.islands.focusedTap(at: tapPoint))
+        let slowSelection = try XCTUnwrap(Typing.selection(in: page.field))
+        XCTAssertEqual(slowSelection.0, slowSelection.1, "slow second tap must not select a word")
+
+        // Distant second tap: 60pt away > 45pt within 0.10s.
+        page.field.resignFirstResponder()
+        clock += 1.0
+        page.islands.tapped(pointer: 2, at: tapPoint)
+        page.islands.heard([Self.pointer(.down, 2, y: 142), Self.pointer(.up, 2, y: 142)],
+                           taken: [], placed: true, forwarded: true)
+        clock += 0.10
+        XCTAssertFalse(page.islands.focusedTap(at: CGPoint(x: tapPoint.x + 60, y: tapPoint.y)))
+        let farSelection = try XCTUnwrap(Typing.selection(in: page.field))
+        XCTAssertEqual(farSelection.0, farSelection.1, "distant second tap must not select a word")
+    }
+
+    // MARK: Structured island.unplaced event (UNIV-7301)
+
+    /// UNIV-7301: An unplaceable island emits both the warning report and the
+    /// structured `onUnplaced` event once per `(shown, box)`, resets for a new
+    /// showing on the same islands view, never leaks field text, and keeps
+    /// sibling placeable islands intact.
+    @MainActor
+    func test_unplaceable_field_emits_structured_event_once_per_showing_and_never_leaks_text() {
+        let islands = Hand.islands()
+        var logs: [String] = []
+        var events: [PrimerMachineUnplacedIsland] = []
+        islands.report = { logs.append($0) }
+        islands.onUnplaced = { events.append($0) }
+
+        let (secretField, _) = IslandFieldTests.field(text: "super-secret-password-999")
+        let (siblingField, _) = IslandFieldTests.field(text: "visible")
+        let box = Hand.box(7)
+        let siblingBox = Hand.box(9)
+        let firstShowing = PrimerMachineShown(journey: 2, instance: 1)
+        let secondShowing = PrimerMachineShown(journey: 2, instance: 2)
+
+        for _ in 0..<3 {
+            islands.place([
+                (box, secretField, Hand.frame(placeable: false), firstShowing),
+                (siblingBox, siblingField, Hand.frame(world: CGAffineTransform(translationX: 20, y: 220)), firstShowing),
+            ])
+        }
+        XCTAssertEqual(events, [PrimerMachineUnplacedIsland(shown: firstShowing, box: box, path: "7")])
+        XCTAssertEqual(logs, ["machine.island.unplaced 2.1 7"])
+        XCTAssertTrue(secretField.isHidden)
+        XCTAssertFalse(siblingField.isHidden)
+
+        // New showing resets deduplication on the same islands view.
+        islands.place([(box, secretField, Hand.frame(placeable: false), secondShowing)])
+        XCTAssertEqual(events, [
+            PrimerMachineUnplacedIsland(shown: firstShowing, box: box, path: "7"),
+            PrimerMachineUnplacedIsland(shown: secondShowing, box: box, path: "7"),
+        ])
+        XCTAssertEqual(logs, ["machine.island.unplaced 2.1 7", "machine.island.unplaced 2.2 7"])
+        XCTAssertFalse(logs.joined().contains("super-secret-password-999"))
+        XCTAssertFalse("\(events)".contains("super-secret-password-999"))
+    }
+
+    // MARK: PrimerMachineIslandView direct-interaction protocol (Wave 3 prep)
+
+    /// Direct-interaction island views (`requiresFirstResponderForHitTest == false`)
+    /// are hit directly without becoming first responder while reachable, still
+    /// respect `reach()`, and receive content insets on placement.
+    @MainActor
+    func test_direct_interaction_island_view_is_hit_without_first_responder_and_receives_content_inset() {
+        final class DirectControlIsland: UIButton, PrimerMachineIslandView {
+            var requiresFirstResponderForHitTest: Bool { false }
+            private(set) var appliedInset: UIEdgeInsets = .zero
+            private(set) var focusPolicy: PrimerMachineFieldFocus = .open
+
+            func applyContentInset(_ insets: UIEdgeInsets) {
+                appliedInset = insets
+            }
+
+            func takeFocusPolicy(_ focus: PrimerMachineFieldFocus) {
+                focusPolicy = focus
+            }
+        }
+
+        let islands = Hand.islands()
+        let control = DirectControlIsland(frame: .zero)
+        let box = Hand.box(11)
+        islands.place([(box, control, Hand.frame(world: CGAffineTransform(translationX: 20, y: 120),
+                                                 content: CGRect(x: 8, y: 6, width: 200, height: 32)), Hand.page)])
+
+        XCTAssertEqual(control.appliedInset, UIEdgeInsets(top: 6, left: 8, bottom: 6, right: 8))
+        XCTAssertFalse(control.isFirstResponder)
+        XCTAssertTrue(islands.hitTest(CGPoint(x: 100, y: 140), with: nil) === control)
+
+        var reachable = false
+        islands.reach = { reachable }
+        XCTAssertNil(islands.hitTest(CGPoint(x: 100, y: 140), with: nil))
+        reachable = true
+        XCTAssertTrue(islands.hitTest(CGPoint(x: 100, y: 140), with: nil) === control)
     }
 
     // MARK: Helpers

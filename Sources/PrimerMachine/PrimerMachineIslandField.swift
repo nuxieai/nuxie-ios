@@ -33,7 +33,7 @@ package struct PrimerMachineFace: @unchecked Sendable {
 /// and reaches the Experience there ([`call`]). What the Experience holds
 /// comes back with each frame ([`write(_:)`]).
 @MainActor
-package final class PrimerMachineIslandField: UITextField, UITextFieldDelegate {
+package final class PrimerMachineIslandField: UITextField, UITextFieldDelegate, PrimerMachineIslandView {
     /// The island the field stands over, as the last frame read it.
     package private(set) var island: PrimerMachineIsland
 
@@ -177,6 +177,20 @@ package final class PrimerMachineIslandField: UITextField, UITextFieldDelegate {
         presentationFocus == .open && super.canBecomeFirstResponder
     }
 
+    /// Text fields are focus-gated so drags over an unfocused field scroll the page.
+    package var requiresFirstResponderForHitTest: Bool { true }
+
+    /// Apply the box's content insets inside the placed bounds.
+    package func applyContentInset(_ insets: UIEdgeInsets) {
+        contentInset = insets
+    }
+
+    /// Take what a frame read of whether the field's presentation's fields
+    /// may hold the focus.
+    package func takeFocusPolicy(_ focus: PrimerMachineFieldFocus) {
+        take(focus)
+    }
+
     /// Take what a frame read of whether the field's presentation's fields
     /// may hold the focus.
     package func take(_ focus: PrimerMachineFieldFocus) {
@@ -184,12 +198,50 @@ package final class PrimerMachineIslandField: UITextField, UITextFieldDelegate {
     }
 
     /// A focusing tap at `point`, in the field's space: the field takes the
-    /// keyboard, and the caret goes to the nearer edge of the word under
-    /// the tap, as a first tap on a platform field puts it
-    /// ([`caretOffset(at:)`]).
-    package func focus(at point: CGPoint) {
+    /// keyboard, and either selects the word under `point` (`selectWord: true`,
+    /// for a double-tap on an unfocused field) or places the caret at the nearer
+    /// edge of the word under the tap ([`caretOffset(at:)`]).
+    package func focus(at point: CGPoint, selectWord: Bool = false) {
         guard becomeFirstResponder() else { return }
+        if selectWord, let word = wordRange(at: point) {
+            selectedTextRange = word
+        } else {
+            moveCaret(to: caretOffset(at: point))
+        }
+    }
+
+    /// Select the word under `point` in the field's space while focused, or
+    /// place the caret at [`caretOffset(at:)`] when no word encloses `point`.
+    @discardableResult
+    package func selectWord(at point: CGPoint) -> Bool {
+        guard isFirstResponder else { return false }
+        if let word = wordRange(at: point) {
+            selectedTextRange = word
+            return true
+        }
         moveCaret(to: caretOffset(at: point))
+        return false
+    }
+
+    /// The range of the word enclosing `point` in the field's space, or `nil`
+    /// when the field is obscured, empty, or `point` does not land on a word
+    /// (for example on whitespace or past the text's end).
+    package func wordRange(at point: CGPoint) -> UITextRange? {
+        guard !isSecureTextEntry else { return nil }
+        guard let closest = closestPosition(to: point) else { return nil }
+        let word = tokenizer.rangeEnclosingPosition(closest, with: .word, inDirection: .storage(.forward))
+            ?? tokenizer.rangeEnclosingPosition(closest, with: .word, inDirection: .storage(.backward))
+        guard let word, !word.isEmpty else { return nil }
+        let startRect = caretRect(for: word.start)
+        let endRect = caretRect(for: word.end)
+        if !startRect.isNull, !endRect.isNull {
+            let lowX = min(startRect.midX, endRect.midX)
+            let highX = max(startRect.midX, endRect.midX)
+            if highX > lowX, point.x < lowX - 4 || point.x > highX + 4 {
+                return nil
+            }
+        }
+        return word
     }
 
     /// Where a focusing tap at `point` puts the caret, in UTF-16 code

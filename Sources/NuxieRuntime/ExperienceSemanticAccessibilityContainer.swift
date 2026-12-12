@@ -126,13 +126,14 @@ package final class ExperienceSemanticAccessibilityContainer {
         var nextOrder: [UInt32] = []
         for node in capture.tree.visibleReadingOrder {
             guard let projection = project(node) else { continue }
+            if let control = nativeControls[node.id] {
+                ordered.append(control)
+                nextObjects[node.id] = control
+                nextOrder.append(node.id)
+                continue
+            }
             if node.role == NuxieNativeSemanticRole.textField.rawValue {
                 // An editable semantic node is represented exclusively by its real control.
-                if let control = nativeControls[node.id] {
-                    ordered.append(control)
-                    nextObjects[node.id] = control
-                    nextOrder.append(node.id)
-                }
                 continue
             }
             let element = elements[node.id]

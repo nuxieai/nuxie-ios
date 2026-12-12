@@ -2,6 +2,7 @@
 import CryptoKit
 import Foundation
 import Nuxie
+import NuxieRuntime
 import PrimerMachine
 import PrimerMachineTestSupport
 import UIKit
@@ -702,6 +703,56 @@ final class PrimerHostTests: XCTestCase {
         }
         let sheet = try XCTUnwrap(presenting.presentedViewController?.presentationController)
         sheet.delegate?.presentationControllerDidAttemptToDismiss?(sheet)
+    }
+
+    /// UNIV-7301: `PrimerHost` wires `presenter.onIslandUnplaced` into
+    /// `PrimerTrackService` as a non-fatal `island.unplaced` Experience event,
+    /// deduped once per `(showing, island)`, resetting on a new showing, never
+    /// carrying field text, and ending/dismissing nothing.
+    func testUnplacedIslandCapturesNonFatalExperienceEventOncePerShowingAndDismissesNothing() async throws {
+        let sink = TrackSink()
+        let (host, presenting, publications) = try await begun(["two-starts-first"], tracks: sink)
+        defer { Task { await host.end() } }
+        let experienceID = try XCTUnwrap(publications.first?.experienceId)
+        await host.offer(opened())
+        try await waitUntil("the sheet is presented") {
+            presenting.presentedViewController is PrimerMachineSegmentController
+        }
+        let presenter = try XCTUnwrap(host.presenter(experienceID))
+        let box = NuxieNativeSceneObject(localID: 7, path: [], rowKeys: [])
+        let showing1 = PrimerMachineShown(journey: 1, instance: 1)
+        let showing2 = PrimerMachineShown(journey: 1, instance: 2)
+        let event1 = PrimerMachineUnplacedIsland(shown: showing1, box: box, path: "7")
+        let event2 = PrimerMachineUnplacedIsland(shown: showing2, box: box, path: "7")
+
+        // Duplicate callbacks for the same (showing, island) dedupe to one capture.
+        presenter.onIslandUnplaced?(event1)
+        presenter.onIslandUnplaced?(event1)
+        try await waitUntil("first island.unplaced captured") {
+            sink.captured.filter { $0.name == "island.unplaced" }.count == 1
+        }
+
+        // A new showing resets deduplication.
+        presenter.onIslandUnplaced?(event2)
+        try await waitUntil("second island.unplaced captured") {
+            sink.captured.filter { $0.name == "island.unplaced" }.count == 2
+        }
+
+        let unplaced = sink.captured.filter { $0.name == "island.unplaced" }
+        XCTAssertEqual(unplaced.count, 2)
+        XCTAssertEqual(unplaced.map(\.experienceId), [experienceID, experienceID])
+        XCTAssertEqual(unplaced.map(\.person), [her, her])
+        XCTAssertNotEqual(unplaced[0].eventId, unplaced[1].eventId)
+        XCTAssertEqual(unplaced[0].properties, #"{"instance":1,"island":"7","journey":1}"#)
+        XCTAssertEqual(unplaced[1].properties, #"{"instance":2,"island":"7","journey":1}"#)
+
+        // Non-fatal: presenter stays open and sheet remains presented.
+        if case .open = presenter.status.record {
+            // expected
+        } else {
+            XCTFail("island.unplaced ended the record: \(presenter.status.record)")
+        }
+        XCTAssertNotNil(presenting.presentedViewController, "island.unplaced dismissed the sheet")
     }
 }
 
