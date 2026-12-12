@@ -166,7 +166,7 @@ package final class PrimerMachineIslandsView: UIView, UIGestureRecognizerDelegat
     /// A single-tap recognizer on the islands view itself that completes a
     /// double-tap when the second tap lands directly on a field that just
     /// gained focus from the first tap.
-    private var followUpTap: UITapGestureRecognizer?
+    package private(set) var followUpTap: PrimerMachineFollowUpTap?
     /// Taps recognized on the surface and not yet heard lifting, in order.
     /// Whether each focuses or selects a word is decided at the frame that
     /// carries its lift ([`heard(_:taken:placed:forwarded:)`]).
@@ -183,10 +183,14 @@ package final class PrimerMachineIslandsView: UIView, UIGestureRecognizerDelegat
         backgroundColor = .clear
         isOpaque = false
         clipsToBounds = true
-        let followUp = UITapGestureRecognizer(target: self, action: #selector(recognizedFollowUp(_:)))
+        let followUp = PrimerMachineFollowUpTap(target: self, action: #selector(recognizedFollowUp(_:)))
         followUp.cancelsTouchesInView = false
         followUp.delaysTouchesEnded = false
         followUp.delegate = self
+        followUp.stillValid = { [weak self] point in
+            guard let self else { return false }
+            return self.canCompleteDoubleTap(at: point, timestamp: self.now())
+        }
         addGestureRecognizer(followUp)
         followUpTap = followUp
     }
@@ -195,25 +199,40 @@ package final class PrimerMachineIslandsView: UIView, UIGestureRecognizerDelegat
         fatalError("init(coder:) has not been implemented")
     }
 
-    /// Direct-interaction island views (`requiresFirstResponderForHitTest == false`)
-    /// are hit directly; focus-gated island views (text fields) are hit only
-    /// while first responder, and only while the Screen can be reached
-    /// ([`reach`]). Any other touch goes past the islands, to the surface.
+    /// Direct-interaction island views (`requiresFirstResponderForHitTest == false`,
+    /// excluding disabled `UIControl`s) are hit directly; focus-gated island views
+    /// (text fields) are hit only while first responder, and only while the Screen
+    /// can be reached ([`reach`]). Rejected subtrees fall through to lower islands
+    /// and then to the surface.
     override package func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard reach() else { return nil }
-        let hit = super.hitTest(point, with: event)
-        var view = hit
-        while let current = view, current !== self {
-            if let island = current as? any PrimerMachineIslandView {
-                if !island.requiresFirstResponderForHitTest || island.isFirstResponder {
-                    return hit
-                }
-            } else if current.isFirstResponder {
+        guard reach(), !isHidden, isUserInteractionEnabled, alpha >= 0.01,
+              self.point(inside: point, with: event)
+        else { return nil }
+        for subview in subviews.reversed() {
+            let localPoint = subview.convert(point, from: self)
+            guard let hit = subview.hitTest(localPoint, with: event) else { continue }
+            if acceptsHit(hit) {
                 return hit
             }
-            view = current.superview
         }
         return nil
+    }
+
+    private func acceptsHit(_ hit: UIView) -> Bool {
+        var view: UIView? = hit
+        while let current = view, current !== self {
+            if let island = current as? any PrimerMachineIslandView {
+                if island.isFirstResponder { return true }
+                if !island.requiresFirstResponderForHitTest,
+                   (island as? UIControl)?.isEnabled != false {
+                    return true
+                }
+                return false
+            }
+            if current.isFirstResponder { return true }
+            view = current.superview
+        }
+        return false
     }
 
     /// The field a touch at `point` meets, focused or not: the frontmost
@@ -273,8 +292,11 @@ package final class PrimerMachineIslandsView: UIView, UIGestureRecognizerDelegat
     }
 
     /// While [`followUpTap`] is active for the second tap of an unfocused
-    /// double-tap, require the field's own single-tap recognizer to wait for
-    /// it so UIKit does not collapse the word selection back to a caret.
+    /// double-tap, require the field's own tap recognizers (including UIKit's
+    /// internal `UITextMultiTapRecognizer`, which subclasses `UIGestureRecognizer`
+    /// directly) to wait for it so UIKit does not collapse the word selection
+    /// back to a caret. Pan, long-press, pinch, and swipe recognizers are left
+    /// untouched.
     package func gestureRecognizer(
         _ gestureRecognizer: UIGestureRecognizer,
         shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
@@ -283,8 +305,15 @@ package final class PrimerMachineIslandsView: UIView, UIGestureRecognizerDelegat
               let grant = lastFocusGrant,
               let field = grant.field,
               field.isFirstResponder,
-              now() - grant.timestamp <= Self.doubleTapInterval,
-              otherGestureRecognizer is UITapGestureRecognizer,
+              !field.isSecureTextEntry
+        else { return false }
+        let elapsed = now() - grant.timestamp
+        guard elapsed >= 0, elapsed <= Self.doubleTapInterval,
+              otherGestureRecognizer !== gestureRecognizer,
+              !(otherGestureRecognizer is UIPanGestureRecognizer),
+              !(otherGestureRecognizer is UILongPressGestureRecognizer),
+              !(otherGestureRecognizer is UIPinchGestureRecognizer),
+              !(otherGestureRecognizer is UISwipeGestureRecognizer),
               let otherView = otherGestureRecognizer.view,
               otherView.isDescendant(of: field)
         else { return false }
@@ -345,6 +374,7 @@ package final class PrimerMachineIslandsView: UIView, UIGestureRecognizerDelegat
         guard let grant = lastFocusGrant,
               let field = grant.field,
               field.isFirstResponder,
+              !field.isSecureTextEntry,
               focusTarget(at: point) === field
         else { return false }
         let elapsed = timestamp - grant.timestamp
@@ -357,7 +387,10 @@ package final class PrimerMachineIslandsView: UIView, UIGestureRecognizerDelegat
         at point: CGPoint,
         timestamp: TimeInterval
     ) -> Bool {
-        guard let grant = lastFocusGrant, grant.field === field else { return false }
+        guard !field.isSecureTextEntry,
+              let grant = lastFocusGrant,
+              grant.field === field
+        else { return false }
         let elapsed = timestamp - grant.timestamp
         guard elapsed >= 0,
               elapsed <= Self.doubleTapInterval,
@@ -430,11 +463,11 @@ package final class PrimerMachineIslandsView: UIView, UIGestureRecognizerDelegat
                     if let field = focusTarget(at: hold.point) {
                         let wasFocused = field.isFirstResponder
                         let localPoint = convert(hold.point, to: field)
-                        if consumeDoubleTapFollowUp(for: field, at: hold.point, timestamp: hold.timestamp) {
+                        if wasFocused, consumeDoubleTapFollowUp(for: field, at: hold.point, timestamp: hold.timestamp) {
                             field.focus(at: localPoint, selectWord: true)
                         } else {
                             field.focus(at: localPoint, selectWord: false)
-                            if !wasFocused, field.isFirstResponder {
+                            if !wasFocused, field.isFirstResponder, !field.isSecureTextEntry {
                                 lastFocusGrant = FocusGrant(field: field, point: hold.point, timestamp: hold.timestamp)
                             } else {
                                 lastFocusGrant = nil
@@ -733,6 +766,26 @@ package final class PrimerMachineFieldTap: UITapGestureRecognizer {
     private func learnPointer(_ touches: Set<UITouch>) {
         guard pointer == nil, let touch = touches.first else { return }
         pointer = pointerOf?(touch)
+    }
+}
+
+/// Follow-up tap recognizer on [`PrimerMachineIslandsView`] that completes a
+/// double-tap on a freshly focused field. Fails explicitly in `touchesEnded`
+/// if the double-tap window or proximity expired before touch-up so UIKit's
+/// own tap recognizers are never blocked when a tap crosses the boundary.
+@MainActor
+package final class PrimerMachineFollowUpTap: UITapGestureRecognizer {
+    /// Asked right before transitioning to `.ended` at the touch-up point in
+    /// the attached view.
+    package var stillValid: ((CGPoint) -> Bool)?
+
+    override package func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        let point = touches.first?.location(in: view) ?? location(in: view)
+        guard stillValid?(point) == true else {
+            state = .failed
+            return
+        }
+        super.touchesEnded(touches, with: event)
     }
 }
 #endif

@@ -832,6 +832,117 @@ final class IslandPlacementTests: XCTestCase {
         XCTAssertEqual(farSelection.0, farSelection.1, "distant second tap must not select a word")
     }
 
+    /// UNIV-7536: If a second tap begins inside the 0.35s window but lifts
+    /// after the window expires, `PrimerMachineFollowUpTap` fails explicitly in
+    /// `touchesEnded` instead of transitioning to `.ended` and swallowing the tap.
+    @MainActor
+    func test_follow_up_tap_fails_when_window_expires_before_touch_up() throws {
+        let page = try TapPage()
+        defer { page.close() }
+        var clock: TimeInterval = 400.0
+        page.islands.now = { clock }
+        page.field.write("hello world again")
+        page.window.layoutIfNeeded()
+
+        let tapPoint = CGPoint(x: 88.1, y: 142)
+        page.islands.tapped(pointer: 1, at: tapPoint)
+        page.islands.heard([Self.pointer(.down, 1, y: 142), Self.pointer(.up, 1, y: 142)],
+                           taken: [], placed: true, forwarded: true)
+        let followUp = try XCTUnwrap(page.islands.followUpTap)
+
+        clock += 0.30
+        XCTAssertTrue(followUp.stillValid?(tapPoint) ?? false)
+
+        // Window expires before touch-up: recognizer must fail rather than swallow the tap.
+        clock += 0.10
+        XCTAssertFalse(followUp.stillValid?(tapPoint) ?? true)
+        followUp.touchesEnded([], with: UIEvent())
+        XCTAssertEqual(followUp.state, .failed)
+    }
+
+    /// UNIV-7536: `shouldBeRequiredToFailBy` matches non-`UITapGestureRecognizer`
+    /// text tap recognizers (such as UIKit's `UITextMultiTapRecognizer`), excludes
+    /// pan/long-press/pinch/swipe recognizers, and skips secure password fields.
+    @MainActor
+    func test_follow_up_tap_gates_custom_text_tap_recognizers_and_skips_secure_fields() throws {
+        final class FakeTextMultiTapRecognizer: UIGestureRecognizer {}
+
+        let page = try TapPage()
+        defer { page.close() }
+        var clock: TimeInterval = 450.0
+        page.islands.now = { clock }
+        page.field.write("hello world again")
+        page.window.layoutIfNeeded()
+
+        let multiTap = FakeTextMultiTapRecognizer()
+        let pan = UIPanGestureRecognizer()
+        let longPress = UILongPressGestureRecognizer()
+        let pinch = UIPinchGestureRecognizer()
+        let swipe = UISwipeGestureRecognizer()
+        page.field.addGestureRecognizer(multiTap)
+        page.field.addGestureRecognizer(pan)
+        page.field.addGestureRecognizer(longPress)
+        page.field.addGestureRecognizer(pinch)
+        page.field.addGestureRecognizer(swipe)
+
+        let tapPoint = CGPoint(x: 88.1, y: 142)
+        page.islands.tapped(pointer: 1, at: tapPoint)
+        page.islands.heard([Self.pointer(.down, 1, y: 142), Self.pointer(.up, 1, y: 142)],
+                           taken: [], placed: true, forwarded: true)
+        let followUp = try XCTUnwrap(page.islands.followUpTap)
+
+        clock += 0.10
+        XCTAssertTrue(page.islands.gestureRecognizer(followUp, shouldBeRequiredToFailBy: multiTap))
+        XCTAssertFalse(page.islands.gestureRecognizer(followUp, shouldBeRequiredToFailBy: pan))
+        XCTAssertFalse(page.islands.gestureRecognizer(followUp, shouldBeRequiredToFailBy: longPress))
+        XCTAssertFalse(page.islands.gestureRecognizer(followUp, shouldBeRequiredToFailBy: pinch))
+        XCTAssertFalse(page.islands.gestureRecognizer(followUp, shouldBeRequiredToFailBy: swipe))
+
+        // Secure password fields never record a focus grant or gate UIKit recognizers.
+        page.field.resignFirstResponder()
+        page.field.apply(look: Hand.look(obscured: true), placeholder: nil, kind: .password, face: nil)
+        clock += 1.0
+        page.islands.tapped(pointer: 2, at: tapPoint)
+        page.islands.heard([Self.pointer(.down, 2, y: 142), Self.pointer(.up, 2, y: 142)],
+                           taken: [], placed: true, forwarded: true)
+        XCTAssertTrue(page.field.isFirstResponder)
+        clock += 0.10
+        XCTAssertFalse(page.islands.gestureRecognizer(followUp, shouldBeRequiredToFailBy: multiTap))
+        XCTAssertFalse(page.islands.focusedTap(at: tapPoint))
+    }
+
+    /// UNIV-7536: Focus -> resign (Return/Done/cover/programmatic) -> single tap
+    /// within 0.35s is a fresh single tap that places a caret, not a word-selecting
+    /// double-tap.
+    @MainActor
+    func test_single_tap_after_resign_within_double_tap_window_places_caret_not_word_selection() throws {
+        let page = try TapPage()
+        defer { page.close() }
+        var clock: TimeInterval = 500.0
+        page.islands.now = { clock }
+        page.field.write("hello world again")
+        page.window.layoutIfNeeded()
+
+        let tapPoint = CGPoint(x: 88.1, y: 142)
+        page.islands.tapped(pointer: 1, at: tapPoint)
+        page.islands.heard([Self.pointer(.down, 1, y: 142), Self.pointer(.up, 1, y: 142)],
+                           taken: [], placed: true, forwarded: true)
+        XCTAssertTrue(page.field.isFirstResponder)
+
+        // Resign focus before the 0.35s double-tap window expires.
+        page.field.resignFirstResponder()
+        XCTAssertFalse(page.field.isFirstResponder)
+
+        // A fresh tap within 0.35s must focus with a collapsed caret, not select "world".
+        clock += 0.15
+        page.islands.tapped(pointer: 2, at: tapPoint)
+        page.islands.heard([Self.pointer(.down, 2, y: 142), Self.pointer(.up, 2, y: 142)],
+                           taken: [], placed: true, forwarded: true)
+        XCTAssertTrue(page.field.isFirstResponder)
+        let selection = try XCTUnwrap(Typing.selection(in: page.field))
+        XCTAssertEqual(selection.0, selection.1, "single tap after resign must place a caret, not select a word")
+    }
+
     // MARK: Structured island.unplaced event (UNIV-7301)
 
     /// UNIV-7301: An unplaceable island emits both the warning report and the
@@ -911,6 +1022,49 @@ final class IslandPlacementTests: XCTestCase {
         XCTAssertNil(islands.hitTest(CGPoint(x: 100, y: 140), with: nil))
         reachable = true
         XCTAssertTrue(islands.hitTest(CGPoint(x: 100, y: 140), with: nil) === control)
+    }
+
+    /// Disabled direct-interaction `UIControl`s pass hits through to the surface,
+    /// and an overlapping unfocused text field falls through to an enabled
+    /// direct-interaction control beneath it until the field becomes focused.
+    @MainActor
+    func test_disabled_direct_control_passes_through_and_unfocused_field_falls_through_to_lower_control() throws {
+        final class DirectControlIsland: UIButton, PrimerMachineIslandView {
+            var requiresFirstResponderForHitTest: Bool { false }
+            func applyContentInset(_ insets: UIEdgeInsets) {}
+            func takeFocusPolicy(_ focus: PrimerMachineFieldFocus) {}
+        }
+
+        let islands = Hand.islands()
+        let window = IslandFieldTests.window(holding: islands)
+        defer { window.isHidden = true }
+
+        let control = DirectControlIsland(frame: .zero)
+        let (field, _) = IslandFieldTests.field(text: "overlap")
+        let frame = Hand.frame(world: CGAffineTransform(translationX: 20, y: 120))
+        let hitPoint = CGPoint(x: 100, y: 140)
+
+        // 1. Disabled direct-interaction UIControl passes hit-testing through to the surface.
+        control.isEnabled = false
+        islands.place([(Hand.box(11), control, frame, Hand.page)])
+        XCTAssertNil(islands.hitTest(hitPoint, with: nil), "disabled direct control must not swallow touches")
+
+        // 2. Enabled direct-interaction control below an unfocused text field still receives hits.
+        control.isEnabled = true
+        islands.place([
+            (Hand.box(11), control, frame, Hand.page),
+            (Hand.box(12), field, frame, Hand.page),
+        ])
+        XCTAssertFalse(field.isFirstResponder)
+        XCTAssertTrue(islands.hitTest(hitPoint, with: nil) === control,
+                      "unfocused overlapping field must fall through to lower enabled direct control")
+
+        // 3. Once focused, the frontmost text field takes hits ahead of the lower control.
+        try Typing.focus(field)
+        defer { field.resignFirstResponder() }
+        let hit = islands.hitTest(hitPoint, with: nil)
+        XCTAssertTrue(hit?.isDescendant(of: field) ?? false,
+                      "focused frontmost field must receive hits ahead of lower control")
     }
 
     // MARK: Helpers
