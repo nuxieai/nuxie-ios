@@ -791,13 +791,19 @@ package final class PrimerMachineDrawnField: UIView, UITextInput, UITextInteract
 
     // MARK: Edit Menu & Password Redaction
 
+    /// Clipboard read/write hooks (defaulting to `UIPasteboard.general`) so
+    /// unhosted logic-test bundles can verify clipboard behavior deterministically.
+    package var readPasteboard: @MainActor () -> String? = { UIPasteboard.general.string }
+    package var writePasteboard: @MainActor (String) -> Void = { UIPasteboard.general.string = $0 }
+    package var hasPasteboardStrings: @MainActor () -> Bool = { UIPasteboard.general.hasStrings }
+
     override package func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         if action == #selector(copy(_:)) || action == #selector(cut(_:)) {
             guard !isObscured, selectionRange.length > 0 else { return false }
             return action == #selector(copy(_:)) || !isDisabled
         }
         if action == #selector(paste(_:)) {
-            return !isDisabled && UIPasteboard.general.hasStrings
+            return !isDisabled && hasPasteboardStrings()
         }
         if action == #selector(select(_:)) {
             return !isObscured && hasText && selectionRange.length == 0
@@ -812,21 +818,21 @@ package final class PrimerMachineDrawnField: UIView, UITextInput, UITextInteract
         guard !isObscured else { return }
         let range = clampedRange(selectionRange)
         guard range.length > 0 else { return }
-        UIPasteboard.general.string = (bufferText as NSString).substring(with: range)
+        writePasteboard((bufferText as NSString).substring(with: range))
     }
 
     override package func cut(_ sender: Any?) {
         guard !isObscured, !isDisabled else { return }
         let range = clampedRange(selectionRange)
         guard range.length > 0 else { return }
-        UIPasteboard.general.string = (bufferText as NSString).substring(with: range)
+        writePasteboard((bufferText as NSString).substring(with: range))
         withTextAndSelectionChangeNotification {
             applyReplacement(in: range, with: "")
         }
     }
 
     override package func paste(_ sender: Any?) {
-        guard !isDisabled, let pasted = UIPasteboard.general.string, !pasted.isEmpty else { return }
+        guard !isDisabled, let pasted = readPasteboard(), !pasted.isEmpty else { return }
         withTextAndSelectionChangeNotification {
             insertText(pasted)
         }

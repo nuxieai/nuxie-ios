@@ -3573,8 +3573,10 @@ package actor PrimerMachineEdge {
             let artboard = try session.sceneArtboard(for: presented.shown)
             canvas = session.sceneCanvas(for: presented)
             let assets = try session.sceneAssets()
+            let assetDimensions = try (0..<assets.count).map { try session.sceneAssetDimensions(at: $0) }
             let opened = try await Self.openRecords(
-                records, artboard: artboard, assets: assets, supplied: supplied, failed: failed
+                records, artboard: artboard, assets: assets, assetDimensions: assetDimensions,
+                supplied: supplied, failed: failed
             )
             player = opened.player
             faces = opened.faces
@@ -3655,6 +3657,7 @@ package actor PrimerMachineEdge {
     /// field draws with when its look names that font. A face whose bytes
     /// hold none is left out, and its field draws in the system font.
     private static func openRecords(_ records: Data, artboard: Int, assets: [PrimerMachineSceneAsset],
+                                    assetDimensions: [(width: UInt32, height: UInt32)],
                                     supplied: [String: Data],
                                     failed: [String: ExperienceShellRecoveryReason]) async throws
         -> (player: NuxieNativeRuntime, faces: [UInt32: PrimerMachineFace], videos: [PrimerMachineVideoSource]) {
@@ -3680,11 +3683,16 @@ package actor PrimerMachineEdge {
                 ))
             }
         }
-        let expected = try await NuxieNativeRuntime.inspectAssets(bytes: records)
-        if let unnamed = expected.first(where: { $0.ordinal >= assets.count }) {
-            throw PrimerMachineEdgeFault(code: "edge.unsupplied-asset",
-                detail: "the records hold asset \(unnamed.ordinal) (\(unnamed.name)), which the session's list "
-                    + "does not name")
+        let expected: [NuxieNativeFileAssetDescriptor]
+        if records.isEmpty {
+            expected = []
+        } else {
+            expected = try await NuxieNativeRuntime.inspectAssets(bytes: records)
+            if let unnamed = expected.first(where: { $0.ordinal >= assets.count }) {
+                throw PrimerMachineEdgeFault(code: "edge.unsupplied-asset",
+                    detail: "the records hold asset \(unnamed.ordinal) (\(unnamed.name)), which the session's list "
+                        + "does not name")
+            }
         }
         var leases: [ExperienceRuntimeSystemFontCache.Lease] = []
         do {
@@ -3701,14 +3709,77 @@ package actor PrimerMachineEdge {
         do {
             // A phone's size in points until the owner lays it out at its
             // view's size, before the first step.
-            let player = try await NuxieNativeRuntime.open(
-                bytes: records, artboardIndex: artboard, player: .defaultScene, pixelWidth: 390, pixelHeight: 844,
-                importMode: .configured(
-                    moduleName: "nuxie",
-                    expectedAssets: expected,
-                    externalAssets: external,
-                    videoEnabled: !videos.isEmpty
-                ))
+            let player: NuxieNativeRuntime
+            if records.isEmpty {
+                let surfaceAssets: [NuxieNativeRuntime.EmptySurfaceAsset] = try assets.enumerated().map { position, asset in
+                    let dims = position < assetDimensions.count ? assetDimensions[position] : (width: 0, height: 0)
+                    switch asset {
+                    case .platformFont(let style):
+                        guard let bytes = external[position] else {
+                            throw PrimerMachineEdgeFault(code: "edge.unsupplied-asset",
+                                detail: "no bytes for platform font \(style.rawValue)")
+                        }
+                        let name = style == .italic ? "System Italic" : "System"
+                        return .font(name: name, bytes: bytes)
+                    case .font(let path):
+                        guard let bytes = external[position] else {
+                            throw PrimerMachineEdgeFault(code: "edge.unsupplied-asset",
+                                detail: "no bytes for \(path), which a view shows")
+                        }
+                        return .font(name: path, bytes: bytes)
+                    case .picture(let path):
+                        guard let bytes = external[position] else {
+                            throw PrimerMachineEdgeFault(code: "edge.unsupplied-asset",
+                                detail: "no bytes for \(path), which a view shows")
+                        }
+                        return .image(
+                            name: path,
+                            bytes: bytes,
+                            width: Float(dims.width),
+                            height: Float(dims.height)
+                        )
+                    case .video(let path):
+                        return .video(
+                            name: path,
+                            bytes: Data(),
+                            sourceKey: path,
+                            contentType: "",
+                            width: Float(dims.width),
+                            height: Float(dims.height)
+                        )
+                    case .script(let path):
+                        guard let bytes = external[position] else {
+                            throw PrimerMachineEdgeFault(code: "edge.unsupplied-asset",
+                                detail: "no bytes for \(path), which a view shows")
+                        }
+                        return .script(name: path, bytes: bytes)
+                    case .shader(let path):
+                        guard let bytes = external[position] else {
+                            throw PrimerMachineEdgeFault(code: "edge.unsupplied-asset",
+                                detail: "no bytes for \(path), which a view shows")
+                        }
+                        return .shader(name: path, bytes: bytes)
+                    }
+                }
+                player = try await NuxieNativeRuntime.openEmptySurface(
+                    width: 390,
+                    height: 844,
+                    assets: surfaceAssets,
+                    artboardIndex: artboard,
+                    player: .defaultScene,
+                    pixelWidth: 390,
+                    pixelHeight: 844
+                )
+            } else {
+                player = try await NuxieNativeRuntime.open(
+                    bytes: records, artboardIndex: artboard, player: .defaultScene, pixelWidth: 390, pixelHeight: 844,
+                    importMode: .configured(
+                        moduleName: "nuxie",
+                        expectedAssets: expected,
+                        externalAssets: external,
+                        videoEnabled: !videos.isEmpty
+                    ))
+            }
             ExperienceRuntimeSystemFontCache.shared.didImport(leases)
             var faces: [UInt32: PrimerMachineFace] = [:]
             for (position, asset) in assets.enumerated() {

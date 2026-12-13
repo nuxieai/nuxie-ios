@@ -182,10 +182,13 @@ final class PrimerMachineDrawnFieldTests: XCTestCase {
         XCTAssertFalse(drawn.canPerformAction(#selector(UIResponderStandardEditActions.cut(_:)), withSender: nil))
 
         let sentinel = "unchanged-pasteboard-\(UUID().uuidString)"
-        UIPasteboard.general.string = sentinel
+        var clipboard: String? = sentinel
+        drawn.readPasteboard = { clipboard }
+        drawn.writePasteboard = { clipboard = $0 }
+        drawn.hasPasteboardStrings = { clipboard != nil }
         drawn.copy(nil)
         drawn.cut(nil)
-        XCTAssertEqual(UIPasteboard.general.string, sentinel, "password copy/cut must never write to pasteboard")
+        XCTAssertEqual(clipboard, sentinel, "password copy/cut must never write to pasteboard")
         XCTAssertEqual(drawn.bufferText, "s3cr3t!", "password cut must not remove text")
         XCTAssertNil(drawn.accessibilityValue, "password text must never leak to VoiceOver")
         XCTAssertNil(drawn.wordRange(at: CGPoint(x: 10, y: 10)))
@@ -206,6 +209,10 @@ final class PrimerMachineDrawnFieldTests: XCTestCase {
         )
         let delegate = SpyTextInputDelegate()
         drawn.inputDelegate = delegate
+        var clipboard: String?
+        drawn.readPasteboard = { clipboard }
+        drawn.writePasteboard = { clipboard = $0 }
+        drawn.hasPasteboardStrings = { clipboard != nil }
         drawn.apply(look: Hand.look(), placeholder: nil, kind: .text, frame: Hand.frame())
 
         drawn.insertText("abc")
@@ -636,6 +643,10 @@ final class PrimerMachineDrawnFieldTests: XCTestCase {
         )
         let delegate = SpyTextInputDelegate()
         drawn.inputDelegate = delegate
+        var clipboard: String?
+        drawn.readPasteboard = { clipboard }
+        drawn.writePasteboard = { clipboard = $0 }
+        drawn.hasPasteboardStrings = { clipboard != nil }
         drawn.apply(look: Hand.look(), placeholder: nil, kind: .text, frame: Hand.frame())
         let window = IslandFieldTests.window(holding: drawn)
         defer { window.isHidden = true }
