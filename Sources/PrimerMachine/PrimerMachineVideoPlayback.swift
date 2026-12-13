@@ -554,7 +554,9 @@ package final class PrimerMachineVideoPlayback {
     private var resourceBlocked: Set<Int> = []
     private var decoders: [Decoder] = []
     private var suspensionReasons: Set<UInt32> = []
+    private var suspensionGenerationByReason: [UInt32: UInt64] = [:]
     private var reconciling = false
+    private var needsReconcileAfterCurrent = false
     private var epoch: UInt64 = 0
     private var closed = false
     private(set) var deliveredFrames: UInt64 = 0
@@ -854,6 +856,8 @@ package final class PrimerMachineVideoPlayback {
         guard !closed else { return }
         let changed = enabled ? suspensionReasons.insert(reason).inserted : suspensionReasons.remove(reason) != nil
         guard changed else { return }
+        suspensionGenerationByReason[reason, default: 0] &+= 1
+        let capturedReasonGen = suspensionGenerationByReason[reason]
         if enabled {
             for decoder in decoders where !decoder.disposed {
                 cancelPausedFirstFrameTask(for: decoder)
@@ -862,9 +866,9 @@ package final class PrimerMachineVideoPlayback {
             }
         }
         let capturedEpoch = epoch
-        let liveBeforeReconcile = (try? await runtime.videos()) ?? []
-        guard !closed, epoch == capturedEpoch else { return }
         if enabled {
+            let liveBeforeReconcile = (try? await runtime.videos()) ?? []
+            guard !closed, epoch == capturedEpoch, suspensionGenerationByReason[reason] == capturedReasonGen else { return }
             for occurrence in liveBeforeReconcile where occurrence.state != 7 && occurrence.state != 8 {
                 try? await runtime.videoCommand(
                     componentID: occurrence.componentID,
@@ -872,14 +876,14 @@ package final class PrimerMachineVideoPlayback {
                     value: 1,
                     reason: reason
                 )
-                guard !closed, epoch == capturedEpoch else { return }
+                guard !closed, epoch == capturedEpoch, suspensionGenerationByReason[reason] == capturedReasonGen else { return }
             }
         }
         try? await reconcile()
-        guard !closed, epoch == capturedEpoch else { return }
+        guard !closed, epoch == capturedEpoch, suspensionGenerationByReason[reason] == capturedReasonGen else { return }
         if !enabled {
             let liveAfterReconcile = (try? await runtime.videos()) ?? []
-            guard !closed, epoch == capturedEpoch else { return }
+            guard !closed, epoch == capturedEpoch, suspensionGenerationByReason[reason] == capturedReasonGen else { return }
             for occurrence in liveAfterReconcile where occurrence.state != 7 && occurrence.state != 8 {
                 try? await runtime.videoCommand(
                     componentID: occurrence.componentID,
@@ -887,7 +891,7 @@ package final class PrimerMachineVideoPlayback {
                     value: 0,
                     reason: reason
                 )
-                guard !closed, epoch == capturedEpoch else { return }
+                guard !closed, epoch == capturedEpoch, suspensionGenerationByReason[reason] == capturedReasonGen else { return }
             }
         } else {
             let currentDecoders = decoders
@@ -898,7 +902,8 @@ package final class PrimerMachineVideoPlayback {
             }
         }
         _ = await tick()
-        if !enabled, suspensionReasons.isEmpty, !closed {
+        guard !closed, epoch == capturedEpoch, suspensionGenerationByReason[reason] == capturedReasonGen else { return }
+        if !enabled, suspensionReasons.isEmpty {
             onNeedsFrame()
         }
     }
@@ -931,6 +936,8 @@ package final class PrimerMachineVideoPlayback {
         guard !closed else { return }
         closed = true
         epoch &+= 1
+        needsReconcileAfterCurrent = false
+        suspensionGenerationByReason.removeAll()
         prepareTasks.removeAll()
         for decoder in decoders {
             dispose(decoder)
@@ -955,9 +962,24 @@ package final class PrimerMachineVideoPlayback {
     // MARK: - Reconciliation & Admission
 
     private func reconcile() async throws {
-        guard !closed, !reconciling else { return }
+        guard !closed else { return }
+        if reconciling {
+            needsReconcileAfterCurrent = true
+            return
+        }
         reconciling = true
-        defer { reconciling = false }
+        defer {
+            reconciling = false
+            needsReconcileAfterCurrent = false
+        }
+        repeat {
+            needsReconcileAfterCurrent = false
+            try await reconcileOnce()
+        } while needsReconcileAfterCurrent && !closed
+    }
+
+    private func reconcileOnce() async throws {
+        guard !closed else { return }
         let capturedEpoch = epoch
 
         if let size = try? await runtime.layoutSize(), size.width > 0, size.height > 0 {
