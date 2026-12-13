@@ -11,6 +11,7 @@ These values are fixed until `shutdown()` followed by a new `setup(with:)`:
 - API key and environment (`.production` or `.development`)
 - logging and redaction policy
 - Test Store enablement (`testStoreEnabled`, `pk_test_` keys in Debug builds only)
+- Nux Experience enablement (`experiencesEnabled`, default `true`; set to `false` to opt out of experience presentation and downloads)
 
 Application lifecycle events (`$app_installed`, `$app_updated`, `$app_opened`,
 `$app_backgrounded`) are captured automatically on launch and foreground/background

@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Unit tests for scripts/check-runtime-package-pin.py PrimerMachine pin checks."""
+
+from __future__ import annotations
+
+import importlib.util
+import pathlib
+import unittest
+
+
+SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
+
+
+def load_pin_module():
+    spec = importlib.util.spec_from_file_location(
+        "check_runtime_package_pin",
+        SCRIPTS_DIR / "check-runtime-package-pin.py",
+    )
+    if spec is None or spec.loader is None:
+        raise RuntimeError("could not load check-runtime-package-pin.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+pin = load_pin_module()
+
+FAKE_RELEASE = "primer-machine-v1.0.0"
+FAKE_URL = f"https://github.com/nuxieai/nuxie-ios/releases/download/{FAKE_RELEASE}/PrimerMachine.xcframework.zip"
+FAKE_CHECKSUM = "a" * 64
+ARM64_TARGETS = ["aarch64-apple-ios", "aarch64-apple-ios-sim"]
+UNIVERSAL_TARGETS = ["aarch64-apple-ios", "aarch64-apple-ios-sim", "x86_64-apple-ios"]
+
+
+def make_manifest(
+    url: str | None = None,
+    checksum: str | None = None,
+    defines: list[str] | None = None,
+    path: str | None = None,
+) -> dict:
+    targets: list[dict] = [
+        {
+            "name": "Nuxie",
+            "settings": [
+                {"kind": {"define": {"_0": name}}, "tool": "swift"}
+                for name in (defines or [])
+            ],
+        }
+    ]
+    if url is not None or path is not None:
+        entry: dict = {"name": "PrimerMachineBinary", "type": "binary"}
+        if url is not None:
+            entry["url"] = url
+        if checksum is not None:
+            entry["checksum"] = checksum
+        if path is not None:
+            entry["path"] = path
+        targets.append(entry)
+    return {"targets": targets}
+
+
+class MachinePinValidationTests(unittest.TestCase):
+    def test_unpinned_empty_metadata_and_manifest_pass(self):
+        metadata = {"release": "", "url": "", "checksum": "", "targets": []}
+        self.assertFalse(pin.validate_machine_metadata(metadata))
+        pin.validate_machine_manifest(metadata, make_manifest())
+
+    def test_unpinned_metadata_rejects_unexpected_binary_target_or_defines(self):
+        metadata = {"release": "", "url": "", "checksum": "", "targets": []}
+        with self.assertRaises(SystemExit):
+            pin.validate_machine_manifest(
+                metadata,
+                make_manifest(url=FAKE_URL, checksum=FAKE_CHECKSUM, defines=["PRIMER_MACHINE_ENABLED"]),
+            )
+        with self.assertRaises(SystemExit):
+            pin.validate_machine_manifest(
+                metadata,
+                make_manifest(defines=["PRIMER_MACHINE_ENABLED"]),
+            )
+
+    def test_partial_pin_is_rejected(self):
+        for partial in (
+            {"release": FAKE_RELEASE, "url": "", "checksum": "", "targets": []},
+            {"release": FAKE_RELEASE, "url": FAKE_URL, "checksum": "", "targets": ARM64_TARGETS},
+            {"release": FAKE_RELEASE, "url": FAKE_URL, "checksum": FAKE_CHECKSUM, "targets": []},
+            {"release": "", "url": FAKE_URL, "checksum": FAKE_CHECKSUM, "targets": ARM64_TARGETS},
+        ):
+            with self.subTest(partial=partial), self.assertRaises(SystemExit):
+                pin.validate_machine_metadata(partial)
+
+    def test_pinned_arm64_only_manifest_passes_and_rejects_x86_64_define(self):
+        metadata = {
+            "release": FAKE_RELEASE,
+            "url": FAKE_URL,
+            "checksum": FAKE_CHECKSUM,
+            "targets": ARM64_TARGETS,
+        }
+        self.assertTrue(pin.validate_machine_metadata(metadata))
+        pin.validate_machine_manifest(
+            metadata,
+            make_manifest(url=FAKE_URL, checksum=FAKE_CHECKSUM, defines=["PRIMER_MACHINE_ENABLED"]),
+        )
+        with self.assertRaises(SystemExit):
+            pin.validate_machine_manifest(
+                metadata,
+                make_manifest(
+                    url=FAKE_URL,
+                    checksum=FAKE_CHECKSUM,
+                    defines=["PRIMER_MACHINE_ENABLED", "PRIMER_MACHINE_SIM_X86_64"],
+                ),
+            )
+
+    def test_pinned_universal_manifest_requires_x86_64_define(self):
+        metadata = {
+            "release": FAKE_RELEASE,
+            "url": FAKE_URL,
+            "checksum": FAKE_CHECKSUM,
+            "targets": UNIVERSAL_TARGETS,
+        }
+        pin.validate_machine_manifest(
+            metadata,
+            make_manifest(
+                url=FAKE_URL,
+                checksum=FAKE_CHECKSUM,
+                defines=["PRIMER_MACHINE_ENABLED", "PRIMER_MACHINE_SIM_X86_64"],
+            ),
+        )
+        with self.assertRaises(SystemExit):
+            pin.validate_machine_manifest(
+                metadata,
+                make_manifest(url=FAKE_URL, checksum=FAKE_CHECKSUM, defines=["PRIMER_MACHINE_ENABLED"]),
+            )
+
+    def test_mismatched_url_checksum_or_invalid_targets_are_rejected(self):
+        metadata = {
+            "release": FAKE_RELEASE,
+            "url": FAKE_URL,
+            "checksum": FAKE_CHECKSUM,
+            "targets": ARM64_TARGETS,
+        }
+        with self.assertRaises(SystemExit):
+            pin.validate_machine_manifest(
+                metadata,
+                make_manifest(url=FAKE_URL, checksum="b" * 64, defines=["PRIMER_MACHINE_ENABLED"]),
+            )
+        with self.assertRaises(SystemExit):
+            pin.validate_machine_metadata({**metadata, "url": "https://example.com/bad.zip"})
+        with self.assertRaises(SystemExit):
+            pin.validate_machine_metadata({**metadata, "checksum": "not-a-sha"})
+        with self.assertRaises(SystemExit):
+            pin.validate_machine_metadata({**metadata, "targets": ["aarch64-apple-ios"]})
+        with self.assertRaises(SystemExit):
+            pin.validate_machine_metadata({**metadata, "targets": list(reversed(ARM64_TARGETS))})
+
+
+if __name__ == "__main__":
+    unittest.main()

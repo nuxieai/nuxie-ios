@@ -9,6 +9,8 @@ final class PublicFacadeCompileTests: XCTestCase {
         let configuration = NuxieConfiguration(apiKey: "public-api-compile-check")
         configuration.environment = .production
         configuration.logLevel = .warning
+        configuration.experiencesEnabled = true
+        configuration.experiencesEnabled = false
 
         let sdk = NuxieSDK.shared
         _ = sdk.version

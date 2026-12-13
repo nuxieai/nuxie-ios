@@ -52,6 +52,7 @@ let localMachinePath = ".artifacts/PrimerMachine.xcframework"
 let localMachineURL = packageRoot.appendingPathComponent(localMachinePath)
 let releasedMachineURL: String? = nil
 let releasedMachineChecksum: String? = nil
+let releasedMachineTargets: [String] = []
 let unstagedMachineMessage = "No PrimerMachine xcframework is staged at .artifacts/PrimerMachine.xcframework. Stage one with `make stage-machine-xcframework PRIMER_MACHINE_XCFRAMEWORK=<path to a built PrimerMachine.xcframework>`. PRIMER_MACHINE_USE_LOCAL=0 selects the pinned release machine instead."
 
 func makePrimerMachineBinaryTarget() -> Target? {
@@ -86,21 +87,49 @@ func makePrimerMachineBinaryTarget() -> Target? {
     )
 }
 
+func machineLocalSimSupportsX86_64(at bundleURL: URL) -> Bool {
+    let infoPlistURL = bundleURL.appendingPathComponent("Info.plist")
+    if let data = try? Data(contentsOf: infoPlistURL),
+       let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+       let libraries = plist["AvailableLibraries"] as? [[String: Any]] {
+        return libraries.contains { library in
+            let platform = library["SupportedPlatform"] as? String
+            let variant = library["SupportedPlatformVariant"] as? String
+            let architectures = library["SupportedArchitectures"] as? [String] ?? []
+            return platform == "ios" && variant == "simulator" && architectures.contains("x86_64")
+        }
+    }
+    return FileManager.default.fileExists(
+        atPath: bundleURL.appendingPathComponent("ios-arm64_x86_64-simulator").path
+    ) || FileManager.default.fileExists(
+        atPath: bundleURL.appendingPathComponent("ios-x86_64-simulator").path
+    )
+}
+
+func machineRemoteSimSupportsX86_64() -> Bool {
+    if !releasedMachineTargets.isEmpty {
+        return releasedMachineTargets.contains("x86_64-apple-ios")
+    }
+    let metadataURL = packageRoot.appendingPathComponent("Runtime/machine-artifact.json")
+    if let data = try? Data(contentsOf: metadataURL),
+       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+       let targets = json["targets"] as? [String] {
+        return targets.contains("x86_64-apple-ios")
+    }
+    return false
+}
+
 let nuxMachineBinaryTarget = makePrimerMachineBinaryTarget()
 let machineAvailable = nuxMachineBinaryTarget != nil
 let machineUsesLocal = (ProcessInfo.processInfo.environment["PRIMER_MACHINE_USE_LOCAL"] != "0")
     && FileManager.default.fileExists(atPath: localMachineURL.path)
 let machineSimSupportsX86_64: Bool = {
     guard machineAvailable else { return false }
-    if !machineUsesLocal {
-        // Released universal archives ship both arm64 and x86_64 simulator slices.
-        return true
+    if machineUsesLocal {
+        return machineLocalSimSupportsX86_64(at: localMachineURL)
     }
-    return FileManager.default.fileExists(
-        atPath: localMachineURL.appendingPathComponent("ios-arm64_x86_64-simulator").path
-    ) || FileManager.default.fileExists(
-        atPath: localMachineURL.appendingPathComponent("ios-x86_64-simulator").path
-    )
+    // Remote archives are arm64-only unless their pinned targets list x86_64-apple-ios.
+    return machineRemoteSimSupportsX86_64()
 }()
 let machineSwiftDefines: [SwiftSetting] = (machineAvailable ? [
     .define("PRIMER_MACHINE_ENABLED", .when(platforms: [.iOS])),

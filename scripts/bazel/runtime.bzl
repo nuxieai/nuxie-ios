@@ -152,6 +152,11 @@ def _machine_repository_impl(ctx):
         purpose = "product"
         available = True
         simulator_archs = _detect_machine_simulator_archs(ctx, extracted)
+        declared_targets = metadata.get("targets", [])
+        if declared_targets:
+            expects_x86_64 = "x86_64-apple-ios" in declared_targets
+            if ("x86_64" in simulator_archs) != expects_x86_64:
+                fail("The pinned PrimerMachine release archive simulator slices disagree with Runtime/machine-artifact.json targets")
         ctx.file("BUILD.bazel", _MACHINE_BUILD.format(testonly = "False"))
     else:
         ctx.file("BUILD.bazel", "")

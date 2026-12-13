@@ -71,6 +71,7 @@ Customer options on `NuxieConfiguration`:
 - `logLevel`, `enableConsoleLogging`, and `redactSensitiveData`
 - `testStoreEnabled` for Debug-build purchase testing with a `pk_test_` key
 - `purchaseDelegate` and `purchaseHandlingMode` (`.full` or `.observer`)
+- `experiencesEnabled` (default `true`): enables published Nux Experience execution on iOS when `PrimerMachine` is linked. Setting `experiencesEnabled = false` disables experience subscriptions, file downloads, and presentation while keeping feature gating, event tracking, and StoreKit billing active. On macOS, Mac Catalyst, or builds without a linked `PrimerMachine` binary, no experience runner starts even when `experiencesEnabled` is `true`.
 
 `setPurchaseDelegate(_:)` and `setPurchaseHandlingMode(_:)` update future
 purchase behavior. `restorePurchases()` syncs with the App Store (or active

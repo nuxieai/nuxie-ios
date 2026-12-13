@@ -94,7 +94,14 @@ public final class NuxieConfiguration {
     /// Optional purchase delegate for RevenueCat, Superwall, or custom checkout.
     public var purchaseDelegate: NuxiePurchaseDelegate?
 
-    /// Package-internal Nux Experience runner (supplied by `PrimerMachine`).
+    /// Enables published Nux Experience execution on iOS when `PrimerMachine` is linked (default: `true`).
+    ///
+    /// Set to `false` to disable experience presentation and file downloads while continuing to use
+    /// feature gating, event tracking, and StoreKit billing. On macOS, Mac Catalyst, or builds
+    /// without a linked `PrimerMachine` library, no experience runner starts even when enabled.
+    public var experiencesEnabled: Bool = true
+
+    /// Package-internal Nux Experience runner override for SDK tests.
     package var nuxExperiences: (any PrimerExperienceRunner)?
 
     public init(apiKey: String) {
@@ -113,6 +120,7 @@ struct NuxieSetupConfiguration: Sendable {
     let redactSensitiveData: Bool
     let purchaseHandlingMode: NuxieConfiguration.PurchaseHandlingMode
     let purchaseDelegate: NuxiePurchaseDelegate?
+    let experiencesEnabled: Bool
     let nuxExperiences: (any PrimerExperienceRunner)?
     let internalConfiguration: NuxieInternalConfiguration
 
@@ -128,6 +136,7 @@ struct NuxieSetupConfiguration: Sendable {
         self.redactSensitiveData = builder.redactSensitiveData
         self.purchaseHandlingMode = builder.purchaseHandlingMode
         self.purchaseDelegate = builder.purchaseDelegate
+        self.experiencesEnabled = builder.experiencesEnabled
         self.nuxExperiences = builder.nuxExperiences
     }
 }
