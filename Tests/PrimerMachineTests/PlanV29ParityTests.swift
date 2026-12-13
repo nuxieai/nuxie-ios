@@ -61,8 +61,10 @@ final class PlanV29ParityTests: XCTestCase {
         var purchaseStatus: PrimerPurchaseStatus = .completed
         var hangProduct = false
         var hangPurchase = false
+        var purchaseHandler: (@Sendable (String) async -> PrimerPurchaseStatus)?
         private(set) var productCalls: [String] = []
         private(set) var hasCalls: [String] = []
+        private(set) var purchaseCalls: [String] = []
 
         func product(id: String) async throws -> PrimerStoreProduct? {
             let (shouldHang, error, item) = lock.withLock { () -> (Bool, Error?, PrimerStoreProduct?) in
@@ -86,11 +88,21 @@ final class PlanV29ParityTests: XCTestCase {
         }
 
         func purchase(id: String, for person: UInt64, from publication: PrimerPublication) async -> PrimerPurchaseStatus {
-            let (shouldHang, status) = lock.withLock { (hangPurchase, purchaseStatus) }
+            let (shouldHang, status, handler) = lock.withLock { () -> (Bool, PrimerPurchaseStatus, (@Sendable (String) async -> PrimerPurchaseStatus)?) in
+                purchaseCalls.append(id)
+                return (hangPurchase, purchaseStatus, purchaseHandler)
+            }
+            if let handler {
+                return await handler(id)
+            }
             if shouldHang {
                 try? await Task.sleep(nanoseconds: 60_000_000_000)
             }
             return status
+        }
+
+        func purchaseCallCount() -> Int {
+            lock.withLock { purchaseCalls.count }
         }
 
         func restore(for person: UInt64) async -> PrimerPurchaseStatus {
@@ -256,8 +268,12 @@ final class PlanV29ParityTests: XCTestCase {
         XCTAssertNil(PrimerMachineEdge.validatedLinkURL(from: "not a url"))
         XCTAssertNil(PrimerMachineEdge.validatedLinkURL(from: "https://"))
         XCTAssertNil(PrimerMachineEdge.validatedLinkURL(from: "javascript:alert(1)"))
+        XCTAssertNil(PrimerMachineEdge.validatedLinkURL(from: "JAVASCRIPT:alert(1)"))
         XCTAssertNil(PrimerMachineEdge.validatedLinkURL(from: "data:text/html,<script>1</script>"))
+        XCTAssertNil(PrimerMachineEdge.validatedLinkURL(from: "DATA:text/plain,hello"))
         XCTAssertNil(PrimerMachineEdge.validatedLinkURL(from: "file:///etc/passwd"))
+        XCTAssertNil(PrimerMachineEdge.validatedLinkURL(from: "https://nuxie.io/a\u{0007}b"))
+        XCTAssertNil(PrimerMachineEdge.validatedLinkURL(from: "https://nuxie.io/a\tb"))
         XCTAssertNil(PrimerMachineEdge.validatedLinkURL(from: "myapp:"))
         XCTAssertNil(PrimerMachineEdge.validatedLinkURL(from: "myapp://"))
     }
@@ -429,11 +445,15 @@ final class PlanV29ParityTests: XCTestCase {
         XCTAssertEqual(readIds.count, 1, "expected one client wait_read for `annual`")
         let byEvent = try session.startEntryClientReads(for: "started")
         XCTAssertEqual(byEvent, readIds)
+        XCTAssertThrowsError(try session.startEntryClientReads(at: -1)) { error in
+            XCTAssertEqual(error as? PrimerMachineError, .outOfRange)
+        }
         XCTAssertThrowsError(try session.startEntryClientReads(at: 99)) { error in
             XCTAssertEqual(error as? PrimerMachineError, .outOfRange)
         }
 
-        // Case A: Pre-start hold waits for prepareClientReads to settle before starting.
+        // Case A: Pre-start hold waits for prepareClientReads outside `inTurn` so
+        // `environment(...)` / `presence(...)` remain responsive while held.
         do {
             struct HoldState {
                 var receivedReadIds: [UInt32] = []
@@ -464,7 +484,8 @@ final class PlanV29ParityTests: XCTestCase {
                 try? await Task.sleep(nanoseconds: 1_000_000)
             }
             XCTAssertEqual(hold.withValue { $0.receivedReadIds }, readIds)
-            // Entry has not started yet while held.
+            // Entry has not started yet while held, AND `environment` is NOT blocked by `inTurn`!
+            await edge.environment(PrimerMachineEnvironment(dark: true, textSize: 17), now: 1_005)
             let shownWhileHeld = await edge.shown
             XCTAssertNil(shownWhileHeld)
             hold.withValue { state -> CheckedContinuation<Void, Never>? in
@@ -540,6 +561,7 @@ final class PlanV29ParityTests: XCTestCase {
         XCTAssertEqual(liveProductReply, PrimerStore.reply(Self.sampleProduct))
         let liveHasReply = try await store1.perform(hasCall).value
         XCTAssertEqual(liveHasReply, .answer([.bool(true)]))
+        cache1.flush()
 
         // 2. Reload from disk into a fresh cache instance and simulate offline StoreKit.
         let cache2 = PrimerProductDiskCache(fileURL: cacheURL)
@@ -576,13 +598,55 @@ final class PlanV29ParityTests: XCTestCase {
         XCTAssertEqual(fallbackReply, PrimerStore.reply(Self.sampleProduct))
 
         // 4. Sign-out / reset clears ownership/entitlement cache on disk and resets `owned = false`.
+        let staleEpoch = cache2.currentEpoch()
         cache2.clearEntitlements()
+        // Stale-epoch writes from an in-flight User A task cannot resurrect ownership after reset.
+        cache2.store(product: Self.sampleProduct, expectedEpoch: staleEpoch)
+        cache2.store(entitlement: "pro", owned: true, expectedEpoch: staleEpoch)
+        cache2.flush()
+
         let cache3 = PrimerProductDiskCache(fileURL: cacheURL)
         XCTAssertNil(cache3.has(entitlement: "pro"))
         XCTAssertNil(cache3.has(entitlement: Self.sampleProduct.id))
         let postResetProduct = try XCTUnwrap(cache3.product(for: Self.sampleProduct.id))
         XCTAssertEqual(postResetProduct.price, "$49.99")
         XCTAssertFalse(postResetProduct.owned, "clearEntitlements must wipe cached ownership on sign-out/reset")
+
+        // 5. `maxAge` applies to overlaid entitlement timestamps too, and restore clears stale `owned: false`.
+        let oldDate = Date(timeIntervalSinceNow: -3_600)
+        let freshDate = Date()
+        cache3.store(product: Self.sampleProduct, at: freshDate)
+        cache3.store(entitlement: Self.sampleProduct.id, owned: true, at: oldDate)
+        let productWithExpiredEntitlement = try XCTUnwrap(cache3.product(for: Self.sampleProduct.id, maxAge: 60, now: freshDate))
+        XCTAssertFalse(productWithExpiredEntitlement.owned, "expired entitlement must not grant owned=true")
+
+        cache3.store(entitlement: "unowned_tier", owned: false, at: freshDate)
+        let restoreCall = PrimerMachineCall(
+            id: PrimerMachineCallID(record: 1, generation: 1, counter: 3),
+            externName: "restore",
+            awaited: true,
+            place: .client,
+            arguments: []
+        )
+        let restoreService = MockStore()
+        restoreService.purchaseStatus = .completed
+        let restoreStore = PrimerStore(
+            service: restoreService,
+            person: 1,
+            publication: Self.samplePublication,
+            cache: cache3
+        )
+        let restoreReply = try await restoreStore.perform(restoreCall).value
+        XCTAssertEqual(restoreReply, .purchase(.completed))
+        XCTAssertNil(cache3.has(entitlement: "unowned_tier"), "completed restore must clear stale owned:false entries")
+
+        // 6. Unsupported snapshot version on disk is ignored safely.
+        let futureURL = Self.makeTempCacheURL()
+        defer { try? FileManager.default.removeItem(at: futureURL) }
+        let badVersionJSON = Data(#"{"version":99,"products":{},"entitlements":{"pro":{"owned":true,"cachedAt":"2026-12-13T00:00:00Z"}}}"#.utf8)
+        try badVersionJSON.write(to: futureURL, options: .atomic)
+        let futureCache = PrimerProductDiskCache(fileURL: futureURL)
+        XCTAssertNil(futureCache.has(entitlement: "pro"), "unsupported cache schema version must not be loaded")
     }
 
     // MARK: - 4. UNIV-7193: Rapid source server cancellation & offline fail-fast
@@ -716,25 +780,19 @@ final class PlanV29ParityTests: XCTestCase {
             try await edge.close()
         }
 
-        // Case B: Offline device fails fast immediately without calling serverCall.
+        // Case B: Without a `serverCall` connection, server calls settle offline immediately.
         do {
-            let serverCalled = Locked(false)
             let session = try makeSession(source: source, experience: "source_server_offline")
             let edge = PrimerMachineEdge(
                 session: session,
                 store: PrimerMachineStandInStore(),
                 bytes: EmptyBytes(),
-                serverCall: { _, _ in
-                    serverCalled.withValue { $0 = true }
-                    return .keepOut
-                },
                 onReport: { _ in }
             )
             await edge.world(.online(false), now: 500)
             await edge.start(event: "started", now: 1_000)
             await edge.storeAnswered()
             _ = await edge.frame(elapsedSeconds: 0, now: 1_016)
-            XCTAssertFalse(serverCalled.withValue { $0 }, "offline device must fail fast without invoking serverCall")
             let replies = await edge.log.compactMap { entry -> PrimerMachineReply? in
                 if case .reply(_, let reply) = entry { return reply }
                 return nil
@@ -743,9 +801,10 @@ final class PlanV29ParityTests: XCTestCase {
             try await edge.close()
         }
 
-        // Case C: PrimerDevice.isOfflineNetworkError identifies offline/unreachable errors.
+        // Case C: PrimerDevice.isOfflineNetworkError identifies pre-connection offline errors
+        // while excluding post-send `networkConnectionLost` (-1005).
         XCTAssertTrue(PrimerDevice.isOfflineNetworkError(URLError(.notConnectedToInternet)))
-        XCTAssertTrue(PrimerDevice.isOfflineNetworkError(URLError(.networkConnectionLost)))
+        XCTAssertFalse(PrimerDevice.isOfflineNetworkError(URLError(.networkConnectionLost)))
         XCTAssertTrue(PrimerDevice.isOfflineNetworkError(URLError(.cannotConnectToHost)))
         XCTAssertTrue(PrimerDevice.isOfflineNetworkError(NuxieSyncApiError.transportError("The Internet connection appears to be offline.")))
         XCTAssertFalse(PrimerDevice.isOfflineNetworkError(NuxieSyncApiError.timeout))
@@ -841,17 +900,98 @@ final class PlanV29ParityTests: XCTestCase {
             XCTAssertEqual(fault?.code, "engine.deadline")
             try await edge.close()
         }
+
+        // Cancellation check: cancelling a frame step task must NOT fault the session with engine.deadline.
+        do {
+            let clock = ManualSleepProvider()
+            let session = try makeSession(source: source, experience: "engine_deadline_cancel")
+            let edge = PrimerMachineEdge(
+                session: session,
+                store: PrimerMachineStandInStore(),
+                bytes: EmptyBytes(),
+                engineStepDeadline: 5.0,
+                sleep: { try await clock.sleep(for: $0) },
+                deliverPress: { try session.scenePress($0, on: $1, now: $2) },
+                stepDriver: { _, _, _, _, _ in
+                    try await Task.sleep(nanoseconds: 60_000_000_000)
+                    throw CancellationError()
+                },
+                onReport: { _ in }
+            )
+            await edge.start(event: "started", now: 1_000)
+            let rawShown = await edge.shown
+            let shown = try XCTUnwrap(rawShown)
+            let place = PrimerMachineScreenPlace(top: 0, right: 0, bottom: 0, left: 0, width: 320, height: 480)
+            await edge.place(place, for: shown, now: 1_010)
+            let frameTask = Task {
+                await edge.frame(elapsedSeconds: 0, now: 1_016)
+            }
+            await clock.waitUntilParked()
+            frameTask.cancel()
+            _ = await frameTask.value
+            let fault = await edge.fault
+            XCTAssertNil(fault, "cancelling a step task must not trigger engine.deadline fault")
+            try await edge.close()
+        }
+
+        // Background suppression check: while backgrounded (`presence(here: false)`),
+        // the engine step deadline is not armed and cannot fault the session.
+        do {
+            let clock = ManualSleepProvider()
+            let session = try makeSession(source: source, experience: "engine_deadline_bg")
+            let edge = PrimerMachineEdge(
+                session: session,
+                store: PrimerMachineStandInStore(),
+                bytes: EmptyBytes(),
+                engineStepDeadline: 1.0,
+                sleep: { try await clock.sleep(for: $0) },
+                deliverPress: { try session.scenePress($0, on: $1, now: $2) },
+                onReport: { _ in }
+            )
+            await edge.start(event: "started", now: 1_000)
+            let rawShown = await edge.shown
+            let shown = try XCTUnwrap(rawShown)
+            let place = PrimerMachineScreenPlace(top: 0, right: 0, bottom: 0, left: 0, width: 320, height: 480)
+            await edge.place(place, for: shown, now: 1_010)
+            await edge.presence(here: false, now: 1_012)
+            _ = await edge.frame(elapsedSeconds: 0, now: 1_016)
+            XCTAssertEqual(clock.waiterCount, 0, "deadline timer must not arm while backgrounded")
+            let fault = await edge.fault
+            XCTAssertNil(fault)
+            try await edge.close()
+        }
     }
 
     func testPurchasePendingTimeoutSettlesCleanlyAsPending() async throws {
+        let cacheURL = Self.makeTempCacheURL()
+        defer { try? FileManager.default.removeItem(at: cacheURL) }
+        let cache = PrimerProductDiskCache(fileURL: cacheURL)
+
+        struct PurchaseGate {
+            var resumePurchase: CheckedContinuation<Void, Never>?
+            var finished = false
+            var wasCancelled = false
+        }
+        let gate = Locked(PurchaseGate())
         let clock = ManualSleepProvider()
         let service = MockStore()
-        service.hangPurchase = true
+        service.purchaseHandler = { _ in
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    gate.withValue { $0.resumePurchase = continuation }
+                }
+            } onCancel: {
+                gate.withValue { $0.wasCancelled = true }
+            }
+            gate.withValue { $0.finished = true }
+            return .completed
+        }
         let store = PrimerStore(
             service: service,
             person: 42,
             publication: Self.samplePublication,
             sleepProvider: clock,
+            cache: cache,
             purchaseTimeout: 15.0
         )
         let purchaseCall = PrimerMachineCall(
@@ -866,11 +1006,34 @@ final class PlanV29ParityTests: XCTestCase {
                 )
             ]
         )
-        let task = store.perform(purchaseCall)
-        await clock.waitUntilParked()
+        let task1 = store.perform(purchaseCall)
+        for _ in 0..<200 {
+            if gate.withValue({ $0.resumePurchase != nil }) { break }
+            try? await Task.sleep(nanoseconds: 1_000_000)
+        }
+        // Concurrent second tap for the same product must deduplicate onto the active checkout.
+        let task2 = store.perform(purchaseCall)
+        await clock.waitUntilParked(count: 2)
         clock.fireAll()
-        let reply = try await task.value
-        XCTAssertEqual(reply, .purchase(.pending))
+        let reply1 = try await task1.value
+        let reply2 = try await task2.value
+        XCTAssertEqual(reply1, .purchase(.pending))
+        XCTAssertEqual(reply2, .purchase(.pending))
+        XCTAssertEqual(service.purchaseCallCount(), 1, "concurrent purchase for the same product must be deduplicated")
+        XCTAssertFalse(gate.withValue { $0.wasCancelled }, "purchase timeout must NOT cancel the underlying StoreKit purchase")
+
+        // Underlying StoreKit checkout still runs to completion and updates the cache.
+        gate.withValue { s -> CheckedContinuation<Void, Never>? in
+            let c = s.resumePurchase
+            s.resumePurchase = nil
+            return c
+        }?.resume()
+        for _ in 0..<200 {
+            if gate.withValue({ $0.finished }) && cache.has(entitlement: "com.example.pro.annual") == true { break }
+            try? await Task.sleep(nanoseconds: 1_000_000)
+        }
+        XCTAssertTrue(gate.withValue { $0.finished }, "underlying StoreKit purchase must complete after timeout")
+        XCTAssertEqual(cache.has(entitlement: "com.example.pro.annual"), true)
     }
 
     // MARK: - 6. Interactive Magic Move scrub & release bridge
@@ -972,6 +1135,18 @@ final class PlanV29ParityTests: XCTestCase {
                 }
             }
             XCTAssertTrue(invalidRelease)
+
+            // Edge-level non-finite and stale-instance guards return false without faulting.
+            let edgeNanScrub = await edge.moveScrub(journey: second.journey, instance: second.instance, progress: .nan, now: 216)
+            XCTAssertFalse(edgeNanScrub)
+            let edgeInfRelease = await edge.moveRelease(journey: second.journey, instance: second.instance, commit: true, velocity: .infinity, now: 217)
+            XCTAssertFalse(edgeInfRelease)
+            let staleScrub = await edge.moveScrub(journey: second.journey, instance: 999_999, progress: 0.5, now: 218)
+            XCTAssertFalse(staleScrub)
+            let staleRelease = await edge.moveRelease(journey: second.journey, instance: 999_999, commit: true, velocity: 1.0, now: 219)
+            XCTAssertFalse(staleRelease)
+            let faultBeforeScrub = await edge.fault
+            XCTAssertNil(faultBeforeScrub, "non-finite or stale moveScrub/moveRelease must not fault the edge")
 
             // Scrub interactively to 0.5 and hold across wall time.
             let scrubbed = await edge.moveScrub(journey: second.journey, instance: second.instance, progress: 0.5, now: 220)

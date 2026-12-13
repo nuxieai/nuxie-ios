@@ -1150,5 +1150,254 @@ final class PrimerDeviceSyncHostedTests: XCTestCase {
 
         await host.end()
     }
+
+    func testDurableServerCallPostSendConnectionLostStaysKeepOutWhilePreSendOfflineFailsFast() async throws {
+        let source = """
+        routes nav
+          page "/"
+
+        shape Booking
+          id: string
+
+        send server book(email: string): Booking
+
+        event client opened()
+
+        component Booker
+          state booked_id = ""
+          state failed_offline = false
+          mutation booked: Booking  then confirmed
+
+          on opened
+            open
+
+          action open
+            nav = push(nav, path("page"))
+            send booked = book(email="ana@example.com")
+
+          action confirmed
+            match booked
+              case some(done)
+                booked_id = done.id
+              case none
+                booked_id = ""
+
+          task missed  when failed(booked) and here
+            change(say_why)
+
+          action say_why
+            match failure(booked)
+              case some(problem)
+                failed_offline = problem.code == "offline"
+              case none
+                failed_offline = false
+
+          view
+            for e in stack(nav) key=e.id
+              Page()  presentation="cover"
+
+        component Page
+          view
+            column padding=24
+              text "Booking"
+        """
+
+        // Part 1: Post-send `URLError(.networkConnectionLost)` on a durable `send server`
+        // mutation must NEVER settle offline — it stays in `.keepOut` and settles on retry.
+        do {
+            let expId = "exp_booker_keepout"
+            let planSHA = String(repeating: "a", count: 64)
+            let viewsSHA = String(repeating: "b", count: 64)
+            let api = MockDeviceApi()
+            await api.configure(
+                published: nil,
+                assetBaseUrl: nil,
+                answers: [
+                    expId: SyncPlanAnswer(plan: planSHA, answer: Vectors.answerCurrentHex)
+                ]
+            )
+            final class AttemptCounter: @unchecked Sendable {
+                private let lock = NSLock()
+                private var count = 0
+                func next() -> Int {
+                    lock.withLock {
+                        count += 1
+                        return count
+                    }
+                }
+            }
+            let counter = AttemptCounter()
+            await api.setCallHandler { _ in
+                let number = counter.next()
+                if number == 1 {
+                    throw URLError(.networkConnectionLost)
+                }
+                return SyncCallResponse(
+                    now: Date(),
+                    asked: Vectors.askedBookingReplyHex(id: "bk_888"),
+                    statusCode: 200
+                )
+            }
+
+            let (coordinator, _) = try makeCoordinator(api: api)
+            let channel = DefaultPrimerSyncChannel(coordinator: coordinator)
+            let kept = PrimerDisk.Kept(person: 1, experience: expId, plan: planSHA)
+            let disk = PrimerDisk(directory: directory.appendingPathComponent("disk-keepout", isDirectory: true))
+            let device = try PrimerDevice(
+                kept: kept,
+                viewsSHA256: viewsSHA,
+                openSession: {
+                    try PrimerMachineSession(
+                        files: [("main.pr", source)],
+                        assets: [],
+                        root: "main",
+                        app: "app",
+                        experience: expId,
+                        version: 1
+                    )
+                },
+                transport: PrimerNoServer(),
+                syncChannel: channel,
+                allowedDeviceDistinctIds: { ["anon-device-sync"] },
+                disk: disk,
+                tracks: nil,
+                refusal: PrimerRefusal(),
+                askWait: 1,
+                appHere: { true },
+                worldNow: { (online: true, clear: true) }
+            )
+            device.launch()
+            try await waitAsync("launch synced") {
+                let reqs = await api.syncRequests
+                return reqs.contains { req in
+                    req.items.contains { item in
+                        if case .nux(.word, _, _, _) = item.payload { return true }
+                        return false
+                    }
+                }
+            }
+
+            let presenting = UIViewController()
+            window = try sceneWindow(presenting)
+            let presenter = PrimerMachineSheetPresenter(host: presenting) { _ in }
+            await device.free(for: presenter)
+            let compiled = try PrimerMachineSession(
+                files: [("main.pr", source)],
+                assets: [],
+                root: "main",
+                app: "app",
+                experience: expId,
+                version: 1
+            )
+            var capturedEdge: PrimerMachineEdge?
+            await presenter.start(.event("opened", values: [])) { onReport in
+                let edge = device.lend(to: presenter) { session in
+                    PrimerMachineEdge(
+                        session: session,
+                        store: PrimerMachineStandInStore(),
+                        bytes: EmptyByteSource(),
+                        keepDisk: device.keepDisk(),
+                        tracked: device.tracked(),
+                        serverCall: device.postServerCall(),
+                        onReport: onReport
+                    )
+                }
+                capturedEdge = edge
+                return (edge, compiled)
+            }
+            let edge = try XCTUnwrap(capturedEdge)
+
+            // Wait for attempt 1 (`URLError.networkConnectionLost`) to run, then verify
+            // the durable mutation did NOT settle offline and later succeeds on retry #2.
+            try await waitAsync("retry #2 delivered Asked reply after post-send networkConnectionLost") {
+                let calls = await api.callRequests
+                if calls.count < 2 { return false }
+                let bookedId = try? await edge.slot("booked_id")
+                return bookedId == .text("bk_888")
+            }
+            let failedOffline = try await edge.slot("failed_offline")
+            XCTAssertEqual(failedOffline, .bool(false), "post-send connection loss must keep durable mutation in keepOut, not settle offline")
+
+            presenter.end()
+            device.recordOver(of: presenter)
+            device.end()
+        }
+
+        // Part 2: Pre-send offline (`worldNow().online == false`) fails fast cleanly
+        // through `deliveryGate` without ever issuing a `/v1/call` request.
+        do {
+            let expId = "exp_booker_presend_offline"
+            let planSHA = String(repeating: "c", count: 64)
+            let viewsSHA = String(repeating: "d", count: 64)
+            let api = MockDeviceApi()
+            let (coordinator, _) = try makeCoordinator(api: api)
+            let channel = DefaultPrimerSyncChannel(coordinator: coordinator)
+            let kept = PrimerDisk.Kept(person: 1, experience: expId, plan: planSHA)
+            let disk = PrimerDisk(directory: directory.appendingPathComponent("disk-offline", isDirectory: true))
+            let device = try PrimerDevice(
+                kept: kept,
+                viewsSHA256: viewsSHA,
+                openSession: {
+                    try PrimerMachineSession(
+                        files: [("main.pr", source)],
+                        assets: [],
+                        root: "main",
+                        app: "app",
+                        experience: expId,
+                        version: 1
+                    )
+                },
+                transport: PrimerNoServer(),
+                syncChannel: channel,
+                allowedDeviceDistinctIds: { ["anon-device-sync"] },
+                disk: disk,
+                tracks: nil,
+                refusal: PrimerRefusal(),
+                askWait: 1,
+                appHere: { true },
+                worldNow: { (online: false, clear: true) }
+            )
+
+            let presenting = UIViewController()
+            window = try sceneWindow(presenting)
+            let presenter = PrimerMachineSheetPresenter(host: presenting) { _ in }
+            await device.free(for: presenter)
+            let compiled = try PrimerMachineSession(
+                files: [("main.pr", source)],
+                assets: [],
+                root: "main",
+                app: "app",
+                experience: expId,
+                version: 1
+            )
+            var capturedEdge: PrimerMachineEdge?
+            await presenter.start(.event("opened", values: [])) { onReport in
+                let edge = device.lend(to: presenter) { session in
+                    PrimerMachineEdge(
+                        session: session,
+                        store: PrimerMachineStandInStore(),
+                        bytes: EmptyByteSource(),
+                        keepDisk: device.keepDisk(),
+                        tracked: device.tracked(),
+                        serverCall: device.postServerCall(),
+                        onReport: onReport
+                    )
+                }
+                capturedEdge = edge
+                return (edge, compiled)
+            }
+            let edge = try XCTUnwrap(capturedEdge)
+
+            try await waitAsync("pre-send offline settled mutation cleanly") {
+                (try? await edge.slot("failed_offline")) == .bool(true)
+            }
+            let callsSent = await api.callRequests
+            XCTAssertTrue(callsSent.isEmpty, "pre-send offline must fail fast without posting /v1/call")
+
+            presenter.end()
+            device.recordOver(of: presenter)
+            device.end()
+        }
+    }
 }
 #endif

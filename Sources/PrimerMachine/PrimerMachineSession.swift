@@ -108,6 +108,9 @@ package final class PrimerMachineSession: @unchecked Sendable {
     /// space as [`starts()`]) waits on before evaluating its `if` guard and
     /// entry action (`primer_machine_start_entry_client_reads`, `UNIV-6488`).
     package func startEntryClientReads(at startIndex: Int) throws -> [UInt32] {
+        guard startIndex >= 0 else {
+            throw PrimerMachineError.outOfRange
+        }
         var total = 0
         try PrimerMachineError.check(
             primer_machine_start_entry_client_reads(handle, startIndex, nil, 0, &total)
@@ -1886,10 +1889,17 @@ package struct PrimerMachineEnvironment: Equatable, Sendable {
     /// The default platform string sent by the iOS SDK.
     package static let defaultPlatform = "ios"
 
-    /// Normalizes a Foundation locale identifier (e.g. `"en_US"`) into a
-    /// BCP-47 tag (e.g. `"en-US"`).
+    /// Normalizes a Foundation locale identifier (e.g. `"en_US"` or
+    /// `"en_US@calendar=japanese"`) into a valid BCP-47 tag.
     package static func normalizeLocaleTag(_ identifier: String) -> String {
-        identifier.replacingOccurrences(of: "_", with: "-")
+        if #available(iOS 16, macOS 13, *) {
+            let bcp47 = Locale.identifier(.bcp47, from: identifier)
+            if !bcp47.isEmpty {
+                return bcp47
+            }
+        }
+        let base = identifier.split(separator: "@", maxSplits: 1).first.map(String.init) ?? identifier
+        return base.replacingOccurrences(of: "_", with: "-")
     }
 
     /// The device's current BCP-47 locale tag.
