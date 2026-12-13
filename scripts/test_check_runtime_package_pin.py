@@ -151,6 +151,43 @@ class MachinePinValidationTests(unittest.TestCase):
             pin.validate_machine_metadata({**metadata, "targets": ["aarch64-apple-ios"]})
         with self.assertRaises(SystemExit):
             pin.validate_machine_metadata({**metadata, "targets": list(reversed(ARM64_TARGETS))})
+        for bad_release in ("v1..2", "../escape", "bad/slash"):
+            with self.subTest(bad_release=bad_release), self.assertRaises(SystemExit):
+                pin.validate_machine_metadata({**metadata, "release": bad_release})
+
+    def test_package_swift_released_machine_targets_must_match_metadata_in_both_states(self):
+        unpinned_meta = {"release": "", "url": "", "checksum": "", "targets": []}
+        pin.validate_machine_manifest(
+            unpinned_meta,
+            make_manifest(),
+            package_swift_text="let releasedMachineTargets: [String] = []\n",
+        )
+        with self.assertRaises(SystemExit):
+            pin.validate_machine_manifest(
+                unpinned_meta,
+                make_manifest(),
+                package_swift_text='let releasedMachineTargets: [String] = ["aarch64-apple-ios"]\n',
+            )
+
+        pinned_meta = {
+            "release": FAKE_RELEASE,
+            "url": FAKE_URL,
+            "checksum": FAKE_CHECKSUM,
+            "targets": ARM64_TARGETS,
+        }
+        pin.validate_machine_manifest(
+            pinned_meta,
+            make_manifest(url=FAKE_URL, checksum=FAKE_CHECKSUM, defines=["PRIMER_MACHINE_ENABLED"]),
+            package_swift_text='let releasedMachineTargets: [String] = ["aarch64-apple-ios", "aarch64-apple-ios-sim"]\n',
+        )
+        with self.assertRaises(SystemExit):
+            pin.validate_machine_manifest(
+                pinned_meta,
+                make_manifest(url=FAKE_URL, checksum=FAKE_CHECKSUM, defines=["PRIMER_MACHINE_ENABLED"]),
+                package_swift_text='let releasedMachineTargets: [String] = ["aarch64-apple-ios", "aarch64-apple-ios-sim", "x86_64-apple-ios"]\n',
+            )
+        with self.assertRaises(SystemExit):
+            pin.parse_released_machine_targets("// missing declaration\n")
 
 
 if __name__ == "__main__":

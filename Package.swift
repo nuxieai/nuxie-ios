@@ -107,16 +107,7 @@ func machineLocalSimSupportsX86_64(at bundleURL: URL) -> Bool {
 }
 
 func machineRemoteSimSupportsX86_64() -> Bool {
-    if !releasedMachineTargets.isEmpty {
-        return releasedMachineTargets.contains("x86_64-apple-ios")
-    }
-    let metadataURL = packageRoot.appendingPathComponent("Runtime/machine-artifact.json")
-    if let data = try? Data(contentsOf: metadataURL),
-       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-       let targets = json["targets"] as? [String] {
-        return targets.contains("x86_64-apple-ios")
-    }
-    return false
+    releasedMachineTargets.contains("x86_64-apple-ios")
 }
 
 let nuxMachineBinaryTarget = makePrimerMachineBinaryTarget()
