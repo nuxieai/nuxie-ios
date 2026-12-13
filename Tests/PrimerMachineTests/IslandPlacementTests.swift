@@ -849,15 +849,27 @@ final class IslandPlacementTests: XCTestCase {
         page.islands.heard([Self.pointer(.down, 1, y: 142), Self.pointer(.up, 1, y: 142)],
                            taken: [], placed: true, forwarded: true)
         let followUp = try XCTUnwrap(page.islands.followUpTap)
+        var requestedStates: [UIGestureRecognizer.State] = []
+        followUp.onStateChange = { requestedStates.append($0) }
+        defer { followUp.onStateChange = nil }
 
         clock += 0.30
         XCTAssertTrue(followUp.stillValid?(tapPoint) ?? false)
 
         // Window expires before touch-up: recognizer must fail rather than swallow the tap.
+        // On iOS 27+, UIKit immediately resets `.failed` back to `.possible` outside active
+        // touch tracking, so verify the explicit `.failed` state transition directly.
         clock += 0.10
         XCTAssertFalse(followUp.stillValid?(tapPoint) ?? true)
         followUp.touchesEnded([], with: UIEvent())
-        XCTAssertEqual(followUp.state, .failed)
+        XCTAssertEqual(requestedStates.first, .failed)
+        XCTAssertFalse(requestedStates.contains(.ended))
+        XCTAssertTrue(
+            followUp.state == .failed || followUp.state == .possible,
+            "expected .failed or post-reset .possible, got \(followUp.state.rawValue)"
+        )
+        let selection = try XCTUnwrap(Typing.selection(in: page.field))
+        XCTAssertEqual(selection.0, selection.1, "expired follow-up tap must not select a word")
     }
 
     /// UNIV-7536: `shouldBeRequiredToFailBy` matches non-`UITapGestureRecognizer`
