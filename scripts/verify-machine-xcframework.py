@@ -69,8 +69,8 @@ def main() -> None:
         missing = [sym for sym in REQUIRED_MACHINE_SYMBOLS if sym not in header_text]
         if missing:
             fail(
-                f"{library['LibraryIdentifier']} primer_machine.h is missing required device-sync symbols "
-                f"{missing} (build PrimerMachine.xcframework from nuxie-dev dfd9a70941c or newer)"
+                f"{library['LibraryIdentifier']} primer_machine.h is missing required Plan v29 symbols "
+                f"{missing} (build PrimerMachine.xcframework from nuxie-dev e6a15e4e213 or newer)"
             )
         modulemap = headers / "module.modulemap"
         if not modulemap.is_file() or "module PrimerMachineC" not in modulemap.read_text():

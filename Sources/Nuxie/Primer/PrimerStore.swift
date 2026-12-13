@@ -35,6 +35,7 @@ package struct PrimerStore: PrimerMachineStore {
     private let cache: PrimerProductDiskCache?
     private let productReadTimeout: TimeInterval
     private let purchaseTimeout: TimeInterval
+    private let purchaseFlights: PurchaseFlightTracker
 
     package init(
         service: any PrimerStoreService,
@@ -52,6 +53,7 @@ package struct PrimerStore: PrimerMachineStore {
         self.cache = cache
         self.productReadTimeout = productReadTimeout
         self.purchaseTimeout = purchaseTimeout
+        self.purchaseFlights = PurchaseFlightTracker()
     }
 
     package func perform(_ call: PrimerMachineCall) -> Task<PrimerMachineReply, any Error> {
@@ -62,6 +64,7 @@ package struct PrimerStore: PrimerMachineStore {
         let cache = cache
         let productReadTimeout = productReadTimeout
         let purchaseTimeout = purchaseTimeout
+        let purchaseFlights = purchaseFlights
         switch call.externName {
         case "product":
             guard case .text(let id)? = call.arguments.first(where: { $0.name == "ios" })?.value else {
@@ -101,12 +104,20 @@ package struct PrimerStore: PrimerMachineStore {
                     from: publication,
                     using: service,
                     cache: cache,
+                    flights: purchaseFlights,
                     timeout: purchaseTimeout,
                     sleepProvider: sleepProvider
                 )
             }
         case "restore":
-            return Task { .purchase(PrimerMachinePurchaseStatus(await service.restore(for: person))) }
+            return Task {
+                let epoch = cache?.currentEpoch()
+                let status = await service.restore(for: person)
+                if status == .completed {
+                    cache?.clearUnownedEntitlements(expectedEpoch: epoch)
+                }
+                return .purchase(PrimerMachinePurchaseStatus(status))
+            }
         default:
             let name = call.externName
             return Task { throw PrimerMachineStoreFault.unknownExtern(name) }
@@ -137,6 +148,7 @@ package struct PrimerStore: PrimerMachineStore {
         timeout: TimeInterval,
         sleepProvider: any SleepProviderProtocol
     ) async -> PrimerMachineReply {
+        let epoch = cache?.currentEpoch()
         let fallbackReply: @Sendable () -> PrimerMachineReply = {
             if let cached = cache?.product(for: id) {
                 return Self.reply(cached)
@@ -150,7 +162,7 @@ package struct PrimerStore: PrimerMachineStore {
         ) {
             do {
                 if let product = try await service.product(id: id) {
-                    cache?.store(product: product)
+                    cache?.store(product: product, expectedEpoch: epoch)
                     return Self.reply(product)
                 } else {
                     return .failure(Self.noProduct("the App Store has no product \(id)"))
@@ -175,6 +187,7 @@ package struct PrimerStore: PrimerMachineStore {
         timeout: TimeInterval,
         sleepProvider: any SleepProviderProtocol
     ) async -> PrimerMachineReply {
+        let epoch = cache?.currentEpoch()
         let fallbackReply: @Sendable () -> PrimerMachineReply = {
             if let cached = cache?.has(entitlement: id) {
                 return .answer([.bool(cached)])
@@ -188,7 +201,7 @@ package struct PrimerStore: PrimerMachineStore {
         ) {
             do {
                 let owned = try await service.has(id: id)
-                cache?.store(entitlement: id, owned: owned)
+                cache?.store(entitlement: id, owned: owned, expectedEpoch: epoch)
                 return .answer([.bool(owned)])
             } catch {
                 let mapped = Self.failure(error)
@@ -203,46 +216,101 @@ package struct PrimerStore: PrimerMachineStore {
 
     /// Race `service.purchase(...)` against `timeout` so a wedged StoreKit
     /// sheet or hung pending transaction settles cleanly with `.pending`.
+    /// The underlying StoreKit checkout runs in a detached, deduplicated task
+    /// that is NEVER cancelled on timeout or sheet dismissal so StoreKit
+    /// verification, transaction finishing, and epoch-guarded cache updates
+    /// always run to completion.
     private static func performPurchase(
         id: String,
         for person: UInt64,
         from publication: PrimerPublication,
         using service: any PrimerStoreService,
         cache: PrimerProductDiskCache?,
+        flights: PurchaseFlightTracker,
         timeout: TimeInterval,
         sleepProvider: any SleepProviderProtocol
     ) async -> PrimerMachineReply {
-        await raceCall(
-            timeout: timeout,
-            sleepProvider: sleepProvider,
-            timeoutReply: { .purchase(.pending) }
-        ) {
+        let flight = flights.sharedTask(for: id) {
+            let epoch = cache?.currentEpoch()
             let status = await service.purchase(id: id, for: person, from: publication)
             if status == .completed {
-                cache?.store(entitlement: id, owned: true)
+                cache?.store(entitlement: id, owned: true, expectedEpoch: epoch)
             }
+            return status
+        }
+        return await raceCall(
+            timeout: timeout,
+            sleepProvider: sleepProvider,
+            cancelWorkOnTimeout: false,
+            timeoutReply: { .purchase(.pending) }
+        ) {
+            let status = await flight.value
             return .purchase(PrimerMachinePurchaseStatus(status))
         }
     }
 
+    /// Tracks in-flight detached StoreKit purchases per product identifier so a
+    /// duplicate purchase tap while StoreKit is still running joins the active
+    /// checkout rather than overlapping `TransactionService.purchase`.
+    private final class PurchaseFlightTracker: @unchecked Sendable {
+        private let lock = NSLock()
+        private var inFlight: [String: Task<PrimerPurchaseStatus, Never>] = [:]
+
+        func sharedTask(
+            for id: String,
+            start: @escaping @Sendable () async -> PrimerPurchaseStatus
+        ) -> Task<PrimerPurchaseStatus, Never> {
+            lock.withLock {
+                if let existing = inFlight[id] {
+                    return existing
+                }
+                let task = Task.detached { [weak self] () -> PrimerPurchaseStatus in
+                    let status = await start()
+                    self?.clear(id: id)
+                    return status
+                }
+                inFlight[id] = task
+                return task
+            }
+        }
+
+        private func clear(id: String) {
+            lock.withLock {
+                _ = inFlight.removeValue(forKey: id)
+            }
+        }
+    }
+
     /// Race an unstructured `work` closure against `timeout` via `sleepProvider`.
-    /// Whichever finishes first settles the continuation and cancels the other.
+    /// Whichever finishes first settles the continuation. When
+    /// `cancelWorkOnTimeout` is `false` (used by `purchase`), the underlying
+    /// work task is left running to completion even if the timer or outer task
+    /// settles first.
     private static func raceCall(
         timeout: TimeInterval,
         sleepProvider: any SleepProviderProtocol,
+        cancelWorkOnTimeout: Bool = true,
         timeoutReply: @escaping @Sendable () -> PrimerMachineReply,
         work: @escaping @Sendable () async -> PrimerMachineReply
     ) async -> PrimerMachineReply {
-        let race = StoreCallRace(cancelReply: timeoutReply)
+        let race = StoreCallRace(cancelReply: timeoutReply, cancelWorkOnSettle: cancelWorkOnTimeout)
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 guard race.install(continuation) else {
                     continuation.resume(returning: timeoutReply())
                     return
                 }
-                let fetchTask = Task {
-                    let reply = await work()
-                    race.settle(with: reply)
+                let fetchTask: Task<Void, Never>
+                if cancelWorkOnTimeout {
+                    fetchTask = Task {
+                        let reply = await work()
+                        race.settle(with: reply)
+                    }
+                } else {
+                    fetchTask = Task.detached {
+                        let reply = await work()
+                        race.settle(with: reply)
+                    }
                 }
                 let timerTask = Task {
                     do {
@@ -265,13 +333,15 @@ package struct PrimerStore: PrimerMachineStore {
     private final class StoreCallRace: @unchecked Sendable {
         private let lock = NSLock()
         private let cancelReply: @Sendable () -> PrimerMachineReply
+        private let cancelWorkOnSettle: Bool
         private var settled = false
         private var continuation: CheckedContinuation<PrimerMachineReply, Never>?
         private var fetchTask: Task<Void, Never>?
         private var timerTask: Task<Void, Never>?
 
-        init(cancelReply: @escaping @Sendable () -> PrimerMachineReply) {
+        init(cancelReply: @escaping @Sendable () -> PrimerMachineReply, cancelWorkOnSettle: Bool = true) {
             self.cancelReply = cancelReply
+            self.cancelWorkOnSettle = cancelWorkOnSettle
         }
 
         /// Installs `continuation` if the race has not already been canceled.
@@ -295,13 +365,16 @@ package struct PrimerStore: PrimerMachineStore {
                 return false
             }
             if cancelNow {
-                fetch.cancel()
+                if cancelWorkOnSettle {
+                    fetch.cancel()
+                }
                 timer.cancel()
             }
         }
 
         /// Delivers `reply` if this is the first finisher and cancels the
-        /// competing child task. Later calls are dropped.
+        /// competing child task (respecting `cancelWorkOnSettle`). Later calls
+        /// are dropped.
         func settle(with reply: PrimerMachineReply) {
             let taken = lock.withLock { () -> (CheckedContinuation<PrimerMachineReply, Never>?, Task<Void, Never>?, Task<Void, Never>?) in
                 guard !settled else { return (nil, nil, nil) }
@@ -313,12 +386,15 @@ package struct PrimerStore: PrimerMachineStore {
                 }
                 return (continuation, fetchTask, timerTask)
             }
-            taken.1?.cancel()
+            if cancelWorkOnSettle {
+                taken.1?.cancel()
+            }
             taken.2?.cancel()
             taken.0?.resume(returning: reply)
         }
 
-        /// Cancels both child tasks and releases any waiting continuation.
+        /// Cancels the timer (and work task when `cancelWorkOnSettle` is true)
+        /// and releases any waiting continuation.
         func cancel() {
             settle(with: cancelReply())
         }

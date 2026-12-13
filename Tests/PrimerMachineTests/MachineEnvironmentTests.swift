@@ -91,6 +91,10 @@ final class MachineEnvironmentTests: XCTestCase {
         )
         XCTAssertEqual(env.locale, "fr-CA")
         XCTAssertEqual(env.platform, "ios")
+        let calendarTag = PrimerMachineEnvironment.normalizeLocaleTag("en_US@calendar=japanese")
+        XCTAssertFalse(calendarTag.contains("@"), "BCP-47 tag must not contain ICU '@' keyword syntax: \(calendarTag)")
+        XCTAssertFalse(calendarTag.contains("_"), "BCP-47 tag must not contain underscores: \(calendarTag)")
+        XCTAssertTrue(calendarTag.hasPrefix("en-US"), "expected en-US prefix, got: \(calendarTag)")
         env.withCarried { carried in
             let localeBytes = UnsafeBufferPointer(start: carried.locale.ptr, count: carried.locale.len)
             let platformBytes = UnsafeBufferPointer(start: carried.platform.ptr, count: carried.platform.len)

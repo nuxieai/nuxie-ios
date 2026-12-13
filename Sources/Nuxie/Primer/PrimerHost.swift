@@ -920,13 +920,14 @@ package final class PrimerHost: PrimerExperienceRunner {
         let prewarmCache = services.productCache
         let prepareClientReads: (@Sendable ([UInt32]) async -> Void)? = prewarmCache.map { cache in
             { _ in
+                let epoch = cache.currentEpoch()
                 let ids = cache.cachedProductIDs()
                 guard !ids.isEmpty else { return }
                 await withTaskGroup(of: Void.self) { group in
                     for id in ids {
                         group.addTask {
                             if let live = try? await prewarmStore.product(id: id) {
-                                cache.store(product: live)
+                                cache.store(product: live, expectedEpoch: epoch)
                             }
                         }
                     }
@@ -1351,6 +1352,7 @@ package final class PrimerHost: PrimerExperienceRunner {
             if let previousInstallId = activeDeviceInstallId, previousInstallId != incomingInstallId {
                 // New install after reset: retire every old-install session, record, disk,
                 // and refusal even if the distinct ID stayed the same.
+                services.productCache?.clearEntitlements()
                 activeDeviceInstallId = incomingInstallId
                 pendingInitialDeviceSnapshot = nil
                 wanted = .withdrawn
@@ -1367,6 +1369,7 @@ package final class PrimerHost: PrimerExperienceRunner {
             }
         }
         if snapshot.isTombstoned {
+            services.productCache?.clearEntitlements()
             pendingInitialDeviceSnapshot = nil
             wanted = .withdrawn
             endingAll = true

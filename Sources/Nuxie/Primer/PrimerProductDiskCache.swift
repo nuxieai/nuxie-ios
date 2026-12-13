@@ -8,12 +8,18 @@ import Foundation
 /// can still evaluate `product(...)` / `has(...)` without blocking forever.
 ///
 /// Calling `clearEntitlements()` (on `reset()` or sign-out / person switch)
-/// wipes all cached ownership/entitlement snapshots and clears the `owned`
-/// flag on any cached `PrimerStoreProduct` entries while preserving public
-/// catalog metadata (titles, formatted prices, introductory offers).
+/// advances the monotonic `epoch`, wipes all cached ownership/entitlement
+/// snapshots, and clears the `owned` flag on any cached `PrimerStoreProduct`
+/// entries while preserving public catalog metadata. In-flight async writes
+/// that captured an earlier `epoch` are dropped so User A's entitlements can
+/// never leak into User B's session. All disk persistence is serialized onto a
+/// background queue guarded by a monotonic write sequence so out-of-order I/O
+/// cannot overwrite newer state and `@MainActor` callers never block on disk.
 package final class PrimerProductDiskCache: @unchecked Sendable {
+    private static let supportedVersion = 1
+
     private struct Snapshot: Codable {
-        var version: Int = 1
+        var version: Int = PrimerProductDiskCache.supportedVersion
         var products: [String: CachedProduct] = [:]
         var entitlements: [String: CachedEntitlement] = [:]
     }
@@ -28,9 +34,17 @@ package final class PrimerProductDiskCache: @unchecked Sendable {
         var cachedAt: Date
     }
 
+    private enum DiskMutation: Sendable {
+        case write(Data)
+        case remove
+    }
+
     package let fileURL: URL
     private let lock = NSLock()
+    private let ioQueue = DispatchQueue(label: "io.nuxie.primer.product-disk-cache", qos: .utility)
     private var snapshot: Snapshot
+    private var epoch: UInt64 = 0
+    private var writeSequence: UInt64 = 0
 
     package convenience init(directory: URL) {
         self.init(fileURL: directory.appendingPathComponent("primer-product-cache.json", isDirectory: false))
@@ -41,16 +55,39 @@ package final class PrimerProductDiskCache: @unchecked Sendable {
         self.snapshot = Self.load(from: fileURL) ?? Snapshot()
     }
 
+    /// Current monotonic ownership epoch. Capture before starting an async
+    /// StoreKit read/purchase/restore and pass as `expectedEpoch` when writing
+    /// results back so writes from a prior person/session are dropped.
+    package func currentEpoch() -> UInt64 {
+        lock.withLock { epoch }
+    }
+
+    /// Waits for all queued background disk persistence operations to finish.
+    /// Intended for tests that reopen the cache file from disk.
+    package func flush() {
+        ioQueue.sync {}
+    }
+
     /// Reads the cached product snapshot for `id`, overlaying the latest
-    /// cached ownership flag if one is present (or `false` if ownership cache
-    /// was cleared). Returns `nil` when absent or older than `maxAge`.
+    /// non-expired cached ownership flag if one is present (or `false` if the
+    /// entitlement entry is expired or was cleared). Returns `nil` when absent
+    /// or older than `maxAge`.
     package func product(for id: String, maxAge: TimeInterval? = nil, now: Date = Date()) -> PrimerStoreProduct? {
         lock.withLock {
             guard let entry = snapshot.products[id] else { return nil }
             if let maxAge, now.timeIntervalSince(entry.cachedAt) > maxAge {
                 return nil
             }
-            let owned = snapshot.entitlements[id]?.owned ?? entry.product.owned
+            let owned: Bool
+            if let entitlement = snapshot.entitlements[id] {
+                if let maxAge, now.timeIntervalSince(entitlement.cachedAt) > maxAge {
+                    owned = false
+                } else {
+                    owned = entitlement.owned
+                }
+            } else {
+                owned = entry.product.owned
+            }
             let p = entry.product
             if p.owned == owned {
                 return p
@@ -68,15 +105,22 @@ package final class PrimerProductDiskCache: @unchecked Sendable {
     }
 
     /// Saves a `PrimerStoreProduct` snapshot and its `owned` entitlement state,
-    /// persisting atomically to disk.
-    package func store(product: PrimerStoreProduct, at now: Date = Date()) {
-        let encoded: Data? = lock.withLock {
+    /// persisting atomically on the serial background I/O queue. When
+    /// `expectedEpoch` is provided and no longer matches the current epoch,
+    /// the stale write is dropped so ownership cannot leak across users.
+    package func store(product: PrimerStoreProduct, at now: Date = Date(), expectedEpoch: UInt64? = nil) {
+        let pending: (UInt64, Data)? = lock.withLock {
+            if let expectedEpoch, expectedEpoch != epoch {
+                return nil
+            }
             snapshot.products[product.id] = CachedProduct(product: product, cachedAt: now)
             snapshot.entitlements[product.id] = CachedEntitlement(owned: product.owned, cachedAt: now)
-            return Self.encode(snapshot)
+            guard let data = Self.encode(snapshot) else { return nil }
+            writeSequence &+= 1
+            return (writeSequence, data)
         }
-        if let encoded {
-            Self.writeAtomically(encoded, to: fileURL)
+        if let (seq, data) = pending {
+            enqueueDiskMutation(.write(data), sequence: seq)
         }
     }
 
@@ -93,9 +137,12 @@ package final class PrimerProductDiskCache: @unchecked Sendable {
     }
 
     /// Saves an entitlement/ownership snapshot for `id`, persisting atomically
-    /// to disk.
-    package func store(entitlement id: String, owned: Bool, at now: Date = Date()) {
-        let encoded: Data? = lock.withLock {
+    /// on the serial background I/O queue. Dropped if `expectedEpoch` is stale.
+    package func store(entitlement id: String, owned: Bool, at now: Date = Date(), expectedEpoch: UInt64? = nil) {
+        let pending: (UInt64, Data)? = lock.withLock {
+            if let expectedEpoch, expectedEpoch != epoch {
+                return nil
+            }
             snapshot.entitlements[id] = CachedEntitlement(owned: owned, cachedAt: now)
             if let existing = snapshot.products[id], existing.product.owned != owned {
                 let p = existing.product
@@ -112,10 +159,31 @@ package final class PrimerProductDiskCache: @unchecked Sendable {
                     cachedAt: existing.cachedAt
                 )
             }
-            return Self.encode(snapshot)
+            guard let data = Self.encode(snapshot) else { return nil }
+            writeSequence &+= 1
+            return (writeSequence, data)
         }
-        if let encoded {
-            Self.writeAtomically(encoded, to: fileURL)
+        if let (seq, data) = pending {
+            enqueueDiskMutation(.write(data), sequence: seq)
+        }
+    }
+
+    /// Removes stale `owned: false` entitlement snapshots (for example after a
+    /// successful `restore()`), while preserving confirmed `owned: true` entries.
+    package func clearUnownedEntitlements(expectedEpoch: UInt64? = nil) {
+        let pending: (UInt64, Data)? = lock.withLock {
+            if let expectedEpoch, expectedEpoch != epoch {
+                return nil
+            }
+            let before = snapshot.entitlements.count
+            snapshot.entitlements = snapshot.entitlements.filter { $0.value.owned }
+            guard snapshot.entitlements.count != before,
+                  let data = Self.encode(snapshot) else { return nil }
+            writeSequence &+= 1
+            return (writeSequence, data)
+        }
+        if let (seq, data) = pending {
+            enqueueDiskMutation(.write(data), sequence: seq)
         }
     }
 
@@ -124,11 +192,14 @@ package final class PrimerProductDiskCache: @unchecked Sendable {
         lock.withLock { Array(snapshot.products.keys).sorted() }
     }
 
-    /// Clears all ownership/entitlement snapshots on `reset()` / sign-out so
-    /// ownership state never leaks across users. Cached product metadata keeps
-    /// its catalog details with `owned` reset to `false`.
+    /// Advances the ownership epoch and clears all ownership/entitlement
+    /// snapshots on `reset()` / sign-out / install reset so ownership state
+    /// never leaks across users. Cached product metadata keeps its catalog
+    /// details with `owned` reset to `false`. Disk I/O runs asynchronously on
+    /// the serial background queue so `@MainActor` callers never block.
     package func clearEntitlements() {
-        let encoded: Data? = lock.withLock {
+        let pending: (UInt64, Data)? = lock.withLock {
+            epoch &+= 1
             snapshot.entitlements.removeAll()
             for (id, entry) in snapshot.products where entry.product.owned {
                 let p = entry.product
@@ -145,26 +216,51 @@ package final class PrimerProductDiskCache: @unchecked Sendable {
                     cachedAt: entry.cachedAt
                 )
             }
-            return Self.encode(snapshot)
+            guard let data = Self.encode(snapshot) else { return nil }
+            writeSequence &+= 1
+            return (writeSequence, data)
         }
-        if let encoded {
-            Self.writeAtomically(encoded, to: fileURL)
+        if let (seq, data) = pending {
+            enqueueDiskMutation(.write(data), sequence: seq)
         }
     }
 
-    /// Clears all cached products and entitlements and removes the cache file.
+    /// Advances the ownership epoch, clears all cached products and
+    /// entitlements, and removes the cache file on the serial background queue.
     package func clearAll() {
-        lock.withLock {
+        let seq: UInt64 = lock.withLock {
+            epoch &+= 1
             snapshot = Snapshot()
+            writeSequence &+= 1
+            return writeSequence
         }
-        try? FileManager.default.removeItem(at: fileURL)
+        enqueueDiskMutation(.remove, sequence: seq)
+    }
+
+    private func enqueueDiskMutation(_ mutation: DiskMutation, sequence: UInt64) {
+        let url = fileURL
+        ioQueue.async { [weak self] in
+            guard let self else { return }
+            let isLatest = self.lock.withLock { self.writeSequence == sequence }
+            guard isLatest else { return }
+            switch mutation {
+            case .write(let data):
+                Self.writeAtomically(data, to: url)
+            case .remove:
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
     }
 
     private static func load(from url: URL) -> Snapshot? {
         guard let data = try? Data(contentsOf: url) else { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return try? decoder.decode(Snapshot.self, from: data)
+        guard let decoded = try? decoder.decode(Snapshot.self, from: data),
+              decoded.version == supportedVersion else {
+            return nil
+        }
+        return decoded
     }
 
     private static func encode(_ snapshot: Snapshot) -> Data? {

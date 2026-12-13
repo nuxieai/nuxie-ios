@@ -1541,6 +1541,12 @@ final class PrimerDevice {
             pendingCallRetries.removeValue(forKey: call)?.cancel()
             pendingCallPollActive.remove(call)
             pendingCallRetryCount.removeValue(forKey: call)
+            if case .skippedBeforeSend = result {
+                _ = deliveryGate.cancelUnstartedAttempt(for: call, epoch: epoch)
+            } else {
+                deliveryGate.abandonAttempt(for: call, epoch: epoch)
+            }
+            return false
         }
         guard case .replied(let reply, let retryAfter, let isAcceptedPoll, let isOfflineError) = result else {
             if case .skippedBeforeSend = result {
@@ -1557,14 +1563,6 @@ final class PrimerDevice {
         guard !ended, deliveryGate.recordEpoch == epoch else {
             deliveryGate.abandonAttempt(for: call, epoch: epoch)
             return false
-        }
-        if isOfflineError || !worldNow().online, case .later = reply {
-            pendingCallRetries.removeValue(forKey: call)?.cancel()
-            pendingCallPollActive.remove(call)
-            pendingCallRetryCount.removeValue(forKey: call)
-            deliveryGate.abandonAttempt(for: call, epoch: epoch)
-            await handInOffline(call, epoch: epoch)
-            return true
         }
         let settled = await applyCallOutcome(call, reply: reply, wasArrival: true, epoch: epoch)
         handleDeviceCallPollFollowUp(
@@ -1758,16 +1756,17 @@ final class PrimerDevice {
         }
     }
 
-    /// Returns `true` when `error` proves the device is offline or the network
-    /// is unreachable (`UNIV-7193`), so on-demand `source server` reads fail
-    /// fast instead of waiting through retry backoff.
+    /// Returns `true` when `error` proves the device is offline or the host is
+    /// unreachable before transmission (`UNIV-7193`), so callers skip retry
+    /// backoff instead of spinning while offline. Note: `NSURLErrorNetworkConnectionLost`
+    /// (`-1005`) is intentionally excluded because it can fire after a durable
+    /// request already reached the server.
     package nonisolated static func isOfflineNetworkError(_ error: any Error) -> Bool {
         if let apiError = error as? NuxieSyncApiError {
             if case .transportError(let message) = apiError {
                 let lowered = message.lowercased()
                 return lowered.contains("offline")
                     || lowered.contains("not connected to the internet")
-                    || lowered.contains("network connection was lost")
                     || lowered.contains("data is not allowed")
                     || lowered.contains("cannot find host")
                     || lowered.contains("cannot connect to host")
@@ -1779,7 +1778,6 @@ final class PrimerDevice {
         if nsError.domain == NSURLErrorDomain {
             switch nsError.code {
             case NSURLErrorNotConnectedToInternet,
-                 NSURLErrorNetworkConnectionLost,
                  NSURLErrorDataNotAllowed,
                  NSURLErrorCannotFindHost,
                  NSURLErrorCannotConnectToHost,

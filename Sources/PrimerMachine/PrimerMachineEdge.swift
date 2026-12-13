@@ -850,6 +850,23 @@ package actor PrimerMachineEdge {
     private var videoPaths: [String] = []
     /// Whether the person is currently in the app (`presence(here:)`).
     private var isHere = true
+    /// Thread-safe mirror of `isHere` consulted by deadline timer tasks so an
+    /// engine step deadline never fires while the app is backgrounded/suspended.
+    private let presenceFlag = PresenceFlag()
+    /// Players whose `step(...)` timed out on `engineStepDeadline` and may
+    /// still be blocked on their pinned thread; detached on close so teardown
+    /// never deadlocks.
+    private var wedgedPlayers: Set<ObjectIdentifier> = []
+
+    private final class PresenceFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = true
+
+        var isHere: Bool {
+            get { lock.withLock { value } }
+            set { lock.withLock { value = newValue } }
+        }
+    }
     /// Shared decoder pool governing live video decoders across all screens, or
     /// `nil` to use `ExperienceVideoDecoderPool.shared` on the main actor.
     private let videoDecoderPool: ExperienceVideoDecoderPool?
@@ -1129,21 +1146,18 @@ package actor PrimerMachineEdge {
 
     @MainActor
     private static func openURLOnMainActor(_ url: URL) async -> Bool {
-        let application = UIApplication.shared
-        let scheme = url.scheme?.lowercased()
-        guard scheme == "http" || scheme == "https" || application.canOpenURL(url) else {
-            return false
-        }
-        return await application.open(url)
+        await UIApplication.shared.open(url)
     }
 
     /// Validates a URL string for `nuxie/app`'s `open_link(url)` (`UNIV-7558`).
     /// Accepts `http`/`https` URLs with a non-empty host and safe custom
-    /// deep-link schemes while rejecting empty, malformed, or dangerous URLs
-    /// (`javascript:`, `data:`, `file:`, `vbscript:`, `blob:`, `about:`).
+    /// deep-link schemes while rejecting empty, malformed, control-character,
+    /// or dangerous URLs (`javascript:`, `data:`, `file:`, `vbscript:`,
+    /// `blob:`, `about:`).
     package static func validatedLinkURL(from raw: String) -> URL? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
+              !trimmed.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }),
               !trimmed.contains(where: { $0.isNewline || $0.isWhitespace }),
               let url = URL(string: trimmed),
               let scheme = url.scheme?.lowercased(),
@@ -1221,19 +1235,31 @@ package actor PrimerMachineEdge {
     /// reason that says something is wrong is a fault, `machine.declined`,
     /// whose detail names the reason.
     package func start(event: String, values: [PrimerMachineNamedValue] = [], now: Int64) async {
+        if let prepareClientReads {
+            // Query `wait_reads` without holding the `inTurn` delivery lock
+            // across the async client-read wait so `close()`, `environment()`,
+            // and `presence()` remain responsive while StoreKit settles.
+            let waitReads: [UInt32]? = await inTurn { turn in
+                await deliver(turn, stopped: nil) { delivery in
+                    guard await askForFiles(now: now, &delivery) else { return nil }
+                    return (try? session.startEntryClientReads(for: event)) ?? []
+                }
+            }
+            guard let waitReads else { return }
+            if !waitReads.isEmpty {
+                await Self.waitForClientReads(
+                    waitReads,
+                    timeout: clientReadHoldTimeout,
+                    sleep: sleep,
+                    prepare: prepareClientReads
+                )
+                guard !Task.isCancelled else { return }
+            }
+        }
         await inTurn { turn in
             await deliver(turn, stopped: ()) { delivery in
+                guard !closedScreen, fault == nil, !Task.isCancelled else { return }
                 guard await askForFiles(now: now, &delivery) else { return }
-                if let prepareClientReads,
-                   let waitReads = try? session.startEntryClientReads(for: event),
-                   !waitReads.isEmpty {
-                    await Self.waitForClientReads(
-                        waitReads,
-                        timeout: clientReadHoldTimeout,
-                        sleep: sleep,
-                        prepare: prepareClientReads
-                    )
-                }
                 let rows: [PrimerMachineRow]
                 do {
                     rows = try session.start(event: event, values: values, now: now)
@@ -1648,6 +1674,7 @@ package actor PrimerMachineEdge {
                     return
                 }
                 isHere = here
+                presenceFlag.isHere = here
                 log.append(.presence(here: here))
                 await apply(rows, now: now, &delivery)
             }
@@ -1807,14 +1834,19 @@ package actor PrimerMachineEdge {
 
     /// Drive an active `move` transition interactively at finger `progress` in
     /// `[0.0, 1.0]` (`primer_machine_move_scrub`). Returns `true` when accepted
-    /// by the session and `false` if the edge is stopped or the session refused.
+    /// by the session and `false` for non-finite input, stale/ended instances,
+    /// or when the edge is stopped.
     @discardableResult
     package func moveScrub(journey: UInt64, instance: UInt64, progress: Float, now: Int64) async -> Bool {
-        await inTurn { turn in
+        guard progress.isFinite else { return false }
+        return await inTurn { turn in
             await deliver(turn, stopped: false) { delivery in
                 do {
+                    try session.setNow(now)
                     try session.moveScrub(journey: journey, instance: instance, progress: progress)
                     return true
+                } catch PrimerMachineError.unknownInstance, PrimerMachineError.ended {
+                    return false
                 } catch {
                     await refused(error, doing: "moveScrub on \(instance)", now: now, &delivery)
                     return false
@@ -1825,14 +1857,19 @@ package actor PrimerMachineEdge {
 
     /// Release an interactively scrubbed `move` transition to settle toward
     /// `1.0` (`commit == true`) or back to `0.0` (`commit == false`) with
-    /// `velocity` (`primer_machine_move_release`).
+    /// `velocity` (`primer_machine_move_release`). Returns `false` for
+    /// non-finite velocity, stale/ended instances, or when stopped.
     @discardableResult
     package func moveRelease(journey: UInt64, instance: UInt64, commit: Bool, velocity: Float, now: Int64) async -> Bool {
-        await inTurn { turn in
+        guard velocity.isFinite else { return false }
+        return await inTurn { turn in
             await deliver(turn, stopped: false) { delivery in
                 do {
+                    try session.setNow(now)
                     try session.moveRelease(journey: journey, instance: instance, commit: commit, velocity: velocity)
                     return true
+                } catch PrimerMachineError.unknownInstance, PrimerMachineError.ended {
+                    return false
                 } catch {
                     await refused(error, doing: "moveRelease on \(instance)", now: now, &delivery)
                     return false
@@ -2348,8 +2385,18 @@ package actor PrimerMachineEdge {
             let gone = screens.removeLast()
             log.append(.gone(gone.presented.shown))
             await gone.videoPlayback?.close()
+            guard let player = gone.player else { continue }
+            if wedgedPlayers.remove(ObjectIdentifier(player)) != nil {
+                // Player step previously exceeded `engineStepDeadline` and may
+                // still be blocked on its pinned executor; close asynchronously
+                // so teardown never deadlocks waiting behind a wedged step.
+                Task.detached {
+                    try? await player.close()
+                }
+                continue
+            }
             do {
-                try await gone.player?.close()
+                try await player.close()
             } catch {
                 fail(PrimerMachineEdgeFault(code: "engine.close", detail: "\(error)"), &delivery)
             }
@@ -2783,7 +2830,10 @@ package actor PrimerMachineEdge {
                 textEdits: input.textEdits,
                 elapsedSeconds: elapsedSeconds
             )
+        } catch is CancellationError {
+            return nil
         } catch is EngineStepDeadlineExceeded {
+            wedgedPlayers.insert(ObjectIdentifier(player))
             do {
                 let faultRows = try session.hostFault(.engineDeadline)
                 await apply(faultRows, now: now, &delivery)
@@ -3719,15 +3769,16 @@ package actor PrimerMachineEdge {
                 )
             }
         }
-        guard let deadline = engineStepDeadline, deadline > 0 else {
+        guard isHere, let deadline = engineStepDeadline, deadline > 0 else {
             return try await performStep()
         }
         let sleep = self.sleep
+        let presenceFlag = self.presenceFlag
         let race = StepDeadlineRace()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                guard race.install(continuation) else {
-                    continuation.resume(throwing: EngineStepDeadlineExceeded())
+                if let preSettled = race.install(continuation) {
+                    continuation.resume(with: preSettled)
                     return
                 }
                 let stepTask = Task {
@@ -3744,7 +3795,7 @@ package actor PrimerMachineEdge {
                     } catch {
                         return
                     }
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, presenceFlag.isHere else { return }
                     race.settle(.failure(EngineStepDeadlineExceeded()))
                 }
                 race.attach(step: stepTask, timer: timerTask)
@@ -3757,15 +3808,24 @@ package actor PrimerMachineEdge {
     private final class StepDeadlineRace: @unchecked Sendable {
         private let lock = NSLock()
         private var settled = false
+        private var settledResult: Result<NuxieNativePlayerStepResult, any Error>?
         private var continuation: CheckedContinuation<NuxieNativePlayerStepResult, any Error>?
         private var stepTask: Task<Void, Never>?
         private var timerTask: Task<Void, Never>?
 
-        func install(_ continuation: CheckedContinuation<NuxieNativePlayerStepResult, any Error>) -> Bool {
+        /// Installs `continuation` if the race has not yet settled. If the
+        /// race already settled (for example because the outer task was
+        /// already cancelled before `install`), returns that result so the
+        /// caller resumes with it directly (e.g. `CancellationError`).
+        func install(
+            _ continuation: CheckedContinuation<NuxieNativePlayerStepResult, any Error>
+        ) -> Result<NuxieNativePlayerStepResult, any Error>? {
             lock.withLock {
-                if settled { return false }
+                if settled {
+                    return settledResult ?? .failure(CancellationError())
+                }
                 self.continuation = continuation
-                return true
+                return nil
             }
         }
 
@@ -3786,6 +3846,7 @@ package actor PrimerMachineEdge {
             let taken = lock.withLock { () -> (CheckedContinuation<NuxieNativePlayerStepResult, any Error>?, Task<Void, Never>?, Task<Void, Never>?) in
                 guard !settled else { return (nil, nil, nil) }
                 settled = true
+                settledResult = result
                 defer {
                     continuation = nil
                     stepTask = nil
@@ -3831,15 +3892,10 @@ package actor PrimerMachineEdge {
         log.append(.call(call))
         unanswered.insert(call.id)
         guard call.place == .client else {
-            // Offline fail-fast (`UNIV-7193`): when the host has told the
-            // session the device is offline, settle immediately without
-            // queuing a server round-trip or retry backoff.
-            if session.told.online == false {
-                working[call.id] = Task { [weak self] in
-                    await self?.arrived(call, .reply(.success(.failure(Self.offline))))
-                }
-                return
-            }
+            // When `serverCall` is wired (e.g. `PrimerDevice`), delegate offline
+            // decisions to it so `deliveryGate` and `.asking` admission govern
+            // delivery. Only short-circuit `session.told.online == false` here
+            // when no `serverCall` host is connected.
             guard call.awaited, let serverCall else {
                 working[call.id] = Task { [weak self] in
                     await self?.arrived(call, .reply(.success(.failure(Self.offline))))
@@ -3883,6 +3939,20 @@ package actor PrimerMachineEdge {
             } else {
                 rawURL = nil
             }
+            if !call.awaited {
+                // Fire-and-forget `send client open_link(url: string)` has no
+                // return shape; do not call `session.reply`.
+                unanswered.remove(call.id)
+                guard let rawURL, let url = Self.validatedLinkURL(from: rawURL) else {
+                    return
+                }
+                let opener = openLink
+                working[call.id] = Task { [weak self] in
+                    _ = await opener(url)
+                    await self?.serverCallFinished(call.id)
+                }
+                return
+            }
             guard let rawURL, let url = Self.validatedLinkURL(from: rawURL) else {
                 let refusal = PrimerMachineFailure(
                     code: .refused,
@@ -3895,12 +3965,11 @@ package actor PrimerMachineEdge {
                 return
             }
             let opener = openLink
-            let awaited = call.awaited
             working[call.id] = Task { [weak self] in
                 let opened = await opener(url)
                 let reply: PrimerMachineReply
                 if opened {
-                    reply = awaited ? .answer([.bool(true)]) : .answer([])
+                    reply = .answer([.bool(true)])
                 } else {
                     reply = .failure(PrimerMachineFailure(
                         code: .refused,
@@ -3963,6 +4032,8 @@ package actor PrimerMachineEdge {
         self.fault = fault
         mailbox = []
         stopFetching()
+        for task in serverTasks.values { task.cancel() }
+        serverTasks.removeAll()
         delivery.faulted(fault)
     }
 
