@@ -250,6 +250,52 @@ final class NuxieSDKTests: XCTestCase {
             "Explicit configuration.nuxExperiences must take precedence over the default PrimerHost()"
         )
     }
+
+    func testExperiencesEnabledDefaultMutabilitySnapshotAndDisabledBehavior() async throws {
+        let api = SDKMockSyncApi(apiKey: "pk_test_experiences_opt_out")
+        let config = NuxieConfiguration(apiKey: "pk_test_experiences_opt_out")
+        XCTAssertTrue(config.experiencesEnabled, "experiencesEnabled must default to true")
+
+        config.experiencesEnabled = false
+        XCTAssertFalse(config.experiencesEnabled)
+        config.testingOverrides.customStoragePath = tempDir
+        config.testingOverrides.suppressBackgroundWork = true
+        config.nuxExperiences = CustomTestNuxRunner()
+
+        var overrides = NuxieCoreOverrides()
+        overrides.api = api
+        try NuxieSDK.shared.setup(with: config, overrides: overrides)
+
+        // Mutating the builder after setup must not affect the running SDK snapshot.
+        config.experiencesEnabled = true
+        XCTAssertNil(
+            NuxieSDK.shared.activeNuxExperiences,
+            "Setting experiencesEnabled = false must prevent any experience runner from starting"
+        )
+
+        // Trigger, dismiss, and navigate remain safe no-ops when experiences are disabled.
+        NuxieSDK.shared.trigger("onboarding_completed")
+        await NuxieSDK.shared.dismiss()
+        let handled = await MainActor.run {
+            NuxieSDK.shared.navigate(to: URL(string: "myapp://offer")!)
+        }
+        XCTAssertFalse(handled)
+
+        await NuxieSDK.shared.shutdown()
+
+        // Re-enabling experiences on a fresh setup wires the runner again cleanly.
+        let enabledConfig = NuxieConfiguration(apiKey: "pk_test_experiences_opt_out")
+        enabledConfig.testingOverrides.customStoragePath = tempDir
+        enabledConfig.testingOverrides.suppressBackgroundWork = true
+        let customRunner = CustomTestNuxRunner()
+        enabledConfig.nuxExperiences = customRunner
+        try NuxieSDK.shared.setup(with: enabledConfig, overrides: overrides)
+        enabledConfig.experiencesEnabled = false
+        XCTAssertTrue(
+            NuxieSDK.shared.activeNuxExperiences === customRunner,
+            "Mutating experiencesEnabled after setup must not alter the active runner"
+        )
+    }
 }
 
 private final class CustomTestNuxRunner: PrimerExperienceRunner {

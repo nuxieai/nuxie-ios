@@ -223,7 +223,9 @@ final class NuxieCore: @unchecked Sendable {
 
         let suppressBackground = internalConfig.suppressBackgroundWork
         let runner: (any PrimerExperienceRunner)?
-        if let configuredRunner = configuration.nuxExperiences {
+        if !configuration.experiencesEnabled {
+            runner = nil
+        } else if let configuredRunner = configuration.nuxExperiences {
             runner = configuredRunner
         } else {
             #if PRIMER_MACHINE_ENABLED && canImport(PrimerMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || PRIMER_MACHINE_SIM_X86_64)
