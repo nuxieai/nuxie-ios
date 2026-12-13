@@ -1666,7 +1666,7 @@ package actor NuxieNativeRuntime {
             height: Float = 0
         )
         case script(name: String, bytes: Data)
-        case shader(name: String, bytes: Data)
+        case shader(name: String, bytes: Data, trustedNativeShader: Bool = false)
         case model3d(name: String, bytes: Data)
     }
 
@@ -3802,16 +3802,15 @@ private final class NuxieNativeFileHandle: @unchecked Sendable {
                     )
                 }
             }
-        case .shader(let name, let bytes):
+        case .shader(let name, let bytes, let trustedNativeShader):
             try withStringView(name) { nameView in
                 try bytes.withUnsafeBytes { storage in
+                    let baseAddress = storage.bindMemory(to: UInt8.self).baseAddress
+                    let status = trustedNativeShader
+                        ? nux_product_file_register_shader(file, nameView, baseAddress, storage.count)
+                        : nux_file_register_shader(file, nameView, baseAddress, storage.count)
                     try requireOK(
-                        nux_file_register_shader(
-                            file,
-                            nameView,
-                            storage.bindMemory(to: UInt8.self).baseAddress,
-                            storage.count
-                        ),
+                        status,
                         operation: "register empty-surface shader \(name)"
                     )
                 }

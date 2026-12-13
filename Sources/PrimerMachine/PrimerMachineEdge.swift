@@ -718,6 +718,11 @@ package actor PrimerMachineEdge {
     private let store: any PrimerMachineStore
     /// Where the bytes of the folder's files a view shows come from.
     private let bytes: any PrimerMachineByteSource
+    /// Whether shader bytes returned by `bytes` carry host-verified Nuxie
+    /// exporter provenance authorizing native Metal MSL execution via
+    /// `nux_product_file_register_shader`. Defaults to `false` (untrusted
+    /// portable registration via `nux_file_register_shader`).
+    private let trustsNativeShaders: Bool
     /// The owner, told only by [`deliver`].
     private let owner: @Sendable (PrimerMachineEdgeReport) -> Void
     /// Where the device's disk is kept, handed its bytes after every
@@ -1090,6 +1095,7 @@ package actor PrimerMachineEdge {
         sleep: (@Sendable (TimeInterval) async throws -> Void)? = nil,
         writers: NuxieNativeSceneWriterFunctions = .engine,
         videoDecoderPool: ExperienceVideoDecoderPool? = nil,
+        trustsNativeShaders: Bool = false,
         onReport: @escaping @Sendable (PrimerMachineEdgeReport) -> Void
     ) {
         self.init(
@@ -1106,6 +1112,7 @@ package actor PrimerMachineEdge {
             sleep: sleep,
             writers: writers,
             videoDecoderPool: videoDecoderPool,
+            trustsNativeShaders: trustsNativeShaders,
             deliverPress: { try session.scenePress($0, on: $1, now: $2) },
             deliverSlide: { try session.sceneSlide($0, on: $1, now: $2) },
             stepDriver: nil,
@@ -1127,6 +1134,7 @@ package actor PrimerMachineEdge {
         sleep: (@Sendable (TimeInterval) async throws -> Void)? = nil,
         writers: NuxieNativeSceneWriterFunctions = .engine,
         videoDecoderPool: ExperienceVideoDecoderPool? = nil,
+        trustsNativeShaders: Bool = false,
         deliverPress: @escaping @Sendable (NuxieNativePress, PrimerMachineShown, Int64) throws -> [PrimerMachineRow],
         deliverSlide: (@Sendable (NuxieNativePress, PrimerMachineShown, Int64) throws -> [PrimerMachineRow])? = nil,
         stepDriver: (@Sendable (NuxieNativeRuntime, [NuxieNativePointerEvent], [NuxieNativeFocusInput], [NuxieNativeTextEdit], Float) async throws -> NuxieNativePlayerStepResult)? = nil,
@@ -1135,6 +1143,7 @@ package actor PrimerMachineEdge {
         self.session = session
         self.store = store
         self.bytes = bytes
+        self.trustsNativeShaders = trustsNativeShaders
         self.keepDisk = keepDisk
         self.tracked = tracked
         self.serverCall = serverCall
@@ -4097,7 +4106,7 @@ package actor PrimerMachineEdge {
             let assetDimensions = try (0..<assets.count).map { try session.sceneAssetDimensions(at: $0) }
             let opened = try await Self.openRecords(
                 records, artboard: artboard, assets: assets, assetDimensions: assetDimensions,
-                supplied: supplied, failed: failed
+                supplied: supplied, failed: failed, trustsNativeShaders: trustsNativeShaders
             )
             player = opened.player
             faces = opened.faces
@@ -4180,7 +4189,8 @@ package actor PrimerMachineEdge {
     private static func openRecords(_ records: Data, artboard: Int, assets: [PrimerMachineSceneAsset],
                                     assetDimensions: [(width: UInt32, height: UInt32)],
                                     supplied: [String: Data],
-                                    failed: [String: ExperienceShellRecoveryReason]) async throws
+                                    failed: [String: ExperienceShellRecoveryReason],
+                                    trustsNativeShaders: Bool) async throws
         -> (player: NuxieNativeRuntime, faces: [UInt32: PrimerMachineFace], videos: [PrimerMachineVideoSource]) {
         var external: [Int: Data] = [:]
         var platformFont: [(position: Int, style: PrimerMachineFontStyle)] = []
@@ -4279,7 +4289,7 @@ package actor PrimerMachineEdge {
                             throw PrimerMachineEdgeFault(code: "edge.unsupplied-asset",
                                 detail: "no bytes for \(path), which a view shows")
                         }
-                        return .shader(name: path, bytes: bytes)
+                        return .shader(name: path, bytes: bytes, trustedNativeShader: trustsNativeShaders)
                     case .model3d(let path):
                         guard let bytes = external[position] else {
                             throw PrimerMachineEdgeFault(code: "edge.unsupplied-asset",
