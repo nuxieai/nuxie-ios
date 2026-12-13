@@ -104,6 +104,41 @@ package final class PrimerMachineSession: @unchecked Sendable {
         }
     }
 
+    /// Client-side `ReadId`s that start entry `startIndex` (in the same index
+    /// space as [`starts()`]) waits on before evaluating its `if` guard and
+    /// entry action (`primer_machine_start_entry_client_reads`, `UNIV-6488`).
+    package func startEntryClientReads(at startIndex: Int) throws -> [UInt32] {
+        var total = 0
+        try PrimerMachineError.check(
+            primer_machine_start_entry_client_reads(handle, startIndex, nil, 0, &total)
+        )
+        guard total > 0 else { return [] }
+        var readIds = [UInt32](repeating: 0, count: total)
+        var written = 0
+        try PrimerMachineError.check(
+            readIds.withUnsafeMutableBufferPointer { buffer in
+                primer_machine_start_entry_client_reads(
+                    handle, startIndex, buffer.baseAddress, buffer.count, &written
+                )
+            }
+        )
+        return Array(readIds.prefix(min(written, readIds.count)))
+    }
+
+    /// Ordered, deduplicated client-side `ReadId`s waited on by client-started
+    /// entries matching `event`.
+    package func startEntryClientReads(for event: String) throws -> [UInt32] {
+        let entries = try starts()
+        var seen = Set<UInt32>()
+        var result: [UInt32] = []
+        for (index, entry) in entries.enumerated() where entry.place == .client && entry.event == event {
+            for readId in try startEntryClientReads(at: index) where seen.insert(readId).inserted {
+                result.append(readId)
+            }
+        }
+        return result
+    }
+
     // MARK: The device
 
     /// What the device keeps where a kill does not reach it, as bytes
@@ -532,8 +567,10 @@ package final class PrimerMachineSession: @unchecked Sendable {
     /// round; the same environment again writes nothing. With none open the
     /// session keeps it and leaves no rows.
     package func environment(_ environment: PrimerMachineEnvironment, now: Int64) throws -> [PrimerMachineRow] {
-        var carried = environment.carried
-        return try delivered(primer_machine_environment(handle, &carried, now))
+        let status = environment.withCarried { carried in
+            primer_machine_environment(handle, &carried, now)
+        }
+        return try delivered(status)
     }
 
     /// The presented instance `instance` is now shown in `place`: told for
@@ -1150,6 +1187,31 @@ package final class PrimerMachineSession: @unchecked Sendable {
             primer_machine_scene_slide(handle, shown.journey, shown.instance, lent, normalized, now)
         }
         return try delivered(status)
+    }
+
+    /// Drive an active `move` transition interactively at finger `progress` in
+    /// `[0.0, 1.0]` (`primer_machine_move_scrub`). Non-finite values throw
+    /// `PrimerMachineError.replyDoesNotFit`.
+    package func moveScrub(journey: UInt64, instance: UInt64, progress: Float) throws {
+        try PrimerMachineError.check(primer_machine_move_scrub(handle, journey, instance, progress))
+    }
+
+    /// Drive an active `move` transition for `shown` interactively at `progress`.
+    package func moveScrub(for shown: PrimerMachineShown, progress: Float) throws {
+        try moveScrub(journey: shown.journey, instance: shown.instance, progress: progress)
+    }
+
+    /// Release an interactively scrubbed `move` transition to settle toward
+    /// `1.0` (`commit == true`) or back to `0.0` (`commit == false`) with
+    /// release `velocity` (`primer_machine_move_release`). Non-finite velocity
+    /// throws `PrimerMachineError.replyDoesNotFit`.
+    package func moveRelease(journey: UInt64, instance: UInt64, commit: Bool, velocity: Float) throws {
+        try PrimerMachineError.check(primer_machine_move_release(handle, journey, instance, commit, velocity))
+    }
+
+    /// Release an interactively scrubbed `move` transition for `shown`.
+    package func moveRelease(for shown: PrimerMachineShown, commit: Bool, velocity: Float) throws {
+        try moveRelease(journey: shown.journey, instance: shown.instance, commit: commit, velocity: velocity)
     }
 
     // MARK: Rows
@@ -1810,6 +1872,10 @@ package struct PrimerMachineEnvironment: Equatable, Sendable {
     /// reads it to choose a `move` row's step, which then plays the plain
     /// fade with nothing flying; a host tells it and never chooses by it.
     package var reduceMotion: Bool = false
+    /// The person's BCP-47 locale tag (e.g. `"en-US"`), normalized with `-`.
+    package var locale: String
+    /// The host platform identifier (`"ios"`).
+    package var platform: String
 
     /// An iPhone's sizes at the default text size setting, the machine's own
     /// when it is told none.
@@ -1817,11 +1883,30 @@ package struct PrimerMachineEnvironment: Equatable, Sendable {
     /// An iPhone's weights at the default setting: regular, and `headline`
     /// semibold. The machine's own when it is told none.
     package static let defaultStyleWeights: [Double] = [400, 400, 400, 400, 600, 400, 400, 400, 400, 400, 400]
+    /// The default platform string sent by the iOS SDK.
+    package static let defaultPlatform = "ios"
+
+    /// Normalizes a Foundation locale identifier (e.g. `"en_US"`) into a
+    /// BCP-47 tag (e.g. `"en-US"`).
+    package static func normalizeLocaleTag(_ identifier: String) -> String {
+        identifier.replacingOccurrences(of: "_", with: "-")
+    }
+
+    /// The device's current BCP-47 locale tag.
+    package static var defaultLocale: String {
+        normalizeLocaleTag(Locale.current.identifier)
+    }
 
     /// An environment with the scheme and the text size given, and each
     /// style as given, or as an iPhone draws it at the default setting.
-    package init(dark: Bool, textSize: Double, styleSizes: [Double] = defaultStyleSizes,
-                 styleWeights: [Double] = defaultStyleWeights) {
+    package init(
+        dark: Bool,
+        textSize: Double,
+        styleSizes: [Double] = defaultStyleSizes,
+        styleWeights: [Double] = defaultStyleWeights,
+        locale: String = defaultLocale,
+        platform: String = defaultPlatform
+    ) {
         let count = PrimerMachineTextStyle.allCases.count
         precondition(styleSizes.count == count && styleWeights.count == count,
                      "an environment has one size and one weight for each of the \(count) text styles")
@@ -1829,22 +1914,27 @@ package struct PrimerMachineEnvironment: Equatable, Sendable {
         self.textSize = textSize
         self.styleSizes = styleSizes
         self.styleWeights = styleWeights
+        self.locale = Self.normalizeLocaleTag(locale)
+        self.platform = platform
     }
 
-    /// The environment as the header lays it out: the one place the struct
-    /// is made. Each style's size and weight goes in the place the header
-    /// gives that style. Internal, not file-private, so the machine suite
-    /// can read what is sent.
-    var carried: PrimerMachineC.PrimerMachineEnvironment {
-        var carried = PrimerMachineC.PrimerMachineEnvironment()
-        carried.struct_size = UInt32(MemoryLayout<PrimerMachineC.PrimerMachineEnvironment>.size)
-        carried.dark = dark
-        carried.platform_controls = platformControls
-        carried.text_size = textSize
-        Self.fill(&carried.style_sizes, with: styleSizes)
-        Self.fill(&carried.style_weights, with: styleWeights)
-        carried.reduce_motion = reduceMotion
-        return carried
+    /// Lends `locale` and `platform` as live UTF-8 slices for the duration of
+    /// `body` so C calls never see dangling string pointers. Internal, not
+    /// file-private, so the machine suite can inspect the carried C struct.
+    func withCarried<Result>(_ body: (inout PrimerMachineC.PrimerMachineEnvironment) throws -> Result) rethrows -> Result {
+        try PrimerMachineStrings.lend([locale, platform]) { views in
+            var carried = PrimerMachineC.PrimerMachineEnvironment()
+            carried.struct_size = UInt32(MemoryLayout<PrimerMachineC.PrimerMachineEnvironment>.size)
+            carried.dark = dark
+            carried.platform_controls = platformControls
+            carried.text_size = textSize
+            Self.fill(&carried.style_sizes, with: styleSizes)
+            Self.fill(&carried.style_weights, with: styleWeights)
+            carried.reduce_motion = reduceMotion
+            carried.locale = views[0]
+            carried.platform = views[1]
+            return try body(&carried)
+        }
     }
 
     /// Write each style's number into the header's fixed list of
@@ -1916,10 +2006,13 @@ package enum PrimerMachineHostFault: Equatable, Sendable {
     /// The first frame of what the record presents did not come: its files
     /// never arrived, and the person closed the loading screen.
     case firstFrameDeadline
+    /// The host's engine deadline expired while stepping or rendering a frame.
+    case engineDeadline
 
     fileprivate var code: UInt32 {
         switch self {
         case .firstFrameDeadline: UInt32(PRIMER_MACHINE_HOST_FAULT_FIRST_FRAME_DEADLINE)
+        case .engineDeadline: UInt32(PRIMER_MACHINE_HOST_FAULT_ENGINE_DEADLINE)
         }
     }
 }

@@ -23,6 +23,10 @@ REQUIRED_MACHINE_SYMBOLS = (
     "primer_machine_held_copy",
     "primer_machine_taken_number",
     "primer_machine_call_arrival_json",
+    "primer_machine_start_entry_client_reads",
+    "primer_machine_move_scrub",
+    "primer_machine_move_release",
+    "PRIMER_MACHINE_HOST_FAULT_ENGINE_DEADLINE",
 )
 
 

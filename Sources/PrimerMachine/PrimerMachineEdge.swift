@@ -2,6 +2,7 @@
 import Foundation
 import NuxieRuntime
 import os
+import UIKit
 
 /// Why the edge tells its owner a dismissal.
 package enum PrimerMachineEdgeDismissal: Equatable, Sendable {
@@ -706,6 +707,13 @@ package enum PrimerMachineServerCallOutcome: Equatable, Sendable {
 /// fault reaches the owner and as the fault. The log keeps every row either
 /// way.
 package actor PrimerMachineEdge {
+    /// Default pre-start hold timeout while waiting for `wait_reads` client
+    /// reads (`UNIV-6488`), so slow/offline StoreKit never hangs entry start.
+    package static let defaultClientReadHoldTimeout: TimeInterval = 2.5
+    /// Default deadline for a single engine step before reporting
+    /// `HostFault::EngineDeadline`.
+    package static let defaultEngineStepDeadline: TimeInterval = 10.0
+
     private let session: PrimerMachineSession
     private let store: any PrimerMachineStore
     /// Where the bytes of the folder's files a view shows come from.
@@ -723,12 +731,27 @@ package actor PrimerMachineEdge {
     /// (`POST /nux`, kind `call_arrival`); none for an edge with no connection
     /// to a server, which answers every server call `offline` at once.
     private let serverCall: (@Sendable (PrimerMachineCallID, Data) async -> PrimerMachineServerCallOutcome)?
+    /// Injectable URL opener for `nuxie/app`'s `open_link(url)` (`UNIV-7558`).
+    private let openLink: @Sendable (URL) async -> Bool
+    /// Optional pre-start client-read waiter (`UNIV-6488`), invoked before
+    /// `session.start(...)` when an event's start entry declares `wait_reads`.
+    private let prepareClientReads: (@Sendable ([UInt32]) async -> Void)?
+    /// Upper bound on how long pre-start `wait_reads` may hold entry start.
+    private let clientReadHoldTimeout: TimeInterval
+    /// Optional upper bound on a single `player.step(...)` before reporting
+    /// `PrimerMachineHostFault.engineDeadline`.
+    private let engineStepDeadline: TimeInterval?
+    /// Sleep primitive for deadline timers (injectable for deterministic tests).
+    private let sleep: @Sendable (TimeInterval) async throws -> Void
     /// The engine's scene writer table handed to each page's driver.
     private let writers: NuxieNativeSceneWriterFunctions
     /// Delivers one tap press from a step result to `primer_machine_scene_press`.
     private let deliverPress: @Sendable (NuxieNativePress, PrimerMachineShown, Int64) throws -> [PrimerMachineRow]
     /// Delivers one slider press from a step result to `primer_machine_scene_slide`.
     private let deliverSlide: @Sendable (NuxieNativePress, PrimerMachineShown, Int64) throws -> [PrimerMachineRow]
+    /// Optional override for `player.step(...)` used by tests verifying
+    /// `HostFault::EngineDeadline`.
+    private let stepDriver: (@Sendable (NuxieNativeRuntime, [NuxieNativePointerEvent], [NuxieNativeFocusInput], [NuxieNativeTextEdit], Float) async throws -> NuxieNativePlayerStepResult)?
 
     /// Where this edge asks its host for a frame ([`waitsForFrame`]).
     package nonisolated let frameAsks = PrimerMachineFrameAsks()
@@ -1026,6 +1049,11 @@ package actor PrimerMachineEdge {
         keepDisk: (@Sendable (Data) -> Bool)? = nil,
         tracked: (@Sendable ([PrimerMachineTrack]) -> Void)? = nil,
         serverCall: (@Sendable (PrimerMachineCallID, Data) async -> PrimerMachineServerCallOutcome)? = nil,
+        openLink: (@Sendable (URL) async -> Bool)? = nil,
+        prepareClientReads: (@Sendable ([UInt32]) async -> Void)? = nil,
+        clientReadHoldTimeout: TimeInterval = PrimerMachineEdge.defaultClientReadHoldTimeout,
+        engineStepDeadline: TimeInterval? = nil,
+        sleep: (@Sendable (TimeInterval) async throws -> Void)? = nil,
         writers: NuxieNativeSceneWriterFunctions = .engine,
         videoDecoderPool: ExperienceVideoDecoderPool? = nil,
         onReport: @escaping @Sendable (PrimerMachineEdgeReport) -> Void
@@ -1037,10 +1065,16 @@ package actor PrimerMachineEdge {
             keepDisk: keepDisk,
             tracked: tracked,
             serverCall: serverCall,
+            openLink: openLink,
+            prepareClientReads: prepareClientReads,
+            clientReadHoldTimeout: clientReadHoldTimeout,
+            engineStepDeadline: engineStepDeadline,
+            sleep: sleep,
             writers: writers,
             videoDecoderPool: videoDecoderPool,
             deliverPress: { try session.scenePress($0, on: $1, now: $2) },
             deliverSlide: { try session.sceneSlide($0, on: $1, now: $2) },
+            stepDriver: nil,
             onReport: onReport
         )
     }
@@ -1052,10 +1086,16 @@ package actor PrimerMachineEdge {
         keepDisk: (@Sendable (Data) -> Bool)? = nil,
         tracked: (@Sendable ([PrimerMachineTrack]) -> Void)? = nil,
         serverCall: (@Sendable (PrimerMachineCallID, Data) async -> PrimerMachineServerCallOutcome)? = nil,
+        openLink: (@Sendable (URL) async -> Bool)? = nil,
+        prepareClientReads: (@Sendable ([UInt32]) async -> Void)? = nil,
+        clientReadHoldTimeout: TimeInterval = PrimerMachineEdge.defaultClientReadHoldTimeout,
+        engineStepDeadline: TimeInterval? = nil,
+        sleep: (@Sendable (TimeInterval) async throws -> Void)? = nil,
         writers: NuxieNativeSceneWriterFunctions = .engine,
         videoDecoderPool: ExperienceVideoDecoderPool? = nil,
         deliverPress: @escaping @Sendable (NuxieNativePress, PrimerMachineShown, Int64) throws -> [PrimerMachineRow],
         deliverSlide: (@Sendable (NuxieNativePress, PrimerMachineShown, Int64) throws -> [PrimerMachineRow])? = nil,
+        stepDriver: (@Sendable (NuxieNativeRuntime, [NuxieNativePointerEvent], [NuxieNativeFocusInput], [NuxieNativeTextEdit], Float) async throws -> NuxieNativePlayerStepResult)? = nil,
         onReport: @escaping @Sendable (PrimerMachineEdgeReport) -> Void
     ) {
         self.session = session
@@ -1064,11 +1104,69 @@ package actor PrimerMachineEdge {
         self.keepDisk = keepDisk
         self.tracked = tracked
         self.serverCall = serverCall
+        self.openLink = openLink ?? Self.defaultOpenLink
+        self.prepareClientReads = prepareClientReads
+        self.clientReadHoldTimeout = clientReadHoldTimeout
+        self.engineStepDeadline = engineStepDeadline
+        self.sleep = sleep ?? Self.defaultSleep
         self.writers = writers
         self.videoDecoderPool = videoDecoderPool
         self.deliverPress = deliverPress
         self.deliverSlide = deliverSlide ?? { try session.sceneSlide($0, on: $1, now: $2) }
+        self.stepDriver = stepDriver
         self.owner = onReport
+    }
+
+    private static let defaultSleep: @Sendable (TimeInterval) async throws -> Void = { duration in
+        let clamped = max(0, duration)
+        let nanos = UInt64(clamped * 1_000_000_000)
+        try await Task.sleep(nanoseconds: nanos)
+    }
+
+    private static let defaultOpenLink: @Sendable (URL) async -> Bool = { url in
+        await openURLOnMainActor(url)
+    }
+
+    @MainActor
+    private static func openURLOnMainActor(_ url: URL) async -> Bool {
+        let application = UIApplication.shared
+        let scheme = url.scheme?.lowercased()
+        guard scheme == "http" || scheme == "https" || application.canOpenURL(url) else {
+            return false
+        }
+        return await application.open(url)
+    }
+
+    /// Validates a URL string for `nuxie/app`'s `open_link(url)` (`UNIV-7558`).
+    /// Accepts `http`/`https` URLs with a non-empty host and safe custom
+    /// deep-link schemes while rejecting empty, malformed, or dangerous URLs
+    /// (`javascript:`, `data:`, `file:`, `vbscript:`, `blob:`, `about:`).
+    package static func validatedLinkURL(from raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.contains(where: { $0.isNewline || $0.isWhitespace }),
+              let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              !scheme.isEmpty else {
+            return nil
+        }
+        let blockedSchemes: Set<String> = ["javascript", "data", "file", "vbscript", "blob", "about"]
+        guard !blockedSchemes.contains(scheme) else { return nil }
+        let scalars = Array(scheme.unicodeScalars)
+        guard let first = scalars.first,
+              (first >= "a" && first <= "z"),
+              scalars.allSatisfy({
+                  ($0 >= "a" && $0 <= "z") || ($0 >= "0" && $0 <= "9") || $0 == "+" || $0 == "-" || $0 == "."
+              }) else {
+            return nil
+        }
+        if scheme == "http" || scheme == "https" {
+            guard let host = url.host, !host.isEmpty else { return nil }
+            return url
+        }
+        let suffix = trimmed.dropFirst(scheme.count + 1)
+        guard !suffix.isEmpty, suffix != "//" else { return nil }
+        return url
     }
 
     /// What the owner draws for the presentation on top, between
@@ -1126,6 +1224,16 @@ package actor PrimerMachineEdge {
         await inTurn { turn in
             await deliver(turn, stopped: ()) { delivery in
                 guard await askForFiles(now: now, &delivery) else { return }
+                if let prepareClientReads,
+                   let waitReads = try? session.startEntryClientReads(for: event),
+                   !waitReads.isEmpty {
+                    await Self.waitForClientReads(
+                        waitReads,
+                        timeout: clientReadHoldTimeout,
+                        sleep: sleep,
+                        prepare: prepareClientReads
+                    )
+                }
                 let rows: [PrimerMachineRow]
                 do {
                     rows = try session.start(event: event, values: values, now: now)
@@ -1144,6 +1252,88 @@ package actor PrimerMachineEdge {
                 }
                 await apply(rows, now: now, &delivery)
             }
+        }
+    }
+
+    /// Bounded pre-start wait for `wait_reads` (`UNIV-6488`) using an
+    /// unstructured race so a slow or hung StoreKit read never blocks past
+    /// `timeout`.
+    private static func waitForClientReads(
+        _ readIds: [UInt32],
+        timeout: TimeInterval,
+        sleep: @escaping @Sendable (TimeInterval) async throws -> Void,
+        prepare: @escaping @Sendable ([UInt32]) async -> Void
+    ) async {
+        guard timeout > 0 else { return }
+        let race = BoundedWaitRace()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard race.install(continuation) else {
+                    continuation.resume()
+                    return
+                }
+                let workTask = Task {
+                    await prepare(readIds)
+                    race.finish()
+                }
+                let timerTask = Task {
+                    do {
+                        try await sleep(timeout)
+                    } catch {
+                        return
+                    }
+                    guard !Task.isCancelled else { return }
+                    race.finish()
+                }
+                race.attach(work: workTask, timer: timerTask)
+            }
+        } onCancel: {
+            race.finish()
+        }
+    }
+
+    private final class BoundedWaitRace: @unchecked Sendable {
+        private let lock = NSLock()
+        private var finished = false
+        private var continuation: CheckedContinuation<Void, Never>?
+        private var workTask: Task<Void, Never>?
+        private var timerTask: Task<Void, Never>?
+
+        func install(_ continuation: CheckedContinuation<Void, Never>) -> Bool {
+            lock.withLock {
+                if finished { return false }
+                self.continuation = continuation
+                return true
+            }
+        }
+
+        func attach(work: Task<Void, Never>, timer: Task<Void, Never>) {
+            let cancelNow = lock.withLock { () -> Bool in
+                if finished { return true }
+                workTask = work
+                timerTask = timer
+                return false
+            }
+            if cancelNow {
+                work.cancel()
+                timer.cancel()
+            }
+        }
+
+        func finish() {
+            let taken = lock.withLock { () -> (CheckedContinuation<Void, Never>?, Task<Void, Never>?, Task<Void, Never>?) in
+                guard !finished else { return (nil, nil, nil) }
+                finished = true
+                defer {
+                    continuation = nil
+                    workTask = nil
+                    timerTask = nil
+                }
+                return (continuation, workTask, timerTask)
+            }
+            taken.1?.cancel()
+            taken.2?.cancel()
+            taken.0?.resume()
         }
     }
 
@@ -1599,7 +1789,7 @@ package actor PrimerMachineEdge {
     package func hostFault(_ fault: PrimerMachineHostFault, now: Int64) async {
         await inTurn { turn in
             await deliver(turn, stopped: ()) { delivery in
-                guard screens.contains(where: { $0.player == nil }) else {
+                if fault == .firstFrameDeadline, !screens.contains(where: { $0.player == nil }) {
                     log.append(.droppedExit)
                     return
                 }
@@ -1611,6 +1801,42 @@ package actor PrimerMachineEdge {
                     return
                 }
                 await apply(rows, now: now, &delivery)
+            }
+        }
+    }
+
+    /// Drive an active `move` transition interactively at finger `progress` in
+    /// `[0.0, 1.0]` (`primer_machine_move_scrub`). Returns `true` when accepted
+    /// by the session and `false` if the edge is stopped or the session refused.
+    @discardableResult
+    package func moveScrub(journey: UInt64, instance: UInt64, progress: Float, now: Int64) async -> Bool {
+        await inTurn { turn in
+            await deliver(turn, stopped: false) { delivery in
+                do {
+                    try session.moveScrub(journey: journey, instance: instance, progress: progress)
+                    return true
+                } catch {
+                    await refused(error, doing: "moveScrub on \(instance)", now: now, &delivery)
+                    return false
+                }
+            }
+        }
+    }
+
+    /// Release an interactively scrubbed `move` transition to settle toward
+    /// `1.0` (`commit == true`) or back to `0.0` (`commit == false`) with
+    /// `velocity` (`primer_machine_move_release`).
+    @discardableResult
+    package func moveRelease(journey: UInt64, instance: UInt64, commit: Bool, velocity: Float, now: Int64) async -> Bool {
+        await inTurn { turn in
+            await deliver(turn, stopped: false) { delivery in
+                do {
+                    try session.moveRelease(journey: journey, instance: instance, commit: commit, velocity: velocity)
+                    return true
+                } catch {
+                    await refused(error, doing: "moveRelease on \(instance)", now: now, &delivery)
+                    return false
+                }
             }
         }
     }
@@ -2550,12 +2776,21 @@ package actor PrimerMachineEdge {
         }
         let step: NuxieNativePlayerStepResult
         do {
-            step = try await player.step(
+            step = try await runPlayerStep(
+                player,
                 pointers: input.pointers,
                 focusInputs: input.focusInputs,
                 textEdits: input.textEdits,
                 elapsedSeconds: elapsedSeconds
             )
+        } catch is EngineStepDeadlineExceeded {
+            do {
+                let faultRows = try session.hostFault(.engineDeadline)
+                await apply(faultRows, now: now, &delivery)
+            } catch {
+                fail(PrimerMachineEdgeFault(code: "engine.deadline", detail: "engine step deadline expired"), &delivery)
+            }
+            return nil
         } catch {
             let failed = PrimerMachineEdgeFault(code: "engine.step", detail: "\(error)")
             if let rows = try? session.rows(), case .end(.fault, _)? = rows.last {
@@ -3155,10 +3390,20 @@ package actor PrimerMachineEdge {
         }
     }
 
-    /// The name of the page's keyed list, as the session gives it.
+    /// The name of the page's keyed list, as the session gives it. On zero-`.riv`
+    /// empty command-built surfaces (`session.sceneRecords().isEmpty`), the session
+    /// has no `.riv` `page` artboard and answers `noArtboard`; return `"page"` so
+    /// row-sleep bookkeeping continues without faulting while `Session` drives row
+    /// visibility directly via command batches.
     private func pageList(now: Int64, _ delivery: inout Delivery) async -> String? {
         do {
             return try session.pageList()
+        } catch PrimerMachineError.noArtboard {
+            if let records = try? session.sceneRecords(), records.isEmpty {
+                return "page"
+            }
+            await refused(PrimerMachineError.noArtboard, doing: "the page's list", now: now, &delivery)
+            return nil
         } catch {
             await refused(error, doing: "the page's list", now: now, &delivery)
             return nil
@@ -3448,19 +3693,153 @@ package actor PrimerMachineEdge {
             }
         }
         if let after { fail(after, &delivery) }
+        cancelSupersededServerCalls()
     }
 
-    /// A `call` row: client calls go to the store in row order; server-placed
-    /// sends with an answer post their arrival bytes (`primer_machine_call_arrival`)
-    /// through `serverCall` and read the server's `Asked` reply (`primer_machine_asked`).
-    /// Without a server connection, for a server source read that has no arrival
-    /// bytes, or on a proven refusal (`PrimerMachineServerCallOutcome.offline`),
-    /// the call is answered with `Self.offline`. On `.keepOut` (`.later`) or
-    /// `.handled`, the edge leaves the call out without settling it offline.
+    /// Sentinel error thrown when `engineStepDeadline` expires while stepping a player.
+    private struct EngineStepDeadlineExceeded: Error {}
+
+    private func runPlayerStep(
+        _ player: NuxieNativeRuntime,
+        pointers: [NuxieNativePointerEvent],
+        focusInputs: [NuxieNativeFocusInput],
+        textEdits: [NuxieNativeTextEdit],
+        elapsedSeconds: Float
+    ) async throws -> NuxieNativePlayerStepResult {
+        let performStep: @Sendable () async throws -> NuxieNativePlayerStepResult
+        if let stepDriver {
+            performStep = { try await stepDriver(player, pointers, focusInputs, textEdits, elapsedSeconds) }
+        } else {
+            performStep = {
+                try await player.step(
+                    pointers: pointers,
+                    focusInputs: focusInputs,
+                    textEdits: textEdits,
+                    elapsedSeconds: elapsedSeconds
+                )
+            }
+        }
+        guard let deadline = engineStepDeadline, deadline > 0 else {
+            return try await performStep()
+        }
+        let sleep = self.sleep
+        let race = StepDeadlineRace()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                guard race.install(continuation) else {
+                    continuation.resume(throwing: EngineStepDeadlineExceeded())
+                    return
+                }
+                let stepTask = Task {
+                    do {
+                        let result = try await performStep()
+                        race.settle(.success(result))
+                    } catch {
+                        race.settle(.failure(error))
+                    }
+                }
+                let timerTask = Task {
+                    do {
+                        try await sleep(deadline)
+                    } catch {
+                        return
+                    }
+                    guard !Task.isCancelled else { return }
+                    race.settle(.failure(EngineStepDeadlineExceeded()))
+                }
+                race.attach(step: stepTask, timer: timerTask)
+            }
+        } onCancel: {
+            race.settle(.failure(CancellationError()))
+        }
+    }
+
+    private final class StepDeadlineRace: @unchecked Sendable {
+        private let lock = NSLock()
+        private var settled = false
+        private var continuation: CheckedContinuation<NuxieNativePlayerStepResult, any Error>?
+        private var stepTask: Task<Void, Never>?
+        private var timerTask: Task<Void, Never>?
+
+        func install(_ continuation: CheckedContinuation<NuxieNativePlayerStepResult, any Error>) -> Bool {
+            lock.withLock {
+                if settled { return false }
+                self.continuation = continuation
+                return true
+            }
+        }
+
+        func attach(step: Task<Void, Never>, timer: Task<Void, Never>) {
+            let cancelNow = lock.withLock { () -> Bool in
+                if settled { return true }
+                stepTask = step
+                timerTask = timer
+                return false
+            }
+            if cancelNow {
+                step.cancel()
+                timer.cancel()
+            }
+        }
+
+        func settle(_ result: Result<NuxieNativePlayerStepResult, any Error>) {
+            let taken = lock.withLock { () -> (CheckedContinuation<NuxieNativePlayerStepResult, any Error>?, Task<Void, Never>?, Task<Void, Never>?) in
+                guard !settled else { return (nil, nil, nil) }
+                settled = true
+                defer {
+                    continuation = nil
+                    stepTask = nil
+                    timerTask = nil
+                }
+                return (continuation, stepTask, timerTask)
+            }
+            taken.1?.cancel()
+            taken.2?.cancel()
+            taken.0?.resume(with: result)
+        }
+    }
+
+    /// Cancels any in-flight `serverTasks` whose call id was pruned by the
+    /// session (`UNIV-7193`: rapid on-demand `source server` reads whose
+    /// arguments changed supersede the prior read immediately).
+    private func cancelSupersededServerCalls() {
+        guard !serverTasks.isEmpty else { return }
+        let live: Set<PrimerMachineCallID>
+        do {
+            live = Set(try session.callAsks().map(\.call))
+        } catch {
+            return
+        }
+        for (id, task) in serverTasks where !live.contains(id) {
+            task.cancel()
+            serverTasks[id] = nil
+            working[id] = nil
+            unanswered.remove(id)
+        }
+    }
+
+    /// A `call` row: client calls go to `open_link` (for `nuxie/app`) or to the
+    /// store in row order; server-placed sends and live `source server` reads
+    /// post their arrival bytes (`primer_machine_call_arrival`) through
+    /// `serverCall` and read the server's `Asked` reply (`primer_machine_asked`).
+    /// When the device is offline, without a server connection, for a server
+    /// source read that has no arrival bytes, or on a proven refusal
+    /// (`PrimerMachineServerCallOutcome.offline`), the call fails fast with
+    /// `Self.offline`. On `.keepOut` (`.later`) or `.handled`, the edge leaves
+    /// the call out without settling it offline.
     private func perform(_ call: PrimerMachineCall, _ delivery: inout Delivery) {
         log.append(.call(call))
         unanswered.insert(call.id)
         guard call.place == .client else {
+            // Offline fail-fast (`UNIV-7193`): when the host has told the
+            // session the device is offline, settle immediately without
+            // queuing a server round-trip or retry backoff.
+            if session.told.online == false {
+                working[call.id] = Task { [weak self] in
+                    await self?.arrived(call, .reply(.success(.failure(Self.offline))))
+                }
+                return
+            }
             guard call.awaited, let serverCall else {
                 working[call.id] = Task { [weak self] in
                     await self?.arrived(call, .reply(.success(.failure(Self.offline))))
@@ -3480,6 +3859,7 @@ package actor PrimerMachineEdge {
             }
             let task = Task { [weak self] in
                 let outcome = await serverCall(call.id, arrival)
+                guard !Task.isCancelled else { return }
                 switch outcome {
                 case .answer(let bytes):
                     await self?.arrived(call, .asked(bytes))
@@ -3491,6 +3871,45 @@ package actor PrimerMachineEdge {
             }
             serverTasks[call.id] = task
             working[call.id] = task
+            return
+        }
+        // `nuxie/app`'s `send client open_link(url: string)` (`UNIV-7558`).
+        if call.externName == "open_link" {
+            let rawURL: String?
+            if case .text(let value)? = call.arguments.first(where: { $0.name == "url" })?.value {
+                rawURL = value
+            } else if case .text(let value)? = call.arguments.first?.value {
+                rawURL = value
+            } else {
+                rawURL = nil
+            }
+            guard let rawURL, let url = Self.validatedLinkURL(from: rawURL) else {
+                let refusal = PrimerMachineFailure(
+                    code: .refused,
+                    reason: "invalid-url",
+                    message: "The link URL is invalid."
+                )
+                working[call.id] = Task { [weak self] in
+                    await self?.arrived(call, .reply(.success(.failure(refusal))))
+                }
+                return
+            }
+            let opener = openLink
+            let awaited = call.awaited
+            working[call.id] = Task { [weak self] in
+                let opened = await opener(url)
+                let reply: PrimerMachineReply
+                if opened {
+                    reply = awaited ? .answer([.bool(true)]) : .answer([])
+                } else {
+                    reply = .failure(PrimerMachineFailure(
+                        code: .refused,
+                        reason: "open-link-failed",
+                        message: "The link could not be opened."
+                    ))
+                }
+                await self?.arrived(call, .reply(.success(reply)))
+            }
             return
         }
         // The store takes the call here, on the actor, as the delivery's rows

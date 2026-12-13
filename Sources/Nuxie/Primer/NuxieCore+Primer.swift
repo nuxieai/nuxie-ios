@@ -10,6 +10,7 @@ extension NuxieCore {
             endpoint: configuration.apiEndpoint
         )
         let files = PrimerFiles(directory: directory, session: configuration.internalConfiguration.urlSession ?? .shared)
+        let productCache = PrimerProductDiskCache(directory: directory)
         let store = NuxieStoreService(products: productService, transactions: transactionService)
         let tracks = NuxieTrackService(
             syncCoordinator: syncCoordinator,
@@ -28,7 +29,8 @@ extension NuxieCore {
                 coordinator: syncCoordinator,
                 fallbackAssetBaseURL: configuration.apiEndpoint
             ),
-            sleepProvider: sleepProvider
+            sleepProvider: sleepProvider,
+            productCache: productCache
         )
     }
 }
