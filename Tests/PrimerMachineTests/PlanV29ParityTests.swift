@@ -500,6 +500,18 @@ final class PlanV29ParityTests: XCTestCase {
             XCTAssertFalse(openerCalled.withValue { $0 })
             let fault = await edge.fault
             XCTAssertNil(fault)
+            let calls = await edge.log.compactMap { entry -> PrimerMachineCall? in
+                if case .call(let call) = entry { return call }
+                return nil
+            }
+            XCTAssertEqual(calls.count, 1)
+            XCTAssertEqual(calls.first?.externName, "open_link")
+            XCTAssertEqual(calls.first?.awaited, false)
+            let replies = await edge.log.compactMap { entry -> PrimerMachineReply? in
+                if case .reply(_, let reply) = entry { return reply }
+                return nil
+            }
+            XCTAssertTrue(replies.isEmpty, "fire-and-forget open_link must not send a reply: \(replies)")
             try await edge.close()
         }
     }
