@@ -2320,7 +2320,7 @@ private struct DirectVideoRuntime {
                 external[position] = posterBytes
             case .video:
                 videoAssetID = UInt32(position)
-            case .font, .script, .shader:
+            case .font, .script, .shader, .model3d:
                 break
             }
         }
@@ -2341,7 +2341,7 @@ private struct DirectVideoRuntime {
                             name: path, bytes: Data(), sourceKey: path, contentType: "",
                             width: Float(dims.width), height: Float(dims.height)
                         )
-                    case .font, .script, .shader:
+                    case .font, .script, .shader, .model3d:
                         return nil
                     }
                 }

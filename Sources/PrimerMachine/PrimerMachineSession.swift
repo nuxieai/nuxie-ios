@@ -725,6 +725,9 @@ package final class PrimerMachineSession: @unchecked Sendable {
             case PrimerMachineStatus.assetShader:
                 guard let path = PrimerMachineStrings.copy(path) else { throw PrimerMachineError.assetDoesNotFit }
                 return .shader(path: path)
+            case PrimerMachineStatus.assetModel3d:
+                guard let path = PrimerMachineStrings.copy(path) else { throw PrimerMachineError.assetDoesNotFit }
+                return .model3d(path: path)
             default:
                 throw PrimerMachineError.unknownAnswer(kind)
             }
@@ -1936,8 +1939,10 @@ package enum PrimerMachineSceneAsset: Equatable, Sendable {
     case video(path: String)
     /// A compiled Luau script payload for a canvas element at `path`.
     case script(path: String)
-    /// A compiled shader payload loaded by a canvas script at `path`.
+    /// A compiled shader payload loaded by a canvas script or declarative shader at `path`.
     case shader(path: String)
+    /// A glTF 2.0 `.glb` 3D model payload for a `model3d` element at `path`.
+    case model3d(path: String)
 }
 
 /// The two words `font-style` takes, as the system font cache takes them.
@@ -2614,6 +2619,7 @@ private enum PrimerMachineStatus {
     static let assetVideo = UInt32(PRIMER_MACHINE_ASSET_VIDEO)
     static let assetScript = UInt32(PRIMER_MACHINE_ASSET_SCRIPT)
     static let assetShader = UInt32(PRIMER_MACHINE_ASSET_SHADER)
+    static let assetModel3d = UInt32(PRIMER_MACHINE_ASSET_MODEL3D)
     static let outOfRange = UInt32(PRIMER_MACHINE_OUT_OF_RANGE)
     static let phaseIdle = UInt32(PRIMER_MACHINE_PHASE_IDLE)
     static let phaseEntering = UInt32(PRIMER_MACHINE_PHASE_ENTERING)

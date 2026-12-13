@@ -101,6 +101,7 @@ package enum NuxieNativeFileAssetKind: UInt32, Equatable, Sendable {
     case script = 4
     case shader = 5
     case video = 6
+    case model3d = 7
 }
 
 /// Product-neutral identity copied from the inert import's authored asset
@@ -1666,6 +1667,7 @@ package actor NuxieNativeRuntime {
         )
         case script(name: String, bytes: Data)
         case shader(name: String, bytes: Data)
+        case model3d(name: String, bytes: Data)
     }
 
     /// Open an empty command-built CSS-mode surface in this renderer's Metal
@@ -3811,6 +3813,20 @@ private final class NuxieNativeFileHandle: @unchecked Sendable {
                             storage.count
                         ),
                         operation: "register empty-surface shader \(name)"
+                    )
+                }
+            }
+        case .model3d(let name, let bytes):
+            try withStringView(name) { nameView in
+                try bytes.withUnsafeBytes { storage in
+                    try requireOK(
+                        nux_file_register_model3d(
+                            file,
+                            nameView,
+                            storage.bindMemory(to: UInt8.self).baseAddress,
+                            storage.count
+                        ),
+                        operation: "register empty-surface model3d \(name)"
                     )
                 }
             }
