@@ -404,6 +404,7 @@ package final class PrimerHost: PrimerExperienceRunner {
             hereAllowedDistinctIds = []
         }
         here = person
+        services?.productCache?.clearEntitlements()
         rounds.keepOnly(person)
         // Her profile goes now, as its withdrawal would: nothing of hers is
         // listed or fetched. The withdrawal itself comes later.
@@ -464,6 +465,7 @@ package final class PrimerHost: PrimerExperienceRunner {
         case .cleared:
             // Nothing of hers runs on for the person who arrives, and
             // nothing she kept stays.
+            services?.productCache?.clearEntitlements()
             wanted = .withdrawn
             endingAll = true
             rounds.dropAll()
@@ -912,7 +914,30 @@ package final class PrimerHost: PrimerExperienceRunner {
         recordsStarted += 1
         let store = PrimerStore(service: services.store, person: record.person,
                              publication: record.experience.publication,
-                             sleepProvider: services.sleepProvider)
+                             sleepProvider: services.sleepProvider,
+                             cache: services.productCache)
+        let prewarmStore = services.store
+        let prewarmCache = services.productCache
+        let prepareClientReads: (@Sendable ([UInt32]) async -> Void)? = prewarmCache.map { cache in
+            { _ in
+                let ids = cache.cachedProductIDs()
+                guard !ids.isEmpty else { return }
+                await withTaskGroup(of: Void.self) { group in
+                    for id in ids {
+                        group.addTask {
+                            if let live = try? await prewarmStore.product(id: id) {
+                                cache.store(product: live)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let sleepProvider = services.sleepProvider
+        let edgeSleep: @Sendable (TimeInterval) async throws -> Void = { duration in
+            try await sleepProvider.sleep(for: duration)
+        }
+        let openLink = services.openLink
         // The record owns each file its page asks for until that ask is
         // over: it is not over before then.
         let bytes = PrimerByteSource(publication: record.experience.publication, base: record.experience.base,
@@ -938,8 +963,19 @@ package final class PrimerHost: PrimerExperienceRunner {
             }
             await presenter.start(beginning) { onReport in
                 let edge = device.lend(to: presenter) { session in
-                    PrimerMachineEdge(session: session, store: store, bytes: bytes, keepDisk: device.keepDisk(),
-                                     tracked: device.tracked(), serverCall: device.postServerCall(), onReport: onReport)
+                    PrimerMachineEdge(
+                        session: session,
+                        store: store,
+                        bytes: bytes,
+                        keepDisk: device.keepDisk(),
+                        tracked: device.tracked(),
+                        serverCall: device.postServerCall(),
+                        openLink: openLink,
+                        prepareClientReads: prepareClientReads,
+                        engineStepDeadline: PrimerMachineEdge.defaultEngineStepDeadline,
+                        sleep: edgeSleep,
+                        onReport: onReport
+                    )
                 }
                 return (edge, try PrimerMachineSession(plan: opened.plan, views: opened.views))
             }

@@ -1,6 +1,6 @@
 {
   "note": "plan.bin and views.bin were built by `nux build --experience stillwater` from Tests/NuxieMachineTests/Fixtures/stillwater (byte-for-byte copy of the parent's stillwater fixture folder) at nuxieDevCommit (nuxie-dev f59e5874d23, runtime aa397fb69f3, plan format 25, views format 2, wire format 5, conversation version 5, disk version 2, and the 12-field Product shape matching the staged machine library). 25.take-copy-ipad.reply.bin is taken from parent apps/nuxie-person-authority/tests/fixtures/stillwater-walk.24.take-copy-ipad.reply.bin (NUXW v5) with its NUXW plan_name and version 0 bound to plan.bin. The manifest names plan.bin and views.bin with their SHA-256 and size for NuxHost's publication loader.",
-  "nuxieDevCommit": "8d0ef4d1bd61d9c47eccf3f1d48ac178ee5a06a4",
+  "nuxieDevCommit": "e6a15e4e213533dc31e4d94dd0a8223a9bb011d4",
   "source": "the parent's apps/nuxie-person-authority/tests/fixtures and Tests/NuxieMachineTests/Fixtures/stillwater",
   "identity": {
     "experienceId": "stillwater",
@@ -13,13 +13,13 @@
   "files": {
     "plan.bin": {
       "from": "nux build Tests/NuxieMachineTests/Fixtures/stillwater --experience stillwater",
-      "sha256": "e3db03d06c1eebe79983d7b10680d016a588e5f79e1421db0857ac19a7c2f8c6",
-      "sizeBytes": 25024,
+      "sha256": "52c2dff89957db0b99fb600d2f4a5e17547b0e6325750cba322b332f16ad19b5",
+      "sizeBytes": 25173,
       "holds": "Stillwater's plan"
     },
     "views.bin": {
       "from": "nux build Tests/NuxieMachineTests/Fixtures/stillwater --experience stillwater",
-      "sha256": "3d377712778d7d1fd60a70de9b61646c377b9d3fd08c1a3102cdb696f3b54a0a",
+      "sha256": "93b6589ae2de0e6035202b5ce3191087efa323e000cf6829928db7e9eded72b8",
       "sizeBytes": 61,
       "holds": "Stillwater's views"
     },
@@ -39,10 +39,10 @@
     },
     "25.take-copy-ipad.reply.bin": {
       "from": "stillwater-walk.24.take-copy-ipad.reply.bin (plan_name and version 0 bound to format-25 plan.bin)",
-      "sha256": "ee11d3191fa0e3a350c0cb5384d2ea02636ec44fffd7656def4b7ced7209124c",
-      "sizeBytes": 994,
+      "sha256": "87b476de9e872ab398c3fc01e5605d8e0d03dae65d493f0042cce2182039fdf9",
+      "sizeBytes": 997,
       "parentBlob": "7cee337843937e6496ac0d6fdde5d9bd6ee768a4"
     }
   },
-  "nuxieRuntimeCommit": "efc1559a52d5399c31d2b42bb8f7786594686c0a"
+  "nuxieRuntimeCommit": "82fea2128e711a90354cb5f78fe7fc5f273fddd0"
 }

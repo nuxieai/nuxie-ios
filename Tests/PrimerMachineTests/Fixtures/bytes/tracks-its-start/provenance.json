@@ -1,6 +1,6 @@
 {
   "note": "A sheet that shows \"A note that tracks its start event\"; its close tracks opened, the event it starts on. Built by `nux build` from the source folder at nuxieDevCommit: plan.bin, views.bin and manifest.json, which names them. The identity fields are what a server adds when it publishes the build; the tests read the manifest with them as a profile's publication, the folder as the asset base.",
-  "nuxieDevCommit": "8d0ef4d1bd61d9c47eccf3f1d48ac178ee5a06a4",
+  "nuxieDevCommit": "e6a15e4e213533dc31e4d94dd0a8223a9bb011d4",
   "source": "this suite's Fixtures/tracks-its-start",
   "command": "nux build <source> <output>, with nux built from the parent at nuxieDevCommit",
   "identity": {
@@ -13,17 +13,17 @@
   },
   "files": {
     "manifest.json": {
-      "sha256": "dcf9e214562d6f407790a9a51465bc0948cabd231271cdf8ce78fff25ea85e28",
+      "sha256": "5bba4a3b8af2b5bf784db936c20134a4014ad56aeb54d8c2231ad7ec4301f48b",
       "sizeBytes": 288
     },
     "plan.bin": {
-      "sha256": "0231e1a1cdfe78de1440c0d2e79bfcd6b50e5577b685cdf6933c40a365700437",
-      "sizeBytes": 2707
+      "sha256": "578e5ac78a3e2c2b5eca1b3c24a8f2f7fd13bebd7242502658807a696a235bab",
+      "sizeBytes": 2742
     },
     "views.bin": {
       "sha256": "26697ec8d800adbe63e6d5c13e56d26ac7ebc7ff3a540d5690a630981955b343",
       "sizeBytes": 47
     }
   },
-  "nuxieRuntimeCommit": "efc1559a52d5399c31d2b42bb8f7786594686c0a"
+  "nuxieRuntimeCommit": "82fea2128e711a90354cb5f78fe7fc5f273fddd0"
 }

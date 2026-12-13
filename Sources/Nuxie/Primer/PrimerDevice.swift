@@ -1492,7 +1492,7 @@ final class PrimerDevice {
         guard deliveryGate.promoteReservation(for: call, epoch: epoch) else { return false }
         enum PostedArrival: Sendable {
             case skippedBeforeSend
-            case replied(PrimerReply, retryAfter: TimeInterval?, isAcceptedPoll: Bool)
+            case replied(PrimerReply, retryAfter: TimeInterval?, isAcceptedPoll: Bool, isOfflineError: Bool)
         }
         let request = spawn { device -> PostedArrival in
             guard !Task.isCancelled, !device.ended, device.deliveryGate.isCurrent(epoch: epoch) else {
@@ -1503,15 +1503,20 @@ final class PrimerDevice {
                 return .skippedBeforeSend
             }
             if let code = device.refusal.code {
-                return .replied(.refused(code), retryAfter: nil, isAcceptedPoll: false)
+                return .replied(.refused(code), retryAfter: nil, isAcceptedPoll: false, isOfflineError: false)
             }
             guard flushed.serverAcknowledged,
                   let installId = flushed.installId else {
-                return .replied(.later("nux.sync_pending"), retryAfter: nil, isAcceptedPoll: false)
+                return .replied(
+                    .later("nux.sync_pending"),
+                    retryAfter: nil,
+                    isAcceptedPoll: false,
+                    isOfflineError: !device.worldNow().online
+                )
             }
             let allowedIds = device.allowedDeviceDistinctIds()
             guard !allowedIds.isEmpty else {
-                return .replied(.later("nux.identity_pending"), retryAfter: nil, isAcceptedPoll: false)
+                return .replied(.later("nux.identity_pending"), retryAfter: nil, isAcceptedPoll: false, isOfflineError: false)
             }
             let outcome = await device.sendDeviceCall(
                 call,
@@ -1520,14 +1525,24 @@ final class PrimerDevice {
                 ifInstallId: installId,
                 ifDistinctIds: allowedIds
             )
-            return .replied(outcome.reply, retryAfter: outcome.retryAfter, isAcceptedPoll: outcome.isAcceptedPoll)
+            return .replied(
+                outcome.reply,
+                retryAfter: outcome.retryAfter,
+                isAcceptedPoll: outcome.isAcceptedPoll,
+                isOfflineError: outcome.isOfflineError
+            )
         }
         let result = await withTaskCancellationHandler {
             await request.value
         } onCancel: {
             request.cancel()
         }
-        guard case .replied(let reply, let retryAfter, let isAcceptedPoll) = result else {
+        if Task.isCancelled {
+            pendingCallRetries.removeValue(forKey: call)?.cancel()
+            pendingCallPollActive.remove(call)
+            pendingCallRetryCount.removeValue(forKey: call)
+        }
+        guard case .replied(let reply, let retryAfter, let isAcceptedPoll, let isOfflineError) = result else {
             if case .skippedBeforeSend = result {
                 let outcome = deliveryGate.cancelUnstartedAttempt(for: call, epoch: epoch)
                 if !ended, deliveryGate.isCurrent(epoch: epoch),
@@ -1543,12 +1558,21 @@ final class PrimerDevice {
             deliveryGate.abandonAttempt(for: call, epoch: epoch)
             return false
         }
+        if isOfflineError || !worldNow().online, case .later = reply {
+            pendingCallRetries.removeValue(forKey: call)?.cancel()
+            pendingCallPollActive.remove(call)
+            pendingCallRetryCount.removeValue(forKey: call)
+            deliveryGate.abandonAttempt(for: call, epoch: epoch)
+            await handInOffline(call, epoch: epoch)
+            return true
+        }
         let settled = await applyCallOutcome(call, reply: reply, wasArrival: true, epoch: epoch)
         handleDeviceCallPollFollowUp(
             call: call,
             reply: reply,
             retryAfter: retryAfter,
             isAcceptedPoll: isAcceptedPoll,
+            isOfflineError: isOfflineError,
             epoch: epoch,
             deviceSync: deviceSync
         )
@@ -1606,6 +1630,7 @@ final class PrimerDevice {
                     reply: posted.reply,
                     retryAfter: posted.retryAfter,
                     isAcceptedPoll: posted.isAcceptedPoll,
+                    isOfflineError: posted.isOfflineError,
                     epoch: epoch,
                     deviceSync: deviceSync
                 )
@@ -1623,10 +1648,17 @@ final class PrimerDevice {
         reply: PrimerReply,
         retryAfter: TimeInterval?,
         isAcceptedPoll: Bool,
+        isOfflineError: Bool,
         epoch: UInt64,
         deviceSync: any PrimerSyncChannel
     ) {
         if ended || refused || deliveryGate.recordEpoch != epoch || deliveryGate.isSettled(call, epoch: epoch) {
+            pendingCallPollActive.remove(call)
+            pendingCallRetryCount.removeValue(forKey: call)
+            pendingCallRetries.removeValue(forKey: call)?.cancel()
+            return
+        }
+        if isOfflineError || !worldNow().online {
             pendingCallPollActive.remove(call)
             pendingCallRetryCount.removeValue(forKey: call)
             pendingCallRetries.removeValue(forKey: call)?.cancel()
@@ -1687,9 +1719,9 @@ final class PrimerDevice {
         deviceSync: any PrimerSyncChannel,
         ifInstallId: UUID,
         ifDistinctIds: Set<String>
-    ) async -> (reply: PrimerReply, retryAfter: TimeInterval?, isAcceptedPoll: Bool) {
+    ) async -> (reply: PrimerReply, retryAfter: TimeInterval?, isAcceptedPoll: Bool, isOfflineError: Bool) {
         assert(!PrimerDeviceLane.entered, "a request was made from inside a lane entry")
-        if let code = refusal.code { return (.refused(code), nil, false) }
+        if let code = refusal.code { return (.refused(code), nil, false, false) }
         let callId = SyncCallId(record: call.record, generation: call.generation, counter: call.counter)
         do {
             let response = try await deviceSync.callServer(
@@ -1701,10 +1733,10 @@ final class PrimerDevice {
                 ifDistinctIds: Array(ifDistinctIds)
             )
             guard let askedData = response.askedData else {
-                return (.later("nux.call_malformed_asked"), nil, false)
+                return (.later("nux.call_malformed_asked"), nil, false, false)
             }
             let retryAfter: TimeInterval? = response.isRunning ? (response.retryAfter ?? 1.0) : nil
-            return (.answer(askedData), retryAfter, response.isRunning)
+            return (.answer(askedData), retryAfter, response.isRunning, false)
         } catch let error as NuxieSyncApiError {
             let retryAfter: TimeInterval?
             switch error {
@@ -1713,12 +1745,55 @@ final class PrimerDevice {
             default:
                 retryAfter = nil
             }
-            return (mapNuxieSyncApiErrorToNuxReply(error), retryAfter, false)
+            return (
+                mapNuxieSyncApiErrorToNuxReply(error),
+                retryAfter,
+                false,
+                Self.isOfflineNetworkError(error)
+            )
         } catch let error as SyncCoordinatorError {
-            return (mapSyncCoordinatorErrorToNuxReply(error), nil, false)
+            return (mapSyncCoordinatorErrorToNuxReply(error), nil, false, false)
         } catch {
-            return (.later(String(describing: error)), nil, false)
+            return (.later(String(describing: error)), nil, false, Self.isOfflineNetworkError(error))
         }
+    }
+
+    /// Returns `true` when `error` proves the device is offline or the network
+    /// is unreachable (`UNIV-7193`), so on-demand `source server` reads fail
+    /// fast instead of waiting through retry backoff.
+    package nonisolated static func isOfflineNetworkError(_ error: any Error) -> Bool {
+        if let apiError = error as? NuxieSyncApiError {
+            if case .transportError(let message) = apiError {
+                let lowered = message.lowercased()
+                return lowered.contains("offline")
+                    || lowered.contains("not connected to the internet")
+                    || lowered.contains("network connection was lost")
+                    || lowered.contains("data is not allowed")
+                    || lowered.contains("cannot find host")
+                    || lowered.contains("cannot connect to host")
+                    || lowered.contains("dns")
+            }
+            return false
+        }
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain {
+            switch nsError.code {
+            case NSURLErrorNotConnectedToInternet,
+                 NSURLErrorNetworkConnectionLost,
+                 NSURLErrorDataNotAllowed,
+                 NSURLErrorCannotFindHost,
+                 NSURLErrorCannotConnectToHost,
+                 NSURLErrorDNSLookupFailed,
+                 NSURLErrorInternationalRoamingOff:
+                return true
+            default:
+                return false
+            }
+        }
+        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? any Error {
+            return isOfflineNetworkError(underlying)
+        }
+        return false
     }
 
     private func recordDeviceSyncRefusalIfNeeded(_ error: any Error) {

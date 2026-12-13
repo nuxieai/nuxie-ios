@@ -1,6 +1,6 @@
 {
   "note": "The first of two Experiences that start on `opened`: a sheet that shows \"The first Experience\". Built by `nux build` from the source folder at nuxieDevCommit: plan.bin, views.bin, each drawn file under sha256/, and manifest.json, which names them. The identity fields are what a server adds when it publishes the build; the tests read the manifest with them as a profile's publication, the folder as the asset base.",
-  "nuxieDevCommit": "8d0ef4d1bd61d9c47eccf3f1d48ac178ee5a06a4",
+  "nuxieDevCommit": "e6a15e4e213533dc31e4d94dd0a8223a9bb011d4",
   "source": "this suite's Fixtures/two-starts-first",
   "command": "nux build <source> <output>, with nux built from the parent at nuxieDevCommit",
   "identity": {
@@ -13,17 +13,17 @@
   },
   "files": {
     "manifest.json": {
-      "sha256": "1727c6809d7c07ccc9bf24141fa4bce2a1583bd996b7ef9de681b5cf5ab52a5c",
+      "sha256": "758183deff7175e6f51742c47325ff02960f0fe6c9ce0b80276470a542b61229",
       "sizeBytes": 288
     },
     "plan.bin": {
-      "sha256": "edb1f1a68e33bf6d5ab8626c18d8fc21665d66ee2fbf842360a17d65c7f28b8b",
-      "sizeBytes": 2590
+      "sha256": "7b46ceb6e10c8858ab0326fc17ebd3173dd505628b0c5c21489f870de4f336d0",
+      "sizeBytes": 2623
     },
     "views.bin": {
       "sha256": "d804b672ff6a3e3bf11ea6c28f4e444910e3f504accbcee2bd768ea91f30031e",
       "sizeBytes": 47
     }
   },
-  "nuxieRuntimeCommit": "efc1559a52d5399c31d2b42bb8f7786594686c0a"
+  "nuxieRuntimeCommit": "82fea2128e711a90354cb5f78fe7fc5f273fddd0"
 }

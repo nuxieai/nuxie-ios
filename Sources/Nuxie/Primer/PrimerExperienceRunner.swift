@@ -118,11 +118,19 @@ package struct PrimerExperienceServices: Sendable {
     package let syncChannel: (any PrimerSyncChannel)?
     /// Clock used for store read deadlines.
     package let sleepProvider: any SleepProviderProtocol
+    /// Persistent disk cache of StoreKit products and entitlement snapshots
+    /// (`UNIV-6488`), cleared of ownership state on reset/sign-out.
+    package let productCache: PrimerProductDiskCache?
+    /// Injectable URL opener for `nuxie/app`'s `open_link(url)` (`UNIV-7558`).
+    /// When `nil`, the edge opens validated URLs through `UIApplication.shared.open`.
+    package let openLink: (@Sendable (URL) async -> Bool)?
 
     package init(directory: URL, files: PrimerFiles, store: any PrimerStoreService, install: UUID,
                  tracks: any PrimerTrackService, transport: any PrimerTransport = PrimerNoServer(),
                  syncChannel: (any PrimerSyncChannel)? = nil,
-                 sleepProvider: any SleepProviderProtocol = SystemSleepProvider()) {
+                 sleepProvider: any SleepProviderProtocol = SystemSleepProvider(),
+                 productCache: PrimerProductDiskCache? = nil,
+                 openLink: (@Sendable (URL) async -> Bool)? = nil) {
         self.directory = directory
         self.files = files
         self.store = store
@@ -131,6 +139,8 @@ package struct PrimerExperienceServices: Sendable {
         self.transport = transport
         self.syncChannel = syncChannel
         self.sleepProvider = sleepProvider
+        self.productCache = productCache
+        self.openLink = openLink
     }
 }
 
@@ -257,10 +267,19 @@ package protocol PrimerStoreService: Sendable {
     /// The App Store product `id`, or none when the store has no such
     /// product. It throws a [`PrimerStoreFailure`] when the store cannot say.
     func product(id: String) async throws -> PrimerStoreProduct?
+    /// Whether the current person holds an active entitlement or verified
+    /// transaction for `id`. Throws a [`PrimerStoreFailure`] if unavailable.
+    func has(id: String) async throws -> Bool
     /// Buy the product `id` for `person`, offered by `publication`.
     func purchase(id: String, for person: UInt64, from publication: PrimerPublication) async -> PrimerPurchaseStatus
     /// Restore `person`'s purchases.
     func restore(for person: UInt64) async -> PrimerPurchaseStatus
+}
+
+extension PrimerStoreService {
+    package func has(id: String) async throws -> Bool {
+        try await product(id: id)?.owned ?? false
+    }
 }
 
 /// Why the store could not answer a product request.
@@ -275,10 +294,10 @@ package enum PrimerStoreFailure: Error, Equatable, Sendable {
 
 /// An introductory offer on a subscription product, as `nuxie/store`'s
 /// `Product` carries it.
-package struct PrimerStoreOffer: Equatable, Sendable {
+package struct PrimerStoreOffer: Codable, Equatable, Sendable {
     /// How the store charges the introductory phase (`StoreKit`'s
     /// `paymentMode`, matching `nuxie/store`'s `offer` enum).
-    package enum Kind: String, Equatable, Sendable {
+    package enum Kind: String, Codable, Equatable, Sendable {
         case freeTrial = "free_trial"
         case payAsYouGo = "pay_as_you_go"
         case payUpFront = "pay_up_front"
@@ -307,7 +326,7 @@ package struct PrimerStoreOffer: Equatable, Sendable {
 }
 
 /// A product, as `nuxie/store`'s `Product` holds it.
-package struct PrimerStoreProduct: Equatable, Sendable {
+package struct PrimerStoreProduct: Codable, Equatable, Sendable {
     package let id: String
     package let title: String
     /// Its price, as the store formats it.

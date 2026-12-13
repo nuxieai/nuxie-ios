@@ -1255,7 +1255,8 @@ package final class PrimerMachineSheetPresenter: NSObject, UISheetPresentationCo
         logger.info("""
             machine.environment \(scheme, privacy: .public) \(current.textSize, privacy: .public) \
             sizes \(current.styleSizes, privacy: .public) weights \(current.styleWeights, privacy: .public) \
-            reduce motion \(current.reduceMotion, privacy: .public)
+            reduce motion \(current.reduceMotion, privacy: .public) \
+            locale \(current.locale, privacy: .public) platform \(current.platform, privacy: .public)
             """)
         await edge.environment(current, now: now)
         takeReports()
@@ -1304,14 +1305,24 @@ package final class PrimerMachineSheetPresenter: NSObject, UISheetPresentationCo
     /// own copy of each field. `reduceMotion` is told as given: the caller
     /// reads it ([`motionReduced`]), so a check that builds an environment
     /// never reads the simulator's setting by accident.
-    package static func environment(dark: Bool, in traits: UITraitCollection?,
-                                    reduceMotion: Bool) -> PrimerMachineEnvironment {
+    package static func environment(
+        dark: Bool,
+        in traits: UITraitCollection?,
+        reduceMotion: Bool,
+        locale: String = PrimerMachineEnvironment.defaultLocale,
+        platform: String = PrimerMachineEnvironment.defaultPlatform
+    ) -> PrimerMachineEnvironment {
         let fonts = PrimerMachineTextStyle.allCases.map { style in
             UIFont.preferredFont(forTextStyle: style.uiKit, compatibleWith: traits)
         }
-        var environment = PrimerMachineEnvironment(dark: dark, textSize: bodyTextSize(in: traits),
-                                                  styleSizes: fonts.map { Double($0.pointSize) },
-                                                  styleWeights: fonts.map { cssWeight(of: $0) })
+        var environment = PrimerMachineEnvironment(
+            dark: dark,
+            textSize: bodyTextSize(in: traits),
+            styleSizes: fonts.map { Double($0.pointSize) },
+            styleWeights: fonts.map { cssWeight(of: $0) },
+            locale: locale,
+            platform: platform
+        )
         environment.platformControls = true
         environment.reduceMotion = reduceMotion
         return environment

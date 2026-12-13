@@ -53,6 +53,11 @@ struct NuxieStoreService: PrimerStoreService {
             offer: offer)
     }
 
+    /// Whether the person currently holds a verified transaction for `id`.
+    func has(id: String) async throws -> Bool {
+        await Self.owned(id)
+    }
+
     /// Checkout for the product `id`, offered by `publication`'s version: a
     /// purchase of it is attributed to that version, with no placement and
     /// no catalog product (the server takes the product from the purchase
