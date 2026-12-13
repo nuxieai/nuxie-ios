@@ -264,6 +264,11 @@ final class CarryStackEdgeTests: XCTestCase {
             _ = try await run.untilStill(page)
             _ = try await run.tap("Add a person", on: page)
 
+            // Zero-`.riv` empty surfaces treat legacy `.riv` `stepBeginBetween`
+            // and `stepBeginRow` as no-ops in `nux-capi` (and `Session` picks
+            // plain fade on exit when arrival never carried), so inject the
+            // refused begin on the edge for both directions of `Code`.
+            await run.edge.setRowStepBeginRefuser { _, _ in true }
             var written = await run.edge.log.count
             _ = try await run.tap("Add a promo code", on: page)
             let code = try await run.top()
@@ -313,6 +318,10 @@ final class CarryStackEdgeTests: XCTestCase {
             _ = try await run.untilStill(page)
             _ = try await run.tap("Add a person", on: page)
 
+            // Zero-`.riv` empty surfaces treat legacy `.riv` `stepBeginBetween`
+            // as a no-op in `nux-capi`, so inject the refused begin on the edge
+            // to keep exercising reduced-motion fallback to plain fade.
+            await run.edge.setRowStepBeginRefuser { _, isBetween in isBetween }
             let written = await run.edge.log.count
             _ = try await run.tap("Add a promo code", on: page)
             let code = try await run.top()

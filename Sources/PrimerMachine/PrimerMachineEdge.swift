@@ -840,6 +840,23 @@ package actor PrimerMachineEdge {
     private var serverTasks: [PrimerMachineCallID: Task<Void, Never>] = [:]
     /// Number of in-flight `call_arrival` posts, for tests.
     package var serverCallsInFlight: Int { serverTasks.count }
+    /// Optional test seam to simulate engine refusal (`invalidArgument`) on a
+    /// row step begin (`isBetween == false` for `stepBeginRow`, `true` for
+    /// `stepBeginBetween`) on zero-`.riv` empty surfaces where `nux-capi`
+    /// ignores legacy `.riv` live-step requests.
+    private var rowStepBeginRefuser: (@Sendable (PrimerMachineShown, Bool) -> Bool)?
+    /// Optional test seam overriding `session.rowHalf(for:)` in `watch`, so
+    /// watchdog-deadline tests remain deterministic when zero-`.riv` empty
+    /// surfaces advance `SurfaceFade` on the session wall clock.
+    private var rowHalfReader: (@Sendable (PrimerMachineShown) throws -> PrimerMachineRowHalf?)?
+
+    package func setRowStepBeginRefuser(_ refuser: (@Sendable (PrimerMachineShown, Bool) -> Bool)?) {
+        rowStepBeginRefuser = refuser
+    }
+
+    package func setRowHalfReader(_ reader: (@Sendable (PrimerMachineShown) throws -> PrimerMachineRowHalf?)?) {
+        rowHalfReader = reader
+    }
 
     /// The folder paths of the required files the views draw, faces and
     /// pictures, in the scene's order. Read at the start.
@@ -3362,7 +3379,11 @@ package actor PrimerMachineEdge {
         }
         let half: PrimerMachineRowHalf?
         do {
-            half = try session.rowHalf(for: step.waitsOn)
+            if let reader = rowHalfReader {
+                half = try reader(step.waitsOn)
+            } else {
+                half = try session.rowHalf(for: step.waitsOn)
+            }
         } catch {
             await refused(error, doing: "the half of row \(step.waitsOn.instance)", now: now, &delivery)
             return
@@ -3531,6 +3552,16 @@ package actor PrimerMachineEdge {
     /// stops the edge.
     private func begin(_ engine: RowStep.Engine, of row: PrimerMachineShown, player: NuxieNativeRuntime,
                        _ delivery: inout Delivery) async -> Begin {
+        let isBetween: Bool
+        switch engine {
+        case .row:
+            isBetween = false
+        case .between:
+            isBetween = true
+        }
+        if let refuser = rowStepBeginRefuser, refuser(row, isBetween) {
+            return .refused
+        }
         do {
             switch engine {
             case .row(_, let key):

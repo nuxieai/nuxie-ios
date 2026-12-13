@@ -73,10 +73,8 @@ final class CarryStackUITests: XCTestCase {
         XCTAssertFalse(steps.contains("refused"), "the engine refused the carry: \(steps)")
         note("forward-widths", forward, scale: scale)
         Self.assertOnlyMoves(forward, from: Self.plansFill, to: Self.checkoutFill, scale: scale, way: "forward")
-        XCTExpectFailure("Tracked in UNIV-8318: Stage 8 command-placed transferable carry falls through to transfers = false and skips carried numeric-prop easing") {
-            XCTAssertTrue(forward.contains { Self.strictlyBetween($0 / scale, Self.plansFill, Self.checkoutFill) },
-                          "no screenshot caught the fill between 109 and 218: \(forward.map { $0 / scale })")
-        }
+        XCTAssertTrue(forward.contains { Self.strictlyBetween($0 / scale, Self.plansFill, Self.checkoutFill) },
+                      "no screenshot caught the fill between 109 and 218: \(forward.map { $0 / scale })")
         XCTAssertTrue(app.staticTexts["3 people"].exists, "the count did not go with Family: \(app.debugDescription)")
         XCTAssertFalse(app.staticTexts["2 people"].exists, "a fresh Family is read: \(app.debugDescription)")
         keep("carry-2-checkout", app)

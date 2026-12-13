@@ -147,6 +147,10 @@ final class FadeStackEdgeTests: XCTestCase {
             _ = try await run.tap("Continue", on: welcome)
             let goal = try await run.top()
             let written = await run.edge.log.count
+            // Zero-`.riv` empty surfaces advance `SurfaceFade` off the session
+            // wall clock rather than `.riv` `elapsedSeconds`, so hold `rowHalf`
+            // unfinished to exercise the edge's watchdog deadline.
+            await run.edge.setRowHalfReader { _ in nil }
             // Ten seconds on the frame clock, and no time for the engine.
             let late = await run.frame(jump: 10_000, elapsedSeconds: 0)
             XCTAssertFalse(late.stepping.contains(welcome), "the watchdog did not end the step")
@@ -353,6 +357,10 @@ final class FadeStackEdgeTests: XCTestCase {
             XCTAssertEqual(twinWelcome.instance, welcome.instance, "the second session numbered Welcome apart")
             let running = try twin.rowKey(for: twinWelcome)
             try await player.stepBeginRow(incomingKey: running)
+            // Zero-`.riv` empty surfaces treat legacy `.riv` `stepBeginRow` as
+            // a no-op in `nux-capi`, so inject the refused begin on the edge
+            // to keep exercising `PrimerMachineEdge.shownAsCut`.
+            await run.edge.setRowStepBeginRefuser { _, isBetween in !isBetween }
 
             let seen = try await run.look(welcome, name: "refused")
             let point = try seen.center(of: "Continue")

@@ -862,20 +862,40 @@ package final class PrimerMachineVideoPlayback {
             }
         }
         let capturedEpoch = epoch
+        let liveBeforeReconcile = (try? await runtime.videos()) ?? []
+        guard !closed, epoch == capturedEpoch else { return }
+        if enabled {
+            for occurrence in liveBeforeReconcile where occurrence.state != 7 && occurrence.state != 8 {
+                try? await runtime.videoCommand(
+                    componentID: occurrence.componentID,
+                    kind: 6,
+                    value: 1,
+                    reason: reason
+                )
+                guard !closed, epoch == capturedEpoch else { return }
+            }
+        }
         try? await reconcile()
         guard !closed, epoch == capturedEpoch else { return }
-        let currentDecoders = decoders
-        for decoder in currentDecoders where !decoder.disposed {
-            if suspensionReasons.contains(reason) {
-                decoder.player.pause()
-            }
-            try? await runtime.videoCommand(
-                componentID: decoder.componentID,
-                kind: 6,
-                value: suspensionReasons.contains(reason) ? 1 : 0,
-                reason: reason
-            )
+        if !enabled {
+            let liveAfterReconcile = (try? await runtime.videos()) ?? []
             guard !closed, epoch == capturedEpoch else { return }
+            for occurrence in liveAfterReconcile where occurrence.state != 7 && occurrence.state != 8 {
+                try? await runtime.videoCommand(
+                    componentID: occurrence.componentID,
+                    kind: 6,
+                    value: 0,
+                    reason: reason
+                )
+                guard !closed, epoch == capturedEpoch else { return }
+            }
+        } else {
+            let currentDecoders = decoders
+            for decoder in currentDecoders where !decoder.disposed {
+                if suspensionReasons.contains(reason) {
+                    decoder.player.pause()
+                }
+            }
         }
         _ = await tick()
         if !enabled, suspensionReasons.isEmpty, !closed {
