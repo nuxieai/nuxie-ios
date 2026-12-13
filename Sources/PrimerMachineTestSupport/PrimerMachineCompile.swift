@@ -86,10 +86,11 @@ extension PrimerMachineEdge {
         bytes: any PrimerMachineByteSource,
         keepDisk: (@Sendable (Data) -> Bool)? = nil,
         tracked: (@Sendable ([PrimerMachineTrack]) -> Void)? = nil,
+        trustsNativeShaders: Bool = false,
         onReport: @escaping @Sendable (PrimerMachineEdgeReport) -> Void
     ) throws {
         self.init(session: try PrimerMachineSession(compiling: plan), store: store, bytes: bytes,
-                  keepDisk: keepDisk, tracked: tracked, onReport: onReport)
+                  keepDisk: keepDisk, tracked: tracked, trustsNativeShaders: trustsNativeShaders, onReport: onReport)
     }
 }
 
