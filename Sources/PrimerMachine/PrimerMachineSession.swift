@@ -731,6 +731,14 @@ package final class PrimerMachineSession: @unchecked Sendable {
         }
     }
 
+    /// Declared intrinsic pixel dimensions of the asset at `position` (`0, 0` when unset or non-media).
+    package func sceneAssetDimensions(at position: Int) throws -> (width: UInt32, height: UInt32) {
+        var width: UInt32 = 0
+        var height: UInt32 = 0
+        try PrimerMachineError.check(primer_machine_scene_asset_dimensions(handle, position, &width, &height))
+        return (width, height)
+    }
+
     /// Whether the session holds scene writes for the presentation `shown`
     /// that no round of its driver has applied yet, written by any delivery,
     /// a round of another presentation's driver included. Such a

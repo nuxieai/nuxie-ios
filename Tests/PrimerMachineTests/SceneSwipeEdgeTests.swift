@@ -90,7 +90,6 @@ final class SceneSwipeEdgeTests: XCTestCase {
         let records = try session.sceneRecords()
         let artboard = try session.sceneArtboard(for: base)
         let assets = try session.sceneAssets()
-        let expected = try await NuxieNativeRuntime.inspectAssets(bytes: records)
         var external: [Int: Data] = [:]
         var leases: [ExperienceRuntimeSystemFontCache.Lease] = []
         for (position, asset) in assets.enumerated() {
@@ -102,10 +101,23 @@ final class SceneSwipeEdgeTests: XCTestCase {
         }
         let player: NuxieNativeRuntime
         do {
-            player = try await NuxieNativeRuntime.open(
-                bytes: records, artboardIndex: artboard, player: .defaultScene,
-                pixelWidth: UInt32(2 * size.width), pixelHeight: UInt32(2 * size.height),
-                importMode: .configured(moduleName: "nuxie", expectedAssets: expected, externalAssets: external))
+            if records.isEmpty {
+                let surfaceAssets: [NuxieNativeRuntime.EmptySurfaceAsset] = assets.enumerated().compactMap { pos, asset in
+                    guard case .platformFont(let style) = asset, let bytes = external[pos] else { return nil }
+                    return .font(name: style == .italic ? "System Italic" : "System", bytes: bytes)
+                }
+                player = try await NuxieNativeRuntime.openEmptySurface(
+                    width: Float(size.width), height: Float(size.height),
+                    assets: surfaceAssets, artboardIndex: artboard, player: .defaultScene,
+                    pixelWidth: UInt32(2 * size.width), pixelHeight: UInt32(2 * size.height)
+                )
+            } else {
+                let expected = try await NuxieNativeRuntime.inspectAssets(bytes: records)
+                player = try await NuxieNativeRuntime.open(
+                    bytes: records, artboardIndex: artboard, player: .defaultScene,
+                    pixelWidth: UInt32(2 * size.width), pixelHeight: UInt32(2 * size.height),
+                    importMode: .configured(moduleName: "nuxie", expectedAssets: expected, externalAssets: external))
+            }
             ExperienceRuntimeSystemFontCache.shared.didImport(leases)
         } catch {
             ExperienceRuntimeSystemFontCache.shared.didFailImport(leases)

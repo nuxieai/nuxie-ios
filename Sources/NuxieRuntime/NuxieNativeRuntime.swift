@@ -1652,6 +1652,54 @@ package actor NuxieNativeRuntime {
                        pixelHeight: pixelHeight, bindDefaultViewModel: bindDefaultViewModel, importMode: importMode)
     }
 
+    /// Asset registered on an empty command-built surface before opening its artboard.
+    package enum EmptySurfaceAsset: Sendable, Equatable {
+        case font(name: String, bytes: Data)
+        case image(name: String, bytes: Data, width: Float = 0, height: Float = 0)
+        case video(
+            name: String,
+            bytes: Data = Data(),
+            sourceKey: String,
+            contentType: String = "",
+            width: Float = 0,
+            height: Float = 0
+        )
+        case script(name: String, bytes: Data)
+        case shader(name: String, bytes: Data)
+    }
+
+    /// Open an empty command-built CSS-mode surface in this renderer's Metal
+    /// domain, registering `assets` in order before opening `artboardIndex`.
+    package static func openEmptySurface(
+        width: Float = 390,
+        height: Float = 844,
+        assets: [EmptySurfaceAsset],
+        artboardIndex: Int = 0,
+        player: NuxieNativePlayerSelection = .defaultScene,
+        pixelWidth: UInt32,
+        pixelHeight: UInt32
+    ) async throws -> NuxieNativeRuntime {
+        let executor = NuxieRuntimePinnedThreadExecutor()
+        do {
+            let state = try await executor.call {
+                try NuxieNativeRuntimeState(
+                    executor: executor,
+                    emptyWidth: width,
+                    emptyHeight: height,
+                    assets: assets,
+                    artboard: .index(artboardIndex),
+                    selection: player,
+                    pixelWidth: pixelWidth,
+                    pixelHeight: pixelHeight
+                )
+            }
+            return NuxieNativeRuntime(executor: executor, state: state)
+        } catch {
+            try? await executor.shutdown()
+            throw error
+        }
+    }
+
     /// The file's artboard at `artboardIndex` (its position among the file's
     /// artboards), opened as [`open(bytes:artboardName:)`] opens one by name.
     package static func open(
@@ -2479,6 +2527,64 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
         }
     }
 
+    init(
+        executor: NuxieRuntimePinnedThreadExecutor,
+        emptyWidth: Float,
+        emptyHeight: Float,
+        assets: [NuxieNativeRuntime.EmptySurfaceAsset],
+        artboard artboardChoice: NuxieNativeArtboardChoice,
+        selection: NuxieNativePlayerSelection,
+        pixelWidth: UInt32,
+        pixelHeight: UInt32
+    ) throws {
+        sharedContext = nil
+        self.pixelWidth = pixelWidth
+        self.pixelHeight = pixelHeight
+        let renderer = try NuxieNativeRendererHandle(
+            executor: executor,
+            pixelWidth: pixelWidth,
+            pixelHeight: pixelHeight
+        )
+        let file: NuxieNativeFileHandle
+        do {
+            file = try NuxieNativeFileHandle(
+                executor: executor,
+                renderer: renderer,
+                emptyWidth: emptyWidth,
+                emptyHeight: emptyHeight,
+                assets: assets
+            )
+        } catch {
+            try? renderer.close()
+            throw error
+        }
+        let artboard: NuxieNativeArtboardHandle
+        do {
+            switch artboardChoice {
+            case .named(let name): artboard = try file.makeArtboard(named: name)
+            case .index(let index): artboard = try file.makeArtboard(at: index)
+            }
+        } catch {
+            try? file.close()
+            try? renderer.close()
+            throw error
+        }
+        do {
+            let players = try Self.makePlayers(artboard: artboard, selection: selection)
+            self.file = file
+            self.artboard = artboard
+            self.players = players
+            self.focusPlayerIndex = try players.firstIndex { try $0.info().kind == .stateMachine }
+            self.viewModel = nil
+            self.renderer = renderer
+        } catch {
+            try? artboard.close()
+            try? file.close()
+            try? renderer.close()
+            throw error
+        }
+    }
+
     init(context: NuxieNativeFileContext, artboardName: String,
         selection: NuxieNativePlayerSelection, pixelWidth: UInt32, pixelHeight: UInt32,
         bindDefaultViewModel: Bool, clearingDefaultList: String? = nil) throws {
@@ -2710,6 +2816,26 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
                     hint: try copyString(node.hint, label: "semantic hint"),
                     scrollRegion: scrollRegion
                 ))
+            }
+            if !nodes.contains(where: { $0.id == 0 }) {
+                nodes = nodes.map { node in
+                    guard node.parentID == 0 else { return node }
+                    return NuxieNativeSemanticNode(
+                        id: node.id,
+                        parentID: nil,
+                        siblingIndex: node.siblingIndex,
+                        role: node.role,
+                        stateFlags: node.stateFlags,
+                        traitFlags: node.traitFlags,
+                        headingLevel: node.headingLevel,
+                        actions: node.actions,
+                        bounds: node.bounds,
+                        label: node.label,
+                        value: node.value,
+                        hint: node.hint,
+                        scrollRegion: node.scrollRegion
+                    )
+                }
             }
             // A runtime that lists no scroll regions leaves the count zero.
             guard info.scroll_region_count <= 256 else { throw NuxieNativeSemanticTreeError.tooManyScrollRegions }
@@ -3575,6 +3701,122 @@ private final class NuxieNativeFileHandle: @unchecked Sendable {
         }
     }
 
+    init(
+        executor: NuxieRuntimePinnedThreadExecutor,
+        renderer: NuxieNativeRendererHandle,
+        emptyWidth: Float,
+        emptyHeight: Float,
+        assets: [NuxieNativeRuntime.EmptySurfaceAsset]
+    ) throws {
+        let rendererPointer = try renderer.require()
+        var file: OpaquePointer?
+        var result: OpaquePointer?
+        let status = nux_file_new_empty_metal(rendererPointer, emptyWidth, emptyHeight, &file, &result)
+        try NuxieNativeCapiResultHandle.consume(callStatus: status, result: &result)
+        guard let file else { throw NuxieNativeRuntimeError.missingHandle("file") }
+        self.executor = executor
+        self.owned = NuxieNativeOwnedHandle(
+            file,
+            name: "file",
+            executor: executor,
+            free: nux_file_free
+        )
+        do {
+            for asset in assets {
+                try registerEmptySurfaceAsset(asset)
+            }
+        } catch {
+            try? owned.close()
+            throw error
+        }
+    }
+
+    private func registerEmptySurfaceAsset(_ asset: NuxieNativeRuntime.EmptySurfaceAsset) throws {
+        let file = try owned.require()
+        switch asset {
+        case .font(let name, let bytes):
+            try withStringView(name) { nameView in
+                try bytes.withUnsafeBytes { storage in
+                    try requireOK(
+                        nux_file_register_font(
+                            file,
+                            nameView,
+                            storage.bindMemory(to: UInt8.self).baseAddress,
+                            storage.count
+                        ),
+                        operation: "register empty-surface font \(name)"
+                    )
+                }
+            }
+        case .image(let name, let bytes, let width, let height):
+            try withStringView(name) { nameView in
+                try bytes.withUnsafeBytes { storage in
+                    try requireOK(
+                        nux_file_register_image(
+                            file,
+                            nameView,
+                            storage.bindMemory(to: UInt8.self).baseAddress,
+                            storage.count,
+                            width,
+                            height
+                        ),
+                        operation: "register empty-surface image \(name)"
+                    )
+                }
+            }
+        case .video(let name, let bytes, let sourceKey, let contentType, let width, let height):
+            try withStringView(name) { nameView in
+                try withStringView(sourceKey) { sourceKeyView in
+                    try withStringView(contentType) { contentTypeView in
+                        try bytes.withUnsafeBytes { storage in
+                            try requireOK(
+                                nux_file_register_video(
+                                    file,
+                                    nameView,
+                                    storage.bindMemory(to: UInt8.self).baseAddress,
+                                    storage.count,
+                                    sourceKeyView,
+                                    contentTypeView,
+                                    width,
+                                    height
+                                ),
+                                operation: "register empty-surface video \(name)"
+                            )
+                        }
+                    }
+                }
+            }
+        case .script(let name, let bytes):
+            try withStringView(name) { nameView in
+                try bytes.withUnsafeBytes { storage in
+                    try requireOK(
+                        nux_file_register_script(
+                            file,
+                            nameView,
+                            storage.bindMemory(to: UInt8.self).baseAddress,
+                            storage.count
+                        ),
+                        operation: "register empty-surface script \(name)"
+                    )
+                }
+            }
+        case .shader(let name, let bytes):
+            try withStringView(name) { nameView in
+                try bytes.withUnsafeBytes { storage in
+                    try requireOK(
+                        nux_file_register_shader(
+                            file,
+                            nameView,
+                            storage.bindMemory(to: UInt8.self).baseAddress,
+                            storage.count
+                        ),
+                        operation: "register empty-surface shader \(name)"
+                    )
+                }
+            }
+        }
+    }
+
     func assets() throws -> [NuxieNativeFileAssetDescriptor] {
         let file = try owned.require()
         var count = 0
@@ -4184,10 +4426,14 @@ private final class NuxieNativePlayerHandle: @unchecked Sendable {
         return offset
     }
 
-    func focusState() throws -> NuxieNativeFocusState {
+    func focusState() throws -> NuxieNativeFocusState? {
         var state = NuxPlayerFocusState()
         state.struct_size = UInt32(MemoryLayout<NuxPlayerFocusState>.size)
-        try requireOK(nux_player_focus_state(try owned.require(), &state), operation: "read focus state")
+        let status = nux_player_focus_state(try owned.require(), &state)
+        if status == NuxieNativeStatus.notFound.rawValue {
+            return nil
+        }
+        try requireOK(status, operation: "read focus state")
         return .init(hasFocus: state.has_focus == 1, expectsKeyboardInput: state.expects_keyboard_input == 1)
     }
 

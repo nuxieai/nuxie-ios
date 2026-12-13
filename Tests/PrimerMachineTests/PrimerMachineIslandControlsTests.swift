@@ -553,17 +553,22 @@ final class PrimerMachineIslandControlsTests: XCTestCase {
 
     private static func minimalPlan() -> PrimerMachinePlanSource {
         let main = """
-        use Page from "page"
-
         routes nav
           home "/"
 
         event client opened()
 
-        on opened
-          present Page
-        """
-        let page = """
+        component Root
+          on opened
+            open
+
+          action open
+            nav = push(nav, path("home"))
+
+          view
+            for e in stack(nav) key=e.id
+              Page()  presentation="cover"
+
         component Page
           view
             text "Hello" color=#111111 font-size=16
@@ -571,10 +576,9 @@ final class PrimerMachineIslandControlsTests: XCTestCase {
         return PrimerMachinePlanSource(
             files: [
                 PrimerMachineSourceFile(path: "main.pr", text: main + "\n"),
-                PrimerMachineSourceFile(path: "page.pr", text: page + "\n"),
             ],
             assets: [],
-            root: "main.pr",
+            root: "main",
             app: "controls-test",
             experience: "controls-test",
             version: 1
