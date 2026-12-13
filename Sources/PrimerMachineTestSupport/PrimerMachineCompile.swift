@@ -121,6 +121,9 @@ extension PrimerMachineAsset {
                             width: width, height: height)
         case .shader:
             PrimerMachineC.PrimerMachineAsset(path: lent, kind: UInt32(PRIMER_MACHINE_ASSET_SHADER), bytes: byteCount, width: 0, height: 0)
+        case .model3d:
+            // Matches `PRIMER_MACHINE_ASSET_MODEL3D = 9` in `primer_machine.h`.
+            PrimerMachineC.PrimerMachineAsset(path: lent, kind: 9, bytes: byteCount, width: 0, height: 0)
         case .other:
             PrimerMachineC.PrimerMachineAsset(path: lent, kind: UInt32(PRIMER_MACHINE_ASSET_OTHER), bytes: byteCount, width: 0, height: 0)
         }

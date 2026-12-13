@@ -1185,7 +1185,7 @@ package actor PrimerMachineEdge {
             for asset in try session.sceneAssets() {
                 switch asset {
                 case .platformFont: break
-                case .font(let path), .picture(let path), .script(let path), .shader(let path): required.append(path)
+                case .font(let path), .picture(let path), .script(let path), .shader(let path), .model3d(let path): required.append(path)
                 case .video(let path): videos.append(path)
                 }
             }
@@ -3668,7 +3668,7 @@ package actor PrimerMachineEdge {
             switch asset {
             case .platformFont(let style):
                 platformFont.append((position, style))
-            case .font(let path), .picture(let path), .script(let path), .shader(let path):
+            case .font(let path), .picture(let path), .script(let path), .shader(let path), .model3d(let path):
                 guard let given = supplied[path] else {
                     throw PrimerMachineEdgeFault(code: "edge.unsupplied-asset",
                         detail: "no bytes for \(path), which a view shows")
@@ -3759,6 +3759,12 @@ package actor PrimerMachineEdge {
                                 detail: "no bytes for \(path), which a view shows")
                         }
                         return .shader(name: path, bytes: bytes)
+                    case .model3d(let path):
+                        guard let bytes = external[position] else {
+                            throw PrimerMachineEdgeFault(code: "edge.unsupplied-asset",
+                                detail: "no bytes for \(path), which a view shows")
+                        }
+                        return .model3d(name: path, bytes: bytes)
                     }
                 }
                 player = try await NuxieNativeRuntime.openEmptySurface(
@@ -3788,7 +3794,7 @@ package actor PrimerMachineEdge {
                     if let bytes = external[position], let face = PrimerMachineFace(bytes) {
                         faces[UInt32(position)] = face
                     }
-                case .picture, .video, .script, .shader:
+                case .picture, .video, .script, .shader, .model3d:
                     break
                 }
             }
