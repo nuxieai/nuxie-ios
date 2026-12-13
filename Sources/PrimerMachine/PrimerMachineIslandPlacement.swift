@@ -804,6 +804,18 @@ package final class PrimerMachineFollowUpTap: UITapGestureRecognizer {
     /// Asked right before transitioning to `.ended` at the touch-up point in
     /// the attached view.
     package var stillValid: ((CGPoint) -> Bool)?
+    /// Observes state transitions requested on the recognizer before UIKit
+    /// applies them (and on iOS 27+, immediately resets `.failed` to `.possible`
+    /// outside active touch tracking).
+    package var onStateChange: ((UIGestureRecognizer.State) -> Void)?
+
+    override package var state: UIGestureRecognizer.State {
+        get { super.state }
+        set {
+            onStateChange?(newValue)
+            super.state = newValue
+        }
+    }
 
     override package func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
         let point = touches.first?.location(in: view) ?? location(in: view)
