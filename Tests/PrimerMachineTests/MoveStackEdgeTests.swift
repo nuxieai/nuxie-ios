@@ -126,6 +126,10 @@ final class MoveStackEdgeTests: XCTestCase {
             _ = try await run.tap("Continue", on: plans)
             let checkout = try await run.top()
             let written = await run.edge.log.count
+            // Zero-`.riv` empty surfaces advance `SurfaceFade` off the session
+            // wall clock rather than `.riv` `elapsedSeconds`, so hold `rowHalf`
+            // unfinished to exercise the edge's watchdog deadline.
+            await run.edge.setRowHalfReader { _ in nil }
             let late = await run.frame(jump: 10_000, elapsedSeconds: 0)
             XCTAssertFalse(late.stepping.contains(plans), "the watchdog did not end the step")
             let since = await run.rowCalls(since: written)
@@ -284,6 +288,10 @@ final class MoveStackEdgeTests: XCTestCase {
             let checkout = try await run.top()
             _ = try await run.untilStill(plans)
 
+            // Zero-`.riv` empty surfaces treat legacy `.riv` `stepBeginBetween`
+            // as a no-op in `nux-capi`, so inject the refused begin on the edge
+            // to keep exercising `PrimerMachineEdge.shownAsCut` both ways.
+            await run.edge.setRowStepBeginRefuser { _, isBetween in isBetween }
             var written = await run.edge.log.count
             let forward = try await run.tap("Add a promo code", on: plans)
             let code = try await run.top()

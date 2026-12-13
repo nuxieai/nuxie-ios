@@ -411,6 +411,99 @@ final class PlanV29ParityTests: XCTestCase {
         }
     }
 
+    func testOpenLinkFromNuxieAppModuleInvokesOpenerWithoutFaulting() async throws {
+        let source = """
+        use open_link from "nuxie/app"
+
+        routes nav
+          home "/"
+
+        event client open_valid()
+        event client open_invalid()
+
+        component App
+          on open_valid
+            do_valid
+          on open_invalid
+            do_invalid
+
+          action do_valid
+            nav = push(nav, path("home"))
+            open_link(url="https://example.com")
+
+          action do_invalid
+            nav = push(nav, path("home"))
+            open_link(url="javascript:alert(1)")
+
+          view
+            for e in stack(nav) key=e.id
+              Home() presentation="cover"
+
+        component Home
+          view
+            text "Home"
+        """
+
+        // Unawaited client told send (`use open_link from "nuxie/app"`) invokes
+        // the injected opener without faulting or sending a mutation reply.
+        do {
+            let openedURLs = Locked<[URL]>([])
+            let session = try makeSession(source: source, experience: "open_link_app_valid")
+            let edge = PrimerMachineEdge(
+                session: session,
+                store: PrimerMachineStandInStore(),
+                bytes: EmptyBytes(),
+                openLink: { url in
+                    openedURLs.withValue { $0.append(url) }
+                    return true
+                },
+                onReport: { _ in }
+            )
+            await edge.start(event: "open_valid", now: 1_000)
+            await edge.storeAnswered()
+            _ = await edge.frame(elapsedSeconds: 0, now: 1_016)
+            XCTAssertEqual(openedURLs.withValue { $0.map(\.absoluteString) }, ["https://example.com"])
+            let fault = await edge.fault
+            XCTAssertNil(fault)
+            let calls = await edge.log.compactMap { entry -> PrimerMachineCall? in
+                if case .call(let call) = entry { return call }
+                return nil
+            }
+            XCTAssertEqual(calls.count, 1)
+            XCTAssertEqual(calls.first?.externName, "open_link")
+            XCTAssertEqual(calls.first?.awaited, false)
+            let replies = await edge.log.compactMap { entry -> PrimerMachineReply? in
+                if case .reply(_, let reply) = entry { return reply }
+                return nil
+            }
+            XCTAssertTrue(replies.isEmpty, "fire-and-forget open_link must not send a reply: \(replies)")
+            try await edge.close()
+        }
+
+        // Dangerous scheme is rejected before invoking the opener and never faults.
+        do {
+            let openerCalled = Locked(false)
+            let session = try makeSession(source: source, experience: "open_link_app_invalid")
+            let edge = PrimerMachineEdge(
+                session: session,
+                store: PrimerMachineStandInStore(),
+                bytes: EmptyBytes(),
+                openLink: { _ in
+                    openerCalled.withValue { $0 = true }
+                    return true
+                },
+                onReport: { _ in }
+            )
+            await edge.start(event: "open_invalid", now: 1_000)
+            await edge.storeAnswered()
+            _ = await edge.frame(elapsedSeconds: 0, now: 1_016)
+            XCTAssertFalse(openerCalled.withValue { $0 })
+            let fault = await edge.fault
+            XCTAssertNil(fault)
+            try await edge.close()
+        }
+    }
+
     // MARK: - 3. UNIV-6488: startEntryClientReads hold & PrimerProductDiskCache
 
     func testStartEntryClientReadsExposesWaitReadsAndHoldsUntilSettledOrTimedOut() async throws {
