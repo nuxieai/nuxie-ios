@@ -253,14 +253,17 @@ final class NuxieSDKTests: XCTestCase {
 
     func testExperiencesEnabledDefaultMutabilitySnapshotAndDisabledBehavior() async throws {
         let api = SDKMockSyncApi(apiKey: "pk_test_experiences_opt_out")
+        let delegate = MockRestorePurchaseDelegate()
+        let disabledRunner = CustomTestNuxRunner()
         let config = NuxieConfiguration(apiKey: "pk_test_experiences_opt_out")
         XCTAssertTrue(config.experiencesEnabled, "experiencesEnabled must default to true")
 
         config.experiencesEnabled = false
         XCTAssertFalse(config.experiencesEnabled)
+        config.purchaseDelegate = delegate
         config.testingOverrides.customStoragePath = tempDir
         config.testingOverrides.suppressBackgroundWork = true
-        config.nuxExperiences = CustomTestNuxRunner()
+        config.nuxExperiences = disabledRunner
 
         var overrides = NuxieCoreOverrides()
         overrides.api = api
@@ -273,13 +276,28 @@ final class NuxieSDKTests: XCTestCase {
             "Setting experiencesEnabled = false must prevent any experience runner from starting"
         )
 
-        // Trigger, dismiss, and navigate remain safe no-ops when experiences are disabled.
+        // Core feature gating, metering, identity, billing, and event tracking still work cleanly
+        // while experiences are disabled, and experience hooks remain safe no-ops.
+        let pro = try await NuxieSDK.shared.hasFeature("pro")
+        XCTAssertTrue(pro.allowed)
+        let spent = try await NuxieSDK.shared.spendFeature("credits", amount: 3, operation: "op_opt_out")
+        XCTAssertTrue(spent.spent)
+        XCTAssertEqual(spent.balance, 12)
+
+        NuxieSDK.shared.identify("user_opt_out")
         NuxieSDK.shared.trigger("onboarding_completed")
+        let restoreResult = await NuxieSDK.shared.restorePurchases()
+        XCTAssertEqual(restoreResult, .restored)
         await NuxieSDK.shared.dismiss()
         let handled = await MainActor.run {
             NuxieSDK.shared.navigate(to: URL(string: "myapp://offer")!)
         }
         XCTAssertFalse(handled)
+
+        await NuxieSDK.shared.reset()
+        XCTAssertFalse(NuxieSDK.shared.isIdentified)
+        XCTAssertEqual(disabledRunner.beginCount, 0, "Disabled experiences must never invoke begin")
+        XCTAssertEqual(disabledRunner.offerCount, 0, "Disabled experiences must never invoke offer")
 
         await NuxieSDK.shared.shutdown()
 
@@ -298,12 +316,28 @@ final class NuxieSDKTests: XCTestCase {
     }
 }
 
-private final class CustomTestNuxRunner: PrimerExperienceRunner {
-    func begin(_ services: PrimerExperienceServices) async {}
+private final class MockRestorePurchaseDelegate: NuxiePurchaseDelegate, @unchecked Sendable {
+    func purchase(product: StoreProduct) async -> PurchaseResult { .purchased }
+    func restorePurchases() async -> RestoreResult { .restored }
+}
+
+private final class CustomTestNuxRunner: PrimerExperienceRunner, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _beginCount = 0
+    private var _offerCount = 0
+
+    var beginCount: Int { lock.withLock { _beginCount } }
+    var offerCount: Int { lock.withLock { _offerCount } }
+
+    func begin(_ services: PrimerExperienceServices) async {
+        lock.withLock { _beginCount += 1 }
+    }
     func personIs(_ person: UInt64) {}
     func presence(here: Bool) {}
     func profile(_ publications: [PrimerPublication], assetBase: URL, person: UInt64, admission: UInt64) async {}
     func withdraw(admission: UInt64, reason: PrimerWithdrawal) async {}
-    func offer(_ event: PrimerEvent) async {}
+    func offer(_ event: PrimerEvent) async {
+        lock.withLock { _offerCount += 1 }
+    }
     func end() async {}
 }

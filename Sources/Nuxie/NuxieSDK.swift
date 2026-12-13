@@ -347,7 +347,7 @@ public final class NuxieSDK: @unchecked Sendable {
     @MainActor
     @discardableResult
     public func navigate(to url: URL) -> Bool {
-        guard lock.withLock({ core != nil }) else { return false }
+        guard lock.withLock({ core?.configuration.experiencesEnabled == true }) else { return false }
         let address = ExperienceAddresses.address(of: url)
         guard !address.isEmpty, let taker = ExperienceAddresses.onScreen else {
             return false

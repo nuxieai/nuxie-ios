@@ -132,32 +132,46 @@ def _machine_repository_impl(ctx):
         available = True
         simulator_archs = _detect_machine_simulator_archs(ctx, staged)
         ctx.file("BUILD.bazel", _MACHINE_BUILD.format(testonly = repr(purpose == "tests-only")))
-    elif metadata.get("url") and metadata.get("checksum"):
-        ctx.download_and_extract(
-            url = metadata["url"],
-            sha256 = metadata["checksum"],
-            type = "zip",
-        )
-        extracted = ctx.path("PrimerMachine.xcframework")
-        if not extracted.get_child("Info.plist").exists:
-            fail("The pinned machine archive did not contain PrimerMachine.xcframework")
-        # Release pins must always be product archives, never tests-only compiler archives.
-        archive_meta = ctx.path("PrimerMachine.metadata.json")
-        if archive_meta.exists:
-            archive_purpose = json.decode(ctx.read(archive_meta)).get("purpose")
-            if archive_purpose != "product":
-                fail("The pinned PrimerMachine release archive declares purpose " + repr(archive_purpose) + "; release pins require 'product'")
-        if _bundle_carries_compiler(ctx, extracted):
-            fail("The pinned PrimerMachine release archive carries primer_machine_compile.h (tests-only); release pins require a product archive")
-        purpose = "product"
-        available = True
-        simulator_archs = _detect_machine_simulator_archs(ctx, extracted)
+    elif metadata:
+        release = metadata.get("release", "")
+        url = metadata.get("url", "")
+        checksum = metadata.get("checksum", "")
         declared_targets = metadata.get("targets", [])
-        if declared_targets:
-            expects_x86_64 = "x86_64-apple-ios" in declared_targets
-            if ("x86_64" in simulator_archs) != expects_x86_64:
-                fail("The pinned PrimerMachine release archive simulator slices disagree with Runtime/machine-artifact.json targets")
-        ctx.file("BUILD.bazel", _MACHINE_BUILD.format(testonly = "False"))
+        if type(declared_targets) != "list" or any([type(item) != "string" for item in declared_targets]):
+            fail("Runtime/machine-artifact.json targets must be a list of strings")
+        any_populated = bool(release) or bool(url) or bool(checksum) or bool(declared_targets)
+        if any_populated:
+            if not (release and url and checksum and declared_targets):
+                fail("Runtime/machine-artifact.json must either leave release, url, checksum, and targets empty or populate all four")
+            ctx.download_and_extract(
+                url = url,
+                sha256 = checksum,
+                type = "zip",
+            )
+            extracted = ctx.path("PrimerMachine.xcframework")
+            if not extracted.get_child("Info.plist").exists:
+                fail("The pinned machine archive did not contain PrimerMachine.xcframework")
+            # Release pins must always be product archives, never tests-only compiler archives.
+            archive_meta = ctx.path("PrimerMachine.metadata.json")
+            if archive_meta.exists:
+                archive_purpose = json.decode(ctx.read(archive_meta)).get("purpose")
+                if archive_purpose != "product":
+                    fail("The pinned PrimerMachine release archive declares purpose " + repr(archive_purpose) + "; release pins require 'product'")
+            if _bundle_carries_compiler(ctx, extracted):
+                fail("The pinned PrimerMachine release archive carries primer_machine_compile.h (tests-only); release pins require a product archive")
+            purpose = "product"
+            available = True
+            simulator_archs = _detect_machine_simulator_archs(ctx, extracted)
+            has_ios_arm64 = extracted.get_child("ios-arm64").exists
+            if ("aarch64-apple-ios" in declared_targets) != has_ios_arm64:
+                fail("The pinned PrimerMachine release archive device slice disagrees with Runtime/machine-artifact.json targets")
+            if ("aarch64-apple-ios-sim" in declared_targets) != ("arm64" in simulator_archs):
+                fail("The pinned PrimerMachine release archive arm64 simulator slice disagrees with Runtime/machine-artifact.json targets")
+            if ("x86_64-apple-ios" in declared_targets) != ("x86_64" in simulator_archs):
+                fail("The pinned PrimerMachine release archive x86_64 simulator slice disagrees with Runtime/machine-artifact.json targets")
+            ctx.file("BUILD.bazel", _MACHINE_BUILD.format(testonly = "False"))
+        else:
+            ctx.file("BUILD.bazel", "")
     else:
         ctx.file("BUILD.bazel", "")
     ctx.file("staged.bzl", "MACHINE_STAGED = " + repr(available) + "\n" +
