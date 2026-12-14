@@ -94,6 +94,9 @@ package struct PrimerPublication: Codable, Equatable, Sendable {
     package let plan: File
     package let views: File
     package let assets: [Asset]
+    /// `true` only when the manifest bytes passed strict Ed25519 signature
+    /// verification against pinned trust roots before JSON parsing.
+    package let hasVerifiedEd25519Signature: Bool
 
     /// Reads the profile's `nuxExperiences` value under `key`.
     ///
@@ -169,12 +172,72 @@ package struct PrimerPublication: Codable, Equatable, Sendable {
         plan = try container.decode(File.self, forKey: .plan)
         views = try container.decode(File.self, forKey: .views)
         assets = try container.decode([Asset].self, forKey: .assets)
+        hasVerifiedEd25519Signature = false
+    }
+
+    package func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(schema, forKey: .schema)
+        try container.encode(experienceId, forKey: .experienceId)
+        try container.encode(experienceVersionId, forKey: .experienceVersionId)
+        try container.encode(versionNumber, forKey: .versionNumber)
+        try container.encode(environment, forKey: .environment)
+        try container.encode(appPlatformId, forKey: .appPlatformId)
+        try container.encode(buildId, forKey: .buildId)
+        try container.encode(plan, forKey: .plan)
+        try container.encode(views, forKey: .views)
+        try container.encode(assets, forKey: .assets)
     }
 
     /// Builds a validated `PrimerPublication` from a `published.experiences[]` entry
     /// returned by `apps/nuxie-device` or `apps/nuxie-device-edge`.
-    package init?(syncEntry: SyncPublishedExperience, defaultEnvironment: String) {
-        let manifest = syncEntry.manifest
+    ///
+    /// When `manifestBytesBase64` and `signature` are present, strict Ed25519
+    /// verification runs over `"nux-bundle-sig-v1\0" || manifestBytes` BEFORE
+    /// decoding the manifest directly from those verified bytes. Partial or
+    /// invalid signatures fail closed (returning `nil`). Legacy unsigned rows
+    /// are rejected when `requireSignedManifests` is `true`, and otherwise
+    /// retain `hasVerifiedEd25519Signature == false` (gating native shaders off).
+    package init?(
+        syncEntry: SyncPublishedExperience,
+        defaultEnvironment: String,
+        trustedKeys: [PrimerPinnedPublicKey] = [],
+        requireSignedManifests: Bool = false
+    ) {
+        let manifest: SyncPublishedManifest
+        let verifiedEd25519: Bool
+
+        switch (syncEntry.manifestBytesBase64, syncEntry.signature) {
+        case (.some(let encodedBytes), .some(let envelope)):
+            guard let rawManifestBytes = PrimerBundleSignatureVerifier.decodeBase64Strict(encodedBytes),
+                  PrimerBundleSignatureVerifier.verifyManifestSignature(
+                    manifestBytes: rawManifestBytes,
+                    envelope: envelope,
+                    pinnedKeys: trustedKeys
+                  ) != nil,
+                  let verifiedManifest = try? JSONDecoder().decode(
+                    SyncPublishedManifest.self,
+                    from: rawManifestBytes
+                  ) else {
+                LogWarning("SyncPublished dropped experience \(syncEntry.experience) due to failed Ed25519 manifest verification")
+                return nil
+            }
+            manifest = verifiedManifest
+            verifiedEd25519 = true
+
+        case (.some, .none), (.none, .some):
+            LogWarning("SyncPublished dropped experience \(syncEntry.experience) due to partial signature envelope")
+            return nil
+
+        case (.none, .none):
+            if requireSignedManifests {
+                LogWarning("SyncPublished dropped unsigned experience \(syncEntry.experience)")
+                return nil
+            }
+            manifest = syncEntry.manifest
+            verifiedEd25519 = false
+        }
+
         guard manifest.schema == Self.supportedSchema,
               !syncEntry.experience.isEmpty,
               !syncEntry.version.isEmpty else {
@@ -224,6 +287,7 @@ package struct PrimerPublication: Codable, Equatable, Sendable {
         self.plan = plan
         self.views = views
         self.assets = parsedAssets
+        self.hasVerifiedEd25519Signature = verifiedEd25519
     }
 }
 

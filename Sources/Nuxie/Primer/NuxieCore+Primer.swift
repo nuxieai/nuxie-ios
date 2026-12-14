@@ -27,7 +27,8 @@ extension NuxieCore {
             transport: PrimerNoServer(),
             syncChannel: DefaultPrimerSyncChannel(
                 coordinator: syncCoordinator,
-                fallbackAssetBaseURL: configuration.apiEndpoint
+                fallbackAssetBaseURL: configuration.apiEndpoint,
+                publicationTrustRoots: PrimerTrustRoots.keys(for: configuration.environment)
             ),
             sleepProvider: sleepProvider,
             productCache: productCache

@@ -4,6 +4,7 @@ import Foundation
 package protocol PrimerSyncChannel: Sendable {
     var defaultPublicationEnvironment: String { get }
     var fallbackAssetBaseURL: URL? { get }
+    var publicationTrustRoots: [PrimerPinnedPublicKey] { get }
     func currentState() async -> SyncStateSnapshot
     func installState() async -> SyncInstallState
     func stateUpdates(replayCurrent: Bool) async -> AsyncStream<SyncStateSnapshot>
@@ -50,6 +51,7 @@ package protocol PrimerSyncChannel: Sendable {
 
 extension PrimerSyncChannel {
     package var fallbackAssetBaseURL: URL? { nil }
+    package var publicationTrustRoots: [PrimerPinnedPublicKey] { [] }
 
     @discardableResult
     package func sync(open: Bool?) async throws -> SyncStateSnapshot {
@@ -61,10 +63,16 @@ extension PrimerSyncChannel {
 package final class DefaultPrimerSyncChannel: PrimerSyncChannel, Sendable {
     private let coordinator: SyncCoordinator
     package let fallbackAssetBaseURL: URL?
+    package let publicationTrustRoots: [PrimerPinnedPublicKey]
 
-    package init(coordinator: SyncCoordinator, fallbackAssetBaseURL: URL? = nil) {
+    package init(
+        coordinator: SyncCoordinator,
+        fallbackAssetBaseURL: URL? = nil,
+        publicationTrustRoots: [PrimerPinnedPublicKey] = []
+    ) {
         self.coordinator = coordinator
         self.fallbackAssetBaseURL = fallbackAssetBaseURL
+        self.publicationTrustRoots = publicationTrustRoots
     }
 
     package var defaultPublicationEnvironment: String {

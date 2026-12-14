@@ -632,11 +632,29 @@ package struct SyncPublishedExperience: Codable, Equatable, Sendable {
     package let experience: String
     package let version: String
     package let manifest: SyncPublishedManifest
+    package let manifestBytesBase64: String?
+    package let signature: PrimerSignatureEnvelope?
 
-    package init(experience: String, version: String, manifest: SyncPublishedManifest) {
+    package init(
+        experience: String,
+        version: String,
+        manifest: SyncPublishedManifest,
+        manifestBytesBase64: String? = nil,
+        signature: PrimerSignatureEnvelope? = nil
+    ) {
         self.experience = experience
         self.version = version
         self.manifest = manifest
+        self.manifestBytesBase64 = manifestBytesBase64
+        self.signature = signature
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case experience
+        case version
+        case manifest
+        case manifestBytesBase64
+        case signature
     }
 
     package init(from decoder: Decoder) throws {
@@ -652,6 +670,8 @@ package struct SyncPublishedExperience: Codable, Equatable, Sendable {
         self.experience = experience
         self.version = version
         self.manifest = try container.decode(SyncPublishedManifest.self, forKey: .manifest)
+        self.manifestBytesBase64 = try container.decodeIfPresent(String.self, forKey: .manifestBytesBase64)
+        self.signature = try container.decodeIfPresent(PrimerSignatureEnvelope.self, forKey: .signature)
     }
 }
 

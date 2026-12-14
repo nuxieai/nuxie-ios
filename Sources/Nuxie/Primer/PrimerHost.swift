@@ -975,10 +975,11 @@ package final class PrimerHost: PrimerExperienceRunner {
                         prepareClientReads: prepareClientReads,
                         engineStepDeadline: PrimerMachineEdge.defaultEngineStepDeadline,
                         sleep: edgeSleep,
-                        // `bytes` is a `PrimerByteSource` bound to this backend-published
-                        // `PrimerPublication`; its `shaderBytes(for:)` verifies kind, media
-                        // type, exact byte length, and SHA-256 before returning shader bytes.
-                        trustsNativeShaders: true,
+                        // Native Metal shaders are trusted only when the publication's
+                        // manifest bytes passed strict Ed25519 verification against
+                        // pinned trust roots before JSON parsing (`shaderBytes(for:)`
+                        // additionally enforces kind, media type, byte size, and SHA-256).
+                        trustsNativeShaders: publication.hasVerifiedEd25519Signature,
                         onReport: onReport
                     )
                 }
@@ -1412,9 +1413,14 @@ package final class PrimerHost: PrimerExperienceRunner {
             ?? snapshot.published?.assetBaseUrl.flatMap(SyncEndpoints.validatedOrigin)
             ?? services.syncChannel?.fallbackAssetBaseURL
         let defaultEnv = services.syncChannel?.defaultPublicationEnvironment ?? "live"
+        let trustRoots = services.syncChannel?.publicationTrustRoots ?? []
         if mayListPublications, let published = snapshot.published, let assetBase = effectiveAssetBase {
             let publications = published.experiences.compactMap {
-                PrimerPublication(syncEntry: $0, defaultEnvironment: defaultEnv)
+                PrimerPublication(
+                    syncEntry: $0,
+                    defaultEnvironment: defaultEnv,
+                    trustedKeys: trustRoots
+                )
             }
             let nextWanted = Wanted.listed(publications: publications, base: assetBase, person: person)
             let changed: Bool
