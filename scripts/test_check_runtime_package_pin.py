@@ -254,7 +254,12 @@ class ArtifactSetValidationTests(unittest.TestCase):
     def test_rejects_non_object_or_non_int_schema_version(self):
         with self.assertRaises(SystemExit):
             pin.validate_artifact_set([], self.metadata)
-        for bad_schema in (6.0, True, "6", 5):
+        for good_schema in (6, 7):
+            with self.subTest(good_schema=good_schema):
+                candidate = copy.deepcopy(self.artifact_set)
+                candidate["schemaVersion"] = good_schema
+                pin.validate_artifact_set(candidate, self.metadata)
+        for bad_schema in (6.0, 7.0, True, "6", "7", 5, 8):
             with self.subTest(bad_schema=bad_schema):
                 candidate = copy.deepcopy(self.artifact_set)
                 candidate["schemaVersion"] = bad_schema

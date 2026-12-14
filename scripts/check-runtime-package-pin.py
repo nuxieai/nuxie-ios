@@ -378,8 +378,12 @@ def validate_artifact_set(artifact_set: object, metadata: dict) -> None:
     if not isinstance(artifact_set, dict):
         fail("artifact-set must be a JSON object")
     schema_version = artifact_set.get("schemaVersion")
-    if not isinstance(schema_version, int) or isinstance(schema_version, bool) or schema_version != 6:
-        fail("artifact-set schemaVersion must be 6")
+    if (
+        not isinstance(schema_version, int)
+        or isinstance(schema_version, bool)
+        or schema_version not in (6, 7)
+    ):
+        fail("artifact-set schemaVersion must be 6 or 7")
     source_revision = artifact_set.get("buildSourceRevision")
     release_revision = artifact_set.get("releaseRevision")
     build_inputs_hash = artifact_set.get("buildInputsHash")
