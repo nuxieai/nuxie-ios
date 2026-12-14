@@ -1,0 +1,4 @@
+load("//scripts/bazel:machine.bzl", "nux_machine_tests")
+
+# Declares the suite only when the machine's tests-only library is staged.
+nux_machine_tests(name = "NuxMachineTests")

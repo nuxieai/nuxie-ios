@@ -1,6 +1,6 @@
 """Native Apple build targets and the existing source-based test fixture seam."""
-load("@primer_machine//:staged.bzl", "MACHINE_PURPOSE", "MACHINE_SIMULATOR_ARCHS", "MACHINE_STAGED")
-load("@nuxie_runtime_release//:source-root.bzl", "SDK_SOURCE_ROOT")
+load("@nux_machine//:staged.bzl", "MACHINE_PURPOSE", "MACHINE_SIMULATOR_ARCHS", "MACHINE_STAGED")
+load("@nux_runtime_release//:source-root.bzl", "SDK_SOURCE_ROOT")
 load("@rules_apple//apple:providers.bzl", "AppleBundleInfo")
 load("@rules_apple//apple/testing/default_runner:ios_xctestrun_runner.bzl", "ios_xctestrun_runner")
 load("@rules_apple//apple/internal/aspects:swift_dynamic_framework_aspect.bzl", "SwiftDynamicFrameworkInfo")
@@ -25,7 +25,7 @@ def _runtime_imports_aspect_impl(target, ctx):
     files = []
     if SwiftInfo in target:
         for module in target[SwiftInfo].direct_modules:
-            if module.name in ("NuxieRuntime", "PrimerMachine") and module.swift:
+            if module.name in ("NuxRuntime", "NuxMachine") and module.swift:
                 files.extend([module.swift.swiftmodule, module.swift.swiftdoc])
     transitive = []
     for name in ["deps", "artifact"]:
@@ -161,10 +161,10 @@ sdk_framework_module = rule(
 # Bazel reads as unset, so the graph is the graph without the machine. They
 # live here, not in machine.bzl, because the root package loads this file and
 # machine.bzl loads it in turn.
-_MACHINE_HOST = "//Tests/ExperienceRuntimeHostApp/Machine:PrimerMachineHost"
-_MACHINE_FIXTURES = "//Tests/PrimerMachineTests:PrimerMachineTests_fixtures"
+_MACHINE_HOST = "//Tests/ExperienceRuntimeHostApp/Machine:NuxMachineHost"
+_MACHINE_FIXTURES = "//Tests/NuxMachineTests:NuxMachineTests_fixtures"
 
-def _sdk_primer_machine_select(value):
+def _sdk_nux_machine_select(value):
     if not MACHINE_STAGED:
         return []
     branches = {
@@ -178,38 +178,38 @@ def _sdk_primer_machine_select(value):
         branches["@apple_support//configs:ios_x86_64"] = value
     return select(branches)
 
-def sdk_primer_machine_deps():
-    """The Nuxie module's iOS-only dependency on PrimerMachine for architectures the machine artifact supports."""
-    return _sdk_primer_machine_select(["//Sources/PrimerMachine"])
+def sdk_nux_machine_deps():
+    """The Nuxie module's iOS-only dependency on NuxMachine for architectures the machine artifact supports."""
+    return _sdk_nux_machine_select(["//Sources/NuxMachine"])
 
-def sdk_primer_machine_copts():
-    """Swift compiler flags enabling PrimerMachine integration on architectures that link PrimerMachine."""
+def sdk_nux_machine_copts():
+    """Swift compiler flags enabling NuxMachine integration on architectures that link NuxMachine."""
     if not MACHINE_STAGED:
         return []
     branches = {
-        "@apple_support//configs:ios_arm64": ["-DPRIMER_MACHINE_ENABLED"],
-        "@apple_support//configs:ios_arm64e": ["-DPRIMER_MACHINE_ENABLED"],
+        "@apple_support//configs:ios_arm64": ["-DNUX_MACHINE_ENABLED"],
+        "@apple_support//configs:ios_arm64e": ["-DNUX_MACHINE_ENABLED"],
         "//conditions:default": [],
     }
     if "arm64" in MACHINE_SIMULATOR_ARCHS:
-        branches["@apple_support//configs:ios_sim_arm64"] = ["-DPRIMER_MACHINE_ENABLED"]
+        branches["@apple_support//configs:ios_sim_arm64"] = ["-DNUX_MACHINE_ENABLED"]
     if "x86_64" in MACHINE_SIMULATOR_ARCHS:
-        branches["@apple_support//configs:ios_x86_64"] = ["-DPRIMER_MACHINE_ENABLED", "-DPRIMER_MACHINE_SIM_X86_64"]
+        branches["@apple_support//configs:ios_x86_64"] = ["-DNUX_MACHINE_ENABLED", "-DNUX_MACHINE_SIM_X86_64"]
     return select(branches)
 
-def sdk_primer_machine_defines():
-    """Swift defines enabling PrimerMachine integration on architectures that link PrimerMachine."""
+def sdk_nux_machine_defines():
+    """Swift defines enabling NuxMachine integration on architectures that link NuxMachine."""
     if not MACHINE_STAGED:
         return []
     branches = {
-        "@apple_support//configs:ios_arm64": ["PRIMER_MACHINE_ENABLED"],
-        "@apple_support//configs:ios_arm64e": ["PRIMER_MACHINE_ENABLED"],
+        "@apple_support//configs:ios_arm64": ["NUX_MACHINE_ENABLED"],
+        "@apple_support//configs:ios_arm64e": ["NUX_MACHINE_ENABLED"],
         "//conditions:default": [],
     }
     if "arm64" in MACHINE_SIMULATOR_ARCHS:
-        branches["@apple_support//configs:ios_sim_arm64"] = ["PRIMER_MACHINE_ENABLED"]
+        branches["@apple_support//configs:ios_sim_arm64"] = ["NUX_MACHINE_ENABLED"]
     if "x86_64" in MACHINE_SIMULATOR_ARCHS:
-        branches["@apple_support//configs:ios_x86_64"] = ["PRIMER_MACHINE_ENABLED", "PRIMER_MACHINE_SIM_X86_64"]
+        branches["@apple_support//configs:ios_x86_64"] = ["NUX_MACHINE_ENABLED", "NUX_MACHINE_SIM_X86_64"]
     return select(branches)
 
 def sdk_machine_host_deps(deps):

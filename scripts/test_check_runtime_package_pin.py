@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for scripts/check-runtime-package-pin.py runtime and PrimerMachine pin checks."""
+"""Unit tests for scripts/check-runtime-package-pin.py runtime and NuxMachine pin checks."""
 
 from __future__ import annotations
 
@@ -28,8 +28,8 @@ def load_pin_module():
 
 pin = load_pin_module()
 
-FAKE_RELEASE = "primer-machine-v1.0.0"
-FAKE_URL = f"https://github.com/nuxieai/nuxie-ios/releases/download/{FAKE_RELEASE}/PrimerMachine.xcframework.zip"
+FAKE_RELEASE = "nux-machine-v1.0.0"
+FAKE_URL = f"https://github.com/nuxieai/nuxie-ios/releases/download/{FAKE_RELEASE}/NuxMachine.xcframework.zip"
 FAKE_CHECKSUM = "a" * 64
 ARM64_TARGETS = ["aarch64-apple-ios", "aarch64-apple-ios-sim"]
 UNIVERSAL_TARGETS = ["aarch64-apple-ios", "aarch64-apple-ios-sim", "x86_64-apple-ios"]
@@ -51,7 +51,7 @@ def make_manifest(
         }
     ]
     if url is not None or path is not None:
-        entry: dict = {"name": "PrimerMachineBinary", "type": "binary"}
+        entry: dict = {"name": "NuxMachineBinary", "type": "binary"}
         if url is not None:
             entry["url"] = url
         if checksum is not None:
@@ -73,12 +73,12 @@ class MachinePinValidationTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             pin.validate_machine_manifest(
                 metadata,
-                make_manifest(url=FAKE_URL, checksum=FAKE_CHECKSUM, defines=["PRIMER_MACHINE_ENABLED"]),
+                make_manifest(url=FAKE_URL, checksum=FAKE_CHECKSUM, defines=["NUX_MACHINE_ENABLED"]),
             )
         with self.assertRaises(SystemExit):
             pin.validate_machine_manifest(
                 metadata,
-                make_manifest(defines=["PRIMER_MACHINE_ENABLED"]),
+                make_manifest(defines=["NUX_MACHINE_ENABLED"]),
             )
 
     def test_partial_pin_is_rejected(self):
@@ -101,7 +101,7 @@ class MachinePinValidationTests(unittest.TestCase):
         self.assertTrue(pin.validate_machine_metadata(metadata))
         pin.validate_machine_manifest(
             metadata,
-            make_manifest(url=FAKE_URL, checksum=FAKE_CHECKSUM, defines=["PRIMER_MACHINE_ENABLED"]),
+            make_manifest(url=FAKE_URL, checksum=FAKE_CHECKSUM, defines=["NUX_MACHINE_ENABLED"]),
         )
         with self.assertRaises(SystemExit):
             pin.validate_machine_manifest(
@@ -109,7 +109,7 @@ class MachinePinValidationTests(unittest.TestCase):
                 make_manifest(
                     url=FAKE_URL,
                     checksum=FAKE_CHECKSUM,
-                    defines=["PRIMER_MACHINE_ENABLED", "PRIMER_MACHINE_SIM_X86_64"],
+                    defines=["NUX_MACHINE_ENABLED", "NUX_MACHINE_SIM_X86_64"],
                 ),
             )
 
@@ -125,13 +125,13 @@ class MachinePinValidationTests(unittest.TestCase):
             make_manifest(
                 url=FAKE_URL,
                 checksum=FAKE_CHECKSUM,
-                defines=["PRIMER_MACHINE_ENABLED", "PRIMER_MACHINE_SIM_X86_64"],
+                defines=["NUX_MACHINE_ENABLED", "NUX_MACHINE_SIM_X86_64"],
             ),
         )
         with self.assertRaises(SystemExit):
             pin.validate_machine_manifest(
                 metadata,
-                make_manifest(url=FAKE_URL, checksum=FAKE_CHECKSUM, defines=["PRIMER_MACHINE_ENABLED"]),
+                make_manifest(url=FAKE_URL, checksum=FAKE_CHECKSUM, defines=["NUX_MACHINE_ENABLED"]),
             )
 
     def test_mismatched_url_checksum_or_invalid_targets_are_rejected(self):
@@ -144,7 +144,7 @@ class MachinePinValidationTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             pin.validate_machine_manifest(
                 metadata,
-                make_manifest(url=FAKE_URL, checksum="b" * 64, defines=["PRIMER_MACHINE_ENABLED"]),
+                make_manifest(url=FAKE_URL, checksum="b" * 64, defines=["NUX_MACHINE_ENABLED"]),
             )
         with self.assertRaises(SystemExit):
             pin.validate_machine_metadata({**metadata, "url": "https://example.com/bad.zip"})
@@ -180,13 +180,13 @@ class MachinePinValidationTests(unittest.TestCase):
         }
         pin.validate_machine_manifest(
             pinned_meta,
-            make_manifest(url=FAKE_URL, checksum=FAKE_CHECKSUM, defines=["PRIMER_MACHINE_ENABLED"]),
+            make_manifest(url=FAKE_URL, checksum=FAKE_CHECKSUM, defines=["NUX_MACHINE_ENABLED"]),
             package_swift_text='let releasedMachineTargets: [String] = ["aarch64-apple-ios", "aarch64-apple-ios-sim"]\n',
         )
         with self.assertRaises(SystemExit):
             pin.validate_machine_manifest(
                 pinned_meta,
-                make_manifest(url=FAKE_URL, checksum=FAKE_CHECKSUM, defines=["PRIMER_MACHINE_ENABLED"]),
+                make_manifest(url=FAKE_URL, checksum=FAKE_CHECKSUM, defines=["NUX_MACHINE_ENABLED"]),
                 package_swift_text='let releasedMachineTargets: [String] = ["aarch64-apple-ios", "aarch64-apple-ios-sim", "x86_64-apple-ios"]\n',
             )
         with self.assertRaises(SystemExit):

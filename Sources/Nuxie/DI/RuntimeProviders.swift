@@ -49,7 +49,7 @@ protocol PurchaseSettingsProviding: AnyObject, Sendable {
 }
 
 /// Thread-safe holder for mutable runtime settings updated after `setup(with:)`.
-final class NuxieRuntimeSettings: PurchaseSettingsProviding, @unchecked Sendable {
+final class NuxRuntimeSettings: PurchaseSettingsProviding, @unchecked Sendable {
     private let lock = NSLock()
     private var _purchaseDelegate: NuxiePurchaseDelegate?
     private var _purchaseHandlingMode: NuxieConfiguration.PurchaseHandlingMode

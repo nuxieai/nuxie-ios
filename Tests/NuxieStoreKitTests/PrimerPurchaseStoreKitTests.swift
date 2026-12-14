@@ -10,7 +10,6 @@ final class PrimerPurchaseStoreKitTests: NativeStoreKitTestCase {
              "experienceVersionId": "ver_paywall_3", "versionNumber": 3, "environment": "test",
              "appPlatformId": "app_ios", "buildId": "build_3",
              "plan": {"key": "plan.bin", "sha256": "\(String(repeating: "a", count: 64))", "sizeBytes": 1},
-             "views": {"key": "views.bin", "sha256": "\(String(repeating: "b", count: 64))", "sizeBytes": 1},
              "assets": []}
             """.utf8))
     }

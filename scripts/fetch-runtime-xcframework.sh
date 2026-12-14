@@ -27,8 +27,8 @@ resolved_xcframework_destination="$(
     cd "$(dirname "${xcframework_destination}")"
     printf '%s/%s\n' "$(pwd -P)" "$(basename "${xcframework_destination}")"
 )"
-if [[ "${resolved_archive_destination}" != "${expected_artifacts_dir}/NuxieRuntime.xcframework.zip" ]] \
-    || [[ "${resolved_xcframework_destination}" != "${expected_artifacts_dir}/NuxieRuntime.xcframework" ]]; then
+if [[ "${resolved_archive_destination}" != "${expected_artifacts_dir}/NuxRuntime.xcframework.zip" ]] \
+    || [[ "${resolved_xcframework_destination}" != "${expected_artifacts_dir}/NuxRuntime.xcframework" ]]; then
     echo "Runtime fetch destinations must be the repository .artifacts paths" >&2
     exit 1
 fi
@@ -38,7 +38,7 @@ url="$(python3 "${script_dir}/json-scalar.py" "${metadata}" url string)"
 expected_checksum="$(python3 "${script_dir}/json-scalar.py" "${metadata}" checksum string)"
 release="$(python3 "${script_dir}/json-scalar.py" "${metadata}" release string)"
 
-if [[ ! "${url}" =~ ^https://github\.com/nuxieai/nuxie-runtime/releases/download/${release}/[^/]+\.zip$ ]]; then
+if [[ ! "${url}" =~ ^https://github\.com/nuxieai/nux/releases/download/${release}/[^/]+\.zip$ ]]; then
     echo "Runtime URL is not an immutable ${release} release asset: ${url}" >&2
     exit 1
 fi
@@ -50,7 +50,7 @@ fi
 artifacts_dir="${expected_artifacts_dir}"
 temporary="$(mktemp -d "${artifacts_dir}/.runtime-fetch.XXXXXX")"
 trap 'rm -rf "${temporary}"' EXIT
-candidate_archive="${temporary}/NuxieRuntime.xcframework.zip"
+candidate_archive="${temporary}/NuxRuntime.xcframework.zip"
 
 if [[ "${fresh_download}" != "--fresh" ]] \
     && [[ -f "${archive_destination}" ]] \
@@ -72,9 +72,9 @@ fi
 unpacked="${temporary}/unpacked"
 mkdir -p "${unpacked}"
 ditto -x -k "${candidate_archive}" "${unpacked}"
-candidate_xcframework="${unpacked}/NuxieRuntime.xcframework"
+candidate_xcframework="${unpacked}/NuxRuntime.xcframework"
 if [[ ! -d "${candidate_xcframework}" ]]; then
-    echo "Runtime archive does not contain top-level NuxieRuntime.xcframework" >&2
+    echo "Runtime archive does not contain top-level NuxRuntime.xcframework" >&2
     exit 1
 fi
 

@@ -1,4 +1,4 @@
-load("//scripts/bazel:machine.bzl", "primer_machine_host")
+load("//scripts/bazel:machine.bzl", "nux_machine_host")
 
 # Declares the host's machine screen only when the machine's tests-only library is staged.
-primer_machine_host(name = "PrimerMachineHost")
+nux_machine_host(name = "NuxMachineHost")

@@ -48,12 +48,13 @@ def fail(message: str) -> None:
 
 def package_environment(local_selection=None, machine_selection="0"):
     environment = dict(os.environ)
+    environment.pop("NUX_RUNTIME_USE_LOCAL", None)
     environment.pop("NUXIE_RUNTIME_USE_LOCAL", None)
-    environment.pop("PRIMER_MACHINE_USE_LOCAL", None)
+    environment.pop("NUX_MACHINE_USE_LOCAL", None)
     if local_selection is not None:
         environment["NUXIE_RUNTIME_USE_LOCAL"] = local_selection
     if machine_selection is not None:
-        environment["PRIMER_MACHINE_USE_LOCAL"] = machine_selection
+        environment["NUX_MACHINE_USE_LOCAL"] = machine_selection
     return environment
 
 
@@ -96,7 +97,7 @@ def require_dump_failure(
         fail(
             "Package.swift did not reject "
             f"NUXIE_RUNTIME_USE_LOCAL={local_selection!r} "
-            f"PRIMER_MACHINE_USE_LOCAL={machine_selection!r}"
+            f"NUX_MACHINE_USE_LOCAL={machine_selection!r}"
         )
 
 
@@ -193,33 +194,33 @@ def validate_machine_manifest(
     machine_targets = [
         target
         for target in machine_manifest.get("targets", [])
-        if target.get("name") == "PrimerMachineBinary"
+        if target.get("name") == "NuxMachineBinary"
     ]
     defines = nuxie_swift_defines(machine_manifest)
     if pinned:
         if len(machine_targets) != 1:
-            fail("Package.swift must declare one PrimerMachineBinary when machine-artifact.json is populated")
+            fail("Package.swift must declare one NuxMachineBinary when machine-artifact.json is populated")
         target = machine_targets[0]
         if target.get("type") != "binary" or target.get("path") is not None:
-            fail("PRIMER_MACHINE_USE_LOCAL=0 must select the pinned remote PrimerMachineBinary")
+            fail("NUX_MACHINE_USE_LOCAL=0 must select the pinned remote NuxMachineBinary")
         if (
             target.get("url") != machine_metadata["url"]
             or target.get("checksum") != machine_metadata["checksum"]
         ):
-            fail("Package.swift PrimerMachineBinary pin differs from Runtime/machine-artifact.json")
-        if "PRIMER_MACHINE_ENABLED" not in defines:
-            fail("Package.swift must define PRIMER_MACHINE_ENABLED when PrimerMachineBinary is pinned")
+            fail("Package.swift NuxMachineBinary pin differs from Runtime/machine-artifact.json")
+        if "NUX_MACHINE_ENABLED" not in defines:
+            fail("Package.swift must define NUX_MACHINE_ENABLED when NuxMachineBinary is pinned")
         expects_x86_64 = "x86_64-apple-ios" in machine_metadata["targets"]
-        has_x86_64 = "PRIMER_MACHINE_SIM_X86_64" in defines
+        has_x86_64 = "NUX_MACHINE_SIM_X86_64" in defines
         if has_x86_64 != expects_x86_64:
             fail(
-                "Package.swift PRIMER_MACHINE_SIM_X86_64 define disagrees with "
+                "Package.swift NUX_MACHINE_SIM_X86_64 define disagrees with "
                 "Runtime/machine-artifact.json targets"
             )
     else:
         if machine_targets:
-            fail("Package.swift declares a pinned PrimerMachineBinary while Runtime/machine-artifact.json is empty")
-        if "PRIMER_MACHINE_ENABLED" in defines or "PRIMER_MACHINE_SIM_X86_64" in defines:
+            fail("Package.swift declares a pinned NuxMachineBinary while Runtime/machine-artifact.json is empty")
+        if "NUX_MACHINE_ENABLED" in defines or "NUX_MACHINE_SIM_X86_64" in defines:
             fail("Package.swift defines machine Swift flags while Runtime/machine-artifact.json is empty")
 
 
@@ -236,14 +237,14 @@ def write_machine_info_plist(bundle_root: pathlib.Path, sim_archs: list[str]) ->
         "AvailableLibraries": [
             {
                 "LibraryIdentifier": "ios-arm64",
-                "LibraryPath": "libprimer_machine_capi.a",
+                "LibraryPath": "libnux_machine_capi.a",
                 "HeadersPath": "Headers",
                 "SupportedPlatform": "ios",
                 "SupportedArchitectures": ["arm64"],
             },
             {
                 "LibraryIdentifier": sim_id,
-                "LibraryPath": "libprimer_machine_capi.a",
+                "LibraryPath": "libnux_machine_capi.a",
                 "HeadersPath": "Headers",
                 "SupportedPlatform": "ios",
                 "SupportedPlatformVariant": "simulator",
@@ -262,27 +263,27 @@ def verify_machine_slice_detection(package_root: pathlib.Path) -> None:
     with tempfile.TemporaryDirectory(prefix="nuxie-machine-package-pin-") as temporary:
         base = pathlib.Path(temporary)
 
-        # 1. Local staged arm64-only XCFramework -> PRIMER_MACHINE_ENABLED only.
+        # 1. Local staged arm64-only XCFramework -> NUX_MACHINE_ENABLED only.
         local_arm64 = base / "local-arm64"
         local_arm64.mkdir()
         (local_arm64 / "Package.swift").write_text(original_manifest, encoding="utf-8")
         write_machine_info_plist(
-            local_arm64 / ".artifacts" / "PrimerMachine.xcframework", ["arm64"]
+            local_arm64 / ".artifacts" / "NuxMachine.xcframework", ["arm64"]
         )
         arm64_defines = nuxie_swift_defines(dump_package(local_arm64, "0", "1"))
-        if "PRIMER_MACHINE_ENABLED" not in arm64_defines or "PRIMER_MACHINE_SIM_X86_64" in arm64_defines:
-            fail("arm64-only local PrimerMachine.xcframework must not define PRIMER_MACHINE_SIM_X86_64")
+        if "NUX_MACHINE_ENABLED" not in arm64_defines or "NUX_MACHINE_SIM_X86_64" in arm64_defines:
+            fail("arm64-only local NuxMachine.xcframework must not define NUX_MACHINE_SIM_X86_64")
 
-        # 2. Local staged universal XCFramework -> PRIMER_MACHINE_ENABLED + PRIMER_MACHINE_SIM_X86_64.
+        # 2. Local staged universal XCFramework -> NUX_MACHINE_ENABLED + NUX_MACHINE_SIM_X86_64.
         local_uni = base / "local-universal"
         local_uni.mkdir()
         (local_uni / "Package.swift").write_text(original_manifest, encoding="utf-8")
         write_machine_info_plist(
-            local_uni / ".artifacts" / "PrimerMachine.xcframework", ["arm64", "x86_64"]
+            local_uni / ".artifacts" / "NuxMachine.xcframework", ["arm64", "x86_64"]
         )
         uni_defines = nuxie_swift_defines(dump_package(local_uni, "0", "1"))
-        if "PRIMER_MACHINE_ENABLED" not in uni_defines or "PRIMER_MACHINE_SIM_X86_64" not in uni_defines:
-            fail("universal local PrimerMachine.xcframework must define PRIMER_MACHINE_SIM_X86_64")
+        if "NUX_MACHINE_ENABLED" not in uni_defines or "NUX_MACHINE_SIM_X86_64" not in uni_defines:
+            fail("universal local NuxMachine.xcframework must define NUX_MACHINE_SIM_X86_64")
 
         # 3. Invalid env selection, missing local stage, and unset customer path.
         missing_local = base / "missing-local"
@@ -291,24 +292,24 @@ def verify_machine_slice_detection(package_root: pathlib.Path) -> None:
         require_dump_failure(
             missing_local,
             "0",
-            "PRIMER_MACHINE_USE_LOCAL must be unset, 1 or 0",
+            "NUX_MACHINE_USE_LOCAL must be unset, 1 or 0",
             machine_selection="invalid",
         )
         require_dump_failure(
             missing_local,
             "0",
-            "No PrimerMachine xcframework is staged at .artifacts/PrimerMachine.xcframework.",
+            "No NuxMachine xcframework is staged at .artifacts/NuxMachine.xcframework.",
             machine_selection="1",
         )
-        # Unstaged customer checkout with PRIMER_MACHINE_USE_LOCAL unset must match explicit 0.
+        # Unstaged customer checkout with NUX_MACHINE_USE_LOCAL unset must match explicit 0.
         unstaged_customer = dump_package(missing_local, "0", None)
         unstaged_explicit = dump_package(missing_local, "0", "0")
         if nuxie_swift_defines(unstaged_customer) != nuxie_swift_defines(unstaged_explicit):
-            fail("unset PRIMER_MACHINE_USE_LOCAL disagreed with PRIMER_MACHINE_USE_LOCAL=0 when unstaged")
+            fail("unset NUX_MACHINE_USE_LOCAL disagreed with NUX_MACHINE_USE_LOCAL=0 when unstaged")
 
         # 4. Synthetic pinned remote manifests (arm64-only vs universal) read releasedMachineTargets
         # directly without any Runtime/machine-artifact.json fallback file.
-        fake_url = "https://github.com/nuxieai/nuxie-ios/releases/download/primer-machine-v0.0.1/PrimerMachine.xcframework.zip"
+        fake_url = "https://github.com/nuxieai/nuxie-ios/releases/download/nux-machine-v0.0.1/NuxMachine.xcframework.zip"
         fake_checksum = "a" * 64
         for name, targets, expect_x86_64 in (
             ("remote-arm64", ["aarch64-apple-ios", "aarch64-apple-ios-sim"], False),
@@ -339,7 +340,7 @@ def verify_machine_slice_detection(package_root: pathlib.Path) -> None:
                 fail("Package.swift release pin constants could not be patched cleanly")
             (fixture / "Package.swift").write_text(patched, encoding="utf-8")
             pin_doc = {
-                "release": "primer-machine-v0.0.1",
+                "release": "nux-machine-v0.0.1",
                 "url": fake_url,
                 "checksum": fake_checksum,
                 "targets": targets,
@@ -347,11 +348,11 @@ def verify_machine_slice_detection(package_root: pathlib.Path) -> None:
             for selection in ("0", None):
                 manifest = dump_package(fixture, "0", selection)
                 validate_machine_manifest(pin_doc, manifest, package_swift_text=patched)
-                has_x86_64 = "PRIMER_MACHINE_SIM_X86_64" in nuxie_swift_defines(manifest)
+                has_x86_64 = "NUX_MACHINE_SIM_X86_64" in nuxie_swift_defines(manifest)
                 if has_x86_64 != expect_x86_64:
                     fail(
-                        f"synthetic {name} fixture (PRIMER_MACHINE_USE_LOCAL={selection!r}) "
-                        f"produced unexpected PRIMER_MACHINE_SIM_X86_64={has_x86_64}"
+                        f"synthetic {name} fixture (NUX_MACHINE_USE_LOCAL={selection!r}) "
+                        f"produced unexpected NUX_MACHINE_SIM_X86_64={has_x86_64}"
                     )
 
 
@@ -390,8 +391,8 @@ def validate_artifact_set(artifact_set: object, metadata: dict) -> None:
     runtime_version = artifact_set.get("runtimeVersion")
     fingerprint = artifact_set.get("contractFingerprint")
     version_match = re.fullmatch(r"([0-9]+)\.([0-9]+)\.([0-9]+)", str(runtime_version))
-    if version_match is None or tuple(map(int, version_match.groups())) < (0, 5, 0):
-        fail("artifact-set must select the slim runtime release (0.5.0 or newer)")
+    if version_match is None or tuple(map(int, version_match.groups())) < (0, 1, 0):
+        fail("artifact-set must select a valid Nux runtime release (0.1.0 or newer)")
     if (
         not isinstance(source_revision, str)
         or re.fullmatch(r"[0-9a-f]{40}", source_revision) is None
@@ -435,7 +436,7 @@ def validate_artifact_set(artifact_set: object, metadata: dict) -> None:
     full_artifact = full_artifacts[0]
     if (
         full_artifact.get("archiveName") != pathlib.PurePosixPath(metadata["url"]).name
-        or full_artifact.get("bundleName") != "NuxieRuntime.xcframework"
+        or full_artifact.get("bundleName") != "NuxRuntime.xcframework"
         or full_artifact.get("swiftPackageChecksum") != metadata["checksum"]
     ):
         fail("artifact-set full-apple artifact differs from the package pin")
@@ -449,8 +450,8 @@ def validate_artifact_set(artifact_set: object, metadata: dict) -> None:
         fail("artifact-set full-apple target matrix is incomplete")
     ios_artifact = artifacts[1]
     if (
-        ios_artifact.get("archiveName") != "NuxieRuntime-iOS.xcframework.zip"
-        or ios_artifact.get("bundleName") != "NuxieRuntime.xcframework"
+        ios_artifact.get("archiveName") != "NuxRuntime-iOS.xcframework.zip"
+        or ios_artifact.get("bundleName") != "NuxRuntime.xcframework"
         or re.fullmatch(r"[0-9a-f]{64}", str(ios_artifact.get("swiftPackageChecksum"))) is None
     ):
         fail("artifact-set iOS-only artifact is incomplete")
@@ -490,7 +491,7 @@ def main(argv=None) -> None:
     validate_artifact_set(artifact_set, metadata)
 
     parsed_url = urllib.parse.urlsplit(metadata["url"])
-    expected_prefix = f"/nuxieai/nuxie-runtime/releases/download/{metadata['release']}/"
+    expected_prefix = f"/nuxieai/nux/releases/download/{metadata['release']}/"
     if (
         parsed_url.scheme != "https"
         or parsed_url.netloc != "github.com"
@@ -499,16 +500,16 @@ def main(argv=None) -> None:
         or parsed_url.query
         or parsed_url.fragment
     ):
-        fail("URL is not an immutable nuxie-runtime release asset")
+        fail("URL is not an immutable nux release asset")
 
     def runtime_target(manifest: dict) -> dict:
         targets = [
             target
             for target in manifest.get("targets", [])
-            if target.get("name") == "NuxieRuntimeBinary"
+            if target.get("name") == "NuxRuntimeBinary"
         ]
         if len(targets) != 1:
-            fail("Package.swift must declare one NuxieRuntimeBinary target")
+            fail("Package.swift must declare one NuxRuntimeBinary target")
         return targets[0]
 
     def require_remote_target(manifest: dict) -> None:
@@ -528,7 +529,7 @@ def main(argv=None) -> None:
     with tempfile.TemporaryDirectory(prefix="nuxie-runtime-package-pin-") as temporary:
         fixture_root = pathlib.Path(temporary)
         shutil.copy2(package_root / "Package.swift", fixture_root / "Package.swift")
-        local_runtime = fixture_root / ".artifacts" / "NuxieRuntime.xcframework"
+        local_runtime = fixture_root / ".artifacts" / "NuxRuntime.xcframework"
         local_runtime.mkdir(parents=True)
 
         require_remote_target(dump_package(fixture_root, "0"))
@@ -536,7 +537,7 @@ def main(argv=None) -> None:
             local_target = runtime_target(dump_package(fixture_root, selection))
             if local_target.get("type") != "binary" or local_target.get("url") is not None:
                 fail("default and explicit local selection must produce a local binary target")
-            if pathlib.Path(local_target.get("path", "")).name != "NuxieRuntime.xcframework":
+            if pathlib.Path(local_target.get("path", "")).name != "NuxRuntime.xcframework":
                 fail("local runtime selection did not use the staged XCFramework")
 
         require_dump_failure(
@@ -553,10 +554,10 @@ def main(argv=None) -> None:
         require_dump_failure(
             missing_fixture,
             "1",
-            "No NuxieRuntime xcframework is staged at .artifacts/NuxieRuntime.xcframework.",
+            "No NuxRuntime xcframework is staged at .artifacts/NuxRuntime.xcframework.",
         )
 
-    # Also verify Package.swift's pinned PrimerMachine target stays in lockstep with
+    # Also verify Package.swift's pinned NuxMachine target stays in lockstep with
     # Runtime/machine-artifact.json so SwiftPM manifest caching never drifts.
     machine_metadata_path = metadata_path.with_name("machine-artifact.json")
     try:

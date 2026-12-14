@@ -1,4 +1,4 @@
-import NuxieRuntime
+import NuxRuntime
 
-package typealias ExperienceAddressTaker = NuxieRuntime.ExperienceAddressTaker
-package typealias ExperienceAddresses = NuxieRuntime.ExperienceAddresses
+package typealias ExperienceAddressTaker = NuxRuntime.ExperienceAddressTaker
+package typealias ExperienceAddresses = NuxRuntime.ExperienceAddresses

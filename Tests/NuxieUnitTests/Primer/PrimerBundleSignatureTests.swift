@@ -157,10 +157,9 @@ final class PrimerBundleSignatureTests: XCTestCase {
 
     func testSyncEntryPreParseVerificationAndNativeShaderProvenanceGate() throws {
         let planHash = String(repeating: "a", count: 64)
-        let viewsHash = String(repeating: "b", count: 64)
         let shaderHash = String(repeating: "c", count: 64)
         let signedManifestJSON = """
-        {"assets":[{"contentType":"application/octet-stream","key":"nux/assets/sha256/\(shaderHash)","kind":"shader","path":"fx.shader","sha256":"\(shaderHash)","sizeBytes":64}],"plan":{"key":"nux/plan/sha256/\(planHash).bin","sha256":"\(planHash)","sizeBytes":128},"schema":"nuxie.nux-publication.v1","views":{"key":"nux/views/sha256/\(viewsHash).bin","sha256":"\(viewsHash)","sizeBytes":32}}
+        {"assets":[{"contentType":"application/octet-stream","key":"nux/assets/sha256/\(shaderHash)","kind":"shader","path":"fx.shader","sha256":"\(shaderHash)","sizeBytes":64}],"plan":{"key":"nux/plan/sha256/\(planHash).bin","sha256":"\(planHash)","sizeBytes":128},"schema":"nuxie.nux-publication.v1"}
         """
         let signedManifestBytes = Data(signedManifestJSON.utf8)
         let signingKey = try Curve25519.Signing.PrivateKey(rawRepresentation: Self.devSeed)
@@ -183,7 +182,6 @@ final class PrimerBundleSignatureTests: XCTestCase {
         let decoyManifest = SyncPublishedManifest(
             schema: "nuxie.nux-publication.v1",
             plan: SyncPublishedFile(key: "decoy/plan.bin", sha256: decoyHash, sizeBytes: 1),
-            views: SyncPublishedFile(key: "decoy/views.bin", sha256: decoyHash, sizeBytes: 1),
             assets: []
         )
         let signedEntry = SyncPublishedExperience(

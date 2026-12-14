@@ -23,7 +23,7 @@ class RuntimeOwnershipTests(unittest.TestCase):
             example.write_text("fn compiler_fixture_example() {}")
             result = check()
             self.assertEqual(result.returncode, 0, result.stderr)
-            for name in ("Sources/NuxieRuntime/native.rs", "Sources/Cargo.toml", "fixtures/new/generate.rs"):
+            for name in ("Sources/NuxRuntime/native.rs", "Sources/Cargo.toml", "fixtures/new/generate.rs"):
                 with self.subTest(name=name):
                     source = root / name
                     source.parent.mkdir(parents=True, exist_ok=True)

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Bridge between `SyncCoordinator` (`Nuxie`) and `PrimerHost` / `PrimerDevice` (`PrimerMachine`).
+/// Bridge between `SyncCoordinator` (`Nuxie`) and `PrimerHost` / `PrimerDevice` (`NuxMachine`).
 package protocol PrimerSyncChannel: Sendable {
     var defaultPublicationEnvironment: String { get }
     var fallbackAssetBaseURL: URL? { get }

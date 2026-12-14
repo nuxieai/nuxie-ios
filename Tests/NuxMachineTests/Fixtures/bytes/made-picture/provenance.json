@@ -1,0 +1,29 @@
+{
+  "note": "A published Experience whose start component shows one made picture from .nuxie/media/<sha256>.png. plan.bin were built by `nux build` from Fixtures/made-picture at nuxieDevCommit (plan format 30 (single-blob, no views.bin), matching the staged machine library at nuxie-dev be8b57dc5622f92390a5e5a4d4a4c6990b8fe504 and runtime 3190855225a846f9087d52111a666eb8009ea08a). The picture bytes are placed under nux/assets/sha256/<sha256> and manifest.json lists that server publication key, matching apps/nuxie-experience-authority/src/repo/nux.rs. The identity fields are what a server adds when it publishes the build.",
+  "nuxieDevCommit": "be8b57dc5622f92390a5e5a4d4a4c6990b8fe504",
+  "source": "this suite's Fixtures/made-picture",
+  "command": "nux build Tests/NuxMachineTests/Fixtures/made-picture <output> --experience made-picture, with nux built from the parent at nuxieDevCommit, then the asset moved from sha256/<h> to nux/assets/sha256/<h> and its manifest key set to match",
+  "identity": {
+    "experienceId": "exp_made_picture",
+    "experienceVersionId": "expv_made_picture_1",
+    "versionNumber": 1,
+    "environment": "test",
+    "appPlatformId": "app_ios",
+    "buildId": "build_made_picture_1"
+  },
+  "files": {
+    "manifest.json": {
+      "sha256": "ee4935855e01dc395f1c3a4c6cc9c059fcf26c88fce045721ae5b1701906c165",
+      "sizeBytes": 486
+    },
+    "plan.bin": {
+      "sha256": "67da3b16404e83566dbd202b1bcf6748df753962270195144d1a31aba5b2a108",
+      "sizeBytes": 2219
+    },
+    "nux/assets/sha256/bbd19cd88f82bd05a2d5b1f9f0e414f0ae0099eed91b335e25446cadffbb0a1f": {
+      "sha256": "bbd19cd88f82bd05a2d5b1f9f0e414f0ae0099eed91b335e25446cadffbb0a1f",
+      "sizeBytes": 197
+    }
+  },
+  "nuxieRuntimeCommit": "3190855225a846f9087d52111a666eb8009ea08a"
+}

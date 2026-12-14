@@ -1,0 +1,25 @@
+{
+  "note": "A sheet that shows \"A note that tracks its close\"; its close tracks note_closed with {\"plan\":\"monthly\"}. Built by `nux build` from the source folder at nuxieDevCommit: plan.bin and manifest.json, which names them. The identity fields are what a server adds when it publishes the build; the tests read the manifest with them as a profile's publication, the folder as the asset base.",
+  "nuxieDevCommit": "be8b57dc5622f92390a5e5a4d4a4c6990b8fe504",
+  "source": "this suite's Fixtures/tracks-on-close",
+  "command": "nux build <source> <output>, with nux built from the parent at nuxieDevCommit",
+  "identity": {
+    "experienceId": "exp_tracks-on-close",
+    "experienceVersionId": "expv_tracks-on-close_1",
+    "versionNumber": 1,
+    "environment": "test",
+    "appPlatformId": "app_ios",
+    "buildId": "build_tracks-on-close_1"
+  },
+  "files": {
+    "manifest.json": {
+      "sha256": "35b180afb8005093b123b59c32cb690329f921a9c496da43bcb2ef86d346eef9",
+      "sizeBytes": 169
+    },
+    "plan.bin": {
+      "sha256": "2a9e5a90029aef9f5eda574a26fb02ec660d12619fb3d0e539f43bca91103408",
+      "sizeBytes": 2850
+    }
+  },
+  "nuxieRuntimeCommit": "3190855225a846f9087d52111a666eb8009ea08a"
+}

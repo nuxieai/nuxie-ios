@@ -1,7 +1,7 @@
 #if canImport(UIKit)
 import CoreGraphics
 import Foundation
-import NuxieRuntime
+import NuxRuntime
 import UIKit
 import XCTest
 

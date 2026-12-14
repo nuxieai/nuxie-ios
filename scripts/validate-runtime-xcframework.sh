@@ -3,13 +3,13 @@
 set -euo pipefail
 
 usage() {
-    echo "usage: $0 [--simulator-only] /path/to/NuxieRuntime.xcframework" >&2
+    echo "usage: $0 [--simulator-only] /path/to/NuxRuntime.xcframework" >&2
     exit 64
 }
 
 # By default the runtime must carry all five Apple targets in three slices.
 # --simulator-only accepts instead the local build of the arm64 iOS simulator
-# slice alone (nuxie-runtime's build-nux-capi-xcframeworks.sh
+# slice alone (nux's build-nux-capi-xcframeworks.sh
 # --simulator-only), and nothing else.
 simulator_only=0
 runtime=""
@@ -69,7 +69,7 @@ done
 
 for relative in "${required_paths[@]}"; do
     if [[ ! -s "${runtime}/${relative}" ]]; then
-        echo "NuxieRuntime.xcframework is missing or has an empty ${relative}" >&2
+        echo "NuxRuntime.xcframework is missing or has an empty ${relative}" >&2
         if [[ "${simulator_only}" -eq 0 && -d "${runtime}/ios-arm64-simulator" ]]; then
             echo "It holds the arm64 simulator slice alone; that runtime serves only a simulator-only staging (NUXIE_RUNTIME_SIMULATOR_ONLY=1)" >&2
         fi
@@ -79,20 +79,20 @@ done
 
 for slice in "${slices[@]}"; do
     module_map="${runtime}/${slice%%|*}/Headers/module.modulemap"
-    if ! grep -Fxq 'module NuxieRuntimeC {' "${module_map}"; then
-        echo "${module_map} does not expose the NuxieRuntimeC module" >&2
+    if ! grep -Fxq 'module NuxRuntimeC {' "${module_map}"; then
+        echo "${module_map} does not expose the NuxRuntimeC module" >&2
         exit 1
     fi
     if [[ "$(grep -Ec '^[[:space:]]*module[[:space:]]+' "${module_map}")" -ne 1 ]]; then
-        echo "${module_map} must expose exactly one C module" >&2
+        echo "${module_map} must expose one C module" >&2
         exit 1
     fi
     if grep -Eq '^[[:space:]]*module[[:space:]]+Nuxie(RuntimeFFI|ProductFFI|RuntimeLegacy)[[:space:]]*\{' "${module_map}"; then
         echo "${module_map} exposes a retired product runtime module" >&2
         exit 1
     fi
-    if grep -Fxq 'module NuxieRuntime {' "${module_map}"; then
-        echo "${module_map} shadows the Swift NuxieRuntime module" >&2
+    if grep -Fxq 'module NuxRuntime {' "${module_map}"; then
+        echo "${module_map} shadows the Swift NuxRuntime module" >&2
         exit 1
     fi
 done
@@ -109,11 +109,11 @@ available_libraries = manifest.get("AvailableLibraries", [])
 if not isinstance(available_libraries, list) or not all(
     isinstance(library, dict) for library in available_libraries
 ):
-    raise SystemExit("NuxieRuntime.xcframework Info.plist has invalid libraries")
+    raise SystemExit("NuxRuntime.xcframework Info.plist has invalid libraries")
 
 identifiers = [library.get("LibraryIdentifier") for library in available_libraries]
 if len(identifiers) != len(set(identifiers)):
-    raise SystemExit("NuxieRuntime.xcframework Info.plist has duplicate identifiers")
+    raise SystemExit("NuxRuntime.xcframework Info.plist has duplicate identifiers")
 libraries = dict(zip(identifiers, available_libraries))
 
 expected = {
@@ -150,31 +150,31 @@ if set(libraries) != set(expected):
     missing = sorted(set(expected) - set(libraries))
     extra = sorted(set(libraries) - set(expected), key=str)
     raise SystemExit(
-        "NuxieRuntime.xcframework Info.plist identifiers differ: "
+        "NuxRuntime.xcframework Info.plist identifiers differ: "
         f"missing={missing}, extra={extra}"
     )
 
-for identifier, contract in expected.items():
+for identifier, expected_slice in expected.items():
     library = libraries.get(identifier)
     if library is None:
-        raise SystemExit(f"NuxieRuntime.xcframework Info.plist is missing {identifier}")
-    if library.get("SupportedPlatform") != contract["platform"]:
+        raise SystemExit(f"NuxRuntime.xcframework Info.plist is missing {identifier}")
+    if library.get("SupportedPlatform") != expected_slice["platform"]:
         raise SystemExit(
-            f"{identifier} does not declare SupportedPlatform={contract['platform']}"
+            f"{identifier} does not declare SupportedPlatform={expected_slice['platform']}"
         )
-    if library.get("SupportedPlatformVariant") != contract["variant"]:
+    if library.get("SupportedPlatformVariant") != expected_slice["variant"]:
         raise SystemExit(f"{identifier} has the wrong platform variant")
-    if library.get("LibraryPath") != contract["library"]:
+    if library.get("LibraryPath") != expected_slice["library"]:
         raise SystemExit(f"{identifier} has the wrong LibraryPath")
-    if library.get("BinaryPath") != contract["library"]:
+    if library.get("BinaryPath") != expected_slice["library"]:
         raise SystemExit(f"{identifier} has the wrong BinaryPath")
     if library.get("HeadersPath") != "Headers":
         raise SystemExit(f"{identifier} has the wrong HeadersPath")
     architectures = set(library.get("SupportedArchitectures", []))
-    if architectures != contract["architectures"]:
+    if architectures != expected_slice["architectures"]:
         raise SystemExit(
             f"{identifier} architectures differ: "
-            f"expected={sorted(contract['architectures'])}, "
+            f"expected={sorted(expected_slice['architectures'])}, "
             f"actual={sorted(architectures)}"
         )
 PY
@@ -215,7 +215,7 @@ require_symbol() {
     rm -f "${nm_stderr}"
 }
 
-require_build_contract() {
+require_build_platform() {
     local archive="$1"
     local expected_platform="$2"
     local maximum_version="$3"
@@ -225,22 +225,47 @@ require_build_contract() {
     local maximum_major=0
     local maximum_minor=0
     local maximum_patch=0
+    local arch
 
     IFS=. read -r maximum_major maximum_minor maximum_patch <<< "${maximum_version}"
     maximum_minor="${maximum_minor:-0}"
     maximum_patch="${maximum_patch:-0}"
 
-    platforms="$(otool -l "${archive}" \
-        | awk '$1 == "platform" { print $2 }' \
-        | sort -u)"
+    platforms=""
+    minimum_versions=""
+    for arch in $(lipo -archs "${archive}"); do
+        local parsed
+        parsed="$(otool -arch "${arch}" -l "${archive}" | awk -v arch="${arch}" '
+            $1 == "cmd" && $2 == "LC_BUILD_VERSION" { mode = "bv"; next }
+            $1 == "cmd" && $2 == "LC_VERSION_MIN_IPHONEOS" { mode = "ios"; next }
+            $1 == "cmd" && $2 == "LC_VERSION_MIN_MACOSX" { mode = "macos"; next }
+            $1 == "cmd" { mode = ""; next }
+            mode == "bv" && $1 == "platform" { print "P " $2; next }
+            mode == "bv" && $1 == "minos" { print "V " $2; mode = ""; next }
+            mode == "ios" && $1 == "version" {
+                print "P " (arch == "x86_64" ? "7" : "2")
+                print "V " $2
+                mode = ""
+                next
+            }
+            mode == "macos" && $1 == "version" {
+                print "P 1"
+                print "V " $2
+                mode = ""
+                next
+            }
+        ')"
+        platforms+="$(printf '%s\n' "${parsed}" | awk '$1 == "P" { print $2 }')"$'\n'
+        minimum_versions+="$(printf '%s\n' "${parsed}" | awk '$1 == "V" { print $2 }')"$'\n'
+    done
+
+    platforms="$(printf '%s' "${platforms}" | awk 'NF' | sort -u)"
     if [[ "${platforms}" != "${expected_platform}" ]]; then
         echo "${archive} has unexpected Mach-O platforms: ${platforms:-none}" >&2
         exit 1
     fi
 
-    minimum_versions="$(otool -l "${archive}" \
-        | awk '$1 == "minos" { print $2 }' \
-        | sort -u)"
+    minimum_versions="$(printf '%s' "${minimum_versions}" | awk 'NF' | sort -u)"
     if [[ -z "${minimum_versions}" ]]; then
         echo "${archive} does not declare a minimum OS version" >&2
         exit 1
@@ -264,15 +289,15 @@ require_build_contract() {
 
 if [[ "${simulator_only}" -eq 1 ]]; then
     require_architectures "${simulator_archive}" arm64
-    require_build_contract "${simulator_archive}" 7 15.0 iOS
+    require_build_platform "${simulator_archive}" 7 15.0 iOS
     archives=("${simulator_archive}")
 else
     require_architectures "${device_archive}" arm64
     require_architectures "${simulator_archive}" arm64 x86_64
     require_architectures "${macos_archive}" arm64 x86_64
-    require_build_contract "${device_archive}" 2 15.0 iOS
-    require_build_contract "${simulator_archive}" 7 15.0 iOS
-    require_build_contract "${macos_archive}" 1 12.0 macOS
+    require_build_platform "${device_archive}" 2 15.0 iOS
+    require_build_platform "${simulator_archive}" 7 15.0 iOS
+    require_build_platform "${macos_archive}" 1 12.0 macOS
     archives=("${device_archive}" "${simulator_archive}" "${macos_archive}")
 fi
 

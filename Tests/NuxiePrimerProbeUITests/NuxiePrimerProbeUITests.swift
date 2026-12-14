@@ -202,8 +202,8 @@ final class NuxiePrimerProbeUITests: XCTestCase {
     }
 
     /// The app launched against the ingest, with the products and the
-    /// Experience's files on the phone. The plan and views are fetched only
-    /// when the phone lacks them; the session has opened once it has asked
+    /// Experience's files on the phone. The plan is fetched only
+    /// when the phone lacks it; the session has opened once it has asked
     /// and taken its copy.
     private func open() throws -> XCUIApplication {
         let app = launch()

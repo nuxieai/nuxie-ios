@@ -2,9 +2,9 @@ import Foundation
 
 /// One published Nux Experience as the profile lists it under
 /// `nuxExperiences`: which Experience version it is, and the stored files
-/// it runs from (the plan, the views and each asset), each named by its key
+/// it runs from (the compiled plan and each asset), each named by its key
 /// under the profile's asset base URL and checked by the SHA-256 and length
-/// of its exact bytes.
+/// of its bytes.
 ///
 /// A Nux Experience runner reads them ([`PrimerExperienceRunner`]); with none
 /// set, the profile only carries them.
@@ -39,8 +39,8 @@ package struct PrimerPublication: Codable, Equatable, Sendable {
         }
     }
 
-    /// An asset the views name by `path`. `path` is the one join between
-    /// this list and the views blob's own asset list.
+    /// An asset the plan's embedded views name by `path`. `path` is the one
+    /// join between this list and the plan's own asset list.
     package struct Asset: Codable, Equatable, Sendable {
         package let path: String
         package let kind: String
@@ -92,7 +92,6 @@ package struct PrimerPublication: Codable, Equatable, Sendable {
     package let appPlatformId: String
     package let buildId: String
     package let plan: File
-    package let views: File
     package let assets: [Asset]
     /// `true` only when the manifest bytes passed strict Ed25519 signature
     /// verification against pinned trust roots before JSON parsing.
@@ -150,7 +149,7 @@ package struct PrimerPublication: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case schema, experienceId, experienceVersionId, versionNumber, environment
-        case appPlatformId, buildId, plan, views, assets
+        case appPlatformId, buildId, plan, assets
     }
 
     package init(from decoder: Decoder) throws {
@@ -170,7 +169,6 @@ package struct PrimerPublication: Codable, Equatable, Sendable {
         appPlatformId = try container.decodeNonEmpty(forKey: .appPlatformId)
         buildId = try container.decodeNonEmpty(forKey: .buildId)
         plan = try container.decode(File.self, forKey: .plan)
-        views = try container.decode(File.self, forKey: .views)
         assets = try container.decode([Asset].self, forKey: .assets)
         hasVerifiedEd25519Signature = false
     }
@@ -185,7 +183,6 @@ package struct PrimerPublication: Codable, Equatable, Sendable {
         try container.encode(appPlatformId, forKey: .appPlatformId)
         try container.encode(buildId, forKey: .buildId)
         try container.encode(plan, forKey: .plan)
-        try container.encode(views, forKey: .views)
         try container.encode(assets, forKey: .assets)
     }
 
@@ -267,8 +264,7 @@ package struct PrimerPublication: Codable, Equatable, Sendable {
         } else {
             resolvedBuildId = syncEntry.version
         }
-        guard let plan = File(syncFile: manifest.plan),
-              let views = File(syncFile: manifest.views) else {
+        guard let plan = File(syncFile: manifest.plan) else {
             return nil
         }
         var parsedAssets: [Asset] = []
@@ -285,7 +281,6 @@ package struct PrimerPublication: Codable, Equatable, Sendable {
         self.appPlatformId = resolvedAppPlatformId
         self.buildId = resolvedBuildId
         self.plan = plan
-        self.views = views
         self.assets = parsedAssets
         self.hasVerifiedEd25519Signature = verifiedEd25519
     }

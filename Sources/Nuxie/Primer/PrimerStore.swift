@@ -1,6 +1,6 @@
-#if PRIMER_MACHINE_ENABLED && canImport(PrimerMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || PRIMER_MACHINE_SIM_X86_64)
+#if NUX_MACHINE_ENABLED && canImport(NuxMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
 import Foundation
-import PrimerMachine
+import NuxMachine
 
 /// The store a Nux Experience's `nuxie/store` calls reach: `product`,
 /// `purchase` and `restore`, each answered through the app's store
@@ -17,8 +17,8 @@ import PrimerMachine
 /// the store refuses one that begins once she is no longer here. A purchase
 /// is offered by `publication`, the version its record runs.
 ///
-/// Any other extern is a fault ([`PrimerMachineStoreFault.unknownExtern`]).
-package struct PrimerStore: PrimerMachineStore {
+/// Any other extern is a fault ([`NuxMachineStoreFault.unknownExtern`]).
+package struct PrimerStore: NuxMachineStore {
     /// How long a `product` or `has` read waits on the store before failing
     /// with `timeout` (or falling back to the disk cache when available), so a
     /// stuck request never holds a screen waiting forever.
@@ -56,7 +56,7 @@ package struct PrimerStore: PrimerMachineStore {
         self.purchaseFlights = PurchaseFlightTracker()
     }
 
-    package func perform(_ call: PrimerMachineCall) -> Task<PrimerMachineReply, any Error> {
+    package func perform(_ call: NuxMachineCall) -> Task<NuxMachineReply, any Error> {
         let service = service
         let person = person
         let publication = publication
@@ -116,15 +116,15 @@ package struct PrimerStore: PrimerMachineStore {
                 if status == .completed {
                     cache?.clearUnownedEntitlements(expectedEpoch: epoch)
                 }
-                return .purchase(PrimerMachinePurchaseStatus(status))
+                return .purchase(NuxMachinePurchaseStatus(status))
             }
         default:
             let name = call.externName
-            return Task { throw PrimerMachineStoreFault.unknownExtern(name) }
+            return Task { throw NuxMachineStoreFault.unknownExtern(name) }
         }
     }
 
-    private static func extractHasIdentifier(from arguments: [PrimerMachineField]) -> String? {
+    private static func extractHasIdentifier(from arguments: [NuxMachineField]) -> String? {
         let preferredNames = ["ios", "entitlement", "product", "id", "name"]
         for key in preferredNames {
             if case .text(let value)? = arguments.first(where: { $0.name == key })?.value, !value.isEmpty {
@@ -147,9 +147,9 @@ package struct PrimerStore: PrimerMachineStore {
         cache: PrimerProductDiskCache?,
         timeout: TimeInterval,
         sleepProvider: any SleepProviderProtocol
-    ) async -> PrimerMachineReply {
+    ) async -> NuxMachineReply {
         let epoch = cache?.currentEpoch()
-        let fallbackReply: @Sendable () -> PrimerMachineReply = {
+        let fallbackReply: @Sendable () -> NuxMachineReply = {
             if let cached = cache?.product(for: id) {
                 return Self.reply(cached)
             }
@@ -186,9 +186,9 @@ package struct PrimerStore: PrimerMachineStore {
         cache: PrimerProductDiskCache?,
         timeout: TimeInterval,
         sleepProvider: any SleepProviderProtocol
-    ) async -> PrimerMachineReply {
+    ) async -> NuxMachineReply {
         let epoch = cache?.currentEpoch()
-        let fallbackReply: @Sendable () -> PrimerMachineReply = {
+        let fallbackReply: @Sendable () -> NuxMachineReply = {
             if let cached = cache?.has(entitlement: id) {
                 return .answer([.bool(cached)])
             }
@@ -229,7 +229,7 @@ package struct PrimerStore: PrimerMachineStore {
         flights: PurchaseFlightTracker,
         timeout: TimeInterval,
         sleepProvider: any SleepProviderProtocol
-    ) async -> PrimerMachineReply {
+    ) async -> NuxMachineReply {
         let flight = flights.sharedTask(for: id) {
             let epoch = cache?.currentEpoch()
             let status = await service.purchase(id: id, for: person, from: publication)
@@ -245,7 +245,7 @@ package struct PrimerStore: PrimerMachineStore {
             timeoutReply: { .purchase(.pending) }
         ) {
             let status = await flight.value
-            return .purchase(PrimerMachinePurchaseStatus(status))
+            return .purchase(NuxMachinePurchaseStatus(status))
         }
     }
 
@@ -290,9 +290,9 @@ package struct PrimerStore: PrimerMachineStore {
         timeout: TimeInterval,
         sleepProvider: any SleepProviderProtocol,
         cancelWorkOnTimeout: Bool = true,
-        timeoutReply: @escaping @Sendable () -> PrimerMachineReply,
-        work: @escaping @Sendable () async -> PrimerMachineReply
-    ) async -> PrimerMachineReply {
+        timeoutReply: @escaping @Sendable () -> NuxMachineReply,
+        work: @escaping @Sendable () async -> NuxMachineReply
+    ) async -> NuxMachineReply {
         let race = StoreCallRace(cancelReply: timeoutReply, cancelWorkOnSettle: cancelWorkOnTimeout)
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -332,14 +332,14 @@ package struct PrimerStore: PrimerMachineStore {
     /// deadline timer.
     private final class StoreCallRace: @unchecked Sendable {
         private let lock = NSLock()
-        private let cancelReply: @Sendable () -> PrimerMachineReply
+        private let cancelReply: @Sendable () -> NuxMachineReply
         private let cancelWorkOnSettle: Bool
         private var settled = false
-        private var continuation: CheckedContinuation<PrimerMachineReply, Never>?
+        private var continuation: CheckedContinuation<NuxMachineReply, Never>?
         private var fetchTask: Task<Void, Never>?
         private var timerTask: Task<Void, Never>?
 
-        init(cancelReply: @escaping @Sendable () -> PrimerMachineReply, cancelWorkOnSettle: Bool = true) {
+        init(cancelReply: @escaping @Sendable () -> NuxMachineReply, cancelWorkOnSettle: Bool = true) {
             self.cancelReply = cancelReply
             self.cancelWorkOnSettle = cancelWorkOnSettle
         }
@@ -347,7 +347,7 @@ package struct PrimerStore: PrimerMachineStore {
         /// Installs `continuation` if the race has not already been canceled.
         /// Returns `false` when already settled so the caller resumes at once
         /// without launching child work.
-        func install(_ continuation: CheckedContinuation<PrimerMachineReply, Never>) -> Bool {
+        func install(_ continuation: CheckedContinuation<NuxMachineReply, Never>) -> Bool {
             lock.withLock {
                 if settled { return false }
                 self.continuation = continuation
@@ -375,8 +375,8 @@ package struct PrimerStore: PrimerMachineStore {
         /// Delivers `reply` if this is the first finisher and cancels the
         /// competing child task (respecting `cancelWorkOnSettle`). Later calls
         /// are dropped.
-        func settle(with reply: PrimerMachineReply) {
-            let taken = lock.withLock { () -> (CheckedContinuation<PrimerMachineReply, Never>?, Task<Void, Never>?, Task<Void, Never>?) in
+        func settle(with reply: NuxMachineReply) {
+            let taken = lock.withLock { () -> (CheckedContinuation<NuxMachineReply, Never>?, Task<Void, Never>?, Task<Void, Never>?) in
                 guard !settled else { return (nil, nil, nil) }
                 settled = true
                 defer {
@@ -402,7 +402,7 @@ package struct PrimerStore: PrimerMachineStore {
 
     /// The twelve fields of `nuxie/store`'s `Product` shape, in the exact
     /// order `library/nuxie/store.nux` declares them. Both `PrimerStore` and
-    /// `PrimerMachineStandInStore` encode a product through this one table so
+    /// `NuxMachineStandInStore` encode a product through this one table so
     /// the two cannot drift.
     package enum ProductField: String, CaseIterable, Sendable {
         case id
@@ -418,19 +418,19 @@ package struct PrimerStore: PrimerMachineStore {
         case offerPeriods = "offer_periods"
         case offerEligible = "offer_eligible"
 
-        func value(from product: PrimerStoreProduct) -> PrimerMachineValue {
+        func value(from product: PrimerStoreProduct) -> NuxMachineValue {
             switch self {
             case .id: return .text(product.id)
             case .title: return .text(product.title)
             case .price: return .text(product.price)
             case .period: return .text(product.period)
-            case .perMonth: return product.perMonth.map(PrimerMachineValue.text) ?? .nothing
+            case .perMonth: return product.perMonth.map(NuxMachineValue.text) ?? .nothing
             case .owned: return .bool(product.owned)
             case .offer: return product.offer.map { .enumeration($0.kind.rawValue) } ?? .nothing
-            case .offerPrice: return product.offer?.price.map(PrimerMachineValue.text) ?? .nothing
-            case .offerPeriod: return product.offer?.period.map(PrimerMachineValue.text) ?? .nothing
-            case .offerUnits: return product.offer?.units.map(PrimerMachineValue.number) ?? .nothing
-            case .offerPeriods: return product.offer?.periods.map(PrimerMachineValue.number) ?? .nothing
+            case .offerPrice: return product.offer?.price.map(NuxMachineValue.text) ?? .nothing
+            case .offerPeriod: return product.offer?.period.map(NuxMachineValue.text) ?? .nothing
+            case .offerUnits: return product.offer?.units.map(NuxMachineValue.number) ?? .nothing
+            case .offerPeriods: return product.offer?.periods.map(NuxMachineValue.number) ?? .nothing
             case .offerEligible: return product.offer.map { .bool($0.eligible) } ?? .nothing
             }
         }
@@ -438,31 +438,31 @@ package struct PrimerStore: PrimerMachineStore {
 
     /// `product` as `nuxie/store`'s twelve-field `Product` shape, in
     /// [`ProductField`] order.
-    package static func reply(_ product: PrimerStoreProduct) -> PrimerMachineReply {
+    package static func reply(_ product: PrimerStoreProduct) -> NuxMachineReply {
         .answer(ProductField.allCases.map { $0.value(from: product) })
     }
 
-    private static func noProduct(_ message: String) -> PrimerMachineFailure {
-        PrimerMachineFailure(code: .refused, reason: "no-product", message: message)
+    private static func noProduct(_ message: String) -> NuxMachineFailure {
+        NuxMachineFailure(code: .refused, reason: "no-product", message: message)
     }
 
     /// The store's failure ([`PrimerStoreFailure`]) as the machine's: `offline`,
     /// `timeout`, and anything else `error`.
-    private static func failure(_ error: Error) -> PrimerMachineFailure {
+    private static func failure(_ error: Error) -> NuxMachineFailure {
         switch error as? PrimerStoreFailure {
         case .offline?:
-            return PrimerMachineFailure(code: .offline, reason: "offline", message: "You're offline.")
+            return NuxMachineFailure(code: .offline, reason: "offline", message: "You're offline.")
         case .timeout?:
-            return PrimerMachineFailure(code: .timeout, reason: "timeout", message: "The store did not answer in time.")
+            return NuxMachineFailure(code: .timeout, reason: "timeout", message: "The store did not answer in time.")
         case .other(let described)?:
-            return PrimerMachineFailure(code: .error, reason: "store", message: described)
+            return NuxMachineFailure(code: .error, reason: "store", message: described)
         case nil:
-            return PrimerMachineFailure(code: .error, reason: "store", message: "\(error)")
+            return NuxMachineFailure(code: .error, reason: "store", message: "\(error)")
         }
     }
 }
 
-extension PrimerMachinePurchaseStatus {
+extension NuxMachinePurchaseStatus {
     init(_ status: PrimerPurchaseStatus) {
         switch status {
         case .completed: self = .completed

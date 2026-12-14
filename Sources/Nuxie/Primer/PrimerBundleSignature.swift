@@ -122,7 +122,7 @@ package enum PrimerTrustRoots {
 }
 
 /// Strict RFC 8032 Ed25519 manifest signature verifier matching
-/// `tools/nuxie-editor/crates/nux-bundle-verify` and `@nuxie/models/nux-bundle-signing`.
+/// the `nux-bundle-verify` crate and `@nuxie/models/nux-bundle-signing`.
 package enum PrimerBundleSignatureVerifier {
     package static let domainPrefix = Data("nux-bundle-sig-v1\0".utf8)
     package static let publicKeyPrefix = "nuxpub1:"

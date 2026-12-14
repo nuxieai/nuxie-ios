@@ -1,12 +1,12 @@
-#if PRIMER_MACHINE_ENABLED && canImport(PrimerMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || PRIMER_MACHINE_SIM_X86_64)
+#if NUX_MACHINE_ENABLED && canImport(NuxMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
 import CryptoKit
 import Foundation
 
 /// What each Nux Experience's device kept for a person where a kill does
-/// not reach it (`PrimerMachineSession.disk`): one file for each person, Experience
+/// not reach it (`NuxMachineSession.disk`): one file for each person, Experience
 /// and plan, written whole by an atomic rename. The copy of the record is
 /// never among it, so after a kill a session opened on the same plan for the
-/// same person takes it back (`PrimerMachineSession.restore(_:)`) and has no copy. What
+/// same person takes it back (`NuxMachineSession.restore(_:)`) and has no copy. What
 /// was kept for one person is never read for another. Beside each file
 /// is what it was kept for, so a prune can read its tracks first.
 package struct PrimerDisk: Sendable {
@@ -32,27 +32,23 @@ package struct PrimerDisk: Sendable {
     }
 
     /// What a file was kept for, said beside it before the file is written
-    /// ([`describe(_:views:)`]): the Experience's id and the SHA-256
-    /// of the plan and the views its session opened. A prune reads it to
-    /// open that session once more before the file goes
-    /// ([`leaving(_:person:)`]).
+    /// ([`describe(_:sessionId:installId:)`]): the Experience's id and the
+    /// SHA-256 of the plan its session opened. A prune reads it to open that
+    /// session once more before the file goes ([`leaving(_:person:)`]).
     package struct About: Codable, Equatable, Sendable {
         package let experience: String
         package let plan: String
-        package let views: String
         package let sessionId: String?
         package let installId: UUID?
 
         package init(
             experience: String,
             plan: String,
-            views: String,
             sessionId: String? = nil,
             installId: UUID? = nil
         ) {
             self.experience = experience
             self.plan = plan
-            self.views = views
             self.sessionId = sessionId
             self.installId = installId
         }
@@ -73,18 +69,16 @@ package struct PrimerDisk: Sendable {
         self.directory = directory
     }
 
-    /// Say beside `kept`'s file that its session opened the views with
-    /// this SHA-256 (and optional report-dedup session/install identifiers), in place of what was said.
+    /// Say beside `kept`'s file what it was kept for (and optional report-dedup
+    /// session/install identifiers), in place of what was said.
     package func describe(
         _ kept: Kept,
-        views: String,
         sessionId: String? = nil,
         installId: UUID? = nil
     ) throws {
         let about = About(
             experience: kept.experience,
             plan: kept.plan,
-            views: views,
             sessionId: sessionId,
             installId: installId
         )

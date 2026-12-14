@@ -1,6 +1,6 @@
-#if PRIMER_MACHINE_ENABLED && canImport(PrimerMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || PRIMER_MACHINE_SIM_X86_64)
+#if NUX_MACHINE_ENABLED && canImport(NuxMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
 import Foundation
-import PrimerMachine
+import NuxMachine
 import os
 import UIKit
 
@@ -20,7 +20,7 @@ import UIKit
 ///   inside an entry ([`send(_:_:)`]). While a record runs on the session
 ///   its edge holds it ([`lend(to:making:)`]), and an entry runs as a
 ///   delivery in the lane of the record's presenter, so the rows a call
-///   leaves are applied and shown ([`PrimerMachineEdge.server(now:_:)`]);
+///   leaves are applied and shown ([`NuxMachineEdge.server(now:_:)`]);
 ///   otherwise the entry calls the session here, on the main actor. Giving
 ///   the session back is an entry too ([`recordOver(of:)`]): every entry
 ///   asked for before it runs on the edge, every one after it here.
@@ -29,7 +29,7 @@ import UIKit
 ///   it tells the session ([`reconcile(_:)`]), as each walk reaches its
 ///   presence, as she leaves, as the session is lent or given back, and as
 ///   it is made again. The session takes the same value again as nothing
-///   (`PrimerMachineSession`).
+///   (`NuxMachineSession`).
 /// - **Requests** are one slot for each kind: the ask (a newer ask
 ///   supersedes one still out, and that one's late answer is dropped),
 ///   reports (one post at a time, oldest first; a post asked for while one
@@ -47,7 +47,7 @@ import UIKit
 ///   or `askWait` passed; it is let go when the server says it is over.
 ///
 /// After every call that delivers something, and after `reached` and `say`,
-/// the session's disk is written again (`PrimerMachineSession`, THE DEVICE AND THE
+/// the session's disk is written again (`NuxMachineSession`, THE DEVICE AND THE
 /// SERVER, step 1): by the edge after each of its deliveries, and here after
 /// each call the device makes ([`keep(_:)`]). Each write that changed the
 /// bytes is a step that may have left something unsaid, so the device says
@@ -94,13 +94,10 @@ final class PrimerDevice {
     /// Whose it is, which Experience and which plan: the file its disk is
     /// kept in, too.
     let kept: PrimerDisk.Kept
-    /// The SHA-256 of the views its session opened over: a publication whose
-    /// views changed with the same plan needs a device of its own.
-    let viewsSHA256: String
     /// The session, the lane's: made again from what the disk keeps when a
     /// fault ended the one before ([`renew()`]).
-    private var session: PrimerMachineSession
-    private let openSession: @MainActor () throws -> PrimerMachineSession
+    private var session: NuxMachineSession
+    private let openSession: @MainActor () throws -> NuxMachineSession
     private let transport: any PrimerTransport
     private let deviceSync: (any PrimerSyncChannel)?
     private let disk: PrimerDisk
@@ -155,8 +152,8 @@ final class PrimerDevice {
     /// The edge that holds the session while a record runs on it, and the
     /// record's presenter, until the edge is back. The lane gives the edge
     /// back; the presenter goes as the record is over.
-    private var edge: PrimerMachineEdge?
-    private weak var presenter: PrimerMachineSheetPresenter?
+    private var edge: NuxMachineEdge?
+    private weak var presenter: NuxMachineSheetPresenter?
     /// The entry that gives the session back, until it has run.
     private var handingBack: Task<Void, Never>?
     /// Whether the session has been told where she is: not before the
@@ -164,13 +161,13 @@ final class PrimerDevice {
     private var hereTold = false
     /// The notices that she left or came back, as received and not yet
     /// told, oldest first, each with the moment it was received at, as a
-    /// record's presenter keeps them ([`PrimerMachinePresenceNotices`]). An
+    /// record's presenter keeps them ([`NuxMachinePresenceNotices`]). An
     /// author's `away` and `since` count from these moments, so a notice is
     /// told at its own, however late its telling comes: while the session
     /// is lent to a record whose presenter hears where she is, each is
     /// handed to the presenter as it is received; otherwise each is told at
     /// the next reconcile that tells where she is, in order.
-    private var notices = PrimerMachinePresenceNotices()
+    private var notices = NuxMachinePresenceNotices()
     /// The value of the last notice received: a notice the same as it is
     /// not kept, so two in a row collapse to the first.
     private var lastHere: Bool?
@@ -194,8 +191,8 @@ final class PrimerDevice {
     /// asking: one for the launch's ask and every ask after it.
     private var waited: Task<Void, Never>?
     /// Lock-protected delivery gate shared between `@MainActor` `PrimerDevice` and
-    /// synchronous delivery-point checks inside `PrimerMachineSheetPresenter`
-    /// and `PrimerMachineEdge` turns: holds `CopyStanding`, the monotonic
+    /// synchronous delivery-point checks inside `NuxMachineSheetPresenter`
+    /// and `NuxMachineEdge` turns: holds `CopyStanding`, the monotonic
     /// `recordEpoch`, and the per-call `PrimerServerCallAttempts` state.
     private let deliveryGate = PrimerCallDeliveryGate()
     private var standing: CopyStanding {
@@ -230,19 +227,19 @@ final class PrimerDevice {
     /// The posts asked for and not yet over, and the background task held
     /// while any is.
     private var postsOut = 0
-    private var finish: PrimerMachineBackgroundTask?
+    private var finish: NuxMachineBackgroundTask?
     private var copyTail: Task<Void?, Never>?
     private var callsTail: Task<Void?, Never>?
     /// Scheduled follow-up polls for `POST /v1/call` responses that returned HTTP `202` (`Asked::Wait`).
-    private var pendingCallRetries: [PrimerMachineCallID: Task<Void, Never>] = [:]
+    private var pendingCallRetries: [NuxMachineCallID: Task<Void, Never>] = [:]
     /// Calls currently being polled after receiving HTTP `202`, so transient poll failures keep polling.
-    private var pendingCallPollActive: Set<PrimerMachineCallID> = []
+    private var pendingCallPollActive: Set<NuxMachineCallID> = []
     /// Consecutive transient poll failure counts per call for bounded exponential backoff.
-    private var pendingCallRetryCount: [PrimerMachineCallID: Int] = [:]
+    private var pendingCallRetryCount: [NuxMachineCallID: Int] = [:]
     /// Calls whose proven offline settlement was dropped while `.asking` after
     /// the launch was refused: because `refused` stops further server walks,
     /// these are delivered locally once admission reopens (`.settled`).
-    private var refusedOfflinePending: [PrimerMachineCallID] = []
+    private var refusedOfflinePending: [NuxMachineCallID] = []
 
     /// Whether the launch's ask has settled: answered, not asked (a start
     /// it made is still unsaid, or the server refused this device), failed
@@ -273,16 +270,15 @@ final class PrimerDevice {
     /// Highest `SyncStateSnapshot.stateSequence` observed by this device.
     private var lastReceivedStateSequence: UInt64 = 0
 
-    /// The device of `kept` over the plan and views of its publication
-    /// (`views` with the SHA-256 `viewsSHA256`): opened, given back what it
-    /// kept on disk, and told the person's clock, the connection and
-    /// whether the screen is clear as they are now. Its disk is written
+    /// The device of `kept` over the plan of its publication: opened, given
+    /// back what it kept on disk, and told the person's clock, the connection
+    /// and whether the screen is clear as they are now. Its disk is written
     /// only once what it is kept for is said beside it, and the tracks its
     /// session lists go to `tracks` after each write. `refusal` is the
     /// person's, shared with her other devices. The launch's ask, and
     /// coming back's, take the answer `rounds` holds for `kept`
     /// first: none by default.
-    convenience init(kept: PrimerDisk.Kept, plan: Data, views: Data, viewsSHA256: String, transport: any PrimerTransport,
+    convenience init(kept: PrimerDisk.Kept, plan: Data, transport: any PrimerTransport,
                      syncChannel: (any PrimerSyncChannel)? = nil,
                      deviceInstallId: UUID? = nil,
                      allowedDeviceDistinctIds: @escaping @MainActor () -> Set<String> = { [] },
@@ -290,16 +286,16 @@ final class PrimerDevice {
                      appHere: @escaping @MainActor () -> Bool,
                      worldNow: @escaping @MainActor () -> (online: Bool, clear: Bool),
                      rounds: PrimerProfileRounds? = nil) throws {
-        try self.init(kept: kept, viewsSHA256: viewsSHA256,
-                      openSession: { try PrimerMachineSession(plan: plan, views: views) },
+        try self.init(kept: kept,
+                      openSession: { try NuxMachineSession(plan: plan) },
                       transport: transport, syncChannel: syncChannel, deviceInstallId: deviceInstallId,
                       allowedDeviceDistinctIds: allowedDeviceDistinctIds,
                       disk: disk, tracks: tracks, refusal: refusal,
                       askWait: askWait, appHere: appHere, worldNow: worldNow, rounds: rounds)
     }
 
-    init(kept: PrimerDisk.Kept, viewsSHA256: String,
-         openSession: @escaping @MainActor () throws -> PrimerMachineSession,
+    init(kept: PrimerDisk.Kept,
+         openSession: @escaping @MainActor () throws -> NuxMachineSession,
          transport: any PrimerTransport, syncChannel: (any PrimerSyncChannel)? = nil,
          deviceInstallId: UUID? = nil,
          allowedDeviceDistinctIds: @escaping @MainActor () -> Set<String> = { [] },
@@ -308,7 +304,6 @@ final class PrimerDevice {
          worldNow: @escaping @MainActor () -> (online: Bool, clear: Bool),
          rounds: PrimerProfileRounds? = nil) throws {
         self.kept = kept
-        self.viewsSHA256 = viewsSHA256
         self.openSession = openSession
         self.transport = transport
         self.deviceSync = syncChannel
@@ -331,7 +326,7 @@ final class PrimerDevice {
         )
         self.session = opened.session
         self.sessionId = opened.sessionId
-        self.fence = PrimerDiskFence(views: viewsSHA256, sessionId: opened.sessionId, installId: deviceInstallId)
+        self.fence = PrimerDiskFence(sessionId: opened.sessionId, installId: deviceInstallId)
     }
 
     /// A session opened by `openSession`, given back what the disk keeps
@@ -340,12 +335,12 @@ final class PrimerDevice {
     /// preventing old-install reports from replaying after an install reset.
     private static func opened(
         kept: PrimerDisk.Kept,
-        openSession: () throws -> PrimerMachineSession,
+        openSession: () throws -> NuxMachineSession,
         disk: PrimerDisk,
         expectedInstallId: UUID?,
         world: (online: Bool, clear: Bool),
         logger: Logger
-    ) throws -> (session: PrimerMachineSession, sessionId: String) {
+    ) throws -> (session: NuxMachineSession, sessionId: String) {
         let session = try openSession()
         var resolvedSessionId: String?
         if let bytes = disk.read(kept) {
@@ -450,7 +445,7 @@ final class PrimerDevice {
     /// hears it, the host tells it there, and the session is told again as
     /// it comes back; otherwise the device tells its session what is true
     /// now. Her clock is handed in again as it is said.
-    func world(_ word: PrimerMachineWorldWord) {
+    func world(_ word: NuxMachineWorldWord) {
         guard !ended else { return }
         switch word {
         case .clock(let clock):
@@ -480,7 +475,7 @@ final class PrimerDevice {
     /// notice received after this and before [`lend(to:making:)`] is handed
     /// directly to `presenter` in [`lend(to:making:)`] before its start can
     /// run.
-    func free(for presenter: PrimerMachineSheetPresenter) async {
+    func free(for presenter: NuxMachineSheetPresenter) async {
         while let handingBack {
             await handingBack.value
             if self.handingBack == handingBack { self.handingBack = nil }
@@ -503,8 +498,8 @@ final class PrimerDevice {
     /// be stale: what the device holds for it is handed over before its start
     /// can run, in one ordered step, instead of queued asynchronously behind
     /// the device's lane.
-    func lend(to presenter: PrimerMachineSheetPresenter,
-              making: (PrimerMachineSession) -> PrimerMachineEdge) -> PrimerMachineEdge {
+    func lend(to presenter: NuxMachineSheetPresenter,
+              making: (NuxMachineSession) -> NuxMachineEdge) -> NuxMachineEdge {
         let edge = making(session)
         self.edge = edge
         self.presenter = presenter
@@ -526,7 +521,7 @@ final class PrimerDevice {
     /// it, and told what is true now. A record whose edge was already given
     /// back, or never lent, gives back nothing, so a later record's edge
     /// stays lent.
-    func recordOver(of presenter: PrimerMachineSheetPresenter?) {
+    func recordOver(of presenter: NuxMachineSheetPresenter?) {
         guard let edge, let presenter, presenter === self.presenter else { return }
         // From now nothing goes through the presenter: what is asked for
         // before the entry below still runs on the edge.
@@ -590,7 +585,7 @@ final class PrimerDevice {
     /// session lists, once the disk that holds them is written: to the
     /// host's queue, for the person and Experience the device is kept for.
     /// The capture runs in a task of its own, after the delivery.
-    nonisolated func tracked() -> @Sendable ([PrimerMachineTrack]) -> Void {
+    nonisolated func tracked() -> @Sendable ([NuxMachineTrack]) -> Void {
         let tracks = tracks
         let kept = kept
         return { listed in tracks?.hand(listed, experience: kept.experience, person: kept.person) }
@@ -601,7 +596,7 @@ final class PrimerDevice {
     /// through this device's admission gate (`admit(.askedReply)`). Captures
     /// the current `recordEpoch` so tasks queued from a closed or renewed
     /// record bail immediately without posting or mutating the new epoch.
-    nonisolated func postServerCall() -> @Sendable (PrimerMachineCallID, Data) async -> PrimerMachineServerCallOutcome {
+    nonisolated func postServerCall() -> @Sendable (NuxMachineCallID, Data) async -> NuxMachineServerCallOutcome {
         let epoch = deliveryGate.recordEpoch
         return { [weak self] call, body in
             await self?.postCallArrival(call, body: body, epoch: epoch)
@@ -609,7 +604,7 @@ final class PrimerDevice {
         }
     }
 
-    /// Post `call`'s arrival bytes (`PrimerMachineSession.callArrival`) to `POST /nux`
+    /// Post `call`'s arrival bytes (`NuxMachineSession.callArrival`) to `POST /nux`
     /// as kind `call_arrival`, sharing one epoch-scoped per-call attempt state
     /// (`deliveryGate`) with `askAboutCallsNow`.
     ///
@@ -622,7 +617,7 @@ final class PrimerDevice {
     ///   none has answered or may have reached the server.
     /// - Otherwise promotes the reservation to in-flight, posts `call_arrival`,
     ///   and feeds the reply through `applyCallOutcome`.
-    private func postCallArrival(_ call: PrimerMachineCallID, body: Data, epoch: UInt64) async {
+    private func postCallArrival(_ call: NuxMachineCallID, body: Data, epoch: UInt64) async {
         if let deviceSync {
             await postCallArrivalViaDeviceSync(call, epoch: epoch, deviceSync: deviceSync)
             return
@@ -638,7 +633,7 @@ final class PrimerDevice {
                 do {
                     _ = try session.callArrival(for: call)
                     return (true, [])
-                } catch PrimerMachineError.unknownCall, PrimerMachineError.noRecord {
+                } catch NuxMachineError.unknownCall, NuxMachineError.noRecord {
                     return (false, [])
                 }
             }
@@ -705,7 +700,7 @@ final class PrimerDevice {
     }
 
     /// What its session was last told of where she is and the world.
-    var told: PrimerMachineTold { session.told }
+    var told: NuxMachineTold { session.told }
 
     /// End the session as a host's own fault ends it, on the record that
     /// runs on it: for tests.
@@ -721,10 +716,10 @@ final class PrimerDevice {
     /// Release any still-held machine copy matching `expected` after a fallback
     /// SDK `dismiss()` closed a non-dismissible sheet, so `have` stops advertising
     /// the dismissed copy without ever touching a replacement record.
-    func releaseDismissedCopy(matching expected: PrimerMachineHeldCopy) async {
+    func releaseDismissedCopy(matching expected: NuxMachineHeldCopy) async {
         guard !ended, !refused else { return }
         do {
-            let released = try await call(again: false) { session -> (Bool, [PrimerMachineRow]) in
+            let released = try await call(again: false) { session -> (Bool, [NuxMachineRow]) in
                 guard let current = try session.heldCopy(),
                       current.record == expected.record,
                       current.generation == expected.generation else {
@@ -946,9 +941,9 @@ final class PrimerDevice {
         }
     }
 
-    /// The live copy this session currently holds (`PrimerMachineSession.heldCopy`),
+    /// The live copy this session currently holds (`NuxMachineSession.heldCopy`),
     /// for `POST /v1/sync`'s `have` list.
-    func heldCopyForSync() async -> PrimerMachineHeldCopy? {
+    func heldCopyForSync() async -> NuxMachineHeldCopy? {
         guard !ended, !refused else { return nil }
         do {
             let current = try await call(again: false) { session in
@@ -980,7 +975,7 @@ final class PrimerDevice {
         return latest.alive && latest.id == id && latest.generation == generation
     }
 
-    private nonisolated static func heldCopyMatches(_ current: PrimerMachineHeldCopy?, sent: HeldCopy?) -> Bool {
+    private nonisolated static func heldCopyMatches(_ current: NuxMachineHeldCopy?, sent: HeldCopy?) -> Bool {
         switch (current, sent) {
         case (nil, nil):
             return true
@@ -1147,7 +1142,7 @@ final class PrimerDevice {
         }
         owesAsk = true
         do {
-            let askSnapshot: (askBytes: Data?, heldCopy: PrimerMachineHeldCopy?) = try await call(again: true) { session in
+            let askSnapshot: (askBytes: Data?, heldCopy: NuxMachineHeldCopy?) = try await call(again: true) { session in
                 let bytes = try session.askIfCurrent()
                 let held = bytes == nil ? nil : try session.heldCopy()
                 return ((bytes, held), [])
@@ -1457,7 +1452,7 @@ final class PrimerDevice {
 
     @discardableResult
     private func postCallArrivalViaDeviceSync(
-        _ call: PrimerMachineCallID,
+        _ call: NuxMachineCallID,
         epoch: UInt64,
         deviceSync: any PrimerSyncChannel
     ) async -> Bool {
@@ -1466,12 +1461,12 @@ final class PrimerDevice {
         defer {
             if reserved { deliveryGate.cancelReservation(for: call, epoch: epoch) }
         }
-        let arrival: PrimerMachineCallArrivalJSON?
+        let arrival: NuxMachineCallArrivalJSON?
         do {
             arrival = try await self.call(again: false) { session in
                 do {
                     return (try session.callArrivalJSON(for: call), [])
-                } catch PrimerMachineError.unknownCall, PrimerMachineError.noRecord {
+                } catch NuxMachineError.unknownCall, NuxMachineError.noRecord {
                     return (nil, [])
                 }
             }
@@ -1595,10 +1590,10 @@ final class PrimerDevice {
                 defer {
                     if reserved { deliveryGate.cancelReservation(for: ask.call, epoch: epoch) }
                 }
-                let arrival: PrimerMachineCallArrivalJSON? = try await call(again: false) { session in
+                let arrival: NuxMachineCallArrivalJSON? = try await call(again: false) { session in
                     do {
                         return (try session.callArrivalJSON(for: ask.call), [])
-                    } catch PrimerMachineError.unknownCall, PrimerMachineError.noRecord {
+                    } catch NuxMachineError.unknownCall, NuxMachineError.noRecord {
                         return (nil, [])
                     }
                 }
@@ -1642,7 +1637,7 @@ final class PrimerDevice {
     }
 
     private func handleDeviceCallPollFollowUp(
-        call: PrimerMachineCallID,
+        call: NuxMachineCallID,
         reply: PrimerReply,
         retryAfter: TimeInterval?,
         isAcceptedPoll: Bool,
@@ -1687,7 +1682,7 @@ final class PrimerDevice {
     }
 
     private func scheduleDeviceCallRetry(
-        _ call: PrimerMachineCallID,
+        _ call: NuxMachineCallID,
         delay: TimeInterval,
         epoch: UInt64,
         deviceSync: any PrimerSyncChannel
@@ -1712,8 +1707,8 @@ final class PrimerDevice {
     }
 
     private func sendDeviceCall(
-        _ call: PrimerMachineCallID,
-        arrival: PrimerMachineCallArrivalJSON,
+        _ call: NuxMachineCallID,
+        arrival: NuxMachineCallArrivalJSON,
         deviceSync: any PrimerSyncChannel,
         ifInstallId: UUID,
         ifDistinctIds: Set<String>
@@ -1871,7 +1866,7 @@ final class PrimerDevice {
     func askingWithCopy() async -> Data? {
         guard !ended, !refused else { return nil }
         do {
-            return try await call(again: false) { session -> (Data?, [PrimerMachineRow]) in
+            return try await call(again: false) { session -> (Data?, [NuxMachineRow]) in
                 guard let bytes = try session.askIfCurrent(),
                       PrimerProfileRounds.askCarriesCopy(bytes) == true
                 else {
@@ -2011,7 +2006,7 @@ final class PrimerDevice {
     /// is.
     private func holdFinish() {
         if postsOut > 0, !ended {
-            if finish?.held != true { finish = PrimerMachineBackgroundTask(named: "nuxie.nux.post") }
+            if finish?.held != true { finish = NuxMachineBackgroundTask(named: "nuxie.nux.post") }
         } else {
             finish?.end()
             finish = nil
@@ -2095,7 +2090,7 @@ final class PrimerDevice {
                     let arrival: Data? = try await call(again: false) { session in
                         do {
                             return (try session.callArrival(for: ask.call), [])
-                        } catch PrimerMachineError.unknownCall, PrimerMachineError.noRecord {
+                        } catch NuxMachineError.unknownCall, NuxMachineError.noRecord {
                             return (nil, [])
                         }
                     }
@@ -2123,13 +2118,13 @@ final class PrimerDevice {
     /// continue a walk to the next call, or `false` to stop the walk.
     @discardableResult
     private func applyCallOutcome(
-        _ call: PrimerMachineCallID,
+        _ call: NuxMachineCallID,
         reply: PrimerReply,
         wasArrival: Bool,
         epoch: UInt64
     ) async -> Bool {
         guard !ended, deliveryGate.recordEpoch == epoch else { return false }
-        switch deliveryGate.finishAttempt(for: call, outcome: PrimerMachineServerCallOutcome(reply),
+        switch deliveryGate.finishAttempt(for: call, outcome: NuxMachineServerCallOutcome(reply),
                                           wasArrival: wasArrival, epoch: epoch) {
         case .answer(let bytes):
             return await handInAsked(call, answer: bytes, epoch: epoch)
@@ -2149,9 +2144,9 @@ final class PrimerDevice {
     /// checked at the point of delivery, after waiting on the presenter lane
     /// and inside the edge turn right before calling `session.asked`. Returns
     /// `false` when dropped or on failure.
-    private func handInAsked(_ call: PrimerMachineCallID, answer: Data, epoch: UInt64) async -> Bool {
+    private func handInAsked(_ call: NuxMachineCallID, answer: Data, epoch: UInt64) async -> Bool {
         do {
-            let handed = try await lane { device -> PrimerMachineAsked?? in
+            let handed = try await lane { device -> NuxMachineAsked?? in
                 guard device.deliveryGate.canDeliverAsked(epoch: epoch) else { return nil }
                 let gate = device.deliveryGate
                 return try await device.run(again: false, when: {
@@ -2163,10 +2158,10 @@ final class PrimerDevice {
                             gate.settled(call, epoch: epoch)
                         }
                         return (asked.answered, asked.rows)
-                    } catch PrimerMachineError.unknownCall, PrimerMachineError.noRecord {
+                    } catch NuxMachineError.unknownCall, NuxMachineError.noRecord {
                         gate.settled(call, epoch: epoch)
                         return (.replied, [])
-                    } catch PrimerMachineError.bytesRefused {
+                    } catch NuxMachineError.bytesRefused {
                         return (.offline, [])
                     }
                 }
@@ -2203,7 +2198,7 @@ final class PrimerDevice {
         }
     }
 
-    /// Deliver `PrimerMachineEdge.offline` for `call` through the delivery gate:
+    /// Deliver `NuxMachineEdge.offline` for `call` through the delivery gate:
     /// checks `admit(.askedReply)`, `recordEpoch`, and that `call` is still
     /// eligible for offline settlement (`notPosted == .offline`) before waiting
     /// on the presenter lane and edge turn, then atomically claims settlement
@@ -2211,7 +2206,7 @@ final class PrimerDevice {
     /// so no concurrent `promoteReservation` can race past it. Returns `true`
     /// when delivered to the session, `false` when dropped or failed.
     @discardableResult
-    private func handInOffline(_ call: PrimerMachineCallID, epoch: UInt64) async -> Bool {
+    private func handInOffline(_ call: NuxMachineCallID, epoch: UInt64) async -> Bool {
         do {
             let delivered = try await lane { device -> Bool in
                 guard device.deliveryGate.canDeliverOffline(call: call, epoch: epoch) else { return false }
@@ -2221,8 +2216,8 @@ final class PrimerDevice {
                 }) { session, now in
                     guard gate.claimOfflineDelivery(for: call, epoch: epoch) else { return (false, []) }
                     do {
-                        return (true, try session.reply(call, .failure(PrimerMachineEdge.offline), now: now))
-                    } catch PrimerMachineError.unknownCall, PrimerMachineError.noRecord {
+                        return (true, try session.reply(call, .failure(NuxMachineEdge.offline), now: now))
+                    } catch NuxMachineError.unknownCall, NuxMachineError.noRecord {
                         return (true, [])
                     }
                 }
@@ -2397,7 +2392,7 @@ final class PrimerDevice {
     /// new one; a server's answer is not made `again`, since the new
     /// session was made from the disk, which still has it to ask or post.
     private func call<Value: Sendable>(
-        again: Bool, _ body: @escaping @Sendable (PrimerMachineSession) throws -> (Value, [PrimerMachineRow])
+        again: Bool, _ body: @escaping @Sendable (NuxMachineSession) throws -> (Value, [NuxMachineRow])
     ) async throws -> Value {
         guard !ended else { throw CancellationError() }
         return try await lane { device in try await device.run(again: again, body) }
@@ -2405,7 +2400,7 @@ final class PrimerDevice {
 
     /// Make the call `body` inside an entry.
     private func run<Value: Sendable>(
-        again: Bool, _ body: @escaping @Sendable (PrimerMachineSession) throws -> (Value, [PrimerMachineRow])
+        again: Bool, _ body: @escaping @Sendable (NuxMachineSession) throws -> (Value, [NuxMachineRow])
     ) async throws -> Value {
         try await run(again: again) { session, _ in try body(session) }
     }
@@ -2414,7 +2409,7 @@ final class PrimerDevice {
     /// `now` so calls that step the session never pass a clock older than the
     /// lane's catch-up (`step.rs` rejects `event.now < record.now`).
     private func run<Value: Sendable>(
-        again: Bool, _ body: @escaping @Sendable (PrimerMachineSession, Int64) throws -> (Value, [PrimerMachineRow])
+        again: Bool, _ body: @escaping @Sendable (NuxMachineSession, Int64) throws -> (Value, [NuxMachineRow])
     ) async throws -> Value {
         guard let value = try await run(again: again, when: { true }, body) else {
             throw CancellationError()
@@ -2428,7 +2423,7 @@ final class PrimerDevice {
     private func run<Value: Sendable>(
         again: Bool,
         when admitted: @escaping @Sendable () -> Bool,
-        _ body: @escaping @Sendable (PrimerMachineSession, Int64) throws -> (Value, [PrimerMachineRow])
+        _ body: @escaping @Sendable (NuxMachineSession, Int64) throws -> (Value, [NuxMachineRow])
     ) async throws -> Value? {
         guard !ended else { throw CancellationError() }
         if let edge {
@@ -2441,11 +2436,11 @@ final class PrimerDevice {
         guard admitted() else { return nil }
         do {
             return try direct { session in try body(session, nuxieMachineNow()) }
-        } catch PrimerMachineError.ended {
+        } catch NuxMachineError.ended {
             renew()
             guard again else {
                 logger.info("nux.device \(self.kept.experience, privacy: .public): the session had ended; the answer is dropped")
-                throw PrimerMachineError.ended
+                throw NuxMachineError.ended
             }
             guard admitted() else { return nil }
             return try direct { session in try body(session, nuxieMachineNow()) }
@@ -2567,9 +2562,9 @@ final class PrimerDevice {
     /// it ([`admit(_:)`]). Before the session has been told where she is,
     /// as `order.rs` has it, a notice before her first leave is dropped
     /// while the copy is asking: she left after it.
-    private func takeNotices() -> [PrimerMachinePresence] {
+    private func takeNotices() -> [NuxMachinePresence] {
         if !hereTold, standing == .asking { notices.dropBeforeFirstLeave() }
-        var taken: [PrimerMachinePresence] = []
+        var taken: [NuxMachinePresence] = []
         while let next = notices.waiting.first, admit(next.here ? .return : .leave) == .now,
               let first = notices.takeFirst() {
             taken.append(first)
@@ -2581,10 +2576,10 @@ final class PrimerDevice {
     /// Hand `presences` to `presenter`, each kept there now with its own
     /// moment, in order. Returns the moment the last is kept at, for
     /// waiting until they are told in its lane
-    /// ([`PrimerMachineSheetPresenter.tellPresences(receivedAt:)`]); none
+    /// ([`NuxMachineSheetPresenter.tellPresences(receivedAt:)`]); none
     /// when it kept none.
-    private func hand(_ presences: [PrimerMachinePresence],
-                      to presenter: PrimerMachineSheetPresenter) -> Int64? {
+    private func hand(_ presences: [NuxMachinePresence],
+                      to presenter: NuxMachineSheetPresenter) -> Int64? {
         var last: Int64?
         for presence in presences {
             last = presenter.receivePresence(here: presence.here, at: presence.at) ?? last
@@ -2625,7 +2620,7 @@ final class PrimerDevice {
         let now = nuxieMachineNow()
         do {
             _ = try await run(again: true) { session in
-                var rows: [PrimerMachineRow] = []
+                var rows: [NuxMachineRow] = []
                 // Where she is first: each notice was received before now.
                 for presence in presences { rows += try session.presence(here: presence.here, now: presence.at) }
                 if clock { rows += try session.clock(PrimerClock(), now: now) }
@@ -2651,7 +2646,7 @@ final class PrimerDevice {
             // the session ended.
             let now = nuxieMachineNow()
             try direct { session in ((), try session.clock(PrimerClock(), now: now)) }
-        } catch PrimerMachineError.ended {
+        } catch NuxMachineError.ended {
             renew()
         } catch {
             fail(error, doing: "whether the session ended")
@@ -2693,7 +2688,7 @@ final class PrimerDevice {
 
     /// Call the session here, while no edge holds it, and write the disk.
     /// Rows it leaves have no record to go to, and are logged.
-    private func direct<Value>(_ body: (PrimerMachineSession) throws -> (Value, [PrimerMachineRow])) throws -> Value {
+    private func direct<Value>(_ body: (NuxMachineSession) throws -> (Value, [NuxMachineRow])) throws -> Value {
         let (value, rows) = try body(session)
         if !rows.isEmpty {
             logger.info("nux.device \(self.kept.experience, privacy: .public): \(rows.count) rows with no record open")
@@ -2735,8 +2730,8 @@ final class PrimerDevice {
 }
 
 /// Lock-protected delivery gate shared between `@MainActor` `PrimerDevice` and
-/// synchronous delivery-point checks inside `PrimerMachineSheetPresenter` and
-/// `PrimerMachineEdge` turns:
+/// synchronous delivery-point checks inside `NuxMachineSheetPresenter` and
+/// `NuxMachineEdge` turns:
 /// - `standing`: where the copy stands with the server (`Standing`).
 /// - `recordEpoch`: monotonic epoch incremented atomically with clearing
 ///   `PrimerServerCallAttempts` on record close, renewal, or device end so stale
@@ -2796,7 +2791,7 @@ package final class PrimerCallDeliveryGate: @unchecked Sendable {
         }
     }
 
-    package func canDeliverOffline(call: PrimerMachineCallID, epoch: UInt64) -> Bool {
+    package func canDeliverOffline(call: NuxMachineCallID, epoch: UInt64) -> Bool {
         lock.withLock {
             _recordEpoch == epoch
                 && PrimerDevice.admit(.askedReply, standing: _standing, askTicket: 0) == .now
@@ -2808,7 +2803,7 @@ package final class PrimerCallDeliveryGate: @unchecked Sendable {
     /// `session.reply(call, .failure(.offline))` and mark `call` settled under
     /// the same lock so no concurrent `promoteReservation` can start a server
     /// post between `session.reply` and `MainActor` resumption.
-    package func claimOfflineDelivery(for call: PrimerMachineCallID, epoch: UInt64) -> Bool {
+    package func claimOfflineDelivery(for call: NuxMachineCallID, epoch: UInt64) -> Bool {
         lock.withLock {
             guard _recordEpoch == epoch,
                   PrimerDevice.admit(.askedReply, standing: _standing, askTicket: 0) == .now,
@@ -2819,17 +2814,17 @@ package final class PrimerCallDeliveryGate: @unchecked Sendable {
         }
     }
 
-    package func isSettled(_ call: PrimerMachineCallID, epoch: UInt64) -> Bool {
+    package func isSettled(_ call: NuxMachineCallID, epoch: UInt64) -> Bool {
         lock.withLock {
             _recordEpoch != epoch || _attempts.isSettled(call)
         }
     }
 
-    package func nextRequestKind(for call: PrimerMachineCallID) -> PrimerRequest.Kind {
+    package func nextRequestKind(for call: NuxMachineCallID) -> PrimerRequest.Kind {
         lock.withLock { _attempts.nextRequestKind(for: call) }
     }
 
-    package func notPosted(for call: PrimerMachineCallID, epoch: UInt64) -> PrimerMachineServerCallOutcome {
+    package func notPosted(for call: NuxMachineCallID, epoch: UInt64) -> NuxMachineServerCallOutcome {
         lock.withLock {
             guard _recordEpoch == epoch else { return .keepOut }
             return _attempts.notPosted(for: call)
@@ -2837,7 +2832,7 @@ package final class PrimerCallDeliveryGate: @unchecked Sendable {
     }
 
     @discardableResult
-    package func reserveAttempt(for call: PrimerMachineCallID, epoch: UInt64) -> Bool {
+    package func reserveAttempt(for call: NuxMachineCallID, epoch: UInt64) -> Bool {
         lock.withLock {
             guard _recordEpoch == epoch, !_attempts.isSettled(call) else { return false }
             _attempts.reserveAttempt(for: call)
@@ -2845,14 +2840,14 @@ package final class PrimerCallDeliveryGate: @unchecked Sendable {
         }
     }
 
-    package func promoteReservation(for call: PrimerMachineCallID, epoch: UInt64) -> Bool {
+    package func promoteReservation(for call: NuxMachineCallID, epoch: UInt64) -> Bool {
         lock.withLock {
             guard _recordEpoch == epoch else { return false }
             return _attempts.promoteReservation(for: call)
         }
     }
 
-    package func cancelReservation(for call: PrimerMachineCallID, epoch: UInt64) {
+    package func cancelReservation(for call: NuxMachineCallID, epoch: UInt64) {
         lock.withLock {
             guard _recordEpoch == epoch else { return }
             _attempts.cancelReservation(for: call)
@@ -2860,7 +2855,7 @@ package final class PrimerCallDeliveryGate: @unchecked Sendable {
     }
 
     @discardableResult
-    package func beginAttempt(for call: PrimerMachineCallID, epoch: UInt64) -> Bool {
+    package func beginAttempt(for call: NuxMachineCallID, epoch: UInt64) -> Bool {
         lock.withLock {
             guard _recordEpoch == epoch, !_attempts.isSettled(call) else { return false }
             _attempts.beginAttempt(for: call)
@@ -2868,7 +2863,7 @@ package final class PrimerCallDeliveryGate: @unchecked Sendable {
         }
     }
 
-    package func abandonAttempt(for call: PrimerMachineCallID, epoch: UInt64) {
+    package func abandonAttempt(for call: NuxMachineCallID, epoch: UInt64) {
         lock.withLock {
             guard _recordEpoch == epoch else { return }
             _attempts.abandonAttempt(for: call)
@@ -2876,7 +2871,7 @@ package final class PrimerCallDeliveryGate: @unchecked Sendable {
     }
 
     @discardableResult
-    package func cancelUnstartedAttempt(for call: PrimerMachineCallID, epoch: UInt64) -> PrimerMachineServerCallOutcome {
+    package func cancelUnstartedAttempt(for call: NuxMachineCallID, epoch: UInt64) -> NuxMachineServerCallOutcome {
         lock.withLock {
             guard _recordEpoch == epoch else { return .handled }
             return _attempts.cancelUnstartedAttempt(for: call)
@@ -2884,25 +2879,25 @@ package final class PrimerCallDeliveryGate: @unchecked Sendable {
     }
 
     package func finishAttempt(
-        for call: PrimerMachineCallID,
-        outcome: PrimerMachineServerCallOutcome,
+        for call: NuxMachineCallID,
+        outcome: NuxMachineServerCallOutcome,
         wasArrival: Bool,
         epoch: UInt64
-    ) -> PrimerMachineServerCallOutcome {
+    ) -> NuxMachineServerCallOutcome {
         lock.withLock {
             guard _recordEpoch == epoch else { return .handled }
             return _attempts.finishAttempt(for: call, outcome: outcome, wasArrival: wasArrival)
         }
     }
 
-    package func settled(_ call: PrimerMachineCallID, epoch: UInt64) {
+    package func settled(_ call: NuxMachineCallID, epoch: UInt64) {
         lock.withLock {
             guard _recordEpoch == epoch else { return }
             _attempts.settled(call)
         }
     }
 
-    package func reopen(_ call: PrimerMachineCallID, epoch: UInt64) {
+    package func reopen(_ call: NuxMachineCallID, epoch: UInt64) {
         lock.withLock {
             guard _recordEpoch == epoch else { return }
             _attempts.reopen(call)
@@ -2936,7 +2931,7 @@ final class PrimerRefusal {
 /// walk (`askAboutCallsNow`) so one place decides whether a call may settle
 /// offline or must stay out.
 ///
-/// States follow `PrimerMachineServerCallOutcome` (`.answer`, `.keepOut`,
+/// States follow `NuxMachineServerCallOutcome` (`.answer`, `.keepOut`,
 /// `.offline`):
 /// - `unproven`: no attempt has returned `.answer`, returned `.keepOut`, or
 ///   been abandoned while in flight. An `.offline` outcome (or never-posted
@@ -2981,29 +2976,29 @@ package struct PrimerServerCallAttempts: Equatable, Sendable {
         var hasHolders: Bool { inFlight > 0 || preparing > 0 }
     }
 
-    private var entries: [PrimerMachineCallID: Entry] = [:]
+    private var entries: [NuxMachineCallID: Entry] = [:]
 
     package init() {}
 
     /// Number of tracked entries currently retained (for tests).
     package var count: Int { entries.count }
 
-    package func entry(for call: PrimerMachineCallID) -> Entry {
+    package func entry(for call: NuxMachineCallID) -> Entry {
         entries[call] ?? Entry()
     }
 
     /// The request kind the next walk should post for `call`: `ask_about_call`
     /// only after `call_arrival` returned `.answer`; otherwise `call_arrival`.
-    package func nextRequestKind(for call: PrimerMachineCallID) -> PrimerRequest.Kind {
+    package func nextRequestKind(for call: NuxMachineCallID) -> PrimerRequest.Kind {
         entry(for: call).state == .answered ? .askAboutCall : .callArrival
     }
 
-    package func isSettled(_ call: PrimerMachineCallID) -> Bool {
+    package func isSettled(_ call: NuxMachineCallID) -> Bool {
         entry(for: call).state == .settled
     }
 
     /// Outcome when `call` was never posted (offline or refused before sending).
-    package func notPosted(for call: PrimerMachineCallID) -> PrimerMachineServerCallOutcome {
+    package func notPosted(for call: NuxMachineCallID) -> NuxMachineServerCallOutcome {
         let current = entry(for: call)
         guard current.state == .unproven, current.inFlight == 0 else { return .keepOut }
         return .offline
@@ -3013,7 +3008,7 @@ package struct PrimerServerCallAttempts: Equatable, Sendable {
     /// `session.callArrival(for:)`), so a concurrent `settled(call)` retains a
     /// `.settled` tombstone across the suspension without treating the
     /// un-posted reservation as an in-flight network request.
-    package mutating func reserveAttempt(for call: PrimerMachineCallID) {
+    package mutating func reserveAttempt(for call: NuxMachineCallID) {
         var current = entry(for: call)
         current.preparing += 1
         entries[call] = current
@@ -3022,7 +3017,7 @@ package struct PrimerServerCallAttempts: Equatable, Sendable {
     /// Promote a reservation to an in-flight attempt right before sending.
     /// Returns `false` (and prunes the tombstone if no holders remain) when
     /// `call` settled during the reservation, so the caller skips posting.
-    package mutating func promoteReservation(for call: PrimerMachineCallID) -> Bool {
+    package mutating func promoteReservation(for call: NuxMachineCallID) -> Bool {
         var current = entry(for: call)
         current.preparing = max(0, current.preparing - 1)
         if current.state == .settled {
@@ -3036,13 +3031,13 @@ package struct PrimerServerCallAttempts: Equatable, Sendable {
 
     /// Release a reservation that will not be sent (no arrival bytes, error, or
     /// shutdown), without promoting `.unproven` to `.keepOut`.
-    package mutating func cancelReservation(for call: PrimerMachineCallID) {
+    package mutating func cancelReservation(for call: NuxMachineCallID) {
         guard var current = entries[call] else { return }
         current.preparing = max(0, current.preparing - 1)
         storeOrPrune(current, for: call)
     }
 
-    package mutating func beginAttempt(for call: PrimerMachineCallID) {
+    package mutating func beginAttempt(for call: NuxMachineCallID) {
         var current = entry(for: call)
         current.inFlight += 1
         entries[call] = current
@@ -3054,7 +3049,7 @@ package struct PrimerServerCallAttempts: Equatable, Sendable {
     /// attempt already proved an offline refusal while this unstarted attempt
     /// was the last remaining in-flight slot, or `.handled` if already settled.
     @discardableResult
-    package mutating func cancelUnstartedAttempt(for call: PrimerMachineCallID) -> PrimerMachineServerCallOutcome {
+    package mutating func cancelUnstartedAttempt(for call: NuxMachineCallID) -> NuxMachineServerCallOutcome {
         guard var current = entries[call] else { return .keepOut }
         current.inFlight = max(0, current.inFlight - 1)
         if current.state == .settled {
@@ -3074,7 +3069,7 @@ package struct PrimerServerCallAttempts: Equatable, Sendable {
     /// if the call already settled, prune the tombstone once no holders remain;
     /// otherwise move `.unproven` to `.keepOut` because the post may have
     /// reached the server.
-    package mutating func abandonAttempt(for call: PrimerMachineCallID) {
+    package mutating func abandonAttempt(for call: NuxMachineCallID) {
         guard var current = entries[call] else { return }
         current.inFlight = max(0, current.inFlight - 1)
         if current.state == .settled {
@@ -3091,10 +3086,10 @@ package struct PrimerServerCallAttempts: Equatable, Sendable {
     /// redelivering or settling offline, and allowing a walk to continue to
     /// subsequent calls) and prunes the tombstone once no holders remain.
     package mutating func finishAttempt(
-        for call: PrimerMachineCallID,
-        outcome: PrimerMachineServerCallOutcome,
+        for call: NuxMachineCallID,
+        outcome: NuxMachineServerCallOutcome,
         wasArrival: Bool
-    ) -> PrimerMachineServerCallOutcome {
+    ) -> NuxMachineServerCallOutcome {
         var current = entry(for: call)
         current.inFlight = max(0, current.inFlight - 1)
         if current.state == .settled {
@@ -3128,7 +3123,7 @@ package struct PrimerServerCallAttempts: Equatable, Sendable {
 
     /// Mark `call` settled: keep a `.settled` tombstone only while other
     /// attempts are in flight or being prepared; prune immediately otherwise.
-    package mutating func settled(_ call: PrimerMachineCallID) {
+    package mutating func settled(_ call: NuxMachineCallID) {
         guard var current = entries[call] else { return }
         if !current.hasHolders {
             entries.removeValue(forKey: call)
@@ -3141,7 +3136,7 @@ package struct PrimerServerCallAttempts: Equatable, Sendable {
 
     /// Clear `.answered` when an `Asked::Offline` follow-up reply was dropped
     /// by admission, so the next walk after the ask settles reposts `call_arrival`.
-    package mutating func reopen(_ call: PrimerMachineCallID) {
+    package mutating func reopen(_ call: NuxMachineCallID) {
         guard var current = entries[call] else { return }
         if current.state == .answered {
             current.state = .unproven
@@ -3153,7 +3148,7 @@ package struct PrimerServerCallAttempts: Equatable, Sendable {
         entries.removeAll()
     }
 
-    private mutating func storeOrPrune(_ current: Entry, for call: PrimerMachineCallID) {
+    private mutating func storeOrPrune(_ current: Entry, for call: NuxMachineCallID) {
         if !current.hasHolders, current.state == .unproven || current.state == .settled {
             entries.removeValue(forKey: call)
         } else {
@@ -3168,9 +3163,6 @@ package struct PrimerServerCallAttempts: Equatable, Sendable {
 /// write in flight finishes first, and none comes after.
 final class PrimerDiskFence: @unchecked Sendable {
     private let lock = NSLock()
-    /// The SHA-256 of the views the device's session opened, said beside
-    /// its disk so a prune can read the disk's tracks first.
-    private let views: String
     private var sessionId: String?
     private var installId: UUID?
     private var open = true
@@ -3179,8 +3171,7 @@ final class PrimerDiskFence: @unchecked Sendable {
     /// The disk holds `last`.
     private var held = false
 
-    init(views: String, sessionId: String? = nil, installId: UUID? = nil) {
-        self.views = views
+    init(sessionId: String? = nil, installId: UUID? = nil) {
         self.sessionId = sessionId
         self.installId = installId
     }
@@ -3237,7 +3228,7 @@ final class PrimerDiskFence: @unchecked Sendable {
                         try disk.remove(kept)
                     }
                 }
-                try disk.describe(kept, views: views, sessionId: sessionId, installId: installId)
+                try disk.describe(kept, sessionId: sessionId, installId: installId)
                 described = true
             }
             try disk.write(bytes, as: kept)
@@ -3256,7 +3247,7 @@ final class PrimerDiskFence: @unchecked Sendable {
         lock.unlock()
     }
 }
-extension PrimerMachineSaidKind {
+extension NuxMachineSaidKind {
     /// Maps a machine said kind to `POST /v1/sync`'s `SyncPrimerSaidKind`.
     /// Returns `nil` for `.told` (which is not sent as an individual item on `/v1/sync`).
     package var deviceSyncKind: SyncPrimerSaidKind? {
@@ -3273,7 +3264,7 @@ extension PrimerMachineSaidKind {
     }
 }
 
-extension PrimerMachineServerCallOutcome {
+extension NuxMachineServerCallOutcome {
     package init(_ reply: PrimerReply) {
         switch reply {
         case .answer(let bytes):

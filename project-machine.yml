@@ -1,38 +1,38 @@
 # The Nux machine's test support and probe targets in the Xcode project.
 # `make generate` includes this file only while the machine's tests-only
-# library is staged at .artifacts/PrimerMachine.xcframework (alongside
-# project-machine-sdk.yml, which wires PrimerMachine into NuxieSDK).
+# library is staged at .artifacts/NuxMachine.xcframework (alongside
+# project-machine-sdk.yml, which wires NuxMachine into NuxieSDK).
 #
 # The NuxiePrimerProbe scheme runs the host app against a local ingest with
 # Stillwater's StoreKit configuration (docs/primer-local-run.md). It launches
 # without the debugger attached.
 
 targets:
-  # In tests-only probe builds, force-load PrimerMachine into Nuxie.framework so
-  # NuxieExperienceRuntimeHostApp reuses the SDK's single copy of PrimerMachine
+  # In tests-only probe builds, force-load NuxMachine into Nuxie.framework so
+  # NuxieExperienceRuntimeHostApp reuses the SDK's single copy of NuxMachine
   # without duplicate Objective-C class registrations.
   NuxieSDK:
     settings:
-      PRIMER_MACHINE_FORCE_LOAD: -Wl,-force_load,$(BUILT_PRODUCTS_DIR)/libPrimerMachine.a
+      NUX_MACHINE_FORCE_LOAD: -Wl,-force_load,$(BUILT_PRODUCTS_DIR)/libNuxMachine.a
 
-  PrimerMachineTestSupport:
+  NuxMachineTestSupport:
     type: library.static
     platform: iOS
     sources:
-      - path: Sources/PrimerMachineTestSupport
-        name: PrimerMachineTestSupport
+      - path: Sources/NuxMachineTestSupport
+        name: NuxMachineTestSupport
         excludes:
           - BUILD.bazel
     dependencies:
       - target: NuxieSDK
         link: false
-      - target: PrimerMachine
+      - target: NuxMachine
         link: false
     settings:
-      "SWIFT_INCLUDE_PATHS[sdk=iphonesimulator*]": $(inherited) $(SRCROOT)/${PRIMER_MACHINE_SIM_HEADERS}
-      "SWIFT_INCLUDE_PATHS[sdk=iphoneos*]": $(inherited) $(SRCROOT)/${PRIMER_MACHINE_DEV_HEADERS}
-      PRODUCT_NAME: PrimerMachineTestSupport
-      PRODUCT_MODULE_NAME: PrimerMachineTestSupport
+      "SWIFT_INCLUDE_PATHS[sdk=iphonesimulator*]": $(inherited) $(SRCROOT)/${NUX_MACHINE_SIM_HEADERS}
+      "SWIFT_INCLUDE_PATHS[sdk=iphoneos*]": $(inherited) $(SRCROOT)/${NUX_MACHINE_DEV_HEADERS}
+      PRODUCT_NAME: NuxMachineTestSupport
+      PRODUCT_MODULE_NAME: NuxMachineTestSupport
       SWIFT_PACKAGE_NAME: Nuxie
       SWIFT_STRICT_CONCURRENCY: complete
       SWIFT_VERSION: 5.9
@@ -40,26 +40,26 @@ targets:
       CODE_SIGN_STYLE: Automatic
       CODE_SIGN_IDENTITY: ""
 
-  PrimerMachineHost:
+  NuxMachineHost:
     type: library.static
     platform: iOS
     sources:
       - path: Tests/ExperienceRuntimeHostApp/Machine
-        name: PrimerMachineHost
+        name: NuxMachineHost
         excludes:
           - BUILD.bazel
     dependencies:
       - target: NuxieSDK
         link: false
-      - target: PrimerMachine
+      - target: NuxMachine
         link: false
-      - target: PrimerMachineTestSupport
+      - target: NuxMachineTestSupport
         link: false
     settings:
-      "SWIFT_INCLUDE_PATHS[sdk=iphonesimulator*]": $(inherited) $(SRCROOT)/${PRIMER_MACHINE_SIM_HEADERS}
-      "SWIFT_INCLUDE_PATHS[sdk=iphoneos*]": $(inherited) $(SRCROOT)/${PRIMER_MACHINE_DEV_HEADERS}
-      PRODUCT_NAME: PrimerMachineHost
-      PRODUCT_MODULE_NAME: PrimerMachineHost
+      "SWIFT_INCLUDE_PATHS[sdk=iphonesimulator*]": $(inherited) $(SRCROOT)/${NUX_MACHINE_SIM_HEADERS}
+      "SWIFT_INCLUDE_PATHS[sdk=iphoneos*]": $(inherited) $(SRCROOT)/${NUX_MACHINE_DEV_HEADERS}
+      PRODUCT_NAME: NuxMachineHost
+      PRODUCT_MODULE_NAME: NuxMachineHost
       SWIFT_PACKAGE_NAME: Nuxie
       SWIFT_STRICT_CONCURRENCY: complete
       SWIFT_VERSION: 5.9
@@ -68,31 +68,31 @@ targets:
       CODE_SIGN_IDENTITY: ""
 
   # Added to the host app's own dependencies and settings in project.yml.
-  # NuxieSDK owns the single linked copy of PrimerMachine; the host links only
+  # NuxieSDK owns the single linked copy of NuxMachine; the host links only
   # its test-support targets and the compiler archive symbols they call.
   NuxieExperienceRuntimeHostApp:
     dependencies:
-      - target: PrimerMachineHost
-      - target: PrimerMachineTestSupport
-      - target: PrimerMachine
+      - target: NuxMachineHost
+      - target: NuxMachineTestSupport
+      - target: NuxMachine
         link: false
     # The machine screens read their programs from the bundle's root
     # (stillwater/main.pr, bytes/<folder>/manifest.json and the like), where
-    # the Bazel graph puts Tests/PrimerMachineTests/Fixtures
+    # the Bazel graph puts Tests/NuxMachineTests/Fixtures
     # (scripts/bazel/machine.bzl). A folder reference would put them under
     # Fixtures/, beside the host app's own Fixtures folder, so they are
     # copied in.
     postBuildScripts:
       - name: Machine fixtures
         script: |
-          ditto "${SRCROOT}/Tests/PrimerMachineTests/Fixtures" "${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}"
+          ditto "${SRCROOT}/Tests/NuxMachineTests/Fixtures" "${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}"
         basedOnDependencyAnalysis: false
     settings:
       ENABLE_USER_SCRIPT_SANDBOXING: NO
-      "SWIFT_INCLUDE_PATHS[sdk=iphonesimulator*]": $(inherited) $(SRCROOT)/${PRIMER_MACHINE_SIM_HEADERS}
-      "SWIFT_INCLUDE_PATHS[sdk=iphoneos*]": $(inherited) $(SRCROOT)/${PRIMER_MACHINE_DEV_HEADERS}
-      "OTHER_LDFLAGS[sdk=iphonesimulator*]": $(inherited) $(SRCROOT)/${PRIMER_MACHINE_SIM_LIB}
-      "OTHER_LDFLAGS[sdk=iphoneos*]": $(inherited) $(SRCROOT)/${PRIMER_MACHINE_DEV_LIB}
+      "SWIFT_INCLUDE_PATHS[sdk=iphonesimulator*]": $(inherited) $(SRCROOT)/${NUX_MACHINE_SIM_HEADERS}
+      "SWIFT_INCLUDE_PATHS[sdk=iphoneos*]": $(inherited) $(SRCROOT)/${NUX_MACHINE_DEV_HEADERS}
+      "OTHER_LDFLAGS[sdk=iphonesimulator*]": $(inherited) $(SRCROOT)/${NUX_MACHINE_SIM_LIB}
+      "OTHER_LDFLAGS[sdk=iphoneos*]": $(inherited) $(SRCROOT)/${NUX_MACHINE_DEV_LIB}
 
   # The probe launched from a UI test, which makes the StoreKit session the
   # app is answered from (docs/primer-local-run.md). Not part of any suite: it
