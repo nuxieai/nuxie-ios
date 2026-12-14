@@ -235,6 +235,8 @@ require_build_platform() {
     minimum_versions=""
     for arch in $(lipo -archs "${archive}"); do
         local parsed
+        local arch_platforms
+        local arch_minimum_versions
         parsed="$(otool -arch "${arch}" -l "${archive}" | awk -v arch="${arch}" '
             $1 == "cmd" && $2 == "LC_BUILD_VERSION" { mode = "bv"; next }
             $1 == "cmd" && $2 == "LC_VERSION_MIN_IPHONEOS" { mode = "ios"; next }
@@ -255,8 +257,18 @@ require_build_platform() {
                 next
             }
         ')"
-        platforms+="$(printf '%s\n' "${parsed}" | awk '$1 == "P" { print $2 }')"$'\n'
-        minimum_versions+="$(printf '%s\n' "${parsed}" | awk '$1 == "V" { print $2 }')"$'\n'
+        arch_platforms="$(printf '%s\n' "${parsed}" | awk '$1 == "P" { print $2 }' | sort -u)"
+        if [[ "${arch_platforms}" != "${expected_platform}" ]]; then
+            echo "${archive} (${arch}) has unexpected Mach-O platforms: ${arch_platforms:-none}" >&2
+            exit 1
+        fi
+        arch_minimum_versions="$(printf '%s\n' "${parsed}" | awk '$1 == "V" { print $2 }' | sort -u)"
+        if [[ -z "${arch_minimum_versions}" ]]; then
+            echo "${archive} (${arch}) does not declare a minimum OS version" >&2
+            exit 1
+        fi
+        platforms+="${arch_platforms}"$'\n'
+        minimum_versions+="${arch_minimum_versions}"$'\n'
     done
 
     platforms="$(printf '%s' "${platforms}" | awk 'NF' | sort -u)"
