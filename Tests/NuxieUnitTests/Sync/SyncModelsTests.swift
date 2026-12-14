@@ -101,7 +101,6 @@ final class SyncModelsTests: XCTestCase {
                         "manifest": {
                             "schema": "nuxie.nux-publication.v1",
                             "plan": {"key": "p", "sha256": "\(validHash)", "sizeBytes": 100},
-                            "views": {"key": "v", "sha256": "\(validHash)", "sizeBytes": 200},
                             "assets": []
                         }
                     },
@@ -111,7 +110,6 @@ final class SyncModelsTests: XCTestCase {
                         "manifest": {
                             "schema": "unknown.schema.v99",
                             "plan": {"key": "p", "sha256": "\(validHash)", "sizeBytes": 100},
-                            "views": {"key": "v", "sha256": "\(validHash)", "sizeBytes": 200},
                             "assets": []
                         }
                     }
@@ -152,15 +150,13 @@ final class SyncModelsTests: XCTestCase {
     func testNuxPublicationRejectsMismatchedOrInvalidSyncEntry() {
         let validHash = String(repeating: "b", count: 64)
         let badManifest = SyncPublishedManifest(
-            plan: SyncPublishedFile(key: "p", sha256: "not-a-sha", sizeBytes: 10),
-            views: SyncPublishedFile(key: "v", sha256: validHash, sizeBytes: 10)
+            plan: SyncPublishedFile(key: "p", sha256: "not-a-sha", sizeBytes: 10)
         )
         let badEntry = SyncPublishedExperience(experience: "exp_1", version: "v1", manifest: badManifest)
         XCTAssertNil(PrimerPublication(syncEntry: badEntry, defaultEnvironment: "test"))
 
         let mismatchedManifest = SyncPublishedManifest(
             plan: SyncPublishedFile(key: "p", sha256: validHash, sizeBytes: 10),
-            views: SyncPublishedFile(key: "v", sha256: validHash, sizeBytes: 10),
             experienceId: "other_exp"
         )
         let mismatched = SyncPublishedExperience(experience: "exp_1", version: "v1", manifest: mismatchedManifest)

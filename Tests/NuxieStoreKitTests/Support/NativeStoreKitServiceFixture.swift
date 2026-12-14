@@ -6,7 +6,7 @@ import StoreKit
 final class NativeStoreKitServiceFixture: @unchecked Sendable {
     static let customerId = "storekit-test-customer"
 
-    let settings: NuxieRuntimeSettings
+    let settings: NuxRuntimeSettings
     let identity: IdentityService
     let dateProvider: MockDateProvider
     let api: StoreKitRecordingSyncAPI
@@ -27,7 +27,7 @@ final class NativeStoreKitServiceFixture: @unchecked Sendable {
         configuration.purchaseHandlingMode = mode
         configuration.purchaseDelegate = delegate
 
-        let settings = NuxieRuntimeSettings(
+        let settings = NuxRuntimeSettings(
             purchaseDelegate: delegate,
             purchaseHandlingMode: mode
         )

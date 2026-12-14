@@ -1,0 +1,25 @@
+{
+  "note": "The second of two Experiences that start on `opened`: a cover that shows \"The second Experience\". Built by `nux build` from the source folder at nuxieDevCommit: plan.bin, each drawn file under sha256/, and manifest.json, which names them. The identity fields are what a server adds when it publishes the build; the tests read the manifest with them as a profile's publication, the folder as the asset base.",
+  "nuxieDevCommit": "be8b57dc5622f92390a5e5a4d4a4c6990b8fe504",
+  "source": "this suite's Fixtures/two-starts-second",
+  "command": "nux build <source> <output>, with nux built from the parent at nuxieDevCommit",
+  "identity": {
+    "experienceId": "exp_two-starts-second",
+    "experienceVersionId": "expv_two-starts-second_1",
+    "versionNumber": 1,
+    "environment": "test",
+    "appPlatformId": "app_ios",
+    "buildId": "build_two-starts-second_1"
+  },
+  "files": {
+    "manifest.json": {
+      "sha256": "67485a33a1452ba5c368175fe0e849b2e2da66771b52837830b98978f8980c90",
+      "sizeBytes": 169
+    },
+    "plan.bin": {
+      "sha256": "8c1188df820facf28a2508d3648d6fb913cd5a9446e6065d017e8f0b0aa56fc9",
+      "sizeBytes": 2624
+    }
+  },
+  "nuxieRuntimeCommit": "3190855225a846f9087d52111a666eb8009ea08a"
+}

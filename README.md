@@ -34,7 +34,7 @@ Learn more at https://nuxie.ai
 - macOS 12+ for non-rendering SDK behavior
 - Swift 5.9+ language support; iOS source builds require Xcode 27.1+ for the UIKit hinge APIs.
 
-On iOS, the SDK talks to the Nuxie runtime through the pure-Swift `NuxieRuntime` module backed by a versioned XCFramework release from [`nuxie-runtime`](https://github.com/nuxieai/nuxie-runtime). Application and SDK contributors do not build Rust from this repository.
+On iOS, the SDK talks to the Nuxie runtime through the pure-Swift `NuxRuntime` module backed by a versioned XCFramework release from [`nux`](https://github.com/nuxieai/nux). Application and SDK contributors do not build Rust from this repository.
 
 ## Installation (Swift Package Manager)
 

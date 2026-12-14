@@ -58,7 +58,7 @@ if [[ -n "${metadata}" ]]; then
     archived="${temporary}/archived"
     mkdir -p "${archived}"
     ditto -x -k "${archive}" "${archived}"
-    if ! diff -rq "${archived}/NuxieRuntime.xcframework" "${xcframework}" >/dev/null; then
+    if ! diff -rq "${archived}/NuxRuntime.xcframework" "${xcframework}" >/dev/null; then
         echo "Staged XCFramework differs from the checksummed archive" >&2
         exit 1
     fi
@@ -150,7 +150,7 @@ link_capi_c_smoke() {
     local headers="$3"
     local library="$4"
     local label="$5"
-    local output="${temporary}/libNuxieRuntimeCCSmoke-${label}.dylib"
+    local output="${temporary}/libNuxRuntimeCCSmoke-${label}.dylib"
     xcrun --sdk "${sdk}" clang \
         -dynamiclib -std=c11 -Wall -Wextra -Werror \
         -target "${target}" -I"${headers}" \
@@ -167,7 +167,7 @@ link_capi_swift_smoke() {
     local headers="$3"
     local library="$4"
     local label="$5"
-    local output="${temporary}/libNuxieRuntimeCSmoke-${label}.dylib"
+    local output="${temporary}/libNuxRuntimeCSmoke-${label}.dylib"
     local sdk_path
     sdk_path="$(xcrun --sdk "${sdk}" --show-sdk-path)"
     xcrun --sdk "${sdk}" swiftc \

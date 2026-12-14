@@ -225,15 +225,15 @@ final class NuxieSDKTests: XCTestCase {
         overrides.api = api
         try NuxieSDK.shared.setup(with: config, overrides: overrides)
 
-        #if PRIMER_MACHINE_ENABLED && canImport(PrimerMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || PRIMER_MACHINE_SIM_X86_64)
+        #if NUX_MACHINE_ENABLED && canImport(NuxMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
         XCTAssertTrue(
             NuxieSDK.shared.activeNuxExperiences is PrimerHost,
-            "NuxieCore must wire PrimerHost() by default on iOS when PrimerMachine is linked"
+            "NuxieCore must wire PrimerHost() by default on iOS when NuxMachine is linked"
         )
         #else
         XCTAssertNil(
             NuxieSDK.shared.activeNuxExperiences,
-            "Without PrimerMachine (or on macOS), default runner must remain nil"
+            "Without NuxMachine (or on macOS), default runner must remain nil"
         )
         #endif
 

@@ -572,7 +572,6 @@ package struct SyncPublishedManifest: Codable, Equatable, Sendable {
 
     package let schema: String
     package let plan: SyncPublishedFile
-    package let views: SyncPublishedFile
     package let assets: [SyncPublishedAsset]
     package let experienceId: String?
     package let experienceVersionId: String?
@@ -584,7 +583,6 @@ package struct SyncPublishedManifest: Codable, Equatable, Sendable {
     package init(
         schema: String = SyncPublishedManifest.supportedSchema,
         plan: SyncPublishedFile,
-        views: SyncPublishedFile,
         assets: [SyncPublishedAsset] = [],
         experienceId: String? = nil,
         experienceVersionId: String? = nil,
@@ -595,7 +593,6 @@ package struct SyncPublishedManifest: Codable, Equatable, Sendable {
     ) {
         self.schema = schema
         self.plan = plan
-        self.views = views
         self.assets = assets
         self.experienceId = experienceId
         self.experienceVersionId = experienceVersionId
@@ -617,7 +614,6 @@ package struct SyncPublishedManifest: Codable, Equatable, Sendable {
         }
         self.schema = schema
         self.plan = try container.decode(SyncPublishedFile.self, forKey: .plan)
-        self.views = try container.decode(SyncPublishedFile.self, forKey: .views)
         self.assets = try container.decodeIfPresent([SyncPublishedAsset].self, forKey: .assets) ?? []
         self.experienceId = try container.decodeIfPresent(String.self, forKey: .experienceId)
         self.experienceVersionId = try container.decodeIfPresent(String.self, forKey: .experienceVersionId)

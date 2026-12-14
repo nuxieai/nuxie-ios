@@ -29,7 +29,7 @@ enum NuxieBuild {
 /// Directly wires `SyncStore` (`sync.db`) → `SyncCoordinator` → `FeatureService` + `StoreKit/` + `Nux/`.
 final class NuxieCore: @unchecked Sendable {
     let configuration: NuxieSetupConfiguration
-    let runtimeSettings: NuxieRuntimeSettings
+    let runtimeSettings: NuxRuntimeSettings
 
     let dateProvider: DateProviderProtocol
     let sleepProvider: SleepProviderProtocol
@@ -65,7 +65,7 @@ final class NuxieCore: @unchecked Sendable {
     ) throws {
         self.configuration = configuration
         self.featureInfo = featureInfo
-        self.runtimeSettings = NuxieRuntimeSettings(
+        self.runtimeSettings = NuxRuntimeSettings(
             purchaseDelegate: configuration.purchaseDelegate,
             purchaseHandlingMode: configuration.purchaseHandlingMode
         )
@@ -228,7 +228,7 @@ final class NuxieCore: @unchecked Sendable {
         } else if let configuredRunner = configuration.nuxExperiences {
             runner = configuredRunner
         } else {
-            #if PRIMER_MACHINE_ENABLED && canImport(PrimerMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || PRIMER_MACHINE_SIM_X86_64)
+            #if NUX_MACHINE_ENABLED && canImport(NuxMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
             if Thread.isMainThread {
                 runner = MainActor.assumeIsolated { PrimerHost() }
             } else {

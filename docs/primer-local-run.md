@@ -19,7 +19,7 @@ the host app's other machine screens.
 
    ```sh
    make fetch-runtime-xcframework
-   make stage-machine-xcframework PRIMER_MACHINE_XCFRAMEWORK=/absolute/path/to/tests-only/PrimerMachine.xcframework
+   make stage-machine-xcframework NUX_MACHINE_XCFRAMEWORK=/absolute/path/to/tests-only/NuxMachine.xcframework
    ```
 
    The tests-only library is the parent repository's build with

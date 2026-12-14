@@ -1,6 +1,6 @@
-#if PRIMER_MACHINE_ENABLED && canImport(PrimerMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || PRIMER_MACHINE_SIM_X86_64)
+#if NUX_MACHINE_ENABLED && canImport(NuxMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
 import Foundation
-import PrimerMachine
+import NuxMachine
 
 /// The host's hand to the SDK's event queue: each track a record's session
 /// lists, with its event id ([`PrimerTrackID`]), captured through the
@@ -32,7 +32,7 @@ package final class PrimerTracks: @unchecked Sendable {
     /// first, after every capture handed before. Once those captures and
     /// every one handed before are over, `settled` hears whether each of
     /// `listed` has now been captured.
-    package func hand(_ listed: [PrimerMachineTrack], experience: String, person: UInt64,
+    package func hand(_ listed: [NuxMachineTrack], experience: String, person: UInt64,
                       settled: (@Sendable (Bool) -> Void)? = nil) {
         let made = events(listed, experience: experience, person: person)
         lock.lock()
@@ -80,12 +80,12 @@ package final class PrimerTracks: @unchecked Sendable {
 
     /// Whether each of the tracks `listed` of the Experience `experience`
     /// has been captured in this launch.
-    package func captured(_ listed: [PrimerMachineTrack], experience: String) -> Bool {
+    package func captured(_ listed: [NuxMachineTrack], experience: String) -> Bool {
         allCaptured(events(listed, experience: experience, person: 0).map(\.eventId))
     }
 
     /// Each of `listed` as the event it is, with its id.
-    private func events(_ listed: [PrimerMachineTrack], experience: String, person: UInt64) -> [PrimerTrack] {
+    private func events(_ listed: [NuxMachineTrack], experience: String, person: UInt64) -> [PrimerTrack] {
         listed.map { track in
             PrimerTrack(name: track.name, properties: track.properties, experienceId: experience,
                      eventId: PrimerTrackID.make(install: install, experience: experience, event: track.name,

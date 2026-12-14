@@ -70,7 +70,7 @@ the release pin:
 
 ```bash
 make stage-runtime-xcframework \
-  NUXIE_RUNTIME_XCFRAMEWORK=/absolute/path/to/NuxieRuntime.xcframework
+  NUXIE_RUNTIME_XCFRAMEWORK=/absolute/path/to/NuxRuntime.xcframework
 make test
 ```
 
@@ -82,7 +82,7 @@ staged. With the variable unset and nothing staged, SwiftPM uses the pinned
 release, as a customer's app does. NUXIE_RUNTIME_USE_LOCAL=0 selects the pinned
 release; distribution preparation requires that selection.
 The iOS repository contains no Rust workspace or native runtime
-build step; runtime source and XCFramework production live in `nuxie-runtime`.
+build step; runtime source and XCFramework production live in `nux`.
 
 ## Code Style Guidelines
 

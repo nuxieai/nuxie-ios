@@ -1,8 +1,8 @@
 @_spi(Testing) import Nuxie
 import SwiftUI
 import UIKit
-#if canImport(PrimerMachineHost)
-import PrimerMachineHost
+#if canImport(NuxMachineHost)
+import NuxMachineHost
 #endif
 
 @main
@@ -19,18 +19,18 @@ struct NuxieExperienceRuntimeHostApp: App {
 
 private struct ExperienceRuntimeHostView: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UIViewController {
-        #if canImport(PrimerMachineHost)
+        #if canImport(NuxMachineHost)
         if ProcessInfo.processInfo.arguments.contains("--nuxie-machine-paywall") {
             if ProcessInfo.processInfo.arguments.contains("--nuxie-machine-navigate") {
                 MachineLinksSDK.setUp()
             }
-            return UINavigationController(rootViewController: PrimerMachineHostViewController())
+            return UINavigationController(rootViewController: NuxMachineHostViewController())
         }
         if ProcessInfo.processInfo.arguments.contains("--nuxie-machine-counter") {
-            return UINavigationController(rootViewController: PrimerMachineCounterHostViewController())
+            return UINavigationController(rootViewController: NuxMachineCounterHostViewController())
         }
         if ProcessInfo.processInfo.arguments.contains("--nuxie-machine-gallery") {
-            return UINavigationController(rootViewController: PrimerMachineGalleryHostViewController())
+            return UINavigationController(rootViewController: NuxMachineGalleryHostViewController())
         }
         if ProcessInfo.processInfo.arguments.contains("--nuxie-nux-folder") {
             return UINavigationController(rootViewController: NuxiePrimerHostViewController())
@@ -47,7 +47,7 @@ private struct ExperienceRuntimeHostView: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}
 }
 
-#if canImport(PrimerMachineHost)
+#if canImport(NuxMachineHost)
 private enum MachineLinksSDK {
     @MainActor
     static func setUp() {

@@ -94,11 +94,11 @@ public final class NuxieConfiguration {
     /// Optional purchase delegate for RevenueCat, Superwall, or custom checkout.
     public var purchaseDelegate: NuxiePurchaseDelegate?
 
-    /// Enables published Nux Experience execution on iOS when `PrimerMachine` is linked (default: `true`).
+    /// Enables published Nux Experience execution on iOS when `NuxMachine` is linked (default: `true`).
     ///
     /// Set to `false` to disable experience presentation and file downloads while continuing to use
     /// feature gating, event tracking, and StoreKit billing. On macOS, Mac Catalyst, or builds
-    /// without a linked `PrimerMachine` library, no experience runner starts even when enabled.
+    /// without a linked `NuxMachine` library, no experience runner starts even when enabled.
     public var experiencesEnabled: Bool = true
 
     /// Package-internal Nux Experience runner override for SDK tests.

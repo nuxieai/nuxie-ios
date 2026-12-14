@@ -2,28 +2,29 @@
 import Foundation
 import PackageDescription
 
-let localRuntimePath = ".artifacts/NuxieRuntime.xcframework"
+let localRuntimePath = ".artifacts/NuxRuntime.xcframework"
 let packageRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
 let localRuntimeURL = packageRoot.appendingPathComponent(localRuntimePath)
-let releasedRuntimeBaseURL = "https://github.com/nuxieai/nuxie-runtime/releases/download"
-let releasedRuntimeURL = releasedRuntimeBaseURL + "/apple-runtime-v1.3.0/NuxieRuntime.xcframework.zip"
+let releasedRuntimeBaseURL = "https://github.com/nuxieai/nux/releases/download"
+let releasedRuntimeURL = releasedRuntimeBaseURL + "/apple-runtime-v1.3.0/NuxRuntime.xcframework.zip"
 let releasedRuntimeChecksum = "d14f18564cb7cbe898588e301e4dd14e1fa518e50f9990f1c7ce38cd37b60780"
-let unstagedRuntimeMessage = "No NuxieRuntime xcframework is staged at .artifacts/NuxieRuntime.xcframework. Stage one with `make stage-runtime-xcframework NUXIE_RUNTIME_XCFRAMEWORK=<path to a built NuxieRuntime.xcframework>`. NUXIE_RUNTIME_USE_LOCAL=0 selects the pinned release runtime instead."
+let unstagedRuntimeMessage = "No NuxRuntime xcframework is staged at .artifacts/NuxRuntime.xcframework. Stage one with `make stage-runtime-xcframework NUXIE_RUNTIME_XCFRAMEWORK=<path to a built NuxRuntime.xcframework>`. NUXIE_RUNTIME_USE_LOCAL=0 selects the pinned release runtime instead."
 
-func makeNuxieRuntimeBinaryTarget() -> Target {
+func makeNuxRuntimeBinaryTarget() -> Target {
     // Unset: a staged runtime wins when one exists (development); otherwise the
     // pinned release (SwiftPM customers never stage one). 1 requires the stage;
     // 0 always selects the pinned release.
-    let localRuntimeSelection = ProcessInfo.processInfo.environment["NUXIE_RUNTIME_USE_LOCAL"]
+    let localRuntimeSelection = ProcessInfo.processInfo.environment["NUX_RUNTIME_USE_LOCAL"]
+        ?? ProcessInfo.processInfo.environment["NUXIE_RUNTIME_USE_LOCAL"]
     let runtimeIsStaged = FileManager.default.fileExists(atPath: localRuntimeURL.path)
     switch localRuntimeSelection {
     case "1":
         guard runtimeIsStaged else {
             fatalError(unstagedRuntimeMessage)
         }
-        return .binaryTarget(name: "NuxieRuntimeBinary", path: localRuntimePath)
+        return .binaryTarget(name: "NuxRuntimeBinary", path: localRuntimePath)
     case nil where runtimeIsStaged:
-        return .binaryTarget(name: "NuxieRuntimeBinary", path: localRuntimePath)
+        return .binaryTarget(name: "NuxRuntimeBinary", path: localRuntimePath)
     case nil, "0":
         break
     default:
@@ -31,49 +32,49 @@ func makeNuxieRuntimeBinaryTarget() -> Target {
     }
 
     return .binaryTarget(
-        name: "NuxieRuntimeBinary",
+        name: "NuxRuntimeBinary",
         url: releasedRuntimeURL,
         checksum: releasedRuntimeChecksum
     )
 }
 
-let nuxieRuntimeBinaryTarget = makeNuxieRuntimeBinaryTarget()
+let nuxRuntimeBinaryTarget = makeNuxRuntimeBinaryTarget()
 
-// The Nux machine's module runs an Experience from the plan and views a
-// server compiled. It is linked into Nuxie on iOS whenever a machine library
-// is available: a locally staged product or tests-only library at
-// .artifacts/PrimerMachine.xcframework, or a pinned release once published
+// The Nux machine's module runs an Experience from the plan a server
+// compiled. It is linked into Nuxie on iOS whenever a machine library is
+// available: a locally staged product or tests-only library at
+// .artifacts/NuxMachine.xcframework, or a pinned release once published
 // (UNIV-7665). Keeping the release pin directly in Package.swift (mirrored
 // in Runtime/machine-artifact.json) ensures SwiftPM invalidates its manifest
-// cache on every release pin update, matching NuxieRuntime above.
-// PrimerMachine depends only on NuxieRuntime and PrimerMachineBinary; Nuxie
-// depends on PrimerMachine on iOS and owns the SDK host integration (PrimerHost).
-let localMachinePath = ".artifacts/PrimerMachine.xcframework"
+// cache on every release pin update, matching NuxRuntime above.
+// NuxMachine depends only on NuxRuntime and NuxMachineBinary; Nuxie
+// depends on NuxMachine on iOS and owns the SDK host integration (PrimerHost).
+let localMachinePath = ".artifacts/NuxMachine.xcframework"
 let localMachineURL = packageRoot.appendingPathComponent(localMachinePath)
 let releasedMachineURL: String? = nil
 let releasedMachineChecksum: String? = nil
 let releasedMachineTargets: [String] = []
-let unstagedMachineMessage = "No PrimerMachine xcframework is staged at .artifacts/PrimerMachine.xcframework. Stage one with `make stage-machine-xcframework PRIMER_MACHINE_XCFRAMEWORK=<path to a built PrimerMachine.xcframework>`. PRIMER_MACHINE_USE_LOCAL=0 selects the pinned release machine instead."
+let unstagedMachineMessage = "No NuxMachine xcframework is staged at .artifacts/NuxMachine.xcframework. Stage one with `make stage-machine-xcframework NUX_MACHINE_XCFRAMEWORK=<path to a built NuxMachine.xcframework>`. NUX_MACHINE_USE_LOCAL=0 selects the pinned release machine instead."
 
-func makePrimerMachineBinaryTarget() -> Target? {
+func makeNuxMachineBinaryTarget() -> Target? {
     // Unset: a staged machine library wins when one exists (development);
     // otherwise the pinned release constants above (remain nil until a public
-    // PrimerMachine.xcframework.zip release is published and pinned in UNIV-7665).
+    // NuxMachine.xcframework.zip release is published and pinned in UNIV-7665).
     // 1 requires the stage; 0 selects the pinned release (or nil while unpinned).
-    let localMachineSelection = ProcessInfo.processInfo.environment["PRIMER_MACHINE_USE_LOCAL"]
+    let localMachineSelection = ProcessInfo.processInfo.environment["NUX_MACHINE_USE_LOCAL"]
     let machineIsStaged = FileManager.default.fileExists(atPath: localMachineURL.path)
     switch localMachineSelection {
     case "1":
         guard machineIsStaged else {
             fatalError(unstagedMachineMessage)
         }
-        return .binaryTarget(name: "PrimerMachineBinary", path: localMachinePath)
+        return .binaryTarget(name: "NuxMachineBinary", path: localMachinePath)
     case nil where machineIsStaged:
-        return .binaryTarget(name: "PrimerMachineBinary", path: localMachinePath)
+        return .binaryTarget(name: "NuxMachineBinary", path: localMachinePath)
     case nil, "0":
         break
     default:
-        fatalError("PRIMER_MACHINE_USE_LOCAL must be unset, 1 or 0")
+        fatalError("NUX_MACHINE_USE_LOCAL must be unset, 1 or 0")
     }
 
     guard let url = releasedMachineURL, !url.isEmpty,
@@ -81,7 +82,7 @@ func makePrimerMachineBinaryTarget() -> Target? {
         return nil
     }
     return .binaryTarget(
-        name: "PrimerMachineBinary",
+        name: "NuxMachineBinary",
         url: url,
         checksum: checksum
     )
@@ -110,9 +111,9 @@ func machineRemoteSimSupportsX86_64() -> Bool {
     releasedMachineTargets.contains("x86_64-apple-ios")
 }
 
-let nuxMachineBinaryTarget = makePrimerMachineBinaryTarget()
+let nuxMachineBinaryTarget = makeNuxMachineBinaryTarget()
 let machineAvailable = nuxMachineBinaryTarget != nil
-let machineUsesLocal = (ProcessInfo.processInfo.environment["PRIMER_MACHINE_USE_LOCAL"] != "0")
+let machineUsesLocal = (ProcessInfo.processInfo.environment["NUX_MACHINE_USE_LOCAL"] != "0")
     && FileManager.default.fileExists(atPath: localMachineURL.path)
 let machineSimSupportsX86_64: Bool = {
     guard machineAvailable else { return false }
@@ -123,17 +124,17 @@ let machineSimSupportsX86_64: Bool = {
     return machineRemoteSimSupportsX86_64()
 }()
 let machineSwiftDefines: [SwiftSetting] = (machineAvailable ? [
-    .define("PRIMER_MACHINE_ENABLED", .when(platforms: [.iOS])),
+    .define("NUX_MACHINE_ENABLED", .when(platforms: [.iOS])),
 ] : []) + (machineSimSupportsX86_64 ? [
-    .define("PRIMER_MACHINE_SIM_X86_64", .when(platforms: [.iOS])),
+    .define("NUX_MACHINE_SIM_X86_64", .when(platforms: [.iOS])),
 ] : [])
 // The library says what it is by its headers: only the tests-only library
 // carries the compiler's header.
 let machineTestsOnly = machineUsesLocal && [
-    "ios-arm64-simulator/Headers/primer_machine_compile.h",
-    "ios-arm64_x86_64-simulator/Headers/primer_machine_compile.h",
-    "ios-x86_64-simulator/Headers/primer_machine_compile.h",
-    "ios-arm64/Headers/primer_machine_compile.h",
+    "ios-arm64-simulator/Headers/nux_machine_compile.h",
+    "ios-arm64_x86_64-simulator/Headers/nux_machine_compile.h",
+    "ios-x86_64-simulator/Headers/nux_machine_compile.h",
+    "ios-arm64/Headers/nux_machine_compile.h",
 ].contains { relative in
     FileManager.default.fileExists(atPath: localMachineURL.appendingPathComponent(relative).path)
 }
@@ -141,12 +142,12 @@ let machineTargets: [Target] = nuxMachineBinaryTarget.map { binaryTarget in
     [
         binaryTarget,
         .target(
-            name: "PrimerMachine",
+            name: "NuxMachine",
             dependencies: [
-                "NuxieRuntime",
-                .target(name: "PrimerMachineBinary", condition: .when(platforms: [.iOS])),
+                "NuxRuntime",
+                .target(name: "NuxMachineBinary", condition: .when(platforms: [.iOS])),
             ],
-            path: "Sources/PrimerMachine",
+            path: "Sources/NuxMachine",
             exclude: ["BUILD.bazel"],
             swiftSettings: [
                 .enableExperimentalFeature("StrictConcurrency")
@@ -154,13 +155,13 @@ let machineTargets: [Target] = nuxMachineBinaryTarget.map { binaryTarget in
         ),
     ] + (machineTestsOnly ? [
         .target(
-            name: "PrimerMachineTestSupport",
+            name: "NuxMachineTestSupport",
             dependencies: [
                 "Nuxie",
-                "PrimerMachine",
-                .target(name: "PrimerMachineBinary", condition: .when(platforms: [.iOS])),
+                "NuxMachine",
+                .target(name: "NuxMachineBinary", condition: .when(platforms: [.iOS])),
             ],
-            path: "Sources/PrimerMachineTestSupport",
+            path: "Sources/NuxMachineTestSupport",
             exclude: ["BUILD.bazel"],
             swiftSettings: [
                 .enableExperimentalFeature("StrictConcurrency")
@@ -188,14 +189,14 @@ let package = Package(
     ],
     targets: [
         .target(
-            name: "NuxieRuntime",
+            name: "NuxRuntime",
             dependencies: [
                 .target(
-                    name: "NuxieRuntimeBinary",
+                    name: "NuxRuntimeBinary",
                     condition: .when(platforms: [.iOS, .macOS])
                 )
             ],
-            path: "Sources/NuxieRuntime",
+            path: "Sources/NuxRuntime",
             swiftSettings: [
                 .enableExperimentalFeature("StrictConcurrency")
             ]
@@ -203,9 +204,9 @@ let package = Package(
         .target(
             name: "Nuxie",
             dependencies: [
-                "NuxieRuntime",
+                "NuxRuntime",
             ] + (machineAvailable ? [
-                .target(name: "PrimerMachine", condition: .when(platforms: [.iOS])),
+                .target(name: "NuxMachine", condition: .when(platforms: [.iOS])),
             ] : []),
             path: "Sources/Nuxie",
             resources: [
@@ -230,16 +231,16 @@ let package = Package(
             name: "NuxieTestSupport",
             dependencies: [
                 "Nuxie",
-                "NuxieRuntime",
+                "NuxRuntime",
                 "Quick",
                 "Nimble",
             ],
             path: "Tests/NuxieTestSupport"
         ),
         .testTarget(
-            name: "NuxieRuntimeExecutorTests",
-            dependencies: ["NuxieRuntime"],
-            path: "Tests/NuxieRuntimeExecutorTests"
+            name: "NuxRuntimeExecutorTests",
+            dependencies: ["NuxRuntime"],
+            path: "Tests/NuxRuntimeExecutorTests"
         ),
         .testTarget(
             name: "NuxieUnitTests",
@@ -248,9 +249,9 @@ let package = Package(
                 "NuxieTestSupport",
                 "Quick",
                 "Nimble",
-                "NuxieRuntime",
+                "NuxRuntime",
             ] + (machineAvailable ? [
-                .target(name: "PrimerMachine", condition: .when(platforms: [.iOS])),
+                .target(name: "NuxMachine", condition: .when(platforms: [.iOS])),
             ] : []),
             path: "Tests/NuxieUnitTests",
             resources: [
@@ -262,13 +263,13 @@ let package = Package(
             name: "NuxieIntegrationTests",
             dependencies: [
                 "Nuxie",
-                "NuxieRuntime",
+                "NuxRuntime",
                 "NuxieTestSupport",
                 "Quick",
                 "Nimble",
             ],
             path: "Tests/NuxieIntegrationTests"
         ),
-        nuxieRuntimeBinaryTarget,
+        nuxRuntimeBinaryTarget,
     ] + machineTargets
 )

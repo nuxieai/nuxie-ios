@@ -1,7 +1,7 @@
-#if PRIMER_MACHINE_ENABLED && canImport(PrimerMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || PRIMER_MACHINE_SIM_X86_64)
+#if NUX_MACHINE_ENABLED && canImport(NuxMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
 import CryptoKit
 import Foundation
-import PrimerMachine
+import NuxMachine
 
 /// The bytes of the pictures, fonts, shaders and videos one publication's views draw:
 /// each path the views name is the publication's asset of that path, whose
@@ -12,7 +12,7 @@ import PrimerMachine
 /// video falls back to its poster. `asking` hears true as a file is asked for
 /// and false once that ask is over and its bytes are read, so the record
 /// whose page asked owns the fetch until then.
-package struct PrimerByteSource: PrimerMachineByteSource {
+package struct PrimerByteSource: NuxMachineByteSource {
     package static let supportedVideoContentTypes: Set<String> = [
         "video/mp4",
         "video/quicktime",
@@ -35,12 +35,12 @@ package struct PrimerByteSource: PrimerMachineByteSource {
 
     package func bytes(for path: String) async throws -> Data {
         guard let asset = publication.assets.first(where: { $0.path == path }) else {
-            throw PrimerMachineByteSourceFault.noFile(path)
+            throw NuxMachineByteSourceFault.noFile(path)
         }
         if asset.kind == "video" {
             let normalizedType = asset.contentType.lowercased()
             guard Self.supportedVideoContentTypes.contains(normalizedType) else {
-                throw PrimerMachineByteSourceFault.unsupportedMediaType(path: path, contentType: asset.contentType)
+                throw NuxMachineByteSourceFault.unsupportedMediaType(path: path, contentType: asset.contentType)
             }
         }
         await asking(true)
@@ -58,17 +58,17 @@ package struct PrimerByteSource: PrimerMachineByteSource {
 
     package func shaderBytes(for path: String) async throws -> Data {
         guard let asset = publication.assets.first(where: { $0.path == path }) else {
-            throw PrimerMachineByteSourceFault.noFile(path)
+            throw NuxMachineByteSourceFault.noFile(path)
         }
         guard asset.kind == "shader" else {
-            throw PrimerMachineByteSourceFault.unexpectedAssetKind(
+            throw NuxMachineByteSourceFault.unexpectedAssetKind(
                 path: path,
                 expected: "shader",
                 actual: asset.kind
             )
         }
         guard asset.contentType.lowercased() == Self.supportedShaderContentType else {
-            throw PrimerMachineByteSourceFault.unsupportedMediaType(path: path, contentType: asset.contentType)
+            throw NuxMachineByteSourceFault.unsupportedMediaType(path: path, contentType: asset.contentType)
         }
         await asking(true)
         do {
@@ -84,7 +84,7 @@ package struct PrimerByteSource: PrimerMachineByteSource {
                 (bytes, digest) = try BoundedFileIO.read(at: file, maximumBytes: asset.sizeBytes)
             } catch is BoundedFileIOError {
                 await files.invalidateIfCorrupt(sha256: asset.sha256, maximumBytes: inspectLimit)
-                throw PrimerMachineByteSourceFault.integrityMismatch(path: path)
+                throw NuxMachineByteSourceFault.integrityMismatch(path: path)
             }
             // Defense-in-depth re-verification against on-disk tampering of `<dir>/sha256/<hex>`.
             let verifiedDigest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
@@ -93,7 +93,7 @@ package struct PrimerByteSource: PrimerMachineByteSource {
                   digest.sha256 == asset.sha256,
                   verifiedDigest == asset.sha256 else {
                 await files.invalidateIfCorrupt(sha256: asset.sha256, maximumBytes: inspectLimit)
-                throw PrimerMachineByteSourceFault.integrityMismatch(path: path)
+                throw NuxMachineByteSourceFault.integrityMismatch(path: path)
             }
             await asking(false)
             return bytes

@@ -1,6 +1,6 @@
 import Foundation
 @_spi(Testing) import Nuxie
-import PrimerMachine
+import NuxMachine
 import os
 import StoreKit
 import UIKit

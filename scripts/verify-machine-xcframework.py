@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Check a PrimerMachine.xcframework before it is staged.
+"""Check a NuxMachine.xcframework before it is staged.
 
 The Nux machine's library comes in two purposes. The product library opens
-the plan and views a server compiled and carries no compiler. The tests-only
-library also carries the .pr compiler and a fixed stand-in world, with its
-header primer_machine_compile.h. Its builder writes PrimerMachine.metadata.json
-beside the bundle; this check requires that file to name one of the two, the
+the plan a server compiled and carries no compiler. The tests-only library
+also carries the .pr compiler and a fixed stand-in world, with its header
+nux_machine_compile.h. Its builder writes NuxMachine.metadata.json beside
+the bundle; this check requires that file to name one of the two, the
 bundle's headers to match it, and the bundle to hold one static library and
-the PrimerMachineC module for the device and the simulator.
+the NuxMachineC module for the device and the simulator.
 """
 
 import json
@@ -17,38 +17,38 @@ from pathlib import Path
 
 SLICES = {("ios", ""): "device", ("ios", "simulator"): "simulator"}
 PURPOSES = ("product", "tests-only")
-COMPILER_HEADER = "primer_machine_compile.h"
+COMPILER_HEADER = "nux_machine_compile.h"
 REQUIRED_MACHINE_SYMBOLS = (
-    "primer_machine_report_said",
-    "primer_machine_held_copy",
-    "primer_machine_taken_number",
-    "primer_machine_call_arrival_json",
-    "primer_machine_start_entry_client_reads",
-    "primer_machine_move_scrub",
-    "primer_machine_move_release",
-    "PRIMER_MACHINE_HOST_FAULT_ENGINE_DEADLINE",
+    "nux_machine_report_said",
+    "nux_machine_held_copy",
+    "nux_machine_taken_number",
+    "nux_machine_call_arrival_json",
+    "nux_machine_start_entry_client_reads",
+    "nux_machine_move_scrub",
+    "nux_machine_move_release",
+    "NUX_MACHINE_HOST_FAULT_ENGINE_DEADLINE",
 )
 
 
 def fail(message: str) -> None:
-    print(f"PrimerMachine.xcframework: {message}", file=sys.stderr)
+    print(f"NuxMachine.xcframework: {message}", file=sys.stderr)
     raise SystemExit(1)
 
 
 def main() -> None:
     if len(sys.argv) != 3:
-        fail("usage: verify-machine-xcframework.py <PrimerMachine.xcframework> <PrimerMachine.metadata.json>")
+        fail("usage: verify-machine-xcframework.py <NuxMachine.xcframework> <NuxMachine.metadata.json>")
     bundle, metadata_path = Path(sys.argv[1]), Path(sys.argv[2])
-    if bundle.name != "PrimerMachine.xcframework" or not bundle.is_dir():
-        fail(f"{bundle} is not a PrimerMachine.xcframework directory")
+    if bundle.name != "NuxMachine.xcframework" or not bundle.is_dir():
+        fail(f"{bundle} is not a NuxMachine.xcframework directory")
     if not metadata_path.is_file():
         fail(f"its metadata file is missing: {metadata_path}")
     metadata = json.loads(metadata_path.read_text())
     purpose = metadata.get("purpose")
     if purpose not in PURPOSES:
         fail(f"its metadata says purpose {purpose!r}, not one of {PURPOSES}")
-    if metadata.get("module") != "PrimerMachineC":
-        fail(f"its metadata names module {metadata.get('module')!r}, not 'PrimerMachineC'")
+    if metadata.get("module") != "NuxMachineC":
+        fail(f"its metadata names module {metadata.get('module')!r}, not 'NuxMachineC'")
 
     libraries = plistlib.loads((bundle / "Info.plist").read_bytes()).get("AvailableLibraries", [])
     found = {}
@@ -62,27 +62,26 @@ def main() -> None:
         if not (root / library["LibraryPath"]).is_file():
             fail(f"{library['LibraryIdentifier']} has no library {library['LibraryPath']}")
         headers = root / library.get("HeadersPath", "")
-        header_file = headers / "primer_machine.h"
+        header_file = headers / "nux_machine.h"
         if not header_file.is_file():
-            fail(f"{library['LibraryIdentifier']} has no primer_machine.h")
+            fail(f"{library['LibraryIdentifier']} has no nux_machine.h")
         header_text = header_file.read_text()
         missing = [sym for sym in REQUIRED_MACHINE_SYMBOLS if sym not in header_text]
         if missing:
             fail(
-                f"{library['LibraryIdentifier']} primer_machine.h is missing required Plan v29 symbols "
-                f"{missing} (build PrimerMachine.xcframework from nuxie-dev e6a15e4e213 or newer)"
+                f"{library['LibraryIdentifier']} nux_machine.h is missing required symbols {missing}"
             )
         modulemap = headers / "module.modulemap"
-        if not modulemap.is_file() or "module PrimerMachineC" not in modulemap.read_text():
-            fail(f"{library['LibraryIdentifier']} has no module map declaring PrimerMachineC")
+        if not modulemap.is_file() or "module NuxMachineC" not in modulemap.read_text():
+            fail(f"{library['LibraryIdentifier']} has no module map declaring NuxMachineC")
         carries_compiler = (headers / COMPILER_HEADER).is_file()
         if carries_compiler != (purpose == "tests-only"):
             said = "carries" if carries_compiler else "lacks"
             fail(f"{library['LibraryIdentifier']} {said} {COMPILER_HEADER}, but its metadata says {purpose!r}")
         found[key] = library["LibraryIdentifier"]
     if set(found) != set(SLICES):
-        fail("it needs exactly an iOS device slice and an iOS simulator slice")
-    print(f"PrimerMachine.xcframework: {purpose}, device and simulator slices, PrimerMachineC module")
+        fail("it needs an iOS device slice and an iOS simulator slice")
+    print(f"NuxMachine.xcframework: {purpose}, device and simulator slices, NuxMachineC module")
 
 
 if __name__ == "__main__":

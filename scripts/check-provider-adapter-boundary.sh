@@ -5,7 +5,7 @@ repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 fixture_root="$(mktemp -d "${TMPDIR:-/tmp}/nuxie-provider-adapters.XXXXXX")"
 cp "$repo_root/Package.resolved" "$fixture_root/Package.resolved"
 run_with_runtime_selection() {
-  "$@"
+  NUX_MACHINE_USE_LOCAL=0 "$@"
 }
 cleanup() {
   cp "$fixture_root/Package.resolved" "$repo_root/Package.resolved"

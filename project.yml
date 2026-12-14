@@ -24,14 +24,14 @@ packages:
     from: 13.0.0
     
 targets:
-  NuxieRuntime:
+  NuxRuntime:
     type: library.static
     platform: iOS
     sources:
-      - path: Sources/NuxieRuntime
-        name: NuxieRuntime
+      - path: Sources/NuxRuntime
+        name: NuxRuntime
     dependencies:
-      - framework: .artifacts/NuxieRuntime.xcframework
+      - framework: .artifacts/NuxRuntime.xcframework
         embed: false
         link: true
       - sdk: Foundation.framework
@@ -46,8 +46,8 @@ targets:
       - sdk: Security.framework
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: com.nuxie.runtime
-      PRODUCT_NAME: NuxieRuntime
-      PRODUCT_MODULE_NAME: NuxieRuntime
+      PRODUCT_NAME: NuxRuntime
+      PRODUCT_MODULE_NAME: NuxRuntime
       SWIFT_PACKAGE_NAME: Nuxie
       SWIFT_STRICT_CONCURRENCY: complete
       SWIFT_VERSION: 5.9
@@ -55,14 +55,14 @@ targets:
       CODE_SIGN_STYLE: Automatic
       CODE_SIGN_IDENTITY: ""
 
-  NuxieRuntimeMac:
+  NuxRuntimeMac:
     type: library.static
     platform: macOS
     sources:
-      - path: Sources/NuxieRuntime
-        name: NuxieRuntime
+      - path: Sources/NuxRuntime
+        name: NuxRuntime
     dependencies:
-      - framework: .artifacts/NuxieRuntime.xcframework
+      - framework: .artifacts/NuxRuntime.xcframework
         embed: false
         link: true
       - sdk: Foundation.framework
@@ -78,8 +78,8 @@ targets:
       - sdk: Security.framework
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: com.nuxie.runtime.macos
-      PRODUCT_NAME: NuxieRuntime
-      PRODUCT_MODULE_NAME: NuxieRuntime
+      PRODUCT_NAME: NuxRuntime
+      PRODUCT_MODULE_NAME: NuxRuntime
       SWIFT_PACKAGE_NAME: Nuxie
       SWIFT_STRICT_CONCURRENCY: complete
       SWIFT_VERSION: 5.9
@@ -100,13 +100,13 @@ targets:
       - path: Sources/Nuxie/Resources/LICENSE-unicode.txt
         buildPhase: resources
     dependencies:
-      - target: NuxieRuntime
+      - target: NuxRuntime
         link: true
       # Xcode does not propagate a static target's binary dependencies to the
       # final framework link. This is a linker input only; SDK source may not
-      # import the low-level NuxieRuntimeC module (enforced by the runtime-module
+      # import the low-level NuxRuntimeC module (enforced by the runtime-module
       # boundary check).
-      - framework: .artifacts/NuxieRuntime.xcframework
+      - framework: .artifacts/NuxRuntime.xcframework
         embed: false
         link: true
       - sdk: Foundation.framework
@@ -149,11 +149,11 @@ targets:
       - path: Sources/Nuxie/Resources/LICENSE-unicode.txt
         buildPhase: resources
     dependencies:
-      - target: NuxieRuntimeMac
+      - target: NuxRuntimeMac
         link: true
       # Static target binary dependencies are not propagated to the final
       # framework link, so the released runtime remains an explicit input.
-      - framework: .artifacts/NuxieRuntime.xcframework
+      - framework: .artifacts/NuxRuntime.xcframework
         embed: false
         link: true
       - sdk: Foundation.framework
@@ -185,7 +185,7 @@ targets:
         name: NuxieTestSupport
     dependencies:
       - target: NuxieSDK
-      - target: NuxieRuntime
+      - target: NuxRuntime
         link: false
       - package: Quick
       - package: Nimble
@@ -209,7 +209,7 @@ targets:
         name: NuxieTestSupport
     dependencies:
       - target: NuxieSDKMac
-      - target: NuxieRuntimeMac
+      - target: NuxRuntimeMac
         link: false
       - package: Quick
       - package: Nimble
@@ -224,13 +224,13 @@ targets:
       CODE_SIGN_STYLE: Automatic
       CODE_SIGN_IDENTITY: ""
       
-  NuxieRuntimeExecutorTests:
+  NuxRuntimeExecutorTests:
     type: bundle.unit-test
     platform: iOS
     sources:
-      - path: Tests/NuxieRuntimeExecutorTests
+      - path: Tests/NuxRuntimeExecutorTests
     dependencies:
-      - target: NuxieRuntime
+      - target: NuxRuntime
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: com.nuxie.runtime.executor.tests
       SWIFT_PACKAGE_NAME: Nuxie
@@ -241,16 +241,16 @@ targets:
       SUPPORTS_MACCATALYST: NO
     scheme:
       testTargets:
-        - NuxieRuntimeExecutorTests
+        - NuxRuntimeExecutorTests
       gatherCoverageData: true
 
-  NuxieRuntimeExecutorMacTests:
+  NuxRuntimeExecutorMacTests:
     type: bundle.unit-test
     platform: macOS
     sources:
-      - path: Tests/NuxieRuntimeExecutorTests
+      - path: Tests/NuxRuntimeExecutorTests
     dependencies:
-      - target: NuxieRuntimeMac
+      - target: NuxRuntimeMac
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: com.nuxie.runtime.executor.macos.tests
       SWIFT_PACKAGE_NAME: Nuxie
@@ -260,7 +260,7 @@ targets:
       CODE_SIGN_IDENTITY: ""
     scheme:
       testTargets:
-        - NuxieRuntimeExecutorMacTests
+        - NuxRuntimeExecutorMacTests
       gatherCoverageData: true
 
   NuxieSDKUnitTests:
@@ -277,7 +277,7 @@ targets:
         type: folder
     dependencies:
       - target: NuxieSDK
-      - target: NuxieRuntime
+      - target: NuxRuntime
         link: false
       - target: NuxieTestSupportiOS
       - package: Quick
@@ -291,7 +291,7 @@ targets:
       PRODUCT_BUNDLE_IDENTIFIER: com.nuxie.sdk.unittests
       SWIFT_PACKAGE_NAME: Nuxie
       TEST_HOST: ""
-      SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) SWIFT_PACKAGE NUXIE_PROVIDER_ADAPTER_TESTS $(PRIMER_MACHINE_CONDITIONS)
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) SWIFT_PACKAGE NUXIE_PROVIDER_ADAPTER_TESTS $(NUX_MACHINE_CONDITIONS)
       GENERATE_INFOPLIST_FILE: YES
       SUPPORTS_MACCATALYST: NO
       CODE_SIGN_STYLE: Automatic
@@ -309,7 +309,7 @@ targets:
         name: NuxieUnitTests
     dependencies:
       - target: NuxieSDKMac
-      - target: NuxieRuntimeMac
+      - target: NuxRuntimeMac
         link: false
       - target: NuxieTestSupportMac
       - package: Quick
@@ -335,7 +335,7 @@ targets:
         name: NuxieIntegrationTests
     dependencies:
       - target: NuxieSDK
-      - target: NuxieRuntime
+      - target: NuxRuntime
         link: false
       - target: NuxieTestSupportiOS
       - package: Quick
@@ -389,7 +389,7 @@ targets:
     dependencies:
       - target: NuxieStoreKitTestHost
       - target: NuxieSDK
-      - target: NuxieRuntime
+      - target: NuxRuntime
         link: false
       - target: NuxieTestSupportiOS
       - sdk: StoreKitTest.framework

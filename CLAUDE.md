@@ -45,7 +45,7 @@ Sources/Nuxie/
 ├── Network/                # NuxieApi + request/response models
 └── Util/                   # NuxieLogger (os_log), DateProvider, UUID.v7
 
-Sources/NuxieRuntime/       # Swift Apple runtime adapter over NuxieRuntimeC
+Sources/NuxRuntime/       # Swift Apple runtime adapter over NuxRuntimeC
 
 Tests/
 ├── NuxieUnitTests/         # Quick/Nimble AsyncSpec + XCTest
@@ -75,8 +75,8 @@ Runtime/artifact.json       # immutable XCFramework release URL + checksum
 
 ### Apple runtime artifact
 
-iOS builds the SDK against the pure-Swift `NuxieRuntime` target. Its native
-ownership file is the sole importer of the low-level `NuxieRuntimeC` module.
+iOS builds the SDK against the pure-Swift `NuxRuntime` target. Its native
+ownership file is the sole importer of the low-level `NuxRuntimeC` module.
 Download and verify the
 immutable runtime release pinned in `Runtime/artifact.json` with:
 
@@ -88,15 +88,15 @@ To test an unpublished runtime build without changing the release pin, use:
 
 ```sh
 make stage-runtime-xcframework \
-  NUXIE_RUNTIME_XCFRAMEWORK=/absolute/path/to/NuxieRuntime.xcframework
+  NUXIE_RUNTIME_XCFRAMEWORK=/absolute/path/to/NuxRuntime.xcframework
 ```
 
 `make check-staged-runtime-xcframework` repeats validation without copying.
 After assembling the SDK, `make verify-customer-framework` requires the runtime
 ABI symbols and exact privacy manifest and rejects packaged or linked upstream Rive SDK
-artifacts. `nuxie-runtime` owns the Apple ABI and XCFramework production;
+artifacts. `nux` owns the Apple ABI and XCFramework production;
 `nuxie-ios` owns only the Swift adapter and consumer-side qualification. Direct
-FFI imports belong only inside `Sources/NuxieRuntime`.
+FFI imports belong only inside `Sources/NuxRuntime`.
 
 **Never run `swift build`** — the SDK is iOS-first and plain `swift build`
 compiles for macOS.

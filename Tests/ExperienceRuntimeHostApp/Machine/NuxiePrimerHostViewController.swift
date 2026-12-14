@@ -1,7 +1,7 @@
 import Foundation
 @_spi(Testing) import Nuxie
-import PrimerMachine
-import PrimerMachineTestSupport
+import NuxMachine
+import NuxMachineTestSupport
 import UIKit
 
 // FOR TESTS ONLY. This module exists only while the Nux machine's tests-only

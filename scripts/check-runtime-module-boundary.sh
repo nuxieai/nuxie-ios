@@ -19,14 +19,14 @@ find_swift_importers() {
     } | LC_ALL=C sort -u
 }
 
-sdk_ffi_imports="$(find_swift_importers 'NuxieRuntimeC|NuxieRuntimeFFI|NuxieProductFFI|PrimerMachineC' Sources/Nuxie)"
+sdk_ffi_imports="$(find_swift_importers 'NuxRuntimeC|NuxieRuntimeC|NuxieRuntimeFFI|NuxieProductFFI|NuxMachineC|PrimerMachineC' Sources/Nuxie)"
 if [[ -n "${sdk_ffi_imports}" ]]; then
-    echo "The Nuxie SDK imports a native C/FFI module directly; import NuxieRuntime or PrimerMachine instead." >&2
+    echo "The Nuxie SDK imports a native C/FFI module directly; import NuxRuntime or NuxMachine instead." >&2
     printf '%s\n' "${sdk_ffi_imports}" >&2
     exit 1
 fi
 
-if rg -n '(?:^|;)[[:space:]]*(?:(?:(?:private|fileprivate|internal|package|public)|@[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?)[[:space:]]+)*@_exported[[:space:]]+(?:(?:(?:private|fileprivate|internal|package|public)|@[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?)[[:space:]]+)*import[[:space:]]+(?:NuxieRuntimeC|NuxieRuntimeFFI|NuxieProductFFI|PrimerMachineC)(?:\.|[[:space:];]|$)' Sources; then
+if rg -n '(?:^|;)[[:space:]]*(?:(?:(?:private|fileprivate|internal|package|public)|@[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?)[[:space:]]+)*@_exported[[:space:]]+(?:(?:(?:private|fileprivate|internal|package|public)|@[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?)[[:space:]]+)*import[[:space:]]+(?:NuxRuntimeC|NuxieRuntimeC|NuxieRuntimeFFI|NuxieProductFFI|NuxMachineC|PrimerMachineC)(?:\.|[[:space:];]|$)' Sources; then
     echo "The runtime FFI must not be re-exported through a Swift module." >&2
     exit 1
 fi
@@ -38,26 +38,26 @@ if [[ -n "${product_ffi_imports}" ]]; then
     exit 1
 fi
 
-if find_swift_importers 'NuxieRuntimeC|NuxieRuntimeFFI' Sources \
-    | grep -Ev '^Sources/NuxieRuntime/'; then
-    echo "Only Sources/NuxieRuntime may import the low-level runtime module." >&2
+if find_swift_importers 'NuxRuntimeC|NuxieRuntimeC|NuxieRuntimeFFI' Sources \
+    | grep -Ev '^Sources/NuxRuntime/'; then
+    echo "Only Sources/NuxRuntime may import the low-level runtime module." >&2
     exit 1
 fi
 
-capi_imports="$(find_swift_importers 'NuxieRuntimeC' Sources)"
-allowed_capi_imports=$'Sources/NuxieRuntime/ExperienceRuntimeFontFallbackProvider.swift\nSources/NuxieRuntime/NuxieNativeRuntime.swift'
+capi_imports="$(find_swift_importers 'NuxRuntimeC' Sources)"
+allowed_capi_imports=$'Sources/NuxRuntime/ExperienceRuntimeFontFallbackProvider.swift\nSources/NuxRuntime/NuxieNativeRuntime.swift'
 if [[ "${capi_imports}" != "${allowed_capi_imports}" ]]; then
     echo "Only NuxieNativeRuntime.swift may import the portable C module." >&2
     printf '%s\n' "${capi_imports}" >&2
     exit 1
 fi
 
-machine_capi_imports="$(find_swift_importers 'PrimerMachineC' Sources)"
+machine_capi_imports="$(find_swift_importers 'NuxMachineC|PrimerMachineC' Sources)"
 unexpected_machine_capi_imports="$(
-    printf '%s\n' "${machine_capi_imports}" | awk 'NF && $0 != "Sources/PrimerMachine/PrimerMachineSession.swift" && $0 != "Sources/PrimerMachineTestSupport/PrimerMachineCompile.swift"'
+    printf '%s\n' "${machine_capi_imports}" | awk 'NF && $0 != "Sources/NuxMachine/NuxMachineSession.swift" && $0 != "Sources/NuxMachineTestSupport/NuxMachineCompile.swift"'
 )"
 if [[ -n "${unexpected_machine_capi_imports}" ]]; then
-    echo "Only Sources/PrimerMachine/PrimerMachineSession.swift (and test support) may import PrimerMachineC." >&2
+    echo "Only Sources/NuxMachine/NuxMachineSession.swift (and test support) may import NuxMachineC." >&2
     printf '%s\n' "${unexpected_machine_capi_imports}" >&2
     exit 1
 fi
@@ -96,12 +96,12 @@ if rg -n '/experiences/.*/versions|\bexperienceVersion\(experienceId:|\bapiKeyIn
 fi
 
 if rg -n -P '\bnux_(?!report_dedup\b|captured_tracks\b)[a-z0-9_]+\b|\bprimer_machine_[a-z0-9_]+\b|\bNux(ByteView|ExperienceContext|Screen|Apple|Operation|Flow|File(?!s\b|Fault\b)|Artboard|Player|ViewModel|Renderer|Metal|Capi)[A-Za-z0-9_]*\b' Sources/Nuxie; then
-    echo "The Nuxie SDK names raw runtime ABI symbols; move that use behind Sources/NuxieRuntime or Sources/PrimerMachine." >&2
+    echo "The Nuxie SDK names raw runtime ABI symbols; move that use behind Sources/NuxRuntime or Sources/NuxMachine." >&2
     exit 1
 fi
 
 if rg -n '\bnux_(experience_context|screen_session|flow_session)_[a-z0-9_]+\b|\bNux(ExperienceContext|ScreenSession|FlowSession)\b' \
-    Sources/NuxieRuntime/NuxieNativeRuntime.swift; then
+    Sources/NuxRuntime/NuxieNativeRuntime.swift; then
     echo "The Swift-native runtime wrapper must not call the retired product bootstrap ABI." >&2
     exit 1
 fi
@@ -143,7 +143,7 @@ def has_exact_apple_dependency(owner, dependency):
     return matching_edges == [[dependency, {"platformNames": ["ios", "macos"]}]]
 
 
-def has_exact_ios_dependency(owner, dependency):
+def has_ios_only_dependency(owner, dependency):
     matching_edges = []
     for item in targets.get(owner, {}).get("dependencies", []):
         edge = item.get("target")
@@ -153,7 +153,7 @@ def has_exact_ios_dependency(owner, dependency):
 
 
 required_edges = (
-    ("NuxieRuntime", "NuxieRuntimeBinary"),
+    ("NuxRuntime", "NuxRuntimeBinary"),
 )
 for owner_name, dependency_name in required_edges:
     if not has_exact_apple_dependency(owner_name, dependency_name):
@@ -185,36 +185,36 @@ for owner, target in targets.items():
             print(f"{owner} retains a stale runtime-support dependency.", file=sys.stderr)
             raise SystemExit(1)
 
-nuxie_runtime_edges = []
+nux_runtime_edges = []
 for item in targets.get("Nuxie", {}).get("dependencies", []):
     edge = item.get("byName")
-    if isinstance(edge, list) and edge and edge[0] == "NuxieRuntime":
-        nuxie_runtime_edges.append(edge)
-if nuxie_runtime_edges != [["NuxieRuntime", None]]:
+    if isinstance(edge, list) and edge and edge[0] == "NuxRuntime":
+        nux_runtime_edges.append(edge)
+if nux_runtime_edges != [["NuxRuntime", None]]:
     print(
-        "Nuxie must depend unconditionally on the sole Swift NuxieRuntime module.",
+        "Nuxie must depend unconditionally on the sole Swift NuxRuntime module.",
         file=sys.stderr,
     )
     raise SystemExit(1)
 
-if "PrimerMachine" in targets:
-    if not has_exact_ios_dependency("PrimerMachine", "PrimerMachineBinary"):
+if "NuxMachine" in targets:
+    if not has_ios_only_dependency("NuxMachine", "NuxMachineBinary"):
         print(
-            "PrimerMachineBinary must remain an iOS-only dependency of PrimerMachine.",
+            "NuxMachineBinary must remain an iOS-only dependency of NuxMachine.",
             file=sys.stderr,
         )
         raise SystemExit(1)
-    if not has_exact_ios_dependency("Nuxie", "PrimerMachine"):
+    if not has_ios_only_dependency("Nuxie", "NuxMachine"):
         print(
-            "Nuxie must depend on PrimerMachine on iOS only when PrimerMachine is available.",
+            "Nuxie must depend on NuxMachine on iOS only when NuxMachine is available.",
             file=sys.stderr,
         )
         raise SystemExit(1)
-    for item in targets["PrimerMachine"].get("dependencies", []):
+    for item in targets["NuxMachine"].get("dependencies", []):
         edge = item.get("target") or item.get("byName")
         if isinstance(edge, list) and edge and edge[0] == "Nuxie":
             print(
-                "PrimerMachine must not depend on Nuxie (cycle forbidden).",
+                "NuxMachine must not depend on Nuxie (cycle forbidden).",
                 file=sys.stderr,
             )
             raise SystemExit(1)
@@ -267,20 +267,20 @@ for owner, dependencies in targets.items():
             raise SystemExit(1)
 
 required_target_edges = {
-    "NuxieSDK": "NuxieRuntime",
-    "NuxieSDKMac": "NuxieRuntimeMac",
+    "NuxieSDK": "NuxRuntime",
+    "NuxieSDKMac": "NuxRuntimeMac",
 }
 for owner, dependency in required_target_edges.items():
     matches = [value for kind, value in targets.get(owner, []) if kind == "target" and value == dependency]
     if matches != [dependency]:
-        print(f"{owner} must depend exactly once on {dependency} in project.yml.", file=sys.stderr)
+        print(f"{owner} must depend once on {dependency} in project.yml.", file=sys.stderr)
         raise SystemExit(1)
 
-artifact = ".artifacts/NuxieRuntime.xcframework"
-for owner in ("NuxieRuntime", "NuxieRuntimeMac", "NuxieSDK", "NuxieSDKMac"):
+artifact = ".artifacts/NuxRuntime.xcframework"
+for owner in ("NuxRuntime", "NuxRuntimeMac", "NuxieSDK", "NuxieSDKMac"):
     matches = [value for kind, value in targets.get(owner, []) if kind == "framework" and value == artifact]
     if matches != [artifact]:
-        print(f"{owner} must link the released runtime artifact exactly once in project.yml.", file=sys.stderr)
+        print(f"{owner} must link the released runtime artifact once in project.yml.", file=sys.stderr)
         raise SystemExit(1)
 PY
 

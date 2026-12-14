@@ -1,7 +1,7 @@
-#if PRIMER_MACHINE_ENABLED && canImport(PrimerMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || PRIMER_MACHINE_SIM_X86_64)
+#if NUX_MACHINE_ENABLED && canImport(NuxMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
 import Foundation
 import Network
-import PrimerMachine
+import NuxMachine
 import os
 import UIKit
 
@@ -13,7 +13,7 @@ import UIKit
 ///   fetched first, then each picture and font in the background
 ///   ([`PrimerFiles`]). Once the plan and views are on the device the
 ///   Experience is open: a session reads which events its client starts on
-///   (`PrimerMachineSession.startEvents`). The files and disks of publications no
+///   (`NuxMachineSession.startEvents`). The files and disks of publications no
 ///   longer listed go once a profile says so: not before a profile has
 ///   been heard since the host began, and not while the same person's
 ///   profile is away.
@@ -112,24 +112,24 @@ import UIKit
 /// page before its files are in.
 @MainActor
 package final class PrimerHost: PrimerExperienceRunner {
-    /// One listed publication: its files and, once its plan and views are
-    /// on the device, the moment it opened and the events its client starts
-    /// on. Once the profile no longer lists it, it is closing: its fetches
-    /// are stopped, and it is kept, naming its files and starting nothing,
-    /// until every fetch it started has ended.
+    /// One listed publication: its files and, once its plan is on the device,
+    /// the moment it opened and the events its client starts on. Once the
+    /// profile no longer lists it, it is closing: its fetches are stopped, and
+    /// it is kept, naming its files and starting nothing, until every fetch it
+    /// started has ended.
     @MainActor
     private final class Listed {
         let publication: PrimerPublication
         let base: URL
-        var opened: (plan: Data, views: Data, at: Date, starts: Set<String>)?
+        var opened: (plan: Data, at: Date, starts: Set<String>)?
         var fetching: [Task<Void, Never>] = []
         /// The fetches it started that have not ended.
         var running = 0
         /// The profile no longer lists it.
         var closing = false
         let ending = PrimerEnding()
-        /// Its plan and views could not be fetched; they are fetched again
-        /// when the connection comes back or a profile lists it again.
+        /// Its plan could not be fetched; it is fetched again when the
+        /// connection comes back or a profile lists it again.
         var unfetched = false
 
         init(publication: PrimerPublication, base: URL) {
@@ -154,7 +154,7 @@ package final class PrimerHost: PrimerExperienceRunner {
         enum Phase {
             /// Waiting its turn to start, on `beginning`: an event with its
             /// values, or a copy the server gave.
-            case queued(PrimerMachineBeginning)
+            case queued(NuxMachineBeginning)
             /// Its presenter is starting it.
             case starting
             /// Its session has answered the start: the record runs, or is
@@ -166,7 +166,7 @@ package final class PrimerHost: PrimerExperienceRunner {
         /// The person it runs for: what it keeps on disk is hers.
         let person: UInt64
         var phase: Phase
-        var presenter: PrimerMachineSheetPresenter?
+        var presenter: NuxMachineSheetPresenter?
         /// The device whose session it runs on, once it starts.
         var device: PrimerDevice?
         var start: Task<Void, Never>?
@@ -184,7 +184,7 @@ package final class PrimerHost: PrimerExperienceRunner {
         let offeredCopyIdentity: (id: UInt64, generation: UInt32)?
         /// Unplaceable islands already reported for this record's showing,
         /// deduped once per `(shown, box)` and reset automatically on a new record.
-        var unplacedIslands: Set<PrimerMachineUnplacedIsland> = []
+        var unplacedIslands: Set<NuxMachineUnplacedIsland> = []
 
         init(experience: Listed, person: UInt64, phase: Phase,
              offeredCopyIdentity: (id: UInt64, generation: UInt32)? = nil) {
@@ -222,7 +222,7 @@ package final class PrimerHost: PrimerExperienceRunner {
     private struct Offer {
         let name: String
         let at: Date
-        let values: [PrimerMachineNamedValue]
+        let values: [NuxMachineNamedValue]
         let person: UInt64
         var experience: String?
     }
@@ -508,7 +508,7 @@ package final class PrimerHost: PrimerExperienceRunner {
     package func offer(_ event: PrimerEvent) async {
         guard services != nil else { return }
         let values = event.values.sorted { $0.key < $1.key }.map { name, value in
-            PrimerMachineNamedValue(name: name, value: PrimerMachineValue(value))
+            NuxMachineNamedValue(name: name, value: NuxMachineValue(value))
         }
         offers.append(Offer(name: event.name, at: event.at, values: values, person: event.person))
         settle()
@@ -744,23 +744,12 @@ package final class PrimerHost: PrimerExperienceRunner {
             let kept = PrimerDisk.Kept(person: person, experience: experience.id,
                                     plan: experience.publication.plan.sha256)
             wantedKeys.insert(kept)
-            // The same plan with other views: the device over the old views
-            // goes once no record runs on it, and one over the new views
-            // opens on the same disk, as at a launch. A record still queued
-            // runs on none yet: it starts on the new one.
-            if let held = devices[kept], held.viewsSHA256 != experience.publication.views.sha256,
-               !records.contains(where: { !$0.closing && $0.device === held }) {
-                held.end()
-                devices[kept] = nil
-                logger.info("nux.device \(experience.id, privacy: .public) opened again over new views")
-            }
             guard devices[kept] == nil else { continue }
             let refusal = refusals[person] ?? PrimerRefusal()
             refusals[person] = refusal
             do {
                 let device = try PrimerDevice(
-                    kept: kept, plan: opened.plan, views: opened.views,
-                    viewsSHA256: experience.publication.views.sha256, transport: services.transport,
+                    kept: kept, plan: opened.plan, transport: services.transport,
                     syncChannel: services.syncChannel,
                     deviceInstallId: activeDeviceInstallId,
                     allowedDeviceDistinctIds: { [weak self] in
@@ -901,7 +890,7 @@ package final class PrimerHost: PrimerExperienceRunner {
             logger.error("nux.start \(record.id, privacy: .public) on \(beginning.said, privacy: .public): no window")
             return false
         }
-        let presenter = PrimerMachineSheetPresenter(host: host) { [weak self] _ in self?.settle() }
+        let presenter = NuxMachineSheetPresenter(host: host) { [weak self] _ in self?.settle() }
         presenter.onScreenClaim = { [weak self] _ in self?.settle() }
         presenter.onIslandUnplaced = { [weak self, weak record] event in
             guard let self, let record else { return }
@@ -939,6 +928,7 @@ package final class PrimerHost: PrimerExperienceRunner {
             try await sleepProvider.sleep(for: duration)
         }
         let openLink = services.openLink
+        let trustsNativeShaders = record.experience.publication.hasVerifiedEd25519Signature
         // The record owns each file its page asks for until that ask is
         // over: it is not over before then.
         let bytes = PrimerByteSource(publication: record.experience.publication, base: record.experience.base,
@@ -964,7 +954,7 @@ package final class PrimerHost: PrimerExperienceRunner {
             }
             await presenter.start(beginning) { onReport in
                 let edge = device.lend(to: presenter) { session in
-                    PrimerMachineEdge(
+                    NuxMachineEdge(
                         session: session,
                         store: store,
                         bytes: bytes,
@@ -973,17 +963,17 @@ package final class PrimerHost: PrimerExperienceRunner {
                         serverCall: device.postServerCall(),
                         openLink: openLink,
                         prepareClientReads: prepareClientReads,
-                        engineStepDeadline: PrimerMachineEdge.defaultEngineStepDeadline,
+                        engineStepDeadline: NuxMachineEdge.defaultEngineStepDeadline,
                         sleep: edgeSleep,
                         // Native Metal shaders are trusted only when the publication's
                         // manifest bytes passed strict Ed25519 verification against
                         // pinned trust roots before JSON parsing (`shaderBytes(for:)`
                         // additionally enforces kind, media type, byte size, and SHA-256).
-                        trustsNativeShaders: publication.hasVerifiedEd25519Signature,
+                        trustsNativeShaders: trustsNativeShaders,
                         onReport: onReport
                     )
                 }
-                return (edge, try PrimerMachineSession(plan: opened.plan, views: opened.views))
+                return (edge, try NuxMachineSession(plan: opened.plan))
             }
             record.startReturned = true
             self?.settle()
@@ -994,7 +984,7 @@ package final class PrimerHost: PrimerExperienceRunner {
     /// Capture a non-fatal `island.unplaced` Experience event once per
     /// `(showing, island)`, ending and dismissing nothing. Carries only
     /// presentation and scene-object identifiers — never field text.
-    private func islandUnplaced(_ event: PrimerMachineUnplacedIsland, in record: PrimerRecord) {
+    private func islandUnplaced(_ event: NuxMachineUnplacedIsland, in record: PrimerRecord) {
         guard !record.closing, let tracks else { return }
         guard record.unplacedIslands.insert(event).inserted else { return }
         let track = PrimerTrack(
@@ -1010,7 +1000,7 @@ package final class PrimerHost: PrimerExperienceRunner {
 
     /// JSON properties for `island.unplaced`: presentation and scene-object
     /// path identifiers only, never field text.
-    package static func unplacedIslandProperties(_ event: PrimerMachineUnplacedIsland) -> String {
+    package static func unplacedIslandProperties(_ event: NuxMachineUnplacedIsland) -> String {
         let object: [String: Any] = [
             "instance": event.shown.instance,
             "island": event.path,
@@ -1072,7 +1062,7 @@ package final class PrimerHost: PrimerExperienceRunner {
     }
 
     /// Tell every record's presenter `word`. A closing record hears nothing.
-    private func tellEach(_ word: PrimerMachineWorldWord) {
+    private func tellEach(_ word: NuxMachineWorldWord) {
         for record in records where !record.closing { record.presenter?.world(word) }
         for device in devices.values { device.world(word) }
     }
@@ -1134,7 +1124,7 @@ package final class PrimerHost: PrimerExperienceRunner {
             }
         }
         // A disk of hers that would go while it holds a track not yet
-        // captured stays, with its plan and views, until each is captured—
+        // captured stays, with its plan, until each is captured—
         // except when wiping for a `410 Gone` tombstone or install reset.
         var stored = Set<String>()
         if let here, !wipeDisksWithoutPreservingTracks {
@@ -1142,13 +1132,11 @@ package final class PrimerHost: PrimerExperienceRunner {
             where holdsUncapturedTracks(left, person: here, services: services) {
                 disks.append(left.kept)
                 stored.insert(left.about.plan)
-                stored.insert(left.about.views)
             }
         }
         let named = listed + records.map(\.experience)
         for experience in named {
             stored.insert(experience.publication.plan.sha256)
-            stored.insert(experience.publication.views.sha256)
             experience.publication.assets.forEach { stored.insert($0.sha256) }
         }
         kept.name(stored)
@@ -1178,12 +1166,11 @@ package final class PrimerHost: PrimerExperienceRunner {
         guard let tracks else { return false }
         let experience = left.about.experience
         do {
-            guard let plan = services.files.stored(left.about.plan),
-                  let views = services.files.stored(left.about.views) else {
-                logger.error("nux.tracks \(experience, privacy: .public): its plan and views are gone with its disk")
+            guard let plan = services.files.stored(left.about.plan) else {
+                logger.error("nux.tracks \(experience, privacy: .public): its plan is gone with its disk")
                 return false
             }
-            let session = try PrimerMachineSession(plan: plan, views: views)
+            let session = try NuxMachineSession(plan: plan)
             try session.restore(left.bytes)
             let listed = try session.tracks()
             guard !tracks.captured(listed, experience: experience) else { return false }
@@ -1212,7 +1199,7 @@ package final class PrimerHost: PrimerExperienceRunner {
         if experience.running == 0, experience.closing { settle() }
     }
 
-    /// Fetch the plan and views of `experience`, then open it; and fetch
+    /// Fetch the plan of `experience`, then open it; and fetch
     /// each of its pictures and fonts in the background as it is listed.
     /// Each fetch is the listing's until it ends.
     private func fetch(_ experience: Listed, services: PrimerExperienceServices) {
@@ -1223,22 +1210,16 @@ package final class PrimerHost: PrimerExperienceRunner {
         experience.fetching.append(Task { [weak self, weak experience] in
             defer { self?.fetchEnded(experience) }
             do {
-                async let plan = files.ensure(key: publication.plan.key, sha256: publication.plan.sha256,
-                                              sizeBytes: publication.plan.sizeBytes, base: base)
-                async let views = files.ensure(key: publication.views.key, sha256: publication.views.sha256,
-                                               sizeBytes: publication.views.sizeBytes, base: base)
-                let (planFile, viewsFile) = try await (plan, views)
+                let planFile = try await files.ensure(key: publication.plan.key, sha256: publication.plan.sha256,
+                                                      sizeBytes: publication.plan.sizeBytes, base: base)
                 guard !Task.isCancelled else { return }
                 let planBytes = try Data(contentsOf: planFile)
-                let viewsBytes = try Data(contentsOf: viewsFile)
                 guard !Task.isCancelled, let self, let experience else { return }
-                self.open(experience, plan: planBytes, views: viewsBytes)
+                self.open(experience, plan: planBytes)
             } catch {
-                // Both fetches have settled here; one of them may have
-                // written its file before the other failed.
                 guard !Task.isCancelled else { return }
                 self?.logger.error("""
-                    nux.files \(publication.experienceId, privacy: .public): plan and views not on the device: \
+                    nux.files \(publication.experienceId, privacy: .public): plan not on the device: \
                     \(String(describing: error), privacy: .public)
                     """)
                 experience?.unfetched = true
@@ -1271,13 +1252,13 @@ package final class PrimerHost: PrimerExperienceRunner {
         fetch(experience, services: services)
     }
 
-    /// The plan and views of `experience` are on the device: read which
+    /// The plan of `experience` is on the device: read which
     /// events its client starts on, and open it from now.
-    private func open(_ experience: Listed, plan: Data, views: Data) {
+    private func open(_ experience: Listed, plan: Data) {
         do {
-            let session = try PrimerMachineSession(plan: plan, views: views)
+            let session = try NuxMachineSession(plan: plan)
             let starts = try session.starts().filter { $0.place == .client }.map(\.event)
-            experience.opened = (plan, views, Date(), Set(starts))
+            experience.opened = (plan, Date(), Set(starts))
             logger.info("nux.open \(experience.id, privacy: .public) starts on \(starts, privacy: .public)")
             handKeptTracks(of: experience, in: session)
         } catch {
@@ -1292,7 +1273,7 @@ package final class PrimerHost: PrimerExperienceRunner {
     /// tracks a kill stopped before they were captured: they go now, under
     /// the same ids, whether or not the Experience starts again. Those
     /// already captured are kept once by the queue.
-    private func handKeptTracks(of experience: Listed, in session: PrimerMachineSession) {
+    private func handKeptTracks(of experience: Listed, in session: NuxMachineSession) {
         guard case .listed(_, _, let person) = wanted, let services, let tracks else { return }
         let place = PrimerDisk.Kept(person: person, experience: experience.id, plan: experience.publication.plan.sha256)
         guard let kept = disk(services).read(place) else { return }
@@ -1482,13 +1463,13 @@ package final class PrimerHost: PrimerExperienceRunner {
 
     /// For tests: what the session of the device of `experience`, for the
     /// person on the device, was last told of where she is and the world.
-    package func told(_ experience: String) -> PrimerMachineTold? {
+    package func told(_ experience: String) -> NuxMachineTold? {
         devices.first { $0.key.experience == experience }?.value.told
     }
 
     /// For tests: the presenter of the record of `experience` that runs,
     /// not closing.
-    package func presenter(_ experience: String) -> PrimerMachineSheetPresenter? {
+    package func presenter(_ experience: String) -> NuxMachineSheetPresenter? {
         records.first { !$0.closing && $0.experience.publication.experienceId == experience }?.presenter
     }
 
@@ -1540,7 +1521,7 @@ private final class PrimerEnding {
     }
 }
 
-extension PrimerMachineValue {
+extension NuxMachineValue {
     /// An event's value as the machine takes it.
     init(_ value: PrimerEventValue) {
         switch value {
@@ -1551,7 +1532,7 @@ extension PrimerMachineValue {
     }
 }
 
-extension PrimerMachineSheetStatus.Record {
+extension NuxMachineSheetStatus.Record {
     /// Over: ended, faulted or never started.
     var isFinal: Bool {
         switch self {
