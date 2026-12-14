@@ -975,6 +975,10 @@ package final class PrimerHost: PrimerExperienceRunner {
                         prepareClientReads: prepareClientReads,
                         engineStepDeadline: PrimerMachineEdge.defaultEngineStepDeadline,
                         sleep: edgeSleep,
+                        // `bytes` is a `PrimerByteSource` bound to this backend-published
+                        // `PrimerPublication`; its `shaderBytes(for:)` verifies kind, media
+                        // type, exact byte length, and SHA-256 before returning shader bytes.
+                        trustsNativeShaders: true,
                         onReport: onReport
                     )
                 }
