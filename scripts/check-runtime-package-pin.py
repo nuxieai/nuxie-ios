@@ -355,30 +355,30 @@ def verify_machine_slice_detection(package_root: pathlib.Path) -> None:
                     )
 
 
-def main(argv=None) -> None:
-    args = sys.argv[1:] if argv is None else argv
-    if len(args) != 1:
-        fail("usage: check-runtime-package-pin.py Runtime/artifact.json")
+def validate_luau_bytecode_bounds(artifact_set: dict) -> tuple[int, int]:
+    bounds: dict[str, int] = {}
+    for key in ("luauBytecodeVersionMin", "luauBytecodeVersionMax"):
+        if key not in artifact_set:
+            fail(f"artifact-set is missing {key}")
+        value = artifact_set[key]
+        if not isinstance(value, int) or isinstance(value, bool) or not (1 <= value <= 255):
+            fail(f"artifact-set {key} must be an integer in 1..255")
+        bounds[key] = value
+    min_version = bounds["luauBytecodeVersionMin"]
+    max_version = bounds["luauBytecodeVersionMax"]
+    if min_version > max_version:
+        fail(
+            "artifact-set luauBytecodeVersionMin "
+            f"({min_version}) must be <= luauBytecodeVersionMax ({max_version})"
+        )
+    return min_version, max_version
 
-    metadata_path = pathlib.Path(args[0])
-    try:
-        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as error:
-        fail(f"cannot read {metadata_path}: {error}")
 
-    if set(metadata) != {"release", "url", "checksum"}:
-        fail("artifact metadata must contain only release, url, and checksum")
-    if not all(isinstance(metadata[key], str) for key in metadata):
-        fail("artifact metadata values must be strings")
-    if re.fullmatch(r"[0-9a-f]{64}", metadata["checksum"]) is None:
-        fail("checksum is not a lowercase SHA-256")
-
-    artifact_set_path = metadata_path.with_name("artifact-set.json")
-    try:
-        artifact_set = json.loads(artifact_set_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as error:
-        fail(f"cannot read {artifact_set_path}: {error}")
-    if artifact_set.get("schemaVersion") != 6:
+def validate_artifact_set(artifact_set: object, metadata: dict) -> None:
+    if not isinstance(artifact_set, dict):
+        fail("artifact-set must be a JSON object")
+    schema_version = artifact_set.get("schemaVersion")
+    if not isinstance(schema_version, int) or isinstance(schema_version, bool) or schema_version != 6:
         fail("artifact-set schemaVersion must be 6")
     source_revision = artifact_set.get("buildSourceRevision")
     release_revision = artifact_set.get("releaseRevision")
@@ -409,6 +409,7 @@ def main(argv=None) -> None:
         fail("artifact-set runtime identity is inconsistent")
     if metadata["release"] != f"apple-runtime-v{runtime_version}":
         fail("artifact-set runtime version differs from release tag")
+    validate_luau_bytecode_bounds(artifact_set)
     artifacts = artifact_set.get("artifacts")
     if (
         not isinstance(artifacts, list)
@@ -457,6 +458,32 @@ def main(argv=None) -> None:
         fail("artifact-set iOS-only target matrix is incomplete")
     if ios_artifact.get("swiftPackageChecksum") == metadata["checksum"]:
         fail("full-apple and iOS-only archives must have distinct checksums")
+
+
+def main(argv=None) -> None:
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) != 1:
+        fail("usage: check-runtime-package-pin.py Runtime/artifact.json")
+
+    metadata_path = pathlib.Path(args[0])
+    try:
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        fail(f"cannot read {metadata_path}: {error}")
+
+    if set(metadata) != {"release", "url", "checksum"}:
+        fail("artifact metadata must contain only release, url, and checksum")
+    if not all(isinstance(metadata[key], str) for key in metadata):
+        fail("artifact metadata values must be strings")
+    if re.fullmatch(r"[0-9a-f]{64}", metadata["checksum"]) is None:
+        fail("checksum is not a lowercase SHA-256")
+
+    artifact_set_path = metadata_path.with_name("artifact-set.json")
+    try:
+        artifact_set = json.loads(artifact_set_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        fail(f"cannot read {artifact_set_path}: {error}")
+    validate_artifact_set(artifact_set, metadata)
 
     parsed_url = urllib.parse.urlsplit(metadata["url"])
     expected_prefix = f"/nuxieai/nuxie-runtime/releases/download/{metadata['release']}/"
