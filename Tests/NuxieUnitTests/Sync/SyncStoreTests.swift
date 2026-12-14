@@ -170,14 +170,16 @@ final class SyncStoreTests: XCTestCase {
         let hasUnclassified = try await store.hasUnclassifiedEdgeEvents()
         XCTAssertTrue(hasUnclassified)
 
-        // Published arrives marking `paywall_viewed` as counted.
+        // Published arrives marking `paywall_viewed` as counted and atomically promotes it.
         _ = try await store.applyPublished(
             SyncPublished(tag: "t1", experiences: [], countedEvents: ["paywall_viewed"]),
             etag: "t1",
             installId: installId
         )
+        let pendingSyncAfterPublished = try await store.pendingSyncItemCount()
+        XCTAssertEqual(pendingSyncAfterPublished, 3)
         let promotedCounted = try await store.reconcileEdgeEventsWithPublished()
-        XCTAssertEqual(promotedCounted, 1)
+        XCTAssertEqual(promotedCounted, 0)
         let stillUnclassified = try await store.hasUnclassifiedEdgeEvents()
         XCTAssertFalse(stillUnclassified)
 

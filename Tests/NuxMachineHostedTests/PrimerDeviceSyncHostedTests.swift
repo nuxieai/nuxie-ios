@@ -225,9 +225,20 @@ final class PrimerDeviceSyncHostedTests: XCTestCase {
 
     private func makeCoordinator(api: MockDeviceApi) throws -> (SyncCoordinator, UUID) {
         let dbURL = directory.appendingPathComponent("sync-test.db")
-        let store = try SyncStore(databaseURL: dbURL, initialDistinctId: "anon-device-sync")
+        let store = try SyncStore(
+            databaseURL: dbURL,
+            initialDistinctId: "anon-device-sync",
+            publicationTrustRoots: PrimerTrustRoots.keys(for: .development)
+        )
         let coordinator = SyncCoordinator(api: api, store: store)
         return (coordinator, UUID())
+    }
+
+    private func makeChannel(coordinator: SyncCoordinator) -> DefaultPrimerSyncChannel {
+        DefaultPrimerSyncChannel(
+            coordinator: coordinator,
+            publicationTrustRoots: PrimerTrustRoots.keys(for: .development)
+        )
     }
 
     private func devicePublished(
@@ -237,35 +248,7 @@ final class PrimerDeviceSyncHostedTests: XCTestCase {
         let bytes = try bytesFolder(folderNames[0]).deletingLastPathComponent()
         try PrimerFolderNetwork.serve(folderNames, under: bytes)
         let publications = try PrimerFixture.publications(folderNames, under: bytes)
-        let entries = publications.map { pub in
-            SyncPublishedExperience(
-                experience: pub.experienceId,
-                version: pub.experienceVersionId,
-                manifest: SyncPublishedManifest(
-                    plan: SyncPublishedFile(
-                        key: pub.plan.key,
-                        sha256: pub.plan.sha256,
-                        sizeBytes: pub.plan.sizeBytes
-                    ),
-                    assets: pub.assets.map {
-                        SyncPublishedAsset(
-                            path: $0.path,
-                            kind: $0.kind,
-                            key: $0.key,
-                            sha256: $0.sha256,
-                            sizeBytes: $0.sizeBytes,
-                            contentType: $0.contentType
-                        )
-                    },
-                    experienceId: pub.experienceId,
-                    experienceVersionId: pub.experienceVersionId,
-                    versionNumber: pub.versionNumber,
-                    environment: pub.environment,
-                    appPlatformId: pub.appPlatformId,
-                    buildId: pub.buildId
-                )
-            )
-        }
+        let entries = try publications.map { try PrimerFolderNetwork.signDevEntry(for: $0) }
         return (
             SyncPublished(tag: tag, experiences: entries, countedEvents: [], assetBaseUrl: nil),
             "https://\(PrimerFolderNetwork.host)/",
@@ -287,7 +270,7 @@ final class PrimerDeviceSyncHostedTests: XCTestCase {
 
         let (coordinator, _) = try makeCoordinator(api: api)
         let installId = await coordinator.installState().installId
-        let channel = DefaultPrimerSyncChannel(coordinator: coordinator)
+        let channel = makeChannel(coordinator: coordinator)
 
         let presenting = UIViewController()
         window = try sceneWindow(presenting)
@@ -360,7 +343,7 @@ final class PrimerDeviceSyncHostedTests: XCTestCase {
 
         let (coordinator, _) = try makeCoordinator(api: api)
         let installId = await coordinator.installState().installId
-        let channel = DefaultPrimerSyncChannel(coordinator: coordinator)
+        let channel = makeChannel(coordinator: coordinator)
 
         let presenting = UIViewController()
         window = try sceneWindow(presenting)
@@ -438,7 +421,7 @@ final class PrimerDeviceSyncHostedTests: XCTestCase {
 
         let (coordinator, _) = try makeCoordinator(api: api)
         let installId = await coordinator.installState().installId
-        let channel = DefaultPrimerSyncChannel(coordinator: coordinator)
+        let channel = makeChannel(coordinator: coordinator)
 
         let presenting = UIViewController()
         window = try sceneWindow(presenting)
@@ -557,7 +540,7 @@ final class PrimerDeviceSyncHostedTests: XCTestCase {
         }
 
         let (coordinator, _) = try makeCoordinator(api: api)
-        let channel = DefaultPrimerSyncChannel(coordinator: coordinator)
+        let channel = makeChannel(coordinator: coordinator)
         let kept = PrimerDisk.Kept(person: 1, experience: expId, plan: planSHA)
         let disk = PrimerDisk(directory: directory.appendingPathComponent("disk", isDirectory: true))
         let device = try PrimerDevice(
@@ -658,7 +641,7 @@ final class PrimerDeviceSyncHostedTests: XCTestCase {
 
         let (coordinator, _) = try makeCoordinator(api: api)
         let installId = await coordinator.installState().installId
-        let channel = DefaultPrimerSyncChannel(coordinator: coordinator)
+        let channel = makeChannel(coordinator: coordinator)
 
         // Seed cached snapshot for Alice before host begins.
         _ = try await coordinator.sync(open: true)
@@ -723,7 +706,7 @@ final class PrimerDeviceSyncHostedTests: XCTestCase {
 
         let (coordinator, _) = try makeCoordinator(api: api)
         let installId = await coordinator.installState().installId
-        let channel = DefaultPrimerSyncChannel(coordinator: coordinator)
+        let channel = makeChannel(coordinator: coordinator)
 
         let presenting = UIViewController()
         window = try sceneWindow(presenting)
@@ -847,7 +830,7 @@ final class PrimerDeviceSyncHostedTests: XCTestCase {
 
         let (coordinator, _) = try makeCoordinator(api: api)
         let installId = await coordinator.installState().installId
-        let channel = DefaultPrimerSyncChannel(coordinator: coordinator)
+        let channel = makeChannel(coordinator: coordinator)
         let kept = PrimerDisk.Kept(person: 1, experience: expId, plan: planSHA)
         let disk = PrimerDisk(directory: directory.appendingPathComponent("disk", isDirectory: true))
         let failingTracks = PrimerTracks(service: FailingTracks(), install: installId)
@@ -934,10 +917,14 @@ final class PrimerDeviceSyncHostedTests: XCTestCase {
         )
 
         let storeURL = directory.appendingPathComponent("failed-disk-sync.sqlite")
-        let store = try SyncStore(databaseURL: storeURL, initialDistinctId: "anon-device-sync")
+        let store = try SyncStore(
+            databaseURL: storeURL,
+            initialDistinctId: "anon-device-sync",
+            publicationTrustRoots: PrimerTrustRoots.keys(for: .development)
+        )
         let coordinator = SyncCoordinator(api: api, store: store)
         let installId = await coordinator.installState().installId
-        let channel = DefaultPrimerSyncChannel(coordinator: coordinator)
+        let channel = makeChannel(coordinator: coordinator)
 
         let bytes = try bytesFolder("two-starts-first")
         let planBytes = try Data(contentsOf: bytes.appendingPathComponent("plan.bin"))
@@ -1077,7 +1064,7 @@ final class PrimerDeviceSyncHostedTests: XCTestCase {
 
         let (coordinator, _) = try makeCoordinator(api: api)
         let installId = await coordinator.installState().installId
-        let channel = DefaultPrimerSyncChannel(coordinator: coordinator)
+        let channel = makeChannel(coordinator: coordinator)
 
         let presenting = UIViewController()
         window = try sceneWindow(presenting)
@@ -1223,7 +1210,7 @@ final class PrimerDeviceSyncHostedTests: XCTestCase {
             }
 
             let (coordinator, _) = try makeCoordinator(api: api)
-            let channel = DefaultPrimerSyncChannel(coordinator: coordinator)
+            let channel = makeChannel(coordinator: coordinator)
             let kept = PrimerDisk.Kept(person: 1, experience: expId, plan: planSHA)
             let disk = PrimerDisk(directory: directory.appendingPathComponent("disk-keepout", isDirectory: true))
             let device = try PrimerDevice(
@@ -1312,7 +1299,7 @@ final class PrimerDeviceSyncHostedTests: XCTestCase {
             let planSHA = String(repeating: "c", count: 64)
             let api = MockDeviceApi()
             let (coordinator, _) = try makeCoordinator(api: api)
-            let channel = DefaultPrimerSyncChannel(coordinator: coordinator)
+            let channel = makeChannel(coordinator: coordinator)
             let kept = PrimerDisk.Kept(person: 1, experience: expId, plan: planSHA)
             let disk = PrimerDisk(directory: directory.appendingPathComponent("disk-offline", isDirectory: true))
             let device = try PrimerDevice(

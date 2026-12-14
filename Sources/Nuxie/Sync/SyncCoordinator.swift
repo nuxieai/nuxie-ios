@@ -115,6 +115,7 @@ package actor SyncCoordinator {
     // Subscribers
     private var subscribers: [UUID: AsyncStream<SyncStateSnapshot>.Continuation] = [:]
     private var lastPublishedStateSequence: UInt64 = 0
+    private var lastPublishedStoreVersion: UInt64 = 0
     private var lastPublishedSnapshot: SyncStateSnapshot?
 
     package init(
@@ -167,6 +168,9 @@ package actor SyncCoordinator {
                 snap = await store.snapshot()
             }
             if lastPublishedStateSequence == seqBefore {
+                if snap.storeCommitVersion.value > lastPublishedStoreVersion {
+                    lastPublishedStoreVersion = snap.storeCommitVersion.value
+                }
                 snap.stateSequence = seqBefore
                 return snap
             }
@@ -233,6 +237,13 @@ package actor SyncCoordinator {
     }
 
     private func publish(_ snapshot: SyncStateSnapshot) {
+        let storeVersion = snapshot.storeCommitVersion.value
+        if storeVersion > 0, storeVersion < lastPublishedStoreVersion {
+            return
+        }
+        if storeVersion > lastPublishedStoreVersion {
+            lastPublishedStoreVersion = storeVersion
+        }
         lastPublishedStateSequence &+= 1
         var stamped = snapshot
         stamped.stateSequence = lastPublishedStateSequence
@@ -915,14 +926,18 @@ package actor SyncCoordinator {
                 let fetched = try await api.fetchPublished(ifNoneMatch: nil)
                 try checkGeneration(generation)
                 if case .modified(let published, let etag) = fetched {
-                    let updated = try await store.applyPublished(
+                    let applied = try await store.applyPublishedIfEmpty(
                         published,
                         etag: etag,
                         installId: install.installId
                     )
-                    _ = try await store.reconcileEdgeEventsWithPublished()
-                    publish(updated)
-                    classifiedViaEdge = true
+                    if applied.didApply {
+                        publish(applied.snapshot)
+                    }
+                    if applied.snapshot.published != nil {
+                        _ = try await store.reconcileEdgeEventsWithPublished()
+                        classifiedViaEdge = true
+                    }
                 }
             } catch is CancellationError {
                 throw CancellationError()
@@ -1294,9 +1309,51 @@ package actor SyncCoordinator {
         }
     }
 
-    package func fetchPublished() async throws -> SyncPublished? {
+    package func fetchPublished(onlyIfEmpty: Bool = false) async throws -> SyncPublished? {
         try await ensureOperationAllowed()
         let generation = installGeneration
+        if onlyIfEmpty {
+            let install = await store.installState()
+            guard !install.isTombstoned else {
+                throw SyncCoordinatorError.tombstoned
+            }
+            let initialState = await store.snapshot()
+            if initialState.published?.hasUsableCatalog == true {
+                return initialState.published
+            }
+            let ifNoneMatch = initialState.publishedETag ?? initialState.publishedTag
+            // Keep startup Edge requests and provisional admission off the serialized
+            // sync lane so neither a stalled Edge GET nor a slow origin `/v1/sync`
+            // delays the other. `SyncStore.applyPublishedIfEmpty` fences admission
+            // atomically against `installId` and `hasUsableCatalog`, while
+            // `storeCommitVersion` prevents out-of-order `publish` rollbacks.
+            let result = try await api.fetchPublished(ifNoneMatch: ifNoneMatch)
+            try checkGeneration(generation)
+            switch result {
+            case .modified(let published, let etag):
+                let applied: (snapshot: SyncStateSnapshot, didApply: Bool)
+                do {
+                    applied = try await store.applyPublishedIfEmpty(
+                        published,
+                        etag: etag,
+                        installId: install.installId
+                    )
+                } catch SyncStoreError.installMismatch {
+                    try checkGeneration(generation)
+                    throw SyncCoordinatorError.installReset
+                } catch SyncStoreError.tombstoned {
+                    throw SyncCoordinatorError.tombstoned
+                }
+                try checkGeneration(generation)
+                if applied.didApply {
+                    publish(applied.snapshot)
+                    _ = try? await store.reconcileEdgeEventsWithPublished()
+                }
+                return applied.snapshot.published
+            case .notModified:
+                return await store.snapshot().published
+            }
+        }
         return try await runSerialized(entryGeneration: generation) { coordinator in
             try await coordinator.ensureOperationAllowed()
             let install = await coordinator.store.installState()
@@ -1316,7 +1373,7 @@ package actor SyncCoordinator {
                 )
                 _ = try await coordinator.store.reconcileEdgeEventsWithPublished()
                 coordinator.publish(updated)
-                return published
+                return updated.published
             case .notModified:
                 return state.published
             }

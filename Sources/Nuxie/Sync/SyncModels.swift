@@ -627,20 +627,17 @@ package struct SyncPublishedManifest: Codable, Equatable, Sendable {
 package struct SyncPublishedExperience: Codable, Equatable, Sendable {
     package let experience: String
     package let version: String
-    package let manifest: SyncPublishedManifest
-    package let manifestBytesBase64: String?
-    package let signature: PrimerSignatureEnvelope?
+    package let manifestBytesBase64: String
+    package let signature: PrimerSignatureEnvelope
 
     package init(
         experience: String,
         version: String,
-        manifest: SyncPublishedManifest,
-        manifestBytesBase64: String? = nil,
-        signature: PrimerSignatureEnvelope? = nil
+        manifestBytesBase64: String,
+        signature: PrimerSignatureEnvelope
     ) {
         self.experience = experience
         self.version = version
-        self.manifest = manifest
         self.manifestBytesBase64 = manifestBytesBase64
         self.signature = signature
     }
@@ -648,7 +645,6 @@ package struct SyncPublishedExperience: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case experience
         case version
-        case manifest
         case manifestBytesBase64
         case signature
     }
@@ -665,9 +661,41 @@ package struct SyncPublishedExperience: Codable, Equatable, Sendable {
         }
         self.experience = experience
         self.version = version
-        self.manifest = try container.decode(SyncPublishedManifest.self, forKey: .manifest)
-        self.manifestBytesBase64 = try container.decodeIfPresent(String.self, forKey: .manifestBytesBase64)
-        self.signature = try container.decodeIfPresent(PrimerSignatureEnvelope.self, forKey: .signature)
+        self.manifestBytesBase64 = try container.decode(String.self, forKey: .manifestBytesBase64)
+        self.signature = try container.decode(PrimerSignatureEnvelope.self, forKey: .signature)
+    }
+}
+
+package struct VerifiedPublishedCatalog: Sendable {
+    package let publications: [PrimerPublication]
+    package let defaultEnvironment: String
+    package let trustRoots: [PrimerPinnedPublicKey]
+
+    package init(
+        publications: [PrimerPublication],
+        defaultEnvironment: String,
+        trustRoots: [PrimerPinnedPublicKey]
+    ) {
+        self.publications = publications
+        self.defaultEnvironment = defaultEnvironment
+        self.trustRoots = trustRoots
+    }
+
+    package func matches(
+        defaultEnvironment: String,
+        trustRoots: [PrimerPinnedPublicKey]
+    ) -> Bool {
+        guard PrimerBundleSignatureVerifier.utf8Equal(self.defaultEnvironment, defaultEnvironment),
+              self.trustRoots.count == trustRoots.count else {
+            return false
+        }
+        for (a, b) in zip(self.trustRoots, trustRoots) {
+            guard PrimerBundleSignatureVerifier.utf8Equal(a.keyId, b.keyId),
+                  a.publicKeyBytes == b.publicKeyBytes else {
+                return false
+            }
+        }
+        return true
     }
 }
 
@@ -676,17 +704,61 @@ package struct SyncPublished: Codable, Equatable, Sendable {
     package let experiences: [SyncPublishedExperience]
     package let countedEvents: [String]
     package let assetBaseUrl: String?
+    /// `true` when one or more raw entries were dropped during decoding or
+    /// Ed25519 verification; suppresses caching/sending `tag` or `ETag` so
+    /// subsequent syncs retry full catalog verification.
+    package let hasDroppedEntries: Bool
+    /// In-memory flag set when `init(from:)` dropped one or more malformed or
+    /// unsigned entries from raw JSON, so hydration knows to rewrite `state_json`.
+    package let droppedDuringDecode: Bool
+    /// `true` when this catalog was installed by an unconfirmed startup Edge
+    /// fallback over an incomplete catalog; keeps session disk pruning paused
+    /// until `/v1/sync` confirms the authoritative catalog.
+    package let isProvisional: Bool
+    /// `true` when this catalog was delivered by origin `/v1/sync` (as opposed
+    /// to Edge `/v1/published`), independent of person-scoped `revision`.
+    package let isFromOrigin: Bool
+    /// In-memory verified publications produced by `SyncStore.filterVerifiedPublished`
+    /// so `PrimerHost` can reuse them without repeating Ed25519 verification on `@MainActor`.
+    package let verifiedCatalog: VerifiedPublishedCatalog?
+
+    /// `true` when this catalog can satisfy startup without falling back to Edge:
+    /// either at least one entry verified cleanly, or the catalog is genuinely
+    /// empty (no rows were dropped during decoding or signature verification).
+    package var hasUsableCatalog: Bool {
+        !experiences.isEmpty || !hasDroppedEntries
+    }
 
     package init(
         tag: String,
         experiences: [SyncPublishedExperience] = [],
         countedEvents: [String] = [],
-        assetBaseUrl: String? = nil
+        assetBaseUrl: String? = nil,
+        hasDroppedEntries: Bool = false,
+        droppedDuringDecode: Bool = false,
+        isProvisional: Bool = false,
+        isFromOrigin: Bool = false,
+        verifiedCatalog: VerifiedPublishedCatalog? = nil
     ) {
         self.tag = tag
         self.experiences = experiences
         self.countedEvents = countedEvents
         self.assetBaseUrl = assetBaseUrl
+        self.hasDroppedEntries = hasDroppedEntries
+        self.droppedDuringDecode = droppedDuringDecode
+        self.isProvisional = isProvisional
+        self.isFromOrigin = isFromOrigin
+        self.verifiedCatalog = verifiedCatalog
+    }
+
+    package static func == (lhs: SyncPublished, rhs: SyncPublished) -> Bool {
+        lhs.tag == rhs.tag
+            && lhs.experiences == rhs.experiences
+            && lhs.countedEvents == rhs.countedEvents
+            && lhs.assetBaseUrl == rhs.assetBaseUrl
+            && lhs.hasDroppedEntries == rhs.hasDroppedEntries
+            && lhs.isProvisional == rhs.isProvisional
+            && lhs.isFromOrigin == rhs.isFromOrigin
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -694,6 +766,9 @@ package struct SyncPublished: Codable, Equatable, Sendable {
         case experiences
         case countedEvents = "counted_events"
         case assetBaseUrl = "asset_base_url"
+        case hasDroppedEntries = "has_dropped_entries"
+        case isProvisional = "is_provisional"
+        case isFromOrigin = "is_from_origin"
     }
 
     private struct LossyExperienceEntry: Decodable {
@@ -707,19 +782,83 @@ package struct SyncPublished: Codable, Equatable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.tag = try container.decode(String.self, forKey: .tag)
         let rawEntries = try container.decode([LossyExperienceEntry].self, forKey: .experiences)
-        self.experiences = rawEntries.enumerated().compactMap { index, entry in
+        var dropped = false
+        var decodedExperiences: [SyncPublishedExperience] = []
+        decodedExperiences.reserveCapacity(rawEntries.count)
+        for (index, entry) in rawEntries.enumerated() {
             switch entry.result {
             case .success(let value):
-                return value
+                decodedExperiences.append(value)
             case .failure(let error):
+                dropped = true
                 LogWarning("SyncPublished dropped unreadable experience at index \(index, privacy: .publicValue): \(error)")
-                return nil
             }
         }
+        self.experiences = decodedExperiences
         self.countedEvents = try container.decodeIfPresent([String].self, forKey: .countedEvents) ?? []
         let rawAssetBase = try container.decodeIfPresent(String.self, forKey: .assetBaseUrl)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         self.assetBaseUrl = (rawAssetBase?.isEmpty == false) ? rawAssetBase : nil
+        let persistedDropped = try container.decodeIfPresent(Bool.self, forKey: .hasDroppedEntries) ?? false
+        let persistedProvisional = try container.decodeIfPresent(Bool.self, forKey: .isProvisional) ?? false
+        let persistedFromOrigin = try container.decodeIfPresent(Bool.self, forKey: .isFromOrigin) ?? false
+        self.hasDroppedEntries = dropped || persistedDropped || persistedProvisional
+        self.droppedDuringDecode = dropped
+        self.isProvisional = persistedProvisional
+        self.isFromOrigin = persistedFromOrigin
+        self.verifiedCatalog = nil
+    }
+
+    package func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(tag, forKey: .tag)
+        try container.encode(experiences, forKey: .experiences)
+        try container.encode(countedEvents, forKey: .countedEvents)
+        try container.encodeIfPresent(assetBaseUrl, forKey: .assetBaseUrl)
+        if hasDroppedEntries {
+            try container.encode(true, forKey: .hasDroppedEntries)
+        }
+        if isProvisional {
+            try container.encode(true, forKey: .isProvisional)
+        }
+        if isFromOrigin {
+            try container.encode(true, forKey: .isFromOrigin)
+        }
+    }
+
+    /// UTF-8 byte comparison avoiding Unicode canonical-equivalence aliasing in caches.
+    package func isByteEqual(to other: SyncPublished) -> Bool {
+        guard PrimerBundleSignatureVerifier.utf8Equal(tag, other.tag),
+              PrimerBundleSignatureVerifier.utf8Equal(assetBaseUrl, other.assetBaseUrl),
+              hasDroppedEntries == other.hasDroppedEntries,
+              isProvisional == other.isProvisional,
+              isFromOrigin == other.isFromOrigin,
+              countedEvents.count == other.countedEvents.count,
+              experiences.count == other.experiences.count else {
+            return false
+        }
+        for (a, b) in zip(countedEvents, other.countedEvents) {
+            guard PrimerBundleSignatureVerifier.utf8Equal(a, b) else { return false }
+        }
+        for (a, b) in zip(experiences, other.experiences) {
+            guard PrimerBundleSignatureVerifier.utf8Equal(a.experience, b.experience),
+                  PrimerBundleSignatureVerifier.utf8Equal(a.version, b.version),
+                  PrimerBundleSignatureVerifier.utf8Equal(a.manifestBytesBase64, b.manifestBytesBase64),
+                  PrimerBundleSignatureVerifier.utf8Equal(a.signature.schema, b.signature.schema),
+                  PrimerBundleSignatureVerifier.utf8Equal(a.signature.manifestSha256, b.signature.manifestSha256),
+                  a.signature.signatures.count == b.signature.signatures.count else {
+                return false
+            }
+            for (sa, sb) in zip(a.signature.signatures, b.signature.signatures) {
+                guard PrimerBundleSignatureVerifier.utf8Equal(sa.algorithm, sb.algorithm),
+                      PrimerBundleSignatureVerifier.utf8Equal(sa.keyId, sb.keyId),
+                      PrimerBundleSignatureVerifier.utf8Equal(sa.signedAt, sb.signedAt),
+                      PrimerBundleSignatureVerifier.utf8Equal(sa.signature, sb.signature) else {
+                    return false
+                }
+            }
+        }
+        return true
     }
 }
 
@@ -1194,6 +1333,13 @@ package struct EnqueuedNuxReport: Equatable, Sendable {
     }
 }
 
+/// In-memory commit version ignored by `Equatable` and `Codable`.
+package struct IgnoredEquatable<Value: Sendable>: Equatable, Sendable {
+    package var value: Value
+    package init(_ value: Value) { self.value = value }
+    package static func == (lhs: Self, rhs: Self) -> Bool { true }
+}
+
 package struct SyncStateSnapshot: Codable, Equatable, Sendable {
     package var installId: UUID?
     package var distinctId: String?
@@ -1215,11 +1361,20 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
     /// In-memory monotonic sequence stamped by `SyncCoordinator` on every state publication so
     /// asynchronous consumers never roll back newer streamed state with a stale read.
     package var stateSequence: UInt64
+    /// In-memory monotonic commit version stamped by `SyncStore` on every state write so
+    /// concurrent publishers (such as off-lane startup Edge recovery) never overwrite a
+    /// newer `/v1/sync` snapshot in `SyncCoordinator.publish`.
+    package var storeCommitVersion: IgnoredEquatable<UInt64> = .init(0)
     package var home: URL?
     package var assetBaseUrl: URL?
     package var isTombstoned: Bool
     package var pendingRegionFactsReset: Bool
     package var publishedETag: String?
+    /// `true` when warm-cache hydration failed envelope scanning or decoding;
+    /// keeps `published == nil` so event classification remains unknown while
+    /// preventing a stale empty Edge response from authorizing cache pruning
+    /// before `/v1/sync` confirms.
+    package var preserveCachedDisksUntilSync: Bool
 
     package init(
         installId: UUID? = nil,
@@ -1242,7 +1397,8 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
         assetBaseUrl: URL? = nil,
         isTombstoned: Bool = false,
         pendingRegionFactsReset: Bool = false,
-        publishedETag: String? = nil
+        publishedETag: String? = nil,
+        preserveCachedDisksUntilSync: Bool = false
     ) {
         self.installId = installId
         self.distinctId = distinctId
@@ -1265,12 +1421,16 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
         self.isTombstoned = isTombstoned
         self.pendingRegionFactsReset = pendingRegionFactsReset
         self.publishedETag = publishedETag
+        self.preserveCachedDisksUntilSync = preserveCachedDisksUntilSync
     }
 
     private enum CodingKeys: String, CodingKey {
-        case installId, distinctId, revision, heard, lastServerNow, lastServerNowLocalAt, facts, published
+        case installId, distinctId, revision, heard, lastServerNow, lastServerNowLocalAt, facts
+        case published
         case records, answers, answersHave, answersOmittedHave, answersPublishedTag, answersWereOpen
-        case home, assetBaseUrl, isTombstoned, pendingRegionFactsReset, publishedETag
+        case home, assetBaseUrl, isTombstoned, pendingRegionFactsReset
+        case publishedETag
+        case preserveCachedDisksUntilSync
     }
 
     package init(from decoder: Decoder) throws {
@@ -1291,11 +1451,13 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
         self.answersWereOpen = try container.decodeIfPresent(Bool.self, forKey: .answersWereOpen) ?? false
         self.answersSyncSequence = 0
         self.stateSequence = 0
+        self.storeCommitVersion = .init(0)
         self.home = try container.decodeIfPresent(URL.self, forKey: .home)
         self.assetBaseUrl = try container.decodeIfPresent(URL.self, forKey: .assetBaseUrl)
         self.isTombstoned = try container.decodeIfPresent(Bool.self, forKey: .isTombstoned) ?? false
         self.pendingRegionFactsReset = try container.decodeIfPresent(Bool.self, forKey: .pendingRegionFactsReset) ?? false
         self.publishedETag = try container.decodeIfPresent(String.self, forKey: .publishedETag)
+        self.preserveCachedDisksUntilSync = try container.decodeIfPresent(Bool.self, forKey: .preserveCachedDisksUntilSync) ?? false
     }
 
     package var requestFactsRevision: Int64? {
@@ -1303,7 +1465,8 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
     }
 
     package var publishedTag: String? {
-        published?.tag
+        guard let published, !published.hasDroppedEntries else { return nil }
+        return published.tag
     }
 
     package var countedEvents: Set<String> {

@@ -14,26 +14,63 @@ package enum PrimerFileFault: Error, Equatable, Sendable {
 /// said ([`PrimerFiles.keep(_:)`] asks it of each file as the prune reaches
 /// it).
 package final class PrimerKeptFiles: @unchecked Sendable {
+    private enum Mode {
+        case full(named: Set<String>)
+        /// While a catalog is incomplete, `baseline` preserves every file that
+        /// was already on disk when partial mode began (including shared assets
+        /// of omitted experiences across cold restarts) while still pruning
+        /// newly-fetched files superseded by later partial updates.
+        case partial(named: Set<String>, baseline: Set<String>?)
+    }
+
     private let lock = NSLock()
-    private var named: Set<String> = []
+    private var mode: Mode = .full(named: [])
 
     package init() {}
 
     /// The runner names `hashes`, and no other. Once this returns, no
-    /// prune removes a file it names.
+    /// prune removes a file it names, and normal pruning resumes.
     package func name(_ hashes: Set<String>) {
         lock.lock()
-        named = hashes
+        mode = .full(named: hashes)
         lock.unlock()
     }
 
-    /// Remove the file at `place` unless the runner names `sha256` now:
-    /// the check and the removal are one step, so a file named while a
-    /// prune runs stays.
+    /// Names `hashes` for an incomplete catalog: immediately protects all
+    /// existing on-disk files (snapshotted once on entry) so omitted experiences'
+    /// shared assets survive even across restarts, while later superseded fetches
+    /// outside `baseline` and `hashes` are still pruned.
+    package func namePartial(_ hashes: Set<String>) {
+        lock.lock()
+        switch mode {
+        case .full:
+            mode = .partial(named: hashes, baseline: nil)
+        case .partial(_, let existingBaseline):
+            mode = .partial(named: hashes, baseline: existingBaseline)
+        }
+        lock.unlock()
+    }
+
+    fileprivate func initializePartialBaselineIfNeeded(_ existingNames: [String]) {
+        lock.lock()
+        defer { lock.unlock() }
+        if case .partial(let named, nil) = mode {
+            mode = .partial(named: named, baseline: Set(existingNames))
+        }
+    }
+
+    /// Remove the file at `place` unless protected by the current pruning mode:
+    /// the check and the removal are one step, so a file named while a prune
+    /// runs stays.
     fileprivate func removeUnlessNamed(_ sha256: String, at place: URL) {
         lock.lock()
         defer { lock.unlock() }
-        guard !named.contains(sha256) else { return }
+        switch mode {
+        case .full(let named):
+            guard !named.contains(sha256) else { return }
+        case .partial(let named, let baseline):
+            guard let baseline, !named.contains(sha256), !baseline.contains(sha256) else { return }
+        }
         try? FileManager.default.removeItem(at: place)
     }
 }
@@ -164,7 +201,21 @@ package actor PrimerFiles {
     /// again as it goes.
     package func keep(_ kept: PrimerKeptFiles) {
         let stored = directory.appendingPathComponent("sha256", isDirectory: true)
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: stored.path) else { return }
+        let names: [String]
+        do {
+            names = try FileManager.default.contentsOfDirectory(atPath: stored.path)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            names = []
+        } catch {
+            if !FileManager.default.fileExists(atPath: stored.path) {
+                names = []
+            } else {
+                // Transient read error while `sha256/` exists: leave partial baseline
+                // uninitialized so the next prune retries instead of capturing empty.
+                return
+            }
+        }
+        kept.initializePartialBaselineIfNeeded(names)
         for name in names where fetching[name] == nil {
             kept.removeUnlessNamed(name, at: stored.appendingPathComponent(name))
         }

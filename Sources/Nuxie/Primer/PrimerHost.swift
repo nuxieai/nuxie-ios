@@ -260,6 +260,48 @@ package final class PrimerHost: PrimerExperienceRunner {
     /// Active `deviceSync` install UUID observed by the host, used to retire old sessions
     /// and discard old-install refusals when `resetInstall` replaces the install UUID.
     private var activeDeviceInstallId: UUID?
+    private struct VerifiedCatalogCacheKey: Equatable {
+        let published: SyncPublished
+        let defaultEnvironment: String
+        let trustRoots: [PrimerPinnedPublicKey]
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            PrimerBundleSignatureVerifier.utf8Equal(lhs.defaultEnvironment, rhs.defaultEnvironment)
+                && Self.pinsByteEqual(lhs.trustRoots, rhs.trustRoots)
+                && lhs.published.isByteEqual(to: rhs.published)
+        }
+
+        private static func pinsByteEqual(
+            _ lhs: [PrimerPinnedPublicKey],
+            _ rhs: [PrimerPinnedPublicKey]
+        ) -> Bool {
+            guard lhs.count == rhs.count else { return false }
+            for (a, b) in zip(lhs, rhs) {
+                guard PrimerBundleSignatureVerifier.utf8Equal(a.keyId, b.keyId),
+                      a.publicKeyBytes == b.publicKeyBytes else {
+                    return false
+                }
+            }
+            return true
+        }
+    }
+    /// Cached verified publications for the last applied `SyncPublished` snapshot
+    /// and trust configuration so unchanged sync responses do not re-verify Ed25519
+    /// signatures on `@MainActor`.
+    private var verifiedCatalogCache: (key: VerifiedCatalogCacheKey, publications: [PrimerPublication])?
+    /// `true` while the currently applied `SyncPublished` snapshot dropped one or
+    /// more entries during decoding or Ed25519 verification; protects omitted
+    /// experiences' disks and cached files while still pruning superseded
+    /// versions of verified experiences.
+    private var catalogIncomplete = false
+    /// `true` while the currently applied `SyncPublished` snapshot came from an
+    /// unconfirmed startup Edge fallback; keeps every session disk of the active
+    /// person intact until `/v1/sync` confirms the authoritative catalog.
+    private var catalogProvisional = false
+    /// Last verified file hashes (`plan` + `assets`) for experiences omitted by
+    /// a partial catalog update after partial mode began, so their cached assets
+    /// stay protected until a confirmed replacement or complete catalog arrives.
+    private var retainedOmittedFiles: [String: Set<String>] = [:]
     /// Highest `SyncStateSnapshot.stateSequence` applied by `applyDeviceState`, preventing
     /// stale reads from rolling back newer streamed publications.
     private var lastAppliedStateSequence: UInt64 = 0
@@ -326,6 +368,8 @@ package final class PrimerHost: PrimerExperienceRunner {
     }
 
     // MARK: PrimerExperienceRunner
+
+    nonisolated package var handlesSyncStateDirectly: Bool { true }
 
     package func begin(_ services: PrimerExperienceServices) async {
         guard self.services == nil else { return }
@@ -449,6 +493,9 @@ package final class PrimerHost: PrimerExperienceRunner {
         if here == nil { here = person }
         // A profile handed in before identity moved on to someone else.
         guard person == here, heard(admission) else { return }
+        catalogIncomplete = false
+        catalogProvisional = false
+        retainedOmittedFiles.removeAll()
         wanted = .listed(publications: publications, base: assetBase, person: person)
         list()
         settle()
@@ -466,6 +513,9 @@ package final class PrimerHost: PrimerExperienceRunner {
             // Nothing of hers runs on for the person who arrives, and
             // nothing she kept stays.
             services?.productCache?.clearEntitlements()
+            catalogIncomplete = false
+            catalogProvisional = false
+            retainedOmittedFiles.removeAll()
             wanted = .withdrawn
             endingAll = true
             rounds.dropAll()
@@ -567,6 +617,10 @@ package final class PrimerHost: PrimerExperienceRunner {
         hereAllowedDistinctIds = []
         activeDeviceInstallId = nil
         lastAppliedStateSequence = 0
+        verifiedCatalogCache = nil
+        catalogIncomplete = false
+        catalogProvisional = false
+        retainedOmittedFiles.removeAll()
         wipeDisksWithoutPreservingTracks = false
         admission = 0
         offers = []
@@ -1089,9 +1143,18 @@ package final class PrimerHost: PrimerExperienceRunner {
                 }
             }
         }
+        let verifiedIds = Set(next.map(\.id))
         for gone in openListings where !next.contains(where: { $0 === gone }) {
+            if (catalogIncomplete || catalogProvisional), !verifiedIds.contains(gone.id) {
+                var hashes = Set<String>([gone.publication.plan.sha256])
+                gone.publication.assets.forEach { hashes.insert($0.sha256) }
+                retainedOmittedFiles[gone.id] = hashes
+            }
             gone.closing = true
             gone.fetching.forEach { $0.cancel() }
+        }
+        for experience in next {
+            retainedOmittedFiles.removeValue(forKey: experience.id)
         }
         listed = next + listed.filter(\.closing)
         keepStored(services)
@@ -1123,10 +1186,54 @@ package final class PrimerHost: PrimerExperienceRunner {
                 PrimerDisk.Kept(person: person, experience: $0.id, plan: $0.publication.plan.sha256)
             }
         }
+        var stored = Set<String>()
+        if case .listed(_, _, let person) = wanted, (catalogIncomplete || catalogProvisional) {
+            // Partial or provisional catalog: protect session disks that may belong
+            // to omitted or newer unconfirmed versions, protect pre-existing cached
+            // files via `namePartial` baseline, and preserve last verified asset
+            // hashes for experiences omitted by partial updates.
+            if !catalogProvisional {
+                let verifiedExperienceIds = Set(openListings.map(\.id))
+                for left in disk.leaving(disks, person: person) {
+                    if !verifiedExperienceIds.contains(left.about.experience)
+                        || (!wipeDisksWithoutPreservingTracks
+                            && holdsUncapturedTracks(left, person: person, services: services)) {
+                        disks.append(left.kept)
+                        stored.insert(left.about.plan)
+                    }
+                }
+            } else {
+                for left in disk.leaving(disks, person: person) {
+                    stored.insert(left.about.plan)
+                }
+            }
+            for hashes in retainedOmittedFiles.values {
+                stored.formUnion(hashes)
+            }
+            let named = listed + records.map(\.experience)
+            for experience in named {
+                stored.insert(experience.publication.plan.sha256)
+                experience.publication.assets.forEach { stored.insert($0.sha256) }
+            }
+            kept.namePartial(stored)
+            let files = services.files
+            let kept = kept
+            let before = pruning
+            pruning = Task {
+                await before?.value
+                await files.keep(kept)
+            }
+            if catalogProvisional {
+                disk.keep(person: person)
+            } else {
+                disk.keep(disks)
+            }
+            return
+        }
+        retainedOmittedFiles.removeAll()
         // A disk of hers that would go while it holds a track not yet
         // captured stays, with its plan, until each is captured—
         // except when wiping for a `410 Gone` tombstone or install reset.
-        var stored = Set<String>()
         if let here, !wipeDisksWithoutPreservingTracks {
             for left in disk.leaving(disks, person: here)
             where holdsUncapturedTracks(left, person: here, services: services) {
@@ -1342,6 +1449,9 @@ package final class PrimerHost: PrimerExperienceRunner {
                 activeDeviceInstallId = incomingInstallId
                 pendingInitialDeviceSnapshot = nil
                 wanted = .withdrawn
+                catalogIncomplete = false
+                catalogProvisional = false
+                retainedOmittedFiles.removeAll()
                 endingAll = true
                 refusals = [:]
                 rounds.dropAll()
@@ -1358,6 +1468,9 @@ package final class PrimerHost: PrimerExperienceRunner {
             services.productCache?.clearEntitlements()
             pendingInitialDeviceSnapshot = nil
             wanted = .withdrawn
+            catalogIncomplete = false
+            catalogProvisional = false
+            retainedOmittedFiles.removeAll()
             endingAll = true
             refusals = [:]
             rounds.dropAll()
@@ -1396,21 +1509,46 @@ package final class PrimerHost: PrimerExperienceRunner {
         let defaultEnv = services.syncChannel?.defaultPublicationEnvironment ?? "live"
         let trustRoots = services.syncChannel?.publicationTrustRoots ?? []
         if mayListPublications, let published = snapshot.published, let assetBase = effectiveAssetBase {
-            let publications = published.experiences.compactMap {
-                PrimerPublication(
-                    syncEntry: $0,
+            let publications: [PrimerPublication]
+            if let preverified = published.verifiedCatalog,
+               preverified.matches(defaultEnvironment: defaultEnv, trustRoots: trustRoots) {
+                publications = preverified.publications
+            } else {
+                let cacheKey = VerifiedCatalogCacheKey(
+                    published: published,
                     defaultEnvironment: defaultEnv,
-                    trustedKeys: trustRoots
+                    trustRoots: trustRoots
                 )
+                if let cached = verifiedCatalogCache, cached.key == cacheKey {
+                    publications = cached.publications
+                } else {
+                    let verified = published.experiences.compactMap {
+                        PrimerPublication(
+                            syncEntry: $0,
+                            defaultEnvironment: defaultEnv,
+                            trustedKeys: trustRoots
+                        )
+                    }
+                    verifiedCatalogCache = (key: cacheKey, publications: verified)
+                    publications = verified
+                }
             }
+            let nextIncomplete = published.hasDroppedEntries
+            let nextProvisional = published.isProvisional
             let nextWanted = Wanted.listed(publications: publications, base: assetBase, person: person)
             let changed: Bool
             if case .listed(let currentPubs, let currentBase, let currentPerson) = wanted {
-                changed = currentPubs != publications || currentBase != assetBase || currentPerson != person
+                changed = currentPubs != publications
+                    || currentBase != assetBase
+                    || currentPerson != person
+                    || catalogIncomplete != nextIncomplete
+                    || catalogProvisional != nextProvisional
             } else {
                 changed = true
             }
             if changed || openListings.contains(where: \.unfetched) {
+                catalogIncomplete = nextIncomplete
+                catalogProvisional = nextProvisional
                 wanted = nextWanted
                 list()
                 settle()

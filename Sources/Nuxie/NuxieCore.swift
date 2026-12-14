@@ -82,15 +82,20 @@ final class NuxieCore: @unchecked Sendable {
             apiKey: configuration.apiKey,
             endpoint: configuration.apiEndpoint
         )
+        let defaultPublicationEnvironment = configuration.apiKey.hasPrefix("pk_test_") ? "test" : "live"
         let syncStore = try SyncStore(
             databaseURL: dbURL,
             initialDistinctId: IdentityService.generateAnonymousId(),
-            nowProvider: { dateProvider.now() }
+            nowProvider: { dateProvider.now() },
+            publicationTrustRoots: PrimerTrustRoots.keys(for: configuration.environment),
+            defaultPublicationEnvironment: defaultPublicationEnvironment
         )
         self.syncStore = syncStore
 
-        // Read initial durable install + cached snapshot synchronously for frame-0 hydration!
-        let (initialInstall, initialSnapshot) = Self.readInitialStateSynchronously(from: syncStore)
+        // Read initial durable install + cached snapshot synchronously for frame-0 hydration
+        // (with unverified cached publications withheld so SDK setup never blocks on Ed25519).
+        let initialInstall = syncStore.initialInstallSnapshot
+        let initialSnapshot = syncStore.initialSynchronousState
         self.initialInstallId = initialInstall.installId
         self.initialSnapshot = initialSnapshot
 
@@ -328,7 +333,6 @@ final class NuxieCore: @unchecked Sendable {
         if let runner {
             let services = nuxExperienceServices()
             let defaultEnv = syncCoordinator.defaultPublicationEnvironment
-            let cachedSnapshot = initialSnapshot
 
             // Serialize initial identity + runner.begin on the FIFO facade lane so an
             // immediate post-setup `identify()` or `reset()` always runs strictly after it.
@@ -350,43 +354,74 @@ final class NuxieCore: @unchecked Sendable {
                 runnerReady.continuation.finish()
             }
 
-            let obsTask = Task { [weak self] in
-                for await _ in runnerReady.stream { break }
-                guard let self, !Task.isCancelled else { return }
-                // Atomic replay subscription eliminates any gap between runner.begin() and live updates.
-                let stream = await self.syncCoordinator.stateUpdates(replayCurrent: true)
-                var lastDeliveredKey: (UInt64, String)?
-                if let cachedPub = cachedSnapshot.published {
-                    let currentPerson = self.identity.snapshot().personGeneration
-                    lastDeliveredKey = (currentPerson, cachedPub.tag)
-                    await self.deliverPublications(cachedPub, assetBase: cachedSnapshot.assetBaseUrl, to: runner, defaultEnv: defaultEnv)
-                }
+            // `PrimerHost` subscribes directly to `PrimerSyncChannel.stateUpdates(replayCurrent: true)`
+            // in strict monotonic `stateSequence` order for both publications and `410` tombstones.
+            // Only keep the legacy observer bridge for custom/test `PrimerExperienceRunner` implementations.
+            if !runner.handlesSyncStateDirectly {
+                let obsTask = Task { [weak self] in
+                    for await _ in runnerReady.stream { break }
+                    guard let self, !Task.isCancelled else { return }
+                    // Use the coordinator's monotonic replay stream as the sole source of
+                    // startup and live catalogs so startup delivery can never roll back a
+                    // newer catalog committed while the runner was starting.
+                    let stream = await self.syncCoordinator.stateUpdates(replayCurrent: true)
+                    struct DeliveredCatalogKey: Equatable {
+                        let person: UInt64
+                        let distinctId: String
+                        let assetBase: URL
+                        let publications: [PrimerPublication]
+                    }
+                    var lastSeenInput: (UInt64, String, URL?, SyncPublished)?
+                    var lastDeliveredKey: DeliveredCatalogKey?
 
-                for await snap in stream {
-                    guard !Task.isCancelled else { break }
-                    if snap.isTombstoned {
-                        lastDeliveredKey = nil
-                        // Fence legacy tombstone withdrawal to the active tombstoned install so a
-                        // delayed observer tick after `reset()` cannot clear the new install.
-                        let liveInstall = await self.syncCoordinator.installState()
-                        guard liveInstall.isTombstoned, snap.installId == liveInstall.installId else { continue }
-                        let admission = self.nextNuxAdmission()
-                        await runner.withdraw(admission: admission, reason: .cleared)
-                        continue
-                    }
-                    guard let pub = snap.published else { continue }
-                    let activeSnapshot = self.identity.snapshot()
-                    if let snapDistinct = snap.distinctId, snapDistinct != activeSnapshot.distinctId {
-                        continue
-                    }
-                    let key = (activeSnapshot.personGeneration, pub.tag)
-                    if lastDeliveredKey.map({ $0.0 == key.0 && $0.1 == key.1 }) != true {
-                        lastDeliveredKey = key
-                        await self.deliverPublications(pub, assetBase: snap.assetBaseUrl, to: runner, defaultEnv: defaultEnv)
+                    for await snap in stream {
+                        guard !Task.isCancelled else { break }
+                        if snap.isTombstoned {
+                            lastSeenInput = nil
+                            lastDeliveredKey = nil
+                            // Fence legacy tombstone withdrawal to the active tombstoned install so a
+                            // delayed observer tick after `reset()` cannot clear the new install.
+                            let liveInstall = await self.syncCoordinator.installState()
+                            guard liveInstall.isTombstoned, snap.installId == liveInstall.installId else { continue }
+                            let admission = self.nextNuxAdmission()
+                            await runner.withdraw(admission: admission, reason: .cleared)
+                            continue
+                        }
+                        guard let pub = snap.published else { continue }
+                        let activeSnapshot = self.identity.snapshot()
+                        if let snapDistinct = snap.distinctId, snapDistinct != activeSnapshot.distinctId {
+                            continue
+                        }
+                        let person = activeSnapshot.personGeneration
+                        let distinctId = activeSnapshot.distinctId
+                        if let seen = lastSeenInput,
+                           seen.0 == person,
+                           PrimerBundleSignatureVerifier.utf8Equal(seen.1, distinctId),
+                           seen.2 == snap.assetBaseUrl,
+                           seen.3.isByteEqual(to: pub) {
+                            continue
+                        }
+                        lastSeenInput = (person, distinctId, snap.assetBaseUrl, pub)
+                        let (resolvedBase, publications) = self.resolvePublications(
+                            pub,
+                            assetBase: snap.assetBaseUrl,
+                            defaultEnv: defaultEnv
+                        )
+                        let key = DeliveredCatalogKey(
+                            person: person,
+                            distinctId: distinctId,
+                            assetBase: resolvedBase,
+                            publications: publications
+                        )
+                        if lastDeliveredKey != key {
+                            lastDeliveredKey = key
+                            let admission = self.nextNuxAdmission()
+                            await runner.profile(publications, assetBase: resolvedBase, person: person, admission: admission)
+                        }
                     }
                 }
+                tasks.append(obsTask)
             }
-            tasks.append(obsTask)
         }
 
         // Start app lifecycle observer + foreground presence.
@@ -397,14 +432,15 @@ final class NuxieCore: @unchecked Sendable {
                 guard let self, !Task.isCancelled else { return }
                 await self.syncCoordinator.startForeground()
             })
-            // Fresh install optimization: race fast Edge `GET /v1/published` in parallel with initial
-            // `/v1/sync` so Nux plans/views start warming in ~20-50ms instead of waiting on origin Postgres!
-            if initialSnapshot.published == nil {
-                tasks.append(Task { [weak self] in
-                    guard let self, !Task.isCancelled else { return }
-                    _ = try? await self.syncCoordinator.fetchPublished()
-                })
-            }
+            // Fresh install: race fast Edge `GET /v1/published` in parallel with initial
+            // `/v1/sync` so Nux plans start warming in ~20-50ms instead of waiting on origin Postgres!
+            tasks.append(Task { [weak self] in
+                guard let self, !Task.isCancelled else { return }
+                let hydrated = await self.syncStore.snapshot()
+                if hydrated.published?.hasUsableCatalog != true {
+                    _ = try? await self.syncCoordinator.fetchPublished(onlyIfEmpty: true)
+                }
+            })
         }
 
         let alreadyShutDown: Bool = runnerStateLock.withLock {
@@ -460,16 +496,19 @@ final class NuxieCore: @unchecked Sendable {
 
     // MARK: - Helpers
 
-    private func deliverPublications(
+    private func resolvePublications(
         _ published: SyncPublished,
         assetBase: URL?,
-        to runner: any PrimerExperienceRunner,
         defaultEnv: String
-    ) async {
+    ) -> (URL, [PrimerPublication]) {
         let resolvedBase = assetBase
             ?? published.assetBaseUrl.flatMap(SyncEndpoints.validatedOrigin)
             ?? configuration.apiEndpoint
         let trustRoots = PrimerTrustRoots.keys(for: configuration.environment)
+        if let preverified = published.verifiedCatalog,
+           preverified.matches(defaultEnvironment: defaultEnv, trustRoots: trustRoots) {
+            return (resolvedBase, preverified.publications)
+        }
         let publications = published.experiences.compactMap {
             PrimerPublication(
                 syncEntry: $0,
@@ -477,9 +516,7 @@ final class NuxieCore: @unchecked Sendable {
                 trustedKeys: trustRoots
             )
         }
-        let person = identity.snapshot().personGeneration
-        let admission = nextNuxAdmission()
-        await runner.profile(publications, assetBase: resolvedBase, person: person, admission: admission)
+        return (resolvedBase, publications)
     }
 
     private func hydrateFeatureInfoSynchronously(from snapshot: SyncStateSnapshot, identityGeneration: UInt64) {
@@ -508,31 +545,11 @@ final class NuxieCore: @unchecked Sendable {
             }
         }
     }
-
-    private static func readInitialStateSynchronously(from store: SyncStore) -> (SyncInstallState, SyncStateSnapshot) {
-        let semaphore = DispatchSemaphore(value: 0)
-        let resultBox = SynchronizedResultBox<(SyncInstallState, SyncStateSnapshot)>()
-        Task.detached(priority: .userInitiated) {
-            let install = await store.installState()
-            let state = await store.snapshot()
-            resultBox.set((install, state))
-            semaphore.signal()
-        }
-        semaphore.wait()
-        return resultBox.get()!
-    }
 }
 
 private final class LateBoundActorBox<T: AnyObject & Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private weak var value: T?
-    func set(_ value: T) { lock.withLock { self.value = value } }
-    func get() -> T? { lock.withLock { value } }
-}
-
-private final class SynchronizedResultBox<T>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: T?
     func set(_ value: T) { lock.withLock { self.value = value } }
     func get() -> T? { lock.withLock { value } }
 }

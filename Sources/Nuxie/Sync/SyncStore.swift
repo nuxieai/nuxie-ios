@@ -111,9 +111,17 @@ package actor SyncStore {
     private let decoder: JSONDecoder
     package let maxItemBytes: Int
     private let nowProvider: @Sendable () -> Date
+    private let publicationTrustRoots: [PrimerPinnedPublicKey]
+    private let defaultPublicationEnvironment: String
+    /// Initial durable snapshots captured synchronously during `init` (with
+    /// cached publications withheld until verified off the setup path).
+    package nonisolated let initialInstallSnapshot: SyncInstallState
+    package nonisolated let initialSynchronousState: SyncStateSnapshot
 
     private var cachedInstall: SyncInstallState
     private var cachedState: SyncStateSnapshot
+    private var storeCommitVersion: UInt64 = 0
+    private var pendingHydrationReverify: SyncStateSnapshot?
     private var nextAnswersSyncSequence: UInt64 = 0
     /// Session-scoped sticky fallback flag switched atomically inside `promoteAllEdgeEventsToSync`
     /// so concurrent `enqueueTrackedEvent` calls can never slip an Edge-only row in after promotion.
@@ -124,12 +132,16 @@ package actor SyncStore {
         initialDistinctId: String? = nil,
         installId: UUID? = nil,
         maxItemBytes: Int = SyncStore.defaultMaxItemBytes,
-        nowProvider: @escaping @Sendable () -> Date = { Date() }
+        nowProvider: @escaping @Sendable () -> Date = { Date() },
+        publicationTrustRoots: [PrimerPinnedPublicKey] = [],
+        defaultPublicationEnvironment: String = "live"
     ) throws {
         self.encoder = SyncJSONCodec.makeEncoder()
         self.decoder = SyncJSONCodec.makeDecoder()
         self.maxItemBytes = max(1, maxItemBytes)
         self.nowProvider = nowProvider
+        self.publicationTrustRoots = publicationTrustRoots
+        self.defaultPublicationEnvironment = defaultPublicationEnvironment
 
         let resolvedPath: String
         if let databaseURL {
@@ -167,7 +179,7 @@ package actor SyncStore {
         }
         _ = sqlite3_busy_timeout(rawHandle, 5_000)
 
-        let hydrated: (SyncInstallState, SyncStateSnapshot)
+        let hydrated: (SyncInstallState, SyncStateSnapshot, SyncStateSnapshot?)
         do {
             hydrated = try Self.configureAndHydrate(
                 db: rawHandle,
@@ -181,8 +193,11 @@ package actor SyncStore {
         }
 
         self.handle = SyncSQLiteHandle(rawHandle)
+        self.initialInstallSnapshot = hydrated.0
+        self.initialSynchronousState = hydrated.1
         self.cachedInstall = hydrated.0
         self.cachedState = hydrated.1
+        self.pendingHydrationReverify = hydrated.2
     }
 
     package func close() {
@@ -196,7 +211,8 @@ package actor SyncStore {
     }
 
     package func snapshot() -> SyncStateSnapshot {
-        cachedState
+        ensureHydratedPublishedVerified()
+        return cachedState
     }
 
     package func isTombstoned() -> Bool {
@@ -775,6 +791,7 @@ package actor SyncStore {
         deferForegroundNuxIfOutOfScope: Bool = false,
         requireEmptyEdgeBeforeDrainSensitive: Bool = false
     ) throws -> PrepareSyncBatchResult {
+        ensureHydratedPublishedVerified()
         let db = try requireDB()
         let result: (PrepareSyncBatchResult, SyncInstallState) = try inTransaction(db) {
             try assertActive(expectedInstallId: nil, expectedDistinctIds: nil)
@@ -924,7 +941,16 @@ package actor SyncStore {
         sentPublishedTag: String?,
         wasOpen: Bool
     ) throws -> (snapshot: SyncStateSnapshot, acknowledgedEventCount: Int) {
+        ensureHydratedPublishedVerified()
         let db = try requireDB()
+        try assertActive(expectedInstallId: installId, expectedDistinctIds: nil)
+        let verifiedPublished = response.published.map {
+            Self.filterVerifiedPublished(
+                $0,
+                defaultEnvironment: defaultPublicationEnvironment,
+                trustRoots: publicationTrustRoots
+            )
+        }
         let (nextInstall, nextState, nextAnswersSeq, ackedEvents): (SyncInstallState, SyncStateSnapshot, UInt64, Int) = try inTransaction(db) {
             try assertActive(expectedInstallId: installId, expectedDistinctIds: nil)
 
@@ -1000,7 +1026,11 @@ package actor SyncStore {
                         haveMap[copy.experience] = copy
                     }
                     next.answersHave = haveMap
-                    next.answersPublishedTag = response.published?.tag ?? sentPublishedTag
+                    if let verifiedPublished {
+                        next.answersPublishedTag = verifiedPublished.hasDroppedEntries ? nil : verifiedPublished.tag
+                    } else {
+                        next.answersPublishedTag = sentPublishedTag
+                    }
                     next.answersWereOpen = wasOpen
                     updatedAnswersSeq &+= 1
                     next.answersSyncSequence = updatedAnswersSeq
@@ -1019,11 +1049,116 @@ package actor SyncStore {
                 next.answersWereOpen = false
             }
 
-            if let published = response.published {
-                if cachedState.published?.tag != published.tag {
+            if var mergedPublished = verifiedPublished {
+                if mergedPublished.hasDroppedEntries,
+                   let existing = cachedState.published,
+                   PrimerBundleSignatureVerifier.utf8Equal(existing.tag, mergedPublished.tag),
+                   !existing.experiences.isEmpty {
+                    // Preserve independently verified rows for the same tag in their
+                    // prior publication order if `/v1/sync` dropped entries, while
+                    // keeping the catalog incomplete and withholding validators until
+                    // a complete catalog arrives.
+                    let incomingEntriesById: [String: SyncPublishedExperience] = Dictionary(
+                        mergedPublished.experiences.map { ($0.experience, $0) },
+                        uniquingKeysWith: { first, _ in first }
+                    )
+                    let incomingPubsById: [String: PrimerPublication] = Dictionary(
+                        (mergedPublished.verifiedCatalog?.publications ?? []).map { ($0.experienceId, $0) },
+                        uniquingKeysWith: { first, _ in first }
+                    )
+                    let existingPubsById: [String: PrimerPublication] = Dictionary(
+                        (existing.verifiedCatalog?.publications ?? []).map { ($0.experienceId, $0) },
+                        uniquingKeysWith: { first, _ in first }
+                    )
+                    var emittedIds = Set<String>()
+                    var mergedExperiences: [SyncPublishedExperience] = []
+                    var mergedPublications: [PrimerPublication]? = mergedPublished.verifiedCatalog != nil ? [] : nil
+                    var carriedOverFromExisting = false
+
+                    for existingEntry in existing.experiences {
+                        guard emittedIds.insert(existingEntry.experience).inserted else { continue }
+                        if let incomingEntry = incomingEntriesById[existingEntry.experience] {
+                            mergedExperiences.append(incomingEntry)
+                            if var pubs = mergedPublications, let pub = incomingPubsById[incomingEntry.experience] {
+                                pubs.append(pub)
+                                mergedPublications = pubs
+                            }
+                        } else {
+                            mergedExperiences.append(existingEntry)
+                            carriedOverFromExisting = true
+                            if var pubs = mergedPublications, let pub = existingPubsById[existingEntry.experience] {
+                                pubs.append(pub)
+                                mergedPublications = pubs
+                            }
+                        }
+                    }
+                    for incomingEntry in mergedPublished.experiences where emittedIds.insert(incomingEntry.experience).inserted {
+                        mergedExperiences.append(incomingEntry)
+                        if var pubs = mergedPublications, let pub = incomingPubsById[incomingEntry.experience] {
+                            pubs.append(pub)
+                            mergedPublications = pubs
+                        }
+                    }
+                    let mergedCatalog: VerifiedPublishedCatalog?
+                    if let pubs = mergedPublications,
+                       let baseCatalog = mergedPublished.verifiedCatalog,
+                       pubs.count == mergedExperiences.count {
+                        mergedCatalog = VerifiedPublishedCatalog(
+                            publications: pubs,
+                            defaultEnvironment: baseCatalog.defaultEnvironment,
+                            trustRoots: baseCatalog.trustRoots
+                        )
+                    } else {
+                        mergedCatalog = nil
+                    }
+                    mergedPublished = SyncPublished(
+                        tag: mergedPublished.tag,
+                        experiences: mergedExperiences,
+                        countedEvents: mergedPublished.countedEvents,
+                        assetBaseUrl: mergedPublished.assetBaseUrl,
+                        hasDroppedEntries: true,
+                        isProvisional: existing.isProvisional && carriedOverFromExisting,
+                        isFromOrigin: true,
+                        verifiedCatalog: mergedCatalog
+                    )
+                } else {
+                    mergedPublished = SyncPublished(
+                        tag: mergedPublished.tag,
+                        experiences: mergedPublished.experiences,
+                        countedEvents: mergedPublished.countedEvents,
+                        assetBaseUrl: mergedPublished.assetBaseUrl,
+                        hasDroppedEntries: mergedPublished.hasDroppedEntries,
+                        isProvisional: false,
+                        isFromOrigin: true,
+                        verifiedCatalog: mergedPublished.verifiedCatalog
+                    )
+                }
+                if mergedPublished.hasDroppedEntries || cachedState.published?.tag != mergedPublished.tag {
                     next.publishedETag = nil
                 }
-                next.published = published
+                if mergedPublished.hasDroppedEntries, next.answersPublishedTag == mergedPublished.tag {
+                    next.answersPublishedTag = nil
+                }
+                next.published = mergedPublished
+                next.preserveCachedDisksUntilSync = false
+            } else if let sentTag = sentPublishedTag,
+                      let existing = cachedState.published,
+                      !existing.isFromOrigin,
+                      PrimerBundleSignatureVerifier.utf8Equal(existing.tag, sentTag) {
+                // Origin omitted `published` because our sent Edge tag is still current:
+                // mark the cached catalog as origin-confirmed so a delayed Edge response
+                // can never overwrite an origin-confirmed empty catalog.
+                next.published = SyncPublished(
+                    tag: existing.tag,
+                    experiences: existing.experiences,
+                    countedEvents: existing.countedEvents,
+                    assetBaseUrl: existing.assetBaseUrl,
+                    hasDroppedEntries: existing.hasDroppedEntries,
+                    isProvisional: false,
+                    isFromOrigin: true,
+                    verifiedCatalog: existing.verifiedCatalog
+                )
+                next.preserveCachedDisksUntilSync = false
             }
 
             if let incomingFacts = response.facts {
@@ -1079,9 +1214,9 @@ package actor SyncStore {
             return (installAfter, next, updatedAnswersSeq, ackedEventCount)
         }
         cachedInstall = nextInstall
-        cachedState = nextState
+        let committedState = commitCachedState(nextState)
         nextAnswersSyncSequence = nextAnswersSeq
-        return (nextState, ackedEvents)
+        return (committedState, ackedEvents)
     }
 
     /// Acknowledges items up to `taken` after a `409` gap error without overwriting cached state.
@@ -1090,6 +1225,7 @@ package actor SyncStore {
     /// retry targets the correct person.
     /// Returns `true` if remaining sync items are contiguous starting at `taken + 1` (or empty).
     package func acknowledgeGap(through taken: Int64, installId: UUID) throws -> Bool {
+        ensureHydratedPublishedVerified()
         let db = try requireDB()
         let (isContiguous, nextInstall, nextState): (Bool, SyncInstallState, SyncStateSnapshot?) = try inTransaction(db) {
             try assertActive(expectedInstallId: installId, expectedDistinctIds: nil)
@@ -1206,7 +1342,7 @@ package actor SyncStore {
         }
         cachedInstall = nextInstall
         if let nextState {
-            cachedState = nextState
+            _ = commitCachedState(nextState)
         }
         return isContiguous
     }
@@ -1236,86 +1372,92 @@ package actor SyncStore {
     /// at their position (never promoting an old person's event into a new person's sync stream).
     @discardableResult
     package func reconcileEdgeEventsWithPublished() throws -> Int {
+        ensureHydratedPublishedVerified()
         guard let published = cachedState.published else { return 0 }
         let counted = Set(published.countedEvents)
         let db = try requireDB()
         return try inTransaction(db) {
-            let identityTimeline = try loadPendingIdentityTimelineLocked(db: db)
+            try reconcileEdgeEventsLocked(db: db, counted: counted)
+        }
+    }
 
-            var selectStmt: OpaquePointer?
+    @discardableResult
+    private func reconcileEdgeEventsLocked(db: OpaquePointer, counted: Set<String>) throws -> Int {
+        let identityTimeline = try loadPendingIdentityTimelineLocked(db: db)
+
+        var selectStmt: OpaquePointer?
+        try prepare(
+            db,
+            sql: """
+                SELECT seq, event_name, distinct_id, classified
+                FROM outbox_log
+                WHERE needs_edge = 1 AND needs_sync = 0 AND wire_n IS NULL
+                ORDER BY seq ASC;
+                """,
+            stmt: &selectStmt
+        )
+        defer { sqlite3_finalize(selectStmt) }
+
+        var promoteSeqs: [Int64] = []
+        var markClassifiedSeqs: [Int64] = []
+        while true {
+            let step = sqlite3_step(selectStmt)
+            if step == SQLITE_ROW {
+                let seq = sqlite3_column_int64(selectStmt, 0)
+                let eventName = readText(selectStmt, column: 1)
+                let captureDistinctId = readText(selectStmt, column: 2)
+                let classified = sqlite3_column_int(selectStmt, 3) != 0
+                let expectedAtSeq = distinctIdAtSyncPosition(
+                    seq: seq,
+                    timeline: identityTimeline
+                )
+                if counted.contains(eventName), captureDistinctId == expectedAtSeq {
+                    promoteSeqs.append(seq)
+                } else if !classified {
+                    markClassifiedSeqs.append(seq)
+                }
+            } else if step == SQLITE_DONE {
+                break
+            } else {
+                throw sqliteError(db)
+            }
+        }
+
+        if !promoteSeqs.isEmpty {
+            var promoteStmt: OpaquePointer?
             try prepare(
                 db,
-                sql: """
-                    SELECT seq, event_name, distinct_id, classified
-                    FROM outbox_log
-                    WHERE needs_edge = 1 AND needs_sync = 0 AND wire_n IS NULL
-                    ORDER BY seq ASC;
-                    """,
-                stmt: &selectStmt
+                sql: "UPDATE outbox_log SET needs_sync = 1, edge_sent = 1, classified = 1 WHERE seq = ?;",
+                stmt: &promoteStmt
             )
-            defer { sqlite3_finalize(selectStmt) }
-
-            var promoteSeqs: [Int64] = []
-            var markClassifiedSeqs: [Int64] = []
-            while true {
-                let step = sqlite3_step(selectStmt)
-                if step == SQLITE_ROW {
-                    let seq = sqlite3_column_int64(selectStmt, 0)
-                    let eventName = readText(selectStmt, column: 1)
-                    let captureDistinctId = readText(selectStmt, column: 2)
-                    let classified = sqlite3_column_int(selectStmt, 3) != 0
-                    let expectedAtSeq = distinctIdAtSyncPosition(
-                        seq: seq,
-                        timeline: identityTimeline
-                    )
-                    if counted.contains(eventName), captureDistinctId == expectedAtSeq {
-                        promoteSeqs.append(seq)
-                    } else if !classified {
-                        markClassifiedSeqs.append(seq)
-                    }
-                } else if step == SQLITE_DONE {
-                    break
-                } else {
+            defer { sqlite3_finalize(promoteStmt) }
+            for seq in promoteSeqs {
+                sqlite3_reset(promoteStmt)
+                sqlite3_clear_bindings(promoteStmt)
+                sqlite3_bind_int64(promoteStmt, 1, seq)
+                guard sqlite3_step(promoteStmt) == SQLITE_DONE else {
                     throw sqliteError(db)
                 }
             }
-
-            if !promoteSeqs.isEmpty {
-                var promoteStmt: OpaquePointer?
-                try prepare(
-                    db,
-                    sql: "UPDATE outbox_log SET needs_sync = 1, edge_sent = 1, classified = 1 WHERE seq = ?;",
-                    stmt: &promoteStmt
-                )
-                defer { sqlite3_finalize(promoteStmt) }
-                for seq in promoteSeqs {
-                    sqlite3_reset(promoteStmt)
-                    sqlite3_clear_bindings(promoteStmt)
-                    sqlite3_bind_int64(promoteStmt, 1, seq)
-                    guard sqlite3_step(promoteStmt) == SQLITE_DONE else {
-                        throw sqliteError(db)
-                    }
-                }
-            }
-            if !markClassifiedSeqs.isEmpty {
-                var classifyStmt: OpaquePointer?
-                try prepare(
-                    db,
-                    sql: "UPDATE outbox_log SET classified = 1 WHERE seq = ?;",
-                    stmt: &classifyStmt
-                )
-                defer { sqlite3_finalize(classifyStmt) }
-                for seq in markClassifiedSeqs {
-                    sqlite3_reset(classifyStmt)
-                    sqlite3_clear_bindings(classifyStmt)
-                    sqlite3_bind_int64(classifyStmt, 1, seq)
-                    guard sqlite3_step(classifyStmt) == SQLITE_DONE else {
-                        throw sqliteError(db)
-                    }
-                }
-            }
-            return promoteSeqs.count
         }
+        if !markClassifiedSeqs.isEmpty {
+            var classifyStmt: OpaquePointer?
+            try prepare(
+                db,
+                sql: "UPDATE outbox_log SET classified = 1 WHERE seq = ?;",
+                stmt: &classifyStmt
+            )
+            defer { sqlite3_finalize(classifyStmt) }
+            for seq in markClassifiedSeqs {
+                sqlite3_reset(classifyStmt)
+                sqlite3_clear_bindings(classifyStmt)
+                sqlite3_bind_int64(classifyStmt, 1, seq)
+                guard sqlite3_step(classifyStmt) == SQLITE_DONE else {
+                    throw sqliteError(db)
+                }
+            }
+        }
+        return promoteSeqs.count
     }
 
     /// Promotes pending `needs_edge = 1` events into `/v1/sync` (`edge_sent = 0`) when
@@ -1467,6 +1609,7 @@ package actor SyncStore {
         serverNow: Date,
         installId: UUID
     ) throws -> (snapshot: SyncStateSnapshot, didUpdate: Bool) {
+        ensureHydratedPublishedVerified()
         let db = try requireDB()
         let result: (SyncStateSnapshot, Bool) = try inTransaction(db) {
             try assertActive(expectedInstallId: installId, expectedDistinctIds: nil)
@@ -1488,35 +1631,205 @@ package actor SyncStore {
             try persistStateLocked(db: db, state: next)
             return (next, didUpdate)
         }
-        cachedState = result.0
-        return result
+        let committed = commitCachedState(result.0)
+        return (committed, result.1)
+    }
+
+    private func mergeEdgeCountedEventsIfNeeded(
+        existing: SyncPublished,
+        incomingCounted: [String],
+        installId: UUID,
+        db: OpaquePointer
+    ) throws -> (snapshot: SyncStateSnapshot, didApply: Bool) {
+        guard !incomingCounted.isEmpty else {
+            return (cachedState, false)
+        }
+        var mergedCounted = existing.countedEvents
+        var seen = Set(mergedCounted)
+        var addedAny = false
+        for name in incomingCounted where seen.insert(name).inserted {
+            mergedCounted.append(name)
+            addedAny = true
+        }
+        guard addedAny else {
+            return (cachedState, false)
+        }
+        let updatedPublished = SyncPublished(
+            tag: existing.tag,
+            experiences: existing.experiences,
+            countedEvents: mergedCounted,
+            assetBaseUrl: existing.assetBaseUrl,
+            hasDroppedEntries: true,
+            isProvisional: true,
+            isFromOrigin: existing.isFromOrigin,
+            verifiedCatalog: existing.verifiedCatalog
+        )
+        let next: SyncStateSnapshot = try inTransaction(db) {
+            try assertActive(expectedInstallId: installId, expectedDistinctIds: nil)
+            var next = cachedState
+            next.published = updatedPublished
+            next.publishedETag = nil
+            try persistStateLocked(db: db, state: next)
+            _ = try reconcileEdgeEventsLocked(db: db, counted: Set(mergedCounted))
+            return next
+        }
+        return (commitCachedState(next), true)
+    }
+
+    /// Atomically installs `published` only if the store does not yet hold a usable
+    /// catalog (`published?.hasUsableCatalog != true`), verifying signatures before
+    /// acquiring the SQLite write lock. Allows startup Edge warming to commit without
+    /// waiting behind a slow origin `/v1/sync`.
+    package func applyPublishedIfEmpty(
+        _ published: SyncPublished,
+        etag: String?,
+        installId: UUID
+    ) throws -> (snapshot: SyncStateSnapshot, didApply: Bool) {
+        ensureHydratedPublishedVerified()
+        let db = try requireDB()
+        try assertActive(expectedInstallId: installId, expectedDistinctIds: nil)
+        let existingUnconfirmedEmptyEdge = (cachedState.published?.isFromOrigin == false)
+            && cachedState.published?.experiences.isEmpty == true
+            && cachedState.published?.countedEvents.isEmpty == true
+        if cachedState.published?.hasUsableCatalog == true && !existingUnconfirmedEmptyEdge {
+            // Startup overwrite protection: keep the installed catalog, but when both
+            // responses came from Edge (`!existing.isFromOrigin`), atomically union any
+            // newly counted event names AND promote pending Edge events in the same
+            // SQLite transaction so an in-flight `/v1/events` ack never deletes them.
+            if let existing = cachedState.published, !existing.isFromOrigin {
+                return try mergeEdgeCountedEventsIfNeeded(
+                    existing: existing,
+                    incomingCounted: published.countedEvents,
+                    installId: installId,
+                    db: db
+                )
+            }
+            return (cachedState, false)
+        }
+        let preserveIncompleteIfEmpty = (cachedState.published?.hasDroppedEntries == true)
+            || cachedState.preserveCachedDisksUntilSync
+        let verifiedPublished = Self.filterVerifiedPublished(
+            published,
+            defaultEnvironment: defaultPublicationEnvironment,
+            trustRoots: publicationTrustRoots
+        )
+        if existingUnconfirmedEmptyEdge
+            && verifiedPublished.experiences.isEmpty
+            && verifiedPublished.countedEvents.isEmpty {
+            return (cachedState, false)
+        }
+        let finalPublished: SyncPublished
+        if preserveIncompleteIfEmpty {
+            if verifiedPublished.experiences.isEmpty, let existing = cachedState.published {
+                if !existing.isFromOrigin || existing.hasDroppedEntries {
+                    return try mergeEdgeCountedEventsIfNeeded(
+                        existing: existing,
+                        incomingCounted: verifiedPublished.countedEvents,
+                        installId: installId,
+                        db: db
+                    )
+                }
+                return (cachedState, false)
+            }
+            var mergedCounted = cachedState.published?.countedEvents ?? []
+            var seenCounted = Set(mergedCounted)
+            for name in verifiedPublished.countedEvents where seenCounted.insert(name).inserted {
+                mergedCounted.append(name)
+            }
+            finalPublished = SyncPublished(
+                tag: verifiedPublished.tag,
+                experiences: verifiedPublished.experiences,
+                countedEvents: mergedCounted,
+                assetBaseUrl: verifiedPublished.assetBaseUrl,
+                hasDroppedEntries: true,
+                isProvisional: true,
+                verifiedCatalog: verifiedPublished.verifiedCatalog
+            )
+        } else {
+            finalPublished = verifiedPublished
+        }
+        let next: SyncStateSnapshot = try inTransaction(db) {
+            try assertActive(expectedInstallId: installId, expectedDistinctIds: nil)
+            var next = cachedState
+            next.installId = installId
+            next.published = finalPublished
+            next.publishedETag = finalPublished.hasDroppedEntries ? nil : (etag ?? finalPublished.tag)
+            if finalPublished.hasDroppedEntries, next.answersPublishedTag == finalPublished.tag {
+                next.answersPublishedTag = nil
+            }
+            if let assetBase = finalPublished.assetBaseUrl.flatMap(SyncEndpoints.validatedOrigin) {
+                next.assetBaseUrl = assetBase
+            }
+            try persistStateLocked(db: db, state: next)
+            _ = try reconcileEdgeEventsLocked(db: db, counted: Set(finalPublished.countedEvents))
+            return next
+        }
+        return (commitCachedState(next), true)
     }
 
     @discardableResult
     package func applyPublished(
         _ published: SyncPublished,
         etag: String?,
-        installId: UUID
+        installId: UUID,
+        preserveIncompleteIfEmpty: Bool = false
     ) throws -> SyncStateSnapshot {
+        ensureHydratedPublishedVerified()
         let db = try requireDB()
+        try assertActive(expectedInstallId: installId, expectedDistinctIds: nil)
+        let verifiedPublished = Self.filterVerifiedPublished(
+            published,
+            defaultEnvironment: defaultPublicationEnvironment,
+            trustRoots: publicationTrustRoots
+        )
+        let finalPublished: SyncPublished
+        if preserveIncompleteIfEmpty {
+            if verifiedPublished.experiences.isEmpty {
+                return cachedState
+            }
+            // Keep an unconfirmed Edge fallback provisional (`hasDroppedEntries = true`,
+            // `isProvisional = true`, no cached ETag) and preserve any existing sync
+            // `countedEvents` so Edge recovery never misroutes sync-counted events or
+            // authorizes pruning newer on-disk sessions until `/v1/sync` confirms.
+            var mergedCounted = cachedState.published?.countedEvents ?? []
+            var seenCounted = Set(mergedCounted)
+            for name in verifiedPublished.countedEvents where seenCounted.insert(name).inserted {
+                mergedCounted.append(name)
+            }
+            finalPublished = SyncPublished(
+                tag: verifiedPublished.tag,
+                experiences: verifiedPublished.experiences,
+                countedEvents: mergedCounted,
+                assetBaseUrl: verifiedPublished.assetBaseUrl,
+                hasDroppedEntries: true,
+                isProvisional: true,
+                verifiedCatalog: verifiedPublished.verifiedCatalog
+            )
+        } else {
+            finalPublished = verifiedPublished
+        }
         let next: SyncStateSnapshot = try inTransaction(db) {
             try assertActive(expectedInstallId: installId, expectedDistinctIds: nil)
             var next = cachedState
             next.installId = installId
-            next.published = published
-            next.publishedETag = etag ?? published.tag
-            if let assetBase = published.assetBaseUrl.flatMap(SyncEndpoints.validatedOrigin) {
+            next.published = finalPublished
+            next.publishedETag = finalPublished.hasDroppedEntries ? nil : (etag ?? finalPublished.tag)
+            if finalPublished.hasDroppedEntries, next.answersPublishedTag == finalPublished.tag {
+                next.answersPublishedTag = nil
+            }
+            if let assetBase = finalPublished.assetBaseUrl.flatMap(SyncEndpoints.validatedOrigin) {
                 next.assetBaseUrl = assetBase
             }
             try persistStateLocked(db: db, state: next)
+            _ = try reconcileEdgeEventsLocked(db: db, counted: Set(finalPublished.countedEvents))
             return next
         }
-        cachedState = next
-        return next
+        return commitCachedState(next)
     }
 
     @discardableResult
     package func setHome(_ home: URL, installId: UUID) throws -> (snapshot: SyncStateSnapshot, didChange: Bool) {
+        ensureHydratedPublishedVerified()
         let db = try requireDB()
         let result: (SyncStateSnapshot, Bool) = try inTransaction(db) {
             try assertActive(expectedInstallId: installId, expectedDistinctIds: nil)
@@ -1539,7 +1852,8 @@ package actor SyncStore {
             return (next, changed)
         }
         if result.1 {
-            cachedState = result.0
+            let committed = commitCachedState(result.0)
+            return (committed, true)
         }
         return result
     }
@@ -1581,9 +1895,9 @@ package actor SyncStore {
             return (nextInstall, wiped)
         }
         if let result {
+            pendingHydrationReverify = nil
             cachedInstall = result.0
-            cachedState = result.1
-            return result.1
+            return commitCachedState(result.1)
         }
         return nil
     }
@@ -1640,9 +1954,53 @@ package actor SyncStore {
             }
             return (freshInstall, freshState)
         }
+        pendingHydrationReverify = nil
         cachedInstall = result.0
-        cachedState = result.1
-        return result
+        let committed = commitCachedState(result.1)
+        return (result.0, committed)
+    }
+
+    /// Runs deferred Ed25519 verification of the cached publication catalog
+    /// off the synchronous SDK setup path before exposing cached entries or
+    /// reusing their validators (`tag`/`ETag`).
+    private func ensureHydratedPublishedVerified() {
+        guard let rawState = pendingHydrationReverify else { return }
+        pendingHydrationReverify = nil
+        guard let cachedPublished = rawState.published else { return }
+        let verified = Self.filterVerifiedPublished(
+            cachedPublished,
+            defaultEnvironment: defaultPublicationEnvironment,
+            trustRoots: publicationTrustRoots
+        )
+        var sanitized = rawState
+        sanitized.published = verified
+        if verified.hasDroppedEntries {
+            sanitized.publishedETag = nil
+            if sanitized.answersPublishedTag == cachedPublished.tag {
+                sanitized.answersPublishedTag = nil
+            }
+        }
+        if cachedPublished.droppedDuringDecode
+            || !verified.isByteEqual(to: cachedPublished)
+            || sanitized.publishedETag != rawState.publishedETag
+            || sanitized.answersPublishedTag != rawState.answersPublishedTag
+        {
+            if let db = try? requireDB() {
+                try? inTransaction(db) {
+                    try persistStateLocked(db: db, state: sanitized)
+                }
+            }
+        }
+        _ = commitCachedState(sanitized)
+    }
+
+    @discardableResult
+    private func commitCachedState(_ state: SyncStateSnapshot) -> SyncStateSnapshot {
+        storeCommitVersion &+= 1
+        var stamped = state
+        stamped.storeCommitVersion = .init(storeCommitVersion)
+        cachedState = stamped
+        return stamped
     }
 
     // MARK: - Private Helpers
@@ -2005,12 +2363,50 @@ package actor SyncStore {
 
     // MARK: - Schema Init & Hydration
 
+    private static func filterVerifiedPublished(
+        _ published: SyncPublished,
+        defaultEnvironment: String,
+        trustRoots: [PrimerPinnedPublicKey]
+    ) -> SyncPublished {
+        var verifiedEntries: [SyncPublishedExperience] = []
+        verifiedEntries.reserveCapacity(published.experiences.count)
+        var verifiedPublications: [PrimerPublication] = []
+        verifiedPublications.reserveCapacity(published.experiences.count)
+        var dropped = published.hasDroppedEntries
+        for entry in published.experiences {
+            if let publication = PrimerPublication(
+                syncEntry: entry,
+                defaultEnvironment: defaultEnvironment,
+                trustedKeys: trustRoots
+            ) {
+                verifiedEntries.append(entry)
+                verifiedPublications.append(publication)
+            } else {
+                dropped = true
+            }
+        }
+        return SyncPublished(
+            tag: published.tag,
+            experiences: verifiedEntries,
+            countedEvents: published.countedEvents,
+            assetBaseUrl: published.assetBaseUrl,
+            hasDroppedEntries: dropped || published.isProvisional,
+            isProvisional: published.isProvisional,
+            isFromOrigin: published.isFromOrigin,
+            verifiedCatalog: VerifiedPublishedCatalog(
+                publications: verifiedPublications,
+                defaultEnvironment: defaultEnvironment,
+                trustRoots: trustRoots
+            )
+        )
+    }
+
     private static func configureAndHydrate(
         db: OpaquePointer,
         initialDistinctId: String?,
         installId: UUID?,
         decoder: JSONDecoder
-    ) throws -> (SyncInstallState, SyncStateSnapshot) {
+    ) throws -> (SyncInstallState, SyncStateSnapshot, SyncStateSnapshot?) {
         _ = sqlite3_exec(db, "PRAGMA journal_mode=WAL;", nil, nil, nil)
         _ = sqlite3_exec(db, "PRAGMA synchronous=NORMAL;", nil, nil, nil)
 
@@ -2108,7 +2504,18 @@ package actor SyncStore {
 
             let hydrated = try hydrateRowStatic(db: db, decoder: decoder)
             try executeStatic(db, sql: "COMMIT;")
-            return hydrated
+            let rawState = hydrated.1
+            guard rawState.published != nil else {
+                return (hydrated.0, rawState, nil)
+            }
+            // Always defer Ed25519 verification of cached publications off the
+            // synchronous SDK setup path while withholding them from frame-0
+            // state until verified by the actor (catches both trust-root
+            // rotation and on-disk tampering before reusing tag/ETag).
+            var withheld = rawState
+            withheld.published = nil
+            withheld.publishedETag = nil
+            return (hydrated.0, withheld, rawState)
         } catch {
             _ = sqlite3_exec(db, "ROLLBACK;", nil, nil, nil)
             throw error
@@ -2152,8 +2559,28 @@ package actor SyncStore {
             let count = Int(sqlite3_column_bytes(stmt, 6))
             if count > 0, let bytes = sqlite3_column_blob(stmt, 6) {
                 let data = Data(bytes: bytes, count: count)
-                state = (try? decoder.decode(SyncStateSnapshot.self, from: data))
-                    ?? SyncStateSnapshot(installId: installId, isTombstoned: tombstoned)
+                switch StrictJSONDuplicateKeyChecker.scanCatalog(in: data, insidePublishedObject: true) {
+                case .valid(let sanitized):
+                    if let decoded = try? decoder.decode(SyncStateSnapshot.self, from: sanitized) {
+                        state = decoded
+                    } else {
+                        // Keep `published == nil` so event classification stays unknown
+                        // while `preserveCachedDisksUntilSync` prevents stale empty Edge
+                        // responses from authorizing cache pruning before `/v1/sync`.
+                        state = SyncStateSnapshot(
+                            installId: installId,
+                            isTombstoned: tombstoned,
+                            preserveCachedDisksUntilSync: true
+                        )
+                    }
+                case .envelopeDuplicate:
+                    var decoded = (try? decoder.decode(SyncStateSnapshot.self, from: data))
+                        ?? SyncStateSnapshot(installId: installId, isTombstoned: tombstoned)
+                    decoded.published = nil
+                    decoded.publishedETag = nil
+                    decoded.preserveCachedDisksUntilSync = true
+                    state = decoded
+                }
             } else {
                 state = SyncStateSnapshot(installId: installId, isTombstoned: tombstoned)
             }

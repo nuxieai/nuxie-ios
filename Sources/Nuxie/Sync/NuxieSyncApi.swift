@@ -190,7 +190,12 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
             timeout: requestTimeout
         )
         try validateStatus(response, data: data, route: .sync)
-        return try decode(SyncResponse.self, from: data)
+        switch StrictJSONDuplicateKeyChecker.scanCatalog(in: data, insidePublishedObject: true) {
+        case .envelopeDuplicate:
+            throw NuxieSyncApiError.decodingError("Duplicate JSON object key in /v1/sync response")
+        case .valid(let sanitizedData):
+            return try decode(SyncResponse.self, from: sanitizedData)
+        }
     }
 
     package func purchase(_ request: SyncPurchaseRequest, baseURL override: URL? = nil) async throws -> SyncPurchaseResponse {
@@ -303,8 +308,13 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
             return .notModified(etag: etag)
         }
         try validateStatus(response, data: data, route: .published)
-        let published = try decode(SyncPublished.self, from: data)
-        return .modified(published, etag: etag)
+        switch StrictJSONDuplicateKeyChecker.scanCatalog(in: data, insidePublishedObject: false) {
+        case .envelopeDuplicate:
+            throw NuxieSyncApiError.decodingError("Duplicate JSON object key in /v1/published response")
+        case .valid(let sanitizedData):
+            let published = try decode(SyncPublished.self, from: sanitizedData)
+            return .modified(published, etag: etag)
+        }
     }
 
     // MARK: - Request Mechanics

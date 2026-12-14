@@ -189,61 +189,39 @@ package struct PrimerPublication: Codable, Equatable, Sendable {
     /// Builds a validated `PrimerPublication` from a `published.experiences[]` entry
     /// returned by `apps/nuxie-device` or `apps/nuxie-device-edge`.
     ///
-    /// When `manifestBytesBase64` and `signature` are present, strict Ed25519
-    /// verification runs over `"nux-bundle-sig-v1\0" || manifestBytes` BEFORE
-    /// decoding the manifest directly from those verified bytes. Partial or
-    /// invalid signatures fail closed (returning `nil`). Legacy unsigned rows
-    /// are rejected when `requireSignedManifests` is `true`, and otherwise
-    /// retain `hasVerifiedEd25519Signature == false` (gating native shaders off).
+    /// Strict Ed25519 verification runs over `"nux-bundle-sig-v1\0" || manifestBytes`
+    /// BEFORE decoding the manifest directly from those verified bytes. Unsigned,
+    /// malformed, or untrusted entries always fail closed (returning `nil`).
     package init?(
         syncEntry: SyncPublishedExperience,
         defaultEnvironment: String,
-        trustedKeys: [PrimerPinnedPublicKey] = [],
-        requireSignedManifests: Bool = false
+        trustedKeys: [PrimerPinnedPublicKey]
     ) {
-        let manifest: SyncPublishedManifest
-        let verifiedEd25519: Bool
-
-        switch (syncEntry.manifestBytesBase64, syncEntry.signature) {
-        case (.some(let encodedBytes), .some(let envelope)):
-            guard let rawManifestBytes = PrimerBundleSignatureVerifier.decodeBase64Strict(encodedBytes),
-                  PrimerBundleSignatureVerifier.verifyManifestSignature(
-                    manifestBytes: rawManifestBytes,
-                    envelope: envelope,
-                    pinnedKeys: trustedKeys
-                  ) != nil,
-                  let verifiedManifest = try? JSONDecoder().decode(
-                    SyncPublishedManifest.self,
-                    from: rawManifestBytes
-                  ) else {
-                LogWarning("SyncPublished dropped experience \(syncEntry.experience) due to failed Ed25519 manifest verification")
-                return nil
-            }
-            manifest = verifiedManifest
-            verifiedEd25519 = true
-
-        case (.some, .none), (.none, .some):
-            LogWarning("SyncPublished dropped experience \(syncEntry.experience) due to partial signature envelope")
+        guard let rawManifestBytes = PrimerBundleSignatureVerifier.decodeBase64Strict(
+                syncEntry.manifestBytesBase64,
+                maxDecodedBytes: PrimerBundleSignatureVerifier.maxManifestBytes
+              ),
+              PrimerBundleSignatureVerifier.verifyManifestSignature(
+                manifestBytes: rawManifestBytes,
+                envelope: syncEntry.signature,
+                pinnedKeys: trustedKeys
+              ) != nil,
+              let validatedManifestBytes = StrictJSONDuplicateKeyChecker.validatedUTF8JSON(in: rawManifestBytes),
+              let manifest = try? JSONDecoder().decode(
+                SyncPublishedManifest.self,
+                from: validatedManifestBytes
+              ) else {
+            LogWarning("SyncPublished dropped experience \(syncEntry.experience) due to failed Ed25519 manifest verification")
             return nil
-
-        case (.none, .none):
-            if requireSignedManifests {
-                LogWarning("SyncPublished dropped unsigned experience \(syncEntry.experience)")
-                return nil
-            }
-            manifest = syncEntry.manifest
-            verifiedEd25519 = false
         }
 
-        guard manifest.schema == Self.supportedSchema,
+        guard PrimerBundleSignatureVerifier.utf8Equal(manifest.schema, Self.supportedSchema),
               !syncEntry.experience.isEmpty,
-              !syncEntry.version.isEmpty else {
-            return nil
-        }
-        if let manifestExperienceId = manifest.experienceId, manifestExperienceId != syncEntry.experience {
-            return nil
-        }
-        if let manifestVersionId = manifest.experienceVersionId, manifestVersionId != syncEntry.version {
+              !syncEntry.version.isEmpty,
+              let manifestExperienceId = manifest.experienceId,
+              PrimerBundleSignatureVerifier.utf8Equal(manifestExperienceId, syncEntry.experience),
+              let manifestVersionId = manifest.experienceVersionId,
+              PrimerBundleSignatureVerifier.utf8Equal(manifestVersionId, syncEntry.version) else {
             return nil
         }
         let resolvedVersionNumber = manifest.versionNumber ?? 1
@@ -282,7 +260,7 @@ package struct PrimerPublication: Codable, Equatable, Sendable {
         self.buildId = resolvedBuildId
         self.plan = plan
         self.assets = parsedAssets
-        self.hasVerifiedEd25519Signature = verifiedEd25519
+        self.hasVerifiedEd25519Signature = true
     }
 }
 
