@@ -469,8 +469,13 @@ final class NuxieCore: @unchecked Sendable {
         let resolvedBase = assetBase
             ?? published.assetBaseUrl.flatMap(SyncEndpoints.validatedOrigin)
             ?? configuration.apiEndpoint
+        let trustRoots = PrimerTrustRoots.keys(for: configuration.environment)
         let publications = published.experiences.compactMap {
-            PrimerPublication(syncEntry: $0, defaultEnvironment: defaultEnv)
+            PrimerPublication(
+                syncEntry: $0,
+                defaultEnvironment: defaultEnv,
+                trustedKeys: trustRoots
+            )
         }
         let person = identity.snapshot().personGeneration
         let admission = nextNuxAdmission()
