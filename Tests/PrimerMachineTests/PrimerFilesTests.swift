@@ -141,6 +141,187 @@ final class PrimerFilesTests: XCTestCase {
         XCTAssertEqual(heard.asks, [true, false], "a path with no asset was told as an ask")
     }
 
+    private func makePublication(assetsJSON: String) throws -> PrimerPublication {
+        try JSONDecoder().decode(PrimerPublication.self, from: Data("""
+            {"schema": "nuxie.nux-publication.v1", "experienceId": "exp_1", "experienceVersionId": "ver_1",
+             "versionNumber": 1, "environment": "test", "appPlatformId": "app_1", "buildId": "build_1",
+             "plan": {"key": "plan.bin", "sha256": "\(String(repeating: "a", count: 64))", "sizeBytes": 1},
+             "views": {"key": "views.bin", "sha256": "\(String(repeating: "b", count: 64))", "sizeBytes": 1},
+             "assets": [\(assetsJSON)]}
+            """.utf8))
+    }
+
+    @MainActor
+    func testShaderBytesReturnsVerifiedBytesForPublishedShader() async throws {
+        let shader = Data("RSTB-mock-shader-payload".utf8)
+        let mixedCaseShader = Data("RSTB-mixed-case-content-type".utf8)
+        try put(shader, at: "shaders/paint.rstb")
+        try put(mixedCaseShader, at: "shaders/effect.rstb")
+        let publication = try makePublication(assetsJSON: """
+            {"path": "shaders/paint.wgsl", "kind": "shader", "key": "shaders/paint.rstb",
+             "sha256": "\(hex(shader))", "sizeBytes": \(shader.count), "contentType": "application/octet-stream"},
+            {"path": "shaders/effect.wgsl", "kind": "shader", "key": "shaders/effect.rstb",
+             "sha256": "\(hex(mixedCaseShader))", "sizeBytes": \(mixedCaseShader.count),
+             "contentType": "Application/Octet-Stream"}
+            """)
+        let heard = Heard()
+        let byteSource = PrimerByteSource(publication: publication, base: source, files: files()) { heard.asks.append($0) }
+
+        let paintBytes = try await byteSource.shaderBytes(for: "shaders/paint.wgsl")
+        XCTAssertEqual(paintBytes, shader)
+        let effectBytes = try await byteSource.shaderBytes(for: "shaders/effect.wgsl")
+        XCTAssertEqual(effectBytes, mixedCaseShader)
+        XCTAssertEqual(heard.asks, [true, false, true, false])
+    }
+
+    @MainActor
+    func testShaderBytesRejectsMissingWrongKindAndWrongContentTypeWithoutAsking() async throws {
+        let payload = Data("not-a-verified-shader".utf8)
+        try put(payload, at: "assets/payload.bin")
+        let publication = try makePublication(assetsJSON: """
+            {"path": "assets/hero.png", "kind": "image", "key": "assets/payload.bin",
+             "sha256": "\(hex(payload))", "sizeBytes": \(payload.count), "contentType": "application/octet-stream"},
+            {"path": "scripts/main.luau", "kind": "script", "key": "assets/payload.bin",
+             "sha256": "\(hex(payload))", "sizeBytes": \(payload.count), "contentType": "application/octet-stream"},
+            {"path": "shaders/text.wgsl", "kind": "shader", "key": "assets/payload.bin",
+             "sha256": "\(hex(payload))", "sizeBytes": \(payload.count), "contentType": "text/plain"}
+            """)
+        let heard = Heard()
+        let byteSource = PrimerByteSource(publication: publication, base: source, files: files()) { heard.asks.append($0) }
+
+        do {
+            _ = try await byteSource.shaderBytes(for: "shaders/missing.wgsl")
+            XCTFail("expected noFile for unlisted shader path")
+        } catch let error as PrimerMachineByteSourceFault {
+            XCTAssertEqual(error, .noFile("shaders/missing.wgsl"))
+        }
+
+        do {
+            _ = try await byteSource.shaderBytes(for: "assets/hero.png")
+            XCTFail("expected unexpectedAssetKind for image asset")
+        } catch let error as PrimerMachineByteSourceFault {
+            XCTAssertEqual(error, .unexpectedAssetKind(path: "assets/hero.png", expected: "shader", actual: "image"))
+        }
+
+        do {
+            _ = try await byteSource.shaderBytes(for: "scripts/main.luau")
+            XCTFail("expected unexpectedAssetKind for script asset")
+        } catch let error as PrimerMachineByteSourceFault {
+            XCTAssertEqual(error, .unexpectedAssetKind(path: "scripts/main.luau", expected: "shader", actual: "script"))
+        }
+
+        do {
+            _ = try await byteSource.shaderBytes(for: "shaders/text.wgsl")
+            XCTFail("expected unsupportedMediaType for text/plain shader asset")
+        } catch let error as PrimerMachineByteSourceFault {
+            XCTAssertEqual(error, .unsupportedMediaType(path: "shaders/text.wgsl", contentType: "text/plain"))
+        }
+
+        XCTAssertEqual(heard.asks, [], "rejected shader metadata must not fire download asks")
+    }
+
+    @MainActor
+    func testShaderBytesFailsClosedWhenCachedFileOnDiskIsTampered() async throws {
+        let shader = Data("RSTB-original-verified-shader-bytes".utf8)
+        let sha = hex(shader)
+        try put(shader, at: "shaders/effect.rstb")
+        let publication = try makePublication(assetsJSON: """
+            {"path": "shaders/effect.wgsl", "kind": "shader", "key": "shaders/effect.rstb",
+             "sha256": "\(sha)", "sizeBytes": \(shader.count), "contentType": "application/octet-stream"}
+            """)
+        let store = files()
+        let heard = Heard()
+        let byteSource = PrimerByteSource(publication: publication, base: source, files: store) { heard.asks.append($0) }
+
+        // Populate the on-disk content-addressed store first.
+        let initial = try await byteSource.shaderBytes(for: "shaders/effect.wgsl")
+        XCTAssertEqual(initial, shader)
+        let cachedFile = await store.place(sha)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: cachedFile.path))
+
+        // 1. Same-length byte tampering on `<dir>/sha256/<hex>`.
+        var sameLengthTampered = shader
+        sameLengthTampered[0] ^= 0xFF
+        try sameLengthTampered.write(to: cachedFile, options: .atomic)
+        do {
+            _ = try await byteSource.shaderBytes(for: "shaders/effect.wgsl")
+            XCTFail("expected integrityMismatch for same-length tampered cached shader")
+        } catch let error as PrimerMachineByteSourceFault {
+            XCTAssertEqual(error, .integrityMismatch(path: "shaders/effect.wgsl"))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cachedFile.path),
+                       "corrupt cached shader must be invalidated so retries can refetch")
+
+        // Retry refetches and verifies a fresh copy from `source`.
+        let recovered = try await byteSource.shaderBytes(for: "shaders/effect.wgsl")
+        XCTAssertEqual(recovered, shader)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: cachedFile.path))
+
+        // 2. Truncated cached file on disk.
+        try Data(shader.prefix(shader.count - 1)).write(to: cachedFile, options: .atomic)
+        do {
+            _ = try await byteSource.shaderBytes(for: "shaders/effect.wgsl")
+            XCTFail("expected integrityMismatch for truncated cached shader")
+        } catch let error as PrimerMachineByteSourceFault {
+            XCTAssertEqual(error, .integrityMismatch(path: "shaders/effect.wgsl"))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cachedFile.path))
+
+        // 3. Enlarged cached file on disk.
+        var enlargedTampered = shader
+        enlargedTampered.append(0x42)
+        try FileManager.default.createDirectory(at: cachedFile.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try enlargedTampered.write(to: cachedFile, options: .atomic)
+        do {
+            _ = try await byteSource.shaderBytes(for: "shaders/effect.wgsl")
+            XCTFail("expected integrityMismatch for enlarged cached shader")
+        } catch let error as PrimerMachineByteSourceFault {
+            XCTAssertEqual(error, .integrityMismatch(path: "shaders/effect.wgsl"))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cachedFile.path))
+
+        XCTAssertEqual(heard.asks, [true, false, true, false, true, false, true, false, true, false],
+                       "asking must remain balanced across succeeding and failing shader reads")
+    }
+
+    @MainActor
+    func testShaderBytesManifestSizeMismatchRejectsWithoutEvictingValidCachedFile() async throws {
+        let shader = Data("RSTB-valid-shared-cached-shader".utf8)
+        let sha = hex(shader)
+        try put(shader, at: "shaders/shared.rstb")
+        let validPublication = try makePublication(assetsJSON: """
+            {"path": "shaders/shared.wgsl", "kind": "shader", "key": "shaders/shared.rstb",
+             "sha256": "\(sha)", "sizeBytes": \(shader.count), "contentType": "application/octet-stream"}
+            """)
+        let mismatchedSizePublication = try makePublication(assetsJSON: """
+            {"path": "shaders/shared.wgsl", "kind": "shader", "key": "shaders/shared.rstb",
+             "sha256": "\(sha)", "sizeBytes": \(shader.count - 4), "contentType": "application/octet-stream"}
+            """)
+        let store = files()
+        let validSource = PrimerByteSource(publication: validPublication, base: source, files: store, asking: { _ in })
+        let mismatchedSource = PrimerByteSource(publication: mismatchedSizePublication, base: source, files: store,
+                                                asking: { _ in })
+
+        let loaded = try await validSource.shaderBytes(for: "shaders/shared.wgsl")
+        XCTAssertEqual(loaded, shader)
+        let cachedFile = await store.place(sha)
+        // Remove origin so subsequent valid reads prove the shared cache entry was preserved offline.
+        try FileManager.default.removeItem(at: source.appendingPathComponent("shaders/shared.rstb"))
+
+        do {
+            _ = try await mismatchedSource.shaderBytes(for: "shaders/shared.wgsl")
+            XCTFail("expected integrityMismatch when manifest sizeBytes disagrees with cached file")
+        } catch let error as PrimerMachineByteSourceFault {
+            XCTAssertEqual(error, .integrityMismatch(path: "shaders/shared.wgsl"))
+        }
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: cachedFile.path),
+                      "manifest size mismatch must not evict a valid content-addressed file")
+        let offlineLoaded = try await validSource.shaderBytes(for: "shaders/shared.wgsl")
+        XCTAssertEqual(offlineLoaded, shader)
+    }
+
     @MainActor
     private final class Heard {
         var asks: [Bool] = []

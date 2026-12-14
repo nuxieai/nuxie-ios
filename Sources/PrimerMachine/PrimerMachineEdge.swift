@@ -863,9 +863,21 @@ package actor PrimerMachineEdge {
         rowHalfReader = reader
     }
 
-    /// The folder paths of the required files the views draw, faces and
-    /// pictures, in the scene's order. Read at the start.
-    private var paths: [String] = []
+    /// Distinguishes shader provenance fetches (`shaderBytes(for:)`) from
+    /// generic file fetches (`bytes(for:)`) so a `.shader` asset never reuses
+    /// an unverified non-shader fetch even if both reference the same path.
+    private enum AssetFetchKind: Hashable, Sendable {
+        case file
+        case shader
+    }
+
+    private struct AssetRequest: Hashable, Sendable {
+        let path: String
+        let kind: AssetFetchKind
+    }
+
+    /// The required files the views draw, in the scene's order. Read at the start.
+    private var requiredAssets: [AssetRequest] = []
     /// The folder paths of the videos the views declare, in the scene's order.
     /// Videos fetch in parallel with required files and never block opening a
     /// page or showing its poster.
@@ -892,12 +904,12 @@ package actor PrimerMachineEdge {
     /// Shared decoder pool governing live video decoders across all screens, or
     /// `nil` to use `ExperienceVideoDecoderPool.shared` on the main actor.
     private let videoDecoderPool: ExperienceVideoDecoderPool?
-    /// The bytes the source gave, by path.
-    private var supplied: [String: Data] = [:]
-    /// The paths the source could not give, and why.
-    private var failed: [String: ExperienceShellRecoveryReason] = [:]
-    /// The asks in flight, by path, until their answer arrives.
-    private var fetching: [String: Task<Void, Never>] = [:]
+    /// The bytes the source gave, by asset request.
+    private var supplied: [AssetRequest: Data] = [:]
+    /// The requests the source could not give, and why.
+    private var failed: [AssetRequest: ExperienceShellRecoveryReason] = [:]
+    /// The asks in flight, by asset request, until their answer arrives.
+    private var fetching: [AssetRequest: Task<Void, Never>] = [:]
     /// Whether an answer arrived that no frame's turn has looked at yet.
     private var assetNews = false
     /// Where the files stand, as the owner was last told.
@@ -1422,23 +1434,28 @@ package actor PrimerMachineEdge {
     /// of a start. False once a refusal has faulted the delivery.
     private func askForFiles(now: Int64, _ delivery: inout Delivery) async -> Bool {
         do {
-            var required: [String] = []
+            var required: [AssetRequest] = []
             var videos: [String] = []
             for asset in try session.sceneAssets() {
                 switch asset {
                 case .platformFont: break
-                case .font(let path), .picture(let path), .script(let path), .shader(let path), .model3d(let path): required.append(path)
-                case .video(let path): videos.append(path)
+                case .font(let path), .picture(let path), .script(let path), .model3d(let path):
+                    required.append(AssetRequest(path: path, kind: .file))
+                case .shader(let path):
+                    required.append(AssetRequest(path: path, kind: .shader))
+                case .video(let path):
+                    videos.append(path)
                 }
             }
-            paths = required
+            requiredAssets = required
             videoPaths = videos
         } catch {
             await refused(error, doing: "the scene's assets", now: now, &delivery)
             return false
         }
-        for path in paths + videoPaths where supplied[path] == nil && failed[path] == nil && fetching[path] == nil {
-            ask(path)
+        let requests = requiredAssets + videoPaths.map { AssetRequest(path: $0, kind: .file) }
+        for request in requests where supplied[request] == nil && failed[request] == nil && fetching[request] == nil {
+            ask(request)
         }
         return true
     }
@@ -1820,9 +1837,10 @@ package actor PrimerMachineEdge {
     package func refreshAssets() async {
         await inTurn { turn in
             await deliver(turn, stopped: ()) { _ in
-                for path in paths + videoPaths where failed[path] != nil {
-                    failed[path] = nil
-                    ask(path)
+                let requests = requiredAssets + videoPaths.map { AssetRequest(path: $0, kind: .file) }
+                for request in requests where failed[request] != nil {
+                    failed[request] = nil
+                    ask(request)
                 }
             }
         }
@@ -2337,11 +2355,11 @@ package actor PrimerMachineEdge {
     /// shows would change.
     private func assetsNow() -> PrimerMachineAssets? {
         guard screens.contains(where: { $0.player == nil }) else { return .ready }
-        let failures = paths.compactMap { path in
-            failed[path].map { PrimerMachineAssetFailure(path: path, reason: $0) }
+        let failures = requiredAssets.compactMap { request in
+            failed[request].map { PrimerMachineAssetFailure(path: request.path, reason: $0) }
         }
         guard failures.isEmpty else { return .failed(failures) }
-        let coming = paths.filter { supplied[$0] == nil }
+        let coming = requiredAssets.compactMap { supplied[$0] == nil ? $0.path : nil }
         return coming.isEmpty ? nil : .waiting(coming)
     }
 
@@ -2361,7 +2379,7 @@ package actor PrimerMachineEdge {
     /// shows it all the same, and it opens once the files are in
     /// ([`settleAssets`]).
     private func open(_ presented: PrimerMachinePresented, _ delivery: inout Delivery) async {
-        guard paths.allSatisfy({ supplied[$0] != nil }) else {
+        guard requiredAssets.allSatisfy({ supplied[$0] != nil }) else {
             screens.append(Screen(presented: presented, player: nil, canvas: 0, faces: [:], undrawn: true))
             log.append(.held(presented.shown))
             return
@@ -2383,15 +2401,16 @@ package actor PrimerMachineEdge {
             for screen in screens {
                 guard let video = screen.videoPlayback else { continue }
                 for path in videoPaths {
-                    if let data = supplied[path] {
+                    let request = AssetRequest(path: path, kind: .file)
+                    if let data = supplied[request] {
                         await video.updateSource(path: path, bytes: data, failed: false)
-                    } else if failed[path] != nil {
+                    } else if failed[request] != nil {
                         await video.updateSource(path: path, bytes: nil, failed: true)
                     }
                 }
             }
         }
-        guard paths.allSatisfy({ supplied[$0] != nil }) else { return }
+        guard requiredAssets.allSatisfy({ supplied[$0] != nil }) else { return }
         for index in screens.indices where screens[index].player == nil {
             let presented = screens[index].presented
             guard let opened = await openPlayer(for: presented, &delivery) else { return }
@@ -3679,40 +3698,47 @@ package actor PrimerMachineEdge {
 
     // MARK: The byte source
 
-    /// Ask the byte source for the file at `path`: the work starts in a task
+    /// Ask the byte source for `request`: the work starts in a task
     /// of its own, as a store's call does ([`perform`]), and whatever asked
     /// goes on. Its answer arrives later ([`assetArrived`]).
-    private func ask(_ path: String) {
+    private func ask(_ request: AssetRequest) {
         let source = bytes
         // The task holds the edge weakly: an edge let go of takes no answer.
         // It is recorded before this method returns, and its answer needs
         // the actor, so the answer cannot arrive before it is recorded.
-        fetching[path] = Task { [weak self] in
+        fetching[request] = Task { [weak self] in
             let answer: Result<Data, any Error>
             do {
-                answer = .success(try await source.bytes(for: path))
+                let data: Data
+                switch request.kind {
+                case .file:
+                    data = try await source.bytes(for: request.path)
+                case .shader:
+                    data = try await source.shaderBytes(for: request.path)
+                }
+                answer = .success(data)
             } catch {
                 answer = .failure(error)
             }
-            await self?.assetArrived(path, answer)
+            await self?.assetArrived(request, answer)
         }
     }
 
-    /// The byte source answered for `path`: its bytes are kept, or, when it
+    /// The byte source answered for `request`: its bytes are kept, or, when it
     /// had none, why ([`ExperienceShellRecoveryReason`]). It opens nothing,
     /// tells the owner nothing and takes no turn; it asks the host for the
     /// frame whose turn acts on it ([`settleAssets`]). An answer for a
     /// stopped or closed edge is not kept.
-    private func assetArrived(_ path: String, _ answer: Result<Data, any Error>) {
-        fetching[path] = nil
+    private func assetArrived(_ request: AssetRequest, _ answer: Result<Data, any Error>) {
+        fetching[request] = nil
         guard fault == nil, !closedScreen else { return }
         switch answer {
         case .success(let given) where !given.isEmpty:
-            supplied[path] = given
+            supplied[request] = given
         case .success:
-            failed[path] = .unavailable
+            failed[request] = .unavailable
         case .failure(let error):
-            failed[path] = ExperienceShellRecoveryReason(error: error)
+            failed[request] = ExperienceShellRecoveryReason(error: error)
         }
         assetNews = true
         askIfWaiting()
@@ -4188,8 +4214,8 @@ package actor PrimerMachineEdge {
     /// hold none is left out, and its field draws in the system font.
     private static func openRecords(_ records: Data, artboard: Int, assets: [PrimerMachineSceneAsset],
                                     assetDimensions: [(width: UInt32, height: UInt32)],
-                                    supplied: [String: Data],
-                                    failed: [String: ExperienceShellRecoveryReason],
+                                    supplied: [AssetRequest: Data],
+                                    failed: [AssetRequest: ExperienceShellRecoveryReason],
                                     trustsNativeShaders: Bool) async throws
         -> (player: NuxieNativeRuntime, faces: [UInt32: PrimerMachineFace], videos: [PrimerMachineVideoSource]) {
         var external: [Int: Data] = [:]
@@ -4199,18 +4225,25 @@ package actor PrimerMachineEdge {
             switch asset {
             case .platformFont(let style):
                 platformFont.append((position, style))
-            case .font(let path), .picture(let path), .script(let path), .shader(let path), .model3d(let path):
-                guard let given = supplied[path] else {
+            case .font(let path), .picture(let path), .script(let path), .model3d(let path):
+                guard let given = supplied[AssetRequest(path: path, kind: .file)] else {
+                    throw PrimerMachineEdgeFault(code: "edge.unsupplied-asset",
+                        detail: "no bytes for \(path), which a view shows")
+                }
+                external[position] = given
+            case .shader(let path):
+                guard let given = supplied[AssetRequest(path: path, kind: .shader)] else {
                     throw PrimerMachineEdgeFault(code: "edge.unsupplied-asset",
                         detail: "no bytes for \(path), which a view shows")
                 }
                 external[position] = given
             case .video(let path):
+                let request = AssetRequest(path: path, kind: .file)
                 videos.append(PrimerMachineVideoSource(
                     assetID: UInt32(position),
                     path: path,
-                    bytes: supplied[path],
-                    fetchFailed: failed[path] != nil
+                    bytes: supplied[request],
+                    fetchFailed: failed[request] != nil
                 ))
             }
         }

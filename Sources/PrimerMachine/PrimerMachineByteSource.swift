@@ -16,6 +16,20 @@ package protocol PrimerMachineByteSource: Sendable {
     /// `URLError` that says the device is offline reads as offline there;
     /// anything else reads as unavailable.
     func bytes(for path: String) async throws -> Data
+
+    /// The bytes of a compiled shader asset at `path` in the Experience's
+    /// folder (`shaders/hero.wgsl`). Production sources override this to
+    /// enforce publication shader provenance (asset kind, media type, length,
+    /// and SHA-256) before returning bytes; `PrimerMachineEdge` keeps
+    /// `trustsNativeShaders` fail-closed (`false`) by default for untrusted
+    /// sources.
+    func shaderBytes(for path: String) async throws -> Data
+}
+
+package extension PrimerMachineByteSource {
+    func shaderBytes(for path: String) async throws -> Data {
+        try await bytes(for: path)
+    }
 }
 
 /// Why a byte source gave no bytes.
@@ -28,6 +42,13 @@ package enum PrimerMachineByteSourceFault: Error, Equatable, Sendable {
     /// The publication listed a media type this host does not accept for the
     /// asset kind (for example, a `video` asset with a non-video media type).
     case unsupportedMediaType(path: String, contentType: String)
+    /// The publication listed an asset kind other than the one this load
+    /// requires (for example, loading a shader from an `image` or `script`
+    /// asset).
+    case unexpectedAssetKind(path: String, expected: String, actual: String)
+    /// The bytes read from storage did not match the publication's declared
+    /// length or SHA-256 digest.
+    case integrityMismatch(path: String)
 }
 
 #endif

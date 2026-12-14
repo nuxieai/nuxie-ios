@@ -1,6 +1,8 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import CoreGraphics
+import CryptoKit
 import Foundation
+import Nuxie
 import XCTest
 import PrimerMachine
 import PrimerMachineTestSupport
@@ -524,6 +526,291 @@ final class Tier1GraphicsEdgeTests: XCTestCase {
             try await edge.close()
         } catch {
             try? await edge.close()
+            throw error
+        }
+    }
+
+    private final class RecordingByteSource: PrimerMachineByteSource, @unchecked Sendable {
+        private let lock = NSLock()
+        private let payloads: [String: Data]
+        private var filePaths: [String] = []
+        private var shaderPaths: [String] = []
+
+        init(payloads: [String: Data]) {
+            self.payloads = payloads
+        }
+
+        func bytes(for path: String) async throws -> Data {
+            lock.withLock { filePaths.append(path) }
+            guard let data = payloads[path] else {
+                throw PrimerMachineByteSourceFault.noFile(path)
+            }
+            return data
+        }
+
+        func shaderBytes(for path: String) async throws -> Data {
+            lock.withLock { shaderPaths.append(path) }
+            guard let data = payloads[path] else {
+                throw PrimerMachineByteSourceFault.noFile(path)
+            }
+            return data
+        }
+
+        var recordedFilePaths: [String] { lock.withLock { filePaths } }
+        var recordedShaderPaths: [String] { lock.withLock { shaderPaths } }
+    }
+
+    private static func sha256Hex(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func makePublishedTier1Source(
+        in root: URL,
+        depthKind: String = "shader",
+        depthContentType: String = "application/octet-stream"
+    ) throws -> (
+        plan: PrimerMachinePlanSource,
+        files: PrimerFiles,
+        byteSource: PrimerByteSource,
+        depthSHA256: String,
+        depthBytes: Data
+    ) {
+        let depthRstb = try fixtureBytes("depth.rstb")
+        let multipassRstb = try fixtureBytes("multipass.rstb")
+        let paintRstb = try fixtureBytes("paint.rstb")
+        let effectRstb = try fixtureBytes("effect.rstb")
+        let glb = minimalValidGlb()
+
+        let sourceDir = root.appendingPathComponent("source", isDirectory: true)
+        let deviceDir = root.appendingPathComponent("device", isDirectory: true)
+        try FileManager.default.createDirectory(at: sourceDir, withIntermediateDirectories: true)
+
+        let publishedFiles: [(path: String, kind: String, key: String, contentType: String, data: Data)] = [
+            ("shaders/depth.wgsl", depthKind, "shaders/depth.rstb", depthContentType, depthRstb),
+            ("shaders/multipass.wgsl", "shader", "shaders/multipass.rstb", "application/octet-stream", multipassRstb),
+            ("shaders/paint.wgsl", "shader", "shaders/paint.rstb", "application/octet-stream", paintRstb),
+            ("shaders/effect.wgsl", "shader", "shaders/effect.rstb", "application/octet-stream", effectRstb),
+            ("assets/cube.glb", "model3d", "assets/cube.glb", "model/gltf-binary", glb),
+        ]
+
+        for entry in publishedFiles {
+            let destination = sourceDir.appendingPathComponent(entry.key)
+            try FileManager.default.createDirectory(
+                at: destination.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try entry.data.write(to: destination)
+        }
+
+        let assetsJSON = publishedFiles.map { entry in
+            """
+            {"path": "\(entry.path)", "kind": "\(entry.kind)", "key": "\(entry.key)", \
+            "sha256": "\(sha256Hex(entry.data))", "sizeBytes": \(entry.data.count), \
+            "contentType": "\(entry.contentType)"}
+            """
+        }.joined(separator: ",")
+
+        let publication = try JSONDecoder().decode(PrimerPublication.self, from: Data("""
+            {"schema": "nuxie.nux-publication.v1", "experienceId": "exp_tier1",
+             "experienceVersionId": "ver_tier1", "versionNumber": 1, "environment": "test",
+             "appPlatformId": "app_ios", "buildId": "build_tier1",
+             "plan": {"key": "plan.bin", "sha256": "\(String(repeating: "a", count: 64))", "sizeBytes": 1},
+             "views": {"key": "views.bin", "sha256": "\(String(repeating: "b", count: 64))", "sizeBytes": 1},
+             "assets": [\(assetsJSON)]}
+            """.utf8))
+
+        let (plan, _) = try makePlanAndPayloads()
+        let files = PrimerFiles(directory: deviceDir, session: .shared)
+        let byteSource = PrimerByteSource(publication: publication, base: sourceDir, files: files, asking: { _ in })
+        return (plan, files, byteSource, sha256Hex(depthRstb), depthRstb)
+    }
+
+    func test_edge_routes_shader_assets_exclusively_through_shader_bytes() async throws {
+        let (plan, mapSource) = try Self.makePlanAndPayloads()
+        let spy = RecordingByteSource(payloads: mapSource.payloads)
+        let owner = CounterOwner()
+        let edge = try PrimerMachineEdge(
+            plan: plan,
+            store: PrimerMachineStandInStore(),
+            bytes: spy,
+            trustsNativeShaders: false,
+            onReport: { owner.heard($0) }
+        )
+        do {
+            await edge.start(event: "opened", now: Self.now)
+            await edge.assetsAnswered()
+            await edge.frame(elapsedSeconds: 0, now: Self.now)
+
+            XCTAssertEqual(
+                Set(spy.recordedShaderPaths),
+                ["shaders/depth.wgsl", "shaders/multipass.wgsl", "shaders/paint.wgsl", "shaders/effect.wgsl"],
+                "every .shader scene asset must fetch via shaderBytes(for:)"
+            )
+            XCTAssertEqual(
+                Set(spy.recordedFilePaths),
+                ["assets/cube.glb"],
+                "non-shader assets must fetch via bytes(for:) and shader paths must never use bytes(for:)"
+            )
+            try await edge.close()
+        } catch {
+            try? await edge.close()
+            throw error
+        }
+    }
+
+    func test_verified_primer_byte_source_loads_and_renders_published_tier1_shaders_on_metal_simulator() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let published = try Self.makePublishedTier1Source(in: root)
+        let owner = CounterOwner()
+        let edge = try PrimerMachineEdge(
+            plan: published.plan,
+            store: PrimerMachineStandInStore(),
+            bytes: published.byteSource,
+            trustsNativeShaders: true,
+            onReport: { owner.heard($0) }
+        )
+        do {
+            await edge.start(event: "opened", now: Self.now)
+            await edge.assetsAnswered()
+            await edge.frame(elapsedSeconds: 0, now: Self.now)
+
+            let presented = await edge.screen()
+            let screen = try XCTUnwrap(presented, "published Tier 1 screen was not presented")
+            try await screen.setLayoutSize(width: Float(Look.size.width), height: Float(Look.size.height))
+            _ = try await screen.resize(
+                pixelWidth: UInt32(Look.scale) * UInt32(Look.size.width),
+                pixelHeight: UInt32(Look.scale) * UInt32(Look.size.height)
+            )
+            for step in 1...2 {
+                await edge.frame(elapsedSeconds: Self.tick, now: Self.now + Int64(step) * 16)
+            }
+            let fault = await edge.fault
+            XCTAssertNil(fault, "published Tier 1 frame faulted: \(String(describing: fault))")
+
+            let width = Look.scale * Int(Look.size.width)
+            let height = Look.scale * Int(Look.size.height)
+            let (pixels, _) = try await Self.renderMetalFrame(
+                screen,
+                width: width,
+                height: height,
+                scale: Float(Look.scale),
+                capturesSemantics: false
+            )
+            let look = Look(pixels: pixels, nodes: [])
+
+            let depthOnColor = Self.rgbChannels(look.color(at: CGPoint(x: 71, y: 76)))
+            XCTAssertGreaterThan(depthOnColor.g, 180, "verified published depth=true shader must render green: \(depthOnColor)")
+            XCTAssertLessThan(depthOnColor.r, 60, "verified published depth=true shader must occlude far red: \(depthOnColor)")
+
+            let depthOffColor = Self.rgbChannels(look.color(at: CGPoint(x: 193, y: 76)))
+            XCTAssertGreaterThan(depthOffColor.r, 180, "verified published depth=false shader must render red: \(depthOffColor)")
+
+            let multipassColor = Self.rgbChannels(look.color(at: CGPoint(x: 315, y: 76)))
+            XCTAssertTrue((80...140).contains(multipassColor.g), "verified published multipass green: \(multipassColor)")
+            XCTAssertTrue((85...145).contains(multipassColor.b), "verified published multipass blue: \(multipassColor)")
+
+            let paintBoxColor = Self.rgbChannels(look.color(at: CGPoint(x: 96, y: 208)))
+            XCTAssertGreaterThan(paintBoxColor.r, 190, "verified published shader-paint must render amber: \(paintBoxColor)")
+
+            try await edge.close()
+        } catch {
+            try? await edge.close()
+            throw error
+        }
+    }
+
+    func test_verified_primer_byte_source_wrong_kind_and_tampered_cache_fail_closed_even_when_trusted() async throws {
+        // 1. Wrong asset kind ("image") must fail closed even when `trustsNativeShaders: true`.
+        let wrongKindRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: wrongKindRoot) }
+
+        let wrongKind = try Self.makePublishedTier1Source(in: wrongKindRoot, depthKind: "image")
+        let wrongKindOwner = CounterOwner()
+        let wrongKindEdge = try PrimerMachineEdge(
+            plan: wrongKind.plan,
+            store: PrimerMachineStandInStore(),
+            bytes: wrongKind.byteSource,
+            trustsNativeShaders: true,
+            onReport: { wrongKindOwner.heard($0) }
+        )
+        do {
+            await wrongKindEdge.start(event: "opened", now: Self.now)
+            await wrongKindEdge.assetsAnswered()
+            await wrongKindEdge.frame(elapsedSeconds: 0, now: Self.now)
+
+            let screen = await wrongKindEdge.screen()
+            XCTAssertNil(screen, "wrong asset kind for a shader must hold the screen and fail closed")
+            let failedPaths = wrongKindOwner.reports.flatMap { report -> [PrimerMachineAssetFailure] in
+                guard case .delivered(_, let rows) = report else { return [] }
+                return rows.flatMap { row -> [PrimerMachineAssetFailure] in
+                    guard case .assets(.failed(let failures)) = row else { return [] }
+                    return failures
+                }
+            }
+            XCTAssertTrue(
+                failedPaths.contains(PrimerMachineAssetFailure(path: "shaders/depth.wgsl", reason: .unavailable)),
+                "expected shaders/depth.wgsl asset failure for wrong kind; got \(failedPaths)"
+            )
+            try await wrongKindEdge.close()
+        } catch {
+            try? await wrongKindEdge.close()
+            throw error
+        }
+
+        // 2. Tampered cached shader under `<dir>/sha256/<hex>` must fail closed even when `trustsNativeShaders: true`.
+        let tamperedRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tamperedRoot) }
+
+        let tampered = try Self.makePublishedTier1Source(in: tamperedRoot)
+        let cachedShaderURL = await tampered.files.place(tampered.depthSHA256)
+        try FileManager.default.createDirectory(
+            at: cachedShaderURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        var corruptedBytes = tampered.depthBytes
+        corruptedBytes[0] ^= 0xFF
+        try corruptedBytes.write(to: cachedShaderURL, options: .atomic)
+
+        let tamperedOwner = CounterOwner()
+        let tamperedEdge = try PrimerMachineEdge(
+            plan: tampered.plan,
+            store: PrimerMachineStandInStore(),
+            bytes: tampered.byteSource,
+            trustsNativeShaders: true,
+            onReport: { tamperedOwner.heard($0) }
+        )
+        do {
+            await tamperedEdge.start(event: "opened", now: Self.now)
+            await tamperedEdge.assetsAnswered()
+            await tamperedEdge.frame(elapsedSeconds: 0, now: Self.now)
+
+            let screen = await tamperedEdge.screen()
+            XCTAssertNil(screen, "tampered cached shader must hold the screen and fail closed")
+            let failedPaths = tamperedOwner.reports.flatMap { report -> [PrimerMachineAssetFailure] in
+                guard case .delivered(_, let rows) = report else { return [] }
+                return rows.flatMap { row -> [PrimerMachineAssetFailure] in
+                    guard case .assets(.failed(let failures)) = row else { return [] }
+                    return failures
+                }
+            }
+            XCTAssertTrue(
+                failedPaths.contains(PrimerMachineAssetFailure(path: "shaders/depth.wgsl", reason: .unavailable)),
+                "expected shaders/depth.wgsl asset failure for tampered cache; got \(failedPaths)"
+            )
+
+            // Retrying after invalidation refetches verified bytes from origin and opens the screen.
+            await tamperedEdge.refreshAssets()
+            await tamperedEdge.assetsAnswered()
+            await tamperedEdge.frame(elapsedSeconds: 0, now: Self.now + 16)
+            let recoveredScreen = await tamperedEdge.screen()
+            XCTAssertNotNil(recoveredScreen, "Try Again after tampered cache invalidation should recover cleanly")
+            try await tamperedEdge.close()
+        } catch {
+            try? await tamperedEdge.close()
             throw error
         }
     }

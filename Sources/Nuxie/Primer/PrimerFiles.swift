@@ -170,6 +170,22 @@ package actor PrimerFiles {
         }
     }
 
+    /// Remove a stored file only when no fetch is currently writing it and the
+    /// on-disk bytes no longer match `sha256`, so a manifest `sizeBytes`
+    /// mismatch never evicts a valid content-addressed file needed offline by
+    /// another publication, while genuine on-disk corruption is cleared so a
+    /// subsequent retry can fetch and verify a fresh copy from `base`.
+    package func invalidateIfCorrupt(sha256: String, maximumBytes: Int = 64 * 1_024 * 1_024) {
+        guard fetching[sha256] == nil else { return }
+        let file = place(sha256)
+        guard FileManager.default.fileExists(atPath: file.path) else { return }
+        if let digest = try? BoundedFileIO.inspect(at: file, maximumBytes: maximumBytes),
+           digest.sha256 == sha256 {
+            return
+        }
+        try? FileManager.default.removeItem(at: file)
+    }
+
     /// Where the file with this SHA-256 is written.
     package func place(_ sha256: String) -> URL {
         directory.appendingPathComponent("sha256", isDirectory: true).appendingPathComponent(sha256)
