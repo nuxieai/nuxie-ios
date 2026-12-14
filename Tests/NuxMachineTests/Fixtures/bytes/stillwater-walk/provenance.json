@@ -1,5 +1,5 @@
 {
-  "note": "plan.bin and 25.take-copy-ipad.reply.bin are verbatim copies of parent apps/nuxie-person-authority/tests/fixtures/stillwater-walk.plan.bin and stillwater-walk.24.take-copy-ipad.reply.bin at nuxieDevCommit (nuxie-dev be8b57dc5622f92390a5e5a4d4a4c6990b8fe504, runtime 3190855225a846f9087d52111a666eb8009ea08a, plan format 30 with no views.bin, wire format 5, conversation version 5, disk version 2, and the 12-field Product shape matching the staged machine library). The manifest names plan.bin with its SHA-256 and size for PrimerHost's publication loader.",
+  "note": "plan.bin and 25.take-copy-ipad.reply.bin are verbatim copies of parent apps/nuxie-person-authority/tests/fixtures/stillwater-walk.plan.bin and stillwater-walk.24.take-copy-ipad.reply.bin at nuxieDevCommit (nuxie-dev be8b57dc5622f92390a5e5a4d4a4c6990b8fe504, runtime 3190855225a846f9087d52111a666eb8009ea08a, plan format 30 single-blob plan, wire format 5, conversation version 5, disk version 2, and the 12-field Product shape matching the staged machine library). The manifest names plan.bin with its SHA-256 and size for PrimerHost's publication loader.",
   "nuxieDevCommit": "be8b57dc5622f92390a5e5a4d4a4c6990b8fe504",
   "source": "the parent's apps/nuxie-person-authority/tests/fixtures and Tests/NuxMachineTests/Fixtures/stillwater",
   "identity": {
@@ -39,5 +39,5 @@
       "parentBlob": "d1235f1886c4c58243a6536b88fede59a95fd5ef"
     }
   },
-  "nuxieRuntimeCommit": "3190855225a846f9087d52111a666eb8009ea08a"
+  "nuxRuntimeCommit": "3190855225a846f9087d52111a666eb8009ea08a"
 }

@@ -49,7 +49,7 @@ private final class ExperienceRuntimeReferenceViewController: UIViewController {
         }, for: .valueChanged)
 
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
-        statusLabel.accessibilityIdentifier = "nuxie-runtime-status"
+        statusLabel.accessibilityIdentifier = "nux-runtime-status"
         statusLabel.isAccessibilityElement = true
         statusLabel.backgroundColor = UIColor.systemBackground.withAlphaComponent(0.9)
         statusLabel.textAlignment = .center

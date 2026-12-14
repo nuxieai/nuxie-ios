@@ -3,7 +3,7 @@
 set -euo pipefail
 
 repository_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-temporary="$(mktemp -d "${TMPDIR:-/tmp}/nuxie-runtime-boundary-test.XXXXXX")"
+temporary="$(mktemp -d "${TMPDIR:-/tmp}/nux-runtime-boundary-test.XXXXXX")"
 trap 'rm -rf "${temporary}"' EXIT
 
 fixture="${temporary}/repository"

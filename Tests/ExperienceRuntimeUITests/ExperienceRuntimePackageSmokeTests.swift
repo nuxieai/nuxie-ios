@@ -39,7 +39,7 @@ final class ExperienceRuntimePackageSmokeTests: XCTestCase {
         XCTAssertTrue(password.waitForExistence(timeout: 30), app.debugDescription)
         XCTAssertTrue(app.staticTexts["Choose your plan"].exists, app.debugDescription)
         XCTAssertTrue(app.buttons["Continue"].exists, app.debugDescription)
-        for identifier in ["nuxie-current-fixture", "nuxie-runtime-status", "nuxie-safe-area-probe"] {
+        for identifier in ["nuxie-current-fixture", "nux-runtime-status", "nuxie-safe-area-probe"] {
             XCTAssertFalse(app.descendants(matching: .any)[identifier].exists)
         }
         let screenshot = XCUIScreen.main.screenshot()
@@ -141,7 +141,7 @@ final class ExperienceRuntimePackageSmokeTests: XCTestCase {
                 "Expected \(fixture) to confirm a presented drawable"
             )
             let status = app.staticTexts
-                .matching(identifier: "nuxie-runtime-status")
+                .matching(identifier: "nux-runtime-status")
                 .matching(NSPredicate(format: "label == %@", "ready:\(fixture)"))
                 .firstMatch
             XCTAssertTrue(status.waitForExistence(timeout: 10))

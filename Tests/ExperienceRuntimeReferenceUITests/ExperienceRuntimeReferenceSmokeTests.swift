@@ -32,7 +32,7 @@ final class ExperienceRuntimeReferenceSmokeTests: XCTestCase {
 
     private func status(_ value: String, in app: XCUIApplication) -> XCUIElement {
         app.staticTexts
-            .matching(identifier: "nuxie-runtime-status")
+            .matching(identifier: "nux-runtime-status")
             .matching(NSPredicate(format: "label == %@", value))
             .firstMatch
     }

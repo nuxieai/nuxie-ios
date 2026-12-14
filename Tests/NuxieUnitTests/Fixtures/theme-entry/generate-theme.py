@@ -106,7 +106,7 @@ root = Path(__file__).parent
 (root / "theme.riv").write_bytes(scene)
 (root / "theme-provenance.json").write_text(json.dumps({
     "fonts": [], "authorship": "SDK-authored dark mode regression; generate-theme.py",
-    "wireSource": "nuxie-runtime a237fc817 defs/upstream-runtime",
+    "wireSource": "nux a237fc817 defs/upstream-runtime",
     "sha256": hashlib.sha256(scene).hexdigest(),
     "expected": {"light": "Theme.light surface 0xFFF2F2F7 at (100,100)",
                  "dark": "Theme.dark surface 0xFF1C1C1E at (100,100)",

@@ -49,10 +49,9 @@ def fail(message: str) -> None:
 def package_environment(local_selection=None, machine_selection="0"):
     environment = dict(os.environ)
     environment.pop("NUX_RUNTIME_USE_LOCAL", None)
-    environment.pop("NUXIE_RUNTIME_USE_LOCAL", None)
     environment.pop("NUX_MACHINE_USE_LOCAL", None)
     if local_selection is not None:
-        environment["NUXIE_RUNTIME_USE_LOCAL"] = local_selection
+        environment["NUX_RUNTIME_USE_LOCAL"] = local_selection
     if machine_selection is not None:
         environment["NUX_MACHINE_USE_LOCAL"] = machine_selection
     return environment
@@ -96,7 +95,7 @@ def require_dump_failure(
     if result.returncode == 0 or expected not in result.stderr:
         fail(
             "Package.swift did not reject "
-            f"NUXIE_RUNTIME_USE_LOCAL={local_selection!r} "
+            f"NUX_RUNTIME_USE_LOCAL={local_selection!r} "
             f"NUX_MACHINE_USE_LOCAL={machine_selection!r}"
         )
 
@@ -515,7 +514,7 @@ def main(argv=None) -> None:
     def require_remote_target(manifest: dict) -> None:
         target = runtime_target(manifest)
         if target.get("type") != "binary" or target.get("path") is not None:
-            fail("NUXIE_RUNTIME_USE_LOCAL=0 must select the pinned remote binary")
+            fail("NUX_RUNTIME_USE_LOCAL=0 must select the pinned remote binary")
         if (
             target.get("url") != metadata["url"]
             or target.get("checksum") != metadata["checksum"]
@@ -526,7 +525,7 @@ def main(argv=None) -> None:
     require_remote_target(dump_package(package_root, "0"))
 
     # Development uses the stage when one exists; customers get the pinned release.
-    with tempfile.TemporaryDirectory(prefix="nuxie-runtime-package-pin-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="nux-runtime-package-pin-") as temporary:
         fixture_root = pathlib.Path(temporary)
         shutil.copy2(package_root / "Package.swift", fixture_root / "Package.swift")
         local_runtime = fixture_root / ".artifacts" / "NuxRuntime.xcframework"
@@ -543,7 +542,7 @@ def main(argv=None) -> None:
         require_dump_failure(
             fixture_root,
             "invalid",
-            "NUXIE_RUNTIME_USE_LOCAL must be unset, 1 or 0",
+            "NUX_RUNTIME_USE_LOCAL must be unset, 1 or 0",
         )
         missing_fixture = fixture_root / "missing-local"
         missing_fixture.mkdir()

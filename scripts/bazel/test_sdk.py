@@ -29,8 +29,8 @@ class ConsumerArtifactContractTests(unittest.TestCase):
         message = sdk.UNSTAGED_RUNTIME_MESSAGE
         for detail in (
             "No NuxRuntime xcframework is staged at .artifacts/NuxRuntime.xcframework.",
-            "make stage-runtime-xcframework NUXIE_RUNTIME_XCFRAMEWORK=<path to a built NuxRuntime.xcframework>",
-            "NUXIE_RUNTIME_USE_LOCAL=0 selects the pinned release runtime instead.",
+            "make stage-runtime-xcframework NUX_RUNTIME_XCFRAMEWORK=<path to a built NuxRuntime.xcframework>",
+            "NUX_RUNTIME_USE_LOCAL=0 selects the pinned release runtime instead.",
         ):
             self.assertIn(detail, message)
         # Swift, Starlark, Python and Make cannot import one language constant.
@@ -270,7 +270,7 @@ class ConsumerArtifactContractTests(unittest.TestCase):
         for selection in (None, "1"):
             with patch.dict("os.environ", {}, clear=True), patch.object(sdk, "run") as run:
                 if selection is not None:
-                    os.environ["NUXIE_RUNTIME_USE_LOCAL"] = selection
+                    os.environ["NUX_RUNTIME_USE_LOCAL"] = selection
                 with self.assertRaises(ValueError):
                     sdk.prepare(args)
                 run.assert_not_called()
@@ -278,7 +278,7 @@ class ConsumerArtifactContractTests(unittest.TestCase):
     def test_distribution_rejects_dirty_source_before_any_bazel_action(self):
         with tempfile.TemporaryDirectory() as directory:
             args = argparse.Namespace(output=directory, platform=["ios-device"], configuration="Release")
-            with patch.dict("os.environ", {"NUXIE_RUNTIME_USE_LOCAL": "0"}), \
+            with patch.dict("os.environ", {"NUX_RUNTIME_USE_LOCAL": "0"}), \
                     patch.object(sdk, "source_identity", return_value=("a" * 40, True, "b" * 64)), \
                     patch.object(sdk, "run") as run:
                 with self.assertRaisesRegex(ValueError, "requires committed source"):
@@ -288,7 +288,7 @@ class ConsumerArtifactContractTests(unittest.TestCase):
     def test_distribution_rejects_unsupported_architecture_before_any_bazel_action(self):
         with tempfile.TemporaryDirectory() as directory:
             args = argparse.Namespace(output=directory, platform=["ios-device"], configuration="Release", architecture=["x86_64"])
-            with patch.dict("os.environ", {"NUXIE_RUNTIME_USE_LOCAL": "0"}), \
+            with patch.dict("os.environ", {"NUX_RUNTIME_USE_LOCAL": "0"}), \
                     patch.object(sdk, "source_identity", return_value=("a" * 40, False, "b" * 64)), \
                     patch.object(sdk, "run") as run:
                 with self.assertRaisesRegex(ValueError, "supported by each requested SDK platform"):
@@ -380,7 +380,8 @@ class NativeCommandSelectionTests(unittest.TestCase):
                     self.assertNotIn("Shutdown", result.stdout)
 
     def command(self, argv):
-        with patch.object(sdk, "default_test_simulator", return_value=("27.1", "iPhone 17 Pro")), patch.object(sdk, "pool_dispatch", return_value=None), patch("sys.argv", ["sdk.py", *argv]), patch.object(sdk, "bazel_command", return_value=["bazel"]), \
+        env_patch = {} if "NUX_RUNTIME_USE_LOCAL" in os.environ else {"NUX_RUNTIME_USE_LOCAL": "0"}
+        with patch.dict("os.environ", env_patch), patch.object(sdk, "default_test_simulator", return_value=("27.1", "iPhone 17 Pro")), patch.object(sdk, "pool_dispatch", return_value=None), patch("sys.argv", ["sdk.py", *argv]), patch.object(sdk, "bazel_command", return_value=["bazel"]), \
                 patch.object(sdk, "run") as run, patch.object(sdk, "publish_build"), \
                 patch.object(sdk, "verify_test_results"), \
                 patch.object(sdk.platform, "machine", return_value="arm64"):
@@ -465,7 +466,7 @@ class NativeCommandSelectionTests(unittest.TestCase):
     def test_pool_preparation_keeps_the_local_output_ownership_guard(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            with patch.object(sdk, 'ROOT', root), patch.dict(os.environ, {'NUXIE_RUNTIME_USE_LOCAL': '0'}):
+            with patch.object(sdk, 'ROOT', root), patch.dict(os.environ, {'NUX_RUNTIME_USE_LOCAL': '0'}):
                 args = argparse.Namespace(output=str(root))
                 with self.assertRaisesRegex(ValueError, 'dedicated artifact output'):
                     sdk.preparation_output(args)
@@ -524,7 +525,7 @@ class NativeCommandSelectionTests(unittest.TestCase):
         self.assertIn("--ios_simulator_version=26.5", command)
 
     def test_all_suites_keep_macos_compilation_separate_from_ios(self):
-        with patch.object(sdk, "default_test_simulator", return_value=("27.1", "iPhone 17 Pro")), patch.object(sdk, "pool_dispatch", return_value=None), patch("sys.argv", ["sdk.py", "test"]), patch.object(sdk, "bazel_command", return_value=["bazel"]), \
+        with patch.dict("os.environ", {"NUX_RUNTIME_USE_LOCAL": "0"}), patch.object(sdk, "default_test_simulator", return_value=("27.1", "iPhone 17 Pro")), patch.object(sdk, "pool_dispatch", return_value=None), patch("sys.argv", ["sdk.py", "test"]), patch.object(sdk, "bazel_command", return_value=["bazel"]), \
                 patch.object(sdk, "verify_test_results"), \
                 patch.object(sdk, "run") as run, patch.object(sdk.platform, "machine", return_value="arm64"):
             sdk.main()
@@ -610,7 +611,7 @@ class NativeCommandSelectionTests(unittest.TestCase):
     def test_explicit_batch_and_storekit_diagnostic_environment_are_preserved(self):
         # The cleared environment selects the pinned runtime, so the result doesn't depend on a staged local one.
         with patch.dict("os.environ", {"NUXIE_BAZEL_BIN": "bazel", "NUXIE_BAZEL_BATCH": "1",
-                                       "NUXIE_STOREKIT_REQUIRE_AVAILABLE": "0", "NUXIE_RUNTIME_USE_LOCAL": "0"}, clear=True):
+                                       "NUXIE_STOREKIT_REQUIRE_AVAILABLE": "0", "NUX_RUNTIME_USE_LOCAL": "0"}, clear=True):
             self.assertIn("--batch", sdk.bazel_command())
             command = self.command(["test", "--suite", "storekit"])
         self.assertIn("--test_env=NUXIE_STOREKIT_REQUIRE_AVAILABLE=0", command)
@@ -700,7 +701,7 @@ class NativeCommandSelectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             with patch.object(sdk, "ROOT", root), patch.dict(os.environ, {
-                "NUXIE_RUNTIME_USE_LOCAL": "0",
+                "NUX_RUNTIME_USE_LOCAL": "0",
                 "NUX_MACHINE_USE_LOCAL": "1",
             }):
                 args = argparse.Namespace(output=str(root / "out"))

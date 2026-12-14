@@ -1,7 +1,7 @@
 {
   "fonts": [],
   "authorship": "SDK-authored dark mode regression; generate-theme.py",
-  "wireSource": "nuxie-runtime a237fc817 defs/upstream-runtime",
+  "wireSource": "nux a237fc817 defs/upstream-runtime",
   "sha256": "016056235b2f37b33008a3bbb7fd90e12ddad6263d8f1226e0d5b166fb1f36d1",
   "expected": {
     "light": "Theme.light surface 0xFFF2F2F7 at (100,100)",

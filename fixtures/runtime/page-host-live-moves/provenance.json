@@ -1,7 +1,7 @@
 {
-  "source": "nuxie-runtime crates/nuxie-runtime/tests/live_moves_device_fixture.rs (emit_device_fixtures) at b601071eb307c0354121d8295322c0b067082db8; lifecycle sidecars from the live-moves device harness's check_live_fixture.py --emit-contract, its copy that reads flight records",
+  "source": "nux crates/nux-runtime/tests/live_moves_device_fixture.rs (emit_device_fixtures) at b601071eb307c0354121d8295322c0b067082db8; lifecycle sidecars from the live-moves device harness's check_live_fixture.py",
   "purpose": "UNIV-5113 stage A real live-move actor probes, recaptured on the runtime that flies elements in place only. Exact exporter bytes, no publisher claim.",
-  "command": "tools/bazel/runtime.py test -p nuxie-runtime --test live_moves_device_fixture, then page2.riv, page40.riv and video-inventory2.json from that test's undeclared outputs",
+  "command": "tools/bazel/runtime.py test -p nux-runtime --test live_moves_device_fixture, then page2.riv, page40.riv and video-inventory2.json from that test's undeclared outputs",
   "changes": "None. The test-only open seam uses Page/run/Page and clears the prepopulated fixture list before player creation. Production uses $nuxie.page and $nuxie.Page with an empty list.",
   "sha256": {
     "lifecycle2.json": "69fcac89b4279a8c57431eb6e656c1552a87fc8040e00d008b5ec9c979fb3149",

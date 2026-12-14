@@ -1,5 +1,5 @@
 {
-  "source": "nuxieai/nuxie-runtime",
+  "source": "nuxieai/nux",
   "commit": "3bbd68e35e8c6f7aa1423c5336203f62fdc58b50",
   "commands": [
     [
@@ -46,6 +46,6 @@
     }
   },
   "parentRepository": "nuxie-dev",
-  "parentSourcePath": "third_party/nuxie-runtime/crates/nux-capi/tests/support/global_values.rs",
+  "parentSourcePath": "third_party/nux/crates/nux-capi/tests/support/global_values.rs",
   "commandWorkingDirectory": "Historical export directory: source/ contains files from the recorded runtime commit; export.rs writes global_values::fixture(false) to argv[1]. The wrapper is not a committed parent tool."
 }

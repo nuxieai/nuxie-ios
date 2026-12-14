@@ -88,7 +88,7 @@ To test an unpublished runtime build without changing the release pin, use:
 
 ```sh
 make stage-runtime-xcframework \
-  NUXIE_RUNTIME_XCFRAMEWORK=/absolute/path/to/NuxRuntime.xcframework
+  NUX_RUNTIME_XCFRAMEWORK=/absolute/path/to/NuxRuntime.xcframework
 ```
 
 `make check-staged-runtime-xcframework` repeats validation without copying.

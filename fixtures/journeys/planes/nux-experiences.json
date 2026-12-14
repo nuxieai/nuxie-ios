@@ -14,11 +14,6 @@
         "sha256": "d4b6f8f490075f4f83a7d7aed5b55b9bf9f32ce5443b65baa74971cce0ff1c69",
         "sizeBytes": 18234
       },
-      "views": {
-        "key": "nux/views/sha256/97c6413f43996e3e7d9ced44510324f77c6af9445d5d2b1a7f97a264740b4fdc.bin",
-        "sha256": "97c6413f43996e3e7d9ced44510324f77c6af9445d5d2b1a7f97a264740b4fdc",
-        "sizeBytes": 402113
-      },
       "assets": [
         {
           "path": "pictures/hero.png",
@@ -51,11 +46,6 @@
         "sha256": "f64e033e8e95b74ac794e7af80da30a0ff1bd2315a38993c4ece2220096e155b",
         "sizeBytes": 18235
       },
-      "views": {
-        "key": "nux/views/sha256/35d58e599fb4a24e3050dccffd2d6c8b12bbbd38af0976b22caafd382d364921.bin",
-        "sha256": "35d58e599fb4a24e3050dccffd2d6c8b12bbbd38af0976b22caafd382d364921",
-        "sizeBytes": 402114
-      },
       "assets": []
     }
   ],
@@ -74,11 +64,6 @@
           "key": "nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin",
           "sha256": "086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750",
           "sizeBytes": 18236
-        },
-        "views": {
-          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
-          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
-          "sizeBytes": 402115
         },
         "assets": [
           {
@@ -106,11 +91,6 @@
           "sha256": "086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750",
           "sizeBytes": 18236
         },
-        "views": {
-          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
-          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
-          "sizeBytes": 402115
-        },
         "assets": [
           {
             "path": "pictures/hero.png",
@@ -136,11 +116,6 @@
           "key": "nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin",
           "sha256": "086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750",
           "sizeBytes": 18236
-        },
-        "views": {
-          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
-          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
-          "sizeBytes": 402115
         },
         "assets": [
           {
@@ -168,11 +143,6 @@
           "key": "nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin",
           "sha256": "086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750",
           "sizeBytes": 18236
-        },
-        "views": {
-          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
-          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
-          "sizeBytes": 402115
         },
         "assets": [
           {
@@ -202,11 +172,6 @@
           "sha256": "086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750",
           "sizeBytes": 18236
         },
-        "views": {
-          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
-          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
-          "sizeBytes": 402115
-        },
         "assets": [
           {
             "path": "pictures/hero.png",
@@ -233,11 +198,6 @@
           "key": "nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin",
           "sha256": "086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750",
           "sizeBytes": 18236
-        },
-        "views": {
-          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
-          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
-          "sizeBytes": 402115
         },
         "assets": [
           {
@@ -266,11 +226,6 @@
           "sha256": "086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750",
           "sizeBytes": 18236
         },
-        "views": {
-          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
-          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
-          "sizeBytes": 402115
-        },
         "assets": [
           {
             "path": "pictures/hero.png",
@@ -297,11 +252,6 @@
           "key": "nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin",
           "sha256": "086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750",
           "sizeBytes": 18236
-        },
-        "views": {
-          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
-          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
-          "sizeBytes": 402115
         },
         "assets": [
           {
@@ -330,11 +280,6 @@
           "sha256": "086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750",
           "sizeBytes": 18236
         },
-        "views": {
-          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
-          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
-          "sizeBytes": 402115
-        },
         "assets": [
           {
             "path": "pictures/hero.png",
@@ -362,11 +307,6 @@
           "sha256": "086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750",
           "sizeBytes": 18236
         },
-        "views": {
-          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
-          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
-          "sizeBytes": 402115
-        },
         "assets": [
           {
             "path": "pictures/hero.png",
@@ -389,11 +329,6 @@
         "environment": "live",
         "appPlatformId": "app_platform_ios",
         "buildId": "build_3",
-        "views": {
-          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
-          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
-          "sizeBytes": 402115
-        },
         "assets": [
           {
             "path": "pictures/hero.png",
@@ -421,10 +356,32 @@
           "sha256": "086CD9081C8CA8D97CB1A2734BD40F6CA82AC49D29E41AC6BC604F09C9544750",
           "sizeBytes": 18236
         },
-        "views": {
-          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
-          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
-          "sizeBytes": 402115
+        "assets": [
+          {
+            "path": "pictures/hero.png",
+            "kind": "picture",
+            "key": "nux/assets/sha256/ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+            "sha256": "ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
+            "sizeBytes": 90311,
+            "contentType": "image/png"
+          }
+        ]
+      }
+    },
+    {
+      "name": "plan-hash-short",
+      "entry": {
+        "schema": "nuxie.nux-publication.v1",
+        "experienceId": "exp_stillwater_3",
+        "experienceVersionId": "ver_stillwater_3",
+        "versionNumber": 9,
+        "environment": "live",
+        "appPlatformId": "app_platform_ios",
+        "buildId": "build_3",
+        "plan": {
+          "key": "nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin",
+          "sha256": "086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c954475",
+          "sizeBytes": 18236
         },
         "assets": [
           {
@@ -439,7 +396,7 @@
       }
     },
     {
-      "name": "views-hash-short",
+      "name": "plan-field-unknown",
       "entry": {
         "schema": "nuxie.nux-publication.v1",
         "experienceId": "exp_stillwater_3",
@@ -451,45 +408,8 @@
         "plan": {
           "key": "nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin",
           "sha256": "086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750",
-          "sizeBytes": 18236
-        },
-        "views": {
-          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
-          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98d",
-          "sizeBytes": 402115
-        },
-        "assets": [
-          {
-            "path": "pictures/hero.png",
-            "kind": "picture",
-            "key": "nux/assets/sha256/ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
-            "sha256": "ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c",
-            "sizeBytes": 90311,
-            "contentType": "image/png"
-          }
-        ]
-      }
-    },
-    {
-      "name": "views-field-unknown",
-      "entry": {
-        "schema": "nuxie.nux-publication.v1",
-        "experienceId": "exp_stillwater_3",
-        "experienceVersionId": "ver_stillwater_3",
-        "versionNumber": 9,
-        "environment": "live",
-        "appPlatformId": "app_platform_ios",
-        "buildId": "build_3",
-        "plan": {
-          "key": "nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin",
-          "sha256": "086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750",
-          "sizeBytes": 18236
-        },
-        "views": {
-          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
-          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
-          "sizeBytes": 402115,
-          "url": "https://example.com/views.bin"
+          "sizeBytes": 18236,
+          "url": "https://example.com/plan.bin"
         },
         "assets": [
           {
@@ -518,11 +438,6 @@
           "sha256": "086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750",
           "sizeBytes": -1
         },
-        "views": {
-          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
-          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
-          "sizeBytes": 402115
-        },
         "assets": [
           {
             "path": "pictures/hero.png",
@@ -548,11 +463,6 @@
         "plan": {
           "key": "nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin",
           "sha256": "086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750",
-          "sizeBytes": 18236
-        },
-        "views": {
-          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
-          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
           "sizeBytes": 1.5
         },
         "assets": [
@@ -582,11 +492,6 @@
           "sha256": "086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750",
           "sizeBytes": true
         },
-        "views": {
-          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
-          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
-          "sizeBytes": 402115
-        },
         "assets": [
           {
             "path": "pictures/hero.png",
@@ -614,11 +519,6 @@
           "sha256": "086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750",
           "sizeBytes": 18236
         },
-        "views": {
-          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
-          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
-          "sizeBytes": 402115
-        },
         "assets": {}
       }
     },
@@ -636,11 +536,6 @@
           "key": "nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin",
           "sha256": "086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750",
           "sizeBytes": 18236
-        },
-        "views": {
-          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
-          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
-          "sizeBytes": 402115
         },
         "assets": [
           {
@@ -667,11 +562,6 @@
           "key": "nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin",
           "sha256": "086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750",
           "sizeBytes": 18236
-        },
-        "views": {
-          "key": "nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin",
-          "sha256": "8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc",
-          "sizeBytes": 402115
         },
         "assets": [
           {
@@ -704,23 +594,23 @@
   "repeatedKeys": [
     {
       "name": "schema-repeated-valid-last",
-      "entry": "{\"schema\":\"nuxie.nux-publication.v2\",\"schema\":\"nuxie.nux-publication.v1\",\"experienceId\":\"exp_stillwater_3\",\"experienceVersionId\":\"ver_stillwater_3\",\"versionNumber\":9,\"environment\":\"live\",\"appPlatformId\":\"app_platform_ios\",\"buildId\":\"build_3\",\"plan\":{\"key\":\"nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin\",\"sha256\":\"086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750\",\"sizeBytes\":18236},\"views\":{\"key\":\"nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin\",\"sha256\":\"8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc\",\"sizeBytes\":402115},\"assets\":[{\"path\":\"pictures/hero.png\",\"kind\":\"picture\",\"key\":\"nux/assets/sha256/ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c\",\"sha256\":\"ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c\",\"sizeBytes\":90311,\"contentType\":\"image/png\"}]}"
+      "entry": "{\"schema\":\"nuxie.nux-publication.v2\",\"schema\":\"nuxie.nux-publication.v1\",\"experienceId\":\"exp_stillwater_3\",\"experienceVersionId\":\"ver_stillwater_3\",\"versionNumber\":9,\"environment\":\"live\",\"appPlatformId\":\"app_platform_ios\",\"buildId\":\"build_3\",\"plan\":{\"key\":\"nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin\",\"sha256\":\"086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750\",\"sizeBytes\":18236},\"assets\":[{\"path\":\"pictures/hero.png\",\"kind\":\"picture\",\"key\":\"nux/assets/sha256/ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c\",\"sha256\":\"ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c\",\"sizeBytes\":90311,\"contentType\":\"image/png\"}]}"
     },
     {
       "name": "schema-repeated-valid-first",
-      "entry": "{\"schema\":\"nuxie.nux-publication.v1\",\"schema\":\"nuxie.nux-publication.v2\",\"experienceId\":\"exp_stillwater_3\",\"experienceVersionId\":\"ver_stillwater_3\",\"versionNumber\":9,\"environment\":\"live\",\"appPlatformId\":\"app_platform_ios\",\"buildId\":\"build_3\",\"plan\":{\"key\":\"nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin\",\"sha256\":\"086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750\",\"sizeBytes\":18236},\"views\":{\"key\":\"nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin\",\"sha256\":\"8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc\",\"sizeBytes\":402115},\"assets\":[{\"path\":\"pictures/hero.png\",\"kind\":\"picture\",\"key\":\"nux/assets/sha256/ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c\",\"sha256\":\"ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c\",\"sizeBytes\":90311,\"contentType\":\"image/png\"}]}"
+      "entry": "{\"schema\":\"nuxie.nux-publication.v1\",\"schema\":\"nuxie.nux-publication.v2\",\"experienceId\":\"exp_stillwater_3\",\"experienceVersionId\":\"ver_stillwater_3\",\"versionNumber\":9,\"environment\":\"live\",\"appPlatformId\":\"app_platform_ios\",\"buildId\":\"build_3\",\"plan\":{\"key\":\"nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin\",\"sha256\":\"086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750\",\"sizeBytes\":18236},\"assets\":[{\"path\":\"pictures/hero.png\",\"kind\":\"picture\",\"key\":\"nux/assets/sha256/ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c\",\"sha256\":\"ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c\",\"sizeBytes\":90311,\"contentType\":\"image/png\"}]}"
     },
     {
       "name": "build-repeated-same-value",
-      "entry": "{\"buildId\":\"build_3\",\"schema\":\"nuxie.nux-publication.v1\",\"experienceId\":\"exp_stillwater_3\",\"experienceVersionId\":\"ver_stillwater_3\",\"versionNumber\":9,\"environment\":\"live\",\"appPlatformId\":\"app_platform_ios\",\"buildId\":\"build_3\",\"plan\":{\"key\":\"nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin\",\"sha256\":\"086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750\",\"sizeBytes\":18236},\"views\":{\"key\":\"nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin\",\"sha256\":\"8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc\",\"sizeBytes\":402115},\"assets\":[{\"path\":\"pictures/hero.png\",\"kind\":\"picture\",\"key\":\"nux/assets/sha256/ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c\",\"sha256\":\"ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c\",\"sizeBytes\":90311,\"contentType\":\"image/png\"}]}"
+      "entry": "{\"buildId\":\"build_3\",\"schema\":\"nuxie.nux-publication.v1\",\"experienceId\":\"exp_stillwater_3\",\"experienceVersionId\":\"ver_stillwater_3\",\"versionNumber\":9,\"environment\":\"live\",\"appPlatformId\":\"app_platform_ios\",\"buildId\":\"build_3\",\"plan\":{\"key\":\"nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin\",\"sha256\":\"086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750\",\"sizeBytes\":18236},\"assets\":[{\"path\":\"pictures/hero.png\",\"kind\":\"picture\",\"key\":\"nux/assets/sha256/ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c\",\"sha256\":\"ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c\",\"sizeBytes\":90311,\"contentType\":\"image/png\"}]}"
     },
     {
       "name": "plan-hash-repeated",
-      "entry": "{\"schema\":\"nuxie.nux-publication.v1\",\"experienceId\":\"exp_stillwater_3\",\"experienceVersionId\":\"ver_stillwater_3\",\"versionNumber\":9,\"environment\":\"live\",\"appPlatformId\":\"app_platform_ios\",\"buildId\":\"build_3\",\"plan\":{\"key\":\"nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin\",\"sha256\":\"086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750\",\"sha256\":\"086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750\",\"sizeBytes\":18236},\"views\":{\"key\":\"nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin\",\"sha256\":\"8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc\",\"sizeBytes\":402115},\"assets\":[{\"path\":\"pictures/hero.png\",\"kind\":\"picture\",\"key\":\"nux/assets/sha256/ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c\",\"sha256\":\"ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c\",\"sizeBytes\":90311,\"contentType\":\"image/png\"}]}"
+      "entry": "{\"schema\":\"nuxie.nux-publication.v1\",\"experienceId\":\"exp_stillwater_3\",\"experienceVersionId\":\"ver_stillwater_3\",\"versionNumber\":9,\"environment\":\"live\",\"appPlatformId\":\"app_platform_ios\",\"buildId\":\"build_3\",\"plan\":{\"key\":\"nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin\",\"sha256\":\"086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750\",\"sha256\":\"086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750\",\"sizeBytes\":18236},\"assets\":[{\"path\":\"pictures/hero.png\",\"kind\":\"picture\",\"key\":\"nux/assets/sha256/ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c\",\"sha256\":\"ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c\",\"sizeBytes\":90311,\"contentType\":\"image/png\"}]}"
     },
     {
       "name": "asset-path-repeated",
-      "entry": "{\"schema\":\"nuxie.nux-publication.v1\",\"experienceId\":\"exp_stillwater_3\",\"experienceVersionId\":\"ver_stillwater_3\",\"versionNumber\":9,\"environment\":\"live\",\"appPlatformId\":\"app_platform_ios\",\"buildId\":\"build_3\",\"plan\":{\"key\":\"nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin\",\"sha256\":\"086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750\",\"sizeBytes\":18236},\"views\":{\"key\":\"nux/views/sha256/8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc.bin\",\"sha256\":\"8e0bbfa548d548fbf2a1bb39680fbca05086bd8ca01b51b01c32683fd4af98dc\",\"sizeBytes\":402115},\"assets\":[{\"path\":\"pictures/hero.png\",\"path\":\"pictures/hero.png\",\"kind\":\"picture\",\"key\":\"nux/assets/sha256/ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c\",\"sha256\":\"ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c\",\"sizeBytes\":90311,\"contentType\":\"image/png\"}]}"
+      "entry": "{\"schema\":\"nuxie.nux-publication.v1\",\"experienceId\":\"exp_stillwater_3\",\"experienceVersionId\":\"ver_stillwater_3\",\"versionNumber\":9,\"environment\":\"live\",\"appPlatformId\":\"app_platform_ios\",\"buildId\":\"build_3\",\"plan\":{\"key\":\"nux/plan/sha256/086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750.bin\",\"sha256\":\"086cd9081c8ca8d97cb1a2734bd40f6ca82ac49d29e41ac6bc604f09c9544750\",\"sizeBytes\":18236},\"assets\":[{\"path\":\"pictures/hero.png\",\"path\":\"pictures/hero.png\",\"kind\":\"picture\",\"key\":\"nux/assets/sha256/ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c\",\"sha256\":\"ae6c79d10f1fd410650790e63186ec108fa106325b52fbd88de21a43540e6f2c\",\"sizeBytes\":90311,\"contentType\":\"image/png\"}]}"
     }
   ]
 }

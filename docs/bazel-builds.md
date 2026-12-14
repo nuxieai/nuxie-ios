@@ -148,7 +148,7 @@ Xcode runner; the regular video simulator suite uses Bazel.
 ## Consumer artifacts
 
 ```sh
-NUXIE_RUNTIME_USE_LOCAL=0 scripts/bazel/sdk.sh prepare \
+NUX_RUNTIME_USE_LOCAL=0 scripts/bazel/sdk.sh prepare \
   --output /absolute/output/sdk \
   --configuration Release \
   --platform ios-device \
@@ -169,9 +169,9 @@ licenses, file SHA-256/size inventory, and framework symlinks. Products select
 the exact configured Swift modules linked into their owning framework.
 Preparation replaces only an output directory owned by a previous SDK manifest;
 it rejects unrelated files. Distribution preparation uses the pinned released
-runtime and requires `NUXIE_RUNTIME_USE_LOCAL=0`. Local builds/tests use
+runtime and requires `NUX_RUNTIME_USE_LOCAL=0`. Local builds/tests use
 `.artifacts/NuxRuntime.xcframework` when the switch is unset or 1. If absent,
-stage it with `make stage-runtime-xcframework NUXIE_RUNTIME_XCFRAMEWORK=<path>`.
+stage it with `make stage-runtime-xcframework NUX_RUNTIME_XCFRAMEWORK=<path>`.
 Preparation also checks each architecture's actual Mach-O build platform before
 staging it, so an iOS simulator binary cannot be published as a device product.
 

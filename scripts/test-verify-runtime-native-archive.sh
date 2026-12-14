@@ -77,7 +77,7 @@ simulator_arm64_object="${temporary}/runtime-simulator-arm64.o"
 simulator_x86_64_object="${temporary}/runtime-simulator-x86_64.o"
 macos_arm64_object="${temporary}/runtime-macos-arm64.o"
 macos_x86_64_object="${temporary}/runtime-macos-x86_64.o"
-runtime_unwind_object="${temporary}/nuxie_runtime-test.nuxie_runtime.test-cgu.0.rcgu.o"
+runtime_unwind_object="${temporary}/nux_runtime-test.nux_runtime.test-cgu.0.rcgu.o"
 compile_runtime_object iphoneos arm64-apple-ios15.0 "${device_object}"
 compile_runtime_object \
     iphonesimulator \
