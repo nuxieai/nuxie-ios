@@ -134,7 +134,7 @@ root = Path(__file__).parent
 (root / "screen.riv").write_bytes(scene)
 (root / "provenance.json").write_text(json.dumps({
     "fonts": [], "authorship": "SDK-authored entry-state regression; generate.py",
-    "wireSource": "nuxie-runtime c52f4b43c defs/upstream-runtime",
+    "wireSource": "nux c52f4b43c defs/upstream-runtime",
     "sha256": hashlib.sha256(scene).hexdigest(),
     "expected": {"reduceMotionFalse": "motion: black marker at (20,40)",
                  "reduceMotionTrue": "still: black marker at (80,40)",

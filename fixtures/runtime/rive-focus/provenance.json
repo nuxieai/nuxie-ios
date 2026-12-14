@@ -9,7 +9,7 @@
   },
   "oracle": "tests/unit_tests/runtime/focus_test.cpp:2267-2428",
   "focusStateOracle": {
-    "repository": "https://github.com/nuxieai/nuxie-runtime",
+    "repository": "https://github.com/nuxieai/nux",
     "commit": "79ea4691971958501c64f7ff55076790ec8c9c4d",
     "path": "crates/nux-capi/tests/focus_input.rs:264-326"
   },

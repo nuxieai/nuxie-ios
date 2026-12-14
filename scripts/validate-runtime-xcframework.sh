@@ -71,7 +71,7 @@ for relative in "${required_paths[@]}"; do
     if [[ ! -s "${runtime}/${relative}" ]]; then
         echo "NuxRuntime.xcframework is missing or has an empty ${relative}" >&2
         if [[ "${simulator_only}" -eq 0 && -d "${runtime}/ios-arm64-simulator" ]]; then
-            echo "It holds the arm64 simulator slice alone; that runtime serves only a simulator-only staging (NUXIE_RUNTIME_SIMULATOR_ONLY=1)" >&2
+            echo "It holds the arm64 simulator slice alone; that runtime serves only a simulator-only staging (NUX_RUNTIME_SIMULATOR_ONLY=1)" >&2
         fi
         exit 1
     fi

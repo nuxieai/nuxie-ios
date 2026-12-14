@@ -8,14 +8,13 @@ let localRuntimeURL = packageRoot.appendingPathComponent(localRuntimePath)
 let releasedRuntimeBaseURL = "https://github.com/nuxieai/nux/releases/download"
 let releasedRuntimeURL = releasedRuntimeBaseURL + "/apple-runtime-v1.3.0/NuxRuntime.xcframework.zip"
 let releasedRuntimeChecksum = "d14f18564cb7cbe898588e301e4dd14e1fa518e50f9990f1c7ce38cd37b60780"
-let unstagedRuntimeMessage = "No NuxRuntime xcframework is staged at .artifacts/NuxRuntime.xcframework. Stage one with `make stage-runtime-xcframework NUXIE_RUNTIME_XCFRAMEWORK=<path to a built NuxRuntime.xcframework>`. NUXIE_RUNTIME_USE_LOCAL=0 selects the pinned release runtime instead."
+let unstagedRuntimeMessage = "No NuxRuntime xcframework is staged at .artifacts/NuxRuntime.xcframework. Stage one with `make stage-runtime-xcframework NUX_RUNTIME_XCFRAMEWORK=<path to a built NuxRuntime.xcframework>`. NUX_RUNTIME_USE_LOCAL=0 selects the pinned release runtime instead."
 
 func makeNuxRuntimeBinaryTarget() -> Target {
     // Unset: a staged runtime wins when one exists (development); otherwise the
     // pinned release (SwiftPM customers never stage one). 1 requires the stage;
     // 0 always selects the pinned release.
     let localRuntimeSelection = ProcessInfo.processInfo.environment["NUX_RUNTIME_USE_LOCAL"]
-        ?? ProcessInfo.processInfo.environment["NUXIE_RUNTIME_USE_LOCAL"]
     let runtimeIsStaged = FileManager.default.fileExists(atPath: localRuntimeURL.path)
     switch localRuntimeSelection {
     case "1":
@@ -28,7 +27,7 @@ func makeNuxRuntimeBinaryTarget() -> Target {
     case nil, "0":
         break
     default:
-        fatalError("NUXIE_RUNTIME_USE_LOCAL must be unset, 1 or 0")
+        fatalError("NUX_RUNTIME_USE_LOCAL must be unset, 1 or 0")
     }
 
     return .binaryTarget(

@@ -4,7 +4,7 @@ import hashlib
 import json
 import struct
 
-# Wire keys from nuxie-runtime defs/upstream-runtime, also used by env-entry.
+# Wire keys from nux defs/upstream-runtime, also used by env-entry.
 SCHEMA = {
     'Backboard': (23, {}),
     'ViewModel': (435, {'name': (557, 's')}),
@@ -76,7 +76,7 @@ root = Path(__file__).parent
 (root / 'screen.riv').write_bytes(scene)
 (root / 'provenance.json').write_text(json.dumps({
     'authorship': 'SDK-authored native group installation regression; generate.py',
-    'wireSource': 'nuxie-runtime defs/upstream-runtime ViewModel and instance wire keys',
+    'wireSource': 'nux defs/upstream-runtime ViewModel and instance wire keys',
     'sha256': hashlib.sha256(scene).hexdigest(), 'sizeBytes': len(scene),
     'fonts': []
 }, indent=2) + '\n')

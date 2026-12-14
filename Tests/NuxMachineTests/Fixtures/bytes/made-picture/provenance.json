@@ -1,5 +1,5 @@
 {
-  "note": "A published Experience whose start component shows one made picture from .nuxie/media/<sha256>.png. plan.bin were built by `nux build` from Fixtures/made-picture at nuxieDevCommit (plan format 30 (single-blob, no views.bin), matching the staged machine library at nuxie-dev be8b57dc5622f92390a5e5a4d4a4c6990b8fe504 and runtime 3190855225a846f9087d52111a666eb8009ea08a). The picture bytes are placed under nux/assets/sha256/<sha256> and manifest.json lists that server publication key, matching apps/nuxie-experience-authority/src/repo/nux.rs. The identity fields are what a server adds when it publishes the build.",
+  "note": "A published Experience whose start component shows one made picture from .nuxie/media/<sha256>.png. plan.bin were built by `nux build` from Fixtures/made-picture at nuxieDevCommit (plan format 30 (single-blob plan), matching the staged machine library at nuxie-dev be8b57dc5622f92390a5e5a4d4a4c6990b8fe504 and runtime 3190855225a846f9087d52111a666eb8009ea08a). The picture bytes are placed under nux/assets/sha256/<sha256> and manifest.json lists that server publication key, matching apps/nuxie-experience-authority/src/repo/nux.rs. The identity fields are what a server adds when it publishes the build.",
   "nuxieDevCommit": "be8b57dc5622f92390a5e5a4d4a4c6990b8fe504",
   "source": "this suite's Fixtures/made-picture",
   "command": "nux build Tests/NuxMachineTests/Fixtures/made-picture <output> --experience made-picture, with nux built from the parent at nuxieDevCommit, then the asset moved from sha256/<h> to nux/assets/sha256/<h> and its manifest key set to match",
@@ -25,5 +25,5 @@
       "sizeBytes": 197
     }
   },
-  "nuxieRuntimeCommit": "3190855225a846f9087d52111a666eb8009ea08a"
+  "nuxRuntimeCommit": "3190855225a846f9087d52111a666eb8009ea08a"
 }

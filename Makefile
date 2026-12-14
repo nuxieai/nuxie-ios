@@ -24,23 +24,22 @@ TEST_SIMULATOR_NAME ?= $(if $(DEFAULT_SIMULATOR_NAME),$(DEFAULT_SIMULATOR_NAME),
 TEST_DESTINATION ?= platform=iOS Simulator,name=$(TEST_SIMULATOR_NAME),OS=$(TEST_SIMULATOR_OS)
 XCODEBUILD_TEST_FLAGS ?=
 STOREKIT_REQUIRE_AVAILABLE ?= 1
-NUXIE_RUNTIME_XCFRAMEWORK ?=
 NUX_RUNTIME_XCFRAMEWORK ?=
 # 1 stages and checks a local runtime that holds the arm64 iOS simulator slice
 # alone (nux's build-nux-capi-xcframeworks.sh --simulator-only).
 # Unset, the staged runtime must carry all five Apple targets.
-NUXIE_RUNTIME_SIMULATOR_ONLY ?=
-RUNTIME_SLICE_OPTION := $(if $(filter 1,$(NUXIE_RUNTIME_SIMULATOR_ONLY)),--simulator-only,)
+NUX_RUNTIME_SIMULATOR_ONLY ?=
+RUNTIME_SLICE_OPTION := $(if $(filter 1,$(NUX_RUNTIME_SIMULATOR_ONLY)),--simulator-only,)
 RUNTIME_ARTIFACTS_DIR := .artifacts
 STAGED_RUNTIME_XCFRAMEWORK := $(RUNTIME_ARTIFACTS_DIR)/NuxRuntime.xcframework
 NUX_MACHINE_XCFRAMEWORK ?=
 STAGED_MACHINE_XCFRAMEWORK := $(RUNTIME_ARTIFACTS_DIR)/NuxMachine.xcframework
-UNSTAGED_RUNTIME_MESSAGE := No NuxRuntime xcframework is staged at .artifacts/NuxRuntime.xcframework. Stage one with `make stage-runtime-xcframework NUXIE_RUNTIME_XCFRAMEWORK=<path to a built NuxRuntime.xcframework>`. NUXIE_RUNTIME_USE_LOCAL=0 selects the pinned release runtime instead.
+UNSTAGED_RUNTIME_MESSAGE := No NuxRuntime xcframework is staged at .artifacts/NuxRuntime.xcframework. Stage one with `make stage-runtime-xcframework NUX_RUNTIME_XCFRAMEWORK=<path to a built NuxRuntime.xcframework>`. NUX_RUNTIME_USE_LOCAL=0 selects the pinned release runtime instead.
 RUNTIME_ARTIFACT_METADATA := Runtime/artifact.json
 DOWNLOADED_RUNTIME_ARCHIVE := $(RUNTIME_ARTIFACTS_DIR)/NuxRuntime.xcframework.zip
 MACHINE_ARTIFACT_METADATA := Runtime/machine-artifact.json
 DOWNLOADED_MACHINE_ARCHIVE := $(RUNTIME_ARTIFACTS_DIR)/NuxMachine.xcframework.zip
-NUXIE_RUNTIME_REFERENCE_APP := $(CURDIR)/.bazel-artifacts/build/ios-simulator/Debug/NuxieExperienceRuntimeReference.app
+NUX_RUNTIME_REFERENCE_APP := $(CURDIR)/.bazel-artifacts/build/ios-simulator/Debug/NuxieExperienceRuntimeReference.app
 NUXIE_FRAMEWORK ?= $(CURDIR)/.bazel-artifacts/build/ios-simulator/Debug/Nuxie.framework
 BAZEL_SDK_OUTPUT ?= $(CURDIR)/.bazel-artifacts/sdk
 
@@ -94,13 +93,13 @@ help:
 	@echo "  install-reference-app - Install the reference app on the selected simulator"
 	@echo "  fetch-runtime-xcframework - Download, checksum, verify, and stage the released runtime"
 	@echo "  fetch-runtime-xcframework-clean - Re-download and qualify without reusing a cached archive"
-	@echo "  stage-runtime-xcframework - Verify and stage NUXIE_RUNTIME_XCFRAMEWORK for local development (NUXIE_RUNTIME_SIMULATOR_ONLY=1 for a simulator-only build)"
+	@echo "  stage-runtime-xcframework - Verify and stage NUX_RUNTIME_XCFRAMEWORK for local development (NUX_RUNTIME_SIMULATOR_ONLY=1 for a simulator-only build)"
 	@echo "  fetch-machine-xcframework - Download, checksum, verify, and stage the released Nux machine"
 	@echo "  fetch-machine-xcframework-clean - Re-download and verify the released Nux machine without reusing a cached archive"
 	@echo "  stage-machine-xcframework - Verify and stage the Nux machine's NUX_MACHINE_XCFRAMEWORK (product or tests-only)"
 	@echo "  build-machine    - Build the NuxMachine module for the simulator (needs a machine library staged)"
 	@echo "  test-machine     - Run the Nux machine suite and its sheet UI test on a simulator (needs the tests-only library staged)"
-	@echo "  check-staged-runtime-xcframework - Validate the stage (NUXIE_RUNTIME_USE_LOCAL=0 checks the release pin)"
+	@echo "  check-staged-runtime-xcframework - Validate the stage (NUX_RUNTIME_USE_LOCAL=0 checks the release pin)"
 	@echo "  check-local-runtime-xcframework - Structurally validate the staged local runtime"
 	@echo "  check-privacy-manifest - Validate the SDK-wide privacy inventory"
 	@echo "  check-public-api    - Reject accidental changes to the supported SDK facade"
@@ -203,12 +202,12 @@ generate: check-staged-runtime-xcframework check-xcodegen check-privacy-manifest
 
 # XcodeGen consumes the staged path directly. Runtime contributors can point
 # this target at a local runtime build. SwiftPM and Bazel use it by default;
-# NUXIE_RUNTIME_USE_LOCAL=0 explicitly selects the pinned release.
+# NUX_RUNTIME_USE_LOCAL=0 explicitly selects the pinned release.
 stage-runtime-xcframework:
 	@set -eu; \
-	source="$(or $(NUX_RUNTIME_XCFRAMEWORK),$(NUXIE_RUNTIME_XCFRAMEWORK))"; \
+	source="$(NUX_RUNTIME_XCFRAMEWORK)"; \
 	if [ -z "$$source" ]; then \
-		echo "Set NUXIE_RUNTIME_XCFRAMEWORK to a built NuxRuntime.xcframework" >&2; \
+		echo "Set NUX_RUNTIME_XCFRAMEWORK to a built NuxRuntime.xcframework" >&2; \
 		exit 1; \
 	fi; \
 	if [ ! -d "$$source" ]; then \
@@ -299,7 +298,7 @@ verify-runtime-artifact:
 
 check-staged-runtime-xcframework:
 	@set -eu; \
-	case "$${NUX_RUNTIME_USE_LOCAL-$${NUXIE_RUNTIME_USE_LOCAL-1}}" in \
+	case "$${NUX_RUNTIME_USE_LOCAL-1}" in \
 		0) \
 			scripts/verify-runtime-artifact.sh \
 				--metadata "$(RUNTIME_ARTIFACT_METADATA)" \
@@ -307,7 +306,7 @@ check-staged-runtime-xcframework:
 				--xcframework "$(STAGED_RUNTIME_XCFRAMEWORK)" \
 			;; \
 		1) $(MAKE) --no-print-directory check-local-runtime-xcframework ;; \
-		*) echo "NUXIE_RUNTIME_USE_LOCAL must be unset, 1 or 0" >&2; exit 64 ;; \
+		*) echo "NUX_RUNTIME_USE_LOCAL must be unset, 1 or 0" >&2; exit 64 ;; \
 	esac
 
 check-local-runtime-xcframework:
@@ -436,19 +435,19 @@ build-reference-app:
 	@scripts/bazel/sdk.sh build --platform ios-simulator //:NuxieExperienceRuntimeReferenceApp
 
 verify-runtime-reference-app:
-	@scripts/verify-runtime-reference-app.sh "$(NUXIE_RUNTIME_REFERENCE_APP)"
+	@scripts/verify-runtime-reference-app.sh "$(NUX_RUNTIME_REFERENCE_APP)"
 
 verify-customer-framework:
 	@scripts/verify-customer-framework.sh "$(NUXIE_FRAMEWORK)"
 
 verify-runtime-native-archive:
-	@test -n "$(or $(NUX_RUNTIME_XCFRAMEWORK),$(NUXIE_RUNTIME_XCFRAMEWORK))" || { echo "Set NUXIE_RUNTIME_XCFRAMEWORK." >&2; exit 1; }
+	@test -n "$(NUX_RUNTIME_XCFRAMEWORK)" || { echo "Set NUX_RUNTIME_XCFRAMEWORK." >&2; exit 1; }
 	@scripts/verify-runtime-native-archive.sh \
 		"$(NUXIE_FRAMEWORK)" \
-		"$(or $(NUX_RUNTIME_XCFRAMEWORK),$(NUXIE_RUNTIME_XCFRAMEWORK))"
+		"$(NUX_RUNTIME_XCFRAMEWORK)"
 
 install-reference-app: build-reference-app
-	@APP_PATH="$(NUXIE_RUNTIME_REFERENCE_APP)"; \
+	@APP_PATH="$(NUX_RUNTIME_REFERENCE_APP)"; \
 	if [ -z "$$APP_PATH" ]; then \
 		echo "Reference app bundle was not found."; \
 		exit 1; \

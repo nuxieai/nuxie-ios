@@ -6,7 +6,7 @@ library and says MACHINE_STAGED = True only when one is staged, so the
 machine's packages declare targets only then.
 """
 
-_UNSTAGED_RUNTIME_MESSAGE = "No NuxRuntime xcframework is staged at .artifacts/NuxRuntime.xcframework. Stage one with `make stage-runtime-xcframework NUXIE_RUNTIME_XCFRAMEWORK=<path to a built NuxRuntime.xcframework>`. NUXIE_RUNTIME_USE_LOCAL=0 selects the pinned release runtime instead."
+_UNSTAGED_RUNTIME_MESSAGE = "No NuxRuntime xcframework is staged at .artifacts/NuxRuntime.xcframework. Stage one with `make stage-runtime-xcframework NUX_RUNTIME_XCFRAMEWORK=<path to a built NuxRuntime.xcframework>`. NUX_RUNTIME_USE_LOCAL=0 selects the pinned release runtime instead."
 
 _BUILD = """\
 load("@rules_apple//apple:apple.bzl", "apple_static_xcframework_import")
@@ -25,9 +25,9 @@ filegroup(name = "xcframework", srcs = glob(["NuxRuntime.xcframework/**"]))
 def _runtime_repository_impl(ctx):
     metadata_path = ctx.path(ctx.attr.metadata)
     metadata = json.decode(ctx.read(metadata_path))
-    local = ctx.getenv("NUX_RUNTIME_USE_LOCAL", "") or ctx.getenv("NUXIE_RUNTIME_USE_LOCAL", "1")
+    local = ctx.getenv("NUX_RUNTIME_USE_LOCAL", "1")
     if local not in ["0", "1"]:
-        fail("NUXIE_RUNTIME_USE_LOCAL must be unset, 1 or 0")
+        fail("NUX_RUNTIME_USE_LOCAL must be unset, 1 or 0")
     if local == "1":
         staged = metadata_path.dirname.dirname.get_child(".artifacts/NuxRuntime.xcframework")
         if not staged.exists:

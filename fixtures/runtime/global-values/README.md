@@ -2,10 +2,10 @@
 
 Exported without changing the fixture generator from commit
 `3bbd68e35e8c6f7aa1423c5336203f62fdc58b50`, branch
-`levi/runtime-global-fixture-names`, in the `nuxie-runtime` repository.
+`levi/runtime-global-fixture-names`, in the `nux` repository.
 The builder is `crates/nux-capi/tests/support/global_values.rs`, function
 `fixture(false)`. In the parent repository (`nuxie-dev`), that runtime path is
-under `third_party/nuxie-runtime/`; the historical commit above selects the
+under `third_party/nux/`; the historical commit above selects the
 bytes exported here.
 Index 0 is GlobalValuesRow; index 1 is GlobalValuesScreen. All index references
 and bindings are unchanged. SDK tests select GlobalValuesScreen by exact name.

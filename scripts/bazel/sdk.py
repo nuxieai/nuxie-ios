@@ -26,7 +26,7 @@ from launcher import executable as installed_bazelisk
 from simulator_selection import select_simulator
 
 ROOT = Path(__file__).resolve().parents[2]
-UNSTAGED_RUNTIME_MESSAGE = "No NuxRuntime xcframework is staged at .artifacts/NuxRuntime.xcframework. Stage one with `make stage-runtime-xcframework NUXIE_RUNTIME_XCFRAMEWORK=<path to a built NuxRuntime.xcframework>`. NUXIE_RUNTIME_USE_LOCAL=0 selects the pinned release runtime instead."
+UNSTAGED_RUNTIME_MESSAGE = "No NuxRuntime xcframework is staged at .artifacts/NuxRuntime.xcframework. Stage one with `make stage-runtime-xcframework NUX_RUNTIME_XCFRAMEWORK=<path to a built NuxRuntime.xcframework>`. NUX_RUNTIME_USE_LOCAL=0 selects the pinned release runtime instead."
 UNSTAGED_MACHINE_MESSAGE = "No NuxMachine xcframework is staged at .artifacts/NuxMachine.xcframework. Stage one with `make stage-machine-xcframework NUX_MACHINE_XCFRAMEWORK=<path to a built NuxMachine.xcframework>`. NUX_MACHINE_USE_LOCAL=0 selects the pinned release machine instead."
 PLATFORMS = {
     "ios-device": {"arm64": "ios_arm64"},
@@ -474,9 +474,9 @@ def source_identity(excluded: list[Path]) -> tuple[str, bool, str]:
 
 
 def preparation_output(args: argparse.Namespace) -> Path:
-    runtime_selection = os.environ.get("NUX_RUNTIME_USE_LOCAL") or os.environ.get("NUXIE_RUNTIME_USE_LOCAL", "1")
+    runtime_selection = os.environ.get("NUX_RUNTIME_USE_LOCAL", "1")
     if runtime_selection != "0":
-        raise ValueError("Distribution preparation requires NUXIE_RUNTIME_USE_LOCAL=0 for the pinned release; use build/test for a local runtime")
+        raise ValueError("Distribution preparation requires NUX_RUNTIME_USE_LOCAL=0 for the pinned release; use build/test for a local runtime")
     if os.environ.get("NUX_MACHINE_USE_LOCAL") == "1":
         raise ValueError("Distribution preparation cannot use a local NuxMachine stage; unset NUX_MACHINE_USE_LOCAL or set NUX_MACHINE_USE_LOCAL=0")
     output = Path(args.output).expanduser().resolve()
@@ -632,7 +632,7 @@ def pool_dispatch(args):
     # dev builds/tests, never for release distribution preparation or when
     # USE_LOCAL=0.
     input_files = {}
-    runtime_selection = os.environ.get("NUX_RUNTIME_USE_LOCAL") or os.environ.get("NUXIE_RUNTIME_USE_LOCAL", "1")
+    runtime_selection = os.environ.get("NUX_RUNTIME_USE_LOCAL", "1")
     if (
         args.command != "prepare"
         and runtime_selection != "0"
@@ -705,9 +705,9 @@ def main() -> None:
                               "architectures": {name: args.architecture or list(PLATFORMS[name]) for name in args.platform or PLATFORMS},
                               "runtime": json.loads((ROOT / "Runtime/artifact.json").read_text())}, indent=2))
         else:
-            selection = os.environ.get("NUX_RUNTIME_USE_LOCAL") or os.environ.get("NUXIE_RUNTIME_USE_LOCAL", "1")
+            selection = os.environ.get("NUX_RUNTIME_USE_LOCAL", "1")
             if selection not in ("0", "1"):
-                raise ValueError("NUXIE_RUNTIME_USE_LOCAL must be unset, 1 or 0")
+                raise ValueError("NUX_RUNTIME_USE_LOCAL must be unset, 1 or 0")
             if selection == "1" and not (ROOT / STAGED_RUNTIME).is_dir():
                 raise ValueError(UNSTAGED_RUNTIME_MESSAGE)
             if args.command == "test" and args.scheme:

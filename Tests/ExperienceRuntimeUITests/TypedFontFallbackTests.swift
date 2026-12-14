@@ -25,7 +25,7 @@ final class TypedFontFallbackTests: XCTestCase {
             XCTAssertTrue(row.waitForExistence(timeout: 10))
             row.tap()
             let ready = app.staticTexts.matching(NSPredicate(format:
-                "identifier == 'nuxie-runtime-status' AND label BEGINSWITH 'ready:'")).firstMatch
+                "identifier == 'nux-runtime-status' AND label BEGINSWITH 'ready:'")).firstMatch
             XCTAssertTrue(ready.waitForExistence(timeout: 30), "The native presentation must be ready")
             let fields = app.textFields.matching(NSPredicate(format:
                 "identifier BEGINSWITH 'nuxie-text-input-'"))

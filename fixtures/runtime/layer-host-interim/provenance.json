@@ -3,7 +3,7 @@
   "sourceScene": "fixtures/journeys/rendered-custom-transition/renders/sha256/15764042bd3f08c014154b6f67e537be5d5da227937656e2bb4acf57629980bf.nux",
   "sourceSHA256": "15764042bd3f08c014154b6f67e537be5d5da227937656e2bb4acf57629980bf",
   "sourceReleaseSHA256": "e5d99944aeb31dcc7c5739f5368dfd51c61ca0b8063c57c7c5994b0c27c98a86",
-  "runtimeDefinitions": "/Users/levi/dev/nuxie-dev/.claude/worktrees/epic-driscoll-f31072/third_party/nuxie-runtime/defs",
+  "runtimeDefinitions": "nux/defs",
   "script": "/Users/levi/dev/nuxie-handoff/recreation-loop/magic-move-sdk-playback/tools/make-interim-layer-host.py",
   "scriptSHA256": "98e967216172c34a71d2c8196ce4f50e30e10057541aa509482afc97db6397f4",
   "outputSHA256": "bfeff40c394ce1307e611ed312c96b297b661d92048d3ca5ed737bfca3e47103",

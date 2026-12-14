@@ -43,7 +43,7 @@ macos="${xcframework}/macos-arm64_x86_64/libnux_apple_product_extension-macos.a"
 device_headers="${xcframework}/ios-arm64/Headers"
 simulator_headers="${xcframework}/${simulator_identifier}/Headers"
 macos_headers="${xcframework}/macos-arm64_x86_64/Headers"
-temporary="$(mktemp -d "${TMPDIR:-/tmp}/nuxie-runtime-consumer-verify.XXXXXX")"
+temporary="$(mktemp -d "${TMPDIR:-/tmp}/nux-runtime-consumer-verify.XXXXXX")"
 trap 'rm -rf "${temporary}"' EXIT
 
 if [[ -n "${metadata}" ]]; then

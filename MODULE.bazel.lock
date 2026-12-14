@@ -280,8 +280,8 @@
   "moduleExtensions": {
     "//scripts/bazel:runtime.bzl%runtime": {
       "general": {
-        "bzlTransitiveDigest": "mR4+aajemBu9xXzWjzQ8g4oppaY0zia9BbRIbSi5IH8=",
-        "usagesDigest": "lp1ecVTVrfqvAe5v8isebsAAGrZ7I8ZEFJXFve1+bQI=",
+        "bzlTransitiveDigest": "C2OhsKSx6oiAQBtzGwNTq5gTu9QELJ4dNJS8a3d0RWQ=",
+        "usagesDigest": "GKPgEkTp6aCctKNV0LlfAaptUZM+kYYlgKlFAn0hgfk=",
         "recordedInputs": [],
         "generatedRepoSpecs": {
           "nux_runtime_release": {
@@ -608,7 +608,7 @@
     "@@rules_swift_package_manager+//:extensions.bzl%swift_deps": {
       "general": {
         "bzlTransitiveDigest": "rGypP5nrTI9oaJIH2p4vvfzarcXFntsjmKbWV4stK2I=",
-        "usagesDigest": "JXZXD7fEL/5d2zQAl4fjLmIQoomJY2agbBTivrK86os=",
+        "usagesDigest": "eA4LXhXxxQop72sWQhphqI7zTvSm9RMNc7KJYkBrbKo=",
         "recordedInputs": [
           "REPO_MAPPING:rules_swift_package_manager+,bazel_skylib bazel_skylib+",
           "REPO_MAPPING:rules_swift_package_manager+,bazel_tools bazel_tools",
