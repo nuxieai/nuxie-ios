@@ -15,40 +15,60 @@ package final class PrimerFolderNetwork: URLProtocol {
 
     private static let served = Served()
 
+    /// Signs a publication manifest using the deterministic `TEST_ONLY_DEV_KEYPAIR`
+    /// trusted by `PrimerTrustRoots.keys(for: .development)`.
+    package static func signDevEntry(for pub: PrimerPublication) throws -> SyncPublishedExperience {
+        let manifest = SyncPublishedManifest(
+            schema: pub.schema,
+            plan: SyncPublishedFile(
+                key: pub.plan.key,
+                sha256: pub.plan.sha256,
+                sizeBytes: pub.plan.sizeBytes
+            ),
+            assets: pub.assets.map {
+                SyncPublishedAsset(
+                    path: $0.path,
+                    kind: $0.kind,
+                    key: $0.key,
+                    sha256: $0.sha256,
+                    sizeBytes: $0.sizeBytes,
+                    contentType: $0.contentType
+                )
+            },
+            experienceId: pub.experienceId,
+            experienceVersionId: pub.experienceVersionId,
+            versionNumber: pub.versionNumber,
+            environment: pub.environment,
+            appPlatformId: pub.appPlatformId,
+            buildId: pub.buildId
+        )
+        let manifestBytes = try JSONEncoder().encode(manifest)
+        let devKey = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(repeating: 0x42, count: 32))
+        let payload = PrimerBundleSignatureVerifier.buildSigningPayload(manifestBytes: manifestBytes)
+        let signature = try devKey.signature(for: payload)
+        let envelope = PrimerSignatureEnvelope(
+            manifestSha256: PrimerBundleSignatureVerifier.sha256Hex(manifestBytes),
+            signatures: [
+                PrimerSignatureEntry(
+                    keyId: PrimerTrustRoots.testOnlyDevKeyId,
+                    signedAt: "2026-12-14T00:00:00Z",
+                    signature: signature.base64EncodedString()
+                ),
+            ]
+        )
+        return SyncPublishedExperience(
+            experience: pub.experienceId,
+            version: pub.experienceVersionId,
+            manifestBytesBase64: manifestBytes.base64EncodedString(),
+            signature: envelope
+        )
+    }
+
     /// Serve the folders `names` under `base` (a `file:` folder).
     package static func serve(_ names: [String], under base: URL) throws {
         let publications = try PrimerFixture.publications(names, under: base)
         let assetBase = "https://\(host)/"
-        let entries = publications.map { pub in
-            SyncPublishedExperience(
-                experience: pub.experienceId,
-                version: pub.experienceVersionId,
-                manifest: SyncPublishedManifest(
-                    schema: pub.schema,
-                    plan: SyncPublishedFile(
-                        key: pub.plan.key,
-                        sha256: pub.plan.sha256,
-                        sizeBytes: pub.plan.sizeBytes
-                    ),
-                    assets: pub.assets.map {
-                        SyncPublishedAsset(
-                            path: $0.path,
-                            kind: $0.kind,
-                            key: $0.key,
-                            sha256: $0.sha256,
-                            sizeBytes: $0.sizeBytes,
-                            contentType: $0.contentType
-                        )
-                    },
-                    experienceId: pub.experienceId,
-                    experienceVersionId: pub.experienceVersionId,
-                    versionNumber: pub.versionNumber,
-                    environment: pub.environment,
-                    appPlatformId: pub.appPlatformId,
-                    buildId: pub.buildId
-                )
-            )
-        }
+        let entries = try publications.map { try Self.signDevEntry(for: $0) }
         let tagInput = names.joined(separator: ",")
         let tag = "folders-\(SHA256.hash(data: Data(tagInput.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined())"
         let published = SyncPublished(

@@ -68,11 +68,15 @@ package protocol PrimerExperienceRunner: AnyObject, Sendable {
     /// the network in this process: none for a 304, a failure or a reply
     /// with none. Never kept past this process.
     func profileAnswered(_ answers: [PrimerProfileAnswer], to asks: PrimerProfileAsks) async
+    /// `true` when the runner subscribes directly to `PrimerSyncChannel.stateUpdates`
+    /// and handles published catalogs and tombstones without the legacy `profile`/`withdraw` bridge.
+    var handlesSyncStateDirectly: Bool { get }
     /// Dismisses any currently presented Nux Experience.
     @MainActor func dismiss() async
 }
 
 extension PrimerExperienceRunner {
+    package var handlesSyncStateDirectly: Bool { false }
     @MainActor package func personIs(_ person: UInt64, distinctId: String) {
         personIs(person)
     }

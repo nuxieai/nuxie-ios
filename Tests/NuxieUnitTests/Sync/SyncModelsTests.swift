@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import XCTest
 @_spi(Testing) @testable import Nuxie
@@ -77,8 +78,38 @@ final class SyncModelsTests: XCTestCase {
         }
     }
 
+    private func signManifest(_ manifest: SyncPublishedManifest, experience: String, version: String) throws -> SyncPublishedExperience {
+        let bytes = try JSONEncoder().encode(manifest)
+        let devKey = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(repeating: 0x42, count: 32))
+        let payload = PrimerBundleSignatureVerifier.buildSigningPayload(manifestBytes: bytes)
+        let sig = try devKey.signature(for: payload)
+        let envelope = PrimerSignatureEnvelope(
+            manifestSha256: PrimerBundleSignatureVerifier.sha256Hex(bytes),
+            signatures: [
+                PrimerSignatureEntry(
+                    keyId: PrimerTrustRoots.testOnlyDevKeyId,
+                    signedAt: "2026-12-14T00:00:00Z",
+                    signature: sig.base64EncodedString()
+                ),
+            ]
+        )
+        return SyncPublishedExperience(
+            experience: experience,
+            version: version,
+            manifestBytesBase64: bytes.base64EncodedString(),
+            signature: envelope
+        )
+    }
+
     func testSyncResponseAndLossyPublishedDecoding() throws {
         let validHash = String(repeating: "a", count: 64)
+        let validManifest = SyncPublishedManifest(
+            plan: SyncPublishedFile(key: "p", sha256: validHash, sizeBytes: 100),
+            experienceId: "exp_1",
+            experienceVersionId: "ver_1"
+        )
+        let signedEntry = try signManifest(validManifest, experience: "exp_1", version: "ver_1")
+        let signedEntryJSON = String(decoding: try JSONEncoder().encode(signedEntry), as: UTF8.self)
         let json = """
         {
             "taken": 3,
@@ -95,20 +126,12 @@ final class SyncModelsTests: XCTestCase {
                 "counted_events": ["app_opened"],
                 "asset_base_url": "https://cdn.nuxie.ai",
                 "experiences": [
+                    \(signedEntryJSON),
                     {
-                        "experience": "exp_1",
-                        "version": "ver_1",
+                        "experience": "exp_unsigned",
+                        "version": "ver_unsigned",
                         "manifest": {
                             "schema": "nuxie.nux-publication.v1",
-                            "plan": {"key": "p", "sha256": "\(validHash)", "sizeBytes": 100},
-                            "assets": []
-                        }
-                    },
-                    {
-                        "experience": "exp_bad",
-                        "version": "ver_bad",
-                        "manifest": {
-                            "schema": "unknown.schema.v99",
                             "plan": {"key": "p", "sha256": "\(validHash)", "sizeBytes": 100},
                             "assets": []
                         }
@@ -132,14 +155,22 @@ final class SyncModelsTests: XCTestCase {
         XCTAssertNil(response.answerData(for: "exp_1", planSha256: "wrong_plan"))
         XCTAssertEqual(response.homeURL?.absoluteString, "https://eu.sdk.nuxie.ai")
         XCTAssertEqual(response.assetBaseURL?.absoluteString, "https://cdn.nuxie.ai")
-        XCTAssertEqual(response.published?.experiences.count, 1, "Malformed experience entry should be dropped lossily")
+        XCTAssertEqual(response.published?.experiences.count, 1, "Unsigned experience entry should be dropped lossily")
+        XCTAssertEqual(response.published?.hasDroppedEntries, true)
         XCTAssertEqual(response.published?.experiences.first?.experience, "exp_1")
         XCTAssertEqual(response.published?.countedEvents, ["app_opened"])
         XCTAssertEqual(response.facts?.access["credits"]?.balance, 50)
         XCTAssertEqual(response.facts?.assignments["exp_ab"]?.variant, "B")
 
         let entry = try XCTUnwrap(response.published?.experiences.first)
-        let pub = try XCTUnwrap(PrimerPublication(syncEntry: entry, defaultEnvironment: "live"))
+        let pub = try XCTUnwrap(
+            PrimerPublication(
+                syncEntry: entry,
+                defaultEnvironment: "live",
+                trustedKeys: PrimerTrustRoots.keys(for: .development)
+            )
+        )
+        XCTAssertTrue(pub.hasVerifiedEd25519Signature)
         XCTAssertEqual(pub.experienceId, "exp_1")
         XCTAssertEqual(pub.experienceVersionId, "ver_1")
         XCTAssertEqual(pub.environment, "live")
@@ -147,19 +178,46 @@ final class SyncModelsTests: XCTestCase {
         XCTAssertEqual(pub.plan.sha256, validHash)
     }
 
-    func testNuxPublicationRejectsMismatchedOrInvalidSyncEntry() {
+    func testNuxPublicationRejectsMismatchedOrInvalidSyncEntry() throws {
         let validHash = String(repeating: "b", count: 64)
         let badManifest = SyncPublishedManifest(
-            plan: SyncPublishedFile(key: "p", sha256: "not-a-sha", sizeBytes: 10)
+            plan: SyncPublishedFile(key: "p", sha256: "not-a-sha", sizeBytes: 10),
+            experienceId: "exp_1",
+            experienceVersionId: "v1"
         )
-        let badEntry = SyncPublishedExperience(experience: "exp_1", version: "v1", manifest: badManifest)
-        XCTAssertNil(PrimerPublication(syncEntry: badEntry, defaultEnvironment: "test"))
+        let badEntry = try signManifest(badManifest, experience: "exp_1", version: "v1")
+        XCTAssertNil(
+            PrimerPublication(
+                syncEntry: badEntry,
+                defaultEnvironment: "test",
+                trustedKeys: PrimerTrustRoots.keys(for: .development)
+            )
+        )
+
+        let missingIdentityManifest = SyncPublishedManifest(
+            plan: SyncPublishedFile(key: "p", sha256: validHash, sizeBytes: 10)
+        )
+        let missingIdentity = try signManifest(missingIdentityManifest, experience: "exp_1", version: "v1")
+        XCTAssertNil(
+            PrimerPublication(
+                syncEntry: missingIdentity,
+                defaultEnvironment: "test",
+                trustedKeys: PrimerTrustRoots.keys(for: .development)
+            )
+        )
 
         let mismatchedManifest = SyncPublishedManifest(
             plan: SyncPublishedFile(key: "p", sha256: validHash, sizeBytes: 10),
-            experienceId: "other_exp"
+            experienceId: "other_exp",
+            experienceVersionId: "v1"
         )
-        let mismatched = SyncPublishedExperience(experience: "exp_1", version: "v1", manifest: mismatchedManifest)
-        XCTAssertNil(PrimerPublication(syncEntry: mismatched, defaultEnvironment: "test"))
+        let mismatched = try signManifest(mismatchedManifest, experience: "exp_1", version: "v1")
+        XCTAssertNil(
+            PrimerPublication(
+                syncEntry: mismatched,
+                defaultEnvironment: "test",
+                trustedKeys: PrimerTrustRoots.keys(for: .development)
+            )
+        )
     }
 }
