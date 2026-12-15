@@ -663,7 +663,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
             }
 
             func sendEvents(_ request: SyncEventsBatchRequest) async throws -> SyncEventsBatchResponse {
-                SyncEventsBatchResponse(accepted: request.events.count)
+                SyncEventsBatchResponse(accepted: request.events.count, now: Date())
             }
 
             func purchase(_ request: SyncPurchaseRequest, baseURL: URL?) async throws -> SyncPurchaseResponse {
@@ -771,7 +771,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
             }
 
             func sendEvents(_ request: SyncEventsBatchRequest) async throws -> SyncEventsBatchResponse {
-                SyncEventsBatchResponse(accepted: request.events.count)
+                SyncEventsBatchResponse(accepted: request.events.count, now: Date())
             }
 
             func purchase(_ request: SyncPurchaseRequest, baseURL: URL?) async throws -> SyncPurchaseResponse {
@@ -863,7 +863,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
             }
 
             func sendEvents(_ request: SyncEventsBatchRequest) async throws -> SyncEventsBatchResponse {
-                SyncEventsBatchResponse(accepted: request.events.count)
+                SyncEventsBatchResponse(accepted: request.events.count, now: Date())
             }
 
             func purchase(_ request: SyncPurchaseRequest, baseURL: URL?) async throws -> SyncPurchaseResponse {
@@ -1109,7 +1109,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
             wasOpen: true
         )
         _ = try await orderStore.enqueueSyncItem(.identify(id: "user_after_gap"))
-        _ = try await orderStore.claimSyncBatch(limit: 10, maxBytes: 1_000_000)
+        _ = try await orderStore.prepareSyncBatch(limit: 10, maxBytes: 1_000_000)
         _ = try await orderStore.acknowledgeGap(through: 1, installId: orderInstall)
         let afterGap = await orderStore.snapshot()
         XCTAssertNil(afterGap.revision)
@@ -1221,12 +1221,12 @@ final class PrimerBundleSignatureTests: XCTestCase {
             private(set) var edgeSentCount = 0
 
             func sync(_ request: SyncRequest, baseURL: URL?) async throws -> SyncResponse {
-                throw NuxieSyncApiError.serviceUnavailable(retryAfterSeconds: 30, message: "origin down")
+                throw NuxieSyncApiError.serviceUnavailable(retryAfter: 30, message: "origin down")
             }
 
             func sendEvents(_ request: SyncEventsBatchRequest) async throws -> SyncEventsBatchResponse {
                 edgeSentCount += request.events.count
-                return SyncEventsBatchResponse(accepted: request.events.count)
+                return SyncEventsBatchResponse(accepted: request.events.count, now: Date())
             }
 
             func purchase(_ request: SyncPurchaseRequest, baseURL: URL?) async throws -> SyncPurchaseResponse {
