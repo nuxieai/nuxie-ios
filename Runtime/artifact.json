@@ -1,5 +1,5 @@
 {
-  "release": "apple-runtime-v1.3.0",
-  "url": "https://github.com/nuxieai/nux/releases/download/apple-runtime-v1.3.0/NuxRuntime.xcframework.zip",
-  "checksum": "d14f18564cb7cbe898588e301e4dd14e1fa518e50f9990f1c7ce38cd37b60780"
+  "release": "nux-apple-v0.10.0",
+  "url": "https://github.com/nuxieai/nux/releases/download/nux-apple-v0.10.0/Nux.xcframework.zip",
+  "checksum": "6fac02caa0376da0ef25709f61b6abe71c9db677e715b3afb15df1c40e34a8fb"
 }
