@@ -125,6 +125,9 @@ extension NuxMachineAsset {
         case .model3d:
             // Matches `NUX_MACHINE_ASSET_MODEL3D = 9` in `nux_machine.h`.
             NuxMachineC.NuxMachineAsset(path: lent, kind: 9, bytes: byteCount, width: 0, height: 0)
+        case .audio:
+            // Matches `NUX_MACHINE_ASSET_AUDIO = 10` in `nux_machine.h`.
+            NuxMachineC.NuxMachineAsset(path: lent, kind: 10, bytes: byteCount, width: 0, height: 0)
         case .other:
             NuxMachineC.NuxMachineAsset(path: lent, kind: UInt32(NUX_MACHINE_ASSET_OTHER), bytes: byteCount, width: 0, height: 0)
         }

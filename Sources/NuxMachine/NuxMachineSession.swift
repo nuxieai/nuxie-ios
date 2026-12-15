@@ -765,6 +765,9 @@ package final class NuxMachineSession: @unchecked Sendable {
             case NuxMachineStatus.assetModel3d:
                 guard let path = NuxMachineStrings.copy(path) else { throw NuxMachineError.assetDoesNotFit }
                 return .model3d(path: path)
+            case NuxMachineStatus.assetAudio:
+                guard let path = NuxMachineStrings.copy(path) else { throw NuxMachineError.assetDoesNotFit }
+                return .audio(path: path)
             default:
                 throw NuxMachineError.unknownAnswer(kind)
             }
@@ -2043,6 +2046,8 @@ package enum NuxMachineSceneAsset: Equatable, Sendable {
     case shader(path: String)
     /// A glTF 2.0 `.glb` 3D model payload for a `model3d` element at `path`.
     case model3d(path: String)
+    /// An audio clip payload played by a `scene3d` controller via `scene:audio(...)` at `path`.
+    case audio(path: String)
 }
 
 /// The two words `font-style` takes, as the system font cache takes them.
@@ -2720,6 +2725,8 @@ private enum NuxMachineStatus {
     static let assetScript = UInt32(NUX_MACHINE_ASSET_SCRIPT)
     static let assetShader = UInt32(NUX_MACHINE_ASSET_SHADER)
     static let assetModel3d = UInt32(NUX_MACHINE_ASSET_MODEL3D)
+    /// Matches `NUX_MACHINE_ASSET_AUDIO = 10` in `nux_machine.h`.
+    static let assetAudio: UInt32 = 10
     static let outOfRange = UInt32(NUX_MACHINE_OUT_OF_RANGE)
     static let phaseIdle = UInt32(NUX_MACHINE_PHASE_IDLE)
     static let phaseEntering = UInt32(NUX_MACHINE_PHASE_ENTERING)

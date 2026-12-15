@@ -30,6 +30,8 @@ package struct NuxMachineAsset: Equatable, Sendable {
         case shader
         /// A glTF 2.0 `.glb` 3D model file loaded by a `model3d` element.
         case model3d
+        /// An audio clip file played by a `scene3d` controller via `scene:audio(...)`.
+        case audio
         /// Any other file, a file named as a picture or video whose header
         /// gives no size among them.
         case other

@@ -805,6 +805,9 @@ package actor NuxMachineEdge {
         var videoPlayback: NuxMachineVideoPlayback?
         /// Last host-measured natural size sent per island box, for deduplication.
         var naturalSizes: [NuxieNativeSceneObject: CGSize] = [:]
+        /// Active `<scene3d>` `(ownerId, path)` voices started by this page so
+        /// popping or dismissing the page stops its voices cleanly.
+        var activeAudioKeys: Set<Scene3dAudioVoiceKey> = []
     }
 
     /// The native pages the edge holds, bottom first: after every
@@ -904,6 +907,10 @@ package actor NuxMachineEdge {
     /// Shared decoder pool governing live video decoders across all screens, or
     /// `nil` to use `ExperienceVideoDecoderPool.shared` on the main actor.
     private let videoDecoderPool: ExperienceVideoDecoderPool?
+    /// Bounded `<scene3d>` audio player consuming `"scene3d.audio"` host commands.
+    /// Lazily created on first audio clip or command unless injected so non-audio
+    /// experiences incur zero audio-engine or temp-directory overhead.
+    private var scene3dAudio: Scene3dAudioPlayer?
     /// The bytes the source gave, by asset request.
     private var supplied: [AssetRequest: Data] = [:]
     /// The requests the source could not give, and why.
@@ -1107,6 +1114,7 @@ package actor NuxMachineEdge {
         sleep: (@Sendable (TimeInterval) async throws -> Void)? = nil,
         writers: NuxieNativeSceneWriterFunctions = .engine,
         videoDecoderPool: ExperienceVideoDecoderPool? = nil,
+        scene3dAudio: Scene3dAudioPlayer? = nil,
         trustsNativeShaders: Bool = false,
         onReport: @escaping @Sendable (NuxMachineEdgeReport) -> Void
     ) {
@@ -1124,6 +1132,7 @@ package actor NuxMachineEdge {
             sleep: sleep,
             writers: writers,
             videoDecoderPool: videoDecoderPool,
+            scene3dAudio: scene3dAudio,
             trustsNativeShaders: trustsNativeShaders,
             deliverPress: { try session.scenePress($0, on: $1, now: $2) },
             deliverSlide: { try session.sceneSlide($0, on: $1, now: $2) },
@@ -1146,6 +1155,7 @@ package actor NuxMachineEdge {
         sleep: (@Sendable (TimeInterval) async throws -> Void)? = nil,
         writers: NuxieNativeSceneWriterFunctions = .engine,
         videoDecoderPool: ExperienceVideoDecoderPool? = nil,
+        scene3dAudio: Scene3dAudioPlayer? = nil,
         trustsNativeShaders: Bool = false,
         deliverPress: @escaping @Sendable (NuxieNativePress, NuxMachineShown, Int64) throws -> [NuxMachineRow],
         deliverSlide: (@Sendable (NuxieNativePress, NuxMachineShown, Int64) throws -> [NuxMachineRow])? = nil,
@@ -1166,6 +1176,7 @@ package actor NuxMachineEdge {
         self.sleep = sleep ?? Self.defaultSleep
         self.writers = writers
         self.videoDecoderPool = videoDecoderPool
+        self.scene3dAudio = scene3dAudio
         self.deliverPress = deliverPress
         self.deliverSlide = deliverSlide ?? { try session.sceneSlide($0, on: $1, now: $2) }
         self.stepDriver = stepDriver
@@ -1439,7 +1450,7 @@ package actor NuxMachineEdge {
             for asset in try session.sceneAssets() {
                 switch asset {
                 case .platformFont: break
-                case .font(let path), .picture(let path), .script(let path), .model3d(let path):
+                case .font(let path), .picture(let path), .script(let path), .model3d(let path), .audio(let path):
                     required.append(AssetRequest(path: path, kind: .file))
                 case .shader(let path):
                     required.append(AssetRequest(path: path, kind: .shader))
@@ -1718,6 +1729,7 @@ package actor NuxMachineEdge {
                 }
                 isHere = here
                 presenceFlag.isHere = here
+                scene3dAudio?.setPaused(!here)
                 log.append(.presence(here: here))
                 await apply(rows, now: now, &delivery)
             }
@@ -2153,6 +2165,7 @@ package actor NuxMachineEdge {
             for task in serverTasks.values { task.cancel() }
             serverTasks.removeAll()
             stopFetching()
+            scene3dAudio?.dispose()
             let closing = screens.reversed()
             screens = []
             for screen in closing {
@@ -2429,6 +2442,9 @@ package actor NuxMachineEdge {
         while screens.count > keep {
             let gone = screens.removeLast()
             log.append(.gone(gone.presented.shown))
+            if !gone.activeAudioKeys.isEmpty {
+                scene3dAudio?.stop(keys: gone.activeAudioKeys)
+            }
             await gone.videoPlayback?.close()
             guard let player = gone.player else { continue }
             if wedgedPlayers.remove(ObjectIdentifier(player)) != nil {
@@ -2900,6 +2916,7 @@ package actor NuxMachineEdge {
         if let index = screens.firstIndex(where: { $0.presented.shown == shown }) {
             screens[index].undrawn = false
         }
+        handleScene3dAudioCommands(step.hostCommands, on: shown)
         let rows: [NuxMachineRow]
         do {
             rows = try session.rows()
@@ -4098,6 +4115,7 @@ package actor NuxMachineEdge {
         self.fault = fault
         mailbox = []
         stopFetching()
+        scene3dAudio?.stopAll()
         for task in serverTasks.values { task.cancel() }
         serverTasks.removeAll()
         delivery.faulted(fault)
@@ -4123,6 +4141,7 @@ package actor NuxMachineEdge {
         let player: NuxieNativeRuntime
         let faces: [UInt32: NuxMachineFace]
         let videoSources: [NuxMachineVideoSource]
+        let audioClips: [String: Data]
         let canvas: UInt32
         do {
             let records = try session.sceneRecords()
@@ -4137,6 +4156,7 @@ package actor NuxMachineEdge {
             player = opened.player
             faces = opened.faces
             videoSources = opened.videos
+            audioClips = opened.audioClips
         } catch NuxMachineError.noArtboard {
             fail(NuxMachineEdgeFault(code: "edge.no-view",
                 detail: "present \(route) as \(presented.shown.instance); its component has no view"), &delivery)
@@ -4178,7 +4198,42 @@ package actor NuxMachineEdge {
                 )
             }
         }
+        if !audioClips.isEmpty {
+            ensureScene3dAudio().registerClips(audioClips)
+        }
         return (player, canvas, faces, videoPlayback)
+    }
+
+    private func ensureScene3dAudio() -> Scene3dAudioPlayer {
+        if let existing = scene3dAudio {
+            return existing
+        }
+        let created = Scene3dAudioPlayer()
+        if !isHere {
+            created.setPaused(true)
+        }
+        scene3dAudio = created
+        return created
+    }
+
+    private func handleScene3dAudioCommands(
+        _ commands: [NuxieNativeHostCommand],
+        on shown: NuxMachineShown
+    ) {
+        guard !commands.isEmpty else { return }
+        let screenIndex = screens.firstIndex(where: { $0.presented.shown == shown })
+        for raw in commands {
+            guard let command = Scene3dAudioCommand.parse(raw) else { continue }
+            if let index = screenIndex {
+                switch command.action {
+                case .play:
+                    screens[index].activeAudioKeys.insert(command.voiceKey)
+                case .stop:
+                    screens[index].activeAudioKeys.remove(command.voiceKey)
+                }
+            }
+            ensureScene3dAudio().handle(command)
+        }
     }
 
     private static func openFault(_ error: any Error, doing what: String) -> NuxMachineEdgeFault {
@@ -4217,10 +4272,11 @@ package actor NuxMachineEdge {
                                     supplied: [AssetRequest: Data],
                                     failed: [AssetRequest: ExperienceShellRecoveryReason],
                                     trustsNativeShaders: Bool) async throws
-        -> (player: NuxieNativeRuntime, faces: [UInt32: NuxMachineFace], videos: [NuxMachineVideoSource]) {
+        -> (player: NuxieNativeRuntime, faces: [UInt32: NuxMachineFace], videos: [NuxMachineVideoSource], audioClips: [String: Data]) {
         var external: [Int: Data] = [:]
         var platformFont: [(position: Int, style: NuxMachineFontStyle)] = []
         var videos: [NuxMachineVideoSource] = []
+        var audioClips: [String: Data] = [:]
         for (position, asset) in assets.enumerated() {
             switch asset {
             case .platformFont(let style):
@@ -4231,6 +4287,12 @@ package actor NuxMachineEdge {
                         detail: "no bytes for \(path), which a view shows")
                 }
                 external[position] = given
+            case .audio(let path):
+                guard let given = supplied[AssetRequest(path: path, kind: .file)], !given.isEmpty else {
+                    throw NuxMachineEdgeFault(code: "edge.unsupplied-asset",
+                        detail: "no bytes for \(path), which a view plays")
+                }
+                audioClips[path] = given
             case .shader(let path):
                 guard let given = supplied[AssetRequest(path: path, kind: .shader)] else {
                     throw NuxMachineEdgeFault(code: "edge.unsupplied-asset",
@@ -4275,7 +4337,7 @@ package actor NuxMachineEdge {
             // view's size, before the first step.
             let player: NuxieNativeRuntime
             if records.isEmpty {
-                let surfaceAssets: [NuxieNativeRuntime.EmptySurfaceAsset] = try assets.enumerated().map { position, asset in
+                let surfaceAssets: [NuxieNativeRuntime.EmptySurfaceAsset] = try assets.enumerated().compactMap { position, asset in
                     let dims = position < assetDimensions.count ? assetDimensions[position] : (width: 0, height: 0)
                     switch asset {
                     case .platformFont(let style):
@@ -4329,6 +4391,11 @@ package actor NuxMachineEdge {
                                 detail: "no bytes for \(path), which a view shows")
                         }
                         return .model3d(name: path, bytes: bytes)
+                    case .audio:
+                        // Audio clips are played by `Scene3dAudioPlayer` on the
+                        // host from `"scene3d.audio"` commands and are never
+                        // registered on `nux::File`.
+                        return nil
                     }
                 }
                 player = try await NuxieNativeRuntime.openEmptySurface(
@@ -4358,11 +4425,11 @@ package actor NuxMachineEdge {
                     if let bytes = external[position], let face = NuxMachineFace(bytes) {
                         faces[UInt32(position)] = face
                     }
-                case .picture, .video, .script, .shader, .model3d:
+                case .picture, .video, .script, .shader, .model3d, .audio:
                     break
                 }
             }
-            return (player, faces, videos)
+            return (player, faces, videos, audioClips)
         } catch {
             ExperienceRuntimeSystemFontCache.shared.didFailImport(leases)
             throw error
