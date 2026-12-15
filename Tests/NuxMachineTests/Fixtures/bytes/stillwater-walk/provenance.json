@@ -1,6 +1,6 @@
 {
-  "note": "plan.bin and 25.take-copy-ipad.reply.bin are verbatim copies of parent apps/nuxie-person-authority/tests/fixtures/stillwater-walk.plan.bin and stillwater-walk.24.take-copy-ipad.reply.bin at nuxieDevCommit (nuxie-dev be8b57dc5622f92390a5e5a4d4a4c6990b8fe504, runtime 3190855225a846f9087d52111a666eb8009ea08a, plan format 30 single-blob plan, wire format 5, conversation version 5, disk version 2, and the 12-field Product shape matching the staged machine library). The manifest names plan.bin with its SHA-256 and size for PrimerHost's publication loader.",
-  "nuxieDevCommit": "be8b57dc5622f92390a5e5a4d4a4c6990b8fe504",
+  "note": "plan.bin and 25.take-copy-ipad.reply.bin are verbatim copies of parent apps/nuxie-person-authority/tests/fixtures/stillwater-walk.plan.bin and stillwater-walk.24.take-copy-ipad.reply.bin at nuxieDevCommit (UNIV-8656 nux/* stdlib split, plan format 30 single-blob plan, wire format 5, conversation version 5, disk version 2, and the 12-field Product shape matching the staged machine library). The manifest names plan.bin with its SHA-256 and size for PrimerHost's publication loader.",
+  "nuxieDevCommit": "4ff6946c432535704d8e6d673febe51f66b34438",
   "source": "the parent's apps/nuxie-person-authority/tests/fixtures and Tests/NuxMachineTests/Fixtures/stillwater",
   "identity": {
     "experienceId": "stillwater",
@@ -13,7 +13,7 @@
   "files": {
     "plan.bin": {
       "from": "stillwater-walk.plan.bin",
-      "parentBlob": "8ec392e4854a0b3e16f67c9835dce0d2b2ed7e46",
+      "parentBlob": "2cff75f722c93e666a167871204c91da7eff7da8",
       "sha256": "d1f7c324f9c0e3f21f46b918281fa374f50f75597acd25f9b29bf2b04e473e54",
       "sizeBytes": 29281,
       "holds": "Stillwater's plan"
@@ -36,7 +36,7 @@
       "from": "stillwater-walk.24.take-copy-ipad.reply.bin",
       "sha256": "9043ccdba867cf905304767faf856ba0a3977103e3ab37d21791e848a7bea945",
       "sizeBytes": 997,
-      "parentBlob": "d1235f1886c4c58243a6536b88fede59a95fd5ef"
+      "parentBlob": "05a9b7bcafc5198babb2c72a64b279912d8b459b"
     }
   },
   "nuxRuntimeCommit": "3190855225a846f9087d52111a666eb8009ea08a"

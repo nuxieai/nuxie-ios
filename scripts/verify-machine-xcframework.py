@@ -28,6 +28,9 @@ REQUIRED_MACHINE_SYMBOLS = (
     "nux_machine_move_release",
     "NUX_MACHINE_HOST_FAULT_ENGINE_DEADLINE",
 )
+REQUIRED_TESTS_ONLY_SYMBOLS = (
+    "NUX_MACHINE_STDLIB_NAMESPACE_NUX",
+)
 
 
 def fail(message: str) -> None:
@@ -78,6 +81,15 @@ def main() -> None:
         if carries_compiler != (purpose == "tests-only"):
             said = "carries" if carries_compiler else "lacks"
             fail(f"{library['LibraryIdentifier']} {said} {COMPILER_HEADER}, but its metadata says {purpose!r}")
+        if carries_compiler:
+            compile_header_text = (headers / COMPILER_HEADER).read_text()
+            missing_compile = [sym for sym in REQUIRED_TESTS_ONLY_SYMBOLS if sym not in compile_header_text]
+            if missing_compile:
+                fail(
+                    f"{library['LibraryIdentifier']} {COMPILER_HEADER} is missing {missing_compile}; "
+                    "rebuild the tests-only NuxMachine.xcframework from nuxie-dev with the nux/* stdlib split "
+                    "(UNIV-8656) and restage it with `make stage-machine-xcframework NUX_MACHINE_XCFRAMEWORK=<path>`"
+                )
         found[key] = library["LibraryIdentifier"]
     if set(found) != set(SLICES):
         fail("it needs an iOS device slice and an iOS simulator slice")

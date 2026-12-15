@@ -1,5 +1,5 @@
 {
-  "note": "Stillwater for the Nux machine suite and the runtime host app: the paywall and its record, drawn from its .pr source alone. The six .pr files are copied byte for byte from the stillwater fixture folder of the parent's .pr compiler crate at parentCommit, each named here by its git blob id. The plan is the five program files; main.test.pr holds the folder's tests and is copied for provenance only, never handed to the session or compiled on the device. The plan's views are compiled on the device; nothing else is published.",
+  "note": "Stillwater for the Nux machine suite and the runtime host app: the paywall and its record, drawn from its .pr source alone. Originally copied from parentCommit and updated for the UNIV-8656 nux/* stdlib split (migrating nuxie/store imports to nux/store in main.pr, paywall.pr, and screens.pr; main.pr and paywall.pr match parent commit 4ff6946c432535704d8e6d673febe51f66b34438). The plan is the five program files; main.test.pr holds the folder's tests and is copied for provenance only, never handed to the session or compiled on the device. The plan's views are compiled on the device; nothing else is published.",
   "plan": {
     "root": "main",
     "app": "app",
@@ -16,7 +16,7 @@
     "main.pr": {
       "sha256": "3615b896834cd34287a9408a9ef2248838acc37a791c2d9b9209e5c2e655d575",
       "sizeBytes": 4596,
-      "parentBlob": "ffa4b82f0c382df96e7e9afd897e6dac2aede594"
+      "parentBlob": "b92e805cda476dd5c834e7fc6864e9b0d840e8e0"
     },
     "main.test.pr": {
       "sha256": "6369dfb750d539cd26e51893236b4d7b292a9fb933b14bd8792588d093737e2d",
@@ -26,7 +26,7 @@
     "paywall.pr": {
       "sha256": "b28d6d7e8bec70742795683d0084be2ed6d842e793e0955c406d889f2d447a2b",
       "sizeBytes": 3775,
-      "parentBlob": "2fe4dc799dadb492d477e0a2f9a9fd170ba9d68e"
+      "parentBlob": "b891246748ef97bd549bd8d1f09eef1918be73cc"
     },
     "plan-card.pr": {
       "sha256": "80544029b69942551809d79512bb26f4fd0f0ddf3e6f210ca519150df1a89b75",
@@ -35,8 +35,7 @@
     },
     "screens.pr": {
       "sha256": "69b9a26eff19d253bdd78bbde3e8afb7104b97b7a90fe3179a93d16a9f4bc251",
-      "sizeBytes": 745,
-      "parentBlob": "429e66e482e6b57b4f90b3b7e4480a50ba95e854"
+      "sizeBytes": 745
     }
   },
   "palette": {

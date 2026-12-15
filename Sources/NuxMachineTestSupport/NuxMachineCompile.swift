@@ -6,6 +6,11 @@ import NuxMachine
 // FOR TESTS ONLY. The tests-only machine library adds the `.pr` compiler
 // and a fixed stand-in world (`nux_machine_compile.h`); this module is the
 // only Swift that calls it, and exists only while that library is staged.
+// Requires a tests-only `NuxMachine.xcframework` built from `nuxie-dev` with
+// the `nux/*` stdlib split (UNIV-8656); rebuild and restage via
+// `make stage-machine-xcframework NUX_MACHINE_XCFRAMEWORK=<path>` if the
+// compiler marker check below fails to compile.
+private let _requireNuxStdlibCompilerNamespace = NUX_MACHINE_STDLIB_NAMESPACE_NUX
 
 extension NuxMachineSession {
     /// Compile `files` with `root` (the root file's path without `.pr`) under
