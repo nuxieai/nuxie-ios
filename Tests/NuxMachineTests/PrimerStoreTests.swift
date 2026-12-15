@@ -5,7 +5,7 @@ import NuxMachine
 import NuxMachineTestSupport
 import XCTest
 
-/// `nuxie/store`'s calls reach the app's store by what their arguments name,
+/// `nux/store`'s calls reach the app's store by what their arguments name,
 /// and its answers come back in `Product`'s field order. The oracle is the
 /// fake store's own record of what it was asked and what it holds.
 final class PrimerStoreTests: XCTestCase {
@@ -156,12 +156,12 @@ final class PrimerStoreTests: XCTestCase {
 
     // MARK: Product reply fields (UNIV-7991)
 
-    /// Plan reading every offer field of `nuxie/store`'s twelve-field
+    /// Plan reading every offer field of `nux/store`'s twelve-field
     /// `Product` shape into slots so the machine itself validates the reply
     /// layout and values.
     private static func offerReadingPlan() -> NuxMachinePlanSource {
         let main = """
-        use product from "nuxie/store"
+        use product from "nux/store"
 
         routes nav
           card "/"
@@ -355,7 +355,7 @@ final class PrimerStoreTests: XCTestCase {
     private static func waitingForProductPlan(exitAfterTwoSeconds: Bool = false) -> NuxMachinePlanSource {
         let earlyExit = exitAfterTwoSeconds ? "\n\n  task quit_early  when asked\n    after(2s, close)" : ""
         let main = """
-        use product from "nuxie/store"
+        use product from "nux/store"
 
         routes nav
           card "/"

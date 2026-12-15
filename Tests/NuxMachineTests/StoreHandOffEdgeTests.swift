@@ -13,7 +13,7 @@ final class StoreHandOffEdgeTests: XCTestCase {
     /// the start's one delivery.
     static func fivePlan() -> NuxMachinePlanSource {
         let main = """
-        use product from "nuxie/store"
+        use product from "nux/store"
         use Shelf from "shelf"
 
         routes nav

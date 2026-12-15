@@ -105,7 +105,7 @@ final class Tier1GraphicsEdgeTests: XCTestCase {
     /// - `wave` svg box (y: 332..392, 160x60) with `shader-paint target="wave"`
     /// - `cube` model3d box (y: 404..564, 160x160) with `auto-rotate=90`
     private static let program = #"""
-    use shader, shader-paint, shader-effect, model3d from "nuxie/graphics"
+    use shader, shader-paint, shader-effect, model3d from "nux/graphics"
 
     routes nav
       home "/"

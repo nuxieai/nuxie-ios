@@ -411,7 +411,7 @@ final class Counter {
     /// and the failure shows a line under `if`.
     static func answeredPlan() -> NuxMachinePlanSource {
         let main = """
-        use product, purchase, Purchase from "nuxie/store"
+        use product, purchase, Purchase from "nux/store"
         use Paywall from "paywall"
 
         routes nav
@@ -534,7 +534,7 @@ final class Counter {
     /// waits with nothing presented and the failure presents it.
     static func wakePurchasePlan(presentsFirst: Bool) -> NuxMachinePlanSource {
         let main = """
-        use product, purchase, Purchase from "nuxie/store"
+        use product, purchase, Purchase from "nux/store"
         use Clock from "clock"
 
         routes nav

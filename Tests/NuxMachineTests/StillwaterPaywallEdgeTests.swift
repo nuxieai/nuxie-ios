@@ -373,7 +373,7 @@ final class StillwaterPaywallEdgeTests: XCTestCase {
     /// has not been answered.
     private static let leavesPlan = NuxMachinePlanSource(
         files: [NuxMachineSourceFile(path: "main.pr", text: """
-            use restore, Purchase from "nuxie/store"
+            use restore, Purchase from "nux/store"
 
             routes nav
               paywall "/"

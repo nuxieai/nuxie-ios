@@ -1,4 +1,4 @@
-use product from "nuxie/store"
+use product from "nux/store"
 use Plans from "plans"
 
 routes nav

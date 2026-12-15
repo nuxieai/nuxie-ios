@@ -125,7 +125,7 @@ package struct PrimerExperienceServices: Sendable {
     /// Persistent disk cache of StoreKit products and entitlement snapshots
     /// (`UNIV-6488`), cleared of ownership state on reset/sign-out.
     package let productCache: PrimerProductDiskCache?
-    /// Injectable URL opener for `nuxie/app`'s `open_link(url)` (`UNIV-7558`).
+    /// Injectable URL opener for `nux/app`'s `open_link(url)` (`UNIV-7558`).
     /// When `nil`, the edge opens validated URLs through `UIApplication.shared.open`.
     package let openLink: (@Sendable (URL) async -> Bool)?
 
@@ -256,7 +256,7 @@ package enum PrimerEventValue: Equatable, Sendable {
     }
 }
 
-/// The app's store as a Nux Experience's `nuxie/store` calls reach it.
+/// The app's store as a Nux Experience's `nux/store` calls reach it.
 ///
 /// A purchase or restore is for `person`, the person on the device its
 /// record runs for ([`PrimerExperienceRunner.personIs(_:)`]). It begins only
@@ -296,11 +296,11 @@ package enum PrimerStoreFailure: Error, Equatable, Sendable {
     case other(String)
 }
 
-/// An introductory offer on a subscription product, as `nuxie/store`'s
+/// An introductory offer on a subscription product, as `nux/store`'s
 /// `Product` carries it.
 package struct PrimerStoreOffer: Codable, Equatable, Sendable {
     /// How the store charges the introductory phase (`StoreKit`'s
-    /// `paymentMode`, matching `nuxie/store`'s `offer` enum).
+    /// `paymentMode`, matching `nux/store`'s `offer` enum).
     package enum Kind: String, Codable, Equatable, Sendable {
         case freeTrial = "free_trial"
         case payAsYouGo = "pay_as_you_go"
@@ -329,7 +329,7 @@ package struct PrimerStoreOffer: Codable, Equatable, Sendable {
     }
 }
 
-/// A product, as `nuxie/store`'s `Product` holds it.
+/// A product, as `nux/store`'s `Product` holds it.
 package struct PrimerStoreProduct: Codable, Equatable, Sendable {
     package let id: String
     package let title: String
@@ -358,7 +358,7 @@ package struct PrimerStoreProduct: Codable, Equatable, Sendable {
     }
 }
 
-/// `nuxie/store`'s `PurchaseStatus`.
+/// `nux/store`'s `PurchaseStatus`.
 package enum PrimerPurchaseStatus: String, Equatable, Sendable {
     case completed, cancelled, failed, pending
 }

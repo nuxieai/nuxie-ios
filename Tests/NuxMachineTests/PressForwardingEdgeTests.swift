@@ -443,7 +443,7 @@ final class PressForwardingEdgeTests: XCTestCase {
 
     private static func twoCallsPlan() -> NuxMachinePlanSource {
         let main = """
-        use product, purchase, restore, Purchase from "nuxie/store"
+        use product, purchase, restore, Purchase from "nux/store"
         use TwoButtons from "two"
 
         routes nav

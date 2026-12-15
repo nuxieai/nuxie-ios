@@ -50,7 +50,7 @@ final class Model3dAssetTests: XCTestCase {
     func test_compiled_primer_model3d_decodes_kind_9_and_registers_glb_on_empty_surface() async throws {
         let glb = Self.minimalValidGlb()
         let program = """
-        use model3d from "nuxie/graphics"
+        use model3d from "nux/graphics"
 
         routes nav
           home "/"
