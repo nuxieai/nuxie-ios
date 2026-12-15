@@ -63,6 +63,10 @@ filegroup(
 _UNSTAGED_MACHINE_MESSAGE = "No NuxMachine xcframework is staged at .artifacts/NuxMachine.xcframework. Stage one with `make stage-machine-xcframework NUX_MACHINE_XCFRAMEWORK=<path to a built NuxMachine.xcframework>`. NUX_MACHINE_USE_LOCAL=0 selects the pinned release machine instead."
 
 _COMPILER_HEADER_PATHS = [
+    "ios-arm64/Headers/NuxMachineC/nux_machine_compile.h",
+    "ios-arm64-simulator/Headers/NuxMachineC/nux_machine_compile.h",
+    "ios-arm64_x86_64-simulator/Headers/NuxMachineC/nux_machine_compile.h",
+    "ios-x86_64-simulator/Headers/NuxMachineC/nux_machine_compile.h",
     "ios-arm64/Headers/nux_machine_compile.h",
     "ios-arm64-simulator/Headers/nux_machine_compile.h",
     "ios-arm64_x86_64-simulator/Headers/nux_machine_compile.h",
@@ -75,9 +79,10 @@ def _bundle_carries_compiler(ctx, bundle):
         if bundle.get_child(rel).exists:
             return True
     for slice_name in ["ios-arm64", "ios-arm64-simulator", "ios-arm64_x86_64-simulator", "ios-x86_64-simulator"]:
-        modulemap = bundle.get_child(slice_name + "/Headers/module.modulemap")
-        if modulemap.exists and "nux_machine_compile.h" in ctx.read(modulemap):
-            return True
+        for rel in ("/Headers/NuxMachineC/module.modulemap", "/Headers/module.modulemap"):
+            modulemap = bundle.get_child(slice_name + rel)
+            if modulemap.exists and "nux_machine_compile.h" in ctx.read(modulemap):
+                return True
     return False
 
 def _detect_machine_simulator_archs(ctx, bundle):
@@ -159,6 +164,9 @@ def _machine_repository_impl(ctx):
                     fail("The pinned NuxMachine release archive declares purpose " + repr(archive_purpose) + "; release pins require 'product'")
             if _bundle_carries_compiler(ctx, extracted):
                 fail("The pinned NuxMachine release archive carries nux_machine_compile.h (tests-only); release pins require a product archive")
+            for slice_name in ["ios-arm64", "ios-arm64-simulator", "ios-arm64_x86_64-simulator", "ios-x86_64-simulator"]:
+                if extracted.get_child(slice_name + "/Headers/module.modulemap").exists:
+                    fail("The pinned NuxMachine release archive places module.modulemap directly under Headers/, which collides with Nux.xcframework in Xcode; nest headers under Headers/NuxMachineC/")
             purpose = "product"
             available = True
             simulator_archs = _detect_machine_simulator_archs(ctx, extracted)

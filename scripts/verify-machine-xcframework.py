@@ -64,10 +64,16 @@ def main() -> None:
         root = bundle / library["LibraryIdentifier"]
         if not (root / library["LibraryPath"]).is_file():
             fail(f"{library['LibraryIdentifier']} has no library {library['LibraryPath']}")
-        headers = root / library.get("HeadersPath", "")
+        headers_root = root / library.get("HeadersPath", "")
+        if (headers_root / "module.modulemap").exists():
+            fail(
+                f"{library['LibraryIdentifier']} places module.modulemap directly under Headers/, "
+                "which collides with Nux.xcframework in Xcode; nest headers under Headers/NuxMachineC/"
+            )
+        headers = headers_root / "NuxMachineC"
         header_file = headers / "nux_machine.h"
         if not header_file.is_file():
-            fail(f"{library['LibraryIdentifier']} has no nux_machine.h")
+            fail(f"{library['LibraryIdentifier']} has no Headers/NuxMachineC/nux_machine.h")
         header_text = header_file.read_text()
         missing = [sym for sym in REQUIRED_MACHINE_SYMBOLS if sym not in header_text]
         if missing:
@@ -77,7 +83,7 @@ def main() -> None:
         modulemap = headers / "module.modulemap"
         if not modulemap.is_file() or "module NuxMachineC" not in modulemap.read_text():
             fail(f"{library['LibraryIdentifier']} has no module map declaring NuxMachineC")
-        carries_compiler = (headers / COMPILER_HEADER).is_file()
+        carries_compiler = (headers / COMPILER_HEADER).is_file() or (headers_root / COMPILER_HEADER).is_file()
         if carries_compiler != (purpose == "tests-only"):
             said = "carries" if carries_compiler else "lacks"
             fail(f"{library['LibraryIdentifier']} {said} {COMPILER_HEADER}, but its metadata says {purpose!r}")
