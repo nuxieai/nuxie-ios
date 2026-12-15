@@ -1340,7 +1340,7 @@ package actor SyncCoordinator {
                     )
                 } catch SyncStoreError.installMismatch {
                     try checkGeneration(generation)
-                    throw SyncCoordinatorError.installReset
+                    throw SyncCoordinatorError.installResetInFlight
                 } catch SyncStoreError.tombstoned {
                     throw SyncCoordinatorError.tombstoned
                 }
