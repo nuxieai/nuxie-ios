@@ -4,7 +4,7 @@ import Foundation
 import UIKit
 import XCTest
 import NuxMachine
-import NuxRuntime
+import Nux
 
 /// Fields of rows drawn inside a native page, on a simulator with no
 /// window, over `Fixtures/fade-stack-input`: a paywall, a cover, with its

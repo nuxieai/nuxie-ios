@@ -7,7 +7,7 @@
 # NuxMachine and that slice's static archive. The library is not given to
 # Xcode as an xcframework because Xcode copies static xcframework headers into
 # one include folder, where NuxMachineC's module map would collide with
-# NuxRuntimeC's.
+# NuxC's.
 
 targets:
   NuxMachine:
@@ -19,7 +19,7 @@ targets:
         excludes:
           - BUILD.bazel
     dependencies:
-      - target: NuxRuntime
+      - target: Nux
         link: false
     settings:
       "SWIFT_INCLUDE_PATHS[sdk=iphonesimulator*]": $(inherited) $(SRCROOT)/${NUX_MACHINE_SIM_HEADERS}

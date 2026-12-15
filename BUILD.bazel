@@ -15,7 +15,7 @@ _SDK_RESOURCES = [
     "Sources/Nuxie/PrivacyInfo.xcprivacy",
     "Sources/Nuxie/Resources/LICENSE-unicode.txt",
 ] + glob(["Sources/Nuxie/Resources/**/*.strings"])
-_TEST_DEPS = [":Nuxie", ":NuxRuntime", ":NuxieTestSupport", "@swiftpkg_nimble//:Nimble", "@swiftpkg_quick//:Quick"]
+_TEST_DEPS = [":Nuxie", ":Nux", ":NuxieTestSupport", "@swiftpkg_nimble//:Nimble", "@swiftpkg_quick//:Quick"]
 
 apple_resource_bundle(
     name = "sdk_resources",
@@ -26,14 +26,14 @@ apple_resource_bundle(
 )
 
 swift_library(
-    name = "NuxRuntime",
-    module_name = "NuxRuntime",
+    name = "Nux",
+    module_name = "Nux",
     package_name = "Nuxie",
-    srcs = glob(["Sources/NuxRuntime/**/*.swift"]),
+    srcs = glob(["Sources/Nux/**/*.swift"]),
     copts = _SWIFT,
     deps = ["@nux_runtime_release//:runtime"],
 )
-alias(name = "NuxRuntimeMac", actual = ":NuxRuntime")
+alias(name = "NuxMac", actual = ":Nux")
 
 # Public SwiftInfo/CcInfo providers let wrappers statically link the SDK into
 # their existing bridge framework without adding an unembedded dynamic Nuxie.
@@ -46,7 +46,7 @@ swift_library(
     features = ["swift.enable_testing"],
     generates_header = True,
     data = [":sdk_resources"],
-    deps = [":NuxRuntime"] + sdk_nux_machine_deps(),
+    deps = [":Nux"] + sdk_nux_machine_deps(),
     testonly = sdk_machine_host_testonly(),
 )
 
@@ -85,7 +85,7 @@ sdk_test_library(
     module_name = "NuxieTestSupport",
     srcs = glob(["Tests/NuxieTestSupport/**/*.swift"]),
     features = ["swift.enable_testing"],
-    deps = [":Nuxie", ":NuxRuntime", "@swiftpkg_nimble//:Nimble", "@swiftpkg_quick//:Quick"],
+    deps = [":Nuxie", ":Nux", "@swiftpkg_nimble//:Nimble", "@swiftpkg_quick//:Quick"],
 )
 alias(name = "NuxieTestSupportiOS", actual = ":NuxieTestSupport")
 alias(name = "NuxieTestSupportMac", actual = ":NuxieTestSupport")
@@ -164,12 +164,12 @@ macos_unit_test(
 
 sdk_test_library(
     name = "runtime_executor_test_sources",
-    module_name = "NuxRuntimeExecutorTests",
-    srcs = glob(["Tests/NuxRuntimeExecutorTests/**/*.swift"]),
-    deps = [":NuxRuntime"],
+    module_name = "NuxExecutorTests",
+    srcs = glob(["Tests/NuxExecutorTests/**/*.swift"]),
+    deps = [":Nux"],
 )
 ios_unit_test(
-    name = "NuxRuntimeExecutorTests",
+    name = "NuxExecutorTests",
     bundle_id = "com.nuxie.runtime.executor.tests",
     minimum_os_version = "15.0",
     runner = ":sdk_hostless_test_runner",
@@ -178,12 +178,12 @@ ios_unit_test(
 
 sdk_test_library(
     name = "mac_runtime_executor_test_sources",
-    module_name = "NuxRuntimeExecutorMacTests",
-    srcs = glob(["Tests/NuxRuntimeExecutorTests/**/*.swift"]),
-    deps = [":NuxRuntime"],
+    module_name = "NuxExecutorMacTests",
+    srcs = glob(["Tests/NuxExecutorTests/**/*.swift"]),
+    deps = [":Nux"],
 )
 macos_unit_test(
-    name = "NuxRuntimeExecutorMacTests",
+    name = "NuxExecutorMacTests",
     bundle_id = "com.nuxie.runtime.executor.macos.tests",
     minimum_os_version = "12.0",
     runner = ":sdk_macos_test_runner",
@@ -223,7 +223,7 @@ swift_library(
     package_name = "Nuxie",
     srcs = glob(["Tests/ExperienceRuntimeHostApp/Sources/**/*.swift"]),
     copts = _TEST_SWIFT,
-    deps = sdk_machine_host_deps([":Nuxie", ":NuxRuntime"]), testonly = sdk_machine_host_testonly(),
+    deps = sdk_machine_host_deps([":Nuxie", ":Nux"]), testonly = sdk_machine_host_testonly(),
 )
 ios_application(
     name = "NuxieExperienceRuntimeHost",

@@ -1,6 +1,6 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import Metal
-import NuxRuntime
+import Nux
 import QuartzCore
 import UIKit
 
@@ -25,7 +25,7 @@ import UIKit
 /// presenter tells the session.
 ///
 /// A Screen presented before its page's files are in shows the SDK's
-/// loading screen over its surface, the moved views of `NuxRuntime`
+/// loading screen over its surface, the moved views of `Nux`
 /// ([`assets`]): the shimmer at once, then the recovery screen and a close
 /// after the delay, or at once when a file fails. Once the files are in,
 /// the loading screen stays until the first frame is drawn under it, and

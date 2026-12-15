@@ -58,7 +58,7 @@ FORBIDDEN_PRODUCT_TYPE_PREFIXES = (
     "NuxExperience",
     "NuxFlowSession",
     "NuxOperationResult",
-    "NuxRuntimeBinding",
+    "NuxBinding",
     "NuxScreenSession",
 )
 

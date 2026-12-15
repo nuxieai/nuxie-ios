@@ -43,7 +43,7 @@ cache override checks.
 
 SDK main uses the staged runtime and cannot be consumed from outside until the next release, so consumers stay on a tagged version.
 
-The public `//:Nuxie` and `//:NuxRuntime` targets export static Swift and native
+The public `//:Nuxie` and `//:Nux` targets export static Swift and native
 link providers. A wrapper can depend on `//:Nuxie` when linking its existing
 bridge framework. Resources propagate as `Nuxie_Nuxie.bundle`. This preserves
 wrappers that package their own dynamic bridge without introducing another SDK
@@ -65,10 +65,10 @@ scripts/bazel/sdk.sh test --suite macos-unit
 integration, macOS unit, and the dedicated executor lifecycle suites on both
 platforms. Run `make test-runtime-executor` or `make test-macos-runtime-executor`
 for just the nine executor lifecycle tests. These targets depend only on
-`NuxRuntime` and XCTest: they use the real native queue without the SDK,
+`Nux` and XCTest: they use the real native queue without the SDK,
 Quick/Nimble, test-support module, or rendering fixtures. XcodeGen exposes
-`NuxRuntimeExecutorTests` and `NuxRuntimeExecutorMacTests` schemes; SwiftPM
-exposes the shared `NuxRuntimeExecutorTests` test target.
+`NuxExecutorTests` and `NuxExecutorMacTests` schemes; SwiftPM
+exposes the shared `NuxExecutorTests` test target.
 StoreKit, video, runtime/reference UI, and E2E suites are separate selectors.
 Use `--test-filter Module/Class[/method]` for a targeted run (the frontend
 converts Xcode selectors to XCTest's Swift `Module.Class[/method]` identifiers) and
@@ -138,7 +138,7 @@ The Nux machine's library is staged at `.artifacts/NuxMachine.xcframework` with 
 
 `make test`, its focused suite targets, `make build-ios-device`, `make build-macos`, and `make build-reference-app` use the native Bazel graph. `make bazel-contract-test` checks frontend, cache, metadata, and publication contracts without compiling Swift. Frameworks and applications are published under checkout-local `.bazel-artifacts/build/<platform>/<configuration>/` after their native/privacy audits pass. XcodeGen remains available for IDE projects; the explicit concurrency-warning and coverage diagnostics retain their existing Xcode/SwiftPM machinery.
 
-Framework publication also retains the configured `NuxRuntime` Swift module
+Framework publication also retains the configured `Nux` Swift module
 and C ABI headers so `make check-public-api` imports the same compiled SDK.
 The provider adapter consumer smoke still verifies the published SwiftPM package
 with third-party provider dependencies. Physical-device video qualification
@@ -170,7 +170,7 @@ the exact configured Swift modules linked into their owning framework.
 Preparation replaces only an output directory owned by a previous SDK manifest;
 it rejects unrelated files. Distribution preparation uses the pinned released
 runtime and requires `NUX_RUNTIME_USE_LOCAL=0`. Local builds/tests use
-`.artifacts/NuxRuntime.xcframework` when the switch is unset or 1. If absent,
+`.artifacts/Nux.xcframework` when the switch is unset or 1. If absent,
 stage it with `make stage-runtime-xcframework NUX_RUNTIME_XCFRAMEWORK=<path>`.
 Preparation also checks each architecture's actual Mach-O build platform before
 staging it, so an iOS simulator binary cannot be published as a device product.
@@ -189,7 +189,7 @@ scripts/bazel/check-consumer.py /absolute/output/sdk/sdk-artifacts.json \
   --platform ios-simulator --configuration Release --architecture arm64
 ```
 
-The check imports `Nuxie`, `NuxRuntime`, and `NuxRuntimeC` in both framework
+The check imports `Nuxie`, `Nux`, and `NuxC` in both framework
 and static-module modes and checks the owning Swift header and required bundle
 resources. Existing privacy/native-symbol/customer-framework audits remain the
 distribution authority.
@@ -203,10 +203,10 @@ platform-bound framework artifacts.
 
 | Targets | Native Bazel role |
 | --- | --- |
-| `NuxRuntime`, `NuxRuntimeMac` | Swift runtime adapter and Mac alias |
+| `Nux`, `NuxMac` | Swift runtime adapter and Mac alias |
 | `NuxieSDK`, `NuxieSDKMac` | SDK dynamic frameworks, including Swift import modules |
 | `NuxieTestSupportiOS`, `NuxieTestSupportMac` | Shared test-support module aliases |
-| `NuxRuntimeExecutorTests`, `NuxRuntimeExecutorMacTests` | Runtime-only executor lifecycle XCTest bundles |
+| `NuxExecutorTests`, `NuxExecutorMacTests` | Runtime-only executor lifecycle XCTest bundles |
 | `NuxieSDKUnitTests` | Hostless UIKit and native Metal XCTest bundle |
 | `NuxieSDKMacUnitTests`, `NuxieSDKIntegrationTests` | Unhosted XCTest bundles |
 | `NuxieVideoDeviceTests`, `NuxieExperienceInputTests` | Hosted runtime/input XCTest bundles |

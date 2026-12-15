@@ -26,7 +26,7 @@ from launcher import executable as installed_bazelisk
 from simulator_selection import select_simulator
 
 ROOT = Path(__file__).resolve().parents[2]
-UNSTAGED_RUNTIME_MESSAGE = "No NuxRuntime xcframework is staged at .artifacts/NuxRuntime.xcframework. Stage one with `make stage-runtime-xcframework NUX_RUNTIME_XCFRAMEWORK=<path to a built NuxRuntime.xcframework>`. NUX_RUNTIME_USE_LOCAL=0 selects the pinned release runtime instead."
+UNSTAGED_RUNTIME_MESSAGE = "No Nux xcframework is staged at .artifacts/Nux.xcframework. Stage one with `make stage-runtime-xcframework NUX_RUNTIME_XCFRAMEWORK=<path to a built Nux.xcframework>`. NUX_RUNTIME_USE_LOCAL=0 selects the pinned release runtime instead."
 UNSTAGED_MACHINE_MESSAGE = "No NuxMachine xcframework is staged at .artifacts/NuxMachine.xcframework. Stage one with `make stage-machine-xcframework NUX_MACHINE_XCFRAMEWORK=<path to a built NuxMachine.xcframework>`. NUX_MACHINE_USE_LOCAL=0 selects the pinned release machine instead."
 PLATFORMS = {
     "ios-device": {"arm64": "ios_arm64"},
@@ -35,9 +35,9 @@ PLATFORMS = {
 }
 SUITES = {
     "unit": ["//:NuxieSDKUnitTests"],
-    "native-runtime": ["//:NuxRuntimeExecutorTests"],
-    "runtime-executor": ["//:NuxRuntimeExecutorTests"],
-    "macos-runtime-executor": ["//:NuxRuntimeExecutorMacTests"],
+    "native-runtime": ["//:NuxExecutorTests"],
+    "runtime-executor": ["//:NuxExecutorTests"],
+    "macos-runtime-executor": ["//:NuxExecutorMacTests"],
     "integration": ["//:NuxieSDKIntegrationTests"],
     "macos-unit": ["//:NuxieSDKMacUnitTests"],
     "storekit": ["//:NuxieSDKStoreKitTests"],
@@ -50,13 +50,13 @@ SUITES = {
     "machine": ["//Tests/NuxMachineTests:NuxMachineTests", "//Tests/NuxMachineHostedTests:NuxMachineHostedTests",
                 "//Tests/NuxMachineUITests:NuxMachineUITests"],
 }
-STAGED_RUNTIME = ".artifacts/NuxRuntime.xcframework"
+STAGED_RUNTIME = ".artifacts/Nux.xcframework"
 STAGED_MACHINE = ".artifacts/NuxMachine.xcframework"
 # Only the tests-only library carries the compiler's header.
 MACHINE_COMPILER_HEADER = "ios-arm64-simulator/Headers/nux_machine_compile.h"
 SCHEMES = {
-    "NuxRuntimeExecutorTests": "runtime-executor",
-    "NuxRuntimeExecutorMacTests": "macos-runtime-executor",
+    "NuxExecutorTests": "runtime-executor",
+    "NuxExecutorMacTests": "macos-runtime-executor",
     "NuxieSDKUnitTests": "unit", "NuxieSDKMacUnitTests": "macos-unit",
     "NuxieSDKIntegrationTests": "integration",
     "NuxieSDKStoreKitTests": "storekit",
@@ -207,7 +207,7 @@ def runtime_root(flags: list[str]) -> Path:
     roots = set()
     for file in outputs("@nux_runtime_release//:xcframework", flags):
         for ancestor in file.parents:
-            if ancestor.name == "NuxRuntime.xcframework":
+            if ancestor.name == "Nux.xcframework":
                 roots.add(ancestor)
                 break
     if len(roots) != 1:
@@ -255,10 +255,10 @@ def stage_framework_dependencies(target: str, flags: list[str], sdk_platform: st
     run(bazel_command() + ["build", *flags,
         "--aspects=//scripts/bazel:sdk.bzl%sdk_runtime_imports_aspect",
         "--output_groups=sdk_runtime_imports", "//:" + target])
-    files = outputs(f'filter("^(//:NuxRuntime|//Sources/NuxMachine:NuxMachine)$", deps(//:{target}))', flags)
-    modules = [source for source in files if source.name == "NuxRuntime.swiftmodule"]
+    files = outputs(f'filter("^(//:Nux|//Sources/NuxMachine:NuxMachine)$", deps(//:{target}))', flags)
+    modules = [source for source in files if source.name == "Nux.swiftmodule"]
     if len(modules) != 1 or not modules[0].is_file():
-        raise ValueError("The built SDK framework requires its configured NuxRuntime Swift module")
+        raise ValueError("The built SDK framework requires its configured Nux Swift module")
     dependencies = []
     for source in files:
         if source.suffix in {".swiftmodule", ".swiftdoc", ".swiftsourceinfo", ".swiftinterface"}:
@@ -381,7 +381,7 @@ def manifest(directory: Path, products: list[dict], revision: str, dirty: bool,
             "sourceDirty": dirty, "sourceContentDigest": source_digest, "runtime": {
                 "release": artifact["release"], "url": artifact["url"], "checksum": artifact["checksum"],
                 "sourceCommit": artifact_set["buildSourceRevision"], "identity": artifact_set["runtimeIdentity"],
-                "path": "runtime/NuxRuntime.xcframework",
+                "path": "runtime/Nux.xcframework",
             }, "products": products, "artifacts": artifact_inventory(directory),
             "symlinks": [{"path": path.relative_to(directory).as_posix(), "target": os.readlink(path)}
                          for path in sorted(directory.rglob("*")) if path.is_symlink()]}
@@ -400,7 +400,7 @@ def merge_framework(source: Path, destination: Path) -> None:
 
 def runtime_dependencies(directory: Path, sdk_platform: str, architectures: list[str]) -> dict:
     """Select compile/link inputs from the actual XCFramework slice metadata."""
-    runtime = directory / "runtime/NuxRuntime.xcframework"
+    runtime = directory / "runtime/Nux.xcframework"
     library = runtime_slice(runtime, sdk_platform, architectures)
     slice_path = runtime / library["LibraryIdentifier"]
     native_archive = slice_path / library["LibraryPath"]
@@ -408,7 +408,7 @@ def runtime_dependencies(directory: Path, sdk_platform: str, architectures: list
     modulemap = headers / "module.modulemap"
     if not native_archive.is_file() or not modulemap.is_file():
         raise ValueError("The pinned runtime slice must contain its static archive and C ABI module map")
-    return {"module": "NuxRuntimeC", "library": native_archive.relative_to(directory).as_posix(),
+    return {"module": "NuxC", "library": native_archive.relative_to(directory).as_posix(),
             "headers": headers.relative_to(directory).as_posix(),
             "moduleMap": modulemap.relative_to(directory).as_posix(),
             "sdkFrameworks": ["CoreGraphics", "CoreText", "CoreVideo", "CryptoKit", "Foundation",
@@ -506,7 +506,7 @@ def prepare(args: argparse.Namespace) -> None:
             product = {"platform": sdk_platform, "configuration": args.configuration,
                        "framework": f"{sdk_platform}/{args.configuration}/Nuxie.framework", "module": "Nuxie",
                        "architectures": architectures, "staticLibraries": [], "swiftModules": [],
-                       "swiftHeaders": [], "swiftDependencies": ["NuxRuntime"], "resourceBundles": []}
+                       "swiftHeaders": [], "swiftDependencies": ["Nux"], "resourceBundles": []}
             machine_architectures: list[str] = []
             for architecture in architectures:
                 # Distribution preparation must ignore any gitignored local machine stage.
@@ -518,7 +518,7 @@ def prepare(args: argparse.Namespace) -> None:
                     merge_framework(framework, stage / product["framework"])
                 static_directory = stage / sdk_platform / args.configuration / "static" / architecture
                 static_directory.mkdir(parents=True)
-                export_modules = [("Nuxie", "^//:Nuxie$"), ("NuxRuntime", "^//:NuxRuntime$")]
+                export_modules = [("Nuxie", "^//:Nuxie$"), ("Nux", "^//:Nux$")]
                 if sdk_platform != "macos":
                     export_modules.append(("NuxMachine", "^//Sources/NuxMachine:NuxMachine$"))
                 for module, pattern in export_modules:
@@ -555,7 +555,7 @@ def prepare(args: argparse.Namespace) -> None:
             products.append(product)
             if sdk_platform != "macos":
                 run([str(ROOT / "scripts/verify-customer-framework.sh"), str(stage / product["framework"])])
-        shutil.copytree(runtime_root(flags), stage / "runtime/NuxRuntime.xcframework", symlinks=True)
+        shutil.copytree(runtime_root(flags), stage / "runtime/Nux.xcframework", symlinks=True)
         if machine_flags_for_copy is not None:
             shutil.copytree(machine_root(machine_flags_for_copy), stage / "runtime/NuxMachine.xcframework", symlinks=True)
         for index, product in enumerate(products):

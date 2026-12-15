@@ -1,12 +1,12 @@
 import Foundation
 
-package enum NuxRuntimeExecutorError: Error, Equatable, Sendable {
+package enum NuxExecutorError: Error, Equatable, Sendable {
     case closed
 }
 
 #if (os(iOS) || os(macOS)) && !targetEnvironment(macCatalyst)
 /// Swift result delivery over the runtime's CommandQueue-owned native thread.
-package final class NuxRuntimePinnedThreadExecutor: @unchecked Sendable {
+package final class NuxPinnedThreadExecutor: @unchecked Sendable {
     private let native = NuxieNativeExecutor()
 
     package init() {}
@@ -18,9 +18,9 @@ package final class NuxRuntimePinnedThreadExecutor: @unchecked Sendable {
             guard native.submit({
                 continuation.resume(with: Result(catching: operation))
             }, abandoned: {
-                continuation.resume(throwing: NuxRuntimeExecutorError.closed)
+                continuation.resume(throwing: NuxExecutorError.closed)
             }) else {
-                continuation.resume(throwing: NuxRuntimeExecutorError.closed)
+                continuation.resume(throwing: NuxExecutorError.closed)
                 return
             }
         }
@@ -70,15 +70,15 @@ package final class NuxRuntimePinnedThreadExecutor: @unchecked Sendable {
             box.set(Result(catching: operation))
             semaphore.signal()
         }, abandoned: {
-            box.set(.failure(NuxRuntimeExecutorError.closed))
+            box.set(.failure(NuxExecutorError.closed))
             semaphore.signal()
         })
         guard submitted else {
-            throw NuxRuntimeExecutorError.closed
+            throw NuxExecutorError.closed
         }
         let waited = semaphore.wait(timeout: .now() + timeout)
         guard waited == .success, let result = box.get() else {
-            throw NuxRuntimeExecutorError.closed
+            throw NuxExecutorError.closed
         }
         return try result.get()
     }

@@ -1,5 +1,5 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
-import NuxRuntime
+import Nux
 import UIKit
 
 /// A native UIKit platform control (`UIButton`, `UISwitch`, `UISlider`, or

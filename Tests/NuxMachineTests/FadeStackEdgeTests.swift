@@ -4,7 +4,7 @@ import Foundation
 import XCTest
 import NuxMachine
 import NuxMachineTestSupport
-import NuxRuntime
+import Nux
 
 /// Rows drawn inside a native page, on a simulator with no window, over
 /// `Fixtures/fade-stack`: a cover, `welcome`; `goal`, a `fade` row inside

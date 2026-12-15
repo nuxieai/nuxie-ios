@@ -4,7 +4,7 @@ import Foundation
 import XCTest
 import NuxMachine
 import NuxMachineTestSupport
-import NuxRuntime
+import Nux
 
 /// What a presented surface shows where its page paints nothing: the
 /// canvas the edge reports for the presentation, CSS's `Canvas`, opaque

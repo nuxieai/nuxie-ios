@@ -5,7 +5,7 @@ import UIKit
 import XCTest
 import NuxMachine
 import NuxMachineTestSupport
-import NuxRuntime
+import Nux
 
 /// The times a machine Screen's pointers carry, and who is told they are
 /// real.

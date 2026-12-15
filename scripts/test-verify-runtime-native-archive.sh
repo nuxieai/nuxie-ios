@@ -3,7 +3,7 @@
 set -euo pipefail
 
 if [[ $# -ne 2 ]]; then
-    echo "usage: $0 /path/to/Nuxie.framework /path/to/NuxRuntime.xcframework" >&2
+    echo "usage: $0 /path/to/Nuxie.framework /path/to/Nux.xcframework" >&2
     exit 64
 fi
 
@@ -13,7 +13,7 @@ repository_root="$(cd "$(dirname "$0")/.." && pwd)"
 temporary="$(mktemp -d)"
 trap 'rm -rf "${temporary}"' EXIT
 
-runtime_path="${temporary}/NuxRuntime.xcframework"
+runtime_path="${temporary}/Nux.xcframework"
 device_identifier="ios-arm64"
 simulator_identifier="ios-arm64_x86_64-simulator"
 macos_identifier="macos-arm64_x86_64"

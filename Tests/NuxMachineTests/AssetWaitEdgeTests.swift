@@ -4,7 +4,7 @@ import Foundation
 import XCTest
 import NuxMachine
 import NuxMachineTestSupport
-import NuxRuntime
+import Nux
 
 /// An edge whose page draws files of the Experience's folder waits for them
 /// on a simulator, with no window: the start asks the byte source and does

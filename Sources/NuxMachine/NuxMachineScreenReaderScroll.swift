@@ -158,7 +158,7 @@
 
 import CoreGraphics
 import Foundation
-import NuxRuntime
+import Nux
 
 /// Which way a screen reader asks a `scroll` to move, as what it shows next.
 package enum NuxMachineScrollDirection: Equatable, Sendable {

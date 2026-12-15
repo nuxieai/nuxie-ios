@@ -8,7 +8,7 @@ import XCTest
 import Nuxie
 import NuxMachine
 import NuxMachineTestSupport
-import NuxRuntime
+import Nux
 
 /// Stillwater's paywall on a simulator, with no window: the machine compiled
 /// from Stillwater's five `.pr` files, and the paywall drawn from

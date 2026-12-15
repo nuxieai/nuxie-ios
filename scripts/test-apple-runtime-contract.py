@@ -60,7 +60,7 @@ class SlimRuntimeContractTests(unittest.TestCase):
 
     def test_rejects_retired_product_types_even_without_functions(self) -> None:
         for type_name in (
-            "NuxRuntimeBinding",
+            "NuxBinding",
             "NuxExperienceContext",
             "NuxScreenSession",
             "NuxFlowSession",

@@ -2,7 +2,7 @@
 import XCTest
 import NuxMachine
 import NuxMachineTestSupport
-import NuxRuntime
+import Nux
 
 /// One delivery whose rows begin a presentation and end it, or end one and
 /// begin another. A delivery's rows are a log of what the machine did in

@@ -1,6 +1,6 @@
-import NuxRuntimeC
+import NuxC
 
-func typecheckNuxRuntimeC(bytes: UnsafePointer<UInt8>, count: Int) {
+func typecheckNuxC(bytes: UnsafePointer<UInt8>, count: Int) {
     precondition(nux_capi_abi_version() == UInt32(NUX_CAPI_ABI_VERSION))
     var renderer: OpaquePointer?
     var file: OpaquePointer?

@@ -4,7 +4,7 @@ import Foundation
 import XCTest
 import NuxMachine
 import NuxMachineTestSupport
-import NuxRuntime
+import Nux
 
 /// What the edge shows is the record's presented stack, on a simulator with
 /// no window, over `Fixtures/two-screens`: a cover, `first`, and a sheet,

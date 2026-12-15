@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import NuxRuntime
+@testable import Nux
 
 /// Unit tests covering `NuxieNativeFileAssetKind.model3d` (ABI kind 7) and
 /// `NuxieNativeRuntime.EmptySurfaceAsset.model3d` (UNIV-8547).

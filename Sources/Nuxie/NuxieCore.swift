@@ -29,7 +29,7 @@ enum NuxieBuild {
 /// Directly wires `SyncStore` (`sync.db`) → `SyncCoordinator` → `FeatureService` + `StoreKit/` + `Nux/`.
 final class NuxieCore: @unchecked Sendable {
     let configuration: NuxieSetupConfiguration
-    let runtimeSettings: NuxRuntimeSettings
+    let runtimeSettings: NuxSettings
 
     let dateProvider: DateProviderProtocol
     let sleepProvider: SleepProviderProtocol
@@ -65,7 +65,7 @@ final class NuxieCore: @unchecked Sendable {
     ) throws {
         self.configuration = configuration
         self.featureInfo = featureInfo
-        self.runtimeSettings = NuxRuntimeSettings(
+        self.runtimeSettings = NuxSettings(
             purchaseDelegate: configuration.purchaseDelegate,
             purchaseHandlingMode: configuration.purchaseHandlingMode
         )

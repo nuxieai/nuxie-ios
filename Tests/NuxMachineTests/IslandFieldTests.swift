@@ -4,7 +4,7 @@ import Foundation
 import UIKit
 import XCTest
 import NuxMachine
-import NuxRuntime
+import Nux
 
 /// The platform's field over an island: the look it takes, the limit it
 /// keeps, the edits it sends and the writes it takes from the Experience.

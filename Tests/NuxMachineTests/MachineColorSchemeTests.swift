@@ -5,7 +5,7 @@ import UIKit
 import XCTest
 import NuxMachine
 import NuxMachineTestSupport
-import NuxRuntime
+import Nux
 
 /// Light and dark on the machine path, on a simulator with no window of the
 /// host's: the session is told the client's environment, and Stillwater's

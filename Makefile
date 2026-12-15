@@ -31,12 +31,12 @@ NUX_RUNTIME_XCFRAMEWORK ?=
 NUX_RUNTIME_SIMULATOR_ONLY ?=
 RUNTIME_SLICE_OPTION := $(if $(filter 1,$(NUX_RUNTIME_SIMULATOR_ONLY)),--simulator-only,)
 RUNTIME_ARTIFACTS_DIR := .artifacts
-STAGED_RUNTIME_XCFRAMEWORK := $(RUNTIME_ARTIFACTS_DIR)/NuxRuntime.xcframework
+STAGED_RUNTIME_XCFRAMEWORK := $(RUNTIME_ARTIFACTS_DIR)/Nux.xcframework
 NUX_MACHINE_XCFRAMEWORK ?=
 STAGED_MACHINE_XCFRAMEWORK := $(RUNTIME_ARTIFACTS_DIR)/NuxMachine.xcframework
-UNSTAGED_RUNTIME_MESSAGE := No NuxRuntime xcframework is staged at .artifacts/NuxRuntime.xcframework. Stage one with `make stage-runtime-xcframework NUX_RUNTIME_XCFRAMEWORK=<path to a built NuxRuntime.xcframework>`. NUX_RUNTIME_USE_LOCAL=0 selects the pinned release runtime instead.
+UNSTAGED_RUNTIME_MESSAGE := No Nux xcframework is staged at .artifacts/Nux.xcframework. Stage one with `make stage-runtime-xcframework NUX_RUNTIME_XCFRAMEWORK=<path to a built Nux.xcframework>`. NUX_RUNTIME_USE_LOCAL=0 selects the pinned release runtime instead.
 RUNTIME_ARTIFACT_METADATA := Runtime/artifact.json
-DOWNLOADED_RUNTIME_ARCHIVE := $(RUNTIME_ARTIFACTS_DIR)/NuxRuntime.xcframework.zip
+DOWNLOADED_RUNTIME_ARCHIVE := $(RUNTIME_ARTIFACTS_DIR)/Nux.xcframework.zip
 MACHINE_ARTIFACT_METADATA := Runtime/machine-artifact.json
 DOWNLOADED_MACHINE_ARCHIVE := $(RUNTIME_ARTIFACTS_DIR)/NuxMachine.xcframework.zip
 NUX_RUNTIME_REFERENCE_APP := $(CURDIR)/.bazel-artifacts/build/ios-simulator/Debug/NuxieExperienceRuntimeReference.app
@@ -207,7 +207,7 @@ stage-runtime-xcframework:
 	@set -eu; \
 	source="$(NUX_RUNTIME_XCFRAMEWORK)"; \
 	if [ -z "$$source" ]; then \
-		echo "Set NUX_RUNTIME_XCFRAMEWORK to a built NuxRuntime.xcframework" >&2; \
+		echo "Set NUX_RUNTIME_XCFRAMEWORK to a built Nux.xcframework" >&2; \
 		exit 1; \
 	fi; \
 	if [ ! -d "$$source" ]; then \
@@ -217,7 +217,7 @@ stage-runtime-xcframework:
 	mkdir -p "$(RUNTIME_ARTIFACTS_DIR)"; \
 	temporary=$$(mktemp -d "$(RUNTIME_ARTIFACTS_DIR)/.runtime-stage.XXXXXX"); \
 	trap 'rm -rf "$$temporary"' EXIT; \
-	candidate="$$temporary/NuxRuntime.xcframework"; \
+	candidate="$$temporary/Nux.xcframework"; \
 	ditto "$$source" "$$candidate"; \
 	scripts/verify-runtime-artifact.sh --xcframework "$$candidate" $(RUNTIME_SLICE_OPTION); \
 	rm -rf "$(STAGED_RUNTIME_XCFRAMEWORK)"; \
