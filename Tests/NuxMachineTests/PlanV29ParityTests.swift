@@ -412,7 +412,7 @@ final class PlanV29ParityTests: XCTestCase {
 
     func testOpenLinkFromNuxieAppModuleInvokesOpenerWithoutFaulting() async throws {
         let source = """
-        use open_link from "nuxie/app"
+        use open_link from "nux/app"
 
         routes nav
           home "/"
@@ -443,7 +443,7 @@ final class PlanV29ParityTests: XCTestCase {
             text "Home"
         """
 
-        // Unawaited client told send (`use open_link from "nuxie/app"`) invokes
+        // Unawaited client told send (`use open_link from "nux/app"`) invokes
         // the injected opener without faulting or sending a mutation reply.
         do {
             let openedURLs = Locked<[URL]>([])
@@ -519,7 +519,7 @@ final class PlanV29ParityTests: XCTestCase {
 
     func testStartEntryClientReadsExposesWaitReadsAndHoldsUntilSettledOrTimedOut() async throws {
         let source = """
-        use product from "nuxie/store"
+        use product from "nux/store"
 
         routes nav
           home "/"

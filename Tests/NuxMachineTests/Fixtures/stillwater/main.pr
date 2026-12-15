@@ -1,4 +1,4 @@
-use product, purchase, restore, Purchase from "nuxie/store"
+use product, purchase, restore, Purchase from "nux/store"
 use customer, access, track from "nuxie/person"
 use assigned, exposed from "nuxie/experiments"
 goal "$purchase_completed" within 14d

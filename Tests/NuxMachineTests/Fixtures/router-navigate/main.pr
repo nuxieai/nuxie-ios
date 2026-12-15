@@ -1,4 +1,4 @@
-use navigate from "nuxie/app"
+use navigate from "nux/app"
 use Page from "pages"
 
 routes nav

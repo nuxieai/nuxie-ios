@@ -27,7 +27,7 @@ final class StandInStoreTests: XCTestCase {
     }
 
     /// The stand-in answers each `product` ask with the twelve fields of
-    /// `nuxie/store`'s `Product` (`PrimerStore.ProductField` order), the six offer
+    /// `nux/store`'s `Product` (`PrimerStore.ProductField` order), the six offer
     /// fields as `none`, and wraps back to the first on the fourth ask.
     func testTheStandInAnswersEachProductAskWithTheParentsProductsInOrder() async throws {
         let ids = try Self.stillwaterProductIDs()

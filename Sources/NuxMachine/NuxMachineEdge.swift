@@ -736,7 +736,7 @@ package actor NuxMachineEdge {
     /// (`POST /nux`, kind `call_arrival`); none for an edge with no connection
     /// to a server, which answers every server call `offline` at once.
     private let serverCall: (@Sendable (NuxMachineCallID, Data) async -> NuxMachineServerCallOutcome)?
-    /// Injectable URL opener for `nuxie/app`'s `open_link(url)` (`UNIV-7558`).
+    /// Injectable URL opener for `nux/app`'s `open_link(url)` (`UNIV-7558`).
     private let openLink: @Sendable (URL) async -> Bool
     /// Optional pre-start client-read waiter (`UNIV-6488`), invoked before
     /// `session.start(...)` when an event's start entry declares `wait_reads`.
@@ -1187,7 +1187,7 @@ package actor NuxMachineEdge {
         await UIApplication.shared.open(url)
     }
 
-    /// Validates a URL string for `nuxie/app`'s `open_link(url)` (`UNIV-7558`).
+    /// Validates a URL string for `nux/app`'s `open_link(url)` (`UNIV-7558`).
     /// Accepts `http`/`https` URLs with a non-empty host and safe custom
     /// deep-link schemes while rejecting empty, malformed, control-character,
     /// or dangerous URLs (`javascript:`, `data:`, `file:`, `vbscript:`,
@@ -3945,7 +3945,7 @@ package actor NuxMachineEdge {
         }
     }
 
-    /// A `call` row: client calls go to `open_link` (for `nuxie/app`) or to the
+    /// A `call` row: client calls go to `open_link` (for `nux/app`) or to the
     /// store in row order; server-placed sends and live `source server` reads
     /// post their arrival bytes (`nux_machine_call_arrival`) through
     /// `serverCall` and read the server's `Asked` reply (`nux_machine_asked`).
@@ -3995,7 +3995,7 @@ package actor NuxMachineEdge {
             working[call.id] = task
             return
         }
-        // `nuxie/app`'s `send client open_link(url: string)` (`UNIV-7558`).
+        // `nux/app`'s `send client open_link(url: string)` (`UNIV-7558`).
         if call.externName == "open_link" {
             let rawURL: String?
             if case .text(let value)? = call.arguments.first(where: { $0.name == "url" })?.value {

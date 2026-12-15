@@ -24,7 +24,7 @@ package enum NuxMachineStoreFault: Error, Equatable, Sendable {
     case unknownExtern(String)
 }
 
-/// The `status` of `nuxie/store`'s `Purchase`, the answer of `purchase` and
+/// The `status` of `nux/store`'s `Purchase`, the answer of `purchase` and
 /// `restore`.
 package enum NuxMachinePurchaseStatus: String, Sendable {
     case completed, cancelled, failed, pending

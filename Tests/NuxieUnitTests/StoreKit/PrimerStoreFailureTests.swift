@@ -3,7 +3,7 @@ import StoreKit
 import XCTest
 @testable import Nuxie
 
-/// A product request's error as a Nux Experience's `nuxie/store` hears it:
+/// A product request's error as a Nux Experience's `nux/store` hears it:
 /// the product service hands its errors on normalized (no connection is
 /// `networkUnavailable`, anything it does not name is `unknown` around the
 /// cause), so each form a missing connection or a timeout reaches the Nux

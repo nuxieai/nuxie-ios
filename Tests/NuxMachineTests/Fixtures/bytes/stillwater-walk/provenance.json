@@ -14,8 +14,8 @@
     "plan.bin": {
       "from": "stillwater-walk.plan.bin",
       "parentBlob": "8ec392e4854a0b3e16f67c9835dce0d2b2ed7e46",
-      "sha256": "fd9e341f6cf735dfc35a97672d33ce1c1aba3d10dd45b1b2b73615e7e4df0842",
-      "sizeBytes": 29283,
+      "sha256": "d1f7c324f9c0e3f21f46b918281fa374f50f75597acd25f9b29bf2b04e473e54",
+      "sizeBytes": 29281,
       "holds": "Stillwater's plan"
     },
     "01.ask-if-current.bin": {
@@ -34,7 +34,7 @@
     },
     "25.take-copy-ipad.reply.bin": {
       "from": "stillwater-walk.24.take-copy-ipad.reply.bin",
-      "sha256": "59e9a28f4b88f2e27efa3b4f7be675d4f8116df655eca43d732d5a0383147580",
+      "sha256": "9043ccdba867cf905304767faf856ba0a3977103e3ab37d21791e848a7bea945",
       "sizeBytes": 997,
       "parentBlob": "d1235f1886c4c58243a6536b88fede59a95fd5ef"
     }

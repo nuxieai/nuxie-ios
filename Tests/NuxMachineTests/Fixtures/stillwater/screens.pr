@@ -1,4 +1,4 @@
-use Product from "nuxie/store"
+use Product from "nux/store"
 
 component Offer
   props

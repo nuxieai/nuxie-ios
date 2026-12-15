@@ -2,7 +2,7 @@
 import Foundation
 import NuxMachine
 
-/// The store a Nux Experience's `nuxie/store` calls reach: `product`,
+/// The store a Nux Experience's `nux/store` calls reach: `product`,
 /// `purchase` and `restore`, each answered through the app's store
 /// ([`PrimerStoreService`]) by what its arguments name.
 ///
@@ -400,8 +400,8 @@ package struct PrimerStore: NuxMachineStore {
         }
     }
 
-    /// The twelve fields of `nuxie/store`'s `Product` shape, in the exact
-    /// order `library/nuxie/store.nux` declares them. Both `PrimerStore` and
+    /// The twelve fields of `nux/store`'s `Product` shape, in the same
+    /// order `library/nux/store.pr` declares them. Both `PrimerStore` and
     /// `NuxMachineStandInStore` encode a product through this one table so
     /// the two cannot drift.
     package enum ProductField: String, CaseIterable, Sendable {
@@ -436,7 +436,7 @@ package struct PrimerStore: NuxMachineStore {
         }
     }
 
-    /// `product` as `nuxie/store`'s twelve-field `Product` shape, in
+    /// `product` as `nux/store`'s twelve-field `Product` shape, in
     /// [`ProductField`] order.
     package static func reply(_ product: PrimerStoreProduct) -> NuxMachineReply {
         .answer(ProductField.allCases.map { $0.value(from: product) })

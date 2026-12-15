@@ -119,7 +119,7 @@ struct NuxieStoreService: PrimerStoreService {
         }
     }
 
-    /// StoreKit's introductory payment mode as `nuxie/store`'s offer kind.
+    /// StoreKit's introductory payment mode as `nux/store`'s offer kind.
     private static func offerKind(_ mode: StoreProduct.IntroductoryTerms.PaymentMode) -> PrimerStoreOffer.Kind {
         switch mode {
         case .freeTrial: return .freeTrial
