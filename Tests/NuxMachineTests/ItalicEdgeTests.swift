@@ -6,7 +6,7 @@ import UIKit
 import XCTest
 import NuxMachine
 import NuxMachineTestSupport
-import NuxRuntime
+import Nux
 
 /// `Fixtures/views-italic` on a simulator, with no window: a page whose
 /// first line, "Quiet hours begin at nine" at 17 points, is italic in the

@@ -3,7 +3,7 @@ import CoreText
 import CryptoKit
 import Foundation
 import ImageIO
-@_implementationOnly import NuxRuntimeC
+@_implementationOnly import NuxC
 #if os(iOS)
 import UIKit
 #else

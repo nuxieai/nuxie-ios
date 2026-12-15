@@ -28,8 +28,8 @@ class ConsumerArtifactContractTests(unittest.TestCase):
     def test_unstaged_runtime_stop_message_matches_all_entry_points(self):
         message = sdk.UNSTAGED_RUNTIME_MESSAGE
         for detail in (
-            "No NuxRuntime xcframework is staged at .artifacts/NuxRuntime.xcframework.",
-            "make stage-runtime-xcframework NUX_RUNTIME_XCFRAMEWORK=<path to a built NuxRuntime.xcframework>",
+            "No Nux xcframework is staged at .artifacts/Nux.xcframework.",
+            "make stage-runtime-xcframework NUX_RUNTIME_XCFRAMEWORK=<path to a built Nux.xcframework>",
             "NUX_RUNTIME_USE_LOCAL=0 selects the pinned release runtime instead.",
         ):
             self.assertIn(detail, message)
@@ -92,7 +92,7 @@ class ConsumerArtifactContractTests(unittest.TestCase):
             workspace.mkdir()
             execution_root = root / "isolated-output/execroot/_main"
             files = ["bazel-out/ios-arm64/bin/NuxieSDK.zip",
-                     "external/+runtime+nux_runtime_release/NuxRuntime.xcframework/Info.plist"]
+                     "external/+runtime+nux_runtime_release/Nux.xcframework/Info.plist"]
             for name in files:
                 file = execution_root / name
                 file.parent.mkdir(parents=True, exist_ok=True)
@@ -155,7 +155,7 @@ class ConsumerArtifactContractTests(unittest.TestCase):
     def test_runtime_inputs_follow_exact_platform_slice_metadata(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            runtime = root / "runtime/NuxRuntime.xcframework"
+            runtime = root / "runtime/Nux.xcframework"
             libraries = []
             for identifier, target, variant, architectures in [
                 ("device", "ios", "", ["arm64"]),
@@ -164,18 +164,18 @@ class ConsumerArtifactContractTests(unittest.TestCase):
             ]:
                 headers = runtime / identifier / "Headers"
                 headers.mkdir(parents=True)
-                (headers / "module.modulemap").write_text("module NuxRuntimeC {}")
+                (headers / "module.modulemap").write_text("module NuxC {}")
                 (runtime / identifier / "runtime.a").write_bytes(b"archive")
                 libraries.append({"LibraryIdentifier": identifier, "LibraryPath": "runtime.a",
                                   "HeadersPath": "Headers", "SupportedPlatform": target,
                                   "SupportedPlatformVariant": variant, "SupportedArchitectures": architectures})
             (runtime / "Info.plist").write_bytes(plistlib.dumps({"AvailableLibraries": libraries}))
             selected = sdk.runtime_dependencies(root, "ios-simulator", ["arm64", "x86_64"])
-            self.assertEqual(selected["module"], "NuxRuntimeC")
-            self.assertEqual(selected["library"], "runtime/NuxRuntime.xcframework/simulator/runtime.a")
-            self.assertEqual(selected["moduleMap"], "runtime/NuxRuntime.xcframework/simulator/Headers/module.modulemap")
+            self.assertEqual(selected["module"], "NuxC")
+            self.assertEqual(selected["library"], "runtime/Nux.xcframework/simulator/runtime.a")
+            self.assertEqual(selected["moduleMap"], "runtime/Nux.xcframework/simulator/Headers/module.modulemap")
             self.assertEqual(sdk.runtime_dependencies(root, "ios-device", ["arm64"])["library"],
-                             "runtime/NuxRuntime.xcframework/device/runtime.a")
+                             "runtime/Nux.xcframework/device/runtime.a")
             with self.assertRaises(ValueError):
                 sdk.runtime_dependencies(root, "ios-device", ["x86_64"])
             (runtime / "simulator/Headers/module.modulemap").unlink()
@@ -191,14 +191,14 @@ class ConsumerArtifactContractTests(unittest.TestCase):
             resource = root / "ios-device/Release/Nuxie_Nuxie.bundle/timezone-bundle.json"
             resource.parent.mkdir(parents=True)
             resource.write_bytes(b"{}")
-            artifact = {"release": "apple-runtime-v0.10.13", "url": "https://example.test/pinned.zip", "checksum": "a" * 64}
+            artifact = {"release": "nux-apple-v0.10.0", "url": "https://example.test/pinned.zip", "checksum": "a" * 64}
             artifact_set = {"buildSourceRevision": "b" * 40, "runtimeIdentity": "0.10.13@" + "b" * 40}
             result = sdk.manifest(root, [{"platform": "ios-device"}], "c" * 40, False, artifact, artifact_set, "d" * 64)
             self.assertEqual(result["schemaVersion"], 1)
             self.assertEqual(result["sdk"], "ios")
             self.assertEqual(result["runtime"], {
                 **artifact, "sourceCommit": "b" * 40, "identity": "0.10.13@" + "b" * 40,
-                "path": "runtime/NuxRuntime.xcframework",
+                "path": "runtime/Nux.xcframework",
             })
             self.assertFalse(result["sourceDirty"])
             self.assertEqual(result["sourceContentDigest"], "d" * 64)
@@ -418,7 +418,7 @@ class NativeCommandSelectionTests(unittest.TestCase):
                 " return 0\n")
             for arguments, requirements in [
                 (["--suite", "macos-runtime-executor"], ["xcode"]),
-                (["--scheme", "NuxRuntimeExecutorMacTests"], ["xcode"]),
+                (["--scheme", "NuxExecutorMacTests"], ["xcode"]),
                 (["--suite", "macos-unit"], ["xcode"]),
                 (["--suite", "runtime-executor"], None),
                 (["--gate"], None),
@@ -428,7 +428,7 @@ class NativeCommandSelectionTests(unittest.TestCase):
                         patch("sys.argv", ["sdk.py", "test", *arguments]), \
                         patch.dict(os.environ, {"_NUXIE_POOL_NESTED": "0"}), patch.object(sdk, "run") as run, \
                         patch.object(sdk, "STAGED_MACHINE", "missing/NuxMachine.xcframework"), \
-                        patch.object(sdk, "STAGED_RUNTIME", "missing/NuxRuntime.xcframework"):
+                        patch.object(sdk, "STAGED_RUNTIME", "missing/Nux.xcframework"):
                     sdk.main()
                     run.assert_not_called()
                     actual = json.loads(receipt.read_text())
@@ -495,8 +495,8 @@ class NativeCommandSelectionTests(unittest.TestCase):
 
     def test_executor_suites_select_runtime_only_targets_and_platforms(self):
         for suite, target, platform in [
-            ("runtime-executor", "NuxRuntimeExecutorTests", "ios_sim_arm64"),
-            ("macos-runtime-executor", "NuxRuntimeExecutorMacTests", "macos_arm64"),
+            ("runtime-executor", "NuxExecutorTests", "ios_sim_arm64"),
+            ("macos-runtime-executor", "NuxExecutorMacTests", "macos_arm64"),
         ]:
             for selector in (["--suite", suite], ["--scheme", target]):
                 with self.subTest(selector=selector):
@@ -507,13 +507,13 @@ class NativeCommandSelectionTests(unittest.TestCase):
                     self.assertEqual(any(arg.startswith("--ios_simulator_device=") for arg in command),
                                      platform == "ios_sim_arm64")
                     command = self.command(["test", *selector, "--test-filter",
-                                            target + "/NuxRuntimeExecutorTests/testExecutorShutdownIsIdempotentAndRejectsNewWork"])
+                                            target + "/NuxExecutorTests/testExecutorShutdownIsIdempotentAndRejectsNewWork"])
                     self.assertIn("--test_filter=" + target +
-                                  ".NuxRuntimeExecutorTests/testExecutorShutdownIsIdempotentAndRejectsNewWork", command)
+                                  ".NuxExecutorTests/testExecutorShutdownIsIdempotentAndRejectsNewWork", command)
 
     def test_focused_runtime_suite_selects_runtime_executor_target(self):
         command = self.command(["test", "--suite", "native-runtime"])
-        self.assertEqual(command[-1], "//:NuxRuntimeExecutorTests")
+        self.assertEqual(command[-1], "//:NuxExecutorTests")
 
     def test_make_scheme_and_xcode_selector_preserve_destination_and_filter(self):
         command = self.command(["test", "--scheme", "NuxieSDKUnitTests",
@@ -532,10 +532,10 @@ class NativeCommandSelectionTests(unittest.TestCase):
         commands = [call.args[0] for call in run.call_args_list]
         expected = [
             ("NuxieSDKUnitTests", "ios_sim_arm64"),
-            ("NuxRuntimeExecutorTests", "ios_sim_arm64"),
+            ("NuxExecutorTests", "ios_sim_arm64"),
             ("NuxieSDKIntegrationTests", "ios_sim_arm64"),
             ("NuxieSDKMacUnitTests", "macos_arm64"),
-            ("NuxRuntimeExecutorMacTests", "macos_arm64"),
+            ("NuxExecutorMacTests", "macos_arm64"),
         ]
         self.assertEqual(len(commands), len(expected))
         for command, (target, platform) in zip(commands, expected):
@@ -639,15 +639,15 @@ class NativeCommandSelectionTests(unittest.TestCase):
     def test_framework_publication_retains_owning_runtime_module_and_platform_c_headers(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            module = root / "compiled/NuxRuntime.swiftmodule"
+            module = root / "compiled/Nux.swiftmodule"
             module.parent.mkdir()
             module.write_bytes(b"configured runtime module")
-            runtime = root / "NuxRuntime.xcframework"
+            runtime = root / "Nux.xcframework"
             libraries = []
             for identifier, variant in [("device", ""), ("simulator", "simulator")]:
                 headers = runtime / identifier / "Headers"
                 headers.mkdir(parents=True)
-                (headers / "module.modulemap").write_text("module NuxRuntimeC { header \"nux.h\" }")
+                (headers / "module.modulemap").write_text("module NuxC { header \"nux.h\" }")
                 (headers / "nux.h").write_text(identifier + " C ABI")
                 libraries.append({"LibraryIdentifier": identifier, "HeadersPath": "Headers",
                                   "SupportedPlatform": "ios", "SupportedPlatformVariant": variant,
@@ -664,22 +664,22 @@ class NativeCommandSelectionTests(unittest.TestCase):
             build.assert_called_once_with(["bazel", "build", *flags,
                 "--aspects=//scripts/bazel:sdk.bzl%sdk_runtime_imports_aspect",
                 "--output_groups=sdk_runtime_imports", "//:NuxieSDK"])
-            outputs.assert_called_once_with('filter("^(//:NuxRuntime|//Sources/NuxMachine:NuxMachine)$", deps(//:NuxieSDK))', flags)
-            self.assertEqual((stage / "NuxRuntime.swiftmodule").read_bytes(), module.read_bytes())
+            outputs.assert_called_once_with('filter("^(//:Nux|//Sources/NuxMachine:NuxMachine)$", deps(//:NuxieSDK))', flags)
+            self.assertEqual((stage / "Nux.swiftmodule").read_bytes(), module.read_bytes())
             self.assertEqual((stage / "runtime-headers/nux.h").read_text(), "simulator C ABI")
 
     def test_framework_publication_retains_configured_machine_module_when_present(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            runtime_module = root / "compiled/NuxRuntime.swiftmodule"
+            runtime_module = root / "compiled/Nux.swiftmodule"
             machine_module = root / "compiled/NuxMachine.swiftmodule"
             runtime_module.parent.mkdir()
             runtime_module.write_bytes(b"configured runtime module")
             machine_module.write_bytes(b"configured machine module")
-            runtime = root / "NuxRuntime.xcframework"
+            runtime = root / "Nux.xcframework"
             headers = runtime / "simulator/Headers"
             headers.mkdir(parents=True)
-            (headers / "module.modulemap").write_text('module NuxRuntimeC { header "nux.h" }')
+            (headers / "module.modulemap").write_text('module NuxC { header "nux.h" }')
             (headers / "nux.h").write_text("simulator C ABI")
             (runtime / "Info.plist").write_bytes(plistlib.dumps({"AvailableLibraries": [
                 {"LibraryIdentifier": "simulator", "HeadersPath": "Headers",
@@ -694,7 +694,7 @@ class NativeCommandSelectionTests(unittest.TestCase):
                     patch.object(sdk, "bazel_command", return_value=["bazel"]), \
                     patch.object(sdk, "run"):
                 sdk.stage_framework_dependencies("NuxieSDK", flags, "ios-simulator", stage)
-            outputs.assert_called_once_with('filter("^(//:NuxRuntime|//Sources/NuxMachine:NuxMachine)$", deps(//:NuxieSDK))', flags)
+            outputs.assert_called_once_with('filter("^(//:Nux|//Sources/NuxMachine:NuxMachine)$", deps(//:NuxieSDK))', flags)
             self.assertEqual((stage / "NuxMachine.swiftmodule").read_bytes(), machine_module.read_bytes())
 
     def test_preparation_rejects_local_machine_override_and_skips_pool_machine_stage(self):
@@ -721,9 +721,9 @@ class NativeCommandSelectionTests(unittest.TestCase):
             res.mkdir(parents=True)
             for name in ("PrivacyInfo.xcprivacy", "timezone-bundle.json", "LICENSE-unicode.txt"):
                 (res / name).write_text("ok")
-            (root / "runtime/NuxRuntime.xcframework/sim/Headers").mkdir(parents=True)
+            (root / "runtime/Nux.xcframework/sim/Headers").mkdir(parents=True)
             (root / "runtime/NuxMachine.xcframework/sim/Headers").mkdir(parents=True)
-            for arch, mods in (("arm64", ("Nuxie", "NuxRuntime", "NuxMachine")), ("x86_64", ("Nuxie", "NuxRuntime"))):
+            for arch, mods in (("arm64", ("Nuxie", "Nux", "NuxMachine")), ("x86_64", ("Nuxie", "Nux"))):
                 static = root / f"ios-simulator/Release/static/{arch}"
                 static.mkdir(parents=True)
                 (static / "Nuxie.h").write_bytes(b"// header")
@@ -736,13 +736,13 @@ class NativeCommandSelectionTests(unittest.TestCase):
                     "configuration": "Release",
                     "framework": "ios-simulator/Release/Nuxie.framework",
                     "architectures": ["arm64", "x86_64"],
-                    "swiftDependencies": ["NuxRuntime", "NuxMachine"],
+                    "swiftDependencies": ["Nux", "NuxMachine"],
                     "swiftModules": [
                         {"module": "Nuxie", "architecture": "arm64", "path": "ios-simulator/Release/static/arm64/Nuxie.swiftmodule"},
-                        {"module": "NuxRuntime", "architecture": "arm64", "path": "ios-simulator/Release/static/arm64/NuxRuntime.swiftmodule"},
+                        {"module": "Nux", "architecture": "arm64", "path": "ios-simulator/Release/static/arm64/Nux.swiftmodule"},
                         {"module": "NuxMachine", "architecture": "arm64", "path": "ios-simulator/Release/static/arm64/NuxMachine.swiftmodule"},
                         {"module": "Nuxie", "architecture": "x86_64", "path": "ios-simulator/Release/static/x86_64/Nuxie.swiftmodule"},
-                        {"module": "NuxRuntime", "architecture": "x86_64", "path": "ios-simulator/Release/static/x86_64/NuxRuntime.swiftmodule"},
+                        {"module": "Nux", "architecture": "x86_64", "path": "ios-simulator/Release/static/x86_64/Nux.swiftmodule"},
                     ],
                     "swiftHeaders": [
                         {"module": "Nuxie", "architecture": "arm64", "path": "ios-simulator/Release/static/arm64/Nuxie.h"},
@@ -750,7 +750,7 @@ class NativeCommandSelectionTests(unittest.TestCase):
                     ],
                     "resourceBundles": ["ios-simulator/Release/Nuxie_Nuxie.bundle"],
                     "nativeDependencies": [
-                        {"module": "NuxRuntimeC", "headers": "runtime/NuxRuntime.xcframework/sim/Headers"},
+                        {"module": "NuxC", "headers": "runtime/Nux.xcframework/sim/Headers"},
                         {"module": "NuxMachineC", "headers": "runtime/NuxMachine.xcframework/sim/Headers", "architectures": ["arm64"]},
                     ],
                 }],

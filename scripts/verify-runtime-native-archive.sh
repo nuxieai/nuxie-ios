@@ -3,7 +3,7 @@
 set -euo pipefail
 
 if [[ $# -ne 2 ]]; then
-    echo "usage: $0 /path/to/Nuxie.framework /path/to/NuxRuntime.xcframework" >&2
+    echo "usage: $0 /path/to/Nuxie.framework /path/to/Nux.xcframework" >&2
     exit 64
 fi
 
@@ -161,17 +161,17 @@ while IFS= read -r archive_path; do
         )"
 
         if [[ -n "${rive_symbols}" ]]; then
-            echo "NuxRuntime archive contains Rive C++ symbols: ${context}" >&2
+            echo "Nux archive contains Rive C++ symbols: ${context}" >&2
             sed 's/^/  /' <<< "${rive_symbols}" >&2
             audit_failed=1
         fi
         if [[ -n "${cpp_abi_symbols}" ]]; then
-            echo "NuxRuntime archive contains C++ ABI symbols: ${context}" >&2
+            echo "Nux archive contains C++ ABI symbols: ${context}" >&2
             sed 's/^/  /' <<< "${cpp_abi_symbols}" >&2
             audit_failed=1
         fi
         if [[ -n "${cpp_members}" ]]; then
-            echo "NuxRuntime archive contains C++ object members: ${context}" >&2
+            echo "Nux archive contains C++ object members: ${context}" >&2
             sed 's/^/  /' <<< "${cpp_members}" >&2
             audit_failed=1
         fi
@@ -179,7 +179,7 @@ while IFS= read -r archive_path; do
 done <"${archive_list}"
 
 if [[ "${archive_count}" -eq 0 ]]; then
-    echo "NuxRuntime.xcframework contains no authored-data extension archive slices" >&2
+    echo "Nux.xcframework contains no authored-data extension archive slices" >&2
     audit_failed=1
 fi
 if [[ "${audit_failed}" -ne 0 ]]; then

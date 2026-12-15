@@ -1,7 +1,7 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import CoreText
 import Foundation
-import NuxRuntime
+import Nux
 import os
 import UIKit
 

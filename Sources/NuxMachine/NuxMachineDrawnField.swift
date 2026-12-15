@@ -1,6 +1,6 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import CoreGraphics
-import NuxRuntime
+import Nux
 import UIKit
 
 /// UTF-16 code-unit position inside a [`NuxMachineDrawnField`].

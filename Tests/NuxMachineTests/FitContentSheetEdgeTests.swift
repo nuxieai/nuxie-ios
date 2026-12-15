@@ -5,7 +5,7 @@ import UIKit
 import XCTest
 import NuxMachine
 import NuxMachineTestSupport
-import NuxRuntime
+import Nux
 
 /// A sheet whose row says `detent="fit-content"` rests at its content's
 /// height, as the engine measures it on the page the sheet's player plays:

@@ -79,7 +79,7 @@ final class StoreKitSyncIntegrationTests: XCTestCase {
         stores.append(store)
         let coordinator = SyncCoordinator(api: api, store: store)
         let identity = IdentityService(initialDistinctId: "user_1", currentDistinctId: "user_1")
-        let settings = NuxRuntimeSettings(purchaseHandlingMode: .full)
+        let settings = NuxSettings(purchaseHandlingMode: .full)
         let scope = PurchaseStorageScope(appIdentifier: "com.nuxie.test", apiKey: "pk_test_1", testStoreEnabled: false)
 
         let reconcilingHistory = HistoryBox<Bool>()
@@ -198,7 +198,7 @@ final class StoreKitSyncIntegrationTests: XCTestCase {
         stores.append(store)
         let coordinator = SyncCoordinator(api: api, store: store)
         let identity = IdentityService(initialDistinctId: "buyer_a", currentDistinctId: "buyer_a")
-        let settings = NuxRuntimeSettings(purchaseHandlingMode: .full)
+        let settings = NuxSettings(purchaseHandlingMode: .full)
         let scope = PurchaseStorageScope(appIdentifier: "com.nuxie.test", apiKey: "pk_test_1", testStoreEnabled: false)
         let pendingStore = InMemoryPendingPurchaseStore()
         let evidenceStore = InMemoryTransactionEvidenceStore()

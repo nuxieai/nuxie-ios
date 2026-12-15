@@ -1,6 +1,6 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import Foundation
-import NuxRuntime
+import Nux
 @_implementationOnly import NuxMachineC
 import os
 

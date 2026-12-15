@@ -3,7 +3,7 @@ import UIKit
 import XCTest
 import NuxMachine
 import NuxMachineTestSupport
-import NuxRuntime
+import Nux
 
 /// A presenter whose page waits for its picture, on a simulator: a real
 /// presenter over `Fixtures/views-picture` and the engine, presenting from a

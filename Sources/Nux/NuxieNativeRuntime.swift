@@ -5,7 +5,7 @@ import CoreVideo
 import ImageIO
 import Metal
 import QuartzCore
-@_implementationOnly import NuxRuntimeC
+@_implementationOnly import NuxC
 
 package enum NuxieNativeStatus: UInt32, Equatable, Sendable {
     case ok = 0
@@ -1162,7 +1162,7 @@ package struct NuxieNativePreparedFileMetrics: Equatable, Sendable {
 /// Metal renderer so the entire native object graph belongs to one exact
 /// renderer factory domain.
 package actor NuxieNativePreparedFile {
-    private let executor: NuxRuntimePinnedThreadExecutor
+    private let executor: NuxPinnedThreadExecutor
     private let bytes: Data
     private let importMode: NuxieNativeImportMode
     private let valuePolicy: NuxieNativeValuePolicy
@@ -1172,7 +1172,7 @@ package actor NuxieNativePreparedFile {
     private var openedSessionCount = 0
 
     private init(
-        executor: NuxRuntimePinnedThreadExecutor,
+        executor: NuxPinnedThreadExecutor,
         bytes: Data,
         importMode: NuxieNativeImportMode,
         valuePolicy: NuxieNativeValuePolicy,
@@ -1192,7 +1192,7 @@ package actor NuxieNativePreparedFile {
         importMode: NuxieNativeImportMode = .portable,
         valuePolicy: NuxieNativeValuePolicy = .empty
     ) async throws -> NuxieNativePreparedFile {
-        let executor = NuxRuntimePinnedThreadExecutor()
+        let executor = NuxPinnedThreadExecutor()
         do {
             let metadata = try await executor.call {
                 let renderer = try NuxieNativeRendererHandle(
@@ -1311,11 +1311,11 @@ package actor NuxieNativePreparedFile {
 /// All mutable native handles remain confined to the prepared file's lane.
 package actor NuxieNativeSessionGroup {
     private let preparedFile: NuxieNativePreparedFile
-    private let executor: NuxRuntimePinnedThreadExecutor
+    private let executor: NuxPinnedThreadExecutor
     private let context: NuxieNativeFileContext
 
     fileprivate init(preparedFile: NuxieNativePreparedFile,
-        executor: NuxRuntimePinnedThreadExecutor, context: NuxieNativeFileContext) {
+        executor: NuxPinnedThreadExecutor, context: NuxieNativeFileContext) {
         self.preparedFile = preparedFile
         self.executor = executor
         self.context = context
@@ -1425,13 +1425,13 @@ package actor NuxieNativeSessionGroup {
 private final class NuxieNativeFileContext: @unchecked Sendable {
     let file: NuxieNativeFileHandle
     let renderer: NuxieNativeRendererHandle
-    let executor: NuxRuntimePinnedThreadExecutor
+    let executor: NuxPinnedThreadExecutor
     var sharedViewModels: [UInt64: NuxieNativeViewModelHandle] = [:]
     var globalViewModels: [String: NuxieNativeViewModelReference] = [:]
     private var pixelWidth: UInt32
     private var pixelHeight: UInt32
 
-    init(executor: NuxRuntimePinnedThreadExecutor, bytes: Data,
+    init(executor: NuxPinnedThreadExecutor, bytes: Data,
         importMode: NuxieNativeImportMode, valuePolicy: NuxieNativeValuePolicy, pixelWidth: UInt32, pixelHeight: UInt32) throws {
         self.executor = executor
         self.pixelWidth = pixelWidth
@@ -1586,13 +1586,13 @@ package actor NuxieNativeRuntime {
         }
     }
 
-    private let executor: NuxRuntimePinnedThreadExecutor
+    private let executor: NuxPinnedThreadExecutor
     private let preparedFile: NuxieNativePreparedFile?
     private var state: NuxieNativeRuntimeState?
     private let syncStateRef: SyncStateRef
 
     fileprivate init(
-        executor: NuxRuntimePinnedThreadExecutor,
+        executor: NuxPinnedThreadExecutor,
         state: NuxieNativeRuntimeState,
         preparedFile: NuxieNativePreparedFile? = nil
     ) {
@@ -1608,7 +1608,7 @@ package actor NuxieNativeRuntime {
     package static func inspectAssets(bytes: Data, videoEnabled: Bool = true) async throws
         -> [NuxieNativeFileAssetDescriptor]
     {
-        let executor = NuxRuntimePinnedThreadExecutor()
+        let executor = NuxPinnedThreadExecutor()
         return try await executor.callThenShutdown {
             let renderer = try NuxieNativeRendererHandle(
                 executor: executor,
@@ -1681,7 +1681,7 @@ package actor NuxieNativeRuntime {
         pixelWidth: UInt32,
         pixelHeight: UInt32
     ) async throws -> NuxieNativeRuntime {
-        let executor = NuxRuntimePinnedThreadExecutor()
+        let executor = NuxPinnedThreadExecutor()
         do {
             let state = try await executor.call {
                 try NuxieNativeRuntimeState(
@@ -1725,7 +1725,7 @@ package actor NuxieNativeRuntime {
         bindDefaultViewModel: Bool,
         importMode: NuxieNativeImportMode
     ) async throws -> NuxieNativeRuntime {
-        let executor = NuxRuntimePinnedThreadExecutor()
+        let executor = NuxPinnedThreadExecutor()
         do {
             let state = try await executor.call {
                 try NuxieNativeRuntimeState(
@@ -2371,7 +2371,7 @@ private final class NuxieNativeOwnedHandle: @unchecked Sendable {
         }
     }
 
-    private let executor: NuxRuntimePinnedThreadExecutor
+    private let executor: NuxPinnedThreadExecutor
     private let name: String
     private let free: FreeOperation
     private var handle: OpaquePointer?
@@ -2379,7 +2379,7 @@ private final class NuxieNativeOwnedHandle: @unchecked Sendable {
     init(
         _ handle: OpaquePointer,
         name: String,
-        executor: NuxRuntimePinnedThreadExecutor,
+        executor: NuxPinnedThreadExecutor,
         free: @escaping Free
     ) {
         self.handle = handle
@@ -2457,7 +2457,7 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
     private var isClosed = false
 
     init(
-        executor: NuxRuntimePinnedThreadExecutor,
+        executor: NuxPinnedThreadExecutor,
         bytes: Data,
         artboard artboardChoice: NuxieNativeArtboardChoice,
         selection: NuxieNativePlayerSelection,
@@ -2530,7 +2530,7 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
     }
 
     init(
-        executor: NuxRuntimePinnedThreadExecutor,
+        executor: NuxPinnedThreadExecutor,
         emptyWidth: Float,
         emptyHeight: Float,
         assets: [NuxieNativeRuntime.EmptySurfaceAsset],
@@ -2765,7 +2765,7 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
     }
 
     func captureSemantics(
-        executor: NuxRuntimePinnedThreadExecutor,
+        executor: NuxPinnedThreadExecutor,
         textRuns: [String],
         nativeInputs: [String],
         islands: [NuxieNativeSceneObject] = []
@@ -2960,7 +2960,7 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
     }
 
     func fieldViewModelInstance(captureID: UUID, nodeID: UInt32, name: String,
-        executor: NuxRuntimePinnedThreadExecutor) throws -> UInt64? {
+        executor: NuxPinnedThreadExecutor) throws -> UInt64? {
         guard let capture = semanticCapture, capture.id == captureID else {
             throw nativeFailure(status: NUX_STATUS_HANDLE_MISMATCH.rawValue, operation: "resolve field owner")
         }
@@ -3215,7 +3215,7 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
     }
 
     func acquireListItem(owner: NuxieNativeViewModelReference, path: String,
-        index: Int, expectedIdentity: UInt64, executor: NuxRuntimePinnedThreadExecutor) throws
+        index: Int, expectedIdentity: UInt64, executor: NuxPinnedThreadExecutor) throws
         -> NuxieNativeViewModelReference {
         let root = try self.rootViewModelReference()
         guard index >= 0, let handle = owner == root ? self.viewModel
@@ -3593,7 +3593,7 @@ func withNuxieNativeRuleGroups<T>(_ entries: [NuxieNativeRuleGroup],
 }
 
 private final class NuxieNativeFileHandle: @unchecked Sendable {
-    private let executor: NuxRuntimePinnedThreadExecutor
+    private let executor: NuxPinnedThreadExecutor
     private let owned: NuxieNativeOwnedHandle
 
     func installValueMarkers(_ entries: [NuxieNativeValueMarker]) throws {
@@ -3621,7 +3621,7 @@ private final class NuxieNativeFileHandle: @unchecked Sendable {
     }
 
     init(
-        executor: NuxRuntimePinnedThreadExecutor,
+        executor: NuxPinnedThreadExecutor,
         renderer: NuxieNativeRendererHandle,
         bytes: Data,
         importMode: NuxieNativeImportMode,
@@ -3704,7 +3704,7 @@ private final class NuxieNativeFileHandle: @unchecked Sendable {
     }
 
     init(
-        executor: NuxRuntimePinnedThreadExecutor,
+        executor: NuxPinnedThreadExecutor,
         renderer: NuxieNativeRendererHandle,
         emptyWidth: Float,
         emptyHeight: Float,
@@ -4094,10 +4094,10 @@ private final class NuxieNativeViewModelCatalogHandle {
 }
 
 private final class NuxieNativeArtboardHandle: @unchecked Sendable {
-    private let executor: NuxRuntimePinnedThreadExecutor
+    private let executor: NuxPinnedThreadExecutor
     fileprivate let owned: NuxieNativeOwnedHandle
 
-    init(executor: NuxRuntimePinnedThreadExecutor, handle: OpaquePointer) {
+    init(executor: NuxPinnedThreadExecutor, handle: OpaquePointer) {
         self.executor = executor
         self.owned = NuxieNativeOwnedHandle(
             handle,
@@ -4166,7 +4166,7 @@ private final class NuxieNativePlayerHandle: @unchecked Sendable {
     /// out only the clips it wrote, before it returns.
     private var islandClips: [NuxIslandClip] = []
 
-    init(executor: NuxRuntimePinnedThreadExecutor, handle: OpaquePointer) {
+    init(executor: NuxPinnedThreadExecutor, handle: OpaquePointer) {
         self.owned = NuxieNativeOwnedHandle(
             handle,
             name: "player",
@@ -4932,7 +4932,7 @@ private final class NuxieNativePlayerStepResultHandle {
 private final class NuxieNativeViewModelHandle: @unchecked Sendable {
     fileprivate let owned: NuxieNativeOwnedHandle
 
-    init(executor: NuxRuntimePinnedThreadExecutor, handle: OpaquePointer) {
+    init(executor: NuxPinnedThreadExecutor, handle: OpaquePointer) {
         self.owned = NuxieNativeOwnedHandle(
             handle,
             name: "view model",
@@ -5236,7 +5236,7 @@ private final class NuxieNativeRendererHandle: @unchecked Sendable {
     private let owned: NuxieNativeOwnedHandle
 
     init(
-        executor: NuxRuntimePinnedThreadExecutor,
+        executor: NuxPinnedThreadExecutor,
         pixelWidth: UInt32,
         pixelHeight: UInt32
     ) throws {

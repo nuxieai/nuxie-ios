@@ -30,7 +30,7 @@ def nux_machine_module(name):
         srcs = native.glob(["*.swift"]),
         copts = ["-swift-version", "5", "-strict-concurrency=complete"],
         # NuxMachine is independent of Nuxie; Nuxie depends on NuxMachine on iOS.
-        deps = ["//:NuxRuntime", "@nux_machine//:machine"],
+        deps = ["//:Nux", "@nux_machine//:machine"],
         visibility = [
             "//:__pkg__",
             "//Sources/NuxMachineTestSupport:__pkg__",
@@ -70,7 +70,7 @@ def nux_machine_tests(name):
         strict_concurrency = True,
         deps = [
             "//:Nuxie",
-            "//:NuxRuntime",
+            "//:Nux",
             "//Sources/NuxMachine",
             "//Sources/NuxMachineTestSupport",
         ],
@@ -117,7 +117,7 @@ def nux_machine_hosted_tests(name):
         strict_concurrency = True,
         deps = [
             "//:Nuxie",
-            "//:NuxRuntime",
+            "//:Nux",
             "//Sources/NuxMachine",
             "//Sources/NuxMachineTestSupport",
         ],

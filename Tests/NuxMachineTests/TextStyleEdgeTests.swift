@@ -6,7 +6,7 @@ import UIKit
 import XCTest
 import NuxMachine
 import NuxMachineTestSupport
-import NuxRuntime
+import Nux
 
 /// `Fixtures/views-text-styles` on a simulator, with no window: a page of
 /// four lines in the phone's own font, each sized by one of the phone's

@@ -4,7 +4,7 @@ import Foundation
 import XCTest
 import NuxMachine
 import NuxMachineTestSupport
-import NuxRuntime
+import Nux
 
 /// `Fixtures/views-symbol` on a simulator, with no window: a page of three
 /// icons, then a line of text and a "Close" button, in a column with 20

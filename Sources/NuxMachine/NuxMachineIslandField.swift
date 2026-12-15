@@ -1,7 +1,7 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import CoreGraphics
 import CoreText
-import NuxRuntime
+import Nux
 import UIKit
 
 /// One face of the compiled records, made from its bytes once, when the

@@ -4,7 +4,7 @@ import Foundation
 import XCTest
 import NuxMachine
 import NuxMachineTestSupport
-import NuxRuntime
+import Nux
 
 /// Committed CSS `DragSource` swipes from the engine (`nux_player_step_result_swipe`)
 /// forwarded to the session (`nux_machine_scene_swipe`). The oracles are the

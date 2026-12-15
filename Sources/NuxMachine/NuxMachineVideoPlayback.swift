@@ -4,7 +4,7 @@ import CoreGraphics
 import CoreImage
 import CoreVideo
 import Foundation
-import NuxRuntime
+import Nux
 import QuartzCore
 import UIKit
 
@@ -58,7 +58,7 @@ package struct NuxMachineVideoStats: Equatable, Sendable {
 ///
 /// Reuses the shared process-wide `ExperienceVideoDecoderPool`,
 /// `ExperienceVideoDecodeCost`, and `ExperienceVideoAudioSession` from
-/// `NuxRuntime`. All temporary disk files created for `AVURLAsset`, pool
+/// `Nux`. All temporary disk files created for `AVURLAsset`, pool
 /// reservations, capacity listeners, and audio-session claims are
 /// deterministically released when an occurrence disappears, fails, or the
 /// host closes or deallocates.

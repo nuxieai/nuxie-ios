@@ -70,7 +70,7 @@ the release pin:
 
 ```bash
 make stage-runtime-xcframework \
-  NUX_RUNTIME_XCFRAMEWORK=/absolute/path/to/NuxRuntime.xcframework
+  NUX_RUNTIME_XCFRAMEWORK=/absolute/path/to/Nux.xcframework
 make test
 ```
 

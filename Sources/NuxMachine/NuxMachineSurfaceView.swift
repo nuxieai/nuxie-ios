@@ -1,5 +1,5 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
-import NuxRuntime
+import Nux
 import QuartzCore
 import UIKit
 

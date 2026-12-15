@@ -2,11 +2,11 @@
 import Darwin
 import Foundation
 import XCTest
-@testable import NuxRuntime
+@testable import Nux
 
-final class NuxRuntimeExecutorTests: XCTestCase {
+final class NuxExecutorTests: XCTestCase {
     func testExecutorPinsEveryOperationToOneDedicatedOSThread() async throws {
-        let executor = NuxRuntimePinnedThreadExecutor()
+        let executor = NuxPinnedThreadExecutor()
         let caller = UInt64(pthread_mach_thread_np(pthread_self()))
 
         async let first = executor.call {
@@ -22,7 +22,7 @@ final class NuxRuntimeExecutorTests: XCTestCase {
     }
 
     func testExecutorShutdownIsIdempotentAndRejectsNewWork() async throws {
-        let executor = NuxRuntimePinnedThreadExecutor()
+        let executor = NuxPinnedThreadExecutor()
         try await executor.shutdown()
         try await executor.shutdown()
 
@@ -30,13 +30,13 @@ final class NuxRuntimeExecutorTests: XCTestCase {
             _ = try await executor.call { 1 }
             XCTFail("Expected a closed executor error")
         } catch {
-            XCTAssertEqual(error as? NuxRuntimeExecutorError, .closed)
+            XCTAssertEqual(error as? NuxExecutorError, .closed)
         }
     }
 
     @MainActor
     func testExecutorShutdownSuspendsCallerUntilAcceptedWorkAndContextsDrain() async throws {
-        let executor = NuxRuntimePinnedThreadExecutor()
+        let executor = NuxPinnedThreadExecutor()
         let entered = expectation(description: "native job entered")
         let shuttingDown = expectation(description: "shutdown task started")
         let release = DispatchSemaphore(value: 0)
@@ -98,7 +98,7 @@ final class NuxRuntimeExecutorTests: XCTestCase {
     }
 
     func testExecutorSupportsConcurrentAndLateShutdownWaiters() async throws {
-        let executor = NuxRuntimePinnedThreadExecutor()
+        let executor = NuxPinnedThreadExecutor()
         try await withThrowingTaskGroup(of: Void.self) { group in
             for _ in 0..<16 {
                 group.addTask { try await executor.shutdown() }
@@ -109,7 +109,7 @@ final class NuxRuntimeExecutorTests: XCTestCase {
     }
 
     func testExecutorDeinitDoesNotBlockAndStillDrainsAcceptedCleanup() async {
-        let holder = RuntimeExecutorHolder(NuxRuntimePinnedThreadExecutor())
+        let holder = RuntimeExecutorHolder(NuxPinnedThreadExecutor())
         let entered = expectation(description: "native job entered")
         let cleanup = expectation(description: "accepted cleanup runs after owner release")
         let release = DispatchSemaphore(value: 0)
@@ -130,7 +130,7 @@ final class NuxRuntimeExecutorTests: XCTestCase {
 
     func testExecutorCanReleaseItsLastOwnerOnTheWorkerThread() async {
         let released = expectation(description: "executor released on its worker")
-        let holder = RuntimeExecutorHolder(NuxRuntimePinnedThreadExecutor())
+        let holder = RuntimeExecutorHolder(NuxPinnedThreadExecutor())
         holder.withExecutor { executor in
             executor.enqueue {
                 holder.clearExecutor()
@@ -143,7 +143,7 @@ final class NuxRuntimeExecutorTests: XCTestCase {
     }
 
     func testFinalExecutorOperationReturnsItsValueAfterDrainingCleanup() async throws {
-        let executor = NuxRuntimePinnedThreadExecutor()
+        let executor = NuxPinnedThreadExecutor()
         let events = RuntimeExecutorEvents()
         let value = try await executor.callThenShutdown {
             executor.enqueue { events.append("cleanup") }
@@ -158,7 +158,7 @@ final class NuxRuntimeExecutorTests: XCTestCase {
             case failure
         }
 
-        let executor = NuxRuntimePinnedThreadExecutor()
+        let executor = NuxPinnedThreadExecutor()
         let events = RuntimeExecutorEvents()
         do {
             try await executor.callThenShutdown {
@@ -177,7 +177,7 @@ final class NuxRuntimeExecutorTests: XCTestCase {
             _ = try await executor.call { 1 }
             XCTFail("Expected the executor to be closed after the failure")
         } catch {
-            XCTAssertEqual(error as? NuxRuntimeExecutorError, .closed)
+            XCTAssertEqual(error as? NuxExecutorError, .closed)
         }
     }
 }
@@ -199,9 +199,9 @@ private final class RuntimeExecutorReleaseProbe: Sendable {
 
 private final class RuntimeExecutorHolder: @unchecked Sendable {
     private let lock = NSLock()
-    private var executor: NuxRuntimePinnedThreadExecutor?
+    private var executor: NuxPinnedThreadExecutor?
 
-    init(_ executor: NuxRuntimePinnedThreadExecutor) {
+    init(_ executor: NuxPinnedThreadExecutor) {
         self.executor = executor
     }
 
@@ -209,7 +209,7 @@ private final class RuntimeExecutorHolder: @unchecked Sendable {
         lock.withLock { executor != nil }
     }
 
-    func withExecutor(_ operation: (NuxRuntimePinnedThreadExecutor) -> Void) {
+    func withExecutor(_ operation: (NuxPinnedThreadExecutor) -> Void) {
         lock.withLock {
             if let executor {
                 operation(executor)

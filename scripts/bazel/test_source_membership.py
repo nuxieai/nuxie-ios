@@ -86,10 +86,10 @@ def bazel_sources(target):
 
 class AuthoredTestSourceMembershipTests(unittest.TestCase):
     def test_executor_sources_match_both_authored_platform_targets(self):
-        expected = {"Tests/NuxRuntimeExecutorTests/NuxRuntimeExecutorTests.swift"}
+        expected = {"Tests/NuxExecutorTests/NuxExecutorTests.swift"}
         for source_target, bundle_target in [
-            ("runtime_executor_test_sources", "NuxRuntimeExecutorTests"),
-            ("mac_runtime_executor_test_sources", "NuxRuntimeExecutorMacTests"),
+            ("runtime_executor_test_sources", "NuxExecutorTests"),
+            ("mac_runtime_executor_test_sources", "NuxExecutorMacTests"),
         ]:
             with self.subTest(target=bundle_target):
                 self.assertEqual(set(bazel_sources(source_target)), expected)

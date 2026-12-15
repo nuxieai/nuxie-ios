@@ -411,7 +411,7 @@ def validate_artifact_set(artifact_set: object, metadata: dict) -> None:
         fail("artifact-set fingerprint is not a lowercase SHA-256")
     if artifact_set.get("runtimeIdentity") != f"{runtime_version}@{source_revision}":
         fail("artifact-set runtime identity is inconsistent")
-    if metadata["release"] != f"apple-runtime-v{runtime_version}":
+    if metadata["release"] != f"nux-apple-v{runtime_version}":
         fail("artifact-set runtime version differs from release tag")
     validate_luau_bytecode_bounds(artifact_set)
     artifacts = artifact_set.get("artifacts")
@@ -435,7 +435,7 @@ def validate_artifact_set(artifact_set: object, metadata: dict) -> None:
     full_artifact = full_artifacts[0]
     if (
         full_artifact.get("archiveName") != pathlib.PurePosixPath(metadata["url"]).name
-        or full_artifact.get("bundleName") != "NuxRuntime.xcframework"
+        or full_artifact.get("bundleName") != "Nux.xcframework"
         or full_artifact.get("swiftPackageChecksum") != metadata["checksum"]
     ):
         fail("artifact-set full-apple artifact differs from the package pin")
@@ -449,8 +449,8 @@ def validate_artifact_set(artifact_set: object, metadata: dict) -> None:
         fail("artifact-set full-apple target matrix is incomplete")
     ios_artifact = artifacts[1]
     if (
-        ios_artifact.get("archiveName") != "NuxRuntime-iOS.xcframework.zip"
-        or ios_artifact.get("bundleName") != "NuxRuntime.xcframework"
+        ios_artifact.get("archiveName") != "Nux-iOS.xcframework.zip"
+        or ios_artifact.get("bundleName") != "Nux.xcframework"
         or re.fullmatch(r"[0-9a-f]{64}", str(ios_artifact.get("swiftPackageChecksum"))) is None
     ):
         fail("artifact-set iOS-only artifact is incomplete")
@@ -505,10 +505,10 @@ def main(argv=None) -> None:
         targets = [
             target
             for target in manifest.get("targets", [])
-            if target.get("name") == "NuxRuntimeBinary"
+            if target.get("name") == "NuxBinary"
         ]
         if len(targets) != 1:
-            fail("Package.swift must declare one NuxRuntimeBinary target")
+            fail("Package.swift must declare one NuxBinary target")
         return targets[0]
 
     def require_remote_target(manifest: dict) -> None:
@@ -528,7 +528,7 @@ def main(argv=None) -> None:
     with tempfile.TemporaryDirectory(prefix="nux-runtime-package-pin-") as temporary:
         fixture_root = pathlib.Path(temporary)
         shutil.copy2(package_root / "Package.swift", fixture_root / "Package.swift")
-        local_runtime = fixture_root / ".artifacts" / "NuxRuntime.xcframework"
+        local_runtime = fixture_root / ".artifacts" / "Nux.xcframework"
         local_runtime.mkdir(parents=True)
 
         require_remote_target(dump_package(fixture_root, "0"))
@@ -536,7 +536,7 @@ def main(argv=None) -> None:
             local_target = runtime_target(dump_package(fixture_root, selection))
             if local_target.get("type") != "binary" or local_target.get("url") is not None:
                 fail("default and explicit local selection must produce a local binary target")
-            if pathlib.Path(local_target.get("path", "")).name != "NuxRuntime.xcframework":
+            if pathlib.Path(local_target.get("path", "")).name != "Nux.xcframework":
                 fail("local runtime selection did not use the staged XCFramework")
 
         require_dump_failure(
@@ -553,7 +553,7 @@ def main(argv=None) -> None:
         require_dump_failure(
             missing_fixture,
             "1",
-            "No NuxRuntime xcframework is staged at .artifacts/NuxRuntime.xcframework.",
+            "No Nux xcframework is staged at .artifacts/Nux.xcframework.",
         )
 
     # Also verify Package.swift's pinned NuxMachine target stays in lockstep with

@@ -6,7 +6,7 @@ import UIKit
 import XCTest
 import NuxMachine
 import NuxMachineTestSupport
-import NuxRuntime
+import Nux
 
 /// `Fixtures/views-today` on a simulator, with no window: today's picture,
 /// a page of a day line and a close symbol, `assets/hills.png` in a box

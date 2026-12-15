@@ -6,20 +6,20 @@ library and says MACHINE_STAGED = True only when one is staged, so the
 machine's packages declare targets only then.
 """
 
-_UNSTAGED_RUNTIME_MESSAGE = "No NuxRuntime xcframework is staged at .artifacts/NuxRuntime.xcframework. Stage one with `make stage-runtime-xcframework NUX_RUNTIME_XCFRAMEWORK=<path to a built NuxRuntime.xcframework>`. NUX_RUNTIME_USE_LOCAL=0 selects the pinned release runtime instead."
+_UNSTAGED_RUNTIME_MESSAGE = "No Nux xcframework is staged at .artifacts/Nux.xcframework. Stage one with `make stage-runtime-xcframework NUX_RUNTIME_XCFRAMEWORK=<path to a built Nux.xcframework>`. NUX_RUNTIME_USE_LOCAL=0 selects the pinned release runtime instead."
 
 _BUILD = """\
 load("@rules_apple//apple:apple.bzl", "apple_static_xcframework_import")
 package(default_visibility = ["//visibility:public"])
 apple_static_xcframework_import(
     name = "runtime",
-    xcframework_imports = glob(["NuxRuntime.xcframework/**"]),
+    xcframework_imports = glob(["Nux.xcframework/**"]),
     sdk_frameworks = [
         "CoreGraphics", "CoreText", "CoreVideo", "CryptoKit", "Foundation",
         "ImageIO", "Metal", "QuartzCore", "Security",
     ],
 )
-filegroup(name = "xcframework", srcs = glob(["NuxRuntime.xcframework/**"]))
+filegroup(name = "xcframework", srcs = glob(["Nux.xcframework/**"]))
 """
 
 def _runtime_repository_impl(ctx):
@@ -29,19 +29,19 @@ def _runtime_repository_impl(ctx):
     if local not in ["0", "1"]:
         fail("NUX_RUNTIME_USE_LOCAL must be unset, 1 or 0")
     if local == "1":
-        staged = metadata_path.dirname.dirname.get_child(".artifacts/NuxRuntime.xcframework")
+        staged = metadata_path.dirname.dirname.get_child(".artifacts/Nux.xcframework")
         if not staged.exists:
             fail(_UNSTAGED_RUNTIME_MESSAGE)
         ctx.watch_tree(staged)
-        ctx.symlink(staged, "NuxRuntime.xcframework")
+        ctx.symlink(staged, "Nux.xcframework")
     else:
         ctx.download_and_extract(
             url = metadata["url"],
             sha256 = metadata["checksum"],
             type = "zip",
         )
-        if not ctx.path("NuxRuntime.xcframework/Info.plist").exists:
-            fail("The pinned archive did not contain NuxRuntime.xcframework")
+        if not ctx.path("Nux.xcframework/Info.plist").exists:
+            fail("The pinned archive did not contain Nux.xcframework")
     ctx.file("BUILD.bazel", _BUILD)
     ctx.file("source-root.bzl", "SDK_SOURCE_ROOT = " + repr(str(metadata_path.dirname.dirname)) + "\n")
 

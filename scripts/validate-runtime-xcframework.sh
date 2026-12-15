@@ -3,7 +3,7 @@
 set -euo pipefail
 
 usage() {
-    echo "usage: $0 [--simulator-only] /path/to/NuxRuntime.xcframework" >&2
+    echo "usage: $0 [--simulator-only] /path/to/Nux.xcframework" >&2
     exit 64
 }
 
@@ -69,7 +69,7 @@ done
 
 for relative in "${required_paths[@]}"; do
     if [[ ! -s "${runtime}/${relative}" ]]; then
-        echo "NuxRuntime.xcframework is missing or has an empty ${relative}" >&2
+        echo "Nux.xcframework is missing or has an empty ${relative}" >&2
         if [[ "${simulator_only}" -eq 0 && -d "${runtime}/ios-arm64-simulator" ]]; then
             echo "It holds the arm64 simulator slice alone; that runtime serves only a simulator-only staging (NUX_RUNTIME_SIMULATOR_ONLY=1)" >&2
         fi
@@ -79,8 +79,8 @@ done
 
 for slice in "${slices[@]}"; do
     module_map="${runtime}/${slice%%|*}/Headers/module.modulemap"
-    if ! grep -Fxq 'module NuxRuntimeC {' "${module_map}"; then
-        echo "${module_map} does not expose the NuxRuntimeC module" >&2
+    if ! grep -Fxq 'module NuxC {' "${module_map}"; then
+        echo "${module_map} does not expose the NuxC module" >&2
         exit 1
     fi
     if [[ "$(grep -Ec '^[[:space:]]*module[[:space:]]+' "${module_map}")" -ne 1 ]]; then
@@ -91,8 +91,8 @@ for slice in "${slices[@]}"; do
         echo "${module_map} exposes a retired product runtime module" >&2
         exit 1
     fi
-    if grep -Fxq 'module NuxRuntime {' "${module_map}"; then
-        echo "${module_map} shadows the Swift NuxRuntime module" >&2
+    if grep -Fxq 'module Nux {' "${module_map}"; then
+        echo "${module_map} shadows the Swift Nux module" >&2
         exit 1
     fi
 done
@@ -109,11 +109,11 @@ available_libraries = manifest.get("AvailableLibraries", [])
 if not isinstance(available_libraries, list) or not all(
     isinstance(library, dict) for library in available_libraries
 ):
-    raise SystemExit("NuxRuntime.xcframework Info.plist has invalid libraries")
+    raise SystemExit("Nux.xcframework Info.plist has invalid libraries")
 
 identifiers = [library.get("LibraryIdentifier") for library in available_libraries]
 if len(identifiers) != len(set(identifiers)):
-    raise SystemExit("NuxRuntime.xcframework Info.plist has duplicate identifiers")
+    raise SystemExit("Nux.xcframework Info.plist has duplicate identifiers")
 libraries = dict(zip(identifiers, available_libraries))
 
 expected = {
@@ -150,14 +150,14 @@ if set(libraries) != set(expected):
     missing = sorted(set(expected) - set(libraries))
     extra = sorted(set(libraries) - set(expected), key=str)
     raise SystemExit(
-        "NuxRuntime.xcframework Info.plist identifiers differ: "
+        "Nux.xcframework Info.plist identifiers differ: "
         f"missing={missing}, extra={extra}"
     )
 
 for identifier, expected_slice in expected.items():
     library = libraries.get(identifier)
     if library is None:
-        raise SystemExit(f"NuxRuntime.xcframework Info.plist is missing {identifier}")
+        raise SystemExit(f"Nux.xcframework Info.plist is missing {identifier}")
     if library.get("SupportedPlatform") != expected_slice["platform"]:
         raise SystemExit(
             f"{identifier} does not declare SupportedPlatform={expected_slice['platform']}"

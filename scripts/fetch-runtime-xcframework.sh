@@ -27,8 +27,8 @@ resolved_xcframework_destination="$(
     cd "$(dirname "${xcframework_destination}")"
     printf '%s/%s\n' "$(pwd -P)" "$(basename "${xcframework_destination}")"
 )"
-if [[ "${resolved_archive_destination}" != "${expected_artifacts_dir}/NuxRuntime.xcframework.zip" ]] \
-    || [[ "${resolved_xcframework_destination}" != "${expected_artifacts_dir}/NuxRuntime.xcframework" ]]; then
+if [[ "${resolved_archive_destination}" != "${expected_artifacts_dir}/Nux.xcframework.zip" ]] \
+    || [[ "${resolved_xcframework_destination}" != "${expected_artifacts_dir}/Nux.xcframework" ]]; then
     echo "Runtime fetch destinations must be the repository .artifacts paths" >&2
     exit 1
 fi
@@ -50,7 +50,7 @@ fi
 artifacts_dir="${expected_artifacts_dir}"
 temporary="$(mktemp -d "${artifacts_dir}/.runtime-fetch.XXXXXX")"
 trap 'rm -rf "${temporary}"' EXIT
-candidate_archive="${temporary}/NuxRuntime.xcframework.zip"
+candidate_archive="${temporary}/Nux.xcframework.zip"
 
 if [[ "${fresh_download}" != "--fresh" ]] \
     && [[ -f "${archive_destination}" ]] \
@@ -72,9 +72,9 @@ fi
 unpacked="${temporary}/unpacked"
 mkdir -p "${unpacked}"
 ditto -x -k "${candidate_archive}" "${unpacked}"
-candidate_xcframework="${unpacked}/NuxRuntime.xcframework"
+candidate_xcframework="${unpacked}/Nux.xcframework"
 if [[ ! -d "${candidate_xcframework}" ]]; then
-    echo "Runtime archive does not contain top-level NuxRuntime.xcframework" >&2
+    echo "Runtime archive does not contain top-level Nux.xcframework" >&2
     exit 1
 fi
 

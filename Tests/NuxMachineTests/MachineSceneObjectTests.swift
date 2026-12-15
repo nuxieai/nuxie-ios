@@ -1,7 +1,7 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import XCTest
 import NuxMachineC
-import NuxRuntime
+import Nux
 @testable import NuxMachine
 
 /// Scene objects copied from and lent back to the machine's C interface.

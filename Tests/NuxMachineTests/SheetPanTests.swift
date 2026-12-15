@@ -4,7 +4,7 @@ import Foundation
 import XCTest
 import NuxMachine
 import NuxMachineTestSupport
-import NuxRuntime
+import Nux
 
 /// When a sheet's swipe may take a drag on a machine component
 /// ([`NuxMachineSheetPan.mayBegin`]), and the scroll regions a frame's
