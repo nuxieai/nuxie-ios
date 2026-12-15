@@ -794,6 +794,28 @@ class NativeCommandSelectionTests(unittest.TestCase):
             self.assertEqual(sdk.staged_machine_purpose(link), "tests-only")
             (headers / "nux_machine_compile.h").unlink()
             self.assertEqual(sdk.staged_machine_purpose(link), "product")
+            nested = headers / "NuxMachineC"
+            nested.mkdir()
+            (nested / "nux_machine_compile.h").write_text("")
+            self.assertEqual(sdk.staged_machine_purpose(link), "tests-only")
+
+    def test_machine_dependencies_resolves_nested_nux_machine_c_modulemap(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            bundle = root / "runtime/NuxMachine.xcframework"
+            slice_dir = bundle / "ios-arm64-simulator"
+            nested = slice_dir / "Headers/NuxMachineC"
+            nested.mkdir(parents=True)
+            (slice_dir / "libnux_machine_capi.a").write_bytes(b"archive")
+            (nested / "module.modulemap").write_text('module NuxMachineC { header "nux_machine.h" }\n')
+            (bundle / "Info.plist").write_bytes(plistlib.dumps({"AvailableLibraries": [
+                {"LibraryIdentifier": "ios-arm64-simulator", "LibraryPath": "libnux_machine_capi.a",
+                 "HeadersPath": "Headers", "SupportedPlatform": "ios",
+                 "SupportedPlatformVariant": "simulator", "SupportedArchitectures": ["arm64"]},
+            ]}))
+            dep = sdk.machine_dependencies(root, "ios-simulator", ["arm64"])
+            self.assertEqual(dep["headers"], "runtime/NuxMachine.xcframework/ios-arm64-simulator/Headers")
+            self.assertEqual(dep["moduleMap"], "runtime/NuxMachine.xcframework/ios-arm64-simulator/Headers/NuxMachineC/module.modulemap")
 
 
 class AuthoredAppMetadataTests(unittest.TestCase):

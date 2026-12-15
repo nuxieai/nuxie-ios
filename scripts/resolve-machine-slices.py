@@ -22,9 +22,11 @@ def resolve(bundle: pathlib.Path) -> dict:
     )
     if sim is None or dev is None:
         raise SystemExit("NuxMachine.xcframework must contain iOS device and simulator slices")
-    sim_h = f"{bundle.as_posix()}/{sim['LibraryIdentifier']}/{sim['HeadersPath']}"
+    sim_h_root = pathlib.Path(f"{bundle.as_posix()}/{sim['LibraryIdentifier']}/{sim['HeadersPath']}")
+    sim_h = (sim_h_root / "NuxMachineC").as_posix() if (sim_h_root / "NuxMachineC" / "module.modulemap").is_file() else sim_h_root.as_posix()
     sim_l = f"{bundle.as_posix()}/{sim['LibraryIdentifier']}/{sim['LibraryPath']}"
-    dev_h = f"{bundle.as_posix()}/{dev['LibraryIdentifier']}/{dev['HeadersPath']}"
+    dev_h_root = pathlib.Path(f"{bundle.as_posix()}/{dev['LibraryIdentifier']}/{dev['HeadersPath']}")
+    dev_h = (dev_h_root / "NuxMachineC").as_posix() if (dev_h_root / "NuxMachineC" / "module.modulemap").is_file() else dev_h_root.as_posix()
     dev_l = f"{bundle.as_posix()}/{dev['LibraryIdentifier']}/{dev['LibraryPath']}"
     has_compiler = (
         (pathlib.Path(sim_h) / "nux_machine_compile.h").is_file()

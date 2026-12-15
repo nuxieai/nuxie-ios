@@ -130,6 +130,10 @@ let machineSwiftDefines: [SwiftSetting] = (machineAvailable ? [
 // The library says what it is by its headers: only the tests-only library
 // carries the compiler's header.
 let machineTestsOnly = machineUsesLocal && [
+    "ios-arm64-simulator/Headers/NuxMachineC/nux_machine_compile.h",
+    "ios-arm64_x86_64-simulator/Headers/NuxMachineC/nux_machine_compile.h",
+    "ios-x86_64-simulator/Headers/NuxMachineC/nux_machine_compile.h",
+    "ios-arm64/Headers/NuxMachineC/nux_machine_compile.h",
     "ios-arm64-simulator/Headers/nux_machine_compile.h",
     "ios-arm64_x86_64-simulator/Headers/nux_machine_compile.h",
     "ios-x86_64-simulator/Headers/nux_machine_compile.h",

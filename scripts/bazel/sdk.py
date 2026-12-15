@@ -422,7 +422,8 @@ def machine_dependencies(directory: Path, sdk_platform: str, architectures: list
     slice_path = machine / library["LibraryIdentifier"]
     native_archive = slice_path / library["LibraryPath"]
     headers = slice_path / library["HeadersPath"]
-    modulemap = headers / "module.modulemap"
+    nested_modulemap = headers / "NuxMachineC" / "module.modulemap"
+    modulemap = nested_modulemap if nested_modulemap.is_file() else headers / "module.modulemap"
     if not native_archive.is_file() or not modulemap.is_file():
         raise ValueError("The pinned machine slice must contain its static archive and C ABI module map")
     return {"module": "NuxMachineC", "library": native_archive.relative_to(directory).as_posix(),
@@ -595,7 +596,7 @@ def staged_machine_purpose(bundle: Path) -> str | None:
         if library.get("SupportedPlatform") != "ios":
             continue
         headers = bundle / library["LibraryIdentifier"] / library.get("HeadersPath", "")
-        if (headers / "nux_machine_compile.h").is_file():
+        if (headers / "NuxMachineC" / "nux_machine_compile.h").is_file() or (headers / "nux_machine_compile.h").is_file():
             return "tests-only"
     return "product"
 

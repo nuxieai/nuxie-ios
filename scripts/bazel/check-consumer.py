@@ -61,7 +61,13 @@ def verify(manifest_path: Path, platform: str, configuration: str, architecture:
         common = ["xcrun", "--sdk", sdk, "swiftc", "-typecheck", "-swift-version", "5", "-target", target,
                   "-sdk", sdk_path]
         for dep in active_native:
-            common += ["-I", str(root / dep["headers"])]
+            headers_dir = root / dep["headers"]
+            common += ["-I", str(headers_dir)]
+            module_map = dep.get("moduleMap")
+            if module_map:
+                module_dir = (root / module_map).parent
+                if module_dir != headers_dir:
+                    common += ["-I", str(module_dir)]
         # Framework mode intentionally excludes the standalone Nuxie module.
         runtime_modules = stage / "runtime-modules"
         runtime_modules.mkdir()
