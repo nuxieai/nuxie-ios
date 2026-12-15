@@ -210,7 +210,7 @@ final class Scene3dAudioTests: XCTestCase {
         end
         """
         let program = """
-        use scene3d from "nuxie/graphics"
+        use scene3d from "nux/graphics"
 
         routes nav
           home "/"
@@ -298,7 +298,7 @@ final class Scene3dAudioTests: XCTestCase {
         end
         """
         let program = """
-        use scene3d from "nuxie/graphics"
+        use scene3d from "nux/graphics"
 
         routes nav
           home "/"
