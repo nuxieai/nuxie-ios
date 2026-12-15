@@ -280,7 +280,7 @@
   "moduleExtensions": {
     "//scripts/bazel:runtime.bzl%runtime": {
       "general": {
-        "bzlTransitiveDigest": "C2OhsKSx6oiAQBtzGwNTq5gTu9QELJ4dNJS8a3d0RWQ=",
+        "bzlTransitiveDigest": "2JnG297pl3svLpeAZr6DPGx3Y9ibm/FDjmJ+b/u9cgA=",
         "usagesDigest": "GKPgEkTp6aCctKNV0LlfAaptUZM+kYYlgKlFAn0hgfk=",
         "recordedInputs": [],
         "generatedRepoSpecs": {

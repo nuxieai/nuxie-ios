@@ -6,8 +6,8 @@ let localRuntimePath = ".artifacts/Nux.xcframework"
 let packageRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
 let localRuntimeURL = packageRoot.appendingPathComponent(localRuntimePath)
 let releasedRuntimeBaseURL = "https://github.com/nuxieai/nux/releases/download"
-let releasedRuntimeURL = releasedRuntimeBaseURL + "/apple-runtime-v1.3.0/NuxRuntime.xcframework.zip"
-let releasedRuntimeChecksum = "d14f18564cb7cbe898588e301e4dd14e1fa518e50f9990f1c7ce38cd37b60780"
+let releasedRuntimeURL = releasedRuntimeBaseURL + "/nux-apple-v0.10.0/Nux.xcframework.zip"
+let releasedRuntimeChecksum = "6fac02caa0376da0ef25709f61b6abe71c9db677e715b3afb15df1c40e34a8fb"
 let unstagedRuntimeMessage = "No Nux xcframework is staged at .artifacts/Nux.xcframework. Stage one with `make stage-runtime-xcframework NUX_RUNTIME_XCFRAMEWORK=<path to a built Nux.xcframework>`. NUX_RUNTIME_USE_LOCAL=0 selects the pinned release runtime instead."
 
 func makeNuxBinaryTarget() -> Target {
