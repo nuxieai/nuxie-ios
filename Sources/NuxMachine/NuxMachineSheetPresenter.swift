@@ -1478,6 +1478,12 @@ package struct NuxMachinePresenceNotices: Sendable {
     package mutating func takeFirst() -> NuxMachinePresence? {
         waiting.isEmpty ? nil : waiting.removeFirst()
     }
+
+    /// Put undelivered notices back at the front, preserving chronological order.
+    package mutating func prepend(_ earlier: [NuxMachinePresence]) {
+        guard !earlier.isEmpty else { return }
+        waiting.insert(contentsOf: earlier, at: 0)
+    }
 }
 
 /// The place each presented Screen was last told: one entry for each

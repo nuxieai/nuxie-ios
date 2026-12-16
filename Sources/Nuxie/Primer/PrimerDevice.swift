@@ -219,6 +219,9 @@ final class PrimerDevice {
     /// post asked for now joins.
     private var postTail: Task<PostOutcome?, Never>?
     private var postQueued: Task<PostOutcome?, Never>?
+    /// Whether the launch/reconnect time-of-day clock and world facts were
+    /// deferred because a restored cloud outbox was already at capacity.
+    private(set) var launchClockPending = false
     /// The post that begins next says `reached` first.
     private var reachOwed = false
     /// Some post has reached the server this launch: until then a step
@@ -326,6 +329,7 @@ final class PrimerDevice {
         )
         self.session = opened.session
         self.sessionId = opened.sessionId
+        self.launchClockPending = opened.deferredLaunchWorld
         self.fence = PrimerDiskFence(sessionId: opened.sessionId, installId: deviceInstallId)
     }
 
@@ -333,6 +337,8 @@ final class PrimerDevice {
     /// for `kept`, and told the clock and `world`. Under `deviceSync`, restores
     /// persisted bytes only when the disk's `.about` matches `expectedInstallId`,
     /// preventing old-install reports from replaying after an install reset.
+    /// When a restored cloud outbox is already full, defers launch world facts
+    /// so the device still opens and drains via `reached`/`say`/`taken`.
     private static func opened(
         kept: PrimerDisk.Kept,
         openSession: () throws -> NuxMachineSession,
@@ -340,7 +346,7 @@ final class PrimerDevice {
         expectedInstallId: UUID?,
         world: (online: Bool, clear: Bool),
         logger: Logger
-    ) throws -> (session: NuxMachineSession, sessionId: String) {
+    ) throws -> (session: NuxMachineSession, sessionId: String, deferredLaunchWorld: Bool) {
         let session = try openSession()
         var resolvedSessionId: String?
         if let bytes = disk.read(kept) {
@@ -367,10 +373,16 @@ final class PrimerDevice {
             }
         }
         let now = nuxieMachineNow()
-        _ = try session.clock(PrimerClock(), now: now)
-        _ = try session.online(world.online, now: now)
-        _ = try session.clear(world.clear, now: now)
-        return (session, resolvedSessionId ?? UUID().uuidString.lowercased())
+        var deferredLaunchWorld = false
+        do {
+            _ = try session.clock(PrimerClock(), now: now)
+            _ = try session.online(world.online, now: now)
+            _ = try session.clear(world.clear, now: now)
+        } catch NuxMachineError.outboxFull {
+            deferredLaunchWorld = true
+            logger.warning("nux.device \(kept.experience, privacy: .public): restored cloud outbox full on open; deferring launch world facts until sync drains")
+        }
+        return (session, resolvedSessionId ?? UUID().uuidString.lowercased(), deferredLaunchWorld)
     }
 
     // MARK: The host
@@ -558,6 +570,7 @@ final class PrimerDevice {
         waited?.cancel()
         askOut = nil
         postQueued = nil
+        launchClockPending = false
         resetCallAttempts()
         finish?.end()
         finish = nil
@@ -1078,6 +1091,9 @@ final class PrimerDevice {
             guard admit(.taken) == .now else { return }
             let retiredThrough = pending.through
             try await call(again: false) { session in ((), try session.taken(through: retiredThrough)) }
+            if launchClockPending {
+                spawn { device in await device.reconcile(.received) }
+            }
             if fence.isHeld {
                 try? await deviceSync.pruneNuxReportDedup(
                     sessionId: pending.sessionId,
@@ -1389,6 +1405,9 @@ final class PrimerDevice {
             }
             let retiredPrefixMax = acknowledgedPrefixMax
             try await call(again: false) { session in ((), try session.taken(through: retiredPrefixMax)) }
+            if launchClockPending {
+                spawn { device in await device.reconcile(.received) }
+            }
             if let current = pendingUnretiredReports,
                current.sessionId == activeSessionId,
                current.installId == preInstall.installId,
@@ -1975,6 +1994,7 @@ final class PrimerDevice {
                 return (try session.reports(), [])
             }
             if reaching { reachedOnce = true }
+            var retiredAny = false
             for report in reports {
                 switch await send(.report, report.bytes) {
                 case .answer(let taken):
@@ -1984,14 +2004,29 @@ final class PrimerDevice {
                     // again and is answered again.
                     guard try await tracksCaptured() else {
                         logger.info("nux.post \(self.kept.experience, privacy: .public): a track is not captured; the answer waits")
+                        if retiredAny, launchClockPending {
+                            spawn { device in await device.reconcile(.received) }
+                        }
                         return .failed
                     }
-                    guard admit(.taken) == .now else { return .failed }
+                    guard admit(.taken) == .now else {
+                        if retiredAny, launchClockPending {
+                            spawn { device in await device.reconcile(.received) }
+                        }
+                        return .failed
+                    }
                     try await call(again: false) { session in ((), try session.taken(taken)) }
+                    retiredAny = true
                 case .notCurrent, .later, .faulted, .refused:
                     // A not-current answer owes the ask ([`send(_:_:)`]).
+                    if retiredAny, launchClockPending {
+                        spawn { device in await device.reconcile(.received) }
+                    }
                     return .failed
                 }
+            }
+            if retiredAny, launchClockPending {
+                spawn { device in await device.reconcile(.received) }
             }
             await letGoIfDone()
             return .acknowledged
@@ -2611,28 +2646,61 @@ final class PrimerDevice {
             guard standing != .letGo else { return }
             let presences = telling == .world ? [] : takeNotices()
             let last = hand(presences, to: presenter) ?? (telling == .released ? nuxieMachineNow() : nil)
+            if launchClockPending {
+                launchClockPending = false
+                let world = worldNow()
+                presenter.world(.clock(PrimerClock()))
+                presenter.world(.online(world.online))
+                presenter.world(.clear(world.clear))
+            }
             if let last { await presenter.tellPresences(receivedAt: last) }
             return
         }
+        struct ReconcileProgress: Sendable {
+            let deliveredPresences: Int
+            let completedWorld: Bool
+        }
+        let wasHereTold = hereTold
         let presences = telling == .world ? [] : takeNotices()
         let world = worldNow()
-        let clock = telling == .handedBack
+        let clock = telling == .handedBack || launchClockPending
         let now = nuxieMachineNow()
+        var deliveredPresences = presences.count
         do {
-            _ = try await run(again: true) { session in
+            let progress = try await run(again: true) { session in
                 var rows: [NuxMachineRow] = []
-                // Where she is first: each notice was received before now.
-                for presence in presences { rows += try session.presence(here: presence.here, now: presence.at) }
-                if clock { rows += try session.clock(PrimerClock(), now: now) }
-                rows += try session.online(world.online, now: now)
-                rows += try session.clear(world.clear, now: now)
-                return ((), rows)
+                var delivered = 0
+                do {
+                    // Where she is first: each notice was received before now.
+                    for presence in presences {
+                        rows += try session.presence(here: presence.here, now: presence.at)
+                        delivered += 1
+                    }
+                    if clock { rows += try session.clock(PrimerClock(), now: now) }
+                    rows += try session.online(world.online, now: now)
+                    rows += try session.clear(world.clear, now: now)
+                    return (ReconcileProgress(deliveredPresences: delivered, completedWorld: true), rows)
+                } catch NuxMachineError.outboxFull {
+                    return (ReconcileProgress(deliveredPresences: delivered, completedWorld: false), rows)
+                }
+            }
+            deliveredPresences = progress.deliveredPresences
+            if progress.completedWorld {
+                if clock { launchClockPending = false }
+            } else {
+                if deliveredPresences < presences.count {
+                    notices.prepend(Array(presences.dropFirst(deliveredPresences)))
+                    if deliveredPresences == 0 { hereTold = wasHereTold }
+                }
+                launchClockPending = true
+                logger.warning("nux.device \(self.kept.experience, privacy: .public): cloud outbox full during reconcile; will retry after sync drains")
             }
         } catch {
             fail(error, doing: "telling the session what is true now")
+            return
         }
         if edge == nil, let presenter, presenter.hearsPresence,
-           let last = hand(presences, to: presenter) {
+           let last = hand(Array(presences.prefix(deliveredPresences)), to: presenter) {
             await presenter.tellPresences(receivedAt: last)
         }
     }
@@ -2648,6 +2716,9 @@ final class PrimerDevice {
             try direct { session in ((), try session.clock(PrimerClock(), now: now)) }
         } catch NuxMachineError.ended {
             renew()
+        } catch NuxMachineError.outboxFull {
+            launchClockPending = true
+            logger.warning("nux.device \(self.kept.experience, privacy: .public): cloud outbox full during clock check; keeping session alive")
         } catch {
             fail(error, doing: "whether the session ended")
         }
@@ -2675,11 +2746,18 @@ final class PrimerDevice {
             )
             session = reopened.session
             sessionId = reopened.sessionId
+            launchClockPending = reopened.deferredLaunchWorld
             fence.updateSessionId(reopened.sessionId)
             resetCallAttempts()
             let now = nuxieMachineNow()
-            try direct { session in ((), try session.presence(here: here, now: now)) }
-            hereTold = true
+            do {
+                try direct { session in ((), try session.presence(here: here, now: now)) }
+                hereTold = true
+            } catch NuxMachineError.outboxFull {
+                notices.prepend([NuxMachinePresence(here: here, at: now)])
+                launchClockPending = true
+                logger.warning("nux.device \(self.kept.experience, privacy: .public): cloud outbox full during renew presence; retaining notice")
+            }
             logger.info("nux.device \(self.kept.experience, privacy: .public): a fault ended the session; made again")
         } catch {
             fail(error, doing: "making the session again")

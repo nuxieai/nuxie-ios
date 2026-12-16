@@ -26,7 +26,15 @@ REQUIRED_MACHINE_SYMBOLS = (
     "nux_machine_start_entry_client_reads",
     "nux_machine_move_scrub",
     "nux_machine_move_release",
+    "nux_machine_session_open_standalone",
+    "nux_machine_set_outbox_limits",
     "NUX_MACHINE_HOST_FAULT_ENGINE_DEADLINE",
+    "NUX_MACHINE_OUTBOX_FULL",
+    "NUX_MACHINE_OUTBOX_ENTRY_TOO_LARGE",
+    "NUX_MACHINE_SERVER_UNAVAILABLE",
+)
+FORBIDDEN_MACHINE_SYMBOLS = (
+    "NUX_MACHINE_TOO_MUCH_UNSAID",
 )
 REQUIRED_TESTS_ONLY_SYMBOLS = (
     "NUX_MACHINE_STDLIB_NAMESPACE_NUX",
@@ -79,6 +87,11 @@ def main() -> None:
         if missing:
             fail(
                 f"{library['LibraryIdentifier']} nux_machine.h is missing required symbols {missing}"
+            )
+        forbidden = [sym for sym in FORBIDDEN_MACHINE_SYMBOLS if sym in header_text]
+        if forbidden:
+            fail(
+                f"{library['LibraryIdentifier']} nux_machine.h still defines removed symbols {forbidden}"
             )
         modulemap = headers / "module.modulemap"
         if not modulemap.is_file() or "module NuxMachineC" not in modulemap.read_text():

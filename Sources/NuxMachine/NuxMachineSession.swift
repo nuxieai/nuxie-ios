@@ -79,6 +79,48 @@ package final class NuxMachineSession: @unchecked Sendable {
         self.init(adopting: session, planName: name)
     }
 
+    /// Open `plan` in standalone mode (`nux_machine_session_open_standalone`),
+    /// with zero server outbox recording, local client-send retirement, and
+    /// `serverUnavailable` on any server extern or sync operation.
+    package convenience init(standalonePlan plan: Data) throws {
+        var session: OpaquePointer?
+        var name: UInt64 = 0
+        var refusals = [UInt8](repeating: 0, count: 64 * 1024)
+        let capacity = refusals.count
+        var refusalsLength = 0
+        let status = plan.withUnsafeBytes { plan in
+            refusals.withUnsafeMutableBufferPointer { buffer in
+                nux_machine_session_open_standalone(
+                    plan.bindMemory(to: UInt8.self).baseAddress, plan.count,
+                    &session, &name, buffer.baseAddress, capacity, &refusalsLength)
+            }
+        }
+        if status == NuxMachineStatus.refused {
+            let length = min(refusalsLength, capacity)
+            throw NuxMachineError.refused(String(decoding: refusals[0..<length], as: UTF8.self))
+        }
+        try NuxMachineError.check(status)
+        guard let session else { throw NuxMachineError.nullArgument }
+        self.init(adopting: session, planName: name)
+    }
+
+    /// Configure the cloud outbox admission limits enforced on subsequent
+    /// deliveries (`nux_machine_set_outbox_limits`). No-op on standalone sessions.
+    package func setOutboxLimits(
+        maxEntries: Int,
+        maxBytes: Int,
+        maxSingleReportBytes: Int
+    ) throws {
+        try NuxMachineError.check(
+            nux_machine_set_outbox_limits(
+                handle,
+                max(0, maxEntries),
+                max(0, maxBytes),
+                max(0, maxSingleReportBytes)
+            )
+        )
+    }
+
     deinit {
         _ = nux_machine_session_free(handle)
     }
@@ -347,14 +389,9 @@ package final class NuxMachineSession: @unchecked Sendable {
     /// send that settled delivered its kept reply; one still out, or one that
     /// never arrived, delivered nothing, and the host replies to the last as
     /// to a call made with no connection. `noRecord` with no copy,
-    /// `unknownCall` when the copy has no such send out, and `bytesRefused`
-    /// for bytes that are not that answer.
-    ///
-    /// `answered` is none when the device has more than 64 things still to
-    /// say (`NUX_MACHINE_TOO_MUCH_UNSAID`): the answer was delivered and the
-    /// rows are the call's, but the library writes what it made of it only
-    /// with `NUX_MACHINE_OK`, so it is not known. The same answer asked again
-    /// once the device has said what it owes tells.
+    /// `unknownCall` when the copy has no such send out, `bytesRefused`
+    /// for bytes that are not that answer, and `outboxFull` /
+    /// `outboxEntryTooLarge` when the cloud outbox rejects a new report.
     package func asked(_ call: NuxMachineCallID, answer: Data, now: Int64) throws
         -> (answered: NuxMachineAsked?, rows: [NuxMachineRow])
     {
@@ -362,7 +399,6 @@ package final class NuxMachineSession: @unchecked Sendable {
         let unwritten = UInt32.max
         var answered = unwritten
         let rows = try delivered(Self.lend(answer) { nux_machine_asked(handle, id, $0, $1, now, &answered) })
-        // Only too much unsaid returns rows without writing the answer.
         guard answered != unwritten else { return (nil, rows) }
         guard let made = NuxMachineAsked(rawValue: answered) else { throw NuxMachineError.unknownAnswer(answered) }
         return (made, rows)
@@ -552,12 +588,16 @@ package final class NuxMachineSession: @unchecked Sendable {
                 at.pointee = moment
                 return true
             })
-        let status = nux_machine_clock(handle, &carried, now)
-        // The session holds this clock from here whatever the call returned
-        // after taking it; one it refused is never asked, so holding it
-        // too is harmless.
-        if status != UInt32(NUX_MACHINE_CLOCK_DOES_NOT_FIT) { heldClock = box }
-        return try delivered(status)
+        let status = withExtendedLifetime(box) {
+            nux_machine_clock(handle, &carried, now)
+        }
+        // Only replace `heldClock` once the session accepts the new clock. On
+        // atomic rollback (e.g. `NUX_MACHINE_OUTBOX_FULL`), Rust restores the
+        // previous callback context, so preserving the previous box prevents a
+        // dangling pointer on subsequent `next HH:MM` evaluations.
+        let rows = try delivered(status)
+        heldClock = box
+        return rows
     }
 
     /// The client's environment is now `environment`. Told once before the
@@ -1225,12 +1265,6 @@ package final class NuxMachineSession: @unchecked Sendable {
     private func delivered(_ status: UInt32) throws -> [NuxMachineRow] {
         if status == NuxMachineStatus.faulted {
             throw NuxMachineError.faulted(rows: try rows())
-        }
-        if status == NuxMachineStatus.tooMuchUnsaid {
-            // The call delivered what it was handed and its rows are the
-            // call's; the device keeps every word it has still to say.
-            Self.logger.warning("machine.too-much-unsaid: the device has more than 64 things still to say")
-            return try rows()
         }
         try NuxMachineError.check(status)
         return try rows()
@@ -2591,8 +2625,6 @@ package enum NuxMachineError: Error, Equatable, Sendable {
     case rowStepDoesNotFit
     /// The clock's size is smaller than the header's, or it has no function.
     case clockDoesNotFit
-    /// The device holds more than 64 things still to say.
-    case tooMuchUnsaid
     /// A restore on a session that has done more than this launch's own
     /// words: restore right after opening.
     case notNew
@@ -2603,6 +2635,15 @@ package enum NuxMachineError: Error, Equatable, Sendable {
     /// device and the server share, not that answer's kind, or not of this
     /// plan; or a report could not be written. Nothing changed.
     case bytesRefused
+    /// Cloud outbox capacity limit reached (`NUX_MACHINE_OUTBOX_FULL`). The
+    /// delivery was rolled back atomically; drain via `reached`/`say`/`taken`.
+    case outboxFull
+    /// A single report exceeded the outbox single-report wire cap
+    /// (`NUX_MACHINE_OUTBOX_ENTRY_TOO_LARGE`). The delivery was rolled back.
+    case outboxEntryTooLarge
+    /// A server-only operation or extern was invoked on a standalone session
+    /// (`NUX_MACHINE_SERVER_UNAVAILABLE`).
+    case serverUnavailable
 
     /// The header's name for the status, as a fault code reads it.
     package var code: String {
@@ -2639,10 +2680,12 @@ package enum NuxMachineError: Error, Equatable, Sendable {
         case .inAPage: "in_a_page"
         case .rowStepDoesNotFit: "row_step_does_not_fit"
         case .clockDoesNotFit: "clock_does_not_fit"
-        case .tooMuchUnsaid: "too_much_unsaid"
         case .notNew: "not_new"
         case .diskRefused: "disk_refused"
         case .bytesRefused: "bytes_refused"
+        case .outboxFull: "outbox_full"
+        case .outboxEntryTooLarge: "outbox_entry_too_large"
+        case .serverUnavailable: "server_unavailable"
         }
     }
 
@@ -2684,10 +2727,12 @@ package enum NuxMachineError: Error, Equatable, Sendable {
         UInt32(NUX_MACHINE_IN_A_PAGE): .inAPage,
         UInt32(NUX_MACHINE_ROW_STEP_DOES_NOT_FIT): .rowStepDoesNotFit,
         UInt32(NUX_MACHINE_CLOCK_DOES_NOT_FIT): .clockDoesNotFit,
-        UInt32(NUX_MACHINE_TOO_MUCH_UNSAID): .tooMuchUnsaid,
         UInt32(NUX_MACHINE_NOT_NEW): .notNew,
         UInt32(NUX_MACHINE_DISK_REFUSED): .diskRefused,
         UInt32(NUX_MACHINE_BYTES_REFUSED): .bytesRefused,
+        UInt32(NUX_MACHINE_OUTBOX_FULL): .outboxFull,
+        UInt32(NUX_MACHINE_OUTBOX_ENTRY_TOO_LARGE): .outboxEntryTooLarge,
+        UInt32(NUX_MACHINE_SERVER_UNAVAILABLE): .serverUnavailable,
     ]
 }
 
@@ -2707,7 +2752,6 @@ private enum NuxMachineStatus {
     static let rowNote = UInt32(NUX_MACHINE_ROW_NOTE)
     static let rowHandOver = UInt32(NUX_MACHINE_ROW_HAND_OVER)
     static let rowSave = UInt32(NUX_MACHINE_ROW_SAVE)
-    static let tooMuchUnsaid = UInt32(NUX_MACHINE_TOO_MUCH_UNSAID)
     static let valueBoolean = UInt32(NUX_MACHINE_VALUE_BOOLEAN)
     static let valueNumber = UInt32(NUX_MACHINE_VALUE_NUMBER)
     static let valueText = UInt32(NUX_MACHINE_VALUE_TEXT)
