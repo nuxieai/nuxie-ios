@@ -38,6 +38,8 @@ SUITES = {
     "native-runtime": ["//:NuxExecutorTests"],
     "runtime-executor": ["//:NuxExecutorTests"],
     "macos-runtime-executor": ["//:NuxExecutorMacTests"],
+    "nux": ["//:NuxTests"],
+    "macos-nux": ["//:NuxMacTests"],
     "integration": ["//:NuxieSDKIntegrationTests"],
     "macos-unit": ["//:NuxieSDKMacUnitTests"],
     "storekit": ["//:NuxieSDKStoreKitTests"],
@@ -57,6 +59,8 @@ MACHINE_COMPILER_HEADER = "ios-arm64-simulator/Headers/nux_machine_compile.h"
 SCHEMES = {
     "NuxExecutorTests": "runtime-executor",
     "NuxExecutorMacTests": "macos-runtime-executor",
+    "NuxTests": "nux",
+    "NuxMacTests": "macos-nux",
     "NuxieSDKUnitTests": "unit", "NuxieSDKMacUnitTests": "macos-unit",
     "NuxieSDKIntegrationTests": "integration",
     "NuxieSDKStoreKitTests": "storekit",
@@ -730,7 +734,7 @@ def main() -> None:
             if args.command == "test" and args.suite == "all":
                 if args.platform:
                     parser.error("Use an explicit test suite when selecting one platform")
-                for suite in ("unit", "runtime-executor", "integration", "macos-unit", "macos-runtime-executor"):
+                for suite in ("unit", "runtime-executor", "nux", "integration", "macos-unit", "macos-runtime-executor", "macos-nux"):
                     sdk_platform = "macos" if suite.startswith("macos-") else "ios-simulator"
                     architecture = "arm64" if platform.machine() == "arm64" else "x86_64"
                     args.suite = suite

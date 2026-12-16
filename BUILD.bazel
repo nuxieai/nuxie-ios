@@ -212,6 +212,40 @@ macos_unit_test(
 )
 
 sdk_test_library(
+    name = "nux_test_sources",
+    module_name = "NuxTests",
+    srcs = glob(["Tests/NuxTests/**/*.swift"]),
+    defines = ["SWIFT_PACKAGE"] + sdk_nux_machine_defines(),
+    strict_concurrency = True,
+    deps = [":Nux"],
+)
+ios_unit_test(
+    name = "NuxTests",
+    bundle_id = "com.nuxie.nux.tests",
+    minimum_os_version = "15.0",
+    runner = ":sdk_hostless_test_runner",
+    deps = [":nux_test_sources"],
+    size = "large",
+)
+
+sdk_test_library(
+    name = "mac_nux_test_sources",
+    module_name = "NuxMacTests",
+    srcs = glob(["Tests/NuxTests/**/*.swift"]),
+    defines = ["SWIFT_PACKAGE"],
+    strict_concurrency = True,
+    deps = [":Nux"],
+)
+macos_unit_test(
+    name = "NuxMacTests",
+    bundle_id = "com.nuxie.nux.macos.tests",
+    minimum_os_version = "12.0",
+    runner = ":sdk_macos_test_runner",
+    deps = [":mac_nux_test_sources"],
+    size = "large",
+)
+
+sdk_test_library(
     name = "integration_test_sources",
     module_name = "NuxieSDKIntegrationTests",
     srcs = glob(["Tests/NuxieIntegrationTests/**/*.swift"]),
