@@ -6,8 +6,8 @@ let localRuntimePath = ".artifacts/Nux.xcframework"
 let packageRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
 let localRuntimeURL = packageRoot.appendingPathComponent(localRuntimePath)
 let releasedRuntimeBaseURL = "https://github.com/nuxieai/nux/releases/download"
-let releasedRuntimeURL = releasedRuntimeBaseURL + "/nux-apple-v0.10.0/Nux.xcframework.zip"
-let releasedRuntimeChecksum = "6fac02caa0376da0ef25709f61b6abe71c9db677e715b3afb15df1c40e34a8fb"
+let releasedRuntimeURL = releasedRuntimeBaseURL + "/nux-apple-v0.11.0/Nux.xcframework.zip"
+let releasedRuntimeChecksum = "56785f6d1e290b05ed7ee806524b25996fa9be522385506bc29d3a461798eec6"
 let unstagedRuntimeMessage = "No Nux xcframework is staged at .artifacts/Nux.xcframework. Stage one with `make stage-runtime-xcframework NUX_RUNTIME_XCFRAMEWORK=<path to a built Nux.xcframework>`. NUX_RUNTIME_USE_LOCAL=0 selects the pinned release runtime instead."
 
 func makeNuxBinaryTarget() -> Target {
@@ -50,9 +50,9 @@ let nuxBinaryTarget = makeNuxBinaryTarget()
 // depends on NuxMachine on iOS and owns the SDK host integration (PrimerHost).
 let localMachinePath = ".artifacts/NuxMachine.xcframework"
 let localMachineURL = packageRoot.appendingPathComponent(localMachinePath)
-let releasedMachineURL: String? = nil
-let releasedMachineChecksum: String? = nil
-let releasedMachineTargets: [String] = []
+let releasedMachineURL: String? = "https://github.com/nuxieai/nuxie-ios/releases/download/nux-machine-v0.11.0/NuxMachine.xcframework.zip"
+let releasedMachineChecksum: String? = "61854d6b9cd9efd67b4fe858bcfab4a5531f1d9491c4a623238674069a1063ce"
+let releasedMachineTargets: [String] = ["aarch64-apple-ios", "aarch64-apple-ios-sim"]
 let unstagedMachineMessage = "No NuxMachine xcframework is staged at .artifacts/NuxMachine.xcframework. Stage one with `make stage-machine-xcframework NUX_MACHINE_XCFRAMEWORK=<path to a built NuxMachine.xcframework>`. NUX_MACHINE_USE_LOCAL=0 selects the pinned release machine instead."
 
 func makeNuxMachineBinaryTarget() -> Target? {

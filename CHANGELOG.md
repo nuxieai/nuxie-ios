@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.11.0]
+
+- Adds `<scene3d>` procedural Luau 3D and `Material3D` runtime support via [nux-apple-v0.11.0](https://github.com/nuxieai/nux/releases/tag/nux-apple-v0.11.0).
+- Adds bounded `AVAudioEngine`-backed Scene3D audio playback in `NuxMachine` with voice caps, loop deduplication, mute/pause controls, and ambient audio session management.
+- Pins the published product `NuxMachine` runtime artifact [nux-machine-v0.11.0](https://github.com/nuxieai/nuxie-ios/releases/tag/nux-machine-v0.11.0) (`aarch64-apple-ios`, `aarch64-apple-ios-sim`).
+
+Nux runtime 0.11.0
+
+Source: `7c4b74b44693db91d4dc1aa28dc544414a0599d3`
+
+Slim-runtime size comparison against immutable `apple-runtime-v0.4.0` (`e2c8ecff2cd80f47b07909888a5fb3699593348d`; SIZE_REPORT SHA-256 `992a2a852993ab5e550bdd218184fae9dd1d3cdb129e96d0a8d19ecc092198af`):
+
+| Artifact | Metric | Before (bytes) | After (bytes) | Delta (bytes) |
+| --- | --- | ---: | ---: | ---: |
+| full-apple | compressedBytes | 82078954 | 29925201 | -52153753 |
+| full-apple | expandedBytes | 252039298 | 77771314 | -174267984 |
+| ios-only | compressedBytes | 49176625 | 18221065 | -30955560 |
+| ios-only | expandedBytes | 150926259 | 47396821 | -103529438 |
+
 ## 0.10.0
 
 Updates the embedded runtime to [nux-apple-v0.10.0](https://github.com/nuxieai/nux/releases/tag/nux-apple-v0.10.0).

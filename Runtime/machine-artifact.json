@@ -1,6 +1,9 @@
 {
-  "release": "",
-  "url": "",
-  "checksum": "",
-  "targets": []
+  "release": "nux-machine-v0.11.0",
+  "url": "https://github.com/nuxieai/nuxie-ios/releases/download/nux-machine-v0.11.0/NuxMachine.xcframework.zip",
+  "checksum": "61854d6b9cd9efd67b4fe858bcfab4a5531f1d9491c4a623238674069a1063ce",
+  "targets": [
+    "aarch64-apple-ios",
+    "aarch64-apple-ios-sim"
+  ]
 }
