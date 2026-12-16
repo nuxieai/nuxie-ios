@@ -817,6 +817,37 @@ class NativeCommandSelectionTests(unittest.TestCase):
             self.assertEqual(dep["headers"], "runtime/NuxMachine.xcframework/ios-arm64-simulator/Headers")
             self.assertEqual(dep["moduleMap"], "runtime/NuxMachine.xcframework/ios-arm64-simulator/Headers/NuxMachineC/module.modulemap")
 
+    def test_machine_and_runtime_root_materialize_when_pruned_from_execroot(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            machine_info = root / "execroot/external/+runtime+nux_machine/NuxMachine.xcframework/Info.plist"
+            runtime_info = root / "execroot/external/+runtime+nux_runtime_release/Nux.xcframework/Info.plist"
+            calls = []
+
+            def fake_run(command, **kwargs):
+                calls.append(command)
+                if "@nux_machine//:xcframework" in command:
+                    machine_info.parent.mkdir(parents=True, exist_ok=True)
+                    machine_info.write_text("plist")
+                elif "@nux_runtime_release//:xcframework" in command:
+                    runtime_info.parent.mkdir(parents=True, exist_ok=True)
+                    runtime_info.write_text("plist")
+
+            with patch.object(sdk, "bazel_command", return_value=["bazel"]), \
+                    patch.object(sdk, "outputs", return_value=[machine_info]), \
+                    patch.object(sdk, "run", side_effect=fake_run):
+                resolved = sdk.machine_root(["--cpu=ios_sim_arm64"])
+            self.assertEqual(resolved, machine_info.parent)
+            self.assertEqual(calls, [["bazel", "build", "--cpu=ios_sim_arm64", "@nux_machine//:xcframework"]])
+
+            calls.clear()
+            with patch.object(sdk, "bazel_command", return_value=["bazel"]), \
+                    patch.object(sdk, "outputs", return_value=[runtime_info]), \
+                    patch.object(sdk, "run", side_effect=fake_run):
+                resolved = sdk.runtime_root(["--cpu=ios_sim_arm64"])
+            self.assertEqual(resolved, runtime_info.parent)
+            self.assertEqual(calls, [["bazel", "build", "--cpu=ios_sim_arm64", "@nux_runtime_release//:xcframework"]])
+
 
 class AuthoredAppMetadataTests(unittest.TestCase):
     def test_application_publication_uses_the_authored_bundle_archive_from_its_alias(self):

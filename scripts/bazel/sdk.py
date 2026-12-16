@@ -212,7 +212,10 @@ def runtime_root(flags: list[str]) -> Path:
                 break
     if len(roots) != 1:
         raise ValueError("Expected one checksum-pinned runtime XCFramework")
-    return roots.pop()
+    root = roots.pop()
+    if not root.exists():
+        run(bazel_command() + ["build", *flags, "@nux_runtime_release//:xcframework"])
+    return root
 
 
 def verify_framework_platform(framework: Path, sdk_platform: str, architecture: str) -> None:
@@ -247,7 +250,10 @@ def machine_root(flags: list[str]) -> Path:
                 break
     if len(roots) != 1:
         raise ValueError("Expected one NuxMachine XCFramework")
-    return roots.pop()
+    root = roots.pop()
+    if not root.exists():
+        run(bazel_command() + ["build", *flags, "@nux_machine//:xcframework"])
+    return root
 
 
 def stage_framework_dependencies(target: str, flags: list[str], sdk_platform: str, stage: Path) -> list[Path]:
@@ -495,7 +501,6 @@ def prepare(args: argparse.Namespace) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     products = []
     machine_linked_products: dict[int, list[str]] = {}
-    machine_flags_for_copy: list[str] | None = None
     with tempfile.TemporaryDirectory(prefix="nuxie-sdk-stage-", dir=output.parent) as temporary:
         stage = Path(temporary) / "products"
         stage.mkdir()
@@ -529,7 +534,9 @@ def prepare(args: argparse.Namespace) -> None:
                     module_outputs = outputs(selection, flags)
                     if module == "NuxMachine" and module_outputs:
                         machine_architectures.append(architecture)
-                        machine_flags_for_copy = flags
+                        machine_stage = stage / "runtime/NuxMachine.xcframework"
+                        if not machine_stage.exists():
+                            shutil.copytree(machine_root(flags), machine_stage, symlinks=True)
                     for source in module_outputs:
                         if source.suffix not in {".a", ".swiftmodule", ".swiftinterface", ".swiftdoc", ".swiftsourceinfo", ".h"}:
                             continue
@@ -557,8 +564,6 @@ def prepare(args: argparse.Namespace) -> None:
             if sdk_platform != "macos":
                 run([str(ROOT / "scripts/verify-customer-framework.sh"), str(stage / product["framework"])])
         shutil.copytree(runtime_root(flags), stage / "runtime/Nux.xcframework", symlinks=True)
-        if machine_flags_for_copy is not None:
-            shutil.copytree(machine_root(machine_flags_for_copy), stage / "runtime/NuxMachine.xcframework", symlinks=True)
         for index, product in enumerate(products):
             native_deps = [runtime_dependencies(stage, product["platform"], product["architectures"])]
             if index in machine_linked_products:
