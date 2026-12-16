@@ -24,12 +24,14 @@ packages:
     from: 13.0.0
     
 targets:
-  Nux:
+  NuxEngine:
     type: library.static
     platform: iOS
     sources:
-      - path: Sources/Nux
-        name: Nux
+      - path: Sources/NuxEngine
+        name: NuxEngine
+        excludes:
+          - PrivacyInfo.xcprivacy
     dependencies:
       - framework: .artifacts/Nux.xcframework
         embed: false
@@ -46,8 +48,8 @@ targets:
       - sdk: Security.framework
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: com.nuxie.runtime
-      PRODUCT_NAME: Nux
-      PRODUCT_MODULE_NAME: Nux
+      PRODUCT_NAME: NuxEngine
+      PRODUCT_MODULE_NAME: NuxEngine
       SWIFT_PACKAGE_NAME: Nuxie
       SWIFT_STRICT_CONCURRENCY: complete
       SWIFT_VERSION: 5.9
@@ -55,12 +57,14 @@ targets:
       CODE_SIGN_STYLE: Automatic
       CODE_SIGN_IDENTITY: ""
 
-  NuxMac:
+  NuxEngineMac:
     type: library.static
     platform: macOS
     sources:
-      - path: Sources/Nux
-        name: Nux
+      - path: Sources/NuxEngine
+        name: NuxEngine
+        excludes:
+          - PrivacyInfo.xcprivacy
     dependencies:
       - framework: .artifacts/Nux.xcframework
         embed: false
@@ -78,6 +82,54 @@ targets:
       - sdk: Security.framework
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: com.nuxie.runtime.macos
+      PRODUCT_NAME: NuxEngine
+      PRODUCT_MODULE_NAME: NuxEngine
+      SWIFT_PACKAGE_NAME: Nuxie
+      SWIFT_STRICT_CONCURRENCY: complete
+      SWIFT_VERSION: 5.9
+      CODE_SIGN_STYLE: Automatic
+      CODE_SIGN_IDENTITY: ""
+
+  Nux:
+    type: library.static
+    platform: iOS
+    sources:
+      - path: Sources/Nux
+        name: Nux
+    dependencies:
+      - target: NuxEngine
+        link: false
+      - sdk: Foundation.framework
+      - sdk: QuartzCore.framework
+      - sdk: Metal.framework
+      - sdk: CoreGraphics.framework
+      - sdk: CoreVideo.framework
+      - sdk: Security.framework
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.nuxie.nux
+      PRODUCT_NAME: Nux
+      PRODUCT_MODULE_NAME: Nux
+      SWIFT_PACKAGE_NAME: Nuxie
+      SWIFT_STRICT_CONCURRENCY: complete
+      SWIFT_VERSION: 5.9
+      SUPPORTS_MACCATALYST: NO
+      CODE_SIGN_STYLE: Automatic
+      CODE_SIGN_IDENTITY: ""
+
+  NuxMac:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Sources/Nux
+        name: Nux
+    dependencies:
+      - target: NuxEngineMac
+        link: false
+      - sdk: Foundation.framework
+      - sdk: CryptoKit.framework
+      - sdk: Security.framework
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.nuxie.nux.macos
       PRODUCT_NAME: Nux
       PRODUCT_MODULE_NAME: Nux
       SWIFT_PACKAGE_NAME: Nuxie
@@ -100,6 +152,8 @@ targets:
       - path: Sources/Nuxie/Resources/LICENSE-unicode.txt
         buildPhase: resources
     dependencies:
+      - target: NuxEngine
+        link: true
       - target: Nux
         link: true
       # Xcode does not propagate a static target's binary dependencies to the
@@ -149,6 +203,8 @@ targets:
       - path: Sources/Nuxie/Resources/LICENSE-unicode.txt
         buildPhase: resources
     dependencies:
+      - target: NuxEngineMac
+        link: true
       - target: NuxMac
         link: true
       # Static target binary dependencies are not propagated to the final
@@ -185,6 +241,8 @@ targets:
         name: NuxieTestSupport
     dependencies:
       - target: NuxieSDK
+      - target: NuxEngine
+        link: false
       - target: Nux
         link: false
       - package: Quick
@@ -209,6 +267,8 @@ targets:
         name: NuxieTestSupport
     dependencies:
       - target: NuxieSDKMac
+      - target: NuxEngineMac
+        link: false
       - target: NuxMac
         link: false
       - package: Quick
@@ -230,7 +290,7 @@ targets:
     sources:
       - path: Tests/NuxExecutorTests
     dependencies:
-      - target: Nux
+      - target: NuxEngine
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: com.nuxie.runtime.executor.tests
       SWIFT_PACKAGE_NAME: Nuxie
@@ -250,7 +310,7 @@ targets:
     sources:
       - path: Tests/NuxExecutorTests
     dependencies:
-      - target: NuxMac
+      - target: NuxEngineMac
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: com.nuxie.runtime.executor.macos.tests
       SWIFT_PACKAGE_NAME: Nuxie
@@ -277,6 +337,8 @@ targets:
         type: folder
     dependencies:
       - target: NuxieSDK
+      - target: NuxEngine
+        link: false
       - target: Nux
         link: false
       - target: NuxieTestSupportiOS
@@ -309,6 +371,8 @@ targets:
         name: NuxieUnitTests
     dependencies:
       - target: NuxieSDKMac
+      - target: NuxEngineMac
+        link: false
       - target: NuxMac
         link: false
       - target: NuxieTestSupportMac
@@ -335,6 +399,8 @@ targets:
         name: NuxieIntegrationTests
     dependencies:
       - target: NuxieSDK
+      - target: NuxEngine
+        link: false
       - target: Nux
         link: false
       - target: NuxieTestSupportiOS
@@ -389,6 +455,8 @@ targets:
     dependencies:
       - target: NuxieStoreKitTestHost
       - target: NuxieSDK
+      - target: NuxEngine
+        link: false
       - target: Nux
         link: false
       - target: NuxieTestSupportiOS

@@ -5,7 +5,7 @@ import UIKit
 import XCTest
 import NuxMachine
 import NuxMachineTestSupport
-import Nux
+import NuxEngine
 
 /// Where each presentation is shown, on a simulator with no window of the
 /// host's: the session is told a presentation's place, and Stillwater's

@@ -4,7 +4,7 @@ import Foundation
 import XCTest
 import NuxMachine
 import NuxMachineTestSupport
-import Nux
+import NuxEngine
 
 /// `Fixtures/views-picture` on a simulator, with no window: a page that
 /// shows the folder's `assets/hero.png` three times, each in a box 200

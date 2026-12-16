@@ -31,7 +31,7 @@ def verify(manifest_path: Path, platform: str, configuration: str, architecture:
         raise ValueError("The prepared SDK is missing native dependencies for the selected architecture")
     modules = {item["module"]: root / item["path"] for item in product["swiftModules"]
                if item["architecture"] == architecture}
-    expected_modules = {"Nuxie", "Nux"}
+    expected_modules = {"Nuxie", "Nux", "NuxEngine"}
     if any(dep.get("module") == "NuxMachineC" for dep in active_native):
         expected_modules.add("NuxMachine")
     if set(modules) != expected_modules or not all(path.is_file() for path in modules.values()):
@@ -44,10 +44,22 @@ def verify(manifest_path: Path, platform: str, configuration: str, architecture:
     framework_header = framework / "Headers/Nuxie.h"
     if len(headers) != 1 or framework_header.read_bytes() != headers[0].read_bytes():
         raise ValueError("The framework must export its owning Swift header")
+    required_bundles = {
+        "Nuxie_Nuxie.bundle": ("PrivacyInfo.xcprivacy", "timezone-bundle.json", "LICENSE-unicode.txt"),
+        "Nuxie_NuxEngine.bundle": ("PrivacyInfo.xcprivacy",),
+    }
+    found_bundles = {}
     for bundle in product["resourceBundles"]:
         resources = root / bundle
-        if not all((resources / name).is_file() for name in ("PrivacyInfo.xcprivacy", "timezone-bundle.json", "LICENSE-unicode.txt")):
-            raise ValueError("The prepared SDK is missing a required Nuxie_Nuxie.bundle resource")
+        found_bundles[resources.name] = resources
+    if set(found_bundles) != set(required_bundles):
+        raise ValueError(
+            f"The prepared SDK must include resource bundles {sorted(required_bundles)}; got {sorted(found_bundles)}"
+        )
+    for bundle_name, required_files in required_bundles.items():
+        resources = found_bundles[bundle_name]
+        if not all((resources / name).is_file() for name in required_files):
+            raise ValueError(f"The prepared SDK is missing a required {bundle_name} resource")
     sdk = "macosx" if platform == "macos" else "iphonesimulator" if platform == "ios-simulator" else "iphoneos"
     target = architecture + ("-apple-macosx12.0" if platform == "macos" else "-apple-ios15.0")
     if platform == "ios-simulator":
@@ -56,7 +68,7 @@ def verify(manifest_path: Path, platform: str, configuration: str, architecture:
     with tempfile.TemporaryDirectory(prefix="nuxie-sdk-consumer-") as temporary:
         stage = Path(temporary)
         consumer = stage / "Consumer.swift"
-        consumer.write_text('import Nuxie\nimport Nux\nimport NuxC\n'
+        consumer.write_text('import Nuxie\nimport Nux\nimport NuxEngine\nimport NuxC\n'
                             'func configure() -> NuxieConfiguration { NuxieConfiguration(apiKey: "consumer-api-key") }\n')
         common = ["xcrun", "--sdk", sdk, "swiftc", "-typecheck", "-swift-version", "5", "-target", target,
                   "-sdk", sdk_path]
@@ -71,6 +83,7 @@ def verify(manifest_path: Path, platform: str, configuration: str, architecture:
         # Framework mode intentionally excludes the standalone Nuxie module.
         runtime_modules = stage / "runtime-modules"
         runtime_modules.mkdir()
+        (runtime_modules / "NuxEngine.swiftmodule").symlink_to(modules["NuxEngine"])
         (runtime_modules / "Nux.swiftmodule").symlink_to(modules["Nux"])
         if "NuxMachine" in modules:
             (runtime_modules / "NuxMachine.swiftmodule").symlink_to(modules["NuxMachine"])

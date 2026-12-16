@@ -6,7 +6,7 @@ import XCTest
 import Nuxie
 import NuxMachine
 import NuxMachineTestSupport
-import Nux
+import NuxEngine
 
 /// The counter of `Fixtures/views-slice-1` on a simulator, with no window:
 /// the edge draws the plan's own compiled view on the engine, and the

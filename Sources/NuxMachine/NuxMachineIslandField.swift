@@ -1,7 +1,7 @@
-#if os(iOS) && !targetEnvironment(macCatalyst)
+#if os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
 import CoreGraphics
 import CoreText
-import Nux
+import NuxEngine
 import UIKit
 
 /// One face of the compiled records, made from its bytes once, when the

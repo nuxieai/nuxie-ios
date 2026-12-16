@@ -3,7 +3,7 @@ import CoreGraphics
 import Foundation
 import XCTest
 import NuxMachine
-import Nux
+import NuxEngine
 
 /// `move` rows that carry one living instance of a `transferable`
 /// component, on a simulator with no window, over `Fixtures/carry-stack`: a

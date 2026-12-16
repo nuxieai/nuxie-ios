@@ -46,8 +46,8 @@ let nuxBinaryTarget = makeNuxBinaryTarget()
 // (UNIV-7665). Keeping the release pin directly in Package.swift (mirrored
 // in Runtime/machine-artifact.json) ensures SwiftPM invalidates its manifest
 // cache on every release pin update, matching Nux above.
-// NuxMachine depends only on Nux and NuxMachineBinary; Nuxie
-// depends on NuxMachine on iOS and owns the SDK host integration (PrimerHost).
+// NuxMachine depends only on NuxEngine and NuxMachineBinary; standalone Nux
+// and Nuxie depend on NuxEngine (and NuxMachine on iOS).
 let localMachinePath = ".artifacts/NuxMachine.xcframework"
 let localMachineURL = packageRoot.appendingPathComponent(localMachinePath)
 let releasedMachineURL: String? = "https://github.com/nuxieai/nuxie-ios/releases/download/nux-machine-v0.12.0/NuxMachine.xcframework.zip"
@@ -147,14 +147,14 @@ let machineTargets: [Target] = nuxMachineBinaryTarget.map { binaryTarget in
         .target(
             name: "NuxMachine",
             dependencies: [
-                "Nux",
+                "NuxEngine",
                 .target(name: "NuxMachineBinary", condition: .when(platforms: [.iOS])),
             ],
             path: "Sources/NuxMachine",
             exclude: ["BUILD.bazel"],
             swiftSettings: [
-                .enableExperimentalFeature("StrictConcurrency")
-            ]
+                .enableExperimentalFeature("StrictConcurrency"),
+            ] + machineSwiftDefines
         ),
     ] + (machineTestsOnly ? [
         .target(
@@ -167,8 +167,8 @@ let machineTargets: [Target] = nuxMachineBinaryTarget.map { binaryTarget in
             path: "Sources/NuxMachineTestSupport",
             exclude: ["BUILD.bazel"],
             swiftSettings: [
-                .enableExperimentalFeature("StrictConcurrency")
-            ]
+                .enableExperimentalFeature("StrictConcurrency"),
+            ] + machineSwiftDefines
         ),
     ] : [])
 } ?? []
@@ -192,21 +192,45 @@ let package = Package(
     ],
     targets: [
         .target(
-            name: "Nux",
+            name: "NuxEngine",
             dependencies: [
                 .target(
                     name: "NuxBinary",
                     condition: .when(platforms: [.iOS, .macOS])
                 )
             ],
-            path: "Sources/Nux",
+            path: "Sources/NuxEngine",
+            resources: [
+                .process("PrivacyInfo.xcprivacy"),
+            ],
             swiftSettings: [
                 .enableExperimentalFeature("StrictConcurrency")
             ]
         ),
         .target(
+            name: "Nux",
+            dependencies: [
+                "NuxEngine",
+            ] + (machineAvailable ? [
+                .target(name: "NuxMachine", condition: .when(platforms: [.iOS])),
+            ] : []),
+            path: "Sources/Nux",
+            swiftSettings: [
+                .enableExperimentalFeature("StrictConcurrency"),
+            ] + machineSwiftDefines,
+            linkerSettings: [
+                .linkedFramework("Foundation", .when(platforms: [.iOS])),
+                .linkedFramework("QuartzCore", .when(platforms: [.iOS])),
+                .linkedFramework("Metal", .when(platforms: [.iOS])),
+                .linkedFramework("CoreGraphics", .when(platforms: [.iOS])),
+                .linkedFramework("CoreVideo", .when(platforms: [.iOS])),
+                .linkedFramework("Security", .when(platforms: [.iOS])),
+            ]
+        ),
+        .target(
             name: "Nuxie",
             dependencies: [
+                "NuxEngine",
                 "Nux",
             ] + (machineAvailable ? [
                 .target(name: "NuxMachine", condition: .when(platforms: [.iOS])),
@@ -235,6 +259,7 @@ let package = Package(
             dependencies: [
                 "Nuxie",
                 "Nux",
+                "NuxEngine",
                 "Quick",
                 "Nimble",
             ],
@@ -242,7 +267,7 @@ let package = Package(
         ),
         .testTarget(
             name: "NuxExecutorTests",
-            dependencies: ["Nux"],
+            dependencies: ["NuxEngine"],
             path: "Tests/NuxExecutorTests"
         ),
         .testTarget(
@@ -253,6 +278,7 @@ let package = Package(
                 "Quick",
                 "Nimble",
                 "Nux",
+                "NuxEngine",
             ] + (machineAvailable ? [
                 .target(name: "NuxMachine", condition: .when(platforms: [.iOS])),
             ] : []),
@@ -267,6 +293,7 @@ let package = Package(
             dependencies: [
                 "Nuxie",
                 "Nux",
+                "NuxEngine",
                 "NuxieTestSupport",
                 "Quick",
                 "Nimble",

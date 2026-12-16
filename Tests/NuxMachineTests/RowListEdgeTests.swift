@@ -4,7 +4,7 @@ import Foundation
 import XCTest
 import NuxMachine
 import NuxMachineTestSupport
-import Nux
+import NuxEngine
 
 /// A `for`'s rows on a simulator, with no window: an inline program whose
 /// list of plans changes at each "Next", each plan a card that is a row of

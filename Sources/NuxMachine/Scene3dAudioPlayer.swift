@@ -1,7 +1,7 @@
-#if os(iOS) && !targetEnvironment(macCatalyst)
+#if os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
 import AVFoundation
 import Foundation
-import Nux
+import NuxEngine
 
 /// Identity of an audio stream emitted by one `<scene3d>` controller instance.
 package struct Scene3dAudioVoiceKey: Hashable, Sendable {

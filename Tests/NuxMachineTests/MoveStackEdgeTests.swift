@@ -3,7 +3,7 @@ import CoreGraphics
 import Foundation
 import XCTest
 import NuxMachine
-import Nux
+import NuxEngine
 
 /// `move` rows drawn inside a native page, on a simulator with no window,
 /// over `Fixtures/move-stack`: `plans`, a cover, whose Continue moves

@@ -3,7 +3,7 @@ import Foundation
 import XCTest
 import NuxMachine
 import NuxMachineTestSupport
-import Nux
+import NuxEngine
 
 /// Unit and end-to-end tests covering `NUX_MACHINE_ASSET_MODEL3D = 9` decoding in
 /// `NuxMachineSession.sceneAssets()`, `NuxMachineAsset.Kind.model3d`, and

@@ -8,7 +8,7 @@ import Foundation
 import Nuxie
 import NuxMachine
 import NuxMachineTestSupport
-import Nux
+import NuxEngine
 import XCTest
 
 /// Unit tests for Nux Video playback in `NuxMachine`:

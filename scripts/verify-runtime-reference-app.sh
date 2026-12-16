@@ -67,12 +67,32 @@ for expected_symbol in \
     fi
 done
 
-privacy_manifest="$(find "${app_path}" -name PrivacyInfo.xcprivacy -type f -print -quit)"
+privacy_manifest=""
+for candidate in \
+    "${app_path}/Frameworks/Nuxie.framework/PrivacyInfo.xcprivacy" \
+    "${app_path}/Nuxie_Nuxie.bundle/PrivacyInfo.xcprivacy" \
+    "${app_path}/Frameworks/Nuxie.framework/Nuxie_Nuxie.bundle/PrivacyInfo.xcprivacy"; do
+    if [[ -f "${candidate}" ]]; then
+        privacy_manifest="${candidate}"
+        break
+    fi
+done
+if [[ -z "${privacy_manifest}" ]]; then
+    privacy_manifest="$(find "${app_path}" -name PrivacyInfo.xcprivacy -type f -print -quit)"
+fi
 if [[ -z "${privacy_manifest}" ]]; then
     echo "runtime reference app is missing PrivacyInfo.xcprivacy" >&2
     exit 1
 fi
 
 python3 "${repository_root}/scripts/validate-privacy-manifest.py" "${privacy_manifest}"
+
+for engine_manifest in \
+    "${app_path}/Nuxie_NuxEngine.bundle/PrivacyInfo.xcprivacy" \
+    "${app_path}/Frameworks/Nuxie.framework/Nuxie_NuxEngine.bundle/PrivacyInfo.xcprivacy"; do
+    if [[ -f "${engine_manifest}" ]]; then
+        python3 "${repository_root}/scripts/validate-privacy-manifest.py" --profile runtime "${engine_manifest}"
+    fi
+done
 
 echo "runtime reference app audit passed: Rust runtime and privacy manifest present, upstream Rive SDK binaries absent"

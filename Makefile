@@ -137,6 +137,7 @@ install-deps:
 
 check-privacy-manifest:
 	@scripts/validate-privacy-manifest.py Sources/Nuxie/PrivacyInfo.xcprivacy
+	@scripts/validate-privacy-manifest.py --profile runtime Sources/NuxEngine/PrivacyInfo.xcprivacy
 
 check-public-api:
 	@bash scripts/test-swift-module-search-path.sh

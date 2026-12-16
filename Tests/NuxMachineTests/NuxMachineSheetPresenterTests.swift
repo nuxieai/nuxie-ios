@@ -5,7 +5,7 @@ import XCTest
 @_spi(Testing) import Nuxie
 import NuxMachine
 import NuxMachineTestSupport
-import Nux
+import NuxEngine
 
 /// What a sheet presenter owns really goes, on a simulator with no window:
 /// a real presenter over Stillwater's plan and the engine. The host is a

@@ -2,7 +2,7 @@
 import Darwin
 import Foundation
 import XCTest
-@testable import Nux
+@testable import NuxEngine
 
 final class NuxExecutorTests: XCTestCase {
     func testExecutorPinsEveryOperationToOneDedicatedOSThread() async throws {

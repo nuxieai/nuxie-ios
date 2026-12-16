@@ -3,7 +3,7 @@ import UIKit
 import XCTest
 import NuxMachine
 import NuxMachineTestSupport
-import Nux
+import NuxEngine
 
 /// A machine Screen as a screen reader meets it, on a simulator with no
 /// app. The cover is a Screen controller in a window at a phone's size, its

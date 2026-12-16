@@ -1,4 +1,4 @@
-#if os(iOS) && !targetEnvironment(macCatalyst)
+#if os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
 // What a screen reader has asked of a machine Screen's `scroll`s and is not
 // done, and what each input does to it ([`NuxMachineScreenReaderScrolling`]).
 // "Nothing" leaves it as it is. Every other cell is checked by its row's test
@@ -158,7 +158,7 @@
 
 import CoreGraphics
 import Foundation
-import Nux
+import NuxEngine
 
 /// Which way a screen reader asks a `scroll` to move, as what it shows next.
 package enum NuxMachineScrollDirection: Equatable, Sendable {

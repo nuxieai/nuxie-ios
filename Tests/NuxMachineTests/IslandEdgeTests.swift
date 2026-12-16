@@ -6,7 +6,7 @@ import UIKit
 import XCTest
 import NuxMachine
 import NuxMachineTestSupport
-import Nux
+import NuxEngine
 
 /// The islands a frame reads and the edits the edge sends, on a simulator
 /// with no window, laid out at a phone's 390 by 844 points.

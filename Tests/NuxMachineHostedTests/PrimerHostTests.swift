@@ -2,7 +2,7 @@
 import CryptoKit
 import Foundation
 import Nuxie
-import Nux
+import NuxEngine
 import NuxMachine
 import NuxMachineTestSupport
 import UIKit

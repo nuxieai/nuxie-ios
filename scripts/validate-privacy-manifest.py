@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 
+import argparse
 import plistlib
-import sys
 
 
-if len(sys.argv) != 2:
-    raise SystemExit(f"usage: {sys.argv[0]} /path/to/PrivacyInfo.xcprivacy")
+parser = argparse.ArgumentParser(description="Validate an Apple PrivacyInfo.xcprivacy manifest.")
+parser.add_argument("--profile", choices=("sdk", "runtime"), default="sdk")
+parser.add_argument("manifest_path")
+args = parser.parse_args()
 
-manifest_path = sys.argv[1]
+manifest_path = args.manifest_path
+profile = args.profile
 with open(manifest_path, "rb") as handle:
     privacy = plistlib.load(handle)
 
@@ -21,26 +24,38 @@ general_purposes = {
     "NSPrivacyCollectedDataTypePurposeProductPersonalization",
     "NSPrivacyCollectedDataTypePurposeAppFunctionality",
 }
-expected_collected = {
-    "NSPrivacyCollectedDataTypeName": general_purposes,
-    "NSPrivacyCollectedDataTypeEmailAddress": general_purposes,
-    "NSPrivacyCollectedDataTypePhoneNumber": general_purposes,
-    "NSPrivacyCollectedDataTypeUserID": general_purposes,
-    "NSPrivacyCollectedDataTypeDeviceID": general_purposes,
-    "NSPrivacyCollectedDataTypePurchaseHistory": general_purposes,
-    "NSPrivacyCollectedDataTypeProductInteraction": general_purposes,
-    "NSPrivacyCollectedDataTypeOtherUsageData": general_purposes,
-    "NSPrivacyCollectedDataTypeOtherUserContent": general_purposes,
-    "NSPrivacyCollectedDataTypeOtherDataTypes": general_purposes,
-    "NSPrivacyCollectedDataTypeOtherDiagnosticData": {
-        "NSPrivacyCollectedDataTypePurposeAnalytics",
-        "NSPrivacyCollectedDataTypePurposeAppFunctionality",
-    },
-    "NSPrivacyCollectedDataTypePerformanceData": {
-        "NSPrivacyCollectedDataTypePurposeAnalytics",
-        "NSPrivacyCollectedDataTypePurposeAppFunctionality",
-    },
-}
+if profile == "runtime":
+    expected_collected = {}
+    expected_accessed = {
+        "NSPrivacyAccessedAPICategorySystemBootTime": {"35F9.1"},
+        "NSPrivacyAccessedAPICategoryFileTimestamp": {"C617.1"},
+    }
+else:
+    expected_collected = {
+        "NSPrivacyCollectedDataTypeName": general_purposes,
+        "NSPrivacyCollectedDataTypeEmailAddress": general_purposes,
+        "NSPrivacyCollectedDataTypePhoneNumber": general_purposes,
+        "NSPrivacyCollectedDataTypeUserID": general_purposes,
+        "NSPrivacyCollectedDataTypeDeviceID": general_purposes,
+        "NSPrivacyCollectedDataTypePurchaseHistory": general_purposes,
+        "NSPrivacyCollectedDataTypeProductInteraction": general_purposes,
+        "NSPrivacyCollectedDataTypeOtherUsageData": general_purposes,
+        "NSPrivacyCollectedDataTypeOtherUserContent": general_purposes,
+        "NSPrivacyCollectedDataTypeOtherDataTypes": general_purposes,
+        "NSPrivacyCollectedDataTypeOtherDiagnosticData": {
+            "NSPrivacyCollectedDataTypePurposeAnalytics",
+            "NSPrivacyCollectedDataTypePurposeAppFunctionality",
+        },
+        "NSPrivacyCollectedDataTypePerformanceData": {
+            "NSPrivacyCollectedDataTypePurposeAnalytics",
+            "NSPrivacyCollectedDataTypePurposeAppFunctionality",
+        },
+    }
+    expected_accessed = {
+        "NSPrivacyAccessedAPICategorySystemBootTime": {"35F9.1"},
+        "NSPrivacyAccessedAPICategoryUserDefaults": {"CA92.1"},
+        "NSPrivacyAccessedAPICategoryFileTimestamp": {"C617.1"},
+    }
 
 collected = privacy.get("NSPrivacyCollectedDataTypes")
 if not isinstance(collected, list):
@@ -78,11 +93,6 @@ for data_type, expected_purposes in expected_collected.items():
             f"actual={sorted(actual_collected[data_type])}"
         )
 
-expected_accessed = {
-    "NSPrivacyAccessedAPICategorySystemBootTime": {"35F9.1"},
-    "NSPrivacyAccessedAPICategoryUserDefaults": {"CA92.1"},
-    "NSPrivacyAccessedAPICategoryFileTimestamp": {"C617.1"},
-}
 accessed = privacy.get("NSPrivacyAccessedAPITypes")
 if not isinstance(accessed, list):
     raise SystemExit("PrivacyInfo.xcprivacy is missing required-reason declarations")

@@ -4,7 +4,7 @@ import Foundation
 import XCTest
 @testable import NuxMachine
 import NuxMachineTestSupport
-import Nux
+import NuxEngine
 
 /// Press reports read from `nux_player_step_result_press` and forwarded by
 /// `NuxMachineEdge` to `nux_machine_scene_press`.

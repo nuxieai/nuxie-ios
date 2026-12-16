@@ -25,7 +25,7 @@ def _runtime_imports_aspect_impl(target, ctx):
     files = []
     if SwiftInfo in target:
         for module in target[SwiftInfo].direct_modules:
-            if module.name in ("Nux", "NuxMachine") and module.swift:
+            if module.name in ("NuxEngine", "Nux", "NuxMachine") and module.swift:
                 files.extend([module.swift.swiftmodule, module.swift.swiftdoc])
     transitive = []
     for name in ["deps", "artifact"]:

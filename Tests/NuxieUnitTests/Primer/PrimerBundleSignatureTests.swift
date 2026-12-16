@@ -3,7 +3,7 @@ import Foundation
 import SQLite3
 import XCTest
 @_spi(Companion) @testable import Nuxie
-#if os(iOS) && !targetEnvironment(macCatalyst) && NUX_MACHINE_ENABLED
+#if os(iOS) && !targetEnvironment(macCatalyst) && NUX_MACHINE_ENABLED && canImport(NuxMachine) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
 import NuxMachine
 #endif
 
@@ -1475,7 +1475,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
         )
     }
 
-    #if os(iOS) && !targetEnvironment(macCatalyst) && NUX_MACHINE_ENABLED
+    #if os(iOS) && !targetEnvironment(macCatalyst) && NUX_MACHINE_ENABLED && canImport(NuxMachine) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
     func testNuxMachineSignatureVerifierMatchesGoldenVectorAndRejectsInvalidInputs() throws {
         let pin = try XCTUnwrap(
             PrimerPinnedPublicKey(keyId: "golden-1", publicKeyString: Self.goldenPublicKeyNuxpub)

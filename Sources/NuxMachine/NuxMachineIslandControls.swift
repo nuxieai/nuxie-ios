@@ -1,5 +1,5 @@
-#if os(iOS) && !targetEnvironment(macCatalyst)
-import Nux
+#if os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
+import NuxEngine
 import UIKit
 
 /// A native UIKit platform control (`UIButton`, `UISwitch`, `UISlider`, or

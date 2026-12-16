@@ -4,7 +4,7 @@ import XCTest
 import Nuxie
 import NuxMachine
 import NuxMachineTestSupport
-import Nux
+import NuxEngine
 
 /// Server-placed calls (`NuxMachineEdge.perform` and `nux_machine_call_arrival`
 /// / `nux_machine_asked`). Oracles:

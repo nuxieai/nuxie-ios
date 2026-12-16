@@ -5,7 +5,7 @@ import Foundation
 import XCTest
 import NuxMachine
 import NuxMachineTestSupport
-import Nux
+import NuxEngine
 
 /// `Fixtures/views-font` on a simulator, with no window: a page whose
 /// title, "Quiet hours begin at nine" at 24 points, is drawn in the brand

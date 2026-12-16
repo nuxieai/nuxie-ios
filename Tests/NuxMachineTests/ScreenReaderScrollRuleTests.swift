@@ -4,7 +4,7 @@ import Foundation
 import UIKit
 import XCTest
 import NuxMachine
-import Nux
+import NuxEngine
 
 /// How a machine component's `scroll`s answer a screen reader, checked as
 /// pure functions of a capture with no engine: a region's position read by

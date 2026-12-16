@@ -1,7 +1,7 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import XCTest
 import NuxMachine
-import Nux
+import NuxEngine
 
 /// The presenter's state machine with no UIKit: events in, the state and the
 /// UIKit, timer and edge work it asks for out. Each expectation is what a

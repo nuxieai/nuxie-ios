@@ -2,7 +2,7 @@
 import UIKit
 import XCTest
 import NuxMachine
-import Nux
+import NuxEngine
 
 /// How a machine Screen reads a radio and its radio group from the engine's
 /// semantic snapshot: hand-built nodes with the values the compiler writes,
