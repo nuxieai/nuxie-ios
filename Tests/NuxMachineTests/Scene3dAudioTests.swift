@@ -2,7 +2,7 @@
 import CoreGraphics
 import Foundation
 import XCTest
-@testable import Nux
+@testable import NuxEngine
 import NuxMachine
 import NuxMachineTestSupport
 

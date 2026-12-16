@@ -1,7 +1,7 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import XCTest
 import NuxMachineC
-import Nux
+import NuxEngine
 @testable import NuxMachine
 
 /// The scene writer table the SDK hands the machine for a page's driver,

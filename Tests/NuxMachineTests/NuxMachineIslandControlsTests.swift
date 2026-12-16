@@ -5,7 +5,7 @@ import UIKit
 import XCTest
 @testable import NuxMachine
 import NuxMachineTestSupport
-import Nux
+import NuxEngine
 
 /// Unit tests for Wave 3 native UIKit platform island controls (`UIButton`,
 /// `UISwitch`, `UISlider`, `UIMenu`-backed select), v28 `control_kind` decoding,

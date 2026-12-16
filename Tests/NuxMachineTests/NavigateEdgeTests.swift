@@ -2,7 +2,7 @@
 import XCTest
 import NuxMachine
 import NuxMachineTestSupport
-import Nux
+import NuxEngine
 
 /// The address of a link the person opened, read and delivered through the
 /// session and the edge (`nux_machine_navigate_would`,

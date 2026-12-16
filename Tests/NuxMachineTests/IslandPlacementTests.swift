@@ -6,7 +6,7 @@ import UIKit
 import XCTest
 import NuxMachine
 import NuxMachineTestSupport
-import Nux
+import NuxEngine
 
 /// Where the platform's field over an island is placed, on a simulator with
 /// no window: the islands view at a phone's 390 by 844 points, fed the

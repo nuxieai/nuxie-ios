@@ -6,7 +6,7 @@ import Metal
 import Nuxie
 import NuxMachine
 import NuxMachineTestSupport
-import Nux
+import NuxEngine
 import QuartzCore
 import UIKit
 import XCTest

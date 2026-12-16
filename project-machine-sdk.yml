@@ -19,11 +19,14 @@ targets:
         excludes:
           - BUILD.bazel
     dependencies:
-      - target: Nux
+      - target: NuxEngine
         link: false
     settings:
       "SWIFT_INCLUDE_PATHS[sdk=iphonesimulator*]": $(inherited) $(SRCROOT)/${NUX_MACHINE_SIM_HEADERS}
       "SWIFT_INCLUDE_PATHS[sdk=iphoneos*]": $(inherited) $(SRCROOT)/${NUX_MACHINE_DEV_HEADERS}
+      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphoneos*]": $(inherited) NUX_MACHINE_ENABLED
+      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*][arch=arm64]": $(inherited) NUX_MACHINE_ENABLED
+      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*][arch=x86_64]": $(inherited) ${NUX_MACHINE_SIM_X86_64_CONDITION}
       PRODUCT_NAME: NuxMachine
       PRODUCT_MODULE_NAME: NuxMachine
       SWIFT_PACKAGE_NAME: Nuxie
@@ -32,6 +35,15 @@ targets:
       SUPPORTS_MACCATALYST: NO
       CODE_SIGN_STYLE: Automatic
       CODE_SIGN_IDENTITY: ""
+
+  Nux:
+    dependencies:
+      - target: NuxMachine
+        link: false
+    settings:
+      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphoneos*]": $(inherited) NUX_MACHINE_ENABLED
+      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*][arch=arm64]": $(inherited) NUX_MACHINE_ENABLED
+      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*][arch=x86_64]": $(inherited) ${NUX_MACHINE_SIM_X86_64_CONDITION}
 
   # Added to NuxieSDK and NuxieSDKUnitTests in project.yml when any machine
   # library (product or tests-only) is staged: NuxieSDK links NuxMachine and

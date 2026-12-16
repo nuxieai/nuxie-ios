@@ -962,7 +962,7 @@ package final class PrimerHost: PrimerExperienceRunner {
         let prewarmStore = services.store
         let prewarmCache = services.productCache
         let prepareClientReads: (@Sendable ([UInt32]) async -> Void)? = prewarmCache.map { cache in
-            { _ in
+            { @Sendable _ in
                 let epoch = cache.currentEpoch()
                 let ids = cache.cachedProductIDs()
                 guard !ids.isEmpty else { return }

@@ -4,7 +4,7 @@ import Foundation
 import UIKit
 import XCTest
 import NuxMachine
-import Nux
+import NuxEngine
 
 /// The platform's field in the screen reader's one reading order: it takes
 /// the place of the node its island's box owns, and that node's label.

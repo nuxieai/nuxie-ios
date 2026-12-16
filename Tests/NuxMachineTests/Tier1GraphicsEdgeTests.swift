@@ -6,7 +6,7 @@ import Nuxie
 import XCTest
 import NuxMachine
 import NuxMachineTestSupport
-import Nux
+import NuxEngine
 
 /// End-to-end iOS Simulator Metal qualification for Tier 1 declarative graphics
 /// primitives compiled from `.pr` with zero Luau scripts:

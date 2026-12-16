@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 import XCTest
-@testable import Nux
+@testable import NuxEngine
 
 /// Unit tests covering the Wave 3 runtime bridge types (`NuxieNativePressKind.slide`,
 /// `NuxieNativeTextEdit`, `NuxieNativeTextInputState`, `NuxieNativeTextInputRect`).

@@ -4,7 +4,7 @@ import Foundation
 import UIKit
 import XCTest
 import NuxMachine
-import Nux
+import NuxEngine
 
 /// The page and the keyboard: a Screen in a window at a phone's 390 by 844
 /// points, its one field placed from a hand-built frame and focused, told

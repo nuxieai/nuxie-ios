@@ -5,7 +5,7 @@ import UIKit
 import XCTest
 @testable import NuxMachine
 import NuxMachineTestSupport
-import Nux
+import NuxEngine
 
 /// Stage 4e command-created `input` island tests (`field_created_id` and
 /// `placeholder_created_id` in `NuxMachineIsland`, plus distinct placement and

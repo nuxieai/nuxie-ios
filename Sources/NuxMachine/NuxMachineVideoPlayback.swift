@@ -1,10 +1,10 @@
-#if os(iOS) && !targetEnvironment(macCatalyst)
+#if os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
 import AVFoundation
 import CoreGraphics
 import CoreImage
 import CoreVideo
 import Foundation
-import Nux
+import NuxEngine
 import QuartzCore
 import UIKit
 

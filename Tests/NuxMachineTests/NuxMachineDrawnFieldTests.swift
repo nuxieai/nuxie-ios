@@ -5,7 +5,7 @@ import UIKit
 import XCTest
 @testable import NuxMachine
 import NuxMachineTestSupport
-import Nux
+import NuxEngine
 
 /// Unit tests for [`NuxMachineDrawnField`] (`appearance="custom"` inputs):
 /// `UITextInput` editing, IME composition & `maxCharacters` commit cutting,

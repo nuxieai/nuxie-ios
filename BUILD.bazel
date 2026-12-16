@@ -15,7 +15,7 @@ _SDK_RESOURCES = [
     "Sources/Nuxie/PrivacyInfo.xcprivacy",
     "Sources/Nuxie/Resources/LICENSE-unicode.txt",
 ] + glob(["Sources/Nuxie/Resources/**/*.strings"])
-_TEST_DEPS = [":Nuxie", ":Nux", ":NuxieTestSupport", "@swiftpkg_nimble//:Nimble", "@swiftpkg_quick//:Quick"]
+_TEST_DEPS = [":Nuxie", ":Nux", ":NuxEngine", ":NuxieTestSupport", "@swiftpkg_nimble//:Nimble", "@swiftpkg_quick//:Quick"]
 
 apple_resource_bundle(
     name = "sdk_resources",
@@ -25,13 +25,34 @@ apple_resource_bundle(
     resources = _SDK_RESOURCES,
 )
 
+apple_resource_bundle(
+    name = "nux_engine_resources",
+    bundle_name = "Nuxie_NuxEngine",
+    bundle_id = "com.nuxie.engine.resources",
+    infoplists = ["//scripts/bazel:Info.plist"],
+    resources = ["Sources/NuxEngine/PrivacyInfo.xcprivacy"],
+)
+
+swift_library(
+    name = "NuxEngine",
+    module_name = "NuxEngine",
+    package_name = "Nuxie",
+    srcs = glob(["Sources/NuxEngine/**/*.swift"]),
+    copts = _SWIFT,
+    data = [":nux_engine_resources"],
+    deps = ["@nux_runtime_release//:runtime"],
+)
+alias(name = "NuxEngineMac", actual = ":NuxEngine")
+
 swift_library(
     name = "Nux",
     module_name = "Nux",
     package_name = "Nuxie",
     srcs = glob(["Sources/Nux/**/*.swift"]),
-    copts = _SWIFT,
-    deps = ["@nux_runtime_release//:runtime"],
+    copts = _SWIFT + sdk_nux_machine_copts(),
+    features = ["swift.enable_testing"],
+    deps = [":NuxEngine"] + sdk_nux_machine_deps(),
+    testonly = sdk_machine_host_testonly(),
 )
 alias(name = "NuxMac", actual = ":Nux")
 
@@ -46,7 +67,7 @@ swift_library(
     features = ["swift.enable_testing"],
     generates_header = True,
     data = [":sdk_resources"],
-    deps = [":Nux"] + sdk_nux_machine_deps(),
+    deps = [":NuxEngine", ":Nux"] + sdk_nux_machine_deps(),
     testonly = sdk_machine_host_testonly(),
 )
 
@@ -85,7 +106,7 @@ sdk_test_library(
     module_name = "NuxieTestSupport",
     srcs = glob(["Tests/NuxieTestSupport/**/*.swift"]),
     features = ["swift.enable_testing"],
-    deps = [":Nuxie", ":Nux", "@swiftpkg_nimble//:Nimble", "@swiftpkg_quick//:Quick"],
+    deps = [":Nuxie", ":Nux", ":NuxEngine", "@swiftpkg_nimble//:Nimble", "@swiftpkg_quick//:Quick"],
 )
 alias(name = "NuxieTestSupportiOS", actual = ":NuxieTestSupport")
 alias(name = "NuxieTestSupportMac", actual = ":NuxieTestSupport")
@@ -166,7 +187,7 @@ sdk_test_library(
     name = "runtime_executor_test_sources",
     module_name = "NuxExecutorTests",
     srcs = glob(["Tests/NuxExecutorTests/**/*.swift"]),
-    deps = [":Nux"],
+    deps = [":NuxEngine"],
 )
 ios_unit_test(
     name = "NuxExecutorTests",
@@ -180,7 +201,7 @@ sdk_test_library(
     name = "mac_runtime_executor_test_sources",
     module_name = "NuxExecutorMacTests",
     srcs = glob(["Tests/NuxExecutorTests/**/*.swift"]),
-    deps = [":Nux"],
+    deps = [":NuxEngine"],
 )
 macos_unit_test(
     name = "NuxExecutorMacTests",
@@ -223,7 +244,7 @@ swift_library(
     package_name = "Nuxie",
     srcs = glob(["Tests/ExperienceRuntimeHostApp/Sources/**/*.swift"]),
     copts = _TEST_SWIFT,
-    deps = sdk_machine_host_deps([":Nuxie", ":Nux"]), testonly = sdk_machine_host_testonly(),
+    deps = sdk_machine_host_deps([":Nuxie", ":Nux", ":NuxEngine"]), testonly = sdk_machine_host_testonly(),
 )
 ios_application(
     name = "NuxieExperienceRuntimeHost",

@@ -261,10 +261,10 @@ def stage_framework_dependencies(target: str, flags: list[str], sdk_platform: st
     run(bazel_command() + ["build", *flags,
         "--aspects=//scripts/bazel:sdk.bzl%sdk_runtime_imports_aspect",
         "--output_groups=sdk_runtime_imports", "//:" + target])
-    files = outputs(f'filter("^(//:Nux|//Sources/NuxMachine:NuxMachine)$", deps(//:{target}))', flags)
-    modules = [source for source in files if source.name == "Nux.swiftmodule"]
+    files = outputs(f'filter("^(//:NuxEngine|//:Nux|//Sources/NuxMachine:NuxMachine)$", deps(//:{target}))', flags)
+    modules = [source for source in files if source.name == "NuxEngine.swiftmodule"]
     if len(modules) != 1 or not modules[0].is_file():
-        raise ValueError("The built SDK framework requires its configured Nux Swift module")
+        raise ValueError("The built SDK framework requires its configured NuxEngine Swift module")
     dependencies = []
     for source in files:
         if source.suffix in {".swiftmodule", ".swiftdoc", ".swiftsourceinfo", ".swiftinterface"}:
@@ -512,7 +512,7 @@ def prepare(args: argparse.Namespace) -> None:
             product = {"platform": sdk_platform, "configuration": args.configuration,
                        "framework": f"{sdk_platform}/{args.configuration}/Nuxie.framework", "module": "Nuxie",
                        "architectures": architectures, "staticLibraries": [], "swiftModules": [],
-                       "swiftHeaders": [], "swiftDependencies": ["Nux"], "resourceBundles": []}
+                       "swiftHeaders": [], "swiftDependencies": ["NuxEngine", "Nux"], "resourceBundles": []}
             machine_architectures: list[str] = []
             for architecture in architectures:
                 # Distribution preparation must ignore any gitignored local machine stage.
@@ -524,7 +524,7 @@ def prepare(args: argparse.Namespace) -> None:
                     merge_framework(framework, stage / product["framework"])
                 static_directory = stage / sdk_platform / args.configuration / "static" / architecture
                 static_directory.mkdir(parents=True)
-                export_modules = [("Nuxie", "^//:Nuxie$"), ("Nux", "^//:Nux$")]
+                export_modules = [("Nuxie", "^//:Nuxie$"), ("Nux", "^//:Nux$"), ("NuxEngine", "^//:NuxEngine$")]
                 if sdk_platform != "macos":
                     export_modules.append(("NuxMachine", "^//Sources/NuxMachine:NuxMachine$"))
                 for module, pattern in export_modules:
@@ -553,13 +553,16 @@ def prepare(args: argparse.Namespace) -> None:
             if machine_architectures:
                 product["swiftDependencies"].append("NuxMachine")
                 machine_linked_products[len(products)] = machine_architectures
-            resources = [path for path in (stage / product["framework"]).rglob("Nuxie_Nuxie.bundle")
-                         if path.is_dir() and not path.is_symlink()]
-            if len(resources) != 1:
-                raise ValueError("The built SDK framework must carry one Nuxie_Nuxie.bundle")
-            resource_path = f"{sdk_platform}/{args.configuration}/Nuxie_Nuxie.bundle"
-            shutil.copytree(resources[0], stage / resource_path, symlinks=True)
-            product["resourceBundles"] = [resource_path]
+            resource_bundles = []
+            for bundle_name in ("Nuxie_Nuxie.bundle", "Nuxie_NuxEngine.bundle"):
+                resources = [path for path in (stage / product["framework"]).rglob(bundle_name)
+                             if path.is_dir() and not path.is_symlink()]
+                if len(resources) != 1:
+                    raise ValueError(f"The built SDK framework must carry one {bundle_name}")
+                resource_path = f"{sdk_platform}/{args.configuration}/{bundle_name}"
+                shutil.copytree(resources[0], stage / resource_path, symlinks=True)
+                resource_bundles.append(resource_path)
+            product["resourceBundles"] = resource_bundles
             products.append(product)
             if sdk_platform != "macos":
                 run([str(ROOT / "scripts/verify-customer-framework.sh"), str(stage / product["framework"])])

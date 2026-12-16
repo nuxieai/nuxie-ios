@@ -14,7 +14,7 @@ load("@nux_machine//:staged.bzl", "MACHINE_PURPOSE", "MACHINE_STAGED")
 load("@rules_apple//apple:ios.bzl", "ios_ui_test", "ios_unit_test")
 load("@rules_apple//apple:resources.bzl", "apple_resource_group")
 load("@rules_swift//swift:swift_library.bzl", "swift_library")
-load("//scripts/bazel:sdk.bzl", "sdk_ios_test_runner", "sdk_test_library")
+load("//scripts/bazel:sdk.bzl", "sdk_ios_test_runner", "sdk_nux_machine_copts", "sdk_test_library")
 
 _TESTS_ONLY = MACHINE_PURPOSE == "tests-only"
 
@@ -28,9 +28,9 @@ def nux_machine_module(name):
         module_name = "NuxMachine",
         package_name = "Nuxie",
         srcs = native.glob(["*.swift"]),
-        copts = ["-swift-version", "5", "-strict-concurrency=complete"],
-        # NuxMachine is independent of Nuxie; Nuxie depends on NuxMachine on iOS.
-        deps = ["//:Nux", "@nux_machine//:machine"],
+        copts = ["-swift-version", "5", "-strict-concurrency=complete"] + sdk_nux_machine_copts(),
+        # NuxMachine is independent of Nuxie and Nux; standalone Nux and Nuxie depend on it on iOS.
+        deps = ["//:NuxEngine", "@nux_machine//:machine"],
         visibility = [
             "//:__pkg__",
             "//Sources/NuxMachineTestSupport:__pkg__",
@@ -50,7 +50,7 @@ def nux_machine_test_support(name):
         module_name = name,
         package_name = "Nuxie",
         srcs = native.glob(["*.swift"]),
-        copts = ["-swift-version", "5", "-strict-concurrency=complete"],
+        copts = ["-swift-version", "5", "-strict-concurrency=complete"] + sdk_nux_machine_copts(),
         deps = ["//:Nuxie", "//Sources/NuxMachine", "@nux_machine//:machine"],
         visibility = [
             "//Tests/ExperienceRuntimeHostApp/Machine:__pkg__",
@@ -71,6 +71,7 @@ def nux_machine_tests(name):
         deps = [
             "//:Nuxie",
             "//:Nux",
+            "//:NuxEngine",
             "//Sources/NuxMachine",
             "//Sources/NuxMachineTestSupport",
         ],
@@ -118,6 +119,7 @@ def nux_machine_hosted_tests(name):
         deps = [
             "//:Nuxie",
             "//:Nux",
+            "//:NuxEngine",
             "//Sources/NuxMachine",
             "//Sources/NuxMachineTestSupport",
         ],

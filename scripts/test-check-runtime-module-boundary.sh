@@ -33,7 +33,7 @@ run_boundary() {
 
 run_boundary >/dev/null
 
-forbidden="${fixture}/Sources/Nux/ForbiddenRuntimeImport.swift"
+forbidden="${fixture}/Sources/NuxEngine/ForbiddenRuntimeImport.swift"
 printf '%s\n' 'import NuxC' >"${forbidden}"
 if run_boundary >"${temporary}/portable.log" 2>&1; then
     echo "runtime boundary accepted a second portable C importer" >&2
@@ -211,7 +211,7 @@ if run_boundary >"${temporary}/product-machine-c.log" 2>&1; then
     echo "runtime boundary accepted a direct NuxMachineC import in Sources/Nuxie" >&2
     exit 1
 fi
-grep -Fq 'The Nuxie SDK imports a native C/FFI module directly; import Nux or NuxMachine instead.' \
+grep -Fq 'The Nux or Nuxie SDK imports a native C/FFI module directly; import NuxEngine or NuxMachine instead.' \
     "${temporary}/product-machine-c.log"
 
 : >"${product_forbidden}"
@@ -220,7 +220,7 @@ if run_boundary >"${temporary}/product-machine-symbol.log" 2>&1; then
     echo "runtime boundary accepted a raw nux_machine_* symbol in Sources/Nuxie" >&2
     exit 1
 fi
-grep -Fq 'The Nuxie SDK names raw runtime ABI symbols; move that use behind Sources/Nux or Sources/NuxMachine.' \
+grep -Fq 'The Nux or Nuxie SDK names raw runtime ABI symbols; move that use behind Sources/NuxEngine or Sources/NuxMachine.' \
     "${temporary}/product-machine-symbol.log"
 
 : >"${product_forbidden}"
@@ -260,7 +260,7 @@ import sys
 
 path = Path(sys.argv[1])
 text = path.read_text()
-path.write_text(text.replace("  Nux:\n", "  NuxieRuntimeLegacyTests:\n", 1))
+path.write_text(text.replace("  NuxEngine:\n", "  NuxieRuntimeLegacyTests:\n", 1))
 PY
 if run_boundary >"${temporary}/xcodegen-legacy-target.log" 2>&1; then
     echo "runtime boundary accepted a legacy XcodeGen target" >&2
@@ -276,13 +276,23 @@ import sys
 
 path = Path(sys.argv[1])
 text = path.read_text()
-path.write_text(text.replace("      - target: Nux\n", "      - target: NuxieRuntimeSupportMac\n", 1))
+path.write_text(text.replace("      - target: NuxEngine\n", "      - target: NuxieRuntimeSupportMac\n", 1))
 PY
 if run_boundary >"${temporary}/xcodegen-stale-edge.log" 2>&1; then
     echo "runtime boundary accepted a stale XcodeGen dependency" >&2
     exit 1
 fi
-grep -Fq 'NuxieSDK retains a stale XcodeGen dependency on NuxieRuntimeSupportMac.' \
+grep -Fq 'Nux retains a stale XcodeGen dependency on NuxieRuntimeSupportMac.' \
     "${temporary}/xcodegen-stale-edge.log"
+
+nux_forbidden="${fixture}/Sources/Nux/ForbiddenDirectFFI.swift"
+printf '%s\n' '@_implementationOnly import NuxMachineC' >"${nux_forbidden}"
+if run_boundary >"${temporary}/nux-machine-c.log" 2>&1; then
+    echo "runtime boundary accepted a direct NuxMachineC import in Sources/Nux" >&2
+    exit 1
+fi
+grep -Fq 'The Nux or Nuxie SDK imports a native C/FFI module directly; import NuxEngine or NuxMachine instead.' \
+    "${temporary}/nux-machine-c.log"
+rm -f "${nux_forbidden}"
 
 echo "Runtime module boundary fails closed for portable, legacy, and product imports"
