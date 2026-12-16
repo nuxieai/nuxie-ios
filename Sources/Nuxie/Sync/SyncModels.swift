@@ -296,6 +296,7 @@ package struct HeldCopies: Equatable, Sendable {
 
 package enum SyncPrimerSaidKind: String, Codable, Equatable, Sendable {
     case word
+    case told
     case start
     case opened
     case saved
@@ -311,7 +312,7 @@ package enum SyncPrimerSaidKind: String, Codable, Equatable, Sendable {
     package var wireTag: UInt8 {
         switch self {
         case .word: return 1
-        // Tag 2 is reserved for `Told` in conversation wire format v5 (`encode_said`).
+        case .told: return 2
         case .start: return 3
         case .opened: return 4
         case .saved: return 5

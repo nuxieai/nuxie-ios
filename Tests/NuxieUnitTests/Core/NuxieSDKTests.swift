@@ -167,6 +167,30 @@ final class NuxieSDKTests: XCTestCase {
         XCTAssertThrowsError(try NuxieSDK.shared.setup(with: releaseTestConfig, overrides: releaseOverrides))
     }
 
+    func testNonProductionExperiencesRejectedInReleaseBuildsButAllowedWhenDisabled() async throws {
+        var releaseOverrides = NuxieCoreOverrides()
+        releaseOverrides.debugBuild = false
+
+        let devExperiencesConfig = NuxieConfiguration(apiKey: "pk_test_123")
+        devExperiencesConfig.environment = .development
+        devExperiencesConfig.experiencesEnabled = true
+        devExperiencesConfig.testingOverrides.customStoragePath = tempDir
+        devExperiencesConfig.testingOverrides.suppressBackgroundWork = true
+        XCTAssertThrowsError(
+            try NuxieSDK.shared.setup(with: devExperiencesConfig, overrides: releaseOverrides)
+        )
+        XCTAssertFalse(NuxieSDK.shared.isSetup)
+
+        let devNoExperiencesConfig = NuxieConfiguration(apiKey: "pk_test_123")
+        devNoExperiencesConfig.environment = .development
+        devNoExperiencesConfig.experiencesEnabled = false
+        devNoExperiencesConfig.testingOverrides.customStoragePath = tempDir
+        devNoExperiencesConfig.testingOverrides.suppressBackgroundWork = true
+        try NuxieSDK.shared.setup(with: devNoExperiencesConfig, overrides: releaseOverrides)
+        XCTAssertTrue(NuxieSDK.shared.isSetup)
+        await NuxieSDK.shared.shutdown()
+    }
+
     func testSyncDatabaseNamespacedByKeyDuplicateSetupIsNoOpAndPersonGenerationPersists() async throws {
         let apiA = SDKMockSyncApi(apiKey: "pk_test_key_a")
         let configA = NuxieConfiguration(apiKey: "pk_test_key_a")

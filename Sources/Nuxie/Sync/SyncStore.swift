@@ -2348,15 +2348,24 @@ package actor SyncStore {
             guard saidExperience == nil, saidPlan == nil else {
                 throw SyncStoreError.invalidState("Nux word report must not include experience or plan")
             }
-        case .start:
+        case .start, .told:
             guard let saidExperience, isValidWireText(saidExperience), saidExperience == experience,
                   let saidPlan, isValidWireText(saidPlan), saidPlan == plan else {
-                throw SyncStoreError.invalidState("Nux start report requires matching valid experience and plan")
+                throw SyncStoreError.invalidState("Nux \(kind.rawValue) report requires matching valid experience and plan")
             }
-        case .opened, .saved, .note, .send, .ending:
+        case .opened:
             guard let saidExperience, isValidWireText(saidExperience), saidExperience == experience,
                   saidPlan == nil else {
-                throw SyncStoreError.invalidState("Nux \(kind.rawValue) report requires matching valid experience and no plan")
+                throw SyncStoreError.invalidState("Nux opened report requires matching valid experience and no plan")
+            }
+        case .saved, .note, .send, .ending:
+            guard let saidExperience, isValidWireText(saidExperience), saidExperience == experience else {
+                throw SyncStoreError.invalidState("Nux \(kind.rawValue) report requires matching valid experience")
+            }
+            if let saidPlan {
+                guard isValidWireText(saidPlan), saidPlan == plan else {
+                    throw SyncStoreError.invalidState("Nux \(kind.rawValue) report plan must match originating plan")
+                }
             }
         }
     }

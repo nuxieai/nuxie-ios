@@ -3,8 +3,21 @@ import Foundation
 import SQLite3
 import XCTest
 @_spi(Companion) @testable import Nuxie
+#if os(iOS) && !targetEnvironment(macCatalyst) && NUX_MACHINE_ENABLED
+import NuxMachine
+#endif
 
 final class PrimerBundleSignatureTests: XCTestCase {
+    private static let testOnlyDevKeyId = "TEST_ONLY_DEV_KEYPAIR"
+    private static let testOnlyDevPublicKeyBase64 =
+        "IVL40Zt5HSRFMkLhXy6rbLfP+ntqXtMAl5YOBpiB2xI="
+    private static let stagingKeyId = "nuxie-staging-2026-10-31"
+    private static let stagingPublicKeyBase64 =
+        "vI27ZxKfAvvqhjRgU5U51sMVlXcIOBURtZTFRFPsFTU="
+    private static let testDevTrustRoots: [PrimerPinnedPublicKey] = [
+        PrimerPinnedPublicKey(keyId: stagingKeyId, publicKeyString: stagingPublicKeyBase64)!,
+        PrimerPinnedPublicKey(keyId: testOnlyDevKeyId, publicKeyString: testOnlyDevPublicKeyBase64)!,
+    ]
     private static let devSeed = Data(repeating: 0x42, count: 32)
     private static let goldenManifest = Data(
         "{\"assets\":[],\"bundleId\":\"com.nuxie.golden\",\"mode\":\"standalone\",\"program\":{\"contentType\":\"application/octet-stream\",\"key\":\"plan.bin\",\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"sizeBytes\":0},\"schema\":\"nux.bundle.v2\",\"version\":1}\n".utf8
@@ -66,6 +79,9 @@ final class PrimerBundleSignatureTests: XCTestCase {
         let devKeys = PrimerTrustRoots.keys(for: .development)
 
         XCTAssertEqual(prodKeys.map(\.keyId), [PrimerTrustRoots.productionKeyId])
+        XCTAssertFalse(prodKeys.contains { $0.keyId == Self.testOnlyDevKeyId })
+
+        #if DEBUG
         XCTAssertEqual(stagingKeys.map(\.keyId), [PrimerTrustRoots.stagingKeyId])
         XCTAssertEqual(
             devKeys.map(\.keyId),
@@ -73,8 +89,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
         )
 
         // Neither production nor staging ever trusts TEST_ONLY_DEV_KEYPAIR.
-        XCTAssertFalse(prodKeys.contains { $0.keyId == PrimerTrustRoots.testOnlyDevKeyId })
-        XCTAssertFalse(stagingKeys.contains { $0.keyId == PrimerTrustRoots.testOnlyDevKeyId })
+        XCTAssertFalse(stagingKeys.contains { $0.keyId == Self.testOnlyDevKeyId })
 
         // Verify the real rotated staging public key matches its known signature test vector.
         let stagingMessage = Data("nuxie staging trust root recovery test".utf8)
@@ -89,6 +104,11 @@ final class PrimerBundleSignatureTests: XCTestCase {
                 signature: stagingSig
             )
         )
+        #else
+        // Release builds compile out development and staging trust roots.
+        XCTAssertTrue(stagingKeys.isEmpty)
+        XCTAssertTrue(devKeys.isEmpty)
+        #endif
     }
 
     func testRejectsSmallOrderKeysNonCanonicalYAndMalleableSignatures() throws {
@@ -170,7 +190,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
             manifestSha256: PrimerBundleSignatureVerifier.sha256Hex(signedManifestBytes),
             signatures: [
                 PrimerSignatureEntry(
-                    keyId: PrimerTrustRoots.testOnlyDevKeyId,
+                    keyId: Self.testOnlyDevKeyId,
                     signedAt: "2026-12-14T12:00:00Z",
                     signature: rawSignature.base64EncodedString()
                 ),
@@ -206,7 +226,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
             PrimerPublication(
                 syncEntry: decoded,
                 defaultEnvironment: "live",
-                trustedKeys: PrimerTrustRoots.keys(for: .development)
+                trustedKeys: Self.testDevTrustRoots
             )
         )
         XCTAssertTrue(verifiedPub.hasVerifiedEd25519Signature)
@@ -224,7 +244,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
             PrimerPublication(
                 syncEntry: wrongExperienceEntry,
                 defaultEnvironment: "live",
-                trustedKeys: PrimerTrustRoots.keys(for: .development)
+                trustedKeys: Self.testDevTrustRoots
             )
         )
         let wrongVersionEntry = SyncPublishedExperience(
@@ -237,7 +257,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
             PrimerPublication(
                 syncEntry: wrongVersionEntry,
                 defaultEnvironment: "live",
-                trustedKeys: PrimerTrustRoots.keys(for: .development)
+                trustedKeys: Self.testDevTrustRoots
             )
         )
 
@@ -257,7 +277,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
                     manifestSha256: envelope.manifestSha256,
                     signatures: [validSigEntry, malformedSigEntry]
                 ),
-                pinnedKeys: PrimerTrustRoots.keys(for: .development)
+                pinnedKeys: Self.testDevTrustRoots
             )
         )
         let envelopeWithUnknownKey = """
@@ -289,7 +309,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
             PrimerPublication(
                 syncEntry: tamperedEntry,
                 defaultEnvironment: "live",
-                trustedKeys: PrimerTrustRoots.keys(for: .development)
+                trustedKeys: Self.testDevTrustRoots
             )
         )
 
@@ -304,7 +324,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
             PrimerPublication(
                 syncEntry: paddedEntry,
                 defaultEnvironment: "live",
-                trustedKeys: PrimerTrustRoots.keys(for: .development)
+                trustedKeys: Self.testDevTrustRoots
             )
         )
         XCTAssertNil(
@@ -317,7 +337,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
             manifestSha256: envelope.manifestSha256,
             signatures: [
                 PrimerSignatureEntry(
-                    keyId: PrimerTrustRoots.testOnlyDevKeyId,
+                    keyId: Self.testOnlyDevKeyId,
                     signedAt: String(repeating: "2", count: 65),
                     signature: rawSignature.base64EncodedString()
                 ),
@@ -327,7 +347,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
             PrimerBundleSignatureVerifier.verifyManifestSignature(
                 manifestBytes: signedManifestBytes,
                 envelope: oversizedSignedAtEnvelope,
-                pinnedKeys: PrimerTrustRoots.keys(for: .development)
+                pinnedKeys: Self.testDevTrustRoots
             )
         )
 
@@ -372,7 +392,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
                 manifestSha256: PrimerBundleSignatureVerifier.sha256Hex(manifestBytes),
                 signatures: [
                     PrimerSignatureEntry(
-                        keyId: PrimerTrustRoots.testOnlyDevKeyId,
+                        keyId: Self.testOnlyDevKeyId,
                         signedAt: "2026-12-14T12:00:00Z",
                         signature: sig.base64EncodedString()
                     ),
@@ -391,7 +411,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
         let devStore = try SyncStore(
             databaseURL: dbURL,
             initialDistinctId: "anon_1",
-            publicationTrustRoots: PrimerTrustRoots.keys(for: .development)
+            publicationTrustRoots: Self.testDevTrustRoots
         )
         let installId = await devStore.installState().installId
 
@@ -417,7 +437,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
         let warmDevStore = try SyncStore(
             databaseURL: dbURL,
             initialDistinctId: "anon_1",
-            publicationTrustRoots: PrimerTrustRoots.keys(for: .development)
+            publicationTrustRoots: Self.testDevTrustRoots
         )
         XCTAssertNil(warmDevStore.initialSynchronousState.published)
         let warmHydrated = await warmDevStore.snapshot()
@@ -510,7 +530,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
                 manifestSha256: PrimerBundleSignatureVerifier.sha256Hex(manifestBytes),
                 signatures: [
                     PrimerSignatureEntry(
-                        keyId: PrimerTrustRoots.testOnlyDevKeyId,
+                        keyId: Self.testOnlyDevKeyId,
                         signedAt: "2026-12-14T12:00:00Z",
                         signature: sig.base64EncodedString()
                     ),
@@ -523,7 +543,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
         let store = try SyncStore(
             databaseURL: dir.appendingPathComponent("sync.db"),
             initialDistinctId: "anon_repair",
-            publicationTrustRoots: PrimerTrustRoots.keys(for: .development)
+            publicationTrustRoots: Self.testDevTrustRoots
         )
         let coordinator = SyncCoordinator(api: api, store: store)
 
@@ -542,7 +562,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
         XCTAssertEqual(
             afterStartupEdge?.verifiedCatalog?.matches(
                 defaultEnvironment: "live",
-                trustRoots: PrimerTrustRoots.keys(for: .development)
+                trustRoots: Self.testDevTrustRoots
             ),
             true
         )
@@ -566,7 +586,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
         let repairStore = try SyncStore(
             databaseURL: dir.appendingPathComponent("sync-all-dropped.db"),
             initialDistinctId: "anon_all_dropped",
-            publicationTrustRoots: PrimerTrustRoots.keys(for: .development)
+            publicationTrustRoots: Self.testDevTrustRoots
         )
         let repairCoordinator = SyncCoordinator(api: repairApi, store: repairStore)
         let afterAllDroppedSync = try await repairCoordinator.sync()
@@ -603,7 +623,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
         let staleEdgeStore = try SyncStore(
             databaseURL: dir.appendingPathComponent("sync-stale-empty-edge.db"),
             initialDistinctId: "anon_stale_empty",
-            publicationTrustRoots: PrimerTrustRoots.keys(for: .development)
+            publicationTrustRoots: Self.testDevTrustRoots
         )
         let staleEdgeCoordinator = SyncCoordinator(api: staleEdgeApi, store: staleEdgeStore)
         _ = try await staleEdgeCoordinator.sync()
@@ -702,7 +722,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
         let stalledStore = try SyncStore(
             databaseURL: dir.appendingPathComponent("sync-stalled-edge.db"),
             initialDistinctId: "anon_stalled",
-            publicationTrustRoots: PrimerTrustRoots.keys(for: .development)
+            publicationTrustRoots: Self.testDevTrustRoots
         )
         let stalledCoordinator = SyncCoordinator(api: stalledApi, store: stalledStore)
         let edgeTask = Task { try await stalledCoordinator.fetchPublished(onlyIfEmpty: true) }
@@ -802,7 +822,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
         let slowSyncStore = try SyncStore(
             databaseURL: dir.appendingPathComponent("sync-slow-origin.db"),
             initialDistinctId: "anon_slow_sync",
-            publicationTrustRoots: PrimerTrustRoots.keys(for: .development)
+            publicationTrustRoots: Self.testDevTrustRoots
         )
         let slowSyncCoordinator = SyncCoordinator(api: slowSyncApi, store: slowSyncStore)
         let syncTask = Task { try await slowSyncCoordinator.sync() }
@@ -906,7 +926,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
         let reversedStore = try SyncStore(
             databaseURL: dir.appendingPathComponent("sync-reversed-drain.db"),
             initialDistinctId: "anon_reversed",
-            publicationTrustRoots: PrimerTrustRoots.keys(for: .development)
+            publicationTrustRoots: Self.testDevTrustRoots
         )
         let reversedCoordinator = SyncCoordinator(api: reversedApi, store: reversedStore)
         _ = try await reversedCoordinator.trackEvent(name: "ev_counted")
@@ -959,7 +979,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
         let upgradeStore = try SyncStore(
             databaseURL: dir.appendingPathComponent("sync-edge-empty-upgrade.db"),
             initialDistinctId: "anon_upgrade",
-            publicationTrustRoots: PrimerTrustRoots.keys(for: .development)
+            publicationTrustRoots: Self.testDevTrustRoots
         )
         let upgradeInstall = await upgradeStore.installState().installId
         let firstEmpty = try await upgradeStore.applyPublishedIfEmpty(
@@ -1008,7 +1028,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
         let originConfirmStore = try SyncStore(
             databaseURL: dir.appendingPathComponent("sync-origin-confirm-tag.db"),
             initialDistinctId: "anon_origin_confirm",
-            publicationTrustRoots: PrimerTrustRoots.keys(for: .development)
+            publicationTrustRoots: Self.testDevTrustRoots
         )
         let originConfirmInstall = await originConfirmStore.installState().installId
         _ = try await originConfirmStore.applyPublishedIfEmpty(
@@ -1055,7 +1075,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
                 manifestSha256: PrimerBundleSignatureVerifier.sha256Hex(manifestBytesB),
                 signatures: [
                     PrimerSignatureEntry(
-                        keyId: PrimerTrustRoots.testOnlyDevKeyId,
+                        keyId: Self.testOnlyDevKeyId,
                         signedAt: "2026-12-14T12:00:00Z",
                         signature: sigB.base64EncodedString()
                     ),
@@ -1065,7 +1085,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
         let orderStore = try SyncStore(
             databaseURL: dir.appendingPathComponent("sync-order-origin.db"),
             initialDistinctId: "anon_order",
-            publicationTrustRoots: PrimerTrustRoots.keys(for: .development)
+            publicationTrustRoots: Self.testDevTrustRoots
         )
         let orderInstall = await orderStore.installState().installId
         _ = try await orderStore.applyPublishedIfEmpty(
@@ -1143,7 +1163,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
             PrimerBundleSignatureVerifier.verifyManifestSignature(
                 manifestBytes: manifestBytes,
                 envelope: offCurveEnvelope,
-                pinnedKeys: PrimerTrustRoots.keys(for: .development)
+                pinnedKeys: Self.testDevTrustRoots
             )
         )
 
@@ -1153,7 +1173,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
         let dupProvisionalStore = try SyncStore(
             databaseURL: dir.appendingPathComponent("sync-dup-provisional.db"),
             initialDistinctId: "anon_dup_prov",
-            publicationTrustRoots: PrimerTrustRoots.keys(for: .development)
+            publicationTrustRoots: Self.testDevTrustRoots
         )
         let dupInstall = await dupProvisionalStore.installState().installId
         _ = try await dupProvisionalStore.applySyncResponseAndAcknowledge(
@@ -1206,7 +1226,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
         let seedStore = try SyncStore(
             databaseURL: corruptDbURL,
             initialDistinctId: "anon_corrupt",
-            publicationTrustRoots: PrimerTrustRoots.keys(for: .development)
+            publicationTrustRoots: Self.testDevTrustRoots
         )
         await seedStore.close()
         var rawDB: OpaquePointer?
@@ -1256,7 +1276,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
         let corruptStore = try SyncStore(
             databaseURL: corruptDbURL,
             initialDistinctId: "anon_corrupt",
-            publicationTrustRoots: PrimerTrustRoots.keys(for: .development)
+            publicationTrustRoots: Self.testDevTrustRoots
         )
         let hydratedCorrupt = await corruptStore.snapshot()
         XCTAssertNil(hydratedCorrupt.published)
@@ -1361,7 +1381,7 @@ final class PrimerBundleSignatureTests: XCTestCase {
         let cases = try XCTUnwrap(root["cases"] as? [[String: Any]])
         XCTAssertFalse(cases.isEmpty)
 
-        let devKeys = PrimerTrustRoots.keys(for: .development)
+        let devKeys = Self.testDevTrustRoots
         let prodKeys = PrimerTrustRoots.keys(for: .production)
         let decoder = JSONDecoder()
 
@@ -1454,6 +1474,123 @@ final class PrimerBundleSignatureTests: XCTestCase {
             .envelopeDuplicate
         )
     }
+
+    #if os(iOS) && !targetEnvironment(macCatalyst) && NUX_MACHINE_ENABLED
+    func testNuxMachineSignatureVerifierMatchesGoldenVectorAndRejectsInvalidInputs() throws {
+        let pin = try XCTUnwrap(
+            PrimerPinnedPublicKey(keyId: "golden-1", publicKeyString: Self.goldenPublicKeyNuxpub)
+        )
+        let signatureBytes = try XCTUnwrap(Data(base64Encoded: Self.goldenSignatureBase64))
+        let payload = PrimerBundleSignatureVerifier.buildSigningPayload(manifestBytes: Self.goldenManifest)
+
+        // Strict raw Ed25519 verification matches golden vector.
+        try NuxMachineSignatureVerifier.verifyEd25519Strict(
+            message: payload,
+            signature: signatureBytes,
+            publicKey: pin.publicKeyBytes
+        )
+
+        // Mutated message fails closed with signatureInvalid.
+        var mutatedPayload = payload
+        mutatedPayload[mutatedPayload.count - 1] ^= 0x01
+        XCTAssertThrowsError(
+            try NuxMachineSignatureVerifier.verifyEd25519Strict(
+                message: mutatedPayload,
+                signature: signatureBytes,
+                publicKey: pin.publicKeyBytes
+            )
+        ) { error in
+            XCTAssertEqual(error as? NuxMachineError, .signatureInvalid)
+        }
+
+        // Small-order identity point fails closed with keyInvalid.
+        let smallOrderKey = Data([0x01] + Array(repeating: UInt8(0x00), count: 31))
+        XCTAssertThrowsError(
+            try NuxMachineSignatureVerifier.verifyEd25519Strict(
+                message: payload,
+                signature: signatureBytes,
+                publicKey: smallOrderKey
+            )
+        ) { error in
+            XCTAssertEqual(error as? NuxMachineError, .keyInvalid)
+        }
+
+        // Non-canonical S >= L fails closed with signatureInvalid.
+        var malleableSig = signatureBytes
+        for index in 32..<64 { malleableSig[index] = 0xFF }
+        XCTAssertThrowsError(
+            try NuxMachineSignatureVerifier.verifyEd25519Strict(
+                message: payload,
+                signature: malleableSig,
+                publicKey: pin.publicKeyBytes
+            )
+        ) { error in
+            XCTAssertEqual(error as? NuxMachineError, .signatureInvalid)
+        }
+
+        // Detached nux.signature.v1 verification returns the matched pin index.
+        let envelope = PrimerSignatureEnvelope(
+            manifestSha256: Self.goldenManifestSha256,
+            signatures: [
+                PrimerSignatureEntry(
+                    algorithm: "ed25519",
+                    keyId: "golden-1",
+                    signedAt: "2026-12-14T00:00:00Z",
+                    signature: Self.goldenSignatureBase64
+                ),
+            ]
+        )
+        let signatureJSON = try JSONEncoder().encode(envelope)
+        let otherKey = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
+        let matched = try NuxMachineSignatureVerifier.verifyManifestSignature(
+            manifestBytes: Self.goldenManifest,
+            signatureJSON: signatureJSON,
+            pinnedKeys: [
+                NuxMachinePinnedKey(keyId: "other-key", publicKey: otherKey),
+                NuxMachinePinnedKey(keyId: "golden-1", publicKey: pin.publicKeyBytes),
+            ]
+        )
+        XCTAssertEqual(matched, 1)
+
+        // Empty keyId string must not silently act as a wildcard.
+        XCTAssertThrowsError(
+            try NuxMachineSignatureVerifier.verifyManifestSignature(
+                manifestBytes: Self.goldenManifest,
+                signatureJSON: signatureJSON,
+                pinnedKeys: [
+                    NuxMachinePinnedKey(keyId: "", publicKey: pin.publicKeyBytes),
+                ]
+            )
+        ) { error in
+            XCTAssertEqual(error as? NuxMachineError, .keyInvalid)
+        }
+
+        // Wildcard nil keyId succeeds.
+        let wildcardMatched = try NuxMachineSignatureVerifier.verifyManifestSignature(
+            manifestBytes: Self.goldenManifest,
+            signatureJSON: signatureJSON,
+            pinnedKeys: [
+                NuxMachinePinnedKey(keyId: nil, publicKey: pin.publicKeyBytes),
+            ]
+        )
+        XCTAssertEqual(wildcardMatched, 0)
+
+        // Tampered manifest fails closed with signatureInvalid.
+        var tamperedManifest = Self.goldenManifest
+        tamperedManifest[0] ^= 0x01
+        XCTAssertThrowsError(
+            try NuxMachineSignatureVerifier.verifyManifestSignature(
+                manifestBytes: tamperedManifest,
+                signatureJSON: signatureJSON,
+                pinnedKeys: [
+                    NuxMachinePinnedKey(keyId: "golden-1", publicKey: pin.publicKeyBytes),
+                ]
+            )
+        ) { error in
+            XCTAssertEqual(error as? NuxMachineError, .signatureInvalid)
+        }
+    }
+    #endif
 
     private func hexData(_ hex: String) -> Data? {
         guard hex.count % 2 == 0 else { return nil }

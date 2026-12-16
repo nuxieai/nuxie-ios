@@ -85,6 +85,15 @@ public final class NuxieSDK: @unchecked Sendable {
             #endif
         }
 
+        if configuration.experiencesEnabled, configuration.environment != .production {
+            let isDebug = overrides.debugBuild ?? NuxieBuild.isDebug
+            guard isDebug, !PrimerTrustRoots.keys(for: configuration.environment).isEmpty else {
+                throw NuxieError.invalidConfiguration(
+                    "Published Nux Experiences in \(configuration.environment.rawValue) environment are allowed only in Debug builds; set experiencesEnabled = false or use .production in Release builds"
+                )
+            }
+        }
+
         // Reserve setup before constructing NuxieCore or touching shared FeatureInfo / Nux runner.
         let alreadyActive: Bool = lock.withLock {
             if core != nil || isSettingUp || isShuttingDown {

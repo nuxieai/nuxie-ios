@@ -516,4 +516,111 @@ final class SyncStoreTests: XCTestCase {
         )
         XCTAssertFalse(afterDrain, "Drained Nux track must remain durably deduplicated")
     }
+
+    func testEnqueueNuxReportAcceptsToldAndOriginatingPlanOnPlanDependentReports() async throws {
+        let store = try makeStore(initialDistinctId: "user_plan_tags")
+        let installId = await store.installState().installId
+        func makeSaid(_ kind: SyncPrimerSaidKind) -> Data {
+            Data([0x50, 0x52, 0x4d, 0x43, 1, 5, 0, kind.wireTag])
+        }
+
+        // Told requires matching experience and originating plan.
+        let told = try await store.enqueueNuxReport(
+            sessionId: "s_plan",
+            experience: "exp_1",
+            plan: "plan_v1",
+            reportNumber: 1,
+            kind: .told,
+            saidExperience: "exp_1",
+            saidPlan: "plan_v1",
+            said: makeSaid(.told),
+            ifInstallId: installId,
+            ifDistinctIds: ["user_plan_tags"]
+        )
+        XCTAssertTrue(told.didInsert)
+
+        do {
+            _ = try await store.enqueueNuxReport(
+                sessionId: "s_plan",
+                experience: "exp_1",
+                plan: "plan_v1",
+                reportNumber: 2,
+                kind: .told,
+                saidExperience: "exp_1",
+                saidPlan: nil,
+                said: makeSaid(.told),
+                ifInstallId: installId,
+                ifDistinctIds: ["user_plan_tags"]
+            )
+            XCTFail("Expected told report without plan to fail validation")
+        } catch SyncStoreError.invalidState {
+            // Expected
+        }
+
+        // Plan-dependent reports accept matching originating plan and reject mismatched plans.
+        for (offset, kind) in [SyncPrimerSaidKind.saved, .note, .send, .ending].enumerated() {
+            let result = try await store.enqueueNuxReport(
+                sessionId: "s_plan",
+                experience: "exp_1",
+                plan: "plan_v1",
+                reportNumber: UInt64(10 + offset),
+                kind: kind,
+                saidExperience: "exp_1",
+                saidPlan: "plan_v1",
+                said: makeSaid(kind),
+                ifInstallId: installId,
+                ifDistinctIds: ["user_plan_tags"]
+            )
+            XCTAssertTrue(result.didInsert)
+
+            do {
+                _ = try await store.enqueueNuxReport(
+                    sessionId: "s_plan",
+                    experience: "exp_1",
+                    plan: "plan_v1",
+                    reportNumber: UInt64(20 + offset),
+                    kind: kind,
+                    saidExperience: "exp_1",
+                    saidPlan: "plan_other",
+                    said: makeSaid(kind),
+                    ifInstallId: installId,
+                    ifDistinctIds: ["user_plan_tags"]
+                )
+                XCTFail("Expected \(kind.rawValue) report with mismatched plan to fail validation")
+            } catch SyncStoreError.invalidState {
+                // Expected
+            }
+        }
+
+        // Opened rejects non-nil plan.
+        do {
+            _ = try await store.enqueueNuxReport(
+                sessionId: "s_plan",
+                experience: "exp_1",
+                plan: "plan_v1",
+                reportNumber: 30,
+                kind: .opened,
+                saidExperience: "exp_1",
+                saidPlan: "plan_v1",
+                said: makeSaid(.opened),
+                ifInstallId: installId,
+                ifDistinctIds: ["user_plan_tags"]
+            )
+            XCTFail("Expected opened report with plan to fail validation")
+        } catch SyncStoreError.invalidState {
+            // Expected
+        }
+
+        let rawBatch = try await store.prepareSyncBatch(limit: 20, maxBytes: 100_000).batch
+        let batch = try XCTUnwrap(rawBatch)
+        XCTAssertEqual(batch.items.count, 5)
+        for item in batch.items {
+            guard case .nux(_, let exp, let plan, _) = item.payload else {
+                XCTFail("Expected nux payload")
+                continue
+            }
+            XCTAssertEqual(exp, "exp_1")
+            XCTAssertEqual(plan, "plan_v1")
+        }
+    }
 }

@@ -12,6 +12,7 @@ the NuxMachineC module for the device and the simulator.
 
 import json
 import plistlib
+import re
 import sys
 from pathlib import Path
 
@@ -19,6 +20,16 @@ SLICES = {("ios", ""): "device", ("ios", "simulator"): "simulator"}
 PURPOSES = ("product", "tests-only")
 COMPILER_HEADER = "nux_machine_compile.h"
 REQUIRED_MACHINE_SYMBOLS = (
+    "nux_machine_session_open_standalone",
+    "nux_machine_take_round_refusal",
+    "nux_machine_resume",
+    "nux_machine_resource_count",
+    "nux_machine_resource_info",
+    "nux_machine_set_resource",
+    "nux_machine_set_resource_json",
+    "nux_machine_row_call_library",
+    "nux_machine_verify_ed25519_strict",
+    "nux_machine_verify_manifest_signature",
     "nux_machine_report_said",
     "nux_machine_held_copy",
     "nux_machine_taken_number",
@@ -75,7 +86,15 @@ def main() -> None:
         if not header_file.is_file():
             fail(f"{library['LibraryIdentifier']} has no Headers/NuxMachineC/nux_machine.h")
         header_text = header_file.read_text()
-        missing = [sym for sym in REQUIRED_MACHINE_SYMBOLS if sym not in header_text]
+        header_code = re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", "", header_text, flags=re.DOTALL))
+        missing = [
+            sym
+            for sym in REQUIRED_MACHINE_SYMBOLS
+            if not re.search(
+                rf"\b{re.escape(sym)}\s*\(" if sym.startswith("nux_machine_") else rf"\b{re.escape(sym)}\s*=",
+                header_code,
+            )
+        ]
         if missing:
             fail(
                 f"{library['LibraryIdentifier']} nux_machine.h is missing required symbols {missing}"

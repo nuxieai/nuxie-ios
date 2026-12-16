@@ -123,8 +123,10 @@ package struct PrimerVerifiedSignature: Equatable, Sendable {
 
 /// Environment-scoped Nuxie Cloud Ed25519 trust roots.
 ///
-/// Production and staging never trust the deterministic development keypair.
+/// Release builds compile out development and staging keys so shipping apps
+/// embed only production Nuxie public keys.
 package enum PrimerTrustRoots {
+    #if DEBUG
     package static let testOnlyDevKeyId = "TEST_ONLY_DEV_KEYPAIR"
     package static let testOnlyDevPublicKeyBase64 =
         "IVL40Zt5HSRFMkLhXy6rbLfP+ntqXtMAl5YOBpiB2xI="
@@ -132,6 +134,7 @@ package enum PrimerTrustRoots {
     package static let stagingKeyId = "nuxie-staging-2026-10-31"
     package static let stagingPublicKeyBase64 =
         "vI27ZxKfAvvqhjRgU5U51sMVlXcIOBURtZTFRFPsFTU="
+    #endif
 
     package static let productionKeyId = "nuxie-experience-2026-07"
     package static let productionPublicKeyBase64 =
@@ -144,16 +147,24 @@ package enum PrimerTrustRoots {
                 mustPin(keyId: productionKeyId, base64: productionPublicKeyBase64),
             ]
         case .staging:
+            #if DEBUG
             return [
                 mustPin(keyId: stagingKeyId, base64: stagingPublicKeyBase64),
             ]
+            #else
+            return []
+            #endif
         case .development:
+            #if DEBUG
             // Development defaults to SyncEndpoints.staging and also supports
             // local dev (`pnpm run dev`) signed with TEST_ONLY_DEV_KEYPAIR.
             return [
                 mustPin(keyId: stagingKeyId, base64: stagingPublicKeyBase64),
                 mustPin(keyId: testOnlyDevKeyId, base64: testOnlyDevPublicKeyBase64),
             ]
+            #else
+            return []
+            #endif
         }
     }
 

@@ -84,8 +84,8 @@ final class NuxMachineDeviceSyncCAPITests: XCTestCase {
         XCTAssertEqual(try session.reportSaids(), [])
     }
 
-    func testSaidToldMapsToNilDeviceSyncKind() {
-        XCTAssertNil(NuxMachineSaidKind.told.deviceSyncKind)
+    func testSaidKindsMapToDeviceSyncKinds() {
+        XCTAssertEqual(NuxMachineSaidKind.told.deviceSyncKind, .told)
         XCTAssertEqual(NuxMachineSaidKind.word.deviceSyncKind, .word)
         XCTAssertEqual(NuxMachineSaidKind.start.deviceSyncKind, .start)
         XCTAssertEqual(NuxMachineSaidKind.opened.deviceSyncKind, .opened)
