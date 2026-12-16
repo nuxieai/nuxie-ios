@@ -1,0 +1,457 @@
+import Foundation
+import XCTest
+@testable import Nux
+
+final class NuxAdaptersAndRouterTests: XCTestCase {
+
+    // MARK: - NuxDefaultAppAdapter URL Validation & Overrides
+
+    func testValidatedLinkURLAcceptsSafeSchemesAndRejectsDangerousOnes() {
+        XCTAssertEqual(
+            NuxDefaultAppAdapter.validatedLinkURL(from: "https://nuxie.io/docs?ref=standalone")?.absoluteString,
+            "https://nuxie.io/docs?ref=standalone"
+        )
+        XCTAssertEqual(
+            NuxDefaultAppAdapter.validatedLinkURL(from: "myapp://settings/billing")?.absoluteString,
+            "myapp://settings/billing"
+        )
+        XCTAssertEqual(
+            NuxDefaultAppAdapter.validatedLinkURL(from: "mailto:support@nuxie.io")?.absoluteString,
+            "mailto:support@nuxie.io"
+        )
+
+        let blocked = [
+            "",
+            "   ",
+            "javascript:alert(1)",
+            "JAVASCRIPT:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "file:///etc/passwd",
+            "vbscript:msgbox(1)",
+            "blob:https://example.com/123",
+            "about:blank",
+            "https://",
+            "http://",
+            "https://example.com/path with space",
+            "https://example.com/\nheader",
+            "https://example.com/\u{0000}null",
+            "123bad://host",
+            "custom:",
+            "custom://",
+        ]
+        for raw in blocked {
+            XCTAssertNil(NuxDefaultAppAdapter.validatedLinkURL(from: raw), "Expected URL to be rejected: \(raw)")
+        }
+    }
+
+    func testDefaultAppAdapterInjectableOverrides() async {
+        let openedBox = LockedBox<URL?>(nil)
+        let adapter = NuxDefaultAppAdapter(
+            openLink: { url in
+                openedBox.set(url)
+                return true
+            },
+            notificationStatus: { .prompt },
+            requestNotificationPermission: { .granted },
+            trackingStatus: { .denied },
+            requestTrackingPermission: { .denied }
+        )
+
+        let target = URL(string: "https://example.com/terms")!
+        let opened = await adapter.openLink(target)
+        XCTAssertTrue(opened)
+        XCTAssertEqual(openedBox.get(), target)
+        let notifBefore = await adapter.notificationStatus()
+        let notifAfter = await adapter.requestNotificationPermission()
+        let attBefore = await adapter.trackingStatus()
+        let attAfter = await adapter.requestTrackingPermission()
+        XCTAssertEqual(notifBefore, .prompt)
+        XCTAssertEqual(notifAfter, .granted)
+        XCTAssertEqual(attBefore, .denied)
+        XCTAssertEqual(attAfter, .denied)
+
+        // Calling the un-overridden default adapter in a hostless test/preview process
+        // (without an .app/.appex bundle proxy) must safely degrade rather than crashing.
+        let pathExt = Bundle.main.bundleURL.pathExtension.lowercased()
+        if pathExt != "app" && pathExt != "appex" {
+            let unoverridden = NuxDefaultAppAdapter()
+            let defaultNotifStatus = await unoverridden.notificationStatus()
+            let defaultNotifRequest = await unoverridden.requestNotificationPermission()
+            XCTAssertEqual(defaultNotifStatus, .unknown)
+            XCTAssertEqual(defaultNotifRequest, .unknown)
+        }
+    }
+
+    // MARK: - NuxStoreProduct Twelve-Field Encoding
+
+    func testStoreProductOrderedPrimerFieldsMatchStoreLibraryLayout() {
+        let product = NuxStoreProduct(
+            id: "com.acme.pro.annual",
+            title: "Pro Annual",
+            price: "$59.99",
+            period: "year",
+            perMonth: "$5.00",
+            owned: true,
+            offer: NuxStoreOffer(
+                kind: .freeTrial,
+                price: "$0.00",
+                period: "day",
+                units: 7,
+                periods: 1,
+                eligible: true
+            )
+        )
+        XCTAssertEqual(product.orderedPrimerFields, [
+            .string("com.acme.pro.annual"),
+            .string("Pro Annual"),
+            .string("$59.99"),
+            .string("year"),
+            .string("$5.00"),
+            .bool(true),
+            .string("free_trial"),
+            .string("$0.00"),
+            .string("day"),
+            .number(7),
+            .number(1),
+            .bool(true),
+        ])
+
+        let minimal = NuxStoreProduct(id: "com.acme.tip", title: "Tip", price: "$1.99")
+        XCTAssertEqual(minimal.orderedPrimerFields, [
+            .string("com.acme.tip"),
+            .string("Tip"),
+            .string("$1.99"),
+            .string(""),
+            .null,
+            .bool(false),
+            .null,
+            .null,
+            .null,
+            .null,
+            .null,
+            .null,
+        ])
+    }
+
+    // MARK: - NuxExternRouter Priority, Isolation & Refusals
+
+    func testExternRouterPriorityCustomOverridesBuiltInAndLibraryScoping() async {
+        let openedURLs = LockedBox<[URL]>([])
+        let app = NuxDefaultAppAdapter(
+            openLink: { url in
+                openedURLs.mutate { $0.append(url) }
+                return true
+            },
+            notificationStatus: { .prompt },
+            requestNotificationPermission: { .granted },
+            trackingStatus: { .denied },
+            requestTrackingPermission: { .denied }
+        )
+        let store = MockStoreDelegate(
+            products: [
+                "com.acme.pro": NuxStoreProduct(
+                    id: "com.acme.pro",
+                    title: "Pro",
+                    price: "$9.99",
+                    period: "month",
+                    perMonth: "$9.99",
+                    owned: false
+                ),
+            ],
+            purchaseResult: .canceled,
+            restoreResult: .completed
+        )
+
+        let router = NuxExternRouter(
+            sendHandlers: [
+                NuxExternKey(library: nil, name: "save_onboarding"): { args in
+                    XCTAssertEqual(args["step"], .number(2))
+                    return .ok(.bool(true))
+                },
+                // Override built-in nux/app::open_link to confirm developer handlers win over built-ins.
+                NuxExternKey(library: "nux/app", name: "open_link"): { _ in
+                    return .ok(.bool(false))
+                },
+            ],
+            sourceHandlers: [
+                NuxExternKey(library: "acme/account", name: "current_tier"): { _ in
+                    return .ok(.string("pro"))
+                },
+                // Local (nil, "current_tier") must NOT collide with another library!
+                NuxExternKey(library: nil, name: "current_tier"): { _ in
+                    return .ok(.string("local"))
+                },
+            ],
+            app: app,
+            store: store
+        )
+
+        // 1. Developer handler for ("nux/app", "open_link") takes priority over NuxAppAdapter.
+        let customOpen = await router.route(
+            NuxExternCall(library: "nux/app", name: "open_link", awaited: true, arguments: ["url": .string("https://example.com")]),
+            allowsHostExterns: true
+        )
+        XCTAssertEqual(customOpen, .ok(.bool(false)))
+        XCTAssertTrue(openedURLs.get().isEmpty)
+
+        // 2. Non-overridden nux/app calls still route to NuxAppAdapter.
+        let notif = await router.route(
+            NuxExternCall(library: "nux/app", name: "notificationStatus", awaited: true),
+            allowsHostExterns: true
+        )
+        XCTAssertEqual(notif, .fields([.string("prompt")]))
+
+        let reqNotif = await router.route(
+            NuxExternCall(library: "nux/app", name: "requestNotificationPermission", awaited: true),
+            allowsHostExterns: true
+        )
+        XCTAssertEqual(reqNotif, .fields([.string("granted")]))
+
+        let att = await router.route(
+            NuxExternCall(library: "nux/app", name: "trackingStatus", awaited: true),
+            allowsHostExterns: true
+        )
+        XCTAssertEqual(att, .fields([.string("denied")]))
+
+        // 3. Strict library scoping on custom handlers.
+        let acmeTier = await router.route(
+            NuxExternCall(library: "acme/account", name: "current_tier", awaited: true),
+            allowsHostExterns: true
+        )
+        XCTAssertEqual(acmeTier, .ok(.string("pro")))
+
+        let localTier = await router.route(
+            NuxExternCall(library: nil, name: "current_tier", awaited: true),
+            allowsHostExterns: true
+        )
+        XCTAssertEqual(localTier, .ok(.string("local")))
+
+        let otherLibTier = await router.route(
+            NuxExternCall(library: "other/account", name: "current_tier", awaited: true),
+            allowsHostExterns: true
+        )
+        XCTAssertEqual(
+            otherLibTier,
+            .failure(
+                code: .refused,
+                reason: "unhandled_extern",
+                message: "No host handler registered for extern 'other/account::current_tier'"
+            )
+        )
+
+        // 4. Built-in nux/store adapter: product, purchase ("canceled" single-l), restore, has.
+        let productReply = await router.route(
+            NuxExternCall(library: "nux/store", name: "product", awaited: true, arguments: ["ios": .string("com.acme.pro")]),
+            allowsHostExterns: true
+        )
+        guard case .fields(let fields) = productReply else {
+            return XCTFail("Expected .fields for product, got \(productReply)")
+        }
+        XCTAssertEqual(fields.count, 12)
+        XCTAssertEqual(fields[0], .string("com.acme.pro"))
+        XCTAssertEqual(fields[2], .string("$9.99"))
+
+        let purchaseReply = await router.route(
+            NuxExternCall(
+                library: "nux/store",
+                name: "purchase",
+                awaited: true,
+                arguments: ["product": .record(["id": .string("com.acme.pro")])]
+            ),
+            allowsHostExterns: true
+        )
+        XCTAssertEqual(purchaseReply, .fields([.string("canceled")]))
+
+        let restoreReply = await router.route(
+            NuxExternCall(library: "nux/store", name: "restore", awaited: true),
+            allowsHostExterns: true
+        )
+        XCTAssertEqual(restoreReply, .fields([.string("completed")]))
+
+        let hasReply = await router.route(
+            NuxExternCall(library: "nux/store", name: "has", awaited: true, arguments: ["ios": .string("com.acme.pro")]),
+            allowsHostExterns: true
+        )
+        XCTAssertEqual(hasReply, .ok(.bool(false)))
+
+        // 5. allowsHostExterns == false refuses EVERY client extern fail-closed!
+        let blockedCustom = await router.route(
+            NuxExternCall(library: nil, name: "save_onboarding", awaited: false, arguments: ["step": .number(2)]),
+            allowsHostExterns: false
+        )
+        XCTAssertEqual(
+            blockedCustom,
+            .failure(
+                code: .refused,
+                reason: "untrusted_feature",
+                message: "Host extern calls are disabled by trust policy"
+            )
+        )
+
+        let blockedStore = await router.route(
+            NuxExternCall(library: "nux/store", name: "restore", awaited: true),
+            allowsHostExterns: false
+        )
+        XCTAssertEqual(
+            blockedStore,
+            .failure(
+                code: .refused,
+                reason: "untrusted_feature",
+                message: "Host extern calls are disabled by trust policy"
+            )
+        )
+    }
+
+    func testExternRouterMapsThrownErrorsAndInvalidLinkURLs() async {
+        let app = NuxDefaultAppAdapter(openLink: { _ in true })
+        let offlineStore = MockStoreDelegate(productError: NuxStoreError.offline)
+        let router = NuxExternRouter(
+            sendHandlers: [
+                NuxExternKey(library: nil, name: "fail_offline"): { _ in
+                    throw NuxError.offline("airplane mode")
+                },
+                NuxExternKey(library: nil, name: "fail_timeout"): { _ in
+                    throw URLError(.timedOut)
+                },
+            ],
+            app: app,
+            store: offlineStore
+        )
+
+        let jsLink = await router.route(
+            NuxExternCall(library: "nux/app", name: "open_link", awaited: true, arguments: ["url": .string("javascript:alert(1)")]),
+            allowsHostExterns: true
+        )
+        XCTAssertEqual(jsLink, .failure(code: .refused, reason: "invalid-url", message: "The link URL is invalid."))
+
+        let storeOffline = await router.route(
+            NuxExternCall(library: "nux/store", name: "product", awaited: true, arguments: ["ios": .string("com.acme.pro")]),
+            allowsHostExterns: true
+        )
+        XCTAssertEqual(storeOffline, .failure(code: .offline, reason: "offline", message: "You're offline."))
+
+        let handlerOffline = await router.route(
+            NuxExternCall(library: nil, name: "fail_offline", awaited: true),
+            allowsHostExterns: true
+        )
+        XCTAssertEqual(handlerOffline, .failure(code: .offline, reason: "offline", message: "airplane mode"))
+
+        let handlerTimeout = await router.route(
+            NuxExternCall(library: nil, name: "fail_timeout", awaited: true),
+            allowsHostExterns: true
+        )
+        if case .failure(let code, let reason, _) = handlerTimeout {
+            XCTAssertEqual(code, .timeout)
+            XCTAssertEqual(reason, "timeout")
+        } else {
+            XCTFail("Expected timeout failure, got \(handlerTimeout)")
+        }
+    }
+
+    // MARK: - Start Event Auto-Selection
+
+    func testResolveStartEventRules() throws {
+        XCTAssertEqual(
+            try NuxSession.resolveStartEvent(explicit: "custom_start", declaredClientEvents: ["a", "b"]),
+            "custom_start"
+        )
+        XCTAssertEqual(
+            try NuxSession.resolveStartEvent(explicit: nil, declaredClientEvents: ["started"]),
+            "started"
+        )
+        XCTAssertEqual(
+            try NuxSession.resolveStartEvent(explicit: nil, declaredClientEvents: ["$navigate", "$app_opened"]),
+            "$app_opened"
+        )
+        XCTAssertEqual(
+            try NuxSession.resolveStartEvent(explicit: nil, declaredClientEvents: ["other", "app_opened"]),
+            "app_opened"
+        )
+        XCTAssertThrowsError(try NuxSession.resolveStartEvent(explicit: nil, declaredClientEvents: [])) { error in
+            guard case NuxError.startFailed = error else {
+                return XCTFail("Expected startFailed, got \(error)")
+            }
+        }
+        XCTAssertThrowsError(try NuxSession.resolveStartEvent(explicit: nil, declaredClientEvents: ["a", "b"])) { error in
+            guard case NuxError.startFailed = error else {
+                return XCTFail("Expected startFailed for ambiguous starts, got \(error)")
+            }
+        }
+    }
+
+    func testCheckpointWriterDeduplicatesUnchangedWritesAndRemovesOnDismiss() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nux-cp-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fileURL = dir.appendingPathComponent("state.bin")
+        let writer = NuxCheckpointWriter(url: fileURL)
+
+        let payload1 = Data("checkpoint-v1".utf8)
+        XCTAssertTrue(writer.write(payload1))
+        XCTAssertEqual(try Data(contentsOf: fileURL), payload1)
+
+        // Overwrite externally and confirm unchanged write is a no-op (proves deduplication).
+        let sentinel = Data("sentinel-external".utf8)
+        try sentinel.write(to: fileURL)
+        XCTAssertTrue(writer.write(payload1))
+        XCTAssertEqual(try Data(contentsOf: fileURL), sentinel)
+
+        // New bytes write atomically.
+        let payload2 = Data("checkpoint-v2".utf8)
+        XCTAssertTrue(writer.write(payload2))
+        XCTAssertEqual(try Data(contentsOf: fileURL), payload2)
+
+        // retireAndRemove clears disk file and permanently rejects subsequent writes.
+        writer.retireAndRemove()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
+        XCTAssertFalse(writer.write(payload2))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
+    }
+}
+
+private struct MockStoreDelegate: NuxStoreDelegate {
+    var products: [String: NuxStoreProduct] = [:]
+    var productError: Error? = nil
+    var purchaseResult: NuxStorePurchaseStatus = .completed
+    var restoreResult: NuxStorePurchaseStatus = .completed
+
+    func product(id: String) async throws -> NuxStoreProduct? {
+        if let productError { throw productError }
+        return products[id]
+    }
+
+    func purchase(productId: String) async -> NuxStorePurchaseStatus {
+        purchaseResult
+    }
+
+    func restore() async -> NuxStorePurchaseStatus {
+        restoreResult
+    }
+}
+
+private final class LockedBox<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: T
+
+    init(_ value: T) {
+        self.value = value
+    }
+
+    func get() -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+
+    func set(_ newValue: T) {
+        lock.lock()
+        value = newValue
+        lock.unlock()
+    }
+
+    func mutate(_ body: (inout T) -> Void) {
+        lock.lock()
+        body(&value)
+        lock.unlock()
+    }
+}

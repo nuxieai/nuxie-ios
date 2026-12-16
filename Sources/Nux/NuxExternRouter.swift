@@ -1,0 +1,399 @@
+import Foundation
+#if os(iOS) && !targetEnvironment(macCatalyst) && NUX_MACHINE_ENABLED && canImport(NuxMachine) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
+import NuxMachine
+#endif
+
+/// Thread-safe `(library, name)` extern call router enforcing strict dispatch priority:
+/// 0. Trust policy gate (`allowsHostExterns`) — refuses all client externs when `false`.
+/// 1. Developer-registered custom handlers keyed by `(library, name)`.
+/// 2. Built-in standalone adapters (`nux/app` via `NuxAppAdapter`, `nux/store` via `NuxStoreDelegate`).
+/// 3. Structured `refused` / `unhandled_extern` failure (never faults the session).
+package final class NuxExternRouter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var sendHandlers: [NuxExternKey: NuxExternHandler]
+    private var sourceHandlers: [NuxExternKey: NuxExternHandler]
+    private var appAdapter: (any NuxAppAdapter)?
+    private var storeDelegate: (any NuxStoreDelegate)?
+
+    package init(
+        sendHandlers: [NuxExternKey: NuxExternHandler] = [:],
+        sourceHandlers: [NuxExternKey: NuxExternHandler] = [:],
+        app: (any NuxAppAdapter)? = nil,
+        store: (any NuxStoreDelegate)? = nil
+    ) {
+        self.sendHandlers = sendHandlers
+        self.sourceHandlers = sourceHandlers
+        self.appAdapter = app
+        self.storeDelegate = store
+    }
+
+    package func update(
+        sendHandlers: [NuxExternKey: NuxExternHandler],
+        sourceHandlers: [NuxExternKey: NuxExternHandler],
+        app: (any NuxAppAdapter)?,
+        store: (any NuxStoreDelegate)?
+    ) {
+        lock.lock()
+        self.sendHandlers = sendHandlers
+        self.sourceHandlers = sourceHandlers
+        self.appAdapter = app
+        self.storeDelegate = store
+        lock.unlock()
+    }
+
+    package func updateHandlers(
+        sendHandlers: [NuxExternKey: NuxExternHandler],
+        sourceHandlers: [NuxExternKey: NuxExternHandler]
+    ) {
+        lock.lock()
+        self.sendHandlers = sendHandlers
+        self.sourceHandlers = sourceHandlers
+        lock.unlock()
+    }
+
+    private func snapshot() -> (
+        send: [NuxExternKey: NuxExternHandler],
+        source: [NuxExternKey: NuxExternHandler],
+        app: (any NuxAppAdapter)?,
+        store: (any NuxStoreDelegate)?
+    ) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (sendHandlers, sourceHandlers, appAdapter, storeDelegate)
+    }
+
+    /// Routes a single client extern call and returns its structured `NuxExternResult`.
+    package func route(_ call: NuxExternCall, allowsHostExterns: Bool) async -> NuxExternResult {
+        guard allowsHostExterns else {
+            return .failure(
+                code: .refused,
+                reason: "untrusted_feature",
+                message: "Host extern calls are disabled by trust policy"
+            )
+        }
+
+        let current = snapshot()
+        let key = call.key
+
+        // 1. Developer custom handler on (library, name).
+        let customHandler: NuxExternHandler?
+        if call.awaited {
+            customHandler = current.source[key] ?? current.send[key]
+        } else {
+            customHandler = current.send[key] ?? current.source[key]
+        }
+        if let customHandler {
+            do {
+                return try await customHandler(call.arguments)
+            } catch {
+                return Self.mapErrorToFailure(error)
+            }
+        }
+
+        // 2. Built-in standalone adapters: `nux/app` and `nux/store`.
+        if call.library == "nux/app", let app = current.app {
+            if let handled = await Self.routeAppCall(call, app: app) {
+                return handled
+            }
+        }
+
+        if call.library == "nux/store", let store = current.store {
+            if let handled = await Self.routeStoreCall(call, store: store) {
+                return handled
+            }
+        }
+
+        // 3. Unhandled extern: structured refusal rather than runtime fault.
+        return .failure(
+            code: .refused,
+            reason: "unhandled_extern",
+            message: "No host handler registered for extern '\(key.displayName)'"
+        )
+    }
+
+    private static func routeAppCall(_ call: NuxExternCall, app: any NuxAppAdapter) async -> NuxExternResult? {
+        switch call.name {
+        case "open_link":
+            let rawURL: String?
+            if case .string(let value)? = call.arguments["url"] {
+                rawURL = value
+            } else if call.arguments.count == 1, case .string(let value)? = call.arguments.values.first {
+                rawURL = value
+            } else {
+                rawURL = nil
+            }
+            guard let rawURL, let url = NuxDefaultAppAdapter.validatedLinkURL(from: rawURL) else {
+                return .failure(
+                    code: .refused,
+                    reason: "invalid-url",
+                    message: "The link URL is invalid."
+                )
+            }
+            let opened = await app.openLink(url)
+            if opened {
+                return .ok(.bool(true))
+            }
+            return .failure(
+                code: .refused,
+                reason: "open-link-failed",
+                message: "The link could not be opened."
+            )
+        case "notificationStatus":
+            let state = await app.notificationStatus()
+            return .fields([.string(state.rawValue)])
+        case "requestNotificationPermission":
+            let state = await app.requestNotificationPermission()
+            return .fields([.string(state.rawValue)])
+        case "trackingStatus":
+            let state = await app.trackingStatus()
+            return .fields([.string(state.rawValue)])
+        case "requestTrackingPermission":
+            let state = await app.requestTrackingPermission()
+            return .fields([.string(state.rawValue)])
+        default:
+            return nil
+        }
+    }
+
+    private static func routeStoreCall(_ call: NuxExternCall, store: any NuxStoreDelegate) async -> NuxExternResult? {
+        switch call.name {
+        case "product":
+            guard case .string(let id)? = call.arguments["ios"], !id.isEmpty else {
+                return .failure(
+                    code: .refused,
+                    reason: "no-product",
+                    message: "no App Store product is named"
+                )
+            }
+            do {
+                guard let product = try await store.product(id: id) else {
+                    return .failure(
+                        code: .refused,
+                        reason: "no-product",
+                        message: "the App Store has no product \(id)"
+                    )
+                }
+                return .fields(product.orderedPrimerFields)
+            } catch {
+                return mapStoreErrorToFailure(error)
+            }
+        case "has":
+            guard let id = extractHasIdentifier(from: call.arguments) else {
+                return .failure(
+                    code: .refused,
+                    reason: "no-product",
+                    message: "no entitlement or product is named"
+                )
+            }
+            do {
+                let owned = try await store.has(id: id)
+                return .ok(.bool(owned))
+            } catch {
+                return mapStoreErrorToFailure(error)
+            }
+        case "purchase":
+            guard case .record(let productFields)? = call.arguments["product"],
+                  case .string(let id)? = productFields["id"],
+                  !id.isEmpty else {
+                return .failure(
+                    code: .refused,
+                    reason: "no-product",
+                    message: "the purchase names no product"
+                )
+            }
+            let status = await store.purchase(productId: id)
+            return .fields([.string(status.rawValue)])
+        case "restore":
+            let status = await store.restore()
+            return .fields([.string(status.rawValue)])
+        default:
+            return nil
+        }
+    }
+
+    private static func extractHasIdentifier(from arguments: [String: NuxValue]) -> String? {
+        for key in ["ios", "entitlement", "product", "id", "name"] {
+            if case .string(let value)? = arguments[key], !value.isEmpty {
+                return value
+            }
+        }
+        if arguments.count == 1, case .string(let value)? = arguments.values.first, !value.isEmpty {
+            return value
+        }
+        return nil
+    }
+
+    private static func mapStoreErrorToFailure(_ error: Error) -> NuxExternResult {
+        if let storeError = error as? NuxStoreError {
+            switch storeError {
+            case .offline:
+                return .failure(code: .offline, reason: "offline", message: "You're offline.")
+            case .timeout:
+                return .failure(code: .timeout, reason: "timeout", message: "The store did not answer in time.")
+            case .other(let detail):
+                return .failure(code: .error, reason: "store", message: detail)
+            }
+        }
+        return mapErrorToFailure(error)
+    }
+
+    private static func mapErrorToFailure(_ error: Error) -> NuxExternResult {
+        if let nuxError = error as? NuxError {
+            switch nuxError {
+            case .offline(let detail):
+                return .failure(code: .offline, reason: "offline", message: detail)
+            case .untrustedFeature(let detail):
+                return .failure(code: .refused, reason: "untrusted_feature", message: detail)
+            default:
+                return .failure(code: .error, reason: "handler_error", message: nuxError.localizedDescription)
+            }
+        }
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain {
+            switch nsError.code {
+            case NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost, NSURLErrorDataNotAllowed:
+                return .failure(code: .offline, reason: "offline", message: error.localizedDescription)
+            case NSURLErrorTimedOut:
+                return .failure(code: .timeout, reason: "timeout", message: error.localizedDescription)
+            default:
+                break
+            }
+        }
+        return .failure(code: .error, reason: "handler_error", message: error.localizedDescription)
+    }
+}
+
+#if os(iOS) && !targetEnvironment(macCatalyst) && NUX_MACHINE_ENABLED && canImport(NuxMachine) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
+extension NuxFailureCode {
+    package var machineCode: NuxMachineFailureCode {
+        switch self {
+        case .offline: return .offline
+        case .timeout: return .timeout
+        case .refused: return .refused
+        case .shape: return .shape
+        case .error: return .error
+        }
+    }
+}
+
+extension NuxExternRouter {
+    /// Produces a `NuxMachineEdge` `callHandler` closure bridging machine calls
+    /// through this standalone router.
+    package func makeMachineCallHandler(
+        allowsHostExterns: Bool
+    ) -> @Sendable (NuxMachineCall) -> Task<NuxMachineReply, any Error>? {
+        return { [weak self] machineCall in
+            guard let self else {
+                return Task {
+                    .failure(NuxMachineFailure(
+                        code: .refused,
+                        reason: "session_closed",
+                        message: "Standalone Nux session is closed"
+                    ))
+                }
+            }
+            var args: [String: NuxValue] = [:]
+            args.reserveCapacity(machineCall.arguments.count)
+            for field in machineCall.arguments {
+                args[field.name] = NuxValue(machineArgument: field.value)
+            }
+            let call = NuxExternCall(
+                library: machineCall.library,
+                name: machineCall.externName,
+                awaited: machineCall.awaited,
+                arguments: args
+            )
+            return Task {
+                let result = await self.route(call, allowsHostExterns: allowsHostExterns)
+                return Self.toMachineReply(result)
+            }
+        }
+    }
+
+    package static func toMachineReply(_ result: NuxExternResult) -> NuxMachineReply {
+        switch result {
+        case .ok(nil):
+            return .answer([])
+        case .ok(let value?):
+            switch value {
+            case .record(let fields):
+                if fields.isEmpty {
+                    return .answer([])
+                }
+                guard fields.count == 1, let (key, fieldValue) = fields.first else {
+                    return .failure(NuxMachineFailure(
+                        code: .shape,
+                        reason: "unordered_record_reply",
+                        message: "Multi-field shape replies must use NuxExternResult.fields([...]) in declaration order"
+                    ))
+                }
+                guard let scalar = toScalarMachineValue(fieldValue) else {
+                    return .failure(NuxMachineFailure(
+                        code: .shape,
+                        reason: "unsupported_reply_value",
+                        message: "Extern reply field '\(key)' is not a scalar Primer reply value"
+                    ))
+                }
+                return .answer([scalar])
+            default:
+                guard let scalar = toScalarMachineValue(value) else {
+                    return .failure(NuxMachineFailure(
+                        code: .shape,
+                        reason: "unsupported_reply_value",
+                        message: "Extern reply value is not a scalar Primer reply value"
+                    ))
+                }
+                return .answer([scalar])
+            }
+        case .fields(let values):
+            var encoded: [NuxMachineValue] = []
+            encoded.reserveCapacity(values.count)
+            for (index, item) in values.enumerated() {
+                guard let scalar = toScalarMachineValue(item) else {
+                    return .failure(NuxMachineFailure(
+                        code: .shape,
+                        reason: "unsupported_reply_value",
+                        message: "Extern reply field at index \(index) is not a scalar Primer reply value"
+                    ))
+                }
+                encoded.append(scalar)
+            }
+            return .answer(encoded)
+        case .failure(let code, let reason, let message):
+            return .failure(NuxMachineFailure(code: code.machineCode, reason: reason, message: message))
+        }
+    }
+
+    private static func toScalarMachineValue(_ value: NuxValue) -> NuxMachineValue? {
+        switch value {
+        case .bool(let flag):
+            return .bool(flag)
+        case .number(let number):
+            return number.isFinite ? .number(number) : nil
+        case .string(let text):
+            return .text(text)
+        case .null:
+            return .nothing
+        case .durationMilliseconds, .momentMilliseconds, .list, .record:
+            return nil
+        }
+    }
+}
+
+/// Fallback `NuxMachineStore` handed to `NuxMachineEdge` when standalone
+/// `NuxExternRouter` intercepts all client calls.
+package struct NuxStandaloneFallbackStore: NuxMachineStore {
+    package init() {}
+
+    package func perform(_ call: NuxMachineCall) -> Task<NuxMachineReply, any Error> {
+        let label = NuxExternKey(library: call.library, name: call.externName).displayName
+        return Task {
+            .failure(NuxMachineFailure(
+                code: .refused,
+                reason: "unhandled_extern",
+                message: "No host handler registered for extern '\(label)'"
+            ))
+        }
+    }
+}
+#endif

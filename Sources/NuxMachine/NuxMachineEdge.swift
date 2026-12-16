@@ -754,6 +754,9 @@ package actor NuxMachineEdge {
     private let deliverPress: @Sendable (NuxieNativePress, NuxMachineShown, Int64) throws -> [NuxMachineRow]
     /// Delivers one slider press from a step result to `nux_machine_scene_slide`.
     private let deliverSlide: @Sendable (NuxieNativePress, NuxMachineShown, Int64) throws -> [NuxMachineRow]
+    /// Optional standalone client-call router invoked before built-in
+    /// `open_link` / `store` handling when a client `call` row arrives.
+    private let callHandler: (@Sendable (NuxMachineCall) -> Task<NuxMachineReply, any Error>?)?
     /// Optional override for `player.step(...)` used by tests verifying
     /// `HostFault::EngineDeadline`.
     private let stepDriver: (@Sendable (NuxieNativeRuntime, [NuxieNativePointerEvent], [NuxieNativeFocusInput], [NuxieNativeTextEdit], Float) async throws -> NuxieNativePlayerStepResult)?
@@ -1108,6 +1111,7 @@ package actor NuxMachineEdge {
         tracked: (@Sendable ([NuxMachineTrack]) -> Void)? = nil,
         serverCall: (@Sendable (NuxMachineCallID, Data) async -> NuxMachineServerCallOutcome)? = nil,
         openLink: (@Sendable (URL) async -> Bool)? = nil,
+        callHandler: (@Sendable (NuxMachineCall) -> Task<NuxMachineReply, any Error>?)? = nil,
         prepareClientReads: (@Sendable ([UInt32]) async -> Void)? = nil,
         clientReadHoldTimeout: TimeInterval = NuxMachineEdge.defaultClientReadHoldTimeout,
         engineStepDeadline: TimeInterval? = nil,
@@ -1126,6 +1130,7 @@ package actor NuxMachineEdge {
             tracked: tracked,
             serverCall: serverCall,
             openLink: openLink,
+            callHandler: callHandler,
             prepareClientReads: prepareClientReads,
             clientReadHoldTimeout: clientReadHoldTimeout,
             engineStepDeadline: engineStepDeadline,
@@ -1149,6 +1154,7 @@ package actor NuxMachineEdge {
         tracked: (@Sendable ([NuxMachineTrack]) -> Void)? = nil,
         serverCall: (@Sendable (NuxMachineCallID, Data) async -> NuxMachineServerCallOutcome)? = nil,
         openLink: (@Sendable (URL) async -> Bool)? = nil,
+        callHandler: (@Sendable (NuxMachineCall) -> Task<NuxMachineReply, any Error>?)? = nil,
         prepareClientReads: (@Sendable ([UInt32]) async -> Void)? = nil,
         clientReadHoldTimeout: TimeInterval = NuxMachineEdge.defaultClientReadHoldTimeout,
         engineStepDeadline: TimeInterval? = nil,
@@ -1170,6 +1176,7 @@ package actor NuxMachineEdge {
         self.tracked = tracked
         self.serverCall = serverCall
         self.openLink = openLink ?? Self.defaultOpenLink
+        self.callHandler = callHandler
         self.prepareClientReads = prepareClientReads
         self.clientReadHoldTimeout = clientReadHoldTimeout
         self.engineStepDeadline = engineStepDeadline
@@ -1438,6 +1445,70 @@ package actor NuxMachineEdge {
                 await apply(rows, now: now, &delivery)
             }
         }
+    }
+
+    /// Resumes an open standalone checkpoint previously restored on `session`
+    /// (`nux_machine_resume`). Returns `true` when an open checkpoint resumed,
+    /// or `false` when no resumable checkpoint was present (leaving the edge
+    /// ready for `start(event:values:now:)`).
+    package func resume(now: Int64) async -> Bool {
+        await inTurn { turn in
+            await deliver(turn, stopped: false) { delivery in
+                guard await askForFiles(now: now, &delivery) else { return false }
+                let resumed: Bool
+                let rows: [NuxMachineRow]
+                do {
+                    (resumed, rows) = try session.resume(now: now)
+                } catch {
+                    await refused(error, doing: "resume", now: now, &delivery)
+                    return false
+                }
+                guard resumed else { return false }
+                await apply(rows, now: now, &delivery)
+                return true
+            }
+        }
+    }
+
+    /// Sets a host-supplied `resource client` named `name` from UTF-8 JSON
+    /// `json` at `now` (`nux_machine_set_resource_json`), pre-start or
+    /// reactively while a record is open. Atomic refusals (such as
+    /// `unknownResource` or `resourceDoesNotFit`) are thrown back to the
+    /// caller without faulting the running edge.
+    package func setResourceJSON(name: String, json: String, now: Int64) async throws {
+        let result: Result<Void, any Error> = await inTurn { turn in
+            await deliver(turn, stopped: .failure(NuxMachineError.noRecord)) { delivery in
+                let rows: [NuxMachineRow]
+                do {
+                    rows = try session.setResourceJSON(name: name, json: json, now: now)
+                } catch let error as NuxMachineError {
+                    if case .faulted = error {
+                        await refused(error, doing: "set_resource", now: now, &delivery)
+                    }
+                    return .failure(error)
+                } catch {
+                    return .failure(error)
+                }
+                await apply(rows, now: now, &delivery)
+                return .success(())
+            }
+        }
+        try result.get()
+    }
+
+    /// Reads the plan's declared resources inside the edge's turn.
+    package func declaredResources() async throws -> [NuxMachineResourceInfo] {
+        try await inTurn { _ in try session.resources() }
+    }
+
+    /// Reads the plan's declared start entries inside the edge's turn.
+    package func declaredStarts() async throws -> [NuxMachineStart] {
+        try await inTurn { _ in try session.starts() }
+    }
+
+    /// Reads and clears the last non-fatal refusal recorded during a driver round.
+    package func takeRoundRefusal() async throws -> NuxMachineError? {
+        try await inTurn { _ in try session.takeRoundRefusal() }
     }
 
     /// Read which files the views draw and ask the byte source for each it
@@ -4010,6 +4081,27 @@ package actor NuxMachineEdge {
             }
             serverTasks[call.id] = task
             working[call.id] = task
+            return
+        }
+        if let callHandler, let work = callHandler(call) {
+            if !call.awaited {
+                unanswered.remove(call.id)
+                working[call.id] = Task { [weak self] in
+                    _ = try? await work.value
+                    await self?.serverCallFinished(call.id)
+                }
+                return
+            }
+            storeTasks[call.id] = work
+            working[call.id] = Task { [weak self] in
+                let reply: Result<NuxMachineReply, any Error>
+                do {
+                    reply = .success(try await work.value)
+                } catch {
+                    reply = .failure(error)
+                }
+                await self?.arrived(call, .reply(reply))
+            }
             return
         }
         // `nux/app`'s `send client open_link(url: string)` (`UNIV-7558`).

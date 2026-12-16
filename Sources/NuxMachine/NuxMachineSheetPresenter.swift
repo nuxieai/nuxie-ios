@@ -5,6 +5,14 @@ import NuxEngine
 import os
 import UIKit
 
+/// How child routes (`push`, `sheet`, `cover`) are presented when a presenter
+/// embeds its root segment inside an inline container.
+package enum NuxMachinePresentationMode: Equatable, Sendable {
+    case automatic
+    case inlineOnly
+    case nativeModals
+}
+
 /// Whether a presenter's record wants a native page (it is open and shows
 /// one) and whether one is up, for a host that runs more than one.
 package struct NuxMachineScreenClaim: Equatable, Sendable {
@@ -403,6 +411,21 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
     /// cannot be placed. Non-fatal; ends and dismisses nothing.
     package var onIslandUnplaced: (@MainActor (NuxMachineUnplacedIsland) -> Void)?
 
+    /// Optional observer invoked on the main actor for every edge report
+    /// applied by this presenter (exposing `.dismiss(reason:)`, `.end(...)`,
+    /// and `.fault(...)` without duplicating presenter state).
+    package var onEdgeReport: (@MainActor (NuxMachineEdgeReport) -> Void)?
+
+    /// Inline container controller when embedding the root segment directly
+    /// inside a host view (`NuxView` / `NuxViewController`), or `nil` for
+    /// standard modal presentation over `host`.
+    private weak var inlineContainer: UIViewController?
+    /// Presentation mode for child routes when `inlineContainer` is set.
+    package var presentationMode: NuxMachinePresentationMode = .nativeModals
+    /// Segment identifiers currently mounted as child view controllers of
+    /// `inlineContainer` rather than modally presented.
+    private var inlineSegmentIDs: Set<NuxMachineShown> = []
+
     /// What the presenter last told [`onScreenClaim`].
     private var claimed = NuxMachineScreenClaim(wants: false, showing: false)
 
@@ -437,6 +460,19 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
         self.host = host
         self.onStatus = onStatus
         super.init()
+    }
+
+    /// A presenter that embeds its root segment directly inside `inlineContainer`
+    /// as a child view controller, handling child `sheet`/`cover` routes according
+    /// to `presentationMode`.
+    package convenience init(
+        inlineContainer: UIViewController,
+        presentationMode: NuxMachinePresentationMode = .automatic,
+        onStatus: @escaping @MainActor (NuxMachineSheetStatus) -> Void
+    ) {
+        self.init(host: inlineContainer, onStatus: onStatus)
+        self.inlineContainer = inlineContainer
+        self.presentationMode = presentationMode
     }
 
     /// Start a record on `event`, with its `values` by name, in the edge
@@ -529,6 +565,18 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
             switch beginning {
             case .event(let event, let values): await edge.start(event: event, values: values, now: now)
             case .copy(let copy): await edge.copy(copy, now: now)
+            case .resumeOrEvent(let event, let values):
+                let resumed = await edge.resume(now: now)
+                if !resumed && !ended {
+                    if let event {
+                        await edge.start(event: event, values: values, now: now)
+                    } else {
+                        send(.hostFault(NuxMachineEdgeFault(
+                            code: "edge.start",
+                            detail: "no resumable checkpoint and no valid fresh-start event"
+                        )))
+                    }
+                }
             }
             takeStartReports()
             await readPlan()
@@ -536,6 +584,30 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
         guard case .open = state.record else { return }
         scheduled.loop = loop
         loop.start()
+    }
+
+    /// Sets a host-supplied `resource client` named `name` from UTF-8 JSON
+    /// reactively on the running edge inside the presenter's delivery lane.
+    package func setResourceJSON(
+        name: String,
+        json: String,
+        completion: (@MainActor (Result<Void, any Error>) -> Void)? = nil
+    ) {
+        guard !ended, let loop else {
+            completion?(.failure(NuxMachineError.noRecord))
+            return
+        }
+        loop.delivery.post({ [weak self] now -> Result<Void, any Error> in
+            guard let edge = self?.loop?.edge else { return .failure(NuxMachineError.noRecord) }
+            do {
+                try await edge.setResourceJSON(name: name, json: json, now: now)
+                return .success(())
+            } catch {
+                return .failure(error)
+            }
+        }, then: { result in
+            completion?(result)
+        })
     }
 
     /// Tell the record what its host says of the world now: whether the
@@ -601,34 +673,54 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
         ended = true
         started = true
         events = []
-        // Dismissing the lowest segment takes every one above it.
-        let presented = Set(segments.values.map(ObjectIdentifier.init))
-        let lowest = segments.values.filter {
+        // Dismissing the lowest modal segment takes every modal one above it.
+        // Inline segments are detached after any modal child presented on top of them dismisses.
+        let inlineIDs = inlineSegmentIDs
+        inlineSegmentIDs.removeAll()
+        let modalSegments = segments.values.filter { !inlineIDs.contains($0.id) }
+        let modalSet = Set(modalSegments.map(ObjectIdentifier.init))
+        let lowest = modalSegments.filter {
             guard let below = $0.presentingViewController else { return false }
-            return !presented.contains(ObjectIdentifier(below))
+            return !modalSet.contains(ObjectIdentifier(below))
+        }
+        let inlineSegments = inlineIDs.compactMap { segments[$0] }
+        let detachInline = {
+            for segment in inlineSegments {
+                segment.willMove(toParent: nil)
+                segment.viewIfLoaded?.removeFromSuperview()
+                segment.removeFromParent()
+            }
         }
         pagesGoing = lowest.count
         claim(NuxMachineScreenClaim(wants: false, showing: !lowest.isEmpty))
-        for segment in lowest {
-            // A page is down once UIKit has finished taking it away, or
-            // finds it no longer up.
-            let away = { [weak self, weak segment] in
-                guard let below = segment?.presentingViewController, below.presentedViewController === segment else {
-                    self?.pageDown()
-                    return
+        if lowest.isEmpty {
+            detachInline()
+        } else {
+            for segment in lowest {
+                // A page is down once UIKit has finished taking it away, or
+                // finds it no longer up.
+                let away = { [weak self, weak segment] in
+                    guard let below = segment?.presentingViewController, below.presentedViewController === segment else {
+                        self?.pageDown()
+                        if self == nil || self?.pagesGoing == 0 { detachInline() }
+                        return
+                    }
+                    below.dismiss(animated: false) {
+                        self?.pageDown()
+                        if self == nil || self?.pagesGoing == 0 { detachInline() }
+                    }
                 }
-                below.dismiss(animated: false) { self?.pageDown() }
+                // UIKit ignores a dismissal while the segment is still being
+                // presented or moved: it goes once that transition ends, if it
+                // is still up then.
+                if let transition = segment.transitionCoordinator,
+                   transition.animate(alongsideTransition: nil, completion: { _ in
+                       MainActor.assumeIsolated { away() }
+                   }) {
+                    continue
+                }
+                away()
             }
-            // UIKit ignores a dismissal while the segment is still being
-            // presented or moved: it goes once that transition ends, if it
-            // is still up then.
-            if let transition = segment.transitionCoordinator,
-               transition.animate(alongsideTransition: nil, completion: { _ in
-                   MainActor.assumeIsolated { away() }
-               }) {
-                continue
-            }
-            away()
         }
         perform(.stop(nil))
         perform(.release)
@@ -749,6 +841,7 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
             loop = nil
             controllers = [:]
             segments = [:]
+            inlineSegmentIDs.removeAll()
             toldPlaces = NuxMachineToldPlaces()
             addressSession = nil
         }
@@ -778,6 +871,7 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
     private func hand(_ taken: [NuxMachineEdgeReport]) {
         for report in taken {
             logger.info("machine.report \(String(describing: report), privacy: .public)")
+            onEdgeReport?(report)
             send(.report(report))
         }
     }
@@ -807,6 +901,38 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
     /// the bottom one.
     private func present(_ pages: [NuxMachinePresented], over: NuxMachineShown?) {
         let id = pages[0].shown
+        let embedInline = (inlineContainer != nil) && (over == nil || presentationMode == .inlineOnly)
+        if embedInline {
+            guard let loop, let container = inlineContainer else {
+                send(.presentFailed(id, NuxMachineEdgeFault(code: "edge.no-host",
+                    detail: "nothing can embed \(pages[0].route): the inline container is gone")))
+                return
+            }
+            let routes = pages.map(\.route).joined(separator: " ")
+            logger.info("machine.embed \(routes, privacy: .public) \(id.journey).\(id.instance)")
+            let segment = NuxMachineSegmentController(pages: pages.map { page($0, in: loop) })
+            segment.onHeldSwipe = { [weak self] gesture, shown in
+                self?.send(gesture == .back ? .edgeSwipeRefused(shown) : .swipeRefused(shown))
+            }
+            segment.onPopBegan = { [weak self] page in self?.send(.edgeSwipeBegan(page)) }
+            segment.onPopEnded = { [weak self] page, completed in self?.send(.edgeSwipeEnded(page, completed: completed)) }
+            applyColorSchemeMode(to: segment)
+            segments[id] = segment
+            inlineSegmentIDs.insert(id)
+            container.addChild(segment)
+            segment.view.translatesAutoresizingMaskIntoConstraints = false
+            container.view.addSubview(segment.view)
+            NSLayoutConstraint.activate([
+                segment.view.leadingAnchor.constraint(equalTo: container.view.leadingAnchor),
+                segment.view.trailingAnchor.constraint(equalTo: container.view.trailingAnchor),
+                segment.view.topAnchor.constraint(equalTo: container.view.topAnchor),
+                segment.view.bottomAnchor.constraint(equalTo: container.view.bottomAnchor),
+            ])
+            segment.didMove(toParent: container)
+            send(.presented(id))
+            loop.requestFrame()
+            return
+        }
         let below: UIViewController?
         if let over { below = segments[over] } else { below = host }
         guard let loop, let below, below.viewIfLoaded?.window != nil, below.presentedViewController == nil else {
@@ -873,6 +999,34 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
     /// was presented from.
     private func dismiss(_ id: NuxMachineShown) {
         logger.info("machine.dismiss \(id.journey).\(id.instance)")
+        if inlineSegmentIDs.contains(id) {
+            let startIdx = state.segments.firstIndex(where: { $0.id == id })
+            let tailSegments = startIdx.map { Array(state.segments[$0...]) } ?? []
+            let idsToDetach = tailSegments.map(\.id).filter { inlineSegmentIDs.contains($0) }
+            let lowestOwnedModal = tailSegments
+                .filter { !inlineSegmentIDs.contains($0.id) }
+                .compactMap { segments[$0.id] }
+                .first { $0.presentingViewController != nil }
+            let detach = { [weak self] in
+                guard let self else { return }
+                for segID in (idsToDetach.isEmpty ? [id] : idsToDetach).reversed() {
+                    self.inlineSegmentIDs.remove(segID)
+                    if let segment = self.segments[segID] {
+                        segment.willMove(toParent: nil)
+                        segment.viewIfLoaded?.removeFromSuperview()
+                        segment.removeFromParent()
+                    }
+                }
+                self.send(.dismissed(id))
+            }
+            if let modal = lowestOwnedModal, let below = modal.presentingViewController,
+               below.presentedViewController === modal {
+                below.dismiss(animated: true) { detach() }
+            } else {
+                detach()
+            }
+            return
+        }
         guard let below = segments[id]?.presentingViewController else {
             send(.dismissed(id))
             return
@@ -1643,12 +1797,14 @@ extension NuxMachineTextStyle {
 package enum NuxMachineBeginning: Equatable, Sendable {
     case event(String, values: [NuxMachineNamedValue])
     case copy(Data)
+    case resumeOrEvent(String?, values: [NuxMachineNamedValue])
 
     /// What it is, for the log.
     package var said: String {
         switch self {
         case .event(let event, _): event
         case .copy: "a copy"
+        case .resumeOrEvent(let event, _): "resume|\(event ?? "<none>")"
         }
     }
 }
