@@ -30,6 +30,9 @@ public enum NuxError: Error, Equatable, Sendable, LocalizedError {
     case cacheMiss(String)
     case invalidValue(String)
     case ioError(String)
+    case startFailed(String)
+    case machineFault(code: String, detail: String)
+    case unsupportedPlatform(String)
 
     public var errorDescription: String? {
         switch self {
@@ -89,6 +92,12 @@ public enum NuxError: Error, Equatable, Sendable, LocalizedError {
             return "Invalid Nux value: \(message)"
         case .ioError(let message):
             return "Nux I/O error: \(message)"
+        case .startFailed(let message):
+            return "Failed to start Nux experience: \(message)"
+        case .machineFault(let code, let detail):
+            return "Nux runtime fault [\(code)]: \(detail)"
+        case .unsupportedPlatform(let message):
+            return "Nux experience runtime unavailable on this platform: \(message)"
         }
     }
 }
