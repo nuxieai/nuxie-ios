@@ -182,6 +182,10 @@ let package = Package(
     ],
     products: [
         .library(
+            name: "Nux",
+            targets: ["Nux"]
+        ),
+        .library(
             name: "Nuxie",
             targets: ["Nuxie"]
         ),
@@ -219,6 +223,7 @@ let package = Package(
                 .enableExperimentalFeature("StrictConcurrency"),
             ] + machineSwiftDefines,
             linkerSettings: [
+                .linkedLibrary("z"),
                 .linkedFramework("Foundation", .when(platforms: [.iOS])),
                 .linkedFramework("QuartzCore", .when(platforms: [.iOS])),
                 .linkedFramework("Metal", .when(platforms: [.iOS])),
@@ -246,6 +251,7 @@ let package = Package(
                 .enableExperimentalFeature("StrictConcurrency"),
             ] + machineSwiftDefines,
             linkerSettings: [
+                .linkedLibrary("z"),
                 .linkedFramework("Foundation", .when(platforms: [.iOS])),
                 .linkedFramework("QuartzCore", .when(platforms: [.iOS])),
                 .linkedFramework("Metal", .when(platforms: [.iOS])),
@@ -269,6 +275,12 @@ let package = Package(
             name: "NuxExecutorTests",
             dependencies: ["NuxEngine"],
             path: "Tests/NuxExecutorTests"
+        ),
+        .testTarget(
+            name: "NuxTests",
+            dependencies: ["Nux"],
+            path: "Tests/NuxTests",
+            swiftSettings: machineSwiftDefines
         ),
         .testTarget(
             name: "NuxieUnitTests",

@@ -533,9 +533,11 @@ class NativeCommandSelectionTests(unittest.TestCase):
         expected = [
             ("NuxieSDKUnitTests", "ios_sim_arm64"),
             ("NuxExecutorTests", "ios_sim_arm64"),
+            ("NuxTests", "ios_sim_arm64"),
             ("NuxieSDKIntegrationTests", "ios_sim_arm64"),
             ("NuxieSDKMacUnitTests", "macos_arm64"),
             ("NuxExecutorMacTests", "macos_arm64"),
+            ("NuxMacTests", "macos_arm64"),
         ]
         self.assertEqual(len(commands), len(expected))
         for command, (target, platform) in zip(commands, expected):

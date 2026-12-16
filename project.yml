@@ -36,6 +36,7 @@ targets:
       - framework: .artifacts/Nux.xcframework
         embed: false
         link: true
+      - sdk: libz.tbd
       - sdk: Foundation.framework
       - sdk: QuartzCore.framework
       - sdk: Metal.framework
@@ -69,6 +70,7 @@ targets:
       - framework: .artifacts/Nux.xcframework
         embed: false
         link: true
+      - sdk: libz.tbd
       - sdk: Foundation.framework
       - sdk: QuartzCore.framework
       - sdk: Metal.framework
@@ -99,6 +101,7 @@ targets:
     dependencies:
       - target: NuxEngine
         link: false
+      - sdk: libz.tbd
       - sdk: Foundation.framework
       - sdk: QuartzCore.framework
       - sdk: Metal.framework
@@ -125,6 +128,7 @@ targets:
     dependencies:
       - target: NuxEngineMac
         link: false
+      - sdk: libz.tbd
       - sdk: Foundation.framework
       - sdk: CryptoKit.framework
       - sdk: Security.framework
@@ -163,6 +167,7 @@ targets:
       - framework: .artifacts/Nux.xcframework
         embed: false
         link: true
+      - sdk: libz.tbd
       - sdk: Foundation.framework
       - sdk: QuartzCore.framework
       - sdk: Metal.framework
@@ -212,6 +217,7 @@ targets:
       - framework: .artifacts/Nux.xcframework
         embed: false
         link: true
+      - sdk: libz.tbd
       - sdk: Foundation.framework
       - sdk: QuartzCore.framework
       - sdk: Metal.framework
@@ -321,6 +327,59 @@ targets:
     scheme:
       testTargets:
         - NuxExecutorMacTests
+      gatherCoverageData: true
+
+  NuxTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests/NuxTests
+    dependencies:
+      - target: Nux
+      - target: NuxEngine
+      - framework: .artifacts/Nux.xcframework
+        embed: false
+        link: true
+      - sdk: libz.tbd
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.nuxie.nux.tests
+      SWIFT_PACKAGE_NAME: Nuxie
+      SWIFT_STRICT_CONCURRENCY: complete
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) SWIFT_PACKAGE $(NUX_MACHINE_CONDITIONS)
+      TEST_HOST: ""
+      GENERATE_INFOPLIST_FILE: YES
+      CODE_SIGN_STYLE: Automatic
+      CODE_SIGN_IDENTITY: ""
+      SUPPORTS_MACCATALYST: NO
+    scheme:
+      testTargets:
+        - NuxTests
+      gatherCoverageData: true
+
+  NuxMacTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/NuxTests
+    dependencies:
+      - target: NuxMac
+      - target: NuxEngineMac
+      - framework: .artifacts/Nux.xcframework
+        embed: false
+        link: true
+      - sdk: libz.tbd
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.nuxie.nux.macos.tests
+      SWIFT_PACKAGE_NAME: Nuxie
+      SWIFT_STRICT_CONCURRENCY: complete
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) SWIFT_PACKAGE
+      TEST_HOST: ""
+      GENERATE_INFOPLIST_FILE: YES
+      CODE_SIGN_STYLE: Automatic
+      CODE_SIGN_IDENTITY: ""
+    scheme:
+      testTargets:
+        - NuxMacTests
       gatherCoverageData: true
 
   NuxieSDKUnitTests:

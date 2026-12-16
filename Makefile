@@ -1,4 +1,4 @@
-.PHONY: test-runtime-executor test-macos-runtime-executor test-video test-experience-input generate test test-ios test-xcode test-unit test-storekit test-native-runtime test-runtime-reference-ui test-macos-unit test-macos-unit-runner test-integration test-e2e test-experience-runtime-ui test-flow-runtime-ui test-all build-ios-device build-macos build-reference-app verify-customer-framework verify-runtime-reference-app verify-runtime-native-archive verify-runtime-artifact install-reference-app clean help coverage coverage-html coverage-json coverage-summary install-deps check-xcodegen check-storekit-test-toolchain check-privacy-manifest check-public-api check-event-catalog check-product-neutrality test-product-neutrality check-runtime-module-boundary test-runtime-module-boundary test-runtime-consumer-boundary check-runtime-package-pin check-sdk-guidance check-provider-adapters stage-runtime-xcframework fetch-runtime-xcframework fetch-runtime-xcframework-clean check-staged-runtime-xcframework check-local-runtime-xcframework check-concurrency-warnings stage-machine-xcframework fetch-machine-xcframework fetch-machine-xcframework-clean build-machine test-machine
+.PHONY: test-runtime-executor test-macos-runtime-executor test-nux test-macos-nux test-video test-experience-input generate test test-ios test-xcode test-unit test-storekit test-native-runtime test-runtime-reference-ui test-macos-unit test-macos-unit-runner test-integration test-e2e test-experience-runtime-ui test-flow-runtime-ui test-all build-ios-device build-macos build-reference-app verify-customer-framework verify-runtime-reference-app verify-runtime-native-archive verify-runtime-artifact install-reference-app clean help coverage coverage-html coverage-json coverage-summary install-deps check-xcodegen check-storekit-test-toolchain check-privacy-manifest check-public-api check-event-catalog check-product-neutrality test-product-neutrality check-runtime-module-boundary test-runtime-module-boundary test-runtime-consumer-boundary check-runtime-package-pin check-sdk-guidance check-provider-adapters stage-runtime-xcframework fetch-runtime-xcframework fetch-runtime-xcframework-clean check-staged-runtime-xcframework check-local-runtime-xcframework check-concurrency-warnings stage-machine-xcframework fetch-machine-xcframework fetch-machine-xcframework-clean build-machine test-machine
 
 XCODEGEN_STAMP := .xcodegen.stamp
 .DEFAULT_GOAL := help
@@ -369,6 +369,12 @@ test-runtime-executor:
 test-macos-runtime-executor:
 	@scripts/bazel/sdk.sh test --suite macos-runtime-executor --xcodebuild-test-flags="$(XCODEBUILD_TEST_FLAGS)"
 
+test-nux:
+	@scripts/bazel/sdk.sh test --suite nux --destination '$(TEST_DESTINATION)' --xcodebuild-test-flags="$(XCODEBUILD_TEST_FLAGS)"
+
+test-macos-nux:
+	@scripts/bazel/sdk.sh test --suite macos-nux --xcodebuild-test-flags="$(XCODEBUILD_TEST_FLAGS)"
+
 test-native-runtime:
 	@scripts/bazel/sdk.sh test --suite native-runtime --destination '$(TEST_DESTINATION)' --xcodebuild-test-flags="$(XCODEBUILD_TEST_FLAGS)"
 
@@ -407,9 +413,11 @@ test-all:
 _test-sdk-gate: bazel-contract-test check-sdk-guidance check-provider-adapters check-event-catalog
 	@$(MAKE) test-unit
 	@$(MAKE) test-runtime-executor
+	@$(MAKE) test-nux
 	@$(MAKE) test-integration
 	@$(MAKE) test-macos-unit
 	@$(MAKE) test-macos-runtime-executor
+	@$(MAKE) test-macos-nux
 	@if [ "$${NUX_MACHINE_USE_LOCAL-}" != "0" ] && [ -f "$(STAGED_MACHINE_XCFRAMEWORK)/Info.plist" ]; then \
 		purpose="$$(python3 scripts/resolve-machine-slices.py --purpose "$(STAGED_MACHINE_XCFRAMEWORK)")"; \
 		if [ "$$purpose" = "tests-only" ]; then \
