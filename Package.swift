@@ -50,8 +50,8 @@ let nuxBinaryTarget = makeNuxBinaryTarget()
 // depends on NuxMachine on iOS and owns the SDK host integration (PrimerHost).
 let localMachinePath = ".artifacts/NuxMachine.xcframework"
 let localMachineURL = packageRoot.appendingPathComponent(localMachinePath)
-let releasedMachineURL: String? = "https://github.com/nuxieai/nuxie-ios/releases/download/nux-machine-v0.11.0/NuxMachine.xcframework.zip"
-let releasedMachineChecksum: String? = "61854d6b9cd9efd67b4fe858bcfab4a5531f1d9491c4a623238674069a1063ce"
+let releasedMachineURL: String? = "https://github.com/nuxieai/nuxie-ios/releases/download/nux-machine-v0.11.0-r2/NuxMachine.xcframework.zip"
+let releasedMachineChecksum: String? = "b2cd3ed4e0fb8bc12abbba09507cfa0605955d7c290fde8319ae39436b853123"
 let releasedMachineTargets: [String] = ["aarch64-apple-ios", "aarch64-apple-ios-sim"]
 let unstagedMachineMessage = "No NuxMachine xcframework is staged at .artifacts/NuxMachine.xcframework. Stage one with `make stage-machine-xcframework NUX_MACHINE_XCFRAMEWORK=<path to a built NuxMachine.xcframework>`. NUX_MACHINE_USE_LOCAL=0 selects the pinned release machine instead."
 
