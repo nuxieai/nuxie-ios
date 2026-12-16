@@ -15,8 +15,10 @@ package final class PrimerFolderNetwork: URLProtocol {
 
     private static let served = Served()
 
+    private static let testOnlyDevKeyId = "TEST_ONLY_DEV_KEYPAIR"
+
     /// Signs a publication manifest using the deterministic `TEST_ONLY_DEV_KEYPAIR`
-    /// trusted by `PrimerTrustRoots.keys(for: .development)`.
+    /// trusted by `PrimerTrustRoots.keys(for: .development)` in Debug builds.
     package static func signDevEntry(for pub: PrimerPublication) throws -> SyncPublishedExperience {
         let manifest = SyncPublishedManifest(
             schema: pub.schema,
@@ -50,7 +52,7 @@ package final class PrimerFolderNetwork: URLProtocol {
             manifestSha256: PrimerBundleSignatureVerifier.sha256Hex(manifestBytes),
             signatures: [
                 PrimerSignatureEntry(
-                    keyId: PrimerTrustRoots.testOnlyDevKeyId,
+                    keyId: Self.testOnlyDevKeyId,
                     signedAt: "2026-12-14T00:00:00Z",
                     signature: signature.base64EncodedString()
                 ),

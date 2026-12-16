@@ -1306,14 +1306,17 @@ final class PrimerDevice {
             var hadOversizedReport = false
             for report in orderedSaids {
                 guard !ended, !refused else { return .failed }
-                guard let syncKind = report.kind.deviceSyncKind else {
-                    acknowledgedPrefixMax = report.number
-                    continue
-                }
+                let syncKind = report.kind.deviceSyncKind
                 let currentAllowedIds = allowedDeviceDistinctIds()
                 guard !currentAllowedIds.isEmpty else { return .failed }
                 let saidExperience: String? = (syncKind == .word) ? nil : kept.experience
-                let saidPlan: String? = (syncKind == .start) ? kept.plan : nil
+                let saidPlan: String?
+                switch syncKind {
+                case .start, .told, .saved, .note, .send, .ending:
+                    saidPlan = kept.plan
+                case .word, .opened:
+                    saidPlan = nil
+                }
                 do {
                     _ = try await deviceSync.enqueueNuxReport(
                         sessionId: activeSessionId,
@@ -3249,11 +3252,10 @@ final class PrimerDiskFence: @unchecked Sendable {
 }
 extension NuxMachineSaidKind {
     /// Maps a machine said kind to `POST /v1/sync`'s `SyncPrimerSaidKind`.
-    /// Returns `nil` for `.told` (which is not sent as an individual item on `/v1/sync`).
-    package var deviceSyncKind: SyncPrimerSaidKind? {
+    package var deviceSyncKind: SyncPrimerSaidKind {
         switch self {
         case .word: return .word
-        case .told: return nil
+        case .told: return .told
         case .start: return .start
         case .opened: return .opened
         case .saved: return .saved

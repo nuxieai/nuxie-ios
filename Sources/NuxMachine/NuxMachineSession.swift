@@ -2,7 +2,6 @@
 import Foundation
 import Nux
 @_implementationOnly import NuxMachineC
-import os
 
 /// One session of the Nux machine, over the C interface in `nux_machine.h`:
 /// a plan and its views as the server compiled them, the record of one
@@ -58,6 +57,30 @@ package final class NuxMachineSession: @unchecked Sendable {
     /// (`nux_machine_session_open`). Bytes that are not a valid plan are
     /// refused, and this throws the refusal's text.
     package convenience init(plan: Data) throws {
+        let (session, name) = try Self.openSession(plan: plan, using: nux_machine_session_open)
+        self.init(adopting: session, planName: name)
+    }
+
+    /// Open `plan` as a standalone session with no Nuxie cloud service
+    /// (`nux_machine_session_open_standalone`): zero server outbox recording,
+    /// immediate local retirement of client sends, local `persist` checkpointing,
+    /// and atomic `NuxMachineError.serverUnavailable` on any `server` extern or
+    /// cloud-sync call.
+    package convenience init(standalonePlan plan: Data) throws {
+        let (session, name) = try Self.openSession(plan: plan, using: nux_machine_session_open_standalone)
+        self.init(adopting: session, planName: name)
+    }
+
+    private static func openSession(
+        plan: Data,
+        using openFn: (
+            UnsafePointer<UInt8>?, Int,
+            UnsafeMutablePointer<OpaquePointer?>?,
+            UnsafeMutablePointer<UInt64>?,
+            UnsafeMutablePointer<UInt8>?, Int,
+            UnsafeMutablePointer<Int>?
+        ) -> UInt32
+    ) throws -> (OpaquePointer, UInt64) {
         var session: OpaquePointer?
         var name: UInt64 = 0
         var refusals = [UInt8](repeating: 0, count: 64 * 1024)
@@ -65,7 +88,7 @@ package final class NuxMachineSession: @unchecked Sendable {
         var refusalsLength = 0
         let status = plan.withUnsafeBytes { plan in
             refusals.withUnsafeMutableBufferPointer { buffer in
-                nux_machine_session_open(
+                openFn(
                     plan.bindMemory(to: UInt8.self).baseAddress, plan.count,
                     &session, &name, buffer.baseAddress, capacity, &refusalsLength)
             }
@@ -76,7 +99,26 @@ package final class NuxMachineSession: @unchecked Sendable {
         }
         try NuxMachineError.check(status)
         guard let session else { throw NuxMachineError.nullArgument }
-        self.init(adopting: session, planName: name)
+        return (session, name)
+    }
+
+    /// Reads and clears the last non-fatal refusal recorded during a driver
+    /// round on this session (`nux_machine_take_round_refusal`), returning `nil`
+    /// when no refusal occurred since the last check.
+    package func takeRoundRefusal() throws -> NuxMachineError? {
+        var refusedStatus: UInt32 = NuxMachineStatus.ok
+        try NuxMachineError.check(nux_machine_take_round_refusal(handle, &refusedStatus))
+        guard refusedStatus != NuxMachineStatus.ok else { return nil }
+        return NuxMachineError.error(forStatus: refusedStatus)
+    }
+
+    /// Resumes an open standalone checkpoint previously installed via
+    /// `restore(_:)` (`nux_machine_resume`) without requiring the original start
+    /// event or its arguments.
+    package func resume(now: Int64) throws -> (resumed: Bool, rows: [NuxMachineRow]) {
+        var resumed = false
+        let rows = try delivered(nux_machine_resume(handle, now, &resumed))
+        return (resumed, rows)
     }
 
     deinit {
@@ -349,12 +391,6 @@ package final class NuxMachineSession: @unchecked Sendable {
     /// to a call made with no connection. `noRecord` with no copy,
     /// `unknownCall` when the copy has no such send out, and `bytesRefused`
     /// for bytes that are not that answer.
-    ///
-    /// `answered` is none when the device has more than 64 things still to
-    /// say (`NUX_MACHINE_TOO_MUCH_UNSAID`): the answer was delivered and the
-    /// rows are the call's, but the library writes what it made of it only
-    /// with `NUX_MACHINE_OK`, so it is not known. The same answer asked again
-    /// once the device has said what it owes tells.
     package func asked(_ call: NuxMachineCallID, answer: Data, now: Int64) throws
         -> (answered: NuxMachineAsked?, rows: [NuxMachineRow])
     {
@@ -362,7 +398,6 @@ package final class NuxMachineSession: @unchecked Sendable {
         let unwritten = UInt32.max
         var answered = unwritten
         let rows = try delivered(Self.lend(answer) { nux_machine_asked(handle, id, $0, $1, now, &answered) })
-        // Only too much unsaid returns rows without writing the answer.
         guard answered != unwritten else { return (nil, rows) }
         guard let made = NuxMachineAsked(rawValue: answered) else { throw NuxMachineError.unknownAnswer(answered) }
         return (made, rows)
@@ -534,6 +569,55 @@ package final class NuxMachineSession: @unchecked Sendable {
         let rows = try delivered(nux_machine_online(handle, online, now))
         toldLock.withLock { toldNow.online = online }
         return rows
+    }
+
+    /// Metadata for every `resource` declared by the plan
+    /// (`nux_machine_resource_count`, `nux_machine_resource_info`).
+    package func resources() throws -> [NuxMachineResourceInfo] {
+        var count = 0
+        try NuxMachineError.check(nux_machine_resource_count(handle, &count))
+        return try (0..<count).map { index in
+            var name = NuxMachineC.NuxMachineStr(ptr: nil, len: 0)
+            var rawKind: UInt32 = 0
+            var optional = false
+            var rawPlace: UInt32 = 0
+            var hostSettable = false
+            try NuxMachineError.check(
+                nux_machine_resource_info(
+                    handle, index, &name, &rawKind, &optional, &rawPlace, &hostSettable
+                )
+            )
+            guard let kind = NuxMachineValueKind(cKind: rawKind) else {
+                throw NuxMachineError.unknownAnswer(rawKind)
+            }
+            return NuxMachineResourceInfo(
+                name: NuxMachineStrings.copy(name) ?? "",
+                valueKind: kind,
+                isOptional: optional,
+                place: NuxMachinePlace(rawValue: rawPlace) ?? .unknown,
+                isHostSettable: hostSettable
+            )
+        }
+    }
+
+    /// Sets a host-supplied `resource client` named `name` to a scalar
+    /// `NuxMachineValue` at `now` (`nux_machine_set_resource`), pre-start or
+    /// reactively while a record is open.
+    package func setResource(name: String, value: NuxMachineValue, now: Int64) throws -> [NuxMachineRow] {
+        let status = NuxMachineStrings.lend([name, value.lentText]) { views in
+            nux_machine_set_resource(handle, views[0], value.carried(views[1]), now)
+        }
+        return try delivered(status)
+    }
+
+    /// Sets a host-supplied `resource client` named `name` from UTF-8 JSON
+    /// `json` at `now` (`nux_machine_set_resource_json`), pre-start or
+    /// reactively while a record is open.
+    package func setResourceJSON(name: String, json: String, now: Int64) throws -> [NuxMachineRow] {
+        let status = NuxMachineStrings.lend([name, json]) { views in
+            nux_machine_set_resource_json(handle, views[0], views[1], now)
+        }
+        return try delivered(status)
     }
 
     /// The person's clock is now `clock`, at `now` (`nux_machine_clock`):
@@ -1226,17 +1310,9 @@ package final class NuxMachineSession: @unchecked Sendable {
         if status == NuxMachineStatus.faulted {
             throw NuxMachineError.faulted(rows: try rows())
         }
-        if status == NuxMachineStatus.tooMuchUnsaid {
-            // The call delivered what it was handed and its rows are the
-            // call's; the device keeps every word it has still to say.
-            Self.logger.warning("machine.too-much-unsaid: the device has more than 64 things still to say")
-            return try rows()
-        }
         try NuxMachineError.check(status)
         return try rows()
     }
-
-    private static let logger = Logger(subsystem: "io.nuxie.sdk", category: "NuxMachine")
 
     /// The arguments of the call row `index`, or the values of the save row
     /// `index`: `count` nodes in pre-order, each read by `node`, made into
@@ -1306,12 +1382,15 @@ package final class NuxMachineSession: @unchecked Sendable {
             var place: UInt32 = 0
             try NuxMachineError.check(nux_machine_effect_call(handle, index, &id, &name, &awaited, &place))
             let externName = NuxMachineStrings.copy(name) ?? ""
+            var rawLibrary = NuxMachineC.NuxMachineStr(ptr: nil, len: 0)
+            try NuxMachineError.check(nux_machine_row_call_library(handle, index, &rawLibrary))
+            let library = rawLibrary.len > 0 ? NuxMachineStrings.copy(rawLibrary) : nil
             let arguments = try fields(
                 count: { nux_machine_effect_call_argument_count(handle, index, &$0) },
                 node: { nux_machine_effect_call_argument(handle, index, $0, &$1) })
             return .call(NuxMachineCall(
                 id: NuxMachineCallID(record: id.record, generation: id.generation, counter: id.counter),
-                externName: externName, awaited: awaited,
+                externName: externName, library: library, awaited: awaited,
                 place: NuxMachinePlace(rawValue: place) ?? .unknown, arguments: arguments))
         case NuxMachineStatus.rowSave:
             return .save(try fields(
@@ -1591,23 +1670,175 @@ package enum NuxMachineAsked: UInt32, Equatable, Sendable {
     case offline = 2
 }
 
-/// A `call` row: perform the extern named `externName` under `id`, where it
+/// A `call` row: perform the extern named `externName` (optionally declared in
+/// `library`, or `nil` for a local Experience declaration) under `id`, where it
 /// runs, with its arguments, each by its parameter's name in the
 /// declaration's order; an awaited call waits for its reply.
 package struct NuxMachineCall: Equatable, Sendable {
     package let id: NuxMachineCallID
     package let externName: String
+    package let library: String?
     package let awaited: Bool
     package let place: NuxMachinePlace
     package let arguments: [NuxMachineField]
 
-    package init(id: NuxMachineCallID, externName: String, awaited: Bool, place: NuxMachinePlace,
-                 arguments: [NuxMachineField] = []) {
+    package init(id: NuxMachineCallID, externName: String, library: String? = nil, awaited: Bool,
+                 place: NuxMachinePlace, arguments: [NuxMachineField] = []) {
         self.id = id
         self.externName = externName
+        self.library = library
         self.awaited = awaited
         self.place = place
         self.arguments = arguments
+    }
+}
+
+/// Top-level Primer value kind (`NUX_MACHINE_VALUE_*`), as reported by
+/// `nux_machine_resource_info`.
+package enum NuxMachineValueKind: UInt32, Equatable, Sendable {
+    case boolean = 1
+    case number = 2
+    case text = 3
+    case enumeration = 4
+    case nothing = 5
+    case duration = 6
+    case moment = 7
+    case shape = 8
+    case list = 9
+
+    fileprivate init?(cKind: UInt32) {
+        switch cKind {
+        case NuxMachineStatus.valueBoolean: self = .boolean
+        case NuxMachineStatus.valueNumber: self = .number
+        case NuxMachineStatus.valueText: self = .text
+        case NuxMachineStatus.valueEnum: self = .enumeration
+        case NuxMachineStatus.valueNone: self = .nothing
+        case NuxMachineStatus.valueDuration: self = .duration
+        case NuxMachineStatus.valueMoment: self = .moment
+        case NuxMachineStatus.valueShape: self = .shape
+        case NuxMachineStatus.valueList: self = .list
+        default: return nil
+        }
+    }
+}
+
+/// Metadata for a `resource` declared by a compiled plan
+/// (`nux_machine_resource_info`).
+package struct NuxMachineResourceInfo: Equatable, Sendable {
+    package let name: String
+    package let valueKind: NuxMachineValueKind
+    package let isOptional: Bool
+    package let place: NuxMachinePlace
+    package let isHostSettable: Bool
+
+    package init(
+        name: String,
+        valueKind: NuxMachineValueKind,
+        isOptional: Bool,
+        place: NuxMachinePlace,
+        isHostSettable: Bool
+    ) {
+        self.name = name
+        self.valueKind = valueKind
+        self.isOptional = isOptional
+        self.place = place
+        self.isHostSettable = isHostSettable
+    }
+}
+
+/// Pinned Ed25519 public key handed to `NuxMachineSignatureVerifier`.
+package struct NuxMachinePinnedKey: Equatable, Sendable {
+    /// Optional `keyId` filter (`nil` matches any `keyId`).
+    package let keyId: String?
+    /// Raw 32-byte Ed25519 public key.
+    package let publicKey: Data
+
+    package init(keyId: String? = nil, publicKey: Data) {
+        self.keyId = keyId
+        self.publicKey = publicKey
+    }
+}
+
+/// Strict RFC 8032 Ed25519 signature and detached `nux.signature.v1` manifest
+/// verifier backed directly by the Rust `nux-bundle-verify` C ABI
+/// (`nux_machine_verify_ed25519_strict`, `nux_machine_verify_manifest_signature`).
+package enum NuxMachineSignatureVerifier {
+    /// Strictly verifies a 64-byte Ed25519 `signature` over `message` against
+    /// raw 32-byte `publicKey`. Throws `NuxMachineError.keyInvalid` for malformed
+    /// or weak/small-order public keys and `NuxMachineError.signatureInvalid` for
+    /// non-canonical or invalid signatures.
+    package static func verifyEd25519Strict(
+        message: Data,
+        signature: Data,
+        publicKey: Data
+    ) throws {
+        guard publicKey.count == 32 else { throw NuxMachineError.keyInvalid }
+        guard signature.count == 64 else { throw NuxMachineError.signatureInvalid }
+        let msgBytes = Array(message)
+        let sigBytes = Array(signature)
+        let keyBytes = Array(publicKey)
+        let status = msgBytes.withUnsafeBufferPointer { msg in
+            sigBytes.withUnsafeBufferPointer { sig in
+                keyBytes.withUnsafeBufferPointer { key in
+                    nux_machine_verify_ed25519_strict(
+                        msg.baseAddress, msg.count,
+                        sig.baseAddress, sig.count,
+                        key.baseAddress, key.count
+                    )
+                }
+            }
+        }
+        try NuxMachineError.check(status)
+    }
+
+    /// Strictly verifies a detached `nux.signature.v1` JSON envelope
+    /// (`signatureJSON`) against verbatim `manifestBytes` using
+    /// `"nux-bundle-sig-v1\0" || manifestBytes` before parsing `manifest.json`.
+    /// Returns the matching index into `pinnedKeys`.
+    package static func verifyManifestSignature(
+        manifestBytes: Data,
+        signatureJSON: Data,
+        pinnedKeys: [NuxMachinePinnedKey]
+    ) throws -> Int {
+        guard !pinnedKeys.isEmpty else { throw NuxMachineError.keyInvalid }
+        for pin in pinnedKeys {
+            guard pin.publicKey.count == 32 else { throw NuxMachineError.keyInvalid }
+            if let keyId = pin.keyId, keyId.isEmpty {
+                throw NuxMachineError.keyInvalid
+            }
+        }
+        let manifestArray = Array(manifestBytes)
+        let sigJSONArray = Array(signatureJSON)
+        let keyIDs = pinnedKeys.map { $0.keyId ?? "" }
+        var matchedIndex = 0
+        let status: UInt32 = NuxMachineStrings.lend(keyIDs) { views in
+            var rawPins: [NuxMachineC.NuxMachinePinnedKey] = []
+            rawPins.reserveCapacity(pinnedKeys.count)
+            for (index, pin) in pinnedKeys.enumerated() {
+                var entry = NuxMachineC.NuxMachinePinnedKey()
+                entry.key_id = pin.keyId != nil
+                    ? views[index]
+                    : NuxMachineC.NuxMachineStr(ptr: nil, len: 0)
+                withUnsafeMutableBytes(of: &entry.public_key) { dest in
+                    _ = pin.publicKey.copyBytes(to: dest)
+                }
+                rawPins.append(entry)
+            }
+            return manifestArray.withUnsafeBufferPointer { manifest in
+                sigJSONArray.withUnsafeBufferPointer { sigJSON in
+                    rawPins.withUnsafeBufferPointer { pins in
+                        nux_machine_verify_manifest_signature(
+                            manifest.baseAddress, manifest.count,
+                            sigJSON.baseAddress, sigJSON.count,
+                            pins.baseAddress, pins.count,
+                            &matchedIndex
+                        )
+                    }
+                }
+            }
+        }
+        try NuxMachineError.check(status)
+        return matchedIndex
     }
 }
 
@@ -2591,8 +2822,6 @@ package enum NuxMachineError: Error, Equatable, Sendable {
     case rowStepDoesNotFit
     /// The clock's size is smaller than the header's, or it has no function.
     case clockDoesNotFit
-    /// The device holds more than 64 things still to say.
-    case tooMuchUnsaid
     /// A restore on a session that has done more than this launch's own
     /// words: restore right after opening.
     case notNew
@@ -2603,6 +2832,20 @@ package enum NuxMachineError: Error, Equatable, Sendable {
     /// device and the server share, not that answer's kind, or not of this
     /// plan; or a report could not be written. Nothing changed.
     case bytesRefused
+    /// Strict Ed25519 verification failed, `signature.json` was malformed, or
+    /// `manifestSha256` did not match the raw `manifest.json` bytes.
+    case signatureInvalid
+    /// A supplied Ed25519 public key was malformed, weak/small-order, empty, or
+    /// exceeded the pinned-key limit (16).
+    case keyInvalid
+    /// A standalone session has no Nuxie cloud service and refused a `server`
+    /// extern invocation or cloud-sync call atomically.
+    case serverUnavailable
+    /// The plan declares no `resource` of this name.
+    case unknownResource
+    /// The resource is runtime-owned (`"device"`, `next HH:MM`), not a
+    /// host-settable client resource, or the supplied value/JSON does not fit.
+    case resourceDoesNotFit
 
     /// The header's name for the status, as a fault code reads it.
     package var code: String {
@@ -2639,18 +2882,27 @@ package enum NuxMachineError: Error, Equatable, Sendable {
         case .inAPage: "in_a_page"
         case .rowStepDoesNotFit: "row_step_does_not_fit"
         case .clockDoesNotFit: "clock_does_not_fit"
-        case .tooMuchUnsaid: "too_much_unsaid"
         case .notNew: "not_new"
         case .diskRefused: "disk_refused"
         case .bytesRefused: "bytes_refused"
+        case .signatureInvalid: "signature_invalid"
+        case .keyInvalid: "key_invalid"
+        case .serverUnavailable: "server_unavailable"
+        case .unknownResource: "unknown_resource"
+        case .resourceDoesNotFit: "resource_does_not_fit"
         }
+    }
+
+    /// Maps a non-OK C status code to its `NuxMachineError`.
+    package static func error(forStatus status: UInt32) -> NuxMachineError {
+        byStatus[status] ?? .unknownStatus(status)
     }
 
     /// Throws the error for `status`, unless it is `NUX_MACHINE_OK`. For
     /// test support, whose calls return the statuses this header names.
     package static func check(_ status: UInt32) throws {
         guard status != NuxMachineStatus.ok else { return }
-        throw byStatus[status] ?? .unknownStatus(status)
+        throw error(forStatus: status)
     }
 
     /// Each status by the header's number. `refused`, `declined` and
@@ -2684,10 +2936,14 @@ package enum NuxMachineError: Error, Equatable, Sendable {
         UInt32(NUX_MACHINE_IN_A_PAGE): .inAPage,
         UInt32(NUX_MACHINE_ROW_STEP_DOES_NOT_FIT): .rowStepDoesNotFit,
         UInt32(NUX_MACHINE_CLOCK_DOES_NOT_FIT): .clockDoesNotFit,
-        UInt32(NUX_MACHINE_TOO_MUCH_UNSAID): .tooMuchUnsaid,
         UInt32(NUX_MACHINE_NOT_NEW): .notNew,
         UInt32(NUX_MACHINE_DISK_REFUSED): .diskRefused,
         UInt32(NUX_MACHINE_BYTES_REFUSED): .bytesRefused,
+        UInt32(NUX_MACHINE_SIGNATURE_INVALID): .signatureInvalid,
+        UInt32(NUX_MACHINE_KEY_INVALID): .keyInvalid,
+        UInt32(NUX_MACHINE_SERVER_UNAVAILABLE): .serverUnavailable,
+        UInt32(NUX_MACHINE_UNKNOWN_RESOURCE): .unknownResource,
+        UInt32(NUX_MACHINE_RESOURCE_DOES_NOT_FIT): .resourceDoesNotFit,
     ]
 }
 
@@ -2707,7 +2963,6 @@ private enum NuxMachineStatus {
     static let rowNote = UInt32(NUX_MACHINE_ROW_NOTE)
     static let rowHandOver = UInt32(NUX_MACHINE_ROW_HAND_OVER)
     static let rowSave = UInt32(NUX_MACHINE_ROW_SAVE)
-    static let tooMuchUnsaid = UInt32(NUX_MACHINE_TOO_MUCH_UNSAID)
     static let valueBoolean = UInt32(NUX_MACHINE_VALUE_BOOLEAN)
     static let valueNumber = UInt32(NUX_MACHINE_VALUE_NUMBER)
     static let valueText = UInt32(NUX_MACHINE_VALUE_TEXT)
@@ -2725,8 +2980,7 @@ private enum NuxMachineStatus {
     static let assetScript = UInt32(NUX_MACHINE_ASSET_SCRIPT)
     static let assetShader = UInt32(NUX_MACHINE_ASSET_SHADER)
     static let assetModel3d = UInt32(NUX_MACHINE_ASSET_MODEL3D)
-    /// Matches `NUX_MACHINE_ASSET_AUDIO = 10` in `nux_machine.h`.
-    static let assetAudio: UInt32 = 10
+    static let assetAudio = UInt32(NUX_MACHINE_ASSET_AUDIO)
     static let outOfRange = UInt32(NUX_MACHINE_OUT_OF_RANGE)
     static let phaseIdle = UInt32(NUX_MACHINE_PHASE_IDLE)
     static let phaseEntering = UInt32(NUX_MACHINE_PHASE_ENTERING)

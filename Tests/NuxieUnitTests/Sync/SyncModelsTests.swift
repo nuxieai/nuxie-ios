@@ -44,6 +44,7 @@ final class SyncModelsTests: XCTestCase {
         let at = Date(timeIntervalSince1970: 1_735_689_600.25)
         let startSaid = Data([0x50, 0x52, 0x4d, 0x43, 1, 5, 0, 3, 0xaa])
         let wordSaid = Data([0x50, 0x52, 0x4d, 0x43, 1, 5, 0, 1, 0xbb])
+        let toldSaid = Data([0x50, 0x52, 0x4d, 0x43, 1, 5, 0, 2, 0xcc])
         let items: [SyncItem] = [
             SyncItem(n: 1, payload: .event(name: "purchase_tap", at: at, properties: ["plan": AnyCodable("pro")], edgeSent: true)),
             SyncItem(n: 2, payload: .set(set: ["tier": AnyCodable("gold")], setOnce: ["first": AnyCodable(true)])),
@@ -51,6 +52,7 @@ final class SyncModelsTests: XCTestCase {
             SyncItem(n: 4, payload: .reset(id: "$anon_99")),
             SyncItem(n: 5, payload: .nux(kind: .start, experience: "exp_1", plan: "plan_sha", said: startSaid)),
             SyncItem(n: 6, payload: .nux(kind: .word, experience: nil, plan: nil, said: wordSaid)),
+            SyncItem(n: 7, payload: .nux(kind: .told, experience: "exp_1", plan: "plan_sha", said: toldSaid)),
         ]
         let data = try encoder.encode(items)
         let decoded = try decoder.decode([SyncItem].self, from: data)
@@ -60,11 +62,13 @@ final class SyncModelsTests: XCTestCase {
         XCTAssertEqual(decoded[3].payload, .reset(id: "$anon_99"))
         XCTAssertEqual(decoded[4].payload, .nux(kind: .start, experience: "exp_1", plan: "plan_sha", said: startSaid))
         XCTAssertEqual(decoded[5].payload, .nux(kind: .word, experience: nil, plan: nil, said: wordSaid))
+        XCTAssertEqual(decoded[6].payload, .nux(kind: .told, experience: "exp_1", plan: "plan_sha", said: toldSaid))
     }
 
     func testSyncNuxSaidKindMatchesV5ConversationWireTags() {
         let cases: [(SyncPrimerSaidKind, UInt8)] = [
             (.word, 1),
+            (.told, 2),
             (.start, 3),
             (.opened, 4),
             (.saved, 5),
@@ -74,9 +78,14 @@ final class SyncModelsTests: XCTestCase {
         ]
         for (kind, tag) in cases {
             XCTAssertEqual(kind.wireTag, tag)
-            XCTAssertNotEqual(kind.wireTag, 2, "Tag 2 is reserved for Told")
         }
     }
+
+    private static let testOnlyDevKeyId = "TEST_ONLY_DEV_KEYPAIR"
+    private static let testOnlyDevPublicKeyBase64 = "IVL40Zt5HSRFMkLhXy6rbLfP+ntqXtMAl5YOBpiB2xI="
+    private static let testDevTrustRoots: [PrimerPinnedPublicKey] = [
+        PrimerPinnedPublicKey(keyId: testOnlyDevKeyId, publicKeyString: testOnlyDevPublicKeyBase64)!,
+    ]
 
     private func signManifest(_ manifest: SyncPublishedManifest, experience: String, version: String) throws -> SyncPublishedExperience {
         let bytes = try JSONEncoder().encode(manifest)
@@ -87,7 +96,7 @@ final class SyncModelsTests: XCTestCase {
             manifestSha256: PrimerBundleSignatureVerifier.sha256Hex(bytes),
             signatures: [
                 PrimerSignatureEntry(
-                    keyId: PrimerTrustRoots.testOnlyDevKeyId,
+                    keyId: Self.testOnlyDevKeyId,
                     signedAt: "2026-12-14T00:00:00Z",
                     signature: sig.base64EncodedString()
                 ),
@@ -167,7 +176,7 @@ final class SyncModelsTests: XCTestCase {
             PrimerPublication(
                 syncEntry: entry,
                 defaultEnvironment: "live",
-                trustedKeys: PrimerTrustRoots.keys(for: .development)
+                trustedKeys: Self.testDevTrustRoots
             )
         )
         XCTAssertTrue(pub.hasVerifiedEd25519Signature)
@@ -190,7 +199,7 @@ final class SyncModelsTests: XCTestCase {
             PrimerPublication(
                 syncEntry: badEntry,
                 defaultEnvironment: "test",
-                trustedKeys: PrimerTrustRoots.keys(for: .development)
+                trustedKeys: Self.testDevTrustRoots
             )
         )
 
@@ -202,7 +211,7 @@ final class SyncModelsTests: XCTestCase {
             PrimerPublication(
                 syncEntry: missingIdentity,
                 defaultEnvironment: "test",
-                trustedKeys: PrimerTrustRoots.keys(for: .development)
+                trustedKeys: Self.testDevTrustRoots
             )
         )
 
@@ -216,7 +225,7 @@ final class SyncModelsTests: XCTestCase {
             PrimerPublication(
                 syncEntry: mismatched,
                 defaultEnvironment: "test",
-                trustedKeys: PrimerTrustRoots.keys(for: .development)
+                trustedKeys: Self.testDevTrustRoots
             )
         )
     }
