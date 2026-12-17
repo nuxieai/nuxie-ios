@@ -272,5 +272,25 @@ final class PointerTimeTests: XCTestCase {
                                         bytes: NoFolderFiles(), onReport: { _ in })
         return NuxMachineScreenLoop(edge: edge)
     }
+
+    @MainActor
+    func testDisplayLinkPreferredFrameRateRangeTargetsScreenMax() {
+        if #available(iOS 15.0, *) {
+            let proMotion = NuxMachineScreenLoop.preferredFrameRateRange(maxFramesPerSecond: 120)
+            XCTAssertEqual(proMotion.minimum, 60)
+            XCTAssertEqual(proMotion.maximum, 120)
+            XCTAssertEqual(proMotion.preferred, 120)
+
+            let standard = NuxMachineScreenLoop.preferredFrameRateRange(maxFramesPerSecond: 60)
+            XCTAssertEqual(standard.minimum, 60)
+            XCTAssertEqual(standard.maximum, 60)
+            XCTAssertEqual(standard.preferred, 60)
+
+            let floored = NuxMachineScreenLoop.preferredFrameRateRange(maxFramesPerSecond: 30)
+            XCTAssertEqual(floored.minimum, 60)
+            XCTAssertEqual(floored.maximum, 60)
+            XCTAssertEqual(floored.preferred, 60)
+        }
+    }
 }
 #endif

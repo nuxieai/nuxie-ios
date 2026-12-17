@@ -1553,6 +1553,7 @@ package final class NuxMachineScreenLoop {
             for screen in oldValue where !screens.contains(where: { $0 === screen }) {
                 screen.dropScreenReaderRequests()
             }
+            updateDisplayLinkFrameRate()
             requestFrame()
         }
     }
@@ -1565,6 +1566,7 @@ package final class NuxMachineScreenLoop {
     package private(set) var stopped = false
     // Touched off the main actor only by `deinit`, after every other use.
     private nonisolated(unsafe) var displayLink: CADisplayLink?
+    private var appliedMaxFramesPerSecond: Int = 0
     private var frameInFlight = false
     private var frameRequested = true
     /// The display time of the last frame; none after a rest, so the frame
@@ -1603,8 +1605,10 @@ package final class NuxMachineScreenLoop {
     package func start() {
         guard displayLink == nil, !stopped else { return }
         let link = CADisplayLink(target: DisplayLinkTarget(self), selector: #selector(DisplayLinkTarget.tick(_:)))
-        link.add(to: .main, forMode: .common)
         displayLink = link
+        appliedMaxFramesPerSecond = 0
+        updateDisplayLinkFrameRate()
+        link.add(to: .main, forMode: .common)
         // Coming back to the foreground draws again: whether the scene is in
         // the foreground is read from UIKit at each frame.
         notificationTokens = [
@@ -1615,10 +1619,35 @@ package final class NuxMachineScreenLoop {
         requestFrame()
     }
 
+    /// The `CAFrameRateRange` requested on iOS 15+ so scrolling and animations
+    /// drive ProMotion displays at their top refresh rate (120 Hz) rather than
+    /// capping at 60 Hz, matching `UIScrollView`'s display-link cadence.
+    @available(iOS 15.0, *)
+    package static func preferredFrameRateRange(maxFramesPerSecond: Int) -> CAFrameRateRange {
+        let maxFPS = Float(max(60, maxFramesPerSecond))
+        return CAFrameRateRange(minimum: 60, maximum: maxFPS, preferred: maxFPS)
+    }
+
+    private func updateDisplayLinkFrameRate() {
+        guard let link = displayLink else { return }
+        let attachedMax = screens.lazy
+            .compactMap { $0.viewIfLoaded?.window?.windowScene?.screen.maximumFramesPerSecond }
+            .max()
+        let maxFPS = max(60, attachedMax ?? UIScreen.main.maximumFramesPerSecond)
+        guard maxFPS != appliedMaxFramesPerSecond else { return }
+        appliedMaxFramesPerSecond = maxFPS
+        if #available(iOS 15.0, *) {
+            link.preferredFrameRateRange = Self.preferredFrameRateRange(maxFramesPerSecond: maxFPS)
+        } else {
+            link.preferredFramesPerSecond = maxFPS
+        }
+    }
+
     /// Ask for a frame. Every ask the edge makes comes here.
     package func requestFrame() {
         guard !stopped else { return }
         frameRequested = true
+        updateDisplayLinkFrameRate()
         displayLink?.isPaused = false
     }
 
@@ -1631,6 +1660,7 @@ package final class NuxMachineScreenLoop {
         stopped = true
         displayLink?.invalidate()
         displayLink = nil
+        appliedMaxFramesPerSecond = 0
         notificationTokens.forEach(NotificationCenter.default.removeObserver)
         notificationTokens = []
         for screen in screens {
