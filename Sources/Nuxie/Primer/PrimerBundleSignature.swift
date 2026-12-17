@@ -24,9 +24,9 @@ package enum PrimerTrustRoots {
         "vI27ZxKfAvvqhjRgU5U51sMVlXcIOBURtZTFRFPsFTU="
     #endif
 
-    package static let productionKeyId = "nuxie-experience-2026-07"
+    package static let productionKeyId = "nuxie-experience-2026-12"
     package static let productionPublicKeyBase64 =
-        "tcoCFOAFJLj7A5LJ+T/jWfnvpgvmP7vhDoaHZitBpiY="
+        "swhST8Ev2+u8nrxWSQSGloRjneZD3FTOmj0JzHHCqe0="
 
     package static func keys(for environment: Environment) -> [PrimerPinnedPublicKey] {
         switch environment {
