@@ -25,5 +25,11 @@ final class PublicAPISendabilityCompileChecks: XCTestCase {
         assertSendable(AppAction.self)
         assertSendable(AppActionValue.self)
         assertSendable(ExperienceRef.self)
+        assertSendable(WebClaimFeatureAccess.self)
+        assertSendable(WebClaimContext.self)
+        assertSendable(WebClaimRedemptionResult.self)
+        assertSendable(WebBreakoutRequest.self)
+        assertSendable(WebBreakoutSession.self)
+        assertSendable(WebFunnelError.self)
     }
 }

@@ -128,10 +128,25 @@ public final class NuxieSDK: @unchecked Sendable {
                 }
             }
 
+            let coreInstanceId = UUID()
             let newCore = try NuxieCore(
+                instanceId: coreInstanceId,
                 configuration: snapshot,
                 featureInfo: features,
-                overrides: overrides
+                overrides: overrides,
+                onWebClaimRedeemed: { [weak self] result, expectedPersonGeneration in
+                    guard let sdk = self else { return }
+                    await MainActor.run {
+                        let isSameCoreAndPerson = sdk.lock.withLock {
+                            guard let active = sdk.core, active.instanceId == coreInstanceId else {
+                                return false
+                            }
+                            return active.identity.snapshot().personGeneration == expectedPersonGeneration
+                        }
+                        guard isSameCoreAndPerson else { return }
+                        sdk.delegate?.nuxie(sdk, didRedeemWebClaim: result)
+                    }
+                }
             )
 
             // Enqueue startup runner bootstrap on the FIFO lane before publishing `core`
@@ -206,6 +221,7 @@ public final class NuxieSDK: @unchecked Sendable {
                     }
                 }
                 if result.changed {
+                    await activeCore.webFunnel.handleIdentityChanged()
                     _ = try? await activeCore.syncCoordinator.identify(distinctId: trimmed)
                     await activeCore.features.handleIdentityChanged(
                         distinctId: trimmed,
@@ -257,6 +273,7 @@ public final class NuxieSDK: @unchecked Sendable {
             let snap = activeCore.identity.applyReset(newAnonymousId: freshAnon)
             let readyBox = LockedResetContinuation()
             let enqueued = activeCore.enqueueFacadeOperation {
+                await activeCore.webFunnel.handleIdentityChanged()
                 _ = try? await activeCore.syncCoordinator.resetInstall(newDistinctId: freshAnon)
 
                 if let runner = activeCore.nuxExperiences {
@@ -364,6 +381,95 @@ public final class NuxieSDK: @unchecked Sendable {
         return taker.navigate(to: address)
     }
 
+    // MARK: - Web Funnels & Breakout Checkout
+
+    /// Returns `true` when `url` carries a Web2App or Breakout return claim token (`/r/<token>`,
+    /// `/funnels/<platformId>/r/<token>`, `?nuxie_claim=<token>`, `?deep_link_sub1=<token>`, or
+    /// the optional `claimQueryParameter`).
+    public func canHandleWebClaimURL(_ url: URL, claimQueryParameter: String? = nil) -> Bool {
+        WebClaimURLParser.extractToken(from: url, claimQueryParameter: claimQueryParameter) != nil
+    }
+
+    /// Inspects an incoming Universal Link or MMP deep link and redeems any embedded Web2App or
+    /// Breakout return claim token.
+    ///
+    /// Returns `nil` when `url` does not carry a web claim token so callers can fall through to
+    /// other deep-link handlers or `navigate(to:)`.
+    @discardableResult
+    public func handleDeepLink(
+        _ url: URL,
+        claimQueryParameter: String? = nil
+    ) async throws -> WebClaimRedemptionResult? {
+        guard let token = WebClaimURLParser.extractToken(
+            from: url,
+            claimQueryParameter: claimQueryParameter
+        ) else {
+            return nil
+        }
+        return try await redeemWebClaim(token: token)
+    }
+
+    /// Redeems a raw Web2App or Breakout return claim token (for example, forwarded from an MMP
+    /// deferred deep-link callback), refreshes entitlements via `/v1/sync`, and notifies `delegate`.
+    @discardableResult
+    public func redeemWebClaim(token: String) async throws -> WebClaimRedemptionResult {
+        guard let activeCore = lock.withLock({ core }) else {
+            throw NuxieError.notConfigured
+        }
+        let initiatingGeneration = activeCore.identity.snapshot().personGeneration
+        await activeCore.runFacadeOperation {}
+        return try await activeCore.webFunnel.redeemClaim(
+            token: token,
+            expectedPersonGeneration: initiatingGeneration
+        )
+    }
+
+    /// Pre-stages an App2Web Breakout checkout session (`POST /v1/web/breakouts/prepare`) for the
+    /// active customer and synced install.
+    public func prepareWebBreakout(
+        _ request: WebBreakoutRequest
+    ) async throws -> WebBreakoutSession {
+        guard let activeCore = lock.withLock({ core }) else {
+            throw NuxieError.notConfigured
+        }
+        let initiatingGeneration = activeCore.identity.snapshot().personGeneration
+        await activeCore.runFacadeOperation {}
+        return try await activeCore.webFunnel.prepareBreakout(
+            request,
+            expectedPersonGeneration: initiatingGeneration
+        )
+    }
+
+    /// Opens a prepared App2Web Breakout session in the external browser and arms foreground
+    /// entitlement reconciliation upon return.
+    public func openWebBreakout(_ session: WebBreakoutSession) async throws {
+        guard let activeCore = lock.withLock({ core }) else {
+            throw NuxieError.notConfigured
+        }
+        let initiatingGeneration = activeCore.identity.snapshot().personGeneration
+        await activeCore.runFacadeOperation {}
+        try await activeCore.webFunnel.openBreakout(
+            session,
+            expectedPersonGeneration: initiatingGeneration
+        )
+    }
+
+    /// Prepares an App2Web Breakout session and opens it in the external browser.
+    @discardableResult
+    public func startWebBreakout(
+        _ request: WebBreakoutRequest
+    ) async throws -> WebBreakoutSession {
+        guard let activeCore = lock.withLock({ core }) else {
+            throw NuxieError.notConfigured
+        }
+        let initiatingGeneration = activeCore.identity.snapshot().personGeneration
+        await activeCore.runFacadeOperation {}
+        return try await activeCore.webFunnel.startBreakout(
+            request,
+            expectedPersonGeneration: initiatingGeneration
+        )
+    }
+
     // MARK: - Features & Metering
 
     /// Checks whether the user currently has access to `featureId`.
@@ -459,6 +565,11 @@ public final class NuxieSDK: @unchecked Sendable {
             throw NuxieError.notConfigured
         }
         _ = try await activeCore.syncCoordinator.sync()
+    }
+
+    internal func reconcilePendingBreakoutForTesting() async {
+        guard let activeCore = lock.withLock({ core }) else { return }
+        await activeCore.webFunnel.reconcilePendingBreakoutOnForeground()
     }
 
     // MARK: - Private

@@ -3,6 +3,8 @@ import Foundation
 /// Test injection seam for `NuxieCore`. Any `nil` field uses the production implementation.
 struct NuxieCoreOverrides {
     var api: (any NuxieSyncApiProtocol)?
+    var webFunnelApi: (any WebFunnelApiProtocol)?
+    var openExternalURL: (@Sendable (URL) async -> Bool)?
     var dateProvider: DateProviderProtocol?
     var sleepProvider: SleepProviderProtocol?
     var productService: ProductService?
@@ -28,6 +30,7 @@ enum NuxieBuild {
 ///
 /// Directly wires `SyncStore` (`sync.db`) → `SyncCoordinator` → `FeatureService` + `StoreKit/` + `Nux/`.
 final class NuxieCore: @unchecked Sendable {
+    let instanceId: UUID
     let configuration: NuxieSetupConfiguration
     let runtimeSettings: NuxSettings
 
@@ -35,11 +38,13 @@ final class NuxieCore: @unchecked Sendable {
     let sleepProvider: SleepProviderProtocol
     let contextBuilder: NuxieContextBuilder
     let api: any NuxieSyncApiProtocol
+    let webFunnelApi: any WebFunnelApiProtocol
     let syncStore: SyncStore
     let syncCoordinator: SyncCoordinator
     let identity: IdentityService
     let featureInfo: FeatureInfo
     let features: FeatureService
+    let webFunnel: WebFunnelService
     let productService: ProductService
     let transactionObserver: TransactionObserver
     let transactionService: TransactionService
@@ -59,10 +64,13 @@ final class NuxieCore: @unchecked Sendable {
     private var isShutDown: Bool = false
 
     init(
+        instanceId: UUID = UUID(),
         configuration: NuxieSetupConfiguration,
         featureInfo: FeatureInfo,
-        overrides: NuxieCoreOverrides = .init()
+        overrides: NuxieCoreOverrides = .init(),
+        onWebClaimRedeemed: @escaping @Sendable (WebClaimRedemptionResult, UInt64) async -> Void = { _, _ in }
     ) throws {
+        self.instanceId = instanceId
         self.configuration = configuration
         self.featureInfo = featureInfo
         self.runtimeSettings = NuxSettings(
@@ -112,6 +120,13 @@ final class NuxieCore: @unchecked Sendable {
             urlSession: internalConfig.urlSession
         )
         self.api = api
+
+        let webFunnelApi: any WebFunnelApiProtocol = overrides.webFunnelApi ?? WebFunnelApi(
+            apiKey: configuration.apiKey,
+            baseURL: configuration.webApiEndpoint,
+            urlSession: internalConfig.urlSession
+        )
+        self.webFunnelApi = webFunnelApi
 
         let syncCoordinator = SyncCoordinator(
             api: api,
@@ -184,6 +199,19 @@ final class NuxieCore: @unchecked Sendable {
         )
         self.features = features
         featureServiceBox.set(features)
+
+        let webFunnel = WebFunnelService(
+            coreInstanceId: instanceId,
+            api: webFunnelApi,
+            syncCoordinator: syncCoordinator,
+            features: features,
+            identity: identity,
+            dateProvider: dateProvider,
+            sleepProvider: sleepProvider,
+            openURL: overrides.openExternalURL,
+            onClaimRedeemed: onWebClaimRedeemed
+        )
+        self.webFunnel = webFunnel
 
         let testStore: (any NuxieTestStorePurchasing)?
         if let overrideStore = overrides.testStore {
@@ -262,6 +290,7 @@ final class NuxieCore: @unchecked Sendable {
                     lifecycleContinuation.yield {
                         await syncCoordinator.startForeground()
                         await transactionObserver.recoverAndFlush()
+                        await webFunnel.scheduleForegroundReconciliation()
                     }
                 }
             },
@@ -479,6 +508,7 @@ final class NuxieCore: @unchecked Sendable {
         await drainTask?.value
 
         await syncCoordinator.stopForeground()
+        await webFunnel.stop()
         await features.stop()
         await transactionObserver.stop()
         if let runner = nuxExperiences {
