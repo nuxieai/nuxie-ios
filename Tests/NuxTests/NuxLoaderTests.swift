@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import XCTest
 @testable import Nux
@@ -433,6 +434,9 @@ final class NuxLoaderTests: XCTestCase {
         let recovered = try await loader.load(.remote(url: baseURL, trust: trust, cache: .cacheFirstThenRefresh))
         let recoveredHero = try await recovered.bytes(for: "assets/hero.png")
         XCTAssertEqual(recoveredHero, imgAsset.bytes)
+        // Drain the automatic background refresh scheduled by `.cacheFirstThenRefresh`
+        // before deliberately corrupting the cached plan blob on disk below.
+        await loader.waitForBackgroundRefreshesForTesting()
 
         // 5. Corrupt the cached plan blob on disk under cacheOnly -> evicts and throws cacheCorrupt!
         let planBlobURL = cacheDir.appendingPathComponent("blobs/\(NuxTestFixtures.sha256Hex(planBytes))")
@@ -938,9 +942,11 @@ final class NuxLoaderTests: XCTestCase {
         corrupted[range.lowerBound] ^= 0xFF
         try corrupted.write(to: recArchFile)
 
-        let ephemeralLoaded = try await NuxLoader(sessionConfiguration: recConfig, cacheDirectory: recCacheDir).load(
+        let ephemeralLoader = NuxLoader(sessionConfiguration: recConfig, cacheDirectory: recCacheDir)
+        let ephemeralLoaded = try await ephemeralLoader.load(
             .remote(url: recURL, trust: .signed(publicKeys: [pub]), cache: .cacheFirstThenRefresh)
         )
+        await ephemeralLoader.waitForBackgroundRefreshesForTesting()
         let beforeRecoveryRequests = NuxMockURLProtocol.requests(for: recTestID).count
         let firstRead = try await ephemeralLoaded.bytes(for: "assets/pic.png")
         let secondRead = try await ephemeralLoaded.bytes(for: "assets/pic.png")
@@ -1041,6 +1047,576 @@ final class NuxLoaderTests: XCTestCase {
             XCTAssertEqual(urlError.code, .notConnectedToInternet)
         }
         #endif
+    }
+
+    func testCacheFirstThenRefreshSchedulesDeduplicatedBackgroundRefreshForArchiveAndDirectory() async throws {
+        let (priv, rawPub) = try NuxTestFixtures.makeKeyPair(seedByte: 0x31)
+        let pub = try NuxPublicKey(id: "bg-key", rawBytes: rawPub.rawBytes)
+        let policy = NuxTrustPolicy.signed(
+            publicKeys: [pub],
+            bundleId: "com.acme.bg",
+            minimumVersion: 1,
+            enforceExpiration: false
+        )
+        let planV1 = NuxTestFixtures.makePlanBytes(payload: "bg-plan-v1")
+        let planV2 = NuxTestFixtures.makePlanBytes(payload: "bg-plan-v2")
+
+        // 1. Archive cache-first-then-refresh: serves v1 immediately, deduplicates concurrent
+        // background refreshes into 1 network request, and promotes verified v2 for the next load.
+        let m1 = try NuxTestFixtures.makeManifestBytes(bundleId: "com.acme.bg", version: 1, planBytes: planV1)
+        let s1 = try NuxTestFixtures.signManifest(manifestBytes: m1, signers: [("bg-key", priv, "2026-12-17T00:00:00Z")])
+        let archV1 = try NuxTestFixtures.makeBundleArchive(manifestBytes: m1, signatureBytes: s1, planBytes: planV1, assets: [])
+        let m2 = try NuxTestFixtures.makeManifestBytes(bundleId: "com.acme.bg", version: 2, planBytes: planV2)
+        let s2 = try NuxTestFixtures.signManifest(manifestBytes: m2, signers: [("bg-key", priv, "2026-12-17T00:00:00Z")])
+        let archV2 = try NuxTestFixtures.makeBundleArchive(manifestBytes: m2, signatureBytes: s2, planBytes: planV2, assets: [])
+
+        let archState = BackgroundServerState(body: archV1, etag: "\"v1\"")
+        let archTestID = UUID().uuidString
+        let archConfig = NuxMockURLProtocol.makeSessionConfiguration(testID: archTestID) { req in
+            archState.recordRequest(ifNoneMatch: req.value(forHTTPHeaderField: "If-None-Match"))
+            if let delay = archState.delayNs {
+                Thread.sleep(forTimeInterval: Double(delay) / 1_000_000_000.0)
+            }
+            if archState.failNext {
+                return .status(503)
+            }
+            return .status(200, headers: ["ETag": archState.etag], body: archState.body)
+        }
+        defer { NuxMockURLProtocol.cleanup(testID: archTestID) }
+        let archLoader = NuxLoader(
+            sessionConfiguration: archConfig,
+            cacheDirectory: tempRoot.appendingPathComponent("cache-bg-arch", isDirectory: true)
+        )
+        let archBundle = NuxBundle.remote(
+            url: URL(string: "https://cdn.acme.com/bg/paywall.nux")!,
+            trust: policy,
+            cache: .cacheFirstThenRefresh
+        )
+
+        let initial = try await archLoader.load(archBundle)
+        XCTAssertEqual(initial.manifest.version, 1)
+        XCTAssertEqual(archState.requestCount, 1)
+
+        // Publish v2 on origin with a slight delay so two concurrent cache-first loads overlap.
+        archState.update(body: archV2, etag: "\"v2\"", delayNs: 80_000_000, failNext: false)
+        async let hit1 = archLoader.load(archBundle)
+        async let hit2 = archLoader.load(archBundle)
+        let (b1, b2) = try await (hit1, hit2)
+        XCTAssertEqual(b1.manifest.version, 1)
+        XCTAssertEqual(b2.manifest.version, 1)
+
+        await archLoader.waitForBackgroundRefreshesForTesting()
+        XCTAssertEqual(
+            archState.requestCount,
+            2,
+            "Concurrent .cacheFirstThenRefresh loads must deduplicate into one background refresh"
+        )
+        XCTAssertEqual(archState.lastIfNoneMatch, "\"v1\"")
+
+        // Subsequent cache-only load sees v2 immediately from the background refresh.
+        let promoted = try await archLoader.load(.remote(
+            url: URL(string: "https://cdn.acme.com/bg/paywall.nux")!,
+            trust: policy,
+            cache: .cacheOnly
+        ))
+        XCTAssertEqual(promoted.manifest.version, 2)
+        XCTAssertEqual(promoted.planBytes, planV2)
+
+        // Failing background refresh retains verified v2 cache cleanly.
+        archState.update(body: archV2, etag: "\"v2\"", delayNs: nil, failNext: true)
+        let stillV2 = try await archLoader.load(archBundle)
+        XCTAssertEqual(stillV2.manifest.version, 2)
+        await archLoader.waitForBackgroundRefreshesForTesting()
+        let retainedV2 = try await archLoader.load(.remote(
+            url: URL(string: "https://cdn.acme.com/bg/paywall.nux")!,
+            trust: policy,
+            cache: .cacheOnly
+        ))
+        XCTAssertEqual(retainedV2.manifest.version, 2)
+
+        // 2. Directory cache-first-then-refresh also schedules background refresh and promotes v2.
+        let dirM1 = try NuxTestFixtures.makeManifestBytes(bundleId: "com.acme.bg", version: 1, planBytes: planV1)
+        let dirS1 = try NuxTestFixtures.signManifest(manifestBytes: dirM1, signers: [("bg-key", priv, "2026-12-17T00:00:00Z")])
+        let dirM2 = try NuxTestFixtures.makeManifestBytes(bundleId: "com.acme.bg", version: 2, planBytes: planV2)
+        let dirS2 = try NuxTestFixtures.signManifest(manifestBytes: dirM2, signers: [("bg-key", priv, "2026-12-17T00:00:00Z")])
+
+        let dirState = BackgroundDirState(manifest: dirM1, sig: dirS1, plan: planV1, etag: "\"dir-v1\"")
+        let dirTestID = UUID().uuidString
+        let dirConfig = NuxMockURLProtocol.makeSessionConfiguration(testID: dirTestID) { req in
+            let p = req.url?.path ?? ""
+            if p.hasSuffix("/manifest.json") {
+                dirState.recordManifestRequest(ifNoneMatch: req.value(forHTTPHeaderField: "If-None-Match"))
+                return .status(200, headers: ["ETag": dirState.etag], body: dirState.manifest)
+            }
+            if p.hasSuffix("/signature.json") { return .status(200, body: dirState.sig) }
+            if p.hasSuffix("/plan.bin") { return .status(200, body: dirState.plan) }
+            return .status(404)
+        }
+        defer { NuxMockURLProtocol.cleanup(testID: dirTestID) }
+        let dirLoader = NuxLoader(
+            sessionConfiguration: dirConfig,
+            cacheDirectory: tempRoot.appendingPathComponent("cache-bg-dir", isDirectory: true)
+        )
+        let dirBundle = NuxBundle.remote(
+            url: URL(string: "https://cdn.acme.com/bg-dir/")!,
+            trust: policy,
+            cache: .cacheFirstThenRefresh
+        )
+        let dirFirst = try await dirLoader.load(dirBundle)
+        XCTAssertEqual(dirFirst.manifest.version, 1)
+
+        dirState.update(manifest: dirM2, sig: dirS2, plan: planV2, etag: "\"dir-v2\"")
+        let dirHit = try await dirLoader.load(dirBundle)
+        XCTAssertEqual(dirHit.manifest.version, 1)
+        await dirLoader.waitForBackgroundRefreshesForTesting()
+        XCTAssertEqual(dirState.manifestRequests, 2)
+        XCTAssertEqual(dirState.lastIfNoneMatch, "\"dir-v1\"")
+
+        let dirPromoted = try await dirLoader.load(.remote(
+            url: URL(string: "https://cdn.acme.com/bg-dir/")!,
+            trust: policy,
+            cache: .cacheOnly
+        ))
+        XCTAssertEqual(dirPromoted.manifest.version, 2)
+    }
+
+    func testBackgroundRefreshHardeningGuardsStaleOverwriteCrossLoaderDedupWatermarkRollbackAndCancellation() async throws {
+        let (priv, rawPub) = try NuxTestFixtures.makeKeyPair(seedByte: 0x37)
+        let pub = try NuxPublicKey(id: "guard-key", rawBytes: rawPub.rawBytes)
+        let planV1 = NuxTestFixtures.makePlanBytes(payload: "guard-plan-v1")
+        let planV2 = NuxTestFixtures.makePlanBytes(payload: "guard-plan-v2")
+        let planV3 = NuxTestFixtures.makePlanBytes(payload: "guard-plan-v3")
+
+        let m1 = try NuxTestFixtures.makeManifestBytes(bundleId: "com.acme.guard", version: 1, planBytes: planV1)
+        let s1 = try NuxTestFixtures.signManifest(manifestBytes: m1, signers: [("guard-key", priv, "2026-12-17T00:00:00Z")])
+        let archV1 = try NuxTestFixtures.makeBundleArchive(manifestBytes: m1, signatureBytes: s1, planBytes: planV1, assets: [])
+
+        let m2 = try NuxTestFixtures.makeManifestBytes(bundleId: "com.acme.guard", version: 2, planBytes: planV2)
+        let s2 = try NuxTestFixtures.signManifest(manifestBytes: m2, signers: [("guard-key", priv, "2026-12-17T00:00:00Z")])
+        let archV2 = try NuxTestFixtures.makeBundleArchive(manifestBytes: m2, signatureBytes: s2, planBytes: planV2, assets: [])
+
+        let m3 = try NuxTestFixtures.makeManifestBytes(bundleId: "com.acme.guard", version: 3, planBytes: planV3)
+        let s3 = try NuxTestFixtures.signManifest(manifestBytes: m3, signers: [("guard-key", priv, "2026-12-17T00:00:00Z")])
+        let archV3 = try NuxTestFixtures.makeBundleArchive(manifestBytes: m3, signatureBytes: s3, planBytes: planV3, assets: [])
+
+        let policy = NuxTrustPolicy.signed(
+            publicKeys: [pub],
+            bundleId: "com.acme.guard",
+            minimumVersion: 1,
+            enforceExpiration: false
+        )
+
+        // 1. Stale delayed background refresh (v2) must NOT overwrite a newer explicit refresh (v3).
+        let bgStarted = DispatchSemaphore(value: 0)
+        let releaseBg = DispatchSemaphore(value: 0)
+        let raceState = StaleRaceServerState(archV1: archV1, archV2: archV2, archV3: archV3)
+        let raceTestID = UUID().uuidString
+        let raceConfig = NuxMockURLProtocol.makeSessionConfiguration(testID: raceTestID) { req in
+            let reqNum = raceState.nextRequestNumber()
+            switch reqNum {
+            case 1:
+                return .status(200, headers: ["ETag": "\"r-v1\""], body: raceState.archV1)
+            case 2:
+                // Delayed background refresh serving v2 — asynchronously gated until v3 finishes.
+                bgStarted.signal()
+                let waitResult = releaseBg.wait(timeout: .now() + 5.0)
+                raceState.recordBgWaitResult(waitResult == .success)
+                return .status(200, headers: ["ETag": "\"r-v2\""], body: raceState.archV2)
+            default:
+                // Faster explicit refresh serving v3.
+                return .status(200, headers: ["ETag": "\"r-v3\""], body: raceState.archV3)
+            }
+        }
+        defer { NuxMockURLProtocol.cleanup(testID: raceTestID) }
+        let raceCache = tempRoot.appendingPathComponent("cache-stale-race", isDirectory: true)
+        let raceLoader = NuxLoader(sessionConfiguration: raceConfig, cacheDirectory: raceCache)
+        let explicitRefreshLoader = NuxLoader(sessionConfiguration: raceConfig, cacheDirectory: raceCache)
+        let raceURL = URL(string: "https://cdn.acme.com/race/paywall.nux")!
+        let raceBundle = NuxBundle.remote(url: raceURL, trust: policy, cache: .cacheFirstThenRefresh)
+
+        _ = try await raceLoader.load(raceBundle) // seeds v1
+        let hitV1 = try await raceLoader.load(raceBundle) // returns v1 and starts slow bg v2
+        XCTAssertEqual(hitV1.manifest.version, 1)
+        XCTAssertEqual(bgStarted.wait(timeout: .now() + 3.0), .success)
+
+        let explicitV3 = try await explicitRefreshLoader.refresh(raceBundle)
+        XCTAssertEqual(explicitV3.manifest.version, 3)
+        releaseBg.signal()
+        await raceLoader.waitForBackgroundRefreshesForTesting()
+        XCTAssertTrue(
+            raceState.bgReleasedCleanly,
+            "Background v2 response must actually arrive after explicit v3 publication (not time out)"
+        )
+
+        let afterRace = try await raceLoader.load(.remote(url: raceURL, trust: policy, cache: .cacheOnly))
+        XCTAssertEqual(afterRace.manifest.version, 3, "Delayed background v2 must not overwrite explicit v3")
+        XCTAssertEqual(afterRace.planBytes, planV3)
+
+        // 2. Two distinct NuxLoader instances sharing one cache directory deduplicate refreshes.
+        let sharedCache = tempRoot.appendingPathComponent("cache-cross-loader", isDirectory: true)
+        let crossState = BackgroundServerState(body: archV1, etag: "\"c-v1\"")
+        let crossTestID = UUID().uuidString
+        let crossConfig = NuxMockURLProtocol.makeSessionConfiguration(testID: crossTestID) { req in
+            crossState.recordRequest(ifNoneMatch: req.value(forHTTPHeaderField: "If-None-Match"))
+            if let delay = crossState.delayNs {
+                Thread.sleep(forTimeInterval: Double(delay) / 1_000_000_000.0)
+            }
+            return .status(200, headers: ["ETag": crossState.etag], body: crossState.body)
+        }
+        defer { NuxMockURLProtocol.cleanup(testID: crossTestID) }
+        let loaderA = NuxLoader(sessionConfiguration: crossConfig, cacheDirectory: sharedCache)
+        let loaderB = NuxLoader(sessionConfiguration: crossConfig, cacheDirectory: sharedCache)
+        let crossBundle = NuxBundle.remote(
+            url: URL(string: "https://cdn.acme.com/cross/paywall.nux")!,
+            trust: policy,
+            cache: .cacheFirstThenRefresh
+        )
+        _ = try await loaderA.load(crossBundle) // seeds v1 (req 1)
+        crossState.update(body: archV2, etag: "\"c-v2\"", delayNs: 100_000_000, failNext: false)
+        async let fromA = loaderA.load(crossBundle)
+        async let fromB = loaderB.load(crossBundle)
+        _ = try await (fromA, fromB)
+        await loaderA.waitForBackgroundRefreshesForTesting()
+        await loaderB.waitForBackgroundRefreshesForTesting()
+        XCTAssertEqual(
+            crossState.requestCount,
+            2,
+            "Distinct NuxLoader instances sharing one cache directory must deduplicate background refreshes"
+        )
+
+        // 3. Watermark persistence failure during v2 refresh restores verified v1 cache cleanly.
+        let wmDir = tempRoot.appendingPathComponent("watermark-ro", isDirectory: true)
+        try FileManager.default.createDirectory(at: wmDir, withIntermediateDirectories: true)
+        let wmFile = wmDir.appendingPathComponent("watermarks.json", isDirectory: false)
+        let wmPolicy = NuxTrustPolicy.signed(
+            publicKeys: [pub],
+            bundleId: "com.acme.guard",
+            minimumVersion: 1,
+            enforceExpiration: false,
+            antiRollback: NuxAntiRollbackConfiguration(storageURL: wmFile)
+        )
+        let wmState = BackgroundServerState(body: archV1, etag: "\"w-v1\"")
+        let wmTestID = UUID().uuidString
+        let wmConfig = NuxMockURLProtocol.makeSessionConfiguration(testID: wmTestID) { req in
+            wmState.recordRequest(ifNoneMatch: req.value(forHTTPHeaderField: "If-None-Match"))
+            return .status(200, headers: ["ETag": wmState.etag], body: wmState.body)
+        }
+        defer { NuxMockURLProtocol.cleanup(testID: wmTestID) }
+        let wmCache = tempRoot.appendingPathComponent("cache-wm-rollback", isDirectory: true)
+        let wmLoader = NuxLoader(sessionConfiguration: wmConfig, cacheDirectory: wmCache)
+        let wmURL = URL(string: "https://cdn.acme.com/wm/paywall.nux")!
+        let wmBundle = NuxBundle.remote(url: wmURL, trust: wmPolicy, cache: .cacheFirstThenRefresh)
+        _ = try await wmLoader.load(wmBundle) // seeds v1 and writes watermark=1
+
+        // Make the watermark directory read-only so committing watermark=2 fails.
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: wmDir.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wmDir.path) }
+        wmState.update(body: archV2, etag: "\"w-v2\"", delayNs: nil, failNext: false)
+        let cachedBeforeFail = try await wmLoader.load(wmBundle)
+        XCTAssertEqual(cachedBeforeFail.manifest.version, 1)
+        await wmLoader.waitForBackgroundRefreshesForTesting()
+
+        // Restore permissions and confirm v1 cache is STILL intact and loadable via .cacheOnly.
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wmDir.path)
+        let preservedV1 = try await wmLoader.load(.remote(url: wmURL, trust: wmPolicy, cache: .cacheOnly))
+        XCTAssertEqual(preservedV1.manifest.version, 1, "Failed watermark commit must roll back to verified v1 cache")
+        XCTAssertEqual(preservedV1.planBytes, planV1)
+
+        // 4. Already-cancelled task must NOT schedule a background refresh.
+        let cancelState = BackgroundServerState(body: archV1, etag: "\"k-v1\"")
+        let cancelTestID = UUID().uuidString
+        let cancelConfig = NuxMockURLProtocol.makeSessionConfiguration(testID: cancelTestID) { req in
+            cancelState.recordRequest(ifNoneMatch: req.value(forHTTPHeaderField: "If-None-Match"))
+            return .status(200, headers: ["ETag": cancelState.etag], body: cancelState.body)
+        }
+        defer { NuxMockURLProtocol.cleanup(testID: cancelTestID) }
+        let cancelLoader = NuxLoader(
+            sessionConfiguration: cancelConfig,
+            cacheDirectory: tempRoot.appendingPathComponent("cache-cancel", isDirectory: true)
+        )
+        let cancelBundle = NuxBundle.remote(
+            url: URL(string: "https://cdn.acme.com/cancel/paywall.nux")!,
+            trust: policy,
+            cache: .cacheFirstThenRefresh
+        )
+        _ = try await cancelLoader.load(cancelBundle) // seeds v1 (req 1)
+        cancelState.update(body: archV2, etag: "\"k-v2\"", delayNs: nil, failNext: false)
+
+        let cancelledTask = Task { () -> Void in
+            withUnsafeCurrentTask { $0?.cancel() }
+            _ = try? await cancelLoader.load(cancelBundle)
+        }
+        await cancelledTask.value
+        await cancelLoader.waitForBackgroundRefreshesForTesting()
+        XCTAssertEqual(
+            cancelState.requestCount,
+            1,
+            "Cancelled .cacheFirstThenRefresh load must not schedule background network fetches"
+        )
+
+        // 5. Signed vs unsigned trust cache isolation for both archives and directories:
+        //    (a) Unsigned directory loads update unsigned cache cleanly while leaving signed cache intact.
+        //    (b) Unsigned archive background refresh returning unsigned v2 never clobbers signed archive v1.
+        let mixedCache = tempRoot.appendingPathComponent("cache-mixed-trust", isDirectory: true)
+        let mixedDirTestID = UUID().uuidString
+        let mixedDirFlag = BackgroundServerState(body: m1, etag: "\"mix-v1\"")
+        let mixedDirConfig = NuxMockURLProtocol.makeSessionConfiguration(testID: mixedDirTestID) { req in
+            let p = req.url?.path ?? ""
+            let body = mixedDirFlag.body
+            let etag = mixedDirFlag.etag
+            if p.hasSuffix("/manifest.json") { return .status(200, headers: ["ETag": etag], body: body) }
+            if p.hasSuffix("/signature.json") { return .status(200, body: s1) }
+            if p.hasSuffix("/plan.bin") { return .status(200, body: body == m1 ? planV1 : planV2) }
+            return .status(404)
+        }
+        defer { NuxMockURLProtocol.cleanup(testID: mixedDirTestID) }
+        let mixedLoader = NuxLoader(sessionConfiguration: mixedDirConfig, cacheDirectory: mixedCache)
+        let mixedURL = URL(string: "https://cdn.acme.com/mixed/")!
+        _ = try await mixedLoader.load(.remote(url: mixedURL, trust: policy, cache: .networkFirstWithFallback))
+        // Switch server to unsigned v2 and perform an explicit unsigned refresh.
+        mixedDirFlag.update(body: m2, etag: "\"mix-v2\"", delayNs: nil, failNext: false)
+        let unsignedDirV2 = try await mixedLoader.load(.remote(url: mixedURL, trust: .unsignedRemoteUnsafe(), cache: .networkFirstWithFallback))
+        XCTAssertEqual(unsignedDirV2.manifest.version, 2)
+        // Unsigned caller sees v2 from unsigned cache, while signed caller still sees signed v1!
+        let unsignedCachedV2 = try await mixedLoader.load(.remote(url: mixedURL, trust: .unsignedRemoteUnsafe(), cache: .cacheOnly))
+        XCTAssertEqual(unsignedCachedV2.manifest.version, 2, "Explicit unsigned directory refresh must be visible to unsigned callers")
+        let stillSigned = try await mixedLoader.load(.remote(url: mixedURL, trust: policy, cache: .cacheOnly))
+        XCTAssertEqual(stillSigned.manifest.version, 1, "Unsigned refresh must not clobber signed cached directory")
+
+        let unsignedArchV2 = try NuxTestFixtures.makeBundleArchive(
+            manifestBytes: m2,
+            signatureBytes: nil,
+            planBytes: planV2
+        )
+        let mixedArchTestID = UUID().uuidString
+        let mixedArchState = BackgroundServerState(body: archV1, etag: "\"mix-arch-1\"")
+        let mixedArchConfig = NuxMockURLProtocol.makeSessionConfiguration(testID: mixedArchTestID) { _ in
+            return .status(200, headers: ["ETag": mixedArchState.etag], body: mixedArchState.body)
+        }
+        defer { NuxMockURLProtocol.cleanup(testID: mixedArchTestID) }
+        let mixedArchLoader = NuxLoader(sessionConfiguration: mixedArchConfig, cacheDirectory: mixedCache)
+        let mixedArchURL = URL(string: "https://cdn.acme.com/mixed-archive.nux")!
+        _ = try await mixedArchLoader.load(.remote(url: mixedArchURL, trust: policy, cache: .networkFirstWithFallback))
+        _ = try await mixedArchLoader.load(.remote(url: mixedArchURL, trust: .unsignedRemoteUnsafe(), cache: .networkFirstWithFallback))
+        mixedArchState.update(body: unsignedArchV2, etag: "\"mix-arch-2\"", delayNs: nil, failNext: false)
+        _ = try await mixedArchLoader.load(.remote(url: mixedArchURL, trust: .unsignedRemoteUnsafe(), cache: .cacheFirstThenRefresh))
+        await mixedArchLoader.waitForBackgroundRefreshesForTesting()
+        let stillSignedArch = try await mixedArchLoader.load(.remote(url: mixedArchURL, trust: policy, cache: .cacheOnly))
+        XCTAssertEqual(stillSignedArch.manifest.version, 1, "Unsigned archive background refresh must not clobber signed archive cache")
+        let unsignedCachedArch = try await mixedArchLoader.load(.remote(url: mixedArchURL, trust: .unsignedRemoteUnsafe(), cache: .cacheOnly))
+        XCTAssertEqual(unsignedCachedArch.manifest.version, 2)
+
+        // 6. Discarded stale background v3 refresh must NOT advance anti-rollback watermark past promoted v2.
+        let wmRaceStore = tempRoot.appendingPathComponent("wm-race.json", isDirectory: false)
+        let wmRacePolicy = NuxTrustPolicy.signed(
+            publicKeys: [pub],
+            bundleId: "com.acme.guard",
+            antiRollback: NuxAntiRollbackConfiguration(storageURL: wmRaceStore)
+        )
+        let wmRaceCache = tempRoot.appendingPathComponent("cache-wm-race", isDirectory: true)
+        let wmBgEntered = DispatchSemaphore(value: 0)
+        let wmAllowBg = DispatchSemaphore(value: 0)
+        let wmRaceState = StaleRaceServerState(archV1: archV1, archV2: archV2, archV3: archV3)
+        let wmRaceTestID = UUID().uuidString
+        let wmRaceConfig = NuxMockURLProtocol.makeSessionConfiguration(testID: wmRaceTestID) { _ in
+            let reqNum = wmRaceState.nextRequestNumber()
+            switch reqNum {
+            case 1:
+                return .status(200, headers: ["ETag": "\"wm-v1\""], body: wmRaceState.archV1)
+            case 2:
+                // Background refresh fetches v3, but pauses until explicit foreground v2 finishes.
+                wmBgEntered.signal()
+                wmRaceState.recordBgWaitResult(wmAllowBg.wait(timeout: .now() + 5.0) == .success)
+                return .status(200, headers: ["ETag": "\"wm-v3\""], body: wmRaceState.archV3)
+            default:
+                // Explicit foreground refresh returns v2 while background v3 is still waiting.
+                return .status(200, headers: ["ETag": "\"wm-v2\""], body: wmRaceState.archV2)
+            }
+        }
+        defer { NuxMockURLProtocol.cleanup(testID: wmRaceTestID) }
+        let wmRaceLoader = NuxLoader(sessionConfiguration: wmRaceConfig, cacheDirectory: wmRaceCache)
+        let wmRaceURL = URL(string: "https://cdn.acme.com/wm-race.nux")!
+        _ = try await wmRaceLoader.load(.remote(url: wmRaceURL, trust: wmRacePolicy, cache: .networkFirstWithFallback))
+        _ = try await wmRaceLoader.load(.remote(url: wmRaceURL, trust: wmRacePolicy, cache: .cacheFirstThenRefresh))
+        XCTAssertEqual(wmBgEntered.wait(timeout: .now() + 5.0), .success)
+        let explicitV2 = try await wmRaceLoader.load(.remote(url: wmRaceURL, trust: wmRacePolicy, cache: .networkFirstWithFallback))
+        XCTAssertEqual(explicitV2.manifest.version, 2)
+        wmAllowBg.signal()
+        await wmRaceLoader.waitForBackgroundRefreshesForTesting()
+        XCTAssertTrue(wmRaceState.bgReleasedCleanly)
+        let offlineAfterRace = try await wmRaceLoader.load(.remote(url: wmRaceURL, trust: wmRacePolicy, cache: .cacheOnly))
+        XCTAssertEqual(offlineAfterRace.manifest.version, 2, "Discarded background v3 must not advance anti-rollback watermark past v2")
+
+        // 7. Pointer-write failure (read-only bundle cache dir) must NOT advance anti-rollback watermark past v1.
+        let roWmStore = tempRoot.appendingPathComponent("wm-ro-pointer.json", isDirectory: false)
+        let roPolicy = NuxTrustPolicy.signed(
+            publicKeys: [pub],
+            bundleId: "com.acme.guard",
+            antiRollback: NuxAntiRollbackConfiguration(storageURL: roWmStore)
+        )
+        let roCache = tempRoot.appendingPathComponent("cache-ro-pointer", isDirectory: true)
+        let roState = BackgroundServerState(body: archV1, etag: "\"ro-v1\"")
+        let roTestID = UUID().uuidString
+        let roConfig = NuxMockURLProtocol.makeSessionConfiguration(testID: roTestID) { _ in
+            return .status(200, headers: ["ETag": roState.etag], body: roState.body)
+        }
+        defer { NuxMockURLProtocol.cleanup(testID: roTestID) }
+        let roLoader = NuxLoader(sessionConfiguration: roConfig, cacheDirectory: roCache)
+        let roURL = URL(string: "https://cdn.acme.com/ro-ptr.nux")!
+        _ = try await roLoader.load(.remote(url: roURL, trust: roPolicy, cache: .networkFirstWithFallback))
+        let roBundleDir = try XCTUnwrap(
+            FileManager.default.contentsOfDirectory(
+                at: roCache.appendingPathComponent("bundles", isDirectory: true),
+                includingPropertiesForKeys: nil
+            ).first
+        )
+        let roCurrentFile = roBundleDir.appendingPathComponent("current.json", isDirectory: false)
+        // Lock current.json (user-immutable flag) so staging succeeds but pointer publication fails.
+        XCTAssertEqual(chflags(roCurrentFile.path, UInt32(UF_IMMUTABLE)), 0)
+        defer { _ = chflags(roCurrentFile.path, 0) }
+        roState.update(body: archV2, etag: "\"ro-v2\"", delayNs: nil, failNext: false)
+        do {
+            _ = try await roLoader.load(.remote(url: roURL, trust: roPolicy, cache: .networkFirstWithFallback))
+            XCTFail("Expected pointer publication failure when current.json is immutable")
+        } catch {
+            // Expected IO failure when replacing immutable current.json.
+        }
+        XCTAssertEqual(chflags(roCurrentFile.path, 0), 0)
+        let roOfflineV1 = try await roLoader.load(.remote(url: roURL, trust: roPolicy, cache: .cacheOnly))
+        XCTAssertEqual(roOfflineV1.manifest.version, 1, "Failed pointer publication must keep v1 offline-usable without advancing watermark to v2")
+
+        // 8. Symlinked initially-empty cache root keeps concurrent refreshes registered under one canonical key.
+        let realSymCache = tempRoot.appendingPathComponent("real-sym-cache", isDirectory: true)
+        try FileManager.default.createDirectory(at: realSymCache, withIntermediateDirectories: true)
+        let symCacheLink = tempRoot.appendingPathComponent("link-sym-cache", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: symCacheLink, withDestinationURL: realSymCache)
+        let symTestID = UUID().uuidString
+        let symConfig = NuxMockURLProtocol.makeSessionConfiguration(testID: symTestID) { _ in
+            .status(200, headers: ["ETag": "\"sym-v1\""], body: archV1)
+        }
+        defer { NuxMockURLProtocol.cleanup(testID: symTestID) }
+        let symLoaderA = NuxLoader(sessionConfiguration: symConfig, cacheDirectory: symCacheLink)
+        let symLoaderB = NuxLoader(sessionConfiguration: symConfig, cacheDirectory: symCacheLink)
+        let symURL = URL(string: "https://cdn.acme.com/sym-concurrent.nux")!
+        async let symLoadA = symLoaderA.load(.remote(url: symURL, trust: policy, cache: .networkFirstWithFallback))
+        async let symLoadB = symLoaderB.load(.remote(url: symURL, trust: policy, cache: .networkFirstWithFallback))
+        let (symResA, symResB) = try await (symLoadA, symLoadB)
+        XCTAssertEqual(symResA.manifest.version, 1)
+        XCTAssertEqual(symResB.manifest.version, 1)
+        let symCached = try await symLoaderA.load(.remote(url: symURL, trust: policy, cache: .cacheOnly))
+        XCTAssertEqual(symCached.manifest.version, 1, "Concurrent refreshes through symlinked empty cache root must not prune active generation")
+    }
+}
+
+private final class StaleRaceServerState: @unchecked Sendable {
+    private let lock = NSLock()
+    let archV1: Data
+    let archV2: Data
+    let archV3: Data
+    private var requests = 0
+    private var _bgReleasedCleanly = false
+
+    init(archV1: Data, archV2: Data, archV3: Data) {
+        self.archV1 = archV1
+        self.archV2 = archV2
+        self.archV3 = archV3
+    }
+
+    var bgReleasedCleanly: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return _bgReleasedCleanly
+    }
+
+    func recordBgWaitResult(_ success: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        _bgReleasedCleanly = success
+    }
+
+    func nextRequestNumber() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        requests += 1
+        return requests
+    }
+}
+
+private final class BackgroundServerState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _body: Data
+    private var _etag: String
+    private var _delayNs: UInt64?
+    private var _failNext = false
+    private var _requestCount = 0
+    private var _lastIfNoneMatch: String?
+
+    init(body: Data, etag: String) {
+        _body = body
+        _etag = etag
+    }
+
+    var body: Data { lock.lock(); defer { lock.unlock() }; return _body }
+    var etag: String { lock.lock(); defer { lock.unlock() }; return _etag }
+    var delayNs: UInt64? { lock.lock(); defer { lock.unlock() }; return _delayNs }
+    var failNext: Bool { lock.lock(); defer { lock.unlock() }; return _failNext }
+    var requestCount: Int { lock.lock(); defer { lock.unlock() }; return _requestCount }
+    var lastIfNoneMatch: String? { lock.lock(); defer { lock.unlock() }; return _lastIfNoneMatch }
+
+    func recordRequest(ifNoneMatch: String?) {
+        lock.lock()
+        defer { lock.unlock() }
+        _requestCount += 1
+        _lastIfNoneMatch = ifNoneMatch
+    }
+
+    func update(body: Data, etag: String, delayNs: UInt64?, failNext: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        _body = body
+        _etag = etag
+        _delayNs = delayNs
+        _failNext = failNext
+    }
+}
+
+private final class BackgroundDirState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _manifest: Data
+    private var _sig: Data
+    private var _plan: Data
+    private var _etag: String
+    private var _manifestRequests = 0
+    private var _lastIfNoneMatch: String?
+
+    init(manifest: Data, sig: Data, plan: Data, etag: String) {
+        _manifest = manifest
+        _sig = sig
+        _plan = plan
+        _etag = etag
+    }
+
+    var manifest: Data { lock.lock(); defer { lock.unlock() }; return _manifest }
+    var sig: Data { lock.lock(); defer { lock.unlock() }; return _sig }
+    var plan: Data { lock.lock(); defer { lock.unlock() }; return _plan }
+    var etag: String { lock.lock(); defer { lock.unlock() }; return _etag }
+    var manifestRequests: Int { lock.lock(); defer { lock.unlock() }; return _manifestRequests }
+    var lastIfNoneMatch: String? { lock.lock(); defer { lock.unlock() }; return _lastIfNoneMatch }
+
+    func recordManifestRequest(ifNoneMatch: String?) {
+        lock.lock()
+        defer { lock.unlock() }
+        _manifestRequests += 1
+        _lastIfNoneMatch = ifNoneMatch
+    }
+
+    func update(manifest: Data, sig: Data, plan: Data, etag: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        _manifest = manifest
+        _sig = sig
+        _plan = plan
+        _etag = etag
     }
 }
 

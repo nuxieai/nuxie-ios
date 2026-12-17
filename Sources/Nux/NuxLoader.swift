@@ -36,12 +36,77 @@ private struct NuxCachedDirectorySnapshot: Sendable {
     let signatureBytes: Data?
 }
 
+private struct NuxStagedGeneration: Sendable {
+    let generation: String
+    let etag: String?
+    let cacheDirKey: String
+}
+
 /// Coordinates coherent, generation-versioned remote bundle cache publication,
 /// atomic snapshot reads, and invalidation across concurrent `NuxLoader` instances.
 private actor NuxRemoteCacheCoordinator {
     static let shared = NuxRemoteCacheCoordinator()
 
-    func readCurrent(in bundleCacheDir: URL) -> NuxCacheGenerationPointer? {
+    private var activeStagedByDir: [String: Set<String>] = [:]
+    private var lockedDirs: Set<String> = []
+    private var dirWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
+
+    /// Resolves symlinks on the nearest existing ancestor and re-appends any
+    /// not-yet-created path components so the key is identical before and after
+    /// `bundleCacheDir` is created on disk.
+    nonisolated static func canonicalDirKey(_ url: URL) -> String {
+        let standardized = url.standardizedFileURL
+        var suffix: [String] = []
+        var cursor = standardized
+        let fm = FileManager.default
+        while !fm.fileExists(atPath: cursor.path) {
+            let parent = cursor.deletingLastPathComponent()
+            if parent.path == cursor.path { break }
+            suffix.append(cursor.lastPathComponent)
+            cursor = parent
+        }
+        var resolved = cursor.resolvingSymlinksInPath().standardizedFileURL
+        for component in suffix.reversed() {
+            resolved.appendPathComponent(component, isDirectory: true)
+        }
+        return resolved.path
+    }
+
+    private func withDirectoryLock<T>(
+        for dirKey: String,
+        _ body: () async throws -> T
+    ) async rethrows -> T {
+        if lockedDirs.contains(dirKey) {
+            await withCheckedContinuation { continuation in
+                dirWaiters[dirKey, default: []].append(continuation)
+            }
+        } else {
+            lockedDirs.insert(dirKey)
+        }
+        defer {
+            if var waiters = dirWaiters[dirKey], !waiters.isEmpty {
+                let next = waiters.removeFirst()
+                if waiters.isEmpty {
+                    dirWaiters.removeValue(forKey: dirKey)
+                } else {
+                    dirWaiters[dirKey] = waiters
+                }
+                next.resume()
+            } else {
+                lockedDirs.remove(dirKey)
+            }
+        }
+        return try await body()
+    }
+
+    func readCurrent(in bundleCacheDir: URL) async -> NuxCacheGenerationPointer? {
+        let dirKey = Self.canonicalDirKey(bundleCacheDir)
+        return await withDirectoryLock(for: dirKey) {
+            readCurrentLocked(in: bundleCacheDir)
+        }
+    }
+
+    private func readCurrentLocked(in bundleCacheDir: URL) -> NuxCacheGenerationPointer? {
         let pointerURL = bundleCacheDir.appendingPathComponent("current.json", isDirectory: false)
         guard let data = try? Data(contentsOf: pointerURL),
               let pointer = try? JSONDecoder().decode(NuxCacheGenerationPointer.self, from: data),
@@ -54,121 +119,221 @@ private actor NuxRemoteCacheCoordinator {
     }
 
     /// Reads the active archive pointer and `bundle.nux` atomically inside the
-    /// coordinator so concurrent generation pruning cannot delete files mid-read.
+    /// coordinator so concurrent promotion/pruning cannot race readers.
     func readArchiveSnapshot(
         in bundleCacheDir: URL,
         expectedGeneration: String? = nil
-    ) throws -> NuxCachedArchiveSnapshot? {
-        guard let pointer = readCurrent(in: bundleCacheDir) else {
-            return nil
+    ) async throws -> NuxCachedArchiveSnapshot? {
+        let dirKey = Self.canonicalDirKey(bundleCacheDir)
+        return try await withDirectoryLock(for: dirKey) {
+            guard let pointer = readCurrentLocked(in: bundleCacheDir) else {
+                return nil
+            }
+            if let expectedGeneration, pointer.generation != expectedGeneration {
+                return nil
+            }
+            let archiveFile = bundleCacheDir
+                .appendingPathComponent(pointer.generation, isDirectory: true)
+                .appendingPathComponent("bundle.nux", isDirectory: false)
+            guard FileManager.default.fileExists(atPath: archiveFile.path) else {
+                invalidateLocked(in: bundleCacheDir, expectedGeneration: pointer.generation)
+                return nil
+            }
+            let bytes = try NuxLoader.readBoundedLocalFile(
+                at: archiveFile,
+                maxBytes: NuxArchiveLimits.defaultMaxArchiveFileBytes,
+                label: "cached bundle.nux"
+            )
+            return NuxCachedArchiveSnapshot(pointer: pointer, archiveBytes: bytes)
         }
-        if let expectedGeneration, pointer.generation != expectedGeneration {
-            return nil
-        }
-        let archiveFile = bundleCacheDir
-            .appendingPathComponent(pointer.generation, isDirectory: true)
-            .appendingPathComponent("bundle.nux", isDirectory: false)
-        guard FileManager.default.fileExists(atPath: archiveFile.path) else {
-            invalidate(in: bundleCacheDir, expectedGeneration: pointer.generation)
-            return nil
-        }
-        let bytes = try NuxLoader.readBoundedLocalFile(
-            at: archiveFile,
-            maxBytes: NuxArchiveLimits.defaultMaxArchiveFileBytes,
-            label: "cached bundle.nux"
-        )
-        return NuxCachedArchiveSnapshot(pointer: pointer, archiveBytes: bytes)
     }
 
     /// Reads the active directory pointer, `manifest.json`, and optional `signature.json`
-    /// atomically inside the coordinator so concurrent pruning cannot race readers.
+    /// atomically inside the coordinator so concurrent promotion/pruning cannot race readers.
     func readDirectorySnapshot(
         in bundleCacheDir: URL,
         requiresSignature: Bool,
         expectedGeneration: String? = nil
-    ) throws -> NuxCachedDirectorySnapshot? {
-        guard let pointer = readCurrent(in: bundleCacheDir) else {
-            return nil
-        }
-        if let expectedGeneration, pointer.generation != expectedGeneration {
-            return nil
-        }
-        let genDir = bundleCacheDir.appendingPathComponent(pointer.generation, isDirectory: true)
-        let manifestFile = genDir.appendingPathComponent("manifest.json", isDirectory: false)
-        let sigFile = genDir.appendingPathComponent("signature.json", isDirectory: false)
-        guard FileManager.default.fileExists(atPath: manifestFile.path) else {
-            invalidate(in: bundleCacheDir, expectedGeneration: pointer.generation)
-            return nil
-        }
-        let manifestBytes = try NuxLoader.readBoundedLocalFile(
-            at: manifestFile,
-            maxBytes: NuxBundleManifest.maxManifestBytes,
-            label: "cached manifest.json"
-        )
-        let sigBytes: Data?
-        if requiresSignature {
-            guard FileManager.default.fileExists(atPath: sigFile.path) else {
-                throw NuxError.missingSignature
+    ) async throws -> NuxCachedDirectorySnapshot? {
+        let dirKey = Self.canonicalDirKey(bundleCacheDir)
+        return try await withDirectoryLock(for: dirKey) {
+            guard let pointer = readCurrentLocked(in: bundleCacheDir) else {
+                return nil
             }
-            sigBytes = try NuxLoader.readBoundedLocalFile(
-                at: sigFile,
-                maxBytes: NuxSignatureVerifier.maxSignatureBytes,
-                label: "cached signature.json"
+            if let expectedGeneration, pointer.generation != expectedGeneration {
+                return nil
+            }
+            let genDir = bundleCacheDir.appendingPathComponent(pointer.generation, isDirectory: true)
+            let manifestFile = genDir.appendingPathComponent("manifest.json", isDirectory: false)
+            let sigFile = genDir.appendingPathComponent("signature.json", isDirectory: false)
+            guard FileManager.default.fileExists(atPath: manifestFile.path) else {
+                invalidateLocked(in: bundleCacheDir, expectedGeneration: pointer.generation)
+                return nil
+            }
+            let manifestBytes = try NuxLoader.readBoundedLocalFile(
+                at: manifestFile,
+                maxBytes: NuxBundleManifest.maxManifestBytes,
+                label: "cached manifest.json"
             )
-        } else {
-            sigBytes = nil
+            let sigBytes: Data?
+            if requiresSignature {
+                guard FileManager.default.fileExists(atPath: sigFile.path) else {
+                    throw NuxError.missingSignature
+                }
+                sigBytes = try NuxLoader.readBoundedLocalFile(
+                    at: sigFile,
+                    maxBytes: NuxSignatureVerifier.maxSignatureBytes,
+                    label: "cached signature.json"
+                )
+            } else {
+                sigBytes = nil
+            }
+            return NuxCachedDirectorySnapshot(
+                pointer: pointer,
+                manifestBytes: manifestBytes,
+                signatureBytes: sigBytes
+            )
         }
-        return NuxCachedDirectorySnapshot(
-            pointer: pointer,
-            manifestBytes: manifestBytes,
-            signatureBytes: sigBytes
-        )
     }
 
-    func publishArchive(
+    func stageArchive(
         _ data: Data,
         etag: String?,
-        in bundleCacheDir: URL
-    ) throws -> String {
-        let generation = "gen-\(UUID().uuidString)"
-        let genDir = bundleCacheDir.appendingPathComponent(generation, isDirectory: true)
-        try NuxLoader.writeAtomic(
-            data,
-            to: genDir.appendingPathComponent("bundle.nux", isDirectory: false),
-            creatingDirectory: genDir
-        )
-        try writePointer(NuxCacheGenerationPointer(generation: generation, etag: etag), in: bundleCacheDir)
-        pruneOldGenerations(in: bundleCacheDir, keeping: generation)
-        return generation
+        in bundleCacheDir: URL,
+        expectedCurrentGeneration: String? = nil
+    ) async throws -> NuxStagedGeneration? {
+        try FileManager.default.createDirectory(at: bundleCacheDir, withIntermediateDirectories: true)
+        let dirKey = Self.canonicalDirKey(bundleCacheDir)
+        return try await withDirectoryLock(for: dirKey) {
+            if let expectedCurrentGeneration, readCurrentLocked(in: bundleCacheDir)?.generation != expectedCurrentGeneration {
+                return nil
+            }
+            let generation = "gen-\(UUID().uuidString)"
+            let genDir = bundleCacheDir.appendingPathComponent(generation, isDirectory: true)
+            try NuxLoader.writeAtomic(
+                data,
+                to: genDir.appendingPathComponent("bundle.nux", isDirectory: false),
+                creatingDirectory: genDir
+            )
+            activeStagedByDir[dirKey, default: []].insert(generation)
+            return NuxStagedGeneration(
+                generation: generation,
+                etag: etag,
+                cacheDirKey: dirKey
+            )
+        }
     }
 
-    func publishDirectory(
+    func stageDirectory(
         manifestBytes: Data,
         signatureBytes: Data?,
         etag: String?,
-        in bundleCacheDir: URL
-    ) throws -> String {
-        let generation = "gen-\(UUID().uuidString)"
-        let genDir = bundleCacheDir.appendingPathComponent(generation, isDirectory: true)
-        try NuxLoader.writeAtomic(
-            manifestBytes,
-            to: genDir.appendingPathComponent("manifest.json", isDirectory: false),
-            creatingDirectory: genDir
-        )
-        if let signatureBytes {
+        in bundleCacheDir: URL,
+        expectedCurrentGeneration: String? = nil
+    ) async throws -> NuxStagedGeneration? {
+        try FileManager.default.createDirectory(at: bundleCacheDir, withIntermediateDirectories: true)
+        let dirKey = Self.canonicalDirKey(bundleCacheDir)
+        return try await withDirectoryLock(for: dirKey) {
+            if let expectedCurrentGeneration, readCurrentLocked(in: bundleCacheDir)?.generation != expectedCurrentGeneration {
+                return nil
+            }
+            let generation = "gen-\(UUID().uuidString)"
+            let genDir = bundleCacheDir.appendingPathComponent(generation, isDirectory: true)
             try NuxLoader.writeAtomic(
-                signatureBytes,
-                to: genDir.appendingPathComponent("signature.json", isDirectory: false),
+                manifestBytes,
+                to: genDir.appendingPathComponent("manifest.json", isDirectory: false),
                 creatingDirectory: genDir
             )
+            if let signatureBytes {
+                try NuxLoader.writeAtomic(
+                    signatureBytes,
+                    to: genDir.appendingPathComponent("signature.json", isDirectory: false),
+                    creatingDirectory: genDir
+                )
+            }
+            activeStagedByDir[dirKey, default: []].insert(generation)
+            return NuxStagedGeneration(
+                generation: generation,
+                etag: etag,
+                cacheDirKey: dirKey
+            )
         }
-        try writePointer(NuxCacheGenerationPointer(generation: generation, etag: etag), in: bundleCacheDir)
-        pruneOldGenerations(in: bundleCacheDir, keeping: generation)
-        return generation
     }
 
-    func invalidate(in bundleCacheDir: URL, expectedGeneration: String?) {
-        let current = readCurrent(in: bundleCacheDir)
+    /// Serializes generation check, `current.json` publication, and optional anti-rollback
+    /// watermark commit under the per-directory lock:
+    /// - A stale refresh whose `expectedCurrentGeneration` no longer matches is discarded
+    ///   BEFORE advancing any anti-rollback watermark.
+    /// - Writing `current.json` runs BEFORE committing the watermark so a pointer-write
+    ///   failure (e.g. read-only / immutable pointer) leaves both the previous cached
+    ///   generation and watermark intact and offline-usable.
+    /// - If `commitWatermark` subsequently fails, `current.json` is rolled back to the
+    ///   previous pointer before the directory lock is released.
+    func promoteStagedGeneration(
+        _ staged: NuxStagedGeneration,
+        in bundleCacheDir: URL,
+        expectedCurrentGeneration: String? = nil,
+        commitWatermark: (@Sendable () async throws -> Void)? = nil
+    ) async throws -> Bool {
+        return try await withDirectoryLock(for: staged.cacheDirKey) {
+            defer { releaseStagedMarker(staged) }
+            let genDir = bundleCacheDir.appendingPathComponent(staged.generation, isDirectory: true)
+            let previousPointer = readCurrentLocked(in: bundleCacheDir)
+            if let expectedCurrentGeneration, previousPointer?.generation != expectedCurrentGeneration {
+                try? FileManager.default.removeItem(at: genDir)
+                return false
+            }
+            do {
+                try writePointer(
+                    NuxCacheGenerationPointer(generation: staged.generation, etag: staged.etag),
+                    in: bundleCacheDir
+                )
+            } catch {
+                // `current.json` was not updated; leave previous cache + watermark untouched.
+                try? FileManager.default.removeItem(at: genDir)
+                throw error
+            }
+            if let commitWatermark {
+                do {
+                    try await commitWatermark()
+                } catch {
+                    if let previousPointer {
+                        try? writePointer(previousPointer, in: bundleCacheDir)
+                    } else {
+                        try? FileManager.default.removeItem(
+                            at: bundleCacheDir.appendingPathComponent("current.json", isDirectory: false)
+                        )
+                    }
+                    try? FileManager.default.removeItem(at: genDir)
+                    throw error
+                }
+            }
+            var protected = activeStagedByDir[staged.cacheDirKey] ?? []
+            protected.insert(staged.generation)
+            pruneOldGenerations(in: bundleCacheDir, keeping: protected)
+            return true
+        }
+    }
+
+    private func releaseStagedMarker(_ staged: NuxStagedGeneration) {
+        guard var active = activeStagedByDir[staged.cacheDirKey] else { return }
+        active.remove(staged.generation)
+        if active.isEmpty {
+            activeStagedByDir.removeValue(forKey: staged.cacheDirKey)
+        } else {
+            activeStagedByDir[staged.cacheDirKey] = active
+        }
+    }
+
+    func invalidate(in bundleCacheDir: URL, expectedGeneration: String?) async {
+        let dirKey = Self.canonicalDirKey(bundleCacheDir)
+        await withDirectoryLock(for: dirKey) {
+            invalidateLocked(in: bundleCacheDir, expectedGeneration: expectedGeneration)
+        }
+    }
+
+    private func invalidateLocked(in bundleCacheDir: URL, expectedGeneration: String?) {
+        let current = readCurrentLocked(in: bundleCacheDir)
         if let expectedGeneration, let current, current.generation != expectedGeneration {
             try? FileManager.default.removeItem(
                 at: bundleCacheDir.appendingPathComponent(expectedGeneration, isDirectory: true)
@@ -197,7 +362,7 @@ private actor NuxRemoteCacheCoordinator {
         )
     }
 
-    private func pruneOldGenerations(in bundleCacheDir: URL, keeping activeGeneration: String) {
+    private func pruneOldGenerations(in bundleCacheDir: URL, keeping protectedGenerations: Set<String>) {
         guard let items = try? FileManager.default.contentsOfDirectory(
             at: bundleCacheDir,
             includingPropertiesForKeys: nil
@@ -206,8 +371,60 @@ private actor NuxRemoteCacheCoordinator {
         }
         for item in items {
             let name = item.lastPathComponent
-            if name.hasPrefix("gen-"), name != activeGeneration {
+            if name.hasPrefix("gen-"), !protectedGenerations.contains(name) {
                 try? FileManager.default.removeItem(at: item)
+            }
+        }
+    }
+}
+
+/// Deduplicates automatic background cache refreshes per remote bundle cache directory
+/// across all `NuxLoader` instances sharing a cache root so concurrent callers trigger
+/// at most one in-flight network revalidation without delaying cached returns.
+private actor NuxBackgroundRefreshCoordinator {
+    static let shared = NuxBackgroundRefreshCoordinator()
+
+    private struct Entry {
+        let token: UUID
+        let cacheRootPath: String
+        let task: Task<Void, Never>
+    }
+
+    private var entries: [String: Entry] = [:]
+
+    func schedule(
+        key: String,
+        cacheRootPath: String,
+        operation: @escaping @Sendable () async -> Void
+    ) {
+        guard !Task.isCancelled else { return }
+        if entries[key] != nil {
+            return
+        }
+        let token = UUID()
+        let task = Task {
+            await operation()
+            await NuxBackgroundRefreshCoordinator.shared.finish(key: key, token: token)
+        }
+        entries[key] = Entry(token: token, cacheRootPath: cacheRootPath, task: task)
+    }
+
+    private func finish(key: String, token: UUID) {
+        if entries[key]?.token == token {
+            entries.removeValue(forKey: key)
+        }
+    }
+
+    func waitForAll(cacheRootPath: String) async {
+        while true {
+            let matching = entries.values
+                .filter { $0.cacheRootPath == cacheRootPath }
+                .map(\.task)
+            if matching.isEmpty {
+                return
+            }
+            for task in matching {
+                await task.value
             }
         }
     }
@@ -282,6 +499,14 @@ public final class NuxLoader: Sendable {
         try validateTrustPolicy(trust)
         emitDevelopmentWarningIfNeeded(trust)
         return try await loadRemote(url: url, trust: trust, cache: .networkFirstWithFallback, allowFallbackOnNetworkError: false)
+    }
+
+    /// Awaits all in-flight automatic background refreshes started by `.cacheFirstThenRefresh` loads
+    /// sharing this loader's cache directory.
+    package func waitForBackgroundRefreshesForTesting() async {
+        await NuxBackgroundRefreshCoordinator.shared.waitForAll(
+            cacheRootPath: NuxRemoteCacheCoordinator.canonicalDirKey(cacheRootURL)
+        )
     }
 
     // MARK: - Trust Policy Validation
@@ -619,9 +844,12 @@ public final class NuxLoader: Sendable {
             )
         }
         let scope = try NuxRemoteScope(url: url, trust: trust)
+        // Isolate signed vs unsigned remote caches per URL so unsigned/development loads
+        // never clobber signed generations (and remain visible to unsigned callers).
+        let trustPrefix = trust.requiresSignature ? "signed" : "unsigned"
         let bundleCacheDir = cacheRootURL
             .appendingPathComponent("bundles", isDirectory: true)
-            .appendingPathComponent(scope.cacheKey, isDirectory: true)
+            .appendingPathComponent("\(trustPrefix)-\(scope.cacheKey)", isDirectory: true)
         let blobsDir = cacheRootURL.appendingPathComponent("blobs", isDirectory: true)
 
         if scope.isArchiveURL {
@@ -672,25 +900,24 @@ public final class NuxLoader: Sendable {
                 trust: trust,
                 commitWatermark: false
             )
-            let publishedGen = try await NuxRemoteCacheCoordinator.shared.publishArchive(
+            guard let staged = try await NuxRemoteCacheCoordinator.shared.stageArchive(
                 fresh.data,
                 etag: fresh.etag,
                 in: bundleCacheDir
-            )
-            do {
+            ) else {
+                throw NuxError.ioError("failed staging recovered archive generation")
+            }
+            _ = try await NuxRemoteCacheCoordinator.shared.promoteStagedGeneration(
+                staged,
+                in: bundleCacheDir
+            ) {
                 try await self.commitAntiRollbackIfNeeded(
                     trust: trust,
                     manifest: verified.manifest,
                     manifestSha256: verified.manifestSha256
                 )
-            } catch {
-                await NuxRemoteCacheCoordinator.shared.invalidate(
-                    in: bundleCacheDir,
-                    expectedGeneration: publishedGen
-                )
-                throw error
             }
-            generationBox.set(publishedGen)
+            generationBox.set(staged.generation)
             let freshReader = try NuxArchiveReader(data: fresh.data)
             return (reader: freshReader, manifestSha256: verified.manifestSha256)
         }
@@ -706,7 +933,7 @@ public final class NuxLoader: Sendable {
         func loadCachedArchive(
             evictOnCorrupt: Bool,
             allowOnlineAssetRecovery: Bool
-        ) async throws -> NuxLoadedBundle? {
+        ) async throws -> (loaded: NuxLoadedBundle, pointer: NuxCacheGenerationPointer)? {
             guard let snapshot = try await NuxRemoteCacheCoordinator.shared.readArchiveSnapshot(
                 in: bundleCacheDir
             ) else {
@@ -714,7 +941,7 @@ public final class NuxLoader: Sendable {
             }
             let generationBox = NuxGenerationBox(snapshot.pointer.generation)
             do {
-                return try await loadVerifiedArchiveBytes(
+                let loaded = try await loadVerifiedArchiveBytes(
                     snapshot.archiveBytes,
                     trust: trust,
                     archiveRecovery: makeArchiveRecoveryClosure(
@@ -725,6 +952,7 @@ public final class NuxLoader: Sendable {
                         allowOnlineRefetch: allowOnlineAssetRecovery
                     )
                 )
+                return (loaded, snapshot.pointer)
             } catch let error as NuxError {
                 if evictOnCorrupt && Self.isEvictableCacheError(error) {
                     await NuxRemoteCacheCoordinator.shared.invalidate(
@@ -745,7 +973,7 @@ public final class NuxLoader: Sendable {
                 ) else {
                     throw NuxError.cacheMiss("no cached archive for \(scope.originalURL.absoluteString)")
                 }
-                return cached
+                return cached.loaded
             } catch let error as NuxError where Self.isEvictableCacheError(error) {
                 throw NuxError.cacheCorrupt("cached archive failed verification and was evicted: \(error.localizedDescription)")
             }
@@ -756,7 +984,34 @@ public final class NuxLoader: Sendable {
                     evictOnCorrupt: true,
                     allowOnlineAssetRecovery: true
                 ) {
-                    return cached
+                    if !Task.isCancelled {
+                        let canonicalBundlePath = NuxRemoteCacheCoordinator.canonicalDirKey(bundleCacheDir)
+                        let canonicalCacheRoot = NuxRemoteCacheCoordinator.canonicalDirKey(cacheRootURL)
+                        let refreshKey = "archive:\(canonicalBundlePath)"
+                        let startingPointer = cached.pointer
+                        await NuxBackgroundRefreshCoordinator.shared.schedule(
+                            key: refreshKey,
+                            cacheRootPath: canonicalCacheRoot
+                        ) {
+                            let current = await NuxRemoteCacheCoordinator.shared.readCurrent(in: bundleCacheDir)
+                            guard current?.generation == startingPointer.generation else {
+                                return
+                            }
+                            do {
+                                try await self.refreshRemoteArchiveInBackground(
+                                    scope: scope,
+                                    trust: trust,
+                                    bundleCacheDir: bundleCacheDir,
+                                    startingPointer: startingPointer
+                                )
+                            } catch {
+                                nuxLoaderLogger.debug(
+                                    "Background archive refresh retained verified cache for key \(bundleCacheDir.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .private)"
+                                )
+                            }
+                        }
+                    }
+                    return cached.loaded
                 }
             } catch let error as NuxError where Self.isStaleOrInvalidCachedBundleError(error) {
                 // Corrupt, expired, or policy-stale cached archive; fetch compliant copy from origin.
@@ -785,10 +1040,53 @@ public final class NuxLoader: Sendable {
                     evictOnCorrupt: true,
                     allowOnlineAssetRecovery: true
                 ) {
-                    return cached
+                    return cached.loaded
                 }
                 throw error
             }
+        }
+    }
+
+    private func refreshRemoteArchiveInBackground(
+        scope: NuxRemoteScope,
+        trust: NuxTrustPolicy,
+        bundleCacheDir: URL,
+        startingPointer: NuxCacheGenerationPointer
+    ) async throws {
+        let response = try await httpClient.fetch(
+            url: scope.originalURL,
+            scope: scope,
+            maxBytes: NuxArchiveLimits.defaultMaxArchiveFileBytes,
+            ifNoneMatch: startingPointer.etag
+        )
+        // Short-circuit unchanged 304 responses without re-reading the archive from disk
+        // or allocating a second NuxArchiveReader.
+        if response.statusCode == 304 {
+            return
+        }
+        let loaded = try await loadVerifiedArchiveBytes(
+            response.data,
+            trust: trust,
+            commitWatermark: false
+        )
+        guard let staged = try await NuxRemoteCacheCoordinator.shared.stageArchive(
+            response.data,
+            etag: response.etag,
+            in: bundleCacheDir,
+            expectedCurrentGeneration: startingPointer.generation
+        ) else {
+            return
+        }
+        _ = try await NuxRemoteCacheCoordinator.shared.promoteStagedGeneration(
+            staged,
+            in: bundleCacheDir,
+            expectedCurrentGeneration: startingPointer.generation
+        ) {
+            try await self.commitAntiRollbackIfNeeded(
+                trust: trust,
+                manifest: loaded.manifest,
+                manifestSha256: loaded.manifestSha256
+            )
         }
     }
 
@@ -844,8 +1142,9 @@ public final class NuxLoader: Sendable {
             }
         }
         let generationBox = NuxGenerationBox(nil)
-        // Verify archive BEFORE publishing into cache, and publish BEFORE advancing
-        // the anti-rollback watermark so a cache write error never locks out offline loads.
+        // Verify archive BEFORE staging into cache, and stage payload BEFORE advancing
+        // the anti-rollback watermark so a disk-write error never locks out offline loads,
+        // while keeping `current.json` untouched until watermark commit succeeds.
         let loaded = try await loadVerifiedArchiveBytes(
             response.data,
             trust: trust,
@@ -858,25 +1157,24 @@ public final class NuxLoader: Sendable {
                 allowOnlineRefetch: true
             )
         )
-        let publishedGeneration = try await NuxRemoteCacheCoordinator.shared.publishArchive(
+        guard let staged = try await NuxRemoteCacheCoordinator.shared.stageArchive(
             response.data,
             etag: response.etag,
             in: bundleCacheDir
-        )
-        do {
-            try await commitAntiRollbackIfNeeded(
+        ) else {
+            return loaded
+        }
+        _ = try await NuxRemoteCacheCoordinator.shared.promoteStagedGeneration(
+            staged,
+            in: bundleCacheDir
+        ) {
+            try await self.commitAntiRollbackIfNeeded(
                 trust: trust,
                 manifest: loaded.manifest,
                 manifestSha256: loaded.manifestSha256
             )
-        } catch {
-            await NuxRemoteCacheCoordinator.shared.invalidate(
-                in: bundleCacheDir,
-                expectedGeneration: publishedGeneration
-            )
-            throw error
         }
-        generationBox.set(publishedGeneration)
+        generationBox.set(staged.generation)
         return loaded
     }
 
@@ -888,7 +1186,7 @@ public final class NuxLoader: Sendable {
         blobsDir: URL,
         allowFallbackOnNetworkError: Bool
     ) async throws -> NuxLoadedBundle {
-        func loadCachedDirectory(allowRemoteAssetFetch: Bool) async throws -> NuxLoadedBundle? {
+        func loadCachedDirectory(allowRemoteAssetFetch: Bool) async throws -> (loaded: NuxLoadedBundle, pointer: NuxCacheGenerationPointer)? {
             let snapshot: NuxCachedDirectorySnapshot
             do {
                 guard let read = try await NuxRemoteCacheCoordinator.shared.readDirectorySnapshot(
@@ -944,7 +1242,7 @@ public final class NuxLoader: Sendable {
                     trustPolicy: trust,
                     backing: backing
                 )
-                return NuxLoadedBundle(
+                let loaded = NuxLoadedBundle(
                     manifest: verified.manifest,
                     manifestSha256: verified.manifestSha256,
                     planBytes: planBytes,
@@ -952,6 +1250,7 @@ public final class NuxLoader: Sendable {
                     trustPolicy: trust,
                     byteSource: byteSource
                 )
+                return (loaded, snapshot.pointer)
             } catch let error as NuxError {
                 if Self.isEvictableCacheError(error) {
                     await NuxRemoteCacheCoordinator.shared.invalidate(
@@ -969,7 +1268,7 @@ public final class NuxLoader: Sendable {
                 guard let cached = try await loadCachedDirectory(allowRemoteAssetFetch: false) else {
                     throw NuxError.cacheMiss("no cached bundle for \(scope.originalURL.absoluteString)")
                 }
-                return cached
+                return cached.loaded
             } catch let error as NuxError where Self.isEvictableCacheError(error) {
                 throw NuxError.cacheCorrupt("cached bundle failed verification and was evicted: \(error.localizedDescription)")
             }
@@ -977,7 +1276,35 @@ public final class NuxLoader: Sendable {
         case .cacheFirstThenRefresh:
             do {
                 if let cached = try await loadCachedDirectory(allowRemoteAssetFetch: true) {
-                    return cached
+                    if !Task.isCancelled {
+                        let canonicalBundlePath = NuxRemoteCacheCoordinator.canonicalDirKey(bundleCacheDir)
+                        let canonicalCacheRoot = NuxRemoteCacheCoordinator.canonicalDirKey(cacheRootURL)
+                        let refreshKey = "dir:\(canonicalBundlePath)"
+                        let startingPointer = cached.pointer
+                        await NuxBackgroundRefreshCoordinator.shared.schedule(
+                            key: refreshKey,
+                            cacheRootPath: canonicalCacheRoot
+                        ) {
+                            let current = await NuxRemoteCacheCoordinator.shared.readCurrent(in: bundleCacheDir)
+                            guard current?.generation == startingPointer.generation else {
+                                return
+                            }
+                            do {
+                                try await self.refreshRemoteDirectoryInBackground(
+                                    scope: scope,
+                                    trust: trust,
+                                    bundleCacheDir: bundleCacheDir,
+                                    blobsDir: blobsDir,
+                                    startingPointer: startingPointer
+                                )
+                            } catch {
+                                nuxLoaderLogger.debug(
+                                    "Background directory refresh retained verified cache for key \(bundleCacheDir.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .private)"
+                                )
+                            }
+                        }
+                    }
+                    return cached.loaded
                 }
             } catch let error as NuxError where Self.isStaleOrInvalidCachedBundleError(error) || Self.isCacheMissError(error) {
                 // Corrupt, expired, stale, or incomplete cached bundle; fetch fresh copy.
@@ -1006,10 +1333,102 @@ public final class NuxLoader: Sendable {
                 }
                 // Keep httpClient enabled on fallback so lazy assets can download once connectivity returns.
                 if let cached = try await loadCachedDirectory(allowRemoteAssetFetch: true) {
-                    return cached
+                    return cached.loaded
                 }
                 throw error
             }
+        }
+    }
+
+    private func refreshRemoteDirectoryInBackground(
+        scope: NuxRemoteScope,
+        trust: NuxTrustPolicy,
+        bundleCacheDir: URL,
+        blobsDir: URL,
+        startingPointer: NuxCacheGenerationPointer
+    ) async throws {
+        let manifestURL = try scope.resolveRelativeFile("manifest.json")
+        let manifestResponse = try await httpClient.fetch(
+            url: manifestURL,
+            scope: scope,
+            maxBytes: NuxBundleManifest.maxManifestBytes,
+            ifNoneMatch: startingPointer.etag
+        )
+        if manifestResponse.statusCode == 304 {
+            return
+        }
+        let manifestBytes = manifestResponse.data
+        let sigBytes: Data?
+        if trust.requiresSignature {
+            let sigURL = try scope.resolveRelativeFile("signature.json")
+            do {
+                let sigResponse = try await httpClient.fetch(
+                    url: sigURL,
+                    scope: scope,
+                    maxBytes: NuxSignatureVerifier.maxSignatureBytes,
+                    ifNoneMatch: nil
+                )
+                sigBytes = sigResponse.data
+            } catch NuxError.httpStatus(404, _) {
+                throw NuxError.missingSignature
+            }
+        } else {
+            sigBytes = nil
+        }
+        let verified = try await verifyManifestAndPolicy(
+            manifestBytes: manifestBytes,
+            signatureBytes: sigBytes,
+            trust: trust
+        )
+        let planBlobURL = Self.blobURL(in: blobsDir, sha256: verified.manifest.program.sha256)
+        let planBytes: Data
+        if let cachedPlan = Self.tryReadVerifiedBlob(
+            at: planBlobURL,
+            expectedSize: verified.manifest.program.sizeBytes,
+            expectedSha256: verified.manifest.program.sha256
+        ) {
+            planBytes = cachedPlan
+        } else {
+            let planURL = try scope.resolveRelativeFile(verified.manifest.program.key)
+            let planResponse: NuxHTTPResponse
+            do {
+                planResponse = try await httpClient.fetch(
+                    url: planURL,
+                    scope: scope,
+                    maxBytes: Int(verified.manifest.program.sizeBytes),
+                    ifNoneMatch: nil
+                )
+            } catch NuxError.limitExceeded {
+                throw NuxError.integrityMismatch(
+                    path: verified.manifest.program.key,
+                    reason: "remote plan.bin exceeds declared sizeBytes (\(verified.manifest.program.sizeBytes))"
+                )
+            }
+            planBytes = planResponse.data
+            try verifyPlanBytes(planBytes, expected: verified.manifest.program)
+            try Self.writeAtomic(planBytes, to: planBlobURL, creatingDirectory: blobsDir)
+        }
+        try NuxBundleManifest.validatePlanBinaryHeader(planBytes)
+
+        guard let staged = try await NuxRemoteCacheCoordinator.shared.stageDirectory(
+            manifestBytes: manifestBytes,
+            signatureBytes: sigBytes,
+            etag: manifestResponse.etag,
+            in: bundleCacheDir,
+            expectedCurrentGeneration: startingPointer.generation
+        ) else {
+            return
+        }
+        _ = try await NuxRemoteCacheCoordinator.shared.promoteStagedGeneration(
+            staged,
+            in: bundleCacheDir,
+            expectedCurrentGeneration: startingPointer.generation
+        ) {
+            try await self.commitAntiRollbackIfNeeded(
+                trust: trust,
+                manifest: verified.manifest,
+                manifestSha256: verified.manifestSha256
+            )
         }
     }
 
@@ -1126,31 +1545,31 @@ public final class NuxLoader: Sendable {
         }
         try NuxBundleManifest.validatePlanBinaryHeader(planBytes)
 
-        // Publish the generation BEFORE committing anti-rollback so a cache write error
-        // cannot advance the watermark past the last cached bundle.
-        var publishedGen: String?
-        if manifestResponse.statusCode != 304 {
-            publishedGen = try await NuxRemoteCacheCoordinator.shared.publishDirectory(
-                manifestBytes: manifestBytes,
-                signatureBytes: sigBytes,
-                etag: responseETag,
+        // Stage generation BEFORE promoting `current.json` and committing anti-rollback
+        // inside the per-directory lock so pointer-write failures never advance the watermark.
+        if manifestResponse.statusCode != 304,
+           let staged = try await NuxRemoteCacheCoordinator.shared.stageDirectory(
+               manifestBytes: manifestBytes,
+               signatureBytes: sigBytes,
+               etag: responseETag,
+               in: bundleCacheDir
+           ) {
+            _ = try await NuxRemoteCacheCoordinator.shared.promoteStagedGeneration(
+                staged,
                 in: bundleCacheDir
-            )
-        }
-        do {
+            ) {
+                try await self.commitAntiRollbackIfNeeded(
+                    trust: trust,
+                    manifest: verified.manifest,
+                    manifestSha256: verified.manifestSha256
+                )
+            }
+        } else {
             try await commitAntiRollbackIfNeeded(
                 trust: trust,
                 manifest: verified.manifest,
                 manifestSha256: verified.manifestSha256
             )
-        } catch {
-            if let publishedGen {
-                await NuxRemoteCacheCoordinator.shared.invalidate(
-                    in: bundleCacheDir,
-                    expectedGeneration: publishedGen
-                )
-            }
-            throw error
         }
 
         let backing = RemoteDirectoryBacking(

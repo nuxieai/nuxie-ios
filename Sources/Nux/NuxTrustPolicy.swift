@@ -85,8 +85,9 @@ public enum NuxTrustPolicy: Equatable, Sendable {
 
 /// Caching strategy for remote standalone Nux bundles (`.remote(...)`).
 public enum NuxCachePolicy: Equatable, Sendable {
-    /// Return a valid re-verified cached bundle immediately when present;
-    /// callers may also trigger background refresh via `NuxLoader.refresh(_:)`.
+    /// Return a valid re-verified cached bundle immediately when present and
+    /// schedule a deduplicated background refresh from origin (using `If-None-Match`
+    /// when available); callers may also await an explicit refresh via `NuxLoader.refresh(_:)`.
     case cacheFirstThenRefresh
     /// Fetch from network first (using `If-None-Match` when cached), falling
     /// back to a valid re-verified cached bundle if the network is unavailable.

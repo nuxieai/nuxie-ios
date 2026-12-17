@@ -455,48 +455,51 @@ final class NuxMockURLProtocol: URLProtocol, @unchecked Sendable {
             return
         }
 
-        switch handler(request) {
-        case .error(let error):
-            client?.urlProtocol(self, didFailWithError: error)
+        let capturedRequest = request
+        DispatchQueue.global(qos: .userInitiated).async {
+            switch handler(capturedRequest) {
+            case .error(let error):
+                self.client?.urlProtocol(self, didFailWithError: error)
 
-        case .redirect(let status, let location):
-            guard let targetURL = URL(string: location, relativeTo: url)?.absoluteURL,
-                  let response = HTTPURLResponse(
-                      url: url,
-                      statusCode: status,
-                      httpVersion: "HTTP/1.1",
-                      headerFields: ["Location": location]
-                  ) else {
-                client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
-                return
-            }
-            var nextRequest = URLRequest(url: targetURL)
-            nextRequest.httpMethod = "GET"
-            nextRequest.setValue(testID, forHTTPHeaderField: "X-Nux-Test-ID")
-            client?.urlProtocol(self, wasRedirectedTo: nextRequest, redirectResponse: response)
-
-        case .status(let code, let headers, let body):
-            guard let response = HTTPURLResponse(
-                url: url,
-                statusCode: code,
-                httpVersion: "HTTP/1.1",
-                headerFields: headers
-            ) else {
-                client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
-                return
-            }
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            if !body.isEmpty {
-                // Deliver in small chunks to exercise streaming byte-cap enforcement.
-                let step = max(1, min(body.count, 4096))
-                var offset = 0
-                while offset < body.count {
-                    let end = min(offset + step, body.count)
-                    client?.urlProtocol(self, didLoad: body.subdata(in: offset..<end))
-                    offset = end
+            case .redirect(let status, let location):
+                guard let targetURL = URL(string: location, relativeTo: url)?.absoluteURL,
+                      let response = HTTPURLResponse(
+                          url: url,
+                          statusCode: status,
+                          httpVersion: "HTTP/1.1",
+                          headerFields: ["Location": location]
+                      ) else {
+                    self.client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+                    return
                 }
+                var nextRequest = URLRequest(url: targetURL)
+                nextRequest.httpMethod = "GET"
+                nextRequest.setValue(testID, forHTTPHeaderField: "X-Nux-Test-ID")
+                self.client?.urlProtocol(self, wasRedirectedTo: nextRequest, redirectResponse: response)
+
+            case .status(let code, let headers, let body):
+                guard let response = HTTPURLResponse(
+                    url: url,
+                    statusCode: code,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: headers
+                ) else {
+                    self.client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+                    return
+                }
+                self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                if !body.isEmpty {
+                    // Deliver in small chunks to exercise streaming byte-cap enforcement.
+                    let step = max(1, min(body.count, 4096))
+                    var offset = 0
+                    while offset < body.count {
+                        let end = min(offset + step, body.count)
+                        self.client?.urlProtocol(self, didLoad: body.subdata(in: offset..<end))
+                        offset = end
+                    }
+                }
+                self.client?.urlProtocolDidFinishLoading(self)
             }
-            client?.urlProtocolDidFinishLoading(self)
         }
     }
 

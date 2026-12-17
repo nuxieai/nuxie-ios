@@ -708,6 +708,86 @@ final class NuxRuntimeIntegrationTests: XCTestCase {
         try await waitUntil("SwiftUI NuxView mounts and dispatches custom externs") {
             swiftUISaveCalled.value >= 1 && swiftUITierCalls.snapshot().contains("sw1")
         }
+
+        // Part D: NuxPresentationHandle.teardown() stops an active modal presentation,
+        // retires the checkpoint writer without deleting persisted checkpoints, ignores
+        // subsequent resource updates / dismiss calls, and emits no spurious terminal outcome.
+        let teardownCheckpoint = tempRoot.appendingPathComponent("modal-teardown.bin", isDirectory: false)
+        let teardownOutcomes = ThreadSafeList<NuxOutcome>()
+        let modalSaveCalled = ThreadSafeCounter()
+        let modalTierCalls = ThreadSafeList<String>()
+        let modalHost = UIViewController()
+        let modalWindow = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        modalWindow.rootViewController = modalHost
+        modalWindow.makeKeyAndVisible()
+        defer {
+            modalWindow.isHidden = true
+            modalWindow.rootViewController = nil
+        }
+
+        let modalHandle = NuxPresenter.present(
+            loaded,
+            from: modalHost,
+            configuration: NuxConfiguration(
+                resources: ["current_account": .record(["id": .string("td1"), "name": .string("Teardown")])],
+                persistenceURL: teardownCheckpoint,
+                app: NuxDefaultAppAdapter(openLink: { _ in true }, notificationStatus: { .granted }),
+                store: IntegrationMockStore(products: [
+                    "com.acme.pro": NuxStoreProduct(id: "com.acme.pro", title: "Pro", price: "$9.99"),
+                ]),
+                sendHandlers: [
+                    NuxExternKey(library: "acme/account", name: "sync_badge"): { _ in .ok() },
+                    NuxExternKey(name: "save_onboarding"): { _ in
+                        modalSaveCalled.increment()
+                        return .ok()
+                    },
+                ],
+                sourceHandlers: [
+                    NuxExternKey(library: "acme/account", name: "lookup_tier"): { args in
+                        if case .string(let id)? = args["id"] { modalTierCalls.append(id) }
+                        return .ok(.string("starter"))
+                    },
+                ],
+                onOutcome: { teardownOutcomes.append($0) }
+            )
+        )
+        // Wait until the live modal presenter has presented on UIKit, executed externs, and persisted state.
+        try await waitUntil("modal presentation presents, runs externs, and persists checkpoint before teardown") {
+            modalHost.presentedViewController != nil
+                && modalSaveCalled.value >= 1
+                && modalTierCalls.snapshot().contains("td1")
+                && FileManager.default.fileExists(atPath: teardownCheckpoint.path)
+        }
+        let persistedBytesBeforeTeardown = try Data(contentsOf: teardownCheckpoint)
+        XCTAssertFalse(persistedBytesBeforeTeardown.isEmpty)
+        XCTAssertNotNil(modalHost.presentedViewController)
+
+        modalHandle.teardown()
+        // Repeated teardown, post-teardown resource updates, and post-teardown dismiss are safe
+        // no-ops that leave the live machine stopped and the persisted checkpoint intact.
+        modalHandle.teardown()
+        modalHandle.updateResources([
+            "current_account": .record(["id": .string("after_teardown"), "name": .string("Ignored")]),
+        ])
+        await modalHandle.dismiss()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertFalse(
+            modalTierCalls.snapshot().contains("after_teardown"),
+            "NuxPresentationHandle.teardown() must stop the active machine against later resource updates"
+        )
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: teardownCheckpoint.path),
+            "NuxPresentationHandle.teardown() must leave persisted checkpoint intact"
+        )
+        XCTAssertEqual(
+            try Data(contentsOf: teardownCheckpoint),
+            persistedBytesBeforeTeardown,
+            "Persisted checkpoint bytes must remain usable after teardown"
+        )
+        XCTAssertTrue(
+            teardownOutcomes.snapshot().isEmpty,
+            "NuxPresentationHandle.teardown() must not emit a terminal dismissal outcome"
+        )
     }
 }
 
