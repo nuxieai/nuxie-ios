@@ -10,6 +10,7 @@ final class PublicAPISendabilityCompileChecks: XCTestCase {
         assertSendable(Environment.self)
         assertSendable(LogLevel.self)
         assertSendable(NuxieConfiguration.PurchaseHandlingMode.self)
+        assertSendable(NuxieConfiguration.WebCheckoutRouting.self)
         assertSendable(NuxieError.self)
         assertSendable(PurchaseResult.self)
         assertSendable(RestoreResult.self)

@@ -13,12 +13,22 @@ final class PrimerStoreTests: XCTestCase {
         var products: [String: PrimerStoreProduct] = [:]
         var productError: Error?
         var purchaseStatus: PrimerPurchaseStatus = .completed
+        var breakoutPurchaseStatus: PrimerPurchaseStatus = .completed
+        nonisolated let prefersWebBreakout: Bool
         private(set) var asked: [String] = []
 
-        init(products: [PrimerStoreProduct] = [], productError: Error? = nil, purchaseStatus: PrimerPurchaseStatus = .completed) {
+        init(
+            products: [PrimerStoreProduct] = [],
+            productError: Error? = nil,
+            purchaseStatus: PrimerPurchaseStatus = .completed,
+            breakoutPurchaseStatus: PrimerPurchaseStatus = .completed,
+            prefersWebBreakout: Bool = false
+        ) {
             self.products = Dictionary(uniqueKeysWithValues: products.map { ($0.id, $0) })
             self.productError = productError
             self.purchaseStatus = purchaseStatus
+            self.breakoutPurchaseStatus = breakoutPurchaseStatus
+            self.prefersWebBreakout = prefersWebBreakout
         }
 
         func product(id: String) async throws -> PrimerStoreProduct? {
@@ -30,6 +40,11 @@ final class PrimerStoreTests: XCTestCase {
         func purchase(id: String, for person: UInt64, from publication: PrimerPublication) async -> PrimerPurchaseStatus {
             asked.append("purchase \(id) for \(person) from \(publication.experienceVersionId)")
             return purchaseStatus
+        }
+
+        func purchaseViaWebBreakout(webProductId: String, for person: UInt64, from publication: PrimerPublication) async -> PrimerPurchaseStatus {
+            asked.append("breakout \(webProductId) for \(person) from \(publication.experienceVersionId)")
+            return breakoutPurchaseStatus
         }
 
         func restore(for person: UInt64) async -> PrimerPurchaseStatus {
@@ -624,6 +639,91 @@ final class PrimerStoreTests: XCTestCase {
             try await edge.close()
             service.answer(id: "com.example.pro.yearly", with: nil)
         }
+    }
+
+    func testCancelledPurchaseStatusUsesSingleLCanceledWireValue() {
+        XCTAssertEqual(NuxMachinePurchaseStatus.cancelled.rawValue, "canceled")
+        XCTAssertEqual(NuxMachineReply.purchase(.cancelled), .answer([.enumeration("canceled")]))
+    }
+
+    func testPurchaseRoutesToWebBreakoutByExplicitCheckoutAndPrefersWebBreakout() async throws {
+        let productShape = NuxMachineValue.shape([
+            NuxMachineField(name: "id", value: .text("com.example.pro.yearly")),
+        ])
+
+        // 1. Default policy (prefersWebBreakout == false): explicit checkout="web_breakout" uses mapped web ID.
+        let experienceControlled = FakeStore(
+            products: [Self.yearly],
+            purchaseStatus: .completed,
+            breakoutPurchaseStatus: .cancelled,
+            prefersWebBreakout: false
+        )
+        let storeA = PrimerStore(service: experienceControlled, person: Self.her, publication: Self.version)
+        _ = try await storeA.perform(Self.call("product", [
+            NuxMachineField(name: "ios", value: .text("com.example.pro.yearly")),
+            NuxMachineField(name: "web", value: .text("price_web_yearly")),
+        ])).value
+
+        let nativeDefaultReply = try await storeA.perform(Self.call("purchase", [
+            NuxMachineField(name: "product", value: productShape),
+        ])).value
+        XCTAssertEqual(nativeDefaultReply, .purchase(.completed))
+
+        let explicitBreakoutReply = try await storeA.perform(Self.call("purchase", [
+            NuxMachineField(name: "product", value: productShape),
+            NuxMachineField(name: "checkout", value: .enumeration("web_breakout")),
+        ])).value
+        XCTAssertEqual(explicitBreakoutReply, .answer([.enumeration("canceled")]))
+
+        let askedA = await experienceControlled.asked
+        XCTAssertEqual(askedA, [
+            "product com.example.pro.yearly",
+            "purchase com.example.pro.yearly for \(Self.her) from ver_paywall_3",
+            "breakout price_web_yearly for \(Self.her) from ver_paywall_3",
+        ])
+
+        // 2. prefersWebBreakout == true: omitted checkout routes mapped product to Breakout,
+        // while explicit checkout="native" still forces StoreKit.
+        let preferBreakout = FakeStore(
+            products: [Self.yearly],
+            purchaseStatus: .completed,
+            breakoutPurchaseStatus: .completed,
+            prefersWebBreakout: true
+        )
+        let storeB = PrimerStore(service: preferBreakout, person: Self.her, publication: Self.version)
+        _ = try await storeB.perform(Self.call("product", [
+            NuxMachineField(name: "ios", value: .text("com.example.pro.yearly")),
+            NuxMachineField(name: "web", value: .text("price_web_yearly")),
+        ])).value
+
+        let autoBreakoutReply = try await storeB.perform(Self.call("purchase", [
+            NuxMachineField(name: "product", value: productShape),
+        ])).value
+        XCTAssertEqual(autoBreakoutReply, .purchase(.completed))
+
+        let forcedNativeReply = try await storeB.perform(Self.call("purchase", [
+            NuxMachineField(name: "product", value: productShape),
+            NuxMachineField(name: "checkout", value: .enumeration("native")),
+        ])).value
+        XCTAssertEqual(forcedNativeReply, .purchase(.completed))
+
+        // 3. Re-declaring the same iOS product without a `web` ID clears any prior web mapping.
+        _ = try await storeB.perform(Self.call("product", [
+            NuxMachineField(name: "ios", value: .text("com.example.pro.yearly")),
+        ])).value
+        let fallbackNativeReply = try await storeB.perform(Self.call("purchase", [
+            NuxMachineField(name: "product", value: productShape),
+        ])).value
+        XCTAssertEqual(fallbackNativeReply, .purchase(.completed))
+
+        let askedB = await preferBreakout.asked
+        XCTAssertEqual(askedB, [
+            "product com.example.pro.yearly",
+            "breakout price_web_yearly for \(Self.her) from ver_paywall_3",
+            "purchase com.example.pro.yearly for \(Self.her) from ver_paywall_3",
+            "product com.example.pro.yearly",
+            "purchase com.example.pro.yearly for \(Self.her) from ver_paywall_3",
+        ])
     }
 }
 

@@ -27,7 +27,10 @@ package enum NuxMachineStoreFault: Error, Equatable, Sendable {
 /// The `status` of `nux/store`'s `Purchase`, the answer of `purchase` and
 /// `restore`.
 package enum NuxMachinePurchaseStatus: String, Sendable {
-    case completed, cancelled, failed, pending
+    case completed = "completed"
+    case cancelled = "canceled"
+    case failed = "failed"
+    case pending = "pending"
 }
 
 extension NuxMachineReply {

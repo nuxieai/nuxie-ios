@@ -911,4 +911,292 @@ final class WebFunnelTests: XCTestCase {
             XCTAssertFalse(error.isRetryable)
         }
     }
+
+    func testPurchaseViaBreakoutResolvesCompletedOnMatchingBreakoutReturnAndIgnoresMismatchedClaims() async throws {
+        let baseNow = Date(timeIntervalSince1970: 1_760_000_000)
+        let clock = MockDateProvider(initialDate: baseNow)
+        let syncApi = WebFunnelMockSyncApi()
+        let webApi = MockWebFunnelApi()
+        let browser = LockedURLRecorder()
+        let browserOpened = expectation(description: "Breakout browser opened")
+
+        await syncApi.setSyncHandler { request, index, resolvedId in
+            SyncResponse(
+                taken: request.items.last?.n ?? 0,
+                now: baseNow,
+                id: resolvedId,
+                heard: baseNow,
+                revision: Int64(index + 1)
+            )
+        }
+
+        await webApi.setPrepareHandler { _, _ in
+            WebBreakoutSession(
+                breakoutId: "brk_in_place_1",
+                entryURL: URL(string: "https://calm.nuxie.app/b/brk_in_place_entry")!,
+                expiresAt: baseNow.addingTimeInterval(600)
+            )
+        }
+
+        var overrides = NuxieCoreOverrides()
+        overrides.api = syncApi
+        overrides.webFunnelApi = webApi
+        overrides.dateProvider = clock
+        overrides.sleepProvider = ZeroSleepProvider()
+        overrides.openExternalURL = { url in
+            let opened = browser.record(url)
+            browserOpened.fulfill()
+            return opened
+        }
+
+        try NuxieSDK.shared.setup(with: makeConfig(), overrides: overrides)
+        NuxieSDK.shared.identify("user_alice")
+        try await NuxieSDK.shared.syncForTesting()
+
+        let purchaseTask = Task {
+            await NuxieSDK.shared.purchaseViaBreakoutForTesting(
+                WebBreakoutRequest(experienceId: "exp_paywall", productId: "price_web_yearly")
+            )
+        }
+        await fulfillment(of: [browserOpened], timeout: 5)
+
+        // A mismatched breakout_return claim must NOT resolve the active purchase waiter.
+        await webApi.setRedeemHandler { call, _ in
+            if call.token == "WrongBreakout_0123456789abcdef" {
+                return WebClaimRedemptionResult(
+                    status: "redeemed",
+                    outcome: "same_person",
+                    kind: "breakout_return",
+                    breakoutId: "brk_other_session"
+                )
+            }
+            return WebClaimRedemptionResult(
+                status: "redeemed",
+                outcome: "same_person",
+                kind: "breakout_return",
+                entitlements: ["pro": true],
+                breakoutId: "brk_in_place_1"
+            )
+        }
+
+        _ = try await NuxieSDK.shared.redeemWebClaim(token: "WrongBreakout_0123456789abcdef")
+
+        // Matching breakout_return resolves the waiting purchase in place as .completed.
+        _ = try await NuxieSDK.shared.redeemWebClaim(token: "MatchBreakout_0123456789abcdef")
+        let outcome = await purchaseTask.value
+        XCTAssertEqual(outcome, .completed)
+    }
+
+    func testPurchaseViaBreakoutManualForegroundReturnConfirmsAccessOrUnblocksCanceled() async throws {
+        let baseNow = Date(timeIntervalSince1970: 1_760_000_000)
+        let clock = MockDateProvider(initialDate: baseNow)
+        let syncApi = WebFunnelMockSyncApi()
+        let webApi = MockWebFunnelApi()
+        let browser = LockedURLRecorder()
+        let grantBox = LockedValueBox(false)
+        let breakoutCounter = LockedValueBox(0)
+
+        await syncApi.setSyncHandler { request, index, resolvedId in
+            let access: [String: SyncFactAccess] = grantBox.get()
+                ? ["pro": SyncFactAccess(ends: baseNow.addingTimeInterval(3600), changed: baseNow)]
+                : [:]
+            return SyncResponse(
+                taken: request.items.last?.n ?? 0,
+                now: baseNow,
+                id: resolvedId,
+                heard: baseNow,
+                revision: Int64(index + 1),
+                facts: SyncFacts(revision: Int64(index + 1), access: access)
+            )
+        }
+
+        await webApi.setPrepareHandler { _, _ in
+            let idx = breakoutCounter.modify { current -> Int in
+                current += 1
+                return current
+            }
+            return WebBreakoutSession(
+                breakoutId: "brk_manual_\(idx)",
+                entryURL: URL(string: "https://calm.nuxie.app/b/brk_manual_\(idx)")!,
+                expiresAt: baseNow.addingTimeInterval(600)
+            )
+        }
+
+        var openedExpectation = expectation(description: "First breakout opened")
+        let expectationBox = LockedValueBox<XCTestExpectation?>(openedExpectation)
+
+        var overrides = NuxieCoreOverrides()
+        overrides.api = syncApi
+        overrides.webFunnelApi = webApi
+        overrides.dateProvider = clock
+        overrides.sleepProvider = ZeroSleepProvider()
+        overrides.openExternalURL = { url in
+            let opened = browser.record(url)
+            let exp = expectationBox.modify { current -> XCTestExpectation? in
+                let taken = current
+                current = nil
+                return taken
+            }
+            exp?.fulfill()
+            return opened
+        }
+
+        try NuxieSDK.shared.setup(with: makeConfig(), overrides: overrides)
+        NuxieSDK.shared.identify("user_alice")
+        try await NuxieSDK.shared.syncForTesting()
+
+        // Case 1: User returns manually without paying -> unblocks paywall with .canceled,
+        // while keeping passive pendingBreakout alive for a delayed settlement.
+        let canceledTask = Task {
+            await NuxieSDK.shared.purchaseViaBreakoutForTesting(
+                WebBreakoutRequest(experienceId: "exp_paywall", productId: "price_web_yearly")
+            )
+        }
+        await fulfillment(of: [openedExpectation], timeout: 5)
+        await NuxieSDK.shared.reconcilePendingBreakoutForTesting()
+        let canceledOutcome = await canceledTask.value
+        XCTAssertEqual(canceledOutcome, .canceled)
+
+        // Delayed payment settles later -> passive reconciliation still refreshes and unlocks!
+        grantBox.set(true)
+        await NuxieSDK.shared.reconcilePendingBreakoutForTesting()
+        let proAfterDelayed = try await NuxieSDK.shared.hasFeature("pro")
+        XCTAssertTrue(proAfterDelayed.allowed)
+
+        // Case 2: Manual return after newly granted credit/feature resolves in-place as .completed.
+        grantBox.set(false)
+        _ = try await NuxieSDK.shared.refreshFeatures()
+        openedExpectation = expectation(description: "Second breakout opened")
+        expectationBox.set(openedExpectation)
+        let completedTask = Task {
+            await NuxieSDK.shared.purchaseViaBreakoutForTesting(
+                WebBreakoutRequest(experienceId: "exp_paywall", productId: "price_web_yearly")
+            )
+        }
+        await fulfillment(of: [openedExpectation], timeout: 5)
+        grantBox.set(true)
+        await NuxieSDK.shared.reconcilePendingBreakoutForTesting()
+        let completedOutcome = await completedTask.value
+        XCTAssertEqual(completedOutcome, .completed)
+
+        // Case 3: Identity change mid-Breakout cancels waiting purchase cleanly.
+        grantBox.set(false)
+        openedExpectation = expectation(description: "Third breakout opened")
+        expectationBox.set(openedExpectation)
+        let switchTask = Task {
+            await NuxieSDK.shared.purchaseViaBreakoutForTesting(
+                WebBreakoutRequest(experienceId: "exp_paywall", productId: "price_web_yearly")
+            )
+        }
+        await fulfillment(of: [openedExpectation], timeout: 5)
+        NuxieSDK.shared.identify("user_bob")
+        let switchedOutcome = await switchTask.value
+        XCTAssertEqual(switchedOutcome, .canceled)
+    }
+
+    func testUnrelatedClaimGrantDoesNotFalselyCompleteWaitingBreakoutOnForegroundReturn() async throws {
+        let baseNow = Date(timeIntervalSince1970: 1_760_000_000)
+        let clock = MockDateProvider(initialDate: baseNow)
+        let syncApi = WebFunnelMockSyncApi()
+        let webApi = MockWebFunnelApi()
+        let browser = LockedURLRecorder()
+        let grantUnrelated = LockedValueBox(false)
+        let browserOpened = expectation(description: "Waiting breakout opened")
+
+        await syncApi.setSyncHandler { request, index, resolvedId in
+            let access: [String: SyncFactAccess] = grantUnrelated.get()
+                ? [
+                    "unrelated_addon": SyncFactAccess(
+                        ends: baseNow.addingTimeInterval(3600),
+                        changed: baseNow
+                    ),
+                ]
+                : [:]
+            return SyncResponse(
+                taken: request.items.last?.n ?? 0,
+                now: baseNow,
+                id: resolvedId,
+                heard: baseNow,
+                revision: Int64(index + 1),
+                facts: SyncFacts(revision: Int64(index + 1), access: access)
+            )
+        }
+
+        await webApi.setPrepareHandler { _, _ in
+            WebBreakoutSession(
+                breakoutId: "brk_waiting_for_pro",
+                entryURL: URL(string: "https://calm.nuxie.app/b/brk_waiting_for_pro")!,
+                expiresAt: baseNow.addingTimeInterval(600)
+            )
+        }
+        await webApi.setRedeemHandler { _, _ in
+            grantUnrelated.set(true)
+            return WebClaimRedemptionResult(
+                status: "redeemed",
+                outcome: "same_person",
+                kind: "breakout_return",
+                entitlements: ["unrelated_addon": true],
+                breakoutId: "brk_different_session"
+            )
+        }
+
+        var overrides = NuxieCoreOverrides()
+        overrides.api = syncApi
+        overrides.webFunnelApi = webApi
+        overrides.dateProvider = clock
+        overrides.sleepProvider = ZeroSleepProvider()
+        overrides.openExternalURL = { url in
+            let opened = browser.record(url)
+            browserOpened.fulfill()
+            return opened
+        }
+
+        try NuxieSDK.shared.setup(with: makeConfig(), overrides: overrides)
+        NuxieSDK.shared.identify("user_alice")
+        try await NuxieSDK.shared.syncForTesting()
+
+        let waitingTask = Task {
+            await NuxieSDK.shared.purchaseViaBreakoutForTesting(
+                WebBreakoutRequest(experienceId: "exp_paywall", productId: "price_pro_yearly")
+            )
+        }
+        await fulfillment(of: [browserOpened], timeout: 5)
+
+        // Redeem a different breakout session granting an unrelated feature.
+        _ = try await NuxieSDK.shared.redeemWebClaim(token: "OtherBreakout_0123456789abcdef")
+        let addonAccess = try await NuxieSDK.shared.hasFeature("unrelated_addon")
+        XCTAssertTrue(addonAccess.allowed)
+
+        // Manual foreground return must NOT mistake the unrelated claim's grant for the waiting Breakout.
+        await NuxieSDK.shared.reconcilePendingBreakoutForTesting()
+        let outcome = await waitingTask.value
+        XCTAssertEqual(outcome, .canceled)
+    }
+}
+
+private final class LockedValueBox<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: T
+
+    init(_ value: T) {
+        self.value = value
+    }
+
+    func get() -> T {
+        lock.withLock { value }
+    }
+
+    func set(_ next: T) {
+        lock.withLock { value = next }
+    }
+
+    func modify<R>(_ transform: (inout T) -> R) -> R {
+        lock.withLock { transform(&value) }
+    }
+}
+
+private struct ZeroSleepProvider: SleepProviderProtocol {
+    func sleep(for duration: TimeInterval) async throws {
+        try Task.checkCancellation()
+    }
 }

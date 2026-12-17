@@ -572,6 +572,12 @@ public final class NuxieSDK: @unchecked Sendable {
         await activeCore.webFunnel.reconcilePendingBreakoutOnForeground()
     }
 
+    internal func purchaseViaBreakoutForTesting(_ request: WebBreakoutRequest) async -> WebBreakoutPurchaseOutcome {
+        guard let activeCore = lock.withLock({ core }) else { return .failed }
+        let generation = activeCore.identity.snapshot().personGeneration
+        return await activeCore.webFunnel.purchaseViaBreakout(request, expectedPersonGeneration: generation)
+    }
+
     // MARK: - Private
 
     private func requireCore(logging method: String) -> NuxieCore? {

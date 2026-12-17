@@ -11,7 +11,12 @@ extension NuxieCore {
         )
         let files = PrimerFiles(directory: directory, session: configuration.internalConfiguration.urlSession ?? .shared)
         let productCache = PrimerProductDiskCache(directory: directory)
-        let store = NuxieStoreService(products: productService, transactions: transactionService)
+        let store = NuxieStoreService(
+            products: productService,
+            transactions: transactionService,
+            webFunnel: webFunnel,
+            webCheckoutRouting: configuration.webCheckoutRouting
+        )
         let tracks = NuxieTrackService(
             syncCoordinator: syncCoordinator,
             identity: identity,
