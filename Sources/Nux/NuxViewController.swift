@@ -202,6 +202,7 @@ public final class NuxViewController: UIViewController {
     public func teardown() {
         guard !isTornDown else { return }
         isTornDown = true
+        checkpointWriter?.retireWithoutRemoving()
         loadTask?.cancel()
         loadTask = nil
         worldMonitor?.stop()
@@ -472,18 +473,27 @@ public final class NuxViewController: UIViewController {
 @MainActor
 public final class NuxPresentationHandle {
     private let dismissAction: @MainActor () async -> Void
+    private let teardownAction: @MainActor () -> Void
     private let updateResourcesAction: @MainActor ([String: NuxValue]) -> Void
 
     package init(
         dismiss: @escaping @MainActor () async -> Void,
+        teardown: @escaping @MainActor () -> Void = {},
         updateResources: @escaping @MainActor ([String: NuxValue]) -> Void
     ) {
         self.dismissAction = dismiss
+        self.teardownAction = teardown
         self.updateResourcesAction = updateResources
     }
 
     public func dismiss() async {
         await dismissAction()
+    }
+
+    /// Stops the active modal presentation and releases native UI resources without
+    /// deleting any persisted checkpoint, matching `NuxViewController.teardown()`.
+    public func teardown() {
+        teardownAction()
     }
 
     public func updateResources(_ resources: [String: NuxValue]) {
@@ -531,6 +541,7 @@ public enum NuxPresenter {
         controller.start()
         return NuxPresentationHandle(
             dismiss: { await controller.dismiss() },
+            teardown: { controller.teardown() },
             updateResources: { controller.updateResources($0) }
         )
     }
@@ -545,6 +556,7 @@ public enum NuxPresenter {
         private var pendingResources: [String: NuxValue]
         private var inFlightResourceKeys: Set<String> = []
         private var loadTask: Task<Void, Never>?
+        private var isTornDown = false
         private var emittedOutcome = false
         private var dismissedExplicitly = false
         private var receivedDismissRow = false
@@ -578,14 +590,22 @@ public enum NuxPresenter {
             #if NUX_MACHINE_ENABLED && canImport(NuxMachine) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
             loadTask = Task { @MainActor [weak self] in
                 guard let self else { return }
+                guard !Task.isCancelled, !self.isTornDown, !self.dismissedExplicitly else {
+                    self.releaseIfFinished()
+                    return
+                }
                 do {
                     let loaded: NuxLoadedBundle
                     switch self.source {
                     case .loaded(let existing): loaded = existing
                     case .bundle(let descriptor): loaded = try await self.configuration.loader.load(descriptor)
                     }
-                    guard !Task.isCancelled, !self.dismissedExplicitly, let host = self.host else {
-                        self.finish(outcome: .dismissed(reason: self.lastDismissReason))
+                    guard !Task.isCancelled, !self.isTornDown, !self.dismissedExplicitly, let host = self.host else {
+                        if !self.isTornDown {
+                            self.finish(outcome: .dismissed(reason: self.lastDismissReason))
+                        } else {
+                            self.releaseIfFinished()
+                        }
                         return
                     }
                     try await self.runModal(loadedBundle: loaded, host: host)
@@ -604,13 +624,31 @@ public enum NuxPresenter {
         }
 
         func updateResources(_ resources: [String: NuxValue]) {
+            guard !isTornDown else { return }
             pendingResources = resources
             #if NUX_MACHINE_ENABLED && canImport(NuxMachine) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
             flushPendingResources()
             #endif
         }
 
+        func teardown() {
+            guard !isTornDown else { return }
+            isTornDown = true
+            checkpointWriter?.retireWithoutRemoving()
+            loadTask?.cancel()
+            loadTask = nil
+            worldMonitor?.stop()
+            worldMonitor = nil
+            #if NUX_MACHINE_ENABLED && canImport(NuxMachine) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
+            presenterStarted = false
+            inFlightResourceKeys.removeAll()
+            presenter?.end()
+            #endif
+            releaseIfFinished()
+        }
+
         func dismiss() async {
+            guard !isTornDown else { return }
             dismissedExplicitly = true
             receivedDismissRow = true
             if let checkpointWriter {
@@ -654,7 +692,7 @@ public enum NuxPresenter {
 
         #if NUX_MACHINE_ENABLED && canImport(NuxMachine) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
         private func flushPendingResources() {
-            guard presenterStarted, let presenter, !emittedOutcome else { return }
+            guard presenterStarted, let presenter, !emittedOutcome, !isTornDown else { return }
             let sortedKeys = pendingResources.keys.sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) }
             for key in sortedKeys {
                 guard !inFlightResourceKeys.contains(key),
@@ -746,8 +784,9 @@ public enum NuxPresenter {
             )
             worldMonitor = monitor
             let initialOnline = await monitor.startAndReadInitialOnline()
-            guard !Task.isCancelled, !dismissedExplicitly else {
+            guard !Task.isCancelled, !isTornDown, !dismissedExplicitly else {
                 monitor.stop()
+                releaseIfFinished()
                 return
             }
 
@@ -812,7 +851,10 @@ public enum NuxPresenter {
                 )
                 return (edge: edge, addresses: addressSession)
             }
-            guard !dismissedExplicitly else { return }
+            guard !isTornDown, !dismissedExplicitly else {
+                releaseIfFinished()
+                return
+            }
             presenterStarted = true
             flushPendingResources()
             releaseIfFinished()
@@ -845,7 +887,7 @@ public enum NuxPresenter {
         }
 
         private func finish(outcome: NuxOutcome) {
-            guard !emittedOutcome else {
+            guard !emittedOutcome, !isTornDown else {
                 releaseIfFinished()
                 return
             }
@@ -857,7 +899,7 @@ public enum NuxPresenter {
         }
 
         private func releaseIfFinished() {
-            guard emittedOutcome else { return }
+            guard emittedOutcome || isTornDown else { return }
             #if NUX_MACHINE_ENABLED && canImport(NuxMachine) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
             if presenter?.screenClaim.showing == true {
                 return

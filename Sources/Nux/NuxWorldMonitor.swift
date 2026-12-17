@@ -42,6 +42,14 @@ package final class NuxCheckpointWriter: @unchecked Sendable {
         }
     }
 
+    /// Atomically retires this writer (rejecting all future writes) while leaving
+    /// the persisted checkpoint file intact on disk for subsequent relaunches.
+    package func retireWithoutRemoving() {
+        lock.lock()
+        defer { lock.unlock() }
+        retired = true
+    }
+
     /// Atomically retires this writer (rejecting all future writes) and removes
     /// the checkpoint file from disk.
     package func retireAndRemove() {
