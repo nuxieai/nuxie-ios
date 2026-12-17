@@ -647,7 +647,7 @@ final class PrimerStoreTests: XCTestCase {
     }
 
     func testPurchaseRoutesToWebBreakoutByExplicitCheckoutAndPrefersWebBreakout() async throws {
-        let productShape = NuxMachineValue.shape([
+        let productShape = NuxMachineArgumentValue.shape([
             NuxMachineField(name: "id", value: .text("com.example.pro.yearly")),
         ])
 
@@ -721,6 +721,42 @@ final class PrimerStoreTests: XCTestCase {
             "product com.example.pro.yearly",
             "breakout price_web_yearly for \(Self.her) from ver_paywall_3",
             "purchase com.example.pro.yearly for \(Self.her) from ver_paywall_3",
+            "product com.example.pro.yearly",
+            "purchase com.example.pro.yearly for \(Self.her) from ver_paywall_3",
+        ])
+
+        // 4. Conflicting web IDs on the same iOS SKU are treated as ambiguous:
+        // explicit checkout="web_breakout" fails closed and prefersWebBreakout stays native.
+        let conflictingStore = FakeStore(
+            products: [Self.yearly],
+            purchaseStatus: .completed,
+            breakoutPurchaseStatus: .completed,
+            prefersWebBreakout: true
+        )
+        let storeC = PrimerStore(service: conflictingStore, person: Self.her, publication: Self.version)
+        _ = try await storeC.perform(Self.call("product", [
+            NuxMachineField(name: "ios", value: .text("com.example.pro.yearly")),
+            NuxMachineField(name: "web", value: .text("price_web_a")),
+        ])).value
+        _ = try await storeC.perform(Self.call("product", [
+            NuxMachineField(name: "ios", value: .text("com.example.pro.yearly")),
+            NuxMachineField(name: "web", value: .text("price_web_b")),
+        ])).value
+
+        let ambiguousExplicit = try await storeC.perform(Self.call("purchase", [
+            NuxMachineField(name: "product", value: productShape),
+            NuxMachineField(name: "checkout", value: .enumeration("web_breakout")),
+        ])).value
+        XCTAssertEqual(ambiguousExplicit, .purchase(.failed))
+
+        let ambiguousPrefer = try await storeC.perform(Self.call("purchase", [
+            NuxMachineField(name: "product", value: productShape),
+        ])).value
+        XCTAssertEqual(ambiguousPrefer, .purchase(.completed))
+
+        let askedC = await conflictingStore.asked
+        XCTAssertEqual(askedC, [
+            "product com.example.pro.yearly",
             "product com.example.pro.yearly",
             "purchase com.example.pro.yearly for \(Self.her) from ver_paywall_3",
         ])
