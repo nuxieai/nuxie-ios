@@ -36,6 +36,7 @@ package struct PrimerStore: NuxMachineStore {
     private let productReadTimeout: TimeInterval
     private let purchaseTimeout: TimeInterval
     private let purchaseFlights: PurchaseFlightTracker
+    private let breakoutFlights: BreakoutFlightTracker
     private let webProducts: WebProductRegistry
 
     package init(
@@ -55,6 +56,7 @@ package struct PrimerStore: NuxMachineStore {
         self.productReadTimeout = productReadTimeout
         self.purchaseTimeout = purchaseTimeout
         self.purchaseFlights = PurchaseFlightTracker()
+        self.breakoutFlights = BreakoutFlightTracker()
         self.webProducts = WebProductRegistry()
     }
 
@@ -67,6 +69,7 @@ package struct PrimerStore: NuxMachineStore {
         let productReadTimeout = productReadTimeout
         let purchaseTimeout = purchaseTimeout
         let purchaseFlights = purchaseFlights
+        let breakoutFlights = breakoutFlights
         let webProducts = webProducts
         switch call.externName {
         case "product":
@@ -107,25 +110,34 @@ package struct PrimerStore: NuxMachineStore {
                 return Task { .failure(Self.noProduct("the purchase names no product")) }
             }
             let explicitCheckout = Self.extractCheckoutMode(from: call.arguments)
-            let mappedWebId = webProducts.webId(for: id)
+            let webResolution = webProducts.resolution(for: id)
             let breakoutProductId: String?
-            switch explicitCheckout {
-            case "web_breakout":
-                breakoutProductId = mappedWebId ?? id
-            case "native":
+            switch (explicitCheckout, webResolution) {
+            case ("native", _):
                 breakoutProductId = nil
-            default:
-                breakoutProductId = service.prefersWebBreakout ? mappedWebId : nil
+            case ("web_breakout", .mapped(let webId)):
+                breakoutProductId = webId
+            case ("web_breakout", .unmapped):
+                breakoutProductId = id
+            case ("web_breakout", .ambiguous):
+                return Task { .purchase(.failed) }
+            case (_, .mapped(let webId)):
+                breakoutProductId = service.prefersWebBreakout ? webId : nil
+            case (_, .ambiguous):
+                // Multiple product resources bound conflicting web IDs to the same iOS SKU;
+                // stay on native StoreKit rather than silently charging an arbitrary web price.
+                breakoutProductId = nil
+            case (_, .unmapped):
+                breakoutProductId = nil
             }
             if let webProductId = breakoutProductId {
                 return Task {
                     await Self.performWebBreakoutPurchase(
-                        nativeId: id,
                         webProductId: webProductId,
                         for: person,
                         from: publication,
                         using: service,
-                        cache: cache
+                        flights: breakoutFlights
                     )
                 }
             }
@@ -170,42 +182,131 @@ package struct PrimerStore: NuxMachineStore {
     }
 
     private static func performWebBreakoutPurchase(
-        nativeId: String,
         webProductId: String,
         for person: UInt64,
         from publication: PrimerPublication,
         using service: any PrimerStoreService,
-        cache: PrimerProductDiskCache?
+        flights: BreakoutFlightTracker
     ) async -> NuxMachineReply {
-        let epoch = cache?.currentEpoch()
-        let status = await service.purchaseViaWebBreakout(
-            webProductId: webProductId,
-            for: person,
-            from: publication
-        )
-        if status == .completed {
-            cache?.store(entitlement: nativeId, owned: true, expectedEpoch: epoch)
+        let status = await flights.run(key: webProductId) {
+            await service.purchaseViaWebBreakout(
+                webProductId: webProductId,
+                for: person,
+                from: publication
+            )
         }
         return .purchase(NuxMachinePurchaseStatus(status))
     }
 
     private final class WebProductRegistry: @unchecked Sendable {
+        enum Resolution: Equatable {
+            case unmapped
+            case mapped(String)
+            case ambiguous
+        }
+
         private let lock = NSLock()
-        private var mapping: [String: String] = [:]
+        private var mapping: [String: Resolution] = [:]
 
         func record(nativeId: String, webId: String?) {
             lock.withLock {
-                if let webId {
-                    mapping[nativeId] = webId
-                } else {
+                switch (mapping[nativeId], webId) {
+                case (.ambiguous?, _):
+                    mapping[nativeId] = .ambiguous
+                case (.mapped(let existing)?, let next?):
+                    mapping[nativeId] = existing == next ? .mapped(existing) : .ambiguous
+                case (_, let next?):
+                    mapping[nativeId] = .mapped(next)
+                case (_, nil):
                     mapping.removeValue(forKey: nativeId)
                 }
             }
         }
 
-        func webId(for nativeId: String) -> String? {
+        func resolution(for nativeId: String) -> Resolution {
             lock.withLock {
-                mapping[nativeId]
+                mapping[nativeId] ?? .unmapped
+            }
+        }
+    }
+
+    /// Coalesces rapid duplicate Web Breakout taps for the same web product ID while
+    /// canceling the underlying Breakout task if every awaiting caller is canceled
+    /// (for example when the active Experience closes before Safari launches).
+    private final class BreakoutFlightTracker: @unchecked Sendable {
+        private struct Entry {
+            let id: UUID
+            let task: Task<PrimerPurchaseStatus, Never>
+            var waiters: Int
+        }
+
+        private let lock = NSLock()
+        private var inFlight: [String: Entry] = [:]
+
+        func run(
+            key: String,
+            start: @escaping @Sendable () async -> PrimerPurchaseStatus
+        ) async -> PrimerPurchaseStatus {
+            let acquired: (id: UUID, task: Task<PrimerPurchaseStatus, Never>) = lock.withLock {
+                if var existing = inFlight[key] {
+                    existing.waiters += 1
+                    inFlight[key] = existing
+                    return (existing.id, existing.task)
+                }
+                let entryId = UUID()
+                let task = Task { [weak self] () -> PrimerPurchaseStatus in
+                    let status = await start()
+                    self?.clear(key: key, entryId: entryId)
+                    return status
+                }
+                inFlight[key] = Entry(id: entryId, task: task, waiters: 1)
+                return (entryId, task)
+            }
+
+            let released = ReleaseOnce()
+            let status = await withTaskCancellationHandler {
+                await acquired.task.value
+            } onCancel: {
+                guard released.claim() else { return }
+                self.releaseWaiter(key: key, entryId: acquired.id, cancelIfEmpty: true)
+            }
+            if released.claim() {
+                releaseWaiter(key: key, entryId: acquired.id, cancelIfEmpty: false)
+            }
+            return status
+        }
+
+        private func releaseWaiter(key: String, entryId: UUID, cancelIfEmpty: Bool) {
+            let taskToCancel: Task<PrimerPurchaseStatus, Never>? = lock.withLock {
+                guard var entry = inFlight[key], entry.id == entryId else { return nil }
+                entry.waiters = max(0, entry.waiters - 1)
+                if entry.waiters == 0 && cancelIfEmpty {
+                    inFlight.removeValue(forKey: key)
+                    return entry.task
+                }
+                inFlight[key] = entry
+                return nil
+            }
+            taskToCancel?.cancel()
+        }
+
+        private func clear(key: String, entryId: UUID) {
+            lock.withLock {
+                if inFlight[key]?.id == entryId {
+                    inFlight.removeValue(forKey: key)
+                }
+            }
+        }
+
+        private final class ReleaseOnce: @unchecked Sendable {
+            private let lock = NSLock()
+            private var done = false
+            func claim() -> Bool {
+                lock.withLock {
+                    if done { return false }
+                    done = true
+                    return true
+                }
             }
         }
     }

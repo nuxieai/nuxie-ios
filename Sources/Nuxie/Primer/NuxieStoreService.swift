@@ -124,7 +124,7 @@ struct NuxieStoreService: PrimerStoreService {
         let request = WebBreakoutRequest(
             experienceId: publication.experienceId,
             productId: webProductId,
-            locale: Locale.current.identifier
+            locale: Self.bcp47LocaleIdentifier(for: Locale.current)
         )
         switch await webFunnel.purchaseViaBreakout(request, expectedPersonGeneration: person) {
         case .completed:
@@ -134,6 +134,14 @@ struct NuxieStoreService: PrimerStoreService {
         case .failed:
             return .failed
         }
+    }
+
+    private static func bcp47LocaleIdentifier(for locale: Locale) -> String {
+        let base = locale.identifier
+            .split(separator: "@", maxSplits: 1, omittingEmptySubsequences: false)
+            .first
+            .map(String.init) ?? locale.identifier
+        return base.replacingOccurrences(of: "_", with: "-")
     }
 
     /// Completed only when the restore found a purchase: one that found
