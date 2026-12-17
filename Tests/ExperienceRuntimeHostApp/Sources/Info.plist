@@ -36,6 +36,8 @@
     <key>NSAllowsLocalNetworking</key>
     <true/>
   </dict>
+  <key>CADisableMinimumFrameDurationOnPhone</key>
+  <true/>
   <key>LSRequiresIPhoneOS</key>
   <true/>
   <key>UIApplicationSceneManifest</key>

@@ -1622,6 +1622,10 @@ package final class NuxMachineScreenLoop {
     /// The `CAFrameRateRange` requested on iOS 15+ so scrolling and animations
     /// drive ProMotion displays at their top refresh rate (120 Hz) rather than
     /// capping at 60 Hz, matching `UIScrollView`'s display-link cadence.
+    ///
+    /// Note: on ProMotion iPhones, iOS also requires the host application's
+    /// `Info.plist` to set `CADisableMinimumFrameDurationOnPhone = true` for
+    /// `CADisplayLink` callbacks above 60 Hz to take effect.
     @available(iOS 15.0, *)
     package static func preferredFrameRateRange(maxFramesPerSecond: Int) -> CAFrameRateRange {
         let maxFPS = Float(max(60, maxFramesPerSecond))
