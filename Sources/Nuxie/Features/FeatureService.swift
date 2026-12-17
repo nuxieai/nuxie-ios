@@ -193,10 +193,10 @@ actor FeatureService {
     }
 
     /// Forces a fresh sync and returns the evaluated feature dictionary.
-    func refreshFeatures() async throws -> [String: FeatureAccess] {
+    func refreshFeatures(forceFullSync: Bool = false) async throws -> [String: FeatureAccess] {
         let startGeneration = identityGeneration
         let startDistinctId = activeDistinctId
-        let refreshed = try await syncCoordinator.sync()
+        let refreshed = try await syncCoordinator.sync(forceFullSync: forceFullSync)
         guard identityGeneration == startGeneration,
               refreshed.distinctId == nil || refreshed.distinctId == startDistinctId
         else {

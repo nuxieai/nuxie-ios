@@ -14,6 +14,15 @@ public enum Environment: String, Sendable {
             return SyncEndpoints.staging
         }
     }
+
+    var defaultWebApiEndpoint: URL {
+        switch self {
+        case .production:
+            return WebFunnelEndpoints.production
+        case .staging, .development:
+            return WebFunnelEndpoints.staging
+        }
+    }
 }
 
 /// SDK log verbosity levels.
@@ -32,6 +41,10 @@ public struct NuxieTestingOverrides: Sendable {
     /// Overrides the selected environment's API origin.
     public var apiEndpoint: URL?
 
+    /// Overrides the selected environment's Web Funnel API origin (`/v1/web/*`).
+    /// When `nil`, falls back to `apiEndpoint` if set, otherwise the environment's default web API origin.
+    public var webApiEndpoint: URL?
+
     /// Overrides the root directory used by SDK persistence (`sync.db`, purchase stores, Nux files).
     public var customStoragePath: URL?
 
@@ -46,12 +59,14 @@ public struct NuxieTestingOverrides: Sendable {
 
 struct NuxieInternalConfiguration: Sendable {
     let apiEndpointOverride: URL?
+    let webApiEndpointOverride: URL?
     let customStoragePath: URL?
     let urlSession: URLSession?
     let suppressBackgroundWork: Bool
 
     init(testingOverrides: NuxieTestingOverrides = .init()) {
         self.apiEndpointOverride = testingOverrides.apiEndpoint
+        self.webApiEndpointOverride = testingOverrides.webApiEndpoint
         self.customStoragePath = testingOverrides.customStoragePath
         self.urlSession = testingOverrides.urlSession
         self.suppressBackgroundWork = testingOverrides.suppressBackgroundWork
@@ -114,6 +129,7 @@ struct NuxieSetupConfiguration: Sendable {
     let apiKey: String
     let environment: Environment
     let apiEndpoint: URL
+    let webApiEndpoint: URL
     let testStoreEnabled: Bool
     let logLevel: LogLevel
     let enableConsoleLogging: Bool
@@ -130,6 +146,9 @@ struct NuxieSetupConfiguration: Sendable {
         let internalConfig = NuxieInternalConfiguration(testingOverrides: builder.testingOverrides)
         self.internalConfiguration = internalConfig
         self.apiEndpoint = internalConfig.apiEndpointOverride ?? builder.environment.defaultEndpoint
+        self.webApiEndpoint = internalConfig.webApiEndpointOverride
+            ?? internalConfig.apiEndpointOverride
+            ?? builder.environment.defaultWebApiEndpoint
         self.testStoreEnabled = builder.testStoreEnabled
         self.logLevel = builder.logLevel
         self.enableConsoleLogging = builder.enableConsoleLogging
