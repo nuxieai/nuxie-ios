@@ -236,10 +236,11 @@ package actor SyncCoordinator {
         subscribers.removeValue(forKey: id)
     }
 
-    private func publish(_ snapshot: SyncStateSnapshot) {
+    @discardableResult
+    private func publish(_ snapshot: SyncStateSnapshot) -> SyncStateSnapshot {
         let storeVersion = snapshot.storeCommitVersion.value
         if storeVersion > 0, storeVersion < lastPublishedStoreVersion {
-            return
+            return lastPublishedSnapshot ?? snapshot
         }
         if storeVersion > lastPublishedStoreVersion {
             lastPublishedStoreVersion = storeVersion
@@ -251,6 +252,7 @@ package actor SyncCoordinator {
         for continuation in subscribers.values {
             continuation.yield(stamped)
         }
+        return stamped
     }
 
     // MARK: - Enqueueing (Events, Properties, Identity, Nux Reports)
@@ -612,7 +614,7 @@ package actor SyncCoordinator {
                         )
                     }
                     return SyncRunResult(
-                        snapshot: await store.snapshot(),
+                        snapshot: await currentState(),
                         wasDeferred: true,
                         acknowledgedEventCount: totalAcknowledgedEvents
                     )
@@ -775,10 +777,10 @@ package actor SyncCoordinator {
             )
             totalAcknowledgedEvents += ackedEvents
             let reconciled = try await store.reconcileEdgeEventsWithPublished()
-            publish(updated)
+            let publishedSnapshot = publish(updated)
 
             if isEmptyBootstrapOnly {
-                return .done(updated)
+                return .done(publishedSnapshot)
             }
 
             // Reset one-shot 413 `omitHave` flag now that this round succeeded.
@@ -796,7 +798,7 @@ package actor SyncCoordinator {
                 gapRetries = 0
                 return .continueLoop
             }
-            return .done(updated)
+            return .done(publishedSnapshot)
         } catch let error as NuxieSyncApiError {
             try checkGeneration(generation)
             recordRetryAfter(from: error)

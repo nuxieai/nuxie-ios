@@ -11,18 +11,39 @@ import Foundation
 /// - **1-RTT authoritative spends**: `spendFeature` flushes any pending StoreKit purchase first, then
 ///   posts `POST /v1/spend` on `SyncCoordinator`'s serialized lane and commits the returned `facts`.
 actor FeatureService {
+    private struct SnapshotVersion: Comparable, Sendable {
+        let stateSequence: UInt64
+        let storeCommitVersion: UInt64
+
+        init(_ snapshot: SyncStateSnapshot) {
+            self.stateSequence = snapshot.stateSequence
+            self.storeCommitVersion = snapshot.storeCommitVersion.value
+        }
+
+        static func < (lhs: SnapshotVersion, rhs: SnapshotVersion) -> Bool {
+            if lhs.stateSequence != rhs.stateSequence {
+                return lhs.stateSequence < rhs.stateSequence
+            }
+            return lhs.storeCommitVersion < rhs.storeCommitVersion
+        }
+    }
+
     private let syncCoordinator: SyncCoordinator
     private let featureInfo: FeatureInfo
     private let dateProvider: DateProviderProtocol
     private let flushPendingPurchases: @Sendable () async -> Void
 
     private var latestSnapshot: SyncStateSnapshot?
+    private var latestSnapshotVersion: SnapshotVersion?
+    private var latestPublishedVersion: SnapshotVersion?
     private var activeDistinctId: String
     private var identityGeneration: UInt64
     private var isReconcilingPurchases: Bool = false
 
     private var observationTask: Task<Void, Never>?
     private var deadlineTimerTask: Task<Void, Never>?
+    private var activePublishTask: Task<Void, Never>?
+    private var publishVersionWaiters: [(version: SnapshotVersion, continuation: CheckedContinuation<Void, Never>)] = []
 
     init(
         syncCoordinator: SyncCoordinator,
@@ -43,6 +64,7 @@ actor FeatureService {
     deinit {
         observationTask?.cancel()
         deadlineTimerTask?.cancel()
+        publishVersionWaiters.forEach { $0.continuation.resume() }
     }
 
     // MARK: - Lifecycle & Observation
@@ -54,11 +76,19 @@ actor FeatureService {
         observationTask?.cancel()
         let stream = await syncCoordinator.stateUpdates(replayCurrent: true)
 
-        if let initialSnapshot {
-            await applySnapshot(initialSnapshot, notifyDelegate: false)
+        let current = await syncCoordinator.currentState()
+        let startupSnapshot: SyncStateSnapshot
+        if let initialSnapshot, SnapshotVersion(initialSnapshot) >= SnapshotVersion(current) {
+            startupSnapshot = initialSnapshot
         } else {
-            let current = await syncCoordinator.currentState()
-            await applySnapshot(current, notifyDelegate: false)
+            startupSnapshot = current
+        }
+        let applied = await applySnapshot(
+            startupSnapshot,
+            notifyDelegate: startupSnapshot.stateSequence > 0
+        )
+        if !applied, deadlineTimerTask == nil, let latestSnapshot {
+            rescheduleDeadlineTimer(for: latestSnapshot)
         }
 
         observationTask = Task { [weak self] in
@@ -74,6 +104,9 @@ actor FeatureService {
         observationTask = nil
         deadlineTimerTask?.cancel()
         deadlineTimerTask = nil
+        let pending = publishVersionWaiters
+        publishVersionWaiters.removeAll()
+        pending.forEach { $0.continuation.resume() }
     }
 
     /// Marks whether the current customer has unsynced local StoreKit purchases waiting on `POST /v1/purchase`.
@@ -92,8 +125,19 @@ actor FeatureService {
         let snapshotMatchesNewPerson = latestSnapshot?.distinctId == distinctId && latestSnapshot?.facts != nil
         if !snapshotMatchesNewPerson {
             let info = featureInfo
-            await MainActor.run {
-                info.reset(identityGeneration: identityGeneration, notifyDelegate: true)
+            let previous = activePublishTask
+            let task = Task<Void, Never> {
+                if let previous {
+                    await previous.value
+                }
+                await MainActor.run {
+                    info.reset(identityGeneration: identityGeneration, notifyDelegate: true)
+                }
+            }
+            activePublishTask = task
+            await task.value
+            if activePublishTask == task {
+                activePublishTask = nil
             }
         } else {
             await publishCurrentProjection(notifyDelegate: true)
@@ -140,8 +184,13 @@ actor FeatureService {
             throw CancellationError()
         }
         await applySnapshot(refreshed, notifyDelegate: true)
-        let refreshedNow = adjustedNow(for: refreshed)
-        let entry = refreshed.facts?.access[featureId]
+        let snapshotToEvaluate = latestSnapshotForCustomer(
+            distinctId: startDistinctId,
+            minimumVersion: SnapshotVersion(refreshed),
+            fallback: refreshed
+        )
+        let refreshedNow = adjustedNow(for: snapshotToEvaluate)
+        let entry = snapshotToEvaluate.facts?.access[featureId]
         return FeatureAccess.evaluate(
             featureId: featureId,
             entry: entry,
@@ -203,7 +252,12 @@ actor FeatureService {
             throw CancellationError()
         }
         await applySnapshot(refreshed, notifyDelegate: true)
-        return evaluateAll(from: refreshed, at: adjustedNow(for: refreshed))
+        let snapshotToEvaluate = latestSnapshotForCustomer(
+            distinctId: startDistinctId,
+            minimumVersion: SnapshotVersion(refreshed),
+            fallback: refreshed
+        )
+        return evaluateAll(from: snapshotToEvaluate, at: adjustedNow(for: snapshotToEvaluate))
     }
 
     // MARK: - Projection & Live Deadline Timer
@@ -213,37 +267,126 @@ actor FeatureService {
             return latestSnapshot
         }
         let current = await syncCoordinator.currentState()
+        if let latestSnapshot {
+            return latestSnapshot
+        }
         latestSnapshot = current
         return current
     }
 
-    private func applySnapshot(_ snapshot: SyncStateSnapshot, notifyDelegate: Bool) async {
-        latestSnapshot = snapshot
-        await publishCurrentProjection(notifyDelegate: notifyDelegate)
-        rescheduleDeadlineTimer(for: snapshot)
+    private func latestSnapshotForCustomer(
+        distinctId: String,
+        minimumVersion: SnapshotVersion,
+        fallback: SyncStateSnapshot
+    ) -> SyncStateSnapshot {
+        guard let latestSnapshot,
+              latestSnapshot.distinctId == nil || latestSnapshot.distinctId == distinctId,
+              SnapshotVersion(latestSnapshot) >= minimumVersion
+        else {
+            return fallback
+        }
+        return latestSnapshot
     }
 
-    private func publishCurrentProjection(notifyDelegate: Bool) async {
-        let info = featureInfo
-        let gen = identityGeneration
+    @discardableResult
+    private func applySnapshot(_ snapshot: SyncStateSnapshot, notifyDelegate: Bool) async -> Bool {
+        let version = SnapshotVersion(snapshot)
+        if let currentVersion = latestSnapshotVersion, version <= currentVersion {
+            await waitForPublished(atLeast: version)
+            return false
+        }
+        let startGeneration = identityGeneration
+        latestSnapshot = snapshot
+        latestSnapshotVersion = version
+        await publishCurrentProjection(requiredVersion: version, notifyDelegate: notifyDelegate)
+        if latestSnapshotVersion == version, identityGeneration == startGeneration {
+            rescheduleDeadlineTimer(for: snapshot)
+        }
+        return true
+    }
 
-        guard let snapshot = latestSnapshot,
-              !snapshot.isTombstoned,
-              let facts = snapshot.facts,
-              snapshot.distinctId == nil || snapshot.distinctId == activeDistinctId
-        else {
-            let state: FeatureInfo.State = isReconcilingPurchases ? .reconciling : .unknown
-            await MainActor.run {
-                info.publish(features: [:], state: state, identityGeneration: gen, notifyDelegate: notifyDelegate)
+    private func waitForPublished(atLeast version: SnapshotVersion) async {
+        if let latestPublishedVersion, latestPublishedVersion >= version {
+            return
+        }
+        await withCheckedContinuation { continuation in
+            if let latestPublishedVersion, latestPublishedVersion >= version {
+                continuation.resume()
+                return
             }
+            publishVersionWaiters.append((version: version, continuation: continuation))
+        }
+    }
+
+    private func markPublishedVersion(_ version: SnapshotVersion) {
+        if latestPublishedVersion.map({ version > $0 }) ?? true {
+            latestPublishedVersion = version
+        }
+        let currentPublished = latestPublishedVersion!
+        var remaining: [(version: SnapshotVersion, continuation: CheckedContinuation<Void, Never>)] = []
+        var ready: [CheckedContinuation<Void, Never>] = []
+        for waiter in publishVersionWaiters {
+            if currentPublished >= waiter.version {
+                ready.append(waiter.continuation)
+            } else {
+                remaining.append(waiter)
+            }
+        }
+        publishVersionWaiters = remaining
+        ready.forEach { $0.resume() }
+    }
+
+    private func publishCurrentProjection(
+        requiredVersion: SnapshotVersion? = nil,
+        notifyDelegate: Bool
+    ) async {
+        if let requiredVersion,
+           let latestPublishedVersion,
+           latestPublishedVersion >= requiredVersion {
             return
         }
 
-        let now = adjustedNow(for: snapshot)
-        let evaluated = evaluateAll(from: facts, at: now)
-        let state: FeatureInfo.State = isReconcilingPurchases ? .reconciling : .ready
-        await MainActor.run {
-            info.publish(features: evaluated, state: state, identityGeneration: gen, notifyDelegate: notifyDelegate)
+        let info = featureInfo
+        let gen = identityGeneration
+        let snapshot = latestSnapshot
+        let snapshotVersion = latestSnapshotVersion
+        let previous = activePublishTask
+
+        let task: Task<Void, Never>
+        if let snapshot,
+           !snapshot.isTombstoned,
+           let facts = snapshot.facts,
+           snapshot.distinctId == nil || snapshot.distinctId == activeDistinctId {
+            let now = adjustedNow(for: snapshot)
+            let evaluated = evaluateAll(from: facts, at: now)
+            let state: FeatureInfo.State = isReconcilingPurchases ? .reconciling : .ready
+            task = Task<Void, Never> {
+                if let previous {
+                    await previous.value
+                }
+                await MainActor.run {
+                    info.publish(features: evaluated, state: state, identityGeneration: gen, notifyDelegate: notifyDelegate)
+                }
+            }
+        } else {
+            let state: FeatureInfo.State = isReconcilingPurchases ? .reconciling : .unknown
+            task = Task<Void, Never> {
+                if let previous {
+                    await previous.value
+                }
+                await MainActor.run {
+                    info.publish(features: [:], state: state, identityGeneration: gen, notifyDelegate: notifyDelegate)
+                }
+            }
+        }
+
+        activePublishTask = task
+        await task.value
+        if activePublishTask == task {
+            activePublishTask = nil
+        }
+        if let snapshotVersion {
+            markPublishedVersion(snapshotVersion)
         }
     }
 
@@ -319,7 +462,10 @@ actor FeatureService {
         await publishCurrentProjection(notifyDelegate: true)
         // 2. Refresh in background to pick up Apple auto-renewals or server-side monthly credit refills.
         if let refreshed = try? await syncCoordinator.sync() {
-            await applySnapshot(refreshed, notifyDelegate: true)
+            let applied = await applySnapshot(refreshed, notifyDelegate: true)
+            if !applied, deadlineTimerTask == nil, let latest = latestSnapshot {
+                rescheduleDeadlineTimer(for: latest)
+            }
         } else if let latest = latestSnapshot {
             rescheduleDeadlineTimer(for: latest)
         }
