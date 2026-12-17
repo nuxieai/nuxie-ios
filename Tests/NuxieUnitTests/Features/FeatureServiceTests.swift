@@ -295,6 +295,101 @@ final class FeatureServiceTests: XCTestCase {
         }
         await service.stop()
     }
+
+    func testDelayedStartAndBufferedStreamSnapshotsNeverRollBackNewerFeatures() async throws {
+        // 1. Delayed `start(initialSnapshot:)` after `refreshFeatures` must not regress to empty facts.
+        do {
+            let (api, store, coordinator, info, service) = try makeStack(distinctId: "user_1")
+            let staleInitial = store.initialSynchronousState
+            await api.setSyncHandler { req, idx in
+                let access: [String: SyncFactAccess] = idx >= 1
+                    ? ["pro": SyncFactAccess(ends: nil, changed: Date())]
+                    : [:]
+                return SyncResponse(
+                    taken: 0,
+                    now: Date(),
+                    id: req.person.id,
+                    heard: nil,
+                    revision: Int64(idx + 1),
+                    facts: SyncFacts(revision: Int64(idx + 1), access: access)
+                )
+            }
+
+            _ = try await coordinator.sync()
+            let refreshed = try await service.refreshFeatures(forceFullSync: true)
+            XCTAssertEqual(refreshed["pro"]?.allowed, true)
+
+            // Delayed startup task running after refreshFeatures must keep the newer snapshot.
+            await service.start(initialSnapshot: staleInitial)
+            let proAfterStart = try await service.hasFeature("pro")
+            XCTAssertTrue(proAfterStart.allowed)
+            let syncs = await api.syncCount
+            XCTAssertEqual(syncs, 2, "Delayed start must not clear cached facts or trigger an extra sync")
+            let infoAllowed = await MainActor.run { info.isAllowed("pro") }
+            XCTAssertTrue(infoAllowed)
+            await service.stop()
+        }
+
+        // 2. Concurrent sync + observation stream updates must never roll back newer refreshed access.
+        for _ in 0..<25 {
+            let (api, _, coordinator, info, service) = try makeStack(distinctId: "user_1")
+            await api.setSyncHandler { req, idx in
+                let access: [String: SyncFactAccess] = idx >= 1
+                    ? ["pro": SyncFactAccess(ends: nil, changed: Date())]
+                    : [:]
+                return SyncResponse(
+                    taken: 0,
+                    now: Date(),
+                    id: req.person.id,
+                    heard: nil,
+                    revision: Int64(idx + 1),
+                    facts: SyncFacts(revision: Int64(idx + 1), access: access)
+                )
+            }
+
+            let startTask = Task { await service.start() }
+            _ = try await coordinator.sync()
+            _ = try await service.refreshFeatures(forceFullSync: true)
+            let pro = try await service.hasFeature("pro")
+            XCTAssertTrue(pro.allowed)
+            let syncs = await api.syncCount
+            XCTAssertEqual(syncs, 2)
+            _ = await startTask.value
+            await Task.yield()
+            let proAfterYield = try await service.hasFeature("pro")
+            XCTAssertTrue(proAfterYield.allowed)
+            let syncsAfterYield = await api.syncCount
+            XCTAssertEqual(syncsAfterYield, 2)
+            let infoAllowed = await MainActor.run { info.isAllowed("pro") }
+            XCTAssertTrue(infoAllowed)
+            await service.stop()
+        }
+
+        // 3. `hasFeature` must wait until `FeatureInfo` on MainActor reflects the synced snapshot even
+        //    when `observationTask` enters `applySnapshot` first.
+        for _ in 0..<25 {
+            let (api, _, _, info, service) = try makeStack(distinctId: "user_1")
+            await api.setSyncHandler { req, idx in
+                SyncResponse(
+                    taken: 0,
+                    now: Date(),
+                    id: req.person.id,
+                    heard: nil,
+                    revision: Int64(idx + 1),
+                    facts: SyncFacts(
+                        revision: Int64(idx + 1),
+                        access: ["pro": SyncFactAccess(ends: nil, changed: Date())]
+                    )
+                )
+            }
+            await service.start()
+            let pro = try await service.hasFeature("pro")
+            XCTAssertTrue(pro.allowed)
+            let infoAllowed = await MainActor.run { info.isAllowed("pro") }
+            XCTAssertTrue(infoAllowed)
+            await service.stop()
+        }
+    }
 }
 
 private actor AsyncGate {
