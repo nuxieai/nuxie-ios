@@ -8,11 +8,24 @@ import StoreKit
 struct NuxieStoreService: PrimerStoreService {
     let products: ProductService
     let transactions: TransactionService
+    let webFunnel: WebFunnelService?
+    let webCheckoutRouting: NuxieConfiguration.WebCheckoutRouting
     private let resolver = StoreProductResolver()
 
-    init(products: ProductService, transactions: TransactionService) {
+    init(
+        products: ProductService,
+        transactions: TransactionService,
+        webFunnel: WebFunnelService? = nil,
+        webCheckoutRouting: NuxieConfiguration.WebCheckoutRouting = .experienceControlled
+    ) {
         self.products = products
         self.transactions = transactions
+        self.webFunnel = webFunnel
+        self.webCheckoutRouting = webCheckoutRouting
+    }
+
+    var prefersWebBreakout: Bool {
+        webCheckoutRouting == .preferWebBreakout && webFunnel != nil
     }
 
     /// The product `id`, with its StoreKit introductory offer and the
@@ -92,6 +105,33 @@ struct NuxieStoreService: PrimerStoreService {
             return .pending
         } catch {
             LogWarning("Nux: purchase of \(id) failed: \(error)")
+            return .failed
+        }
+    }
+
+    /// App2Web Breakout checkout for `webProductId`, offered by `publication`'s version:
+    /// prepares and opens `/b/<entry_token>` and suspends until matching `breakout_return`
+    /// redemption or foreground reconciliation settles without dismissing the paywall.
+    func purchaseViaWebBreakout(
+        webProductId: String,
+        for person: UInt64,
+        from publication: PrimerPublication
+    ) async -> PrimerPurchaseStatus {
+        guard let webFunnel else {
+            LogWarning("Nux: Web Breakout purchase of \(webProductId) unavailable: WebFunnelService is not configured")
+            return .failed
+        }
+        let request = WebBreakoutRequest(
+            experienceId: publication.experienceId,
+            productId: webProductId,
+            locale: Locale.current.identifier
+        )
+        switch await webFunnel.purchaseViaBreakout(request, expectedPersonGeneration: person) {
+        case .completed:
+            return .completed
+        case .canceled:
+            return .cancelled
+        case .failed:
             return .failed
         }
     }

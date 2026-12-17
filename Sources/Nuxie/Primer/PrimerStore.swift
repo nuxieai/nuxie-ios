@@ -36,6 +36,7 @@ package struct PrimerStore: NuxMachineStore {
     private let productReadTimeout: TimeInterval
     private let purchaseTimeout: TimeInterval
     private let purchaseFlights: PurchaseFlightTracker
+    private let webProducts: WebProductRegistry
 
     package init(
         service: any PrimerStoreService,
@@ -54,6 +55,7 @@ package struct PrimerStore: NuxMachineStore {
         self.productReadTimeout = productReadTimeout
         self.purchaseTimeout = purchaseTimeout
         self.purchaseFlights = PurchaseFlightTracker()
+        self.webProducts = WebProductRegistry()
     }
 
     package func perform(_ call: NuxMachineCall) -> Task<NuxMachineReply, any Error> {
@@ -65,11 +67,18 @@ package struct PrimerStore: NuxMachineStore {
         let productReadTimeout = productReadTimeout
         let purchaseTimeout = purchaseTimeout
         let purchaseFlights = purchaseFlights
+        let webProducts = webProducts
         switch call.externName {
         case "product":
             guard case .text(let id)? = call.arguments.first(where: { $0.name == "ios" })?.value else {
                 return Task { .failure(Self.noProduct("no App Store product is named")) }
             }
+            let rawWebId: String? = if case .text(let webId)? = call.arguments.first(where: { $0.name == "web" })?.value {
+                webId.trimmingCharacters(in: .whitespacesAndNewlines)
+            } else {
+                nil
+            }
+            webProducts.record(nativeId: id, webId: rawWebId?.isEmpty == false ? rawWebId : nil)
             return Task {
                 await Self.fetchProduct(
                     id: id,
@@ -97,6 +106,29 @@ package struct PrimerStore: NuxMachineStore {
                   case .text(let id)? = fields.first(where: { $0.name == "id" })?.value else {
                 return Task { .failure(Self.noProduct("the purchase names no product")) }
             }
+            let explicitCheckout = Self.extractCheckoutMode(from: call.arguments)
+            let mappedWebId = webProducts.webId(for: id)
+            let breakoutProductId: String?
+            switch explicitCheckout {
+            case "web_breakout":
+                breakoutProductId = mappedWebId ?? id
+            case "native":
+                breakoutProductId = nil
+            default:
+                breakoutProductId = service.prefersWebBreakout ? mappedWebId : nil
+            }
+            if let webProductId = breakoutProductId {
+                return Task {
+                    await Self.performWebBreakoutPurchase(
+                        nativeId: id,
+                        webProductId: webProductId,
+                        for: person,
+                        from: publication,
+                        using: service,
+                        cache: cache
+                    )
+                }
+            }
             return Task {
                 await Self.performPurchase(
                     id: id,
@@ -121,6 +153,60 @@ package struct PrimerStore: NuxMachineStore {
         default:
             let name = call.externName
             return Task { throw NuxMachineStoreFault.unknownExtern(name) }
+        }
+    }
+
+    private static func extractCheckoutMode(from arguments: [NuxMachineField]) -> String? {
+        guard let value = arguments.first(where: { $0.name == "checkout" })?.value else {
+            return nil
+        }
+        switch value {
+        case .enumeration(let mode), .text(let mode):
+            let trimmed = mode.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        default:
+            return nil
+        }
+    }
+
+    private static func performWebBreakoutPurchase(
+        nativeId: String,
+        webProductId: String,
+        for person: UInt64,
+        from publication: PrimerPublication,
+        using service: any PrimerStoreService,
+        cache: PrimerProductDiskCache?
+    ) async -> NuxMachineReply {
+        let epoch = cache?.currentEpoch()
+        let status = await service.purchaseViaWebBreakout(
+            webProductId: webProductId,
+            for: person,
+            from: publication
+        )
+        if status == .completed {
+            cache?.store(entitlement: nativeId, owned: true, expectedEpoch: epoch)
+        }
+        return .purchase(NuxMachinePurchaseStatus(status))
+    }
+
+    private final class WebProductRegistry: @unchecked Sendable {
+        private let lock = NSLock()
+        private var mapping: [String: String] = [:]
+
+        func record(nativeId: String, webId: String?) {
+            lock.withLock {
+                if let webId {
+                    mapping[nativeId] = webId
+                } else {
+                    mapping.removeValue(forKey: nativeId)
+                }
+            }
+        }
+
+        func webId(for nativeId: String) -> String? {
+            lock.withLock {
+                mapping[nativeId]
+            }
         }
     }
 

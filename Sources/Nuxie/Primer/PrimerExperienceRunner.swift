@@ -274,15 +274,30 @@ package protocol PrimerStoreService: Sendable {
     /// Whether the current person holds an active entitlement or verified
     /// transaction for `id`. Throws a [`PrimerStoreFailure`] if unavailable.
     func has(id: String) async throws -> Bool
+    /// Whether native Experience `purchase()` actions with a declared `web` product ID should
+    /// default to Web Breakout checkout when `checkout` is omitted.
+    var prefersWebBreakout: Bool { get }
     /// Buy the product `id` for `person`, offered by `publication`.
     func purchase(id: String, for person: UInt64, from publication: PrimerPublication) async -> PrimerPurchaseStatus
+    /// Buy `webProductId` via App2Web Breakout checkout in place for `person`, offered by `publication`.
+    func purchaseViaWebBreakout(webProductId: String, for person: UInt64, from publication: PrimerPublication) async -> PrimerPurchaseStatus
     /// Restore `person`'s purchases.
     func restore(for person: UInt64) async -> PrimerPurchaseStatus
 }
 
 extension PrimerStoreService {
+    package var prefersWebBreakout: Bool { false }
+
     package func has(id: String) async throws -> Bool {
         try await product(id: id)?.owned ?? false
+    }
+
+    package func purchaseViaWebBreakout(
+        webProductId: String,
+        for person: UInt64,
+        from publication: PrimerPublication
+    ) async -> PrimerPurchaseStatus {
+        .failed
     }
 }
 

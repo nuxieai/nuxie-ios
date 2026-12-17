@@ -106,6 +106,19 @@ public final class NuxieConfiguration {
     /// Transaction finishing ownership (default: `.full`).
     public var purchaseHandlingMode: PurchaseHandlingMode = .full
 
+    /// Controls how native Experience `purchase()` actions route when a product defines a `web` ID.
+    public enum WebCheckoutRouting: String, Sendable, Equatable {
+        /// Native Experience `purchase()` actions use StoreKit unless the Experience explicitly
+        /// requests `checkout: "web_breakout"` (default).
+        case experienceControlled = "experience_controlled"
+        /// Native Experience `purchase()` actions route through Web Breakout whenever the product
+        /// declares a `web` identifier, unless the Experience explicitly requests `checkout: "native"`.
+        case preferWebBreakout = "prefer_web_breakout"
+    }
+
+    /// Checkout routing policy for native Experience `purchase()` actions (default: `.experienceControlled`).
+    public var webCheckoutRouting: WebCheckoutRouting = .experienceControlled
+
     /// Optional purchase delegate for RevenueCat, Superwall, or custom checkout.
     public var purchaseDelegate: NuxiePurchaseDelegate?
 
@@ -135,6 +148,7 @@ struct NuxieSetupConfiguration: Sendable {
     let enableConsoleLogging: Bool
     let redactSensitiveData: Bool
     let purchaseHandlingMode: NuxieConfiguration.PurchaseHandlingMode
+    let webCheckoutRouting: NuxieConfiguration.WebCheckoutRouting
     let purchaseDelegate: NuxiePurchaseDelegate?
     let experiencesEnabled: Bool
     let nuxExperiences: (any PrimerExperienceRunner)?
@@ -154,6 +168,7 @@ struct NuxieSetupConfiguration: Sendable {
         self.enableConsoleLogging = builder.enableConsoleLogging
         self.redactSensitiveData = builder.redactSensitiveData
         self.purchaseHandlingMode = builder.purchaseHandlingMode
+        self.webCheckoutRouting = builder.webCheckoutRouting
         self.purchaseDelegate = builder.purchaseDelegate
         self.experiencesEnabled = builder.experiencesEnabled
         self.nuxExperiences = builder.nuxExperiences

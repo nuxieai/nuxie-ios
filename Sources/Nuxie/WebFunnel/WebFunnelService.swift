@@ -5,15 +5,61 @@ import UIKit
 import AppKit
 #endif
 
+/// Outcome of an in-place App2Web Breakout purchase triggered by a native Experience `purchase()` action.
+enum WebBreakoutPurchaseOutcome: Equatable, Sendable {
+    case completed
+    case canceled
+    case failed
+}
+
 /// Coordinates Web2App `/r/<token>` claim redemption and App2Web `/b/<entryToken>` Breakout
 /// checkout with `SyncCoordinator`, `FeatureService`, and the host browser.
 actor WebFunnelService {
+    private final class BreakoutPurchaseWaiter: @unchecked Sendable {
+        let id = UUID()
+        let breakoutId: String
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<WebBreakoutPurchaseOutcome, Never>?
+        private var settledOutcome: WebBreakoutPurchaseOutcome?
+
+        init(breakoutId: String) {
+            self.breakoutId = breakoutId
+        }
+
+        func attach(_ continuation: CheckedContinuation<WebBreakoutPurchaseOutcome, Never>) {
+            let immediate: WebBreakoutPurchaseOutcome? = lock.withLock {
+                if let settledOutcome {
+                    return settledOutcome
+                }
+                self.continuation = continuation
+                return nil
+            }
+            if let immediate {
+                continuation.resume(returning: immediate)
+            }
+        }
+
+        @discardableResult
+        func resolve(_ outcome: WebBreakoutPurchaseOutcome) -> Bool {
+            let cont: CheckedContinuation<WebBreakoutPurchaseOutcome, Never>? = lock.withLock {
+                guard settledOutcome == nil else { return nil }
+                settledOutcome = outcome
+                let current = continuation
+                continuation = nil
+                return current
+            }
+            cont?.resume(returning: outcome)
+            return cont != nil
+        }
+    }
+
     private struct PendingBreakout {
         let breakoutId: String
         let reconcileUntil: Date
         let installId: UUID
         let personGeneration: UInt64
-        let baselineFeatures: [String: FeatureAccess]
+        var baselineFeatures: [String: FeatureAccess]
+        var purchaseWaiter: BreakoutPurchaseWaiter?
     }
 
     private let coreInstanceId: UUID
@@ -23,17 +69,27 @@ actor WebFunnelService {
     private let identity: IdentityService
     private let dateProvider: DateProviderProtocol
     private let sleepProvider: SleepProviderProtocol
+    private let foregroundBreakoutGraceDelay: TimeInterval
+    private let foregroundBreakoutRetryDelay: TimeInterval
     private let openURL: @Sendable (URL) async -> Bool
     private let onClaimRedeemed: @Sendable (WebClaimRedemptionResult, UInt64) async -> Void
 
     private var pendingBreakout: PendingBreakout?
     private var reconciliationTask: Task<Void, Never>?
+    private var activeRedemptionCount: Int = 0
+    private var redemptionIdleWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var isStopped: Bool = false
 
     private static let maxClaimRetries = 2
     private static let minRetryDelay: TimeInterval = 0.1
     private static let maxRetryDelay: TimeInterval = 30.0
     private static let checkoutReconciliationLifetime: TimeInterval = 45 * 60
+    private static let defaultForegroundBreakoutGraceDelay: TimeInterval = 0.5
+    private static let defaultForegroundBreakoutRetryDelay: TimeInterval = 1.5
+    private static let waiterExpiryGrace: TimeInterval = 30.0
+    private static let minWaiterTimeout: TimeInterval = 60.0
+    private static let maxWaiterTimeout: TimeInterval = 15 * 60
+    private static let maxRedemptionRewaits = 3
 
     init(
         coreInstanceId: UUID = UUID(),
@@ -43,6 +99,8 @@ actor WebFunnelService {
         identity: IdentityService,
         dateProvider: DateProviderProtocol = SystemDateProvider(),
         sleepProvider: SleepProviderProtocol = SystemSleepProvider(),
+        foregroundBreakoutGraceDelay: TimeInterval = WebFunnelService.defaultForegroundBreakoutGraceDelay,
+        foregroundBreakoutRetryDelay: TimeInterval = WebFunnelService.defaultForegroundBreakoutRetryDelay,
         openURL: (@Sendable (URL) async -> Bool)? = nil,
         onClaimRedeemed: @escaping @Sendable (WebClaimRedemptionResult, UInt64) async -> Void = { _, _ in }
     ) {
@@ -53,6 +111,8 @@ actor WebFunnelService {
         self.identity = identity
         self.dateProvider = dateProvider
         self.sleepProvider = sleepProvider
+        self.foregroundBreakoutGraceDelay = max(0, foregroundBreakoutGraceDelay)
+        self.foregroundBreakoutRetryDelay = max(0, foregroundBreakoutRetryDelay)
         self.openURL = openURL ?? { url in
             await Self.defaultOpenURL(url)
         }
@@ -76,6 +136,9 @@ actor WebFunnelService {
                 isRetryable: false
             )
         }
+
+        activeRedemptionCount += 1
+        defer { finishActiveRedemption() }
 
         // Pin the initiating identity & install BEFORE suspending on `/v1/sync` so a concurrent
         // account switch or reset can never bind the token to a different customer.
@@ -159,10 +222,18 @@ actor WebFunnelService {
         }
 
         // Only clear the pending Breakout when both the return kind and breakout ID match.
+        // Capture any awaiting native purchase waiter immediately so concurrent foreground
+        // reconciliation cannot race it to `.canceled` while post-commit feature refresh runs.
+        var matchedBreakoutWaiter: BreakoutPurchaseWaiter?
         if result.isBreakoutReturn,
            let breakoutId = result.breakoutId,
-           pendingBreakout?.breakoutId == breakoutId {
+           let pending = pendingBreakout,
+           pending.breakoutId == breakoutId {
+            matchedBreakoutWaiter = pending.purchaseWaiter
             pendingBreakout = nil
+        }
+        defer {
+            matchedBreakoutWaiter?.resolve(.completed)
         }
 
         // Refresh full account facts & `$web_handoff` properties via a non-coalescing post-commit
@@ -176,13 +247,28 @@ actor WebFunnelService {
             && !postCommitInstall.isTombstoned
 
         if stillSameCustomer {
+            var refreshedAfterClaim: [String: FeatureAccess]?
             do {
-                _ = try await features.refreshFeatures(forceFullSync: true)
+                refreshedAfterClaim = try await features.refreshFeatures(forceFullSync: true)
             } catch is CancellationError {
                 // Keep post-commit refresh cancellation non-fatal for the already-redeemed result.
             } catch {
                 LogWarning("Post-claim feature refresh failed; background sync will reconcile: \(error)")
             }
+
+            // If a different claim redeemed while another Breakout purchase is awaiting manual
+            // foreground confirmation, fold its updated features into that Breakout's baseline
+            // so unrelated grants cannot falsely mark the waiting Breakout completed.
+            if matchedBreakoutWaiter == nil,
+               let refreshedAfterClaim,
+               var currentPending = pendingBreakout,
+               currentPending.personGeneration == startIdentity.personGeneration,
+               currentPending.installId == startInstallId {
+                currentPending.baselineFeatures = refreshedAfterClaim
+                pendingBreakout = currentPending
+            }
+
+            matchedBreakoutWaiter?.resolve(.completed)
 
             let postRefreshInstall = await syncCoordinator.installState()
             if !isStopped,
@@ -274,6 +360,18 @@ actor WebFunnelService {
         _ session: WebBreakoutSession,
         expectedPersonGeneration: UInt64? = nil
     ) async throws {
+        try await openBreakoutInternal(
+            session,
+            expectedPersonGeneration: expectedPersonGeneration,
+            purchaseWaiter: nil
+        )
+    }
+
+    private func openBreakoutInternal(
+        _ session: WebBreakoutSession,
+        expectedPersonGeneration: UInt64?,
+        purchaseWaiter: BreakoutPurchaseWaiter?
+    ) async throws {
         guard !isStopped else { throw CancellationError() }
         guard WebClaimURLParser.isSafeWebDestination(session.entryURL) else {
             throw WebFunnelError(
@@ -330,24 +428,104 @@ actor WebFunnelService {
             session.expiresAt,
             adjustedNow.addingTimeInterval(Self.checkoutReconciliationLifetime)
         )
+        let supersededWaiter = pendingBreakout?.purchaseWaiter
         pendingBreakout = PendingBreakout(
             breakoutId: session.breakoutId,
             reconcileUntil: reconcileUntil,
             installId: currentInstall.installId,
             personGeneration: liveIdentity.personGeneration,
-            baselineFeatures: baselineFeatures
+            baselineFeatures: baselineFeatures,
+            purchaseWaiter: purchaseWaiter
         )
+        supersededWaiter?.resolve(.canceled)
 
         let opened = await openURL(session.entryURL)
         if !opened {
             if pendingBreakout?.breakoutId == session.breakoutId {
                 pendingBreakout = nil
             }
+            purchaseWaiter?.resolve(.failed)
             throw WebFunnelError(
                 code: "browser_launch_failed",
                 message: "Unable to open the Breakout checkout URL in the system browser.",
                 isRetryable: false
             )
+        }
+    }
+
+    /// Prepares and opens a Breakout checkout session for an in-place native Experience
+    /// `purchase()` action, suspending until a matching `breakout_return` claim redeems,
+    /// confirmed manual-return access reconciliation completes, or the user returns without
+    /// purchasing. Never dismisses the active Experience.
+    func purchaseViaBreakout(
+        _ request: WebBreakoutRequest,
+        expectedPersonGeneration: UInt64
+    ) async -> WebBreakoutPurchaseOutcome {
+        guard !isStopped else { return .failed }
+        guard identity.snapshot().personGeneration == expectedPersonGeneration else {
+            LogInfo("Nux: Web Breakout purchase refused: the person it was asked for is no longer here")
+            return .failed
+        }
+
+        let session: WebBreakoutSession
+        do {
+            session = try await prepareBreakout(
+                request,
+                expectedPersonGeneration: expectedPersonGeneration
+            )
+        } catch is CancellationError {
+            return Task.isCancelled ? .canceled : .failed
+        } catch {
+            LogWarning("Nux: Web Breakout prepare failed: \(error)")
+            return .failed
+        }
+
+        let waiter = BreakoutPurchaseWaiter(breakoutId: session.breakoutId)
+        do {
+            try await openBreakoutInternal(
+                session,
+                expectedPersonGeneration: session.preparedScope?.personGeneration ?? expectedPersonGeneration,
+                purchaseWaiter: waiter
+            )
+        } catch is CancellationError {
+            waiter.resolve(.canceled)
+            return Task.isCancelled ? .canceled : .failed
+        } catch {
+            waiter.resolve(.failed)
+            LogWarning("Nux: Web Breakout open failed: \(error)")
+            return .failed
+        }
+
+        let currentSnapshot = await syncCoordinator.currentState()
+        let adjustedNow = currentSnapshot.adjustedNow(localNow: dateProvider.now())
+        let remaining = session.expiresAt.timeIntervalSince(adjustedNow) + Self.waiterExpiryGrace
+        let timeoutSeconds = min(max(remaining, Self.minWaiterTimeout), Self.maxWaiterTimeout)
+
+        let timeoutTask = Task { [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            await self?.detachAndResolveWaiter(
+                waiterId: waiter.id,
+                breakoutId: session.breakoutId,
+                outcome: .canceled
+            )
+        }
+        defer { timeoutTask.cancel() }
+
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                waiter.attach(continuation)
+            }
+        } onCancel: {
+            timeoutTask.cancel()
+            waiter.resolve(.canceled)
+            Task { [weak self] in
+                await self?.detachBreakoutWaiter(waiterId: waiter.id, breakoutId: session.breakoutId)
+            }
         }
     }
 
@@ -379,8 +557,34 @@ actor WebFunnelService {
 
     /// Refreshes entitlements when returning to the foreground after an opened Breakout session,
     /// clearing the pending Breakout once newly granted or extended access is confirmed.
+    ///
+    /// When an in-place native Experience `purchase()` action is waiting on this Breakout, waits a
+    /// brief grace window (and yields to any in-flight `redeemClaim`) so Universal Link returns win
+    /// cleanly over manual-return cancellation, then confirms access or unblocks the waiting
+    /// purchase with `.canceled` while preserving passive entitlement reconciliation.
     func reconcilePendingBreakoutOnForeground() async {
-        guard !isStopped, let pending = pendingBreakout else { return }
+        guard !isStopped, let initialPending = pendingBreakout else { return }
+
+        if initialPending.purchaseWaiter != nil {
+            if activeRedemptionCount == 0, foregroundBreakoutGraceDelay > 0 {
+                do {
+                    try await sleepProvider.sleep(for: foregroundBreakoutGraceDelay)
+                } catch is CancellationError {
+                    return
+                } catch {
+                    // Ignore sleep errors and proceed to reconciliation.
+                }
+            }
+            while activeRedemptionCount > 0 && !isStopped && !Task.isCancelled {
+                await waitForActiveRedemptions()
+            }
+            guard !isStopped, !Task.isCancelled else { return }
+        }
+
+        guard let pending = pendingBreakout, pending.breakoutId == initialPending.breakoutId else {
+            return
+        }
+
         let currentInstall = await syncCoordinator.installState()
         let currentSnapshot = await syncCoordinator.currentState()
         let currentIdentity = identity.snapshot()
@@ -391,34 +595,179 @@ actor WebFunnelService {
             || pending.installId != currentInstall.installId
             || pending.personGeneration != currentIdentity.personGeneration
             || pending.reconcileUntil <= adjustedNow {
-            pendingBreakout = nil
+            if pendingBreakout?.breakoutId == pending.breakoutId {
+                let waiter = pendingBreakout?.purchaseWaiter
+                pendingBreakout = nil
+                waiter?.resolve(.canceled)
+            }
             return
         }
 
-        do {
-            let refreshed = try await features.refreshFeatures(forceFullSync: true)
-            if Self.hasNewOrExtendedAccess(from: pending.baselineFeatures, to: refreshed),
-               pendingBreakout?.breakoutId == pending.breakoutId {
-                pendingBreakout = nil
-            }
-        } catch is CancellationError {
+        let confirmedFirstAttempt = await refreshAndConfirmBreakoutAccess(for: pending)
+        if confirmedFirstAttempt || Task.isCancelled || isStopped {
             return
-        } catch {
-            LogDebug("Foreground Breakout reconciliation refresh failed: \(error)")
         }
+
+        guard let activeWaiter = pendingBreakout?.breakoutId == pending.breakoutId
+            ? pendingBreakout?.purchaseWaiter
+            : nil
+        else {
+            return
+        }
+
+        if activeRedemptionCount == 0, foregroundBreakoutRetryDelay > 0 {
+            do {
+                try await sleepProvider.sleep(for: foregroundBreakoutRetryDelay)
+            } catch is CancellationError {
+                return
+            } catch {
+                // Ignore sleep errors and proceed to confirmation pass.
+            }
+        }
+        while activeRedemptionCount > 0 && !isStopped && !Task.isCancelled {
+            await waitForActiveRedemptions()
+        }
+        guard !isStopped, !Task.isCancelled else { return }
+
+        guard let rechecked = pendingBreakout, rechecked.breakoutId == pending.breakoutId else {
+            return
+        }
+
+        let confirmedSecondAttempt = await refreshAndConfirmBreakoutAccess(for: rechecked)
+        if confirmedSecondAttempt || Task.isCancelled || isStopped {
+            return
+        }
+
+        // Recheck active redemptions before detaching the waiter as `.canceled` so a matching
+        // return claim that began during the second feature refresh can finish first.
+        var redemptionRewaits = 0
+        while activeRedemptionCount > 0 && redemptionRewaits < Self.maxRedemptionRewaits {
+            redemptionRewaits += 1
+            await waitForActiveRedemptions()
+            guard !isStopped, !Task.isCancelled else { return }
+            guard let afterRedemption = pendingBreakout,
+                  afterRedemption.breakoutId == pending.breakoutId,
+                  afterRedemption.purchaseWaiter?.id == activeWaiter.id
+            else {
+                return
+            }
+            let confirmedAfterRedemption = await refreshAndConfirmBreakoutAccess(for: afterRedemption)
+            if confirmedAfterRedemption || Task.isCancelled || isStopped {
+                return
+            }
+        }
+
+        // Unblock the waiting native paywall in place while retaining passive `pendingBreakout`
+        // reconciliation until `reconcileUntil` so delayed payment settlements still unlock later.
+        detachAndResolveWaiter(
+            waiterId: activeWaiter.id,
+            breakoutId: pending.breakoutId,
+            outcome: .canceled
+        )
     }
 
     func handleIdentityChanged() {
+        let waiter = pendingBreakout?.purchaseWaiter
         pendingBreakout = nil
+        waiter?.resolve(.canceled)
         reconciliationTask?.cancel()
         reconciliationTask = nil
+        resumeAllRedemptionIdleWaiters()
     }
 
     func stop() {
         isStopped = true
+        let waiter = pendingBreakout?.purchaseWaiter
         pendingBreakout = nil
+        waiter?.resolve(.canceled)
         reconciliationTask?.cancel()
         reconciliationTask = nil
+        resumeAllRedemptionIdleWaiters()
+    }
+
+    private func refreshAndConfirmBreakoutAccess(for pending: PendingBreakout) async -> Bool {
+        do {
+            let refreshed = try await features.refreshFeatures(forceFullSync: true)
+            if Self.hasNewOrExtendedAccess(from: pending.baselineFeatures, to: refreshed) {
+                if pendingBreakout?.breakoutId == pending.breakoutId {
+                    let waiter = pendingBreakout?.purchaseWaiter
+                    pendingBreakout = nil
+                    waiter?.resolve(.completed)
+                }
+                return true
+            }
+            return false
+        } catch is CancellationError {
+            return false
+        } catch {
+            LogDebug("Foreground Breakout reconciliation refresh failed: \(error)")
+            return false
+        }
+    }
+
+    private func detachBreakoutWaiter(waiterId: UUID, breakoutId: String) {
+        guard var current = pendingBreakout,
+              current.breakoutId == breakoutId,
+              current.purchaseWaiter?.id == waiterId
+        else {
+            return
+        }
+        current.purchaseWaiter = nil
+        pendingBreakout = current
+    }
+
+    private func detachAndResolveWaiter(
+        waiterId: UUID,
+        breakoutId: String,
+        outcome: WebBreakoutPurchaseOutcome
+    ) {
+        guard var current = pendingBreakout,
+              current.breakoutId == breakoutId,
+              let waiter = current.purchaseWaiter,
+              waiter.id == waiterId
+        else {
+            return
+        }
+        current.purchaseWaiter = nil
+        pendingBreakout = current
+        waiter.resolve(outcome)
+    }
+
+    private func finishActiveRedemption() {
+        activeRedemptionCount = max(0, activeRedemptionCount - 1)
+        if activeRedemptionCount == 0 {
+            resumeAllRedemptionIdleWaiters()
+        }
+    }
+
+    private func waitForActiveRedemptions() async {
+        guard activeRedemptionCount > 0, !isStopped, !Task.isCancelled else { return }
+        let waiterId = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if activeRedemptionCount == 0 || isStopped || Task.isCancelled {
+                    continuation.resume()
+                } else {
+                    redemptionIdleWaiters[waiterId] = continuation
+                }
+            }
+        } onCancel: {
+            Task { [weak self] in
+                await self?.cancelRedemptionIdleWaiter(waiterId)
+            }
+        }
+    }
+
+    private func cancelRedemptionIdleWaiter(_ id: UUID) {
+        redemptionIdleWaiters.removeValue(forKey: id)?.resume()
+    }
+
+    private func resumeAllRedemptionIdleWaiters() {
+        let waiters = redemptionIdleWaiters.values
+        redemptionIdleWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume()
+        }
     }
 
     // MARK: - Helpers
