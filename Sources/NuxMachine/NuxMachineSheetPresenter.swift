@@ -446,6 +446,8 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
     /// Segment identifiers currently mounted as child view controllers of
     /// `inlineContainer` rather than modally presented.
     private var inlineSegmentIDs: Set<NuxMachineShown> = []
+    /// Active UIKit native interactive transitions fenced via `presentationBeginNativeInteractive`.
+    private var activeNativeInteractive: Set<NuxMachineShown> = []
 
     /// What the presenter last told [`onScreenClaim`].
     private var claimed = NuxMachineScreenClaim(wants: false, showing: false)
@@ -817,6 +819,24 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
         sending = true
         while !events.isEmpty {
             let next = events.removeFirst()
+            switch next {
+            case .swipeBegan(let shown), .edgeSwipeBegan(let shown):
+                if activeNativeInteractive.insert(shown).inserted, let loop {
+                    let edge = loop.edge
+                    loop.delivery.post({ now in
+                        await edge.presentationBeginNativeInteractive(for: shown, now: now)
+                    }, then: { _ in })
+                }
+            case .swipeEnded(let shown, _), .edgeSwipeEnded(let shown, _):
+                if activeNativeInteractive.remove(shown) != nil, let loop {
+                    let edge = loop.edge
+                    loop.delivery.post({ now in
+                        await edge.presentationEndNativeInteractive(for: shown, now: now)
+                    }, then: { _ in })
+                }
+            default:
+                break
+            }
             let effects = state.handle(next)
             // A Screen that no longer has reach is told before UIKit moves
             // anything, so its field gives up the keyboard before a cover

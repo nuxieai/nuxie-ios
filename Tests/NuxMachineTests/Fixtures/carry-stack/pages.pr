@@ -53,9 +53,9 @@ component Plans
 
   view
     column height="100%" padding="calc(env(safe-area-inset-top) + 24) 24 24" gap=16 background-color=#0d1214
-      Progress(fill=109) id="progress"
+      Progress(fill=109) id="progress" shared-element="progress"
       text "Choose your family plan" color=#eef3f1 font-size=28
-      Family id="family"
+      Family id="family" shared-element="family"
       text "Up to six people share one subscription." color=#b4c2bd font-size=16
       button padding=14 background-color=#eef3f1 press=next id="continue"
         text "Continue" color=#0d1214 font-size=16
@@ -68,11 +68,11 @@ component Checkout
 
   view
     column height="100%" padding="calc(env(safe-area-inset-top) + 24) 24 24" gap=16 background-color=#0d1214
-      Progress(fill=218) id="progress"
+      Progress(fill=218) id="progress" shared-element="progress"
       text "Review your plan" color=#eef3f1 font-size=28
       text "$99.99 a year after your free week. Due today: $0.00" color=#d5e6df font-size=16
-      text "No promo code added" color=#b4c2bd font-size=15 id="discount"
-      Family id="family"
+      text "No promo code added" color=#b4c2bd font-size=15 id="discount" shared-element="discount"
+      Family id="family" shared-element="family"
       button padding=14 background-color=#eef3f1 press=start id="trial"
         text "Start free trial" color=#0d1214 font-size=16
       button padding=14 background-color=#232c30 press=code id="promo"
@@ -93,8 +93,8 @@ component Code
     column height="100%" padding="calc(env(safe-area-inset-top) + 24) 24 24" gap=16 background-color=#0d1214
       text "A code for your family plan" color=#eef3f1 font-size=28
       text "Codes come with gift cards and partner offers." color=#b4c2bd font-size=16
-      text "Promo applied" color=#8fb8a8 font-size=15 id="discount" height=applied
-      Family id="family"
+      text "Promo applied" color=#8fb8a8 font-size=15 id="discount" shared-element="discount" height=applied
+      Family id="family" shared-element="family"
       button padding=14 background-color=#eef3f1 press=apply id="apply"
         text "Apply" color=#0d1214 font-size=16
 
@@ -104,9 +104,9 @@ component Confirmed
 
   view
     column height="100%" padding="calc(env(safe-area-inset-top) + 24) 24 24" gap=16 background-color=#0d1214
-      Progress(fill=327) id="progress"
+      Progress(fill=327) id="progress" shared-element="progress"
       text "You're all set" color=#eef3f1 font-size=28
       text "Everyone you add gets an invite to join." color=#b4c2bd font-size=16
-      Family id="family"
+      Family id="family" shared-element="family"
       button padding=14 background-color=#eef3f1 press=done id="done"
         text "Start listening" color=#0d1214 font-size=16

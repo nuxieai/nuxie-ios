@@ -1368,29 +1368,81 @@ package final class NuxMachineSession: @unchecked Sendable {
         return try delivered(status)
     }
 
-    /// Drive an active `move` transition interactively at finger `progress` in
-    /// `[0.0, 1.0]` (`nux_machine_move_scrub`). Non-finite values throw
+    /// Begin (or re-catch mid-settle) a Wake-Beneath Lazy-Commit interactive back
+    /// or dismiss gesture on an in-scene `"custom"` or `"fade"` route
+    /// (`nux_machine_presentation_begin_interactive`).
+    package func presentationBeginInteractive(
+        journey: UInt64,
+        instance: UInt64,
+        gesture: NuxMachineSwipeGesture
+    ) throws -> Bool {
+        var started = false
+        try NuxMachineError.check(
+            nux_machine_presentation_begin_interactive(handle, journey, instance, gesture.carried, &started)
+        )
+        return started
+    }
+
+    package func presentationBeginInteractive(
+        for shown: NuxMachineShown,
+        gesture: NuxMachineSwipeGesture
+    ) throws -> Bool {
+        try presentationBeginInteractive(journey: shown.journey, instance: shown.instance, gesture: gesture)
+    }
+
+    /// Drive an active interactive presentation at finger `progress`
+    /// (`nux_machine_presentation_scrub`). Non-finite values throw
     /// `NuxMachineError.replyDoesNotFit`.
-    package func moveScrub(journey: UInt64, instance: UInt64, progress: Float) throws {
-        try NuxMachineError.check(nux_machine_move_scrub(handle, journey, instance, progress))
+    package func presentationScrub(journey: UInt64, instance: UInt64, progress: Float) throws {
+        try NuxMachineError.check(nux_machine_presentation_scrub(handle, journey, instance, progress))
     }
 
-    /// Drive an active `move` transition for `shown` interactively at `progress`.
-    package func moveScrub(for shown: NuxMachineShown, progress: Float) throws {
-        try moveScrub(journey: shown.journey, instance: shown.instance, progress: progress)
+    package func presentationScrub(for shown: NuxMachineShown, progress: Float) throws {
+        try presentationScrub(journey: shown.journey, instance: shown.instance, progress: progress)
     }
 
-    /// Release an interactively scrubbed `move` transition to settle toward
-    /// `1.0` (`commit == true`) or back to `0.0` (`commit == false`) with
-    /// release `velocity` (`nux_machine_move_release`). Non-finite velocity
-    /// throws `NuxMachineError.replyDoesNotFit`.
-    package func moveRelease(journey: UInt64, instance: UInt64, commit: Bool, velocity: Float) throws {
-        try NuxMachineError.check(nux_machine_move_release(handle, journey, instance, commit, velocity))
+    /// Release an interactively scrubbed presentation to settle via analytical
+    /// 3-regime damped spring (`nux_machine_presentation_release`).
+    package func presentationRelease(
+        journey: UInt64,
+        instance: UInt64,
+        commit: Bool,
+        velocity: Float
+    ) throws {
+        try NuxMachineError.check(nux_machine_presentation_release(handle, journey, instance, commit, velocity))
     }
 
-    /// Release an interactively scrubbed `move` transition for `shown`.
-    package func moveRelease(for shown: NuxMachineShown, commit: Bool, velocity: Float) throws {
-        try moveRelease(journey: shown.journey, instance: shown.instance, commit: commit, velocity: velocity)
+    package func presentationRelease(
+        for shown: NuxMachineShown,
+        commit: Bool,
+        velocity: Float
+    ) throws {
+        try presentationRelease(journey: shown.journey, instance: shown.instance, commit: commit, velocity: velocity)
+    }
+
+    /// Force-settle any active interactive presentation (`nux_machine_presentation_force_settle_interactive`).
+    package func presentationForceSettleInteractive() throws {
+        try NuxMachineError.check(nux_machine_presentation_force_settle_interactive(handle))
+    }
+
+    /// Begin a native platform interactive transition fence (UIKit pop/sheet drag)
+    /// (`nux_machine_presentation_begin_native_interactive`).
+    package func presentationBeginNativeInteractive(journey: UInt64, instance: UInt64) throws {
+        try NuxMachineError.check(nux_machine_presentation_begin_native_interactive(handle, journey, instance))
+    }
+
+    package func presentationBeginNativeInteractive(for shown: NuxMachineShown) throws {
+        try presentationBeginNativeInteractive(journey: shown.journey, instance: shown.instance)
+    }
+
+    /// End a native platform interactive transition fence and flush queued external
+    /// events in FIFO order (`nux_machine_presentation_end_native_interactive`).
+    package func presentationEndNativeInteractive(journey: UInt64, instance: UInt64) throws {
+        try NuxMachineError.check(nux_machine_presentation_end_native_interactive(handle, journey, instance))
+    }
+
+    package func presentationEndNativeInteractive(for shown: NuxMachineShown) throws {
+        try presentationEndNativeInteractive(journey: shown.journey, instance: shown.instance)
     }
 
     // MARK: Rows
@@ -2136,7 +2188,7 @@ package enum NuxMachineFailureCode: String, Sendable {
 }
 
 package enum NuxMachinePresentation: UInt32, Sendable {
-    case push = 0, sheet = 1, cover = 2, fade = 3, none = 4, move = 5
+    case push = 0, sheet = 1, cover = 2, fade = 3, none = 4, custom = 5
     case unknown = 0xFFFF_FFFF
 }
 

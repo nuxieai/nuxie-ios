@@ -1,6 +1,6 @@
 {
-  "note": "plan.bin and 25.take-copy-ipad.reply.bin are verbatim copies of parent apps/nuxie-person-authority/tests/fixtures/stillwater-walk.plan.bin and stillwater-walk.24.take-copy-ipad.reply.bin at nuxieDevCommit (UNIV-8656 nux/* stdlib split, plan format 30 single-blob plan, wire format 5, conversation version 5, disk version 2, and the 12-field Product shape matching the staged machine library). The manifest names plan.bin with its SHA-256 and size for PrimerHost's publication loader.",
-  "nuxieDevCommit": "4ff6946c432535704d8e6d673febe51f66b34438",
+  "note": "plan.bin and 25.take-copy-ipad.reply.bin are verbatim copies of parent apps/nuxie-person-authority/tests/fixtures/stillwater-walk.plan.bin and stillwater-walk.24.take-copy-ipad.reply.bin at nuxieDevCommit (UNIV-8656 nux/* stdlib split, plan format 33 single-blob plan, wire format 5, conversation version 5, disk version 2, and the 12-field Product shape matching the staged machine library). The manifest names plan.bin with its SHA-256 and size for PrimerHost's publication loader.",
+  "nuxieDevCommit": "5fcb0feb1be883c9d4ab0f8c59061bf1ca07ff6d",
   "source": "the parent's apps/nuxie-person-authority/tests/fixtures and Tests/NuxMachineTests/Fixtures/stillwater",
   "identity": {
     "experienceId": "stillwater",
@@ -13,31 +13,31 @@
   "files": {
     "plan.bin": {
       "from": "stillwater-walk.plan.bin",
-      "parentBlob": "2cff75f722c93e666a167871204c91da7eff7da8",
-      "sha256": "d1f7c324f9c0e3f21f46b918281fa374f50f75597acd25f9b29bf2b04e473e54",
-      "sizeBytes": 29281,
+      "parentBlob": "e9086d188fc033edaa6fb6c9214f5e489dd1e059",
+      "sha256": "9b601097f41b98d0c82e9b1fa0aa1f996839bfa71cd42ac2dbc4af430ed9e2c4",
+      "sizeBytes": 29299,
       "holds": "Stillwater's plan"
     },
     "01.ask-if-current.bin": {
       "from": "stillwater-walk.01.ask-if-current.bin",
-      "parentBlob": "dd194269e336ff46a812854675bef14a85b12ec7",
+      "parentBlob": "d0d298284d612380d2eb7ae221ffb38bceb20fcf",
       "sha256": "f674010a99c9828c02392ef7d0578c3225d474ee5f2020c2e475239474f676fa",
       "sizeBytes": 8,
       "holds": "the first launch's ask, with no copy"
     },
     "01.ask-if-current.reply.bin": {
       "from": "stillwater-walk.01.ask-if-current.reply.bin",
-      "parentBlob": "68ba0d1028fa5323b8191e4f182b94da0524dac6",
+      "parentBlob": "0cf58f6c59aa6a0cd892239cd44f6e54e53b5ca5",
       "sha256": "30dc878a3a32ed5da6e6903646a70e1326aa3f4c6cd2a896d05116c86a4a0915",
       "sizeBytes": 40,
       "holds": "the server's answer to it"
     },
     "25.take-copy-ipad.reply.bin": {
       "from": "stillwater-walk.24.take-copy-ipad.reply.bin",
-      "sha256": "9043ccdba867cf905304767faf856ba0a3977103e3ab37d21791e848a7bea945",
-      "sizeBytes": 997,
-      "parentBlob": "05a9b7bcafc5198babb2c72a64b279912d8b459b"
+      "sha256": "302fdd26a0a2c278c7ca10ed281c4e878525265a774c0438c7d76512a3071fd0",
+      "sizeBytes": 998,
+      "parentBlob": "d7619d5da037f1e3966c587d1827e680717bcc9d"
     }
   },
-  "nuxRuntimeCommit": "dc50037a4ffcb5baec347254725f35b6279612f8"
+  "nuxRuntimeCommit": "66bd0bc2032a87545c9852161d3b487fa23d3862"
 }
