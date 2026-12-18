@@ -35,8 +35,12 @@ REQUIRED_MACHINE_SYMBOLS = (
     "nux_machine_taken_number",
     "nux_machine_call_arrival_json",
     "nux_machine_start_entry_client_reads",
-    "nux_machine_move_scrub",
-    "nux_machine_move_release",
+    "nux_machine_presentation_begin_interactive",
+    "nux_machine_presentation_scrub",
+    "nux_machine_presentation_release",
+    "nux_machine_presentation_force_settle_interactive",
+    "nux_machine_presentation_begin_native_interactive",
+    "nux_machine_presentation_end_native_interactive",
     "NUX_MACHINE_HOST_FAULT_ENGINE_DEADLINE",
 )
 REQUIRED_TESTS_ONLY_SYMBOLS = (

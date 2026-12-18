@@ -846,6 +846,8 @@ package actor NuxMachineEdge {
     package private(set) var fault: NuxMachineEdgeFault?
     /// Whether [`close`] has run.
     private var closedScreen = false
+    /// Active target presentation for engine-claimed interactive presentation drags.
+    private var activeEngineDragShown: NuxMachineShown?
 
     /// Whether a turn is held, and the turns waiting for it in arrival
     /// order.
@@ -2052,47 +2054,149 @@ package actor NuxMachineEdge {
         }
     }
 
-    /// Drive an active `move` transition interactively at finger `progress` in
-    /// `[0.0, 1.0]` (`nux_machine_move_scrub`). Returns `true` when accepted
-    /// by the session and `false` for non-finite input, stale/ended instances,
-    /// or when the edge is stopped.
+    /// Begin (or re-catch mid-settle) a Wake-Beneath Lazy-Commit interactive back
+    /// or dismiss gesture on an in-scene `"custom"` or `"fade"` route
+    /// (`nux_machine_presentation_begin_interactive`).
     @discardableResult
-    package func moveScrub(journey: UInt64, instance: UInt64, progress: Float, now: Int64) async -> Bool {
-        guard progress.isFinite else { return false }
-        return await inTurn { turn in
+    package func presentationBeginInteractive(
+        journey: UInt64,
+        instance: UInt64,
+        gesture: NuxMachineSwipeGesture,
+        now: Int64
+    ) async -> Bool {
+        await inTurn { turn in
             await deliver(turn, stopped: false) { delivery in
                 do {
                     try session.setNow(now)
-                    try session.moveScrub(journey: journey, instance: instance, progress: progress)
-                    return true
+                    let started = try session.presentationBeginInteractive(
+                        journey: journey,
+                        instance: instance,
+                        gesture: gesture
+                    )
+                    if started {
+                        let rows = try session.rows()
+                        if !rows.isEmpty { await apply(rows, now: now, &delivery) }
+                    }
+                    return started
                 } catch NuxMachineError.unknownInstance, NuxMachineError.ended {
                     return false
                 } catch {
-                    await refused(error, doing: "moveScrub on \(instance)", now: now, &delivery)
+                    await refused(error, doing: "presentationBeginInteractive on \(instance)", now: now, &delivery)
                     return false
                 }
             }
         }
     }
 
-    /// Release an interactively scrubbed `move` transition to settle toward
-    /// `1.0` (`commit == true`) or back to `0.0` (`commit == false`) with
-    /// `velocity` (`nux_machine_move_release`). Returns `false` for
-    /// non-finite velocity, stale/ended instances, or when stopped.
+    /// Drive an active interactive presentation at finger `progress`
+    /// (`nux_machine_presentation_scrub`).
     @discardableResult
-    package func moveRelease(journey: UInt64, instance: UInt64, commit: Bool, velocity: Float, now: Int64) async -> Bool {
+    package func presentationScrub(journey: UInt64, instance: UInt64, progress: Float, now: Int64) async -> Bool {
+        guard progress.isFinite else { return false }
+        return await inTurn { turn in
+            await deliver(turn, stopped: false) { delivery in
+                do {
+                    try session.setNow(now)
+                    try session.presentationScrub(journey: journey, instance: instance, progress: progress)
+                    let rows = try session.rows()
+                    if !rows.isEmpty { await apply(rows, now: now, &delivery) }
+                    return true
+                } catch NuxMachineError.unknownInstance, NuxMachineError.ended {
+                    return false
+                } catch {
+                    await refused(error, doing: "presentationScrub on \(instance)", now: now, &delivery)
+                    return false
+                }
+            }
+        }
+    }
+
+    /// Release an interactively scrubbed presentation to settle via analytical
+    /// 3-regime damped spring (`nux_machine_presentation_release`).
+    @discardableResult
+    package func presentationRelease(
+        journey: UInt64,
+        instance: UInt64,
+        commit: Bool,
+        velocity: Float,
+        now: Int64
+    ) async -> Bool {
         guard velocity.isFinite else { return false }
         return await inTurn { turn in
             await deliver(turn, stopped: false) { delivery in
                 do {
                     try session.setNow(now)
-                    try session.moveRelease(journey: journey, instance: instance, commit: commit, velocity: velocity)
+                    try session.presentationRelease(
+                        journey: journey,
+                        instance: instance,
+                        commit: commit,
+                        velocity: velocity
+                    )
+                    let rows = try session.rows()
+                    if !rows.isEmpty { await apply(rows, now: now, &delivery) }
                     return true
                 } catch NuxMachineError.unknownInstance, NuxMachineError.ended {
                     return false
                 } catch {
-                    await refused(error, doing: "moveRelease on \(instance)", now: now, &delivery)
+                    await refused(error, doing: "presentationRelease on \(instance)", now: now, &delivery)
                     return false
+                }
+            }
+        }
+    }
+
+    /// Force-settle any active interactive presentation (`nux_machine_presentation_force_settle_interactive`).
+    package func presentationForceSettleInteractive(now: Int64) async {
+        await inTurn { turn in
+            await deliver(turn, stopped: ()) { delivery in
+                do {
+                    try session.setNow(now)
+                    try session.presentationForceSettleInteractive()
+                    let rows = try session.rows()
+                    if !rows.isEmpty { await apply(rows, now: now, &delivery) }
+                } catch NuxMachineError.ended {
+                    return
+                } catch {
+                    await refused(error, doing: "presentationForceSettleInteractive", now: now, &delivery)
+                }
+            }
+        }
+    }
+
+    /// Begin a native platform interactive transition fence (UIKit pop/sheet drag)
+    /// (`nux_machine_presentation_begin_native_interactive`).
+    package func presentationBeginNativeInteractive(for shown: NuxMachineShown, now: Int64) async {
+        await inTurn { turn in
+            await deliver(turn, stopped: ()) { delivery in
+                do {
+                    try session.setNow(now)
+                    try session.presentationBeginNativeInteractive(for: shown)
+                } catch NuxMachineError.unknownInstance, NuxMachineError.ended {
+                    return
+                } catch {
+                    await refused(error, doing: "presentationBeginNativeInteractive on \(shown.instance)", now: now, &delivery)
+                }
+            }
+        }
+    }
+
+    /// End a native platform interactive transition fence and flush queued external
+    /// events in FIFO order (`nux_machine_presentation_end_native_interactive`).
+    package func presentationEndNativeInteractive(
+        for shown: NuxMachineShown,
+        now: Int64
+    ) async {
+        await inTurn { turn in
+            await deliver(turn, stopped: ()) { delivery in
+                do {
+                    try session.setNow(now)
+                    try session.presentationEndNativeInteractive(for: shown)
+                    let rows = try session.rows()
+                    if !rows.isEmpty { await apply(rows, now: now, &delivery) }
+                } catch NuxMachineError.unknownInstance, NuxMachineError.ended {
+                    return
+                } catch {
+                    await refused(error, doing: "presentationEndNativeInteractive on \(shown.instance)", now: now, &delivery)
                 }
             }
         }
@@ -3089,6 +3193,9 @@ package actor NuxMachineEdge {
             return nil
         }
         await apply(rows, now: now, &delivery)
+        if !step.presentationDrags.isEmpty {
+            await forwardPresentationDrags(step.presentationDrags, on: shown, now: now, &delivery)
+        }
         // Forward each committed CSS `DragSource` swipe from this step. Each
         // `nux_machine_scene_swipe` call delivers and replaces the session's
         // effect rows, so read and apply its rows after every call rather than
@@ -3107,6 +3214,53 @@ package actor NuxMachineEdge {
         }
         guard await forwardPresses(step.presses, on: shown, now: now, &delivery) else { return nil }
         return step
+    }
+
+    private func forwardPresentationDrags(
+        _ drags: [NuxieNativePresentationDrag],
+        on shown: NuxMachineShown,
+        now: Int64,
+        _ delivery: inout Delivery
+    ) async {
+        for drag in drags {
+            guard fault == nil else { return }
+            switch drag.phase {
+            case .begin:
+                guard showing().contains(where: { $0.shown == shown }) else { return }
+                let startedBack = (try? session.presentationBeginInteractive(for: shown, gesture: .back)) ?? false
+                let started = startedBack || ((try? session.presentationBeginInteractive(for: shown, gesture: .down)) ?? false)
+                if started {
+                    activeEngineDragShown = shown
+                    try? session.presentationScrub(for: shown, progress: drag.progress)
+                    if let dragRows = try? session.rows(), !dragRows.isEmpty {
+                        await apply(dragRows, now: now, &delivery)
+                    }
+                }
+            case .scrub:
+                let target = activeEngineDragShown ?? shown
+                guard showing().contains(where: { $0.shown == target }) else { continue }
+                try? session.presentationScrub(for: target, progress: drag.progress)
+                if let dragRows = try? session.rows(), !dragRows.isEmpty {
+                    await apply(dragRows, now: now, &delivery)
+                }
+            case .release:
+                let target = activeEngineDragShown ?? shown
+                activeEngineDragShown = nil
+                guard showing().contains(where: { $0.shown == target }) else { continue }
+                try? session.presentationRelease(for: target, commit: drag.commit, velocity: drag.velocity)
+                if let dragRows = try? session.rows(), !dragRows.isEmpty {
+                    await apply(dragRows, now: now, &delivery)
+                }
+            case .cancel:
+                let target = activeEngineDragShown ?? shown
+                activeEngineDragShown = nil
+                guard showing().contains(where: { $0.shown == target }) else { continue }
+                try? session.presentationRelease(for: target, commit: false, velocity: 0)
+                if let dragRows = try? session.rows(), !dragRows.isEmpty {
+                    await apply(dragRows, now: now, &delivery)
+                }
+            }
+        }
     }
 
     private static func reportedPressName(_ kind: NuxieNativePressKind) -> String? {

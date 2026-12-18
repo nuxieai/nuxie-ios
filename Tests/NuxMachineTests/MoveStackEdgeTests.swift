@@ -63,7 +63,7 @@ final class MoveStackEdgeTests: XCTestCase {
             let checkout = try await run.top()
             let stack = await run.edge.stack
             XCTAssertEqual(stack.map(\.route), ["plans", "checkout"])
-            XCTAssertEqual(stack.map(\.presentation), [.cover, .move])
+            XCTAssertEqual(stack.map(\.presentation), [.cover, .custom])
             XCTAssertEqual(stack.last?.page, plans, "the move row is not drawn in the cover's page")
             var since = await run.rowCalls(since: written)
             XCTAssertEqual(since, [.rowPhase(checkout, .entering, held: true),

@@ -425,7 +425,7 @@ final class NuxMachineSheetStateTests: XCTestCase {
     func testAFirstEntryThatSaysMoveIsPresentedAsACover() {
         var state = State()
         _ = state.handle(.started)
-        let alone = NuxMachinePresented(shown: paywall.shown, route: "paywall", presentation: .move)
+        let alone = NuxMachinePresented(shown: paywall.shown, route: "paywall", presentation: .custom)
         XCTAssertEqual(state.handle(shows([alone])), [.present([alone], over: nil)])
         XCTAssertEqual(state.handle(.presented(alone.shown)), [])
         XCTAssertEqual(state.segments, [State.Segment(pages: [alone], phase: .up)])
@@ -440,7 +440,7 @@ final class NuxMachineSheetStateTests: XCTestCase {
     /// Oracle: the header's ROWS INSIDE A PAGE: a presentation that says
     /// `fade`, `none` or `move` is drawn inside the native page beneath it.
     func testARowDrawnInsideAPageIsNoSegmentAndNoPage() {
-        for how in [NuxMachinePresentation.fade, .none, .move] {
+        for how in [NuxMachinePresentation.fade, .none, .custom] {
             var state = sheetUp()
             let row = NuxMachinePresented(shown: offer.shown, route: "offer", presentation: how, page: paywall.shown)
             XCTAssertEqual(state.handle(shows([paywall, row])), [], "\(how)")

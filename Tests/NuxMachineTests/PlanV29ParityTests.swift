@@ -12,7 +12,7 @@ import XCTest
 /// - `UNIV-6488`: `startEntryClientReads` pre-start hold and `PrimerProductDiskCache`
 /// - `UNIV-7193`: Rapid on-demand `source server` cancellation and offline fail-fast
 /// - `HostFault::EngineDeadline` and bounded `purchase(...)` pending timeout
-/// - Interactive Magic Move `moveScrub` / `moveRelease`
+/// - Interactive presentation `presentationBeginInteractive` / `presentationScrub` / `presentationRelease`
 final class PlanV29ParityTests: XCTestCase {
 
     // MARK: - Helpers
@@ -1170,21 +1170,21 @@ final class PlanV29ParityTests: XCTestCase {
               if e.name == "first"
                 First(go=go_second) presentation="cover"
               if e.name == "second"
-                Second() presentation="move" moveend=on_landed
+                Second() presentation="custom" presentationend=on_landed
 
         component First
           props
             go: action
           view
             column
-              box id="hero" width=80 height=80 background-color=#2255dd
+              box id="hero" shared-element="hero" width=80 height=80 background-color=#2255dd
               button id="go" press=go
                 text "Go"
 
         component Second
           view
             column
-              box id="hero" width=160 height=160 background-color=#2255dd
+              box id="hero" shared-element="hero" width=160 height=160 background-color=#2255dd
               text "Second"
         """
 
@@ -1223,7 +1223,7 @@ final class PlanV29ParityTests: XCTestCase {
             // Non-finite values are refused cleanly at the session layer.
             let invalidScrub = try await edge.server(now: 210) { s -> (Bool, [NuxMachineRow]) in
                 do {
-                    try s.moveScrub(journey: second.journey, instance: second.instance, progress: .nan)
+                    try s.presentationScrub(journey: second.journey, instance: second.instance, progress: .nan)
                     return (false, [])
                 } catch NuxMachineError.replyDoesNotFit {
                     return (true, [])
@@ -1232,7 +1232,7 @@ final class PlanV29ParityTests: XCTestCase {
             XCTAssertTrue(invalidScrub)
             let invalidRelease = try await edge.server(now: 215) { s -> (Bool, [NuxMachineRow]) in
                 do {
-                    try s.moveRelease(journey: second.journey, instance: second.instance, commit: true, velocity: .infinity)
+                    try s.presentationRelease(journey: second.journey, instance: second.instance, commit: true, velocity: .infinity)
                     return (false, [])
                 } catch NuxMachineError.replyDoesNotFit {
                     return (true, [])
@@ -1241,24 +1241,24 @@ final class PlanV29ParityTests: XCTestCase {
             XCTAssertTrue(invalidRelease)
 
             // Edge-level non-finite and stale-instance guards return false without faulting.
-            let edgeNanScrub = await edge.moveScrub(journey: second.journey, instance: second.instance, progress: .nan, now: 216)
+            let edgeNanScrub = await edge.presentationScrub(journey: second.journey, instance: second.instance, progress: .nan, now: 216)
             XCTAssertFalse(edgeNanScrub)
-            let edgeInfRelease = await edge.moveRelease(journey: second.journey, instance: second.instance, commit: true, velocity: .infinity, now: 217)
+            let edgeInfRelease = await edge.presentationRelease(journey: second.journey, instance: second.instance, commit: true, velocity: .infinity, now: 217)
             XCTAssertFalse(edgeInfRelease)
-            let staleScrub = await edge.moveScrub(journey: second.journey, instance: 999_999, progress: 0.5, now: 218)
+            let staleScrub = await edge.presentationScrub(journey: second.journey, instance: 999_999, progress: 0.5, now: 218)
             XCTAssertFalse(staleScrub)
-            let staleRelease = await edge.moveRelease(journey: second.journey, instance: 999_999, commit: true, velocity: 1.0, now: 219)
+            let staleRelease = await edge.presentationRelease(journey: second.journey, instance: 999_999, commit: true, velocity: 1.0, now: 219)
             XCTAssertFalse(staleRelease)
             let faultBeforeScrub = await edge.fault
-            XCTAssertNil(faultBeforeScrub, "non-finite or stale moveScrub/moveRelease must not fault the edge")
+            XCTAssertNil(faultBeforeScrub, "non-finite or stale presentationScrub/presentationRelease must not fault the edge")
 
             // Scrub interactively to 0.5 and hold across wall time.
-            let scrubbed = await edge.moveScrub(journey: second.journey, instance: second.instance, progress: 0.5, now: 220)
+            let scrubbed = await edge.presentationScrub(journey: second.journey, instance: second.instance, progress: 0.5, now: 220)
             XCTAssertTrue(scrubbed)
             _ = await edge.frame(elapsedSeconds: 1.0 / 60.0, now: 5_000)
 
             // Release with commit = true and settle.
-            let released = await edge.moveRelease(journey: second.journey, instance: second.instance, commit: true, velocity: 1.0, now: 5_020)
+            let released = await edge.presentationRelease(journey: second.journey, instance: second.instance, commit: true, velocity: 1.0, now: 5_020)
             XCTAssertTrue(released)
             _ = await edge.frame(elapsedSeconds: 1.0 / 60.0, now: 6_500)
             let fault = await edge.fault
@@ -1297,11 +1297,12 @@ final class PlanV29ParityTests: XCTestCase {
             let stack = await edge.stack
             let second = try XCTUnwrap(stack.last?.shown)
 
-            let scrubbed = await edge.moveScrub(journey: second.journey, instance: second.instance, progress: 0.4, now: 220)
+            let scrubbed = await edge.presentationScrub(journey: second.journey, instance: second.instance, progress: 0.4, now: 220)
             XCTAssertTrue(scrubbed)
-            let released = await edge.moveRelease(journey: second.journey, instance: second.instance, commit: false, velocity: 1.0, now: 250)
+            let released = await edge.presentationRelease(journey: second.journey, instance: second.instance, commit: false, velocity: 1.0, now: 250)
             XCTAssertTrue(released)
             _ = await edge.frame(elapsedSeconds: 1.0 / 60.0, now: 2_000)
+            await edge.presentationForceSettleInteractive(now: 2_100)
             let fault = await edge.fault
             XCTAssertNil(fault)
             try await edge.close()

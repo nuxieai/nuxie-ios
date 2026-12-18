@@ -163,6 +163,9 @@ package final class NuxMachineSegmentController: UINavigationController {
         // With the bar hidden, the pop recognizer works only while it has a
         // delegate that lets it.
         interactivePopGestureRecognizer?.delegate = watcher
+        if #available(iOS 26.0, *) {
+            interactiveContentPopGestureRecognizer?.delegate = watcher
+        }
     }
 
     /// The pages, bottom first, as the sync last set them and as a
@@ -559,7 +562,17 @@ private final class NuxMachineSegmentWatcher: NSObject, UINavigationControllerDe
     }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard let segment, gestureRecognizer === segment.interactivePopGestureRecognizer else { return true }
+        guard let segment else { return true }
+        let isPopGesture: Bool
+        if gestureRecognizer === segment.interactivePopGestureRecognizer {
+            isPopGesture = true
+        } else if #available(iOS 26.0, *),
+                  gestureRecognizer === segment.interactiveContentPopGestureRecognizer {
+            isPopGesture = true
+        } else {
+            isPopGesture = false
+        }
+        guard isPopGesture else { return true }
         return segment.popMayBegin()
     }
 

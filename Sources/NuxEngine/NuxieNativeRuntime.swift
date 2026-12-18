@@ -408,6 +408,29 @@ package struct NuxieNativeSwipe: Equatable, Sendable {
     }
 }
 
+/// Phase of an engine-claimed interactive presentation drag (`NUX_PLAYER_PRESENTATION_DRAG_*`).
+package enum NuxieNativePresentationDragPhase: UInt32, Equatable, Sendable {
+    case begin = 0
+    case scrub = 1
+    case release = 2
+    case cancel = 3
+}
+
+/// One interactive presentation drag report copied out of `NuxPlayerPresentationDrag`.
+package struct NuxieNativePresentationDrag: Equatable, Sendable {
+    package let phase: NuxieNativePresentationDragPhase
+    package let progress: Float
+    package let velocity: Float
+    package let commit: Bool
+
+    package init(phase: NuxieNativePresentationDragPhase, progress: Float, velocity: Float, commit: Bool) {
+        self.phase = phase
+        self.progress = progress
+        self.velocity = velocity
+        self.commit = commit
+    }
+}
+
 /// Targeted UTF-16 text-input edit kinds (`NUX_PLAYER_TEXT_EDIT_*`).
 package enum NuxieNativeTextEditKind: UInt32, Equatable, Sendable {
     case focus = 1
@@ -621,6 +644,8 @@ package struct NuxieNativePlayerStepResult: Equatable, Sendable {
     /// order, with borrowed path and row key bytes copied before the step
     /// result is freed.
     package let swipes: [NuxieNativeSwipe]
+    /// Engine-claimed interactive presentation drag events (`PROP_TRANSITION_DRAG_MODE`).
+    package let presentationDrags: [NuxieNativePresentationDrag]
 
     package init(
         keepGoing: Bool,
@@ -635,7 +660,8 @@ package struct NuxieNativePlayerStepResult: Equatable, Sendable {
         focusResults: [Bool] = [],
         focusState: NuxieNativeFocusState? = nil,
         takenPointers: [Int32] = [],
-        swipes: [NuxieNativeSwipe] = []
+        swipes: [NuxieNativeSwipe] = [],
+        presentationDrags: [NuxieNativePresentationDrag] = []
     ) {
         self.keepGoing = keepGoing
         self.settled = settled
@@ -650,6 +676,7 @@ package struct NuxieNativePlayerStepResult: Equatable, Sendable {
         self.focusState = focusState
         self.takenPointers = takenPointers
         self.swipes = swipes
+        self.presentationDrags = presentationDrags
     }
 
     package static func == (lhs: Self, rhs: Self) -> Bool {
@@ -670,6 +697,7 @@ package struct NuxieNativePlayerStepResult: Equatable, Sendable {
             && lhs.textGeometry == rhs.textGeometry
             && lhs.takenPointers == rhs.takenPointers
             && lhs.swipes == rhs.swipes
+            && lhs.presentationDrags == rhs.presentationDrags
     }
 }
 
@@ -2693,6 +2721,7 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
         var pointerHits = Array(repeating: NuxieNativePointerHit.none, count: pointers.count)
         var takenPointers: [Int32] = []
         var swipes: [NuxieNativeSwipe] = []
+        var presentationDrags: [NuxieNativePresentationDrag] = []
         var stateChanges: [(layerIndex: Int, coreType: UInt32, globalID: UInt32?)] = []
         var events: [NuxieNativeEvent] = []
         var presses: [NuxieNativePress] = []
@@ -2746,6 +2775,7 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
                 takenPointers.append(pointer)
             }
             swipes.append(contentsOf: result.swipes)
+            presentationDrags.append(contentsOf: result.presentationDrags)
             stateChanges.append(contentsOf: result.stateChanges)
             events.append(contentsOf: result.events)
             presses.append(contentsOf: result.presses)
@@ -2771,7 +2801,8 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
             focusResults: focusResults,
             focusState: focusState,
             takenPointers: takenPointers,
-            swipes: swipes
+            swipes: swipes,
+            presentationDrags: presentationDrags
         )
     }
 
@@ -4256,7 +4287,6 @@ private final class NuxieNativePlayerHandle: @unchecked Sendable {
 
     private typealias SetPlayerFlagFn = @convention(c) (OpaquePointer?, UInt8) -> UInt32
 
-    private static let setReduceMotionFn: SetPlayerFlagFn? = resolvePlayerFlagSymbol("nux_player_set_reduce_motion")
     private static let setReduceTransparencyFn: SetPlayerFlagFn? = resolvePlayerFlagSymbol("nux_player_set_reduce_transparency")
 
     private static func resolvePlayerFlagSymbol(_ name: String) -> SetPlayerFlagFn? {
@@ -4276,8 +4306,7 @@ private final class NuxieNativePlayerHandle: @unchecked Sendable {
 
     func setReduceMotion(_ reduceMotion: Bool) throws {
         let player = try owned.require()
-        guard let fn = Self.setReduceMotionFn else { return }
-        try requireOK(fn(player, reduceMotion ? 1 : 0), operation: "set player reduce motion")
+        try requireOK(nux_player_set_reduce_motion(player, reduceMotion ? 1 : 0), operation: "set player reduce motion")
     }
 
     func setReduceTransparency(_ reduceTransparency: Bool) throws {
@@ -4888,6 +4917,27 @@ private final class NuxieNativePlayerStepResultHandle {
                 value: view.value
             )
         }
+        let presentationDrags = try (0..<info.presentation_drag_count).map { index -> NuxieNativePresentationDrag in
+            var view = NuxPlayerPresentationDrag()
+            view.struct_size = UInt32(MemoryLayout<NuxPlayerPresentationDrag>.size)
+            try requireOK(nux_player_step_result_presentation_drag(result, index, &view),
+                          operation: "read presentation drag")
+            let phase: NuxieNativePresentationDragPhase
+            switch view.phase {
+            case UInt32(NUX_PLAYER_PRESENTATION_DRAG_BEGIN): phase = .begin
+            case UInt32(NUX_PLAYER_PRESENTATION_DRAG_SCRUB): phase = .scrub
+            case UInt32(NUX_PLAYER_PRESENTATION_DRAG_RELEASE): phase = .release
+            case UInt32(NUX_PLAYER_PRESENTATION_DRAG_CANCEL): phase = .cancel
+            default:
+                throw NuxieNativeRuntimeError.invalidNativeValue("unknown presentation drag phase \(view.phase)")
+            }
+            return NuxieNativePresentationDrag(
+                phase: phase,
+                progress: view.progress,
+                velocity: view.velocity,
+                commit: view.commit
+            )
+        }
         // Whether nothing in the player needs another step, apart from
         // `keep_going`. A runtime that cannot say is read as not settled.
         var scheduling = NuxPlayerSchedulingInfo()
@@ -4906,7 +4956,8 @@ private final class NuxieNativePlayerStepResultHandle {
             textGeometry: copyTextGeometry(player: player, names: textRunNames),
             focusResults: focusResults,
             takenPointers: takenPointers,
-            swipes: swipes
+            swipes: swipes,
+            presentationDrags: presentationDrags
         )
     }
 
