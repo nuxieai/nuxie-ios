@@ -1508,6 +1508,614 @@ private final class NuxieNativeFileContext: @unchecked Sendable {
     }
 }
 
+/// Process-wide Metal renderer and pinned OS thread shared across empty-surface
+/// screens and asset inspections.
+///
+/// Reusing one `NuxPinnedThreadExecutor` and one `NuxieNativeRendererHandle`
+/// eliminates per-screen OS thread creation and Metal metallib/pipeline rebuilds
+/// across screen pushes, dismissals, and experience launches. If a native step
+/// wedges past `engineStepDeadline`, callers quarantine the active lane so
+/// sibling closes and subsequent launches immediately move to a fresh OS thread
+/// and Metal renderer generation without blocking on the wedged thread.
+package final class NuxieNativeSharedRenderer: @unchecked Sendable {
+    package static let shared = NuxieNativeSharedRenderer()
+
+    fileprivate struct LaneQuarantinedError: Error {}
+
+    private final class LaneCall<T: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var claimed = false
+        private var operation: (@Sendable () throws -> T)?
+        private var settledResult: Result<T, any Error>?
+        private var continuation: CheckedContinuation<T, any Error>?
+        private let signalOnSettle: DispatchSemaphore?
+
+        init(
+            _ operation: @escaping @Sendable () throws -> T,
+            signalOnSettle: DispatchSemaphore? = nil
+        ) {
+            self.operation = operation
+            self.signalOnSettle = signalOnSettle
+        }
+
+        /// Returns `true` if the call is still pending and should be submitted,
+        /// or `false` if it was already settled (and `continuation` was resumed).
+        func install(_ continuation: CheckedContinuation<T, any Error>) -> Bool {
+            let immediate: Result<T, any Error>? = lock.withLock {
+                if let settledResult {
+                    return settledResult
+                }
+                self.continuation = continuation
+                return nil
+            }
+            if let immediate {
+                continuation.resume(with: immediate)
+                return false
+            }
+            return true
+        }
+
+        func takeOperationForExecution() -> (@Sendable () throws -> T)? {
+            lock.withLock {
+                guard settledResult == nil, let op = operation else { return nil }
+                claimed = true
+                operation = nil
+                return op
+            }
+        }
+
+        func currentSettledResult() -> Result<T, any Error>? {
+            lock.withLock { settledResult }
+        }
+
+        func abortIfQueued(_ error: any Error) {
+            let (pending, droppedOperation, didSettle): (CheckedContinuation<T, any Error>?, (@Sendable () throws -> T)?, Bool) = lock.withLock {
+                guard !claimed, settledResult == nil else { return (nil, nil, false) }
+                settledResult = .failure(error)
+                let cont = continuation
+                continuation = nil
+                let dropped = operation
+                operation = nil
+                return (cont, dropped, true)
+            }
+            _ = droppedOperation
+            if didSettle {
+                signalOnSettle?.signal()
+            }
+            pending?.resume(throwing: error)
+        }
+
+        func settle(_ result: Result<T, any Error>) {
+            let (pending, droppedOperation, didSettle): (CheckedContinuation<T, any Error>?, (@Sendable () throws -> T)?, Bool) = lock.withLock {
+                let dropped = operation
+                operation = nil
+                guard settledResult == nil else { return (nil, dropped, false) }
+                settledResult = result
+                let cont = continuation
+                continuation = nil
+                return (cont, dropped, true)
+            }
+            _ = droppedOperation
+            if didSettle {
+                signalOnSettle?.signal()
+            }
+            pending?.resume(with: result)
+        }
+    }
+
+    fileprivate final class Lane: @unchecked Sendable {
+        let executor = NuxPinnedThreadExecutor()
+        private let stateLock = NSLock()
+        private var quarantined = false
+        private var pendingAborts: [UUID: @Sendable () -> Void] = [:]
+
+        // Accessed exclusively on `executor`'s pinned thread (or in `deinit` after
+        // every runtime state referencing this lane has been dropped).
+        var renderer: NuxieNativeRendererHandle?
+        var pixelWidth: UInt32 = 0
+        var pixelHeight: UInt32 = 0
+
+        var isQuarantined: Bool {
+            stateLock.withLock { quarantined }
+        }
+
+        func markQuarantined() {
+            let aborts: [@Sendable () -> Void] = stateLock.withLock {
+                quarantined = true
+                let callbacks = Array(pendingAborts.values)
+                pendingAborts.removeAll()
+                return callbacks
+            }
+            for abort in aborts {
+                abort()
+            }
+        }
+
+        /// Atomically checks that this lane has not been quarantined and claims
+        /// the call's abort registration under `stateLock` before execution.
+        /// If `markQuarantined()` already drained `pendingAborts`, returns `false`
+        /// so the operation fails closed instead of executing on a quarantined lane.
+        private func tryBeginExecution(_ id: UUID) -> Bool {
+            stateLock.withLock {
+                guard !quarantined, pendingAborts.removeValue(forKey: id) != nil else {
+                    return false
+                }
+                return true
+            }
+        }
+
+        private func removeAbort(_ id: UUID) {
+            stateLock.withLock {
+                _ = pendingAborts.removeValue(forKey: id)
+            }
+        }
+
+        /// Runs `operation` on this lane's pinned thread. If the lane is
+        /// quarantined while this call is still queued behind a wedged job,
+        /// the caller immediately resumes with `LaneQuarantinedError` without
+        /// waiting for the blocked thread.
+        func call<T: Sendable>(
+            _ operation: @escaping @Sendable () throws -> T
+        ) async throws -> T {
+            let callBox = LaneCall<T>(operation)
+            let id = UUID()
+            let alreadyQuarantined: Bool = stateLock.withLock {
+                if quarantined { return true }
+                pendingAborts[id] = {
+                    callBox.abortIfQueued(LaneQuarantinedError())
+                }
+                return false
+            }
+            if alreadyQuarantined {
+                callBox.abortIfQueued(LaneQuarantinedError())
+                throw LaneQuarantinedError()
+            }
+            return try await withCheckedThrowingContinuation { continuation in
+                guard callBox.install(continuation) else { return }
+                let submitted = executor.submit({ [self] in
+                    guard self.tryBeginExecution(id),
+                          let op = callBox.takeOperationForExecution() else { return }
+                    callBox.settle(Result(catching: op))
+                }, abandoned: { [self] in
+                    self.removeAbort(id)
+                    callBox.settle(.failure(NuxExecutorError.closed))
+                })
+                if !submitted {
+                    removeAbort(id)
+                    callBox.settle(.failure(NuxExecutorError.closed))
+                }
+            }
+        }
+
+        /// Submits `operation` once with quarantine-aware admission and waits up
+        /// to `timeout` synchronously before returning `.pending` backed by that
+        /// same submitted operation.
+        func callSyncOrAsync<T: Sendable>(
+            timeout: TimeInterval = 0.05,
+            _ operation: @escaping @Sendable () throws -> T
+        ) throws -> NuxPinnedThreadExecutor.SyncOrAsyncResult<T> {
+            let semaphore = DispatchSemaphore(value: 0)
+            let callBox = LaneCall<T>(operation, signalOnSettle: semaphore)
+            let id = UUID()
+            let alreadyQuarantined: Bool = stateLock.withLock {
+                if quarantined { return true }
+                pendingAborts[id] = {
+                    callBox.abortIfQueued(LaneQuarantinedError())
+                }
+                return false
+            }
+            if alreadyQuarantined {
+                callBox.abortIfQueued(LaneQuarantinedError())
+                throw LaneQuarantinedError()
+            }
+            let submitted = executor.submit({ [self] in
+                guard self.tryBeginExecution(id),
+                      let op = callBox.takeOperationForExecution() else { return }
+                callBox.settle(Result(catching: op))
+            }, abandoned: { [self] in
+                self.removeAbort(id)
+                callBox.settle(.failure(NuxExecutorError.closed))
+            })
+            if !submitted {
+                removeAbort(id)
+                callBox.settle(.failure(NuxExecutorError.closed))
+                throw NuxExecutorError.closed
+            }
+            if semaphore.wait(timeout: .now() + timeout) == .success,
+               let settled = callBox.currentSettledResult() {
+                return .immediate(try settled.get())
+            }
+            return .pending(Task {
+                try await withCheckedThrowingContinuation { continuation in
+                    _ = callBox.install(continuation)
+                }
+            })
+        }
+
+        deinit {
+            guard let renderer else { return }
+            executor.enqueue { try? renderer.close() }
+        }
+    }
+
+    private struct InFlightPrewarm {
+        let id: UUID
+        let lane: Lane
+        let task: Task<Bool, Never>
+        let includesSystemFont: Bool
+    }
+
+    private enum PrewarmAction {
+        case finished(Bool)
+        case join(InFlightPrewarm)
+    }
+
+    private let lock = NSLock()
+    private var activeLane = Lane()
+    private var inFlightPrewarm: InFlightPrewarm?
+    private var hasLiveRenderer = false
+    private var fontPrewarmed = false
+    private var rendererGeneration: UInt64 = 0
+    private var totalRendererCreations = 0
+    private var isClosed = false
+
+    package init() {}
+
+    /// Whether a live Metal renderer handle is currently initialized on the active lane.
+    package var isReady: Bool {
+        lock.withLock {
+            hasLiveRenderer && !isClosed && !activeLane.isQuarantined && !activeLane.executor.isClosed
+        }
+    }
+
+    /// Initializes the shared Metal renderer (device, command queue, metallib,
+    /// pipelines) and optionally prewarms the default upright system font on
+    /// background threads. Idempotent and safe for concurrent callers.
+    ///
+    /// Returns `true` when the shared Metal renderer is ready; returns `false`
+    /// if Metal initialization fails so subsequent calls can recover cleanly.
+    @discardableResult
+    package func prewarm(prewarmSystemFont: Bool = true) async -> Bool {
+        var remainingLaneRetries = 2
+        while true {
+            let action: PrewarmAction = lock.withLock {
+                if isClosed {
+                    return .finished(false)
+                }
+                if hasLiveRenderer && !activeLane.isQuarantined && !activeLane.executor.isClosed
+                    && (!prewarmSystemFont || fontPrewarmed) {
+                    return .finished(true)
+                }
+                if let existing = inFlightPrewarm, existing.lane === activeLane {
+                    return .join(existing)
+                }
+                let lane = activeLane
+                let shouldWarmFont = prewarmSystemFont && !fontPrewarmed
+                let entryID = UUID()
+                let task = Task<Bool, Never>(priority: .userInitiated) { [self] in
+                    await self.runPrewarm(on: lane, prewarmSystemFont: shouldWarmFont, entryID: entryID)
+                }
+                let entry = InFlightPrewarm(
+                    id: entryID,
+                    lane: lane,
+                    task: task,
+                    includesSystemFont: shouldWarmFont
+                )
+                inFlightPrewarm = entry
+                return .join(entry)
+            }
+            switch action {
+            case .finished(let ready):
+                return ready
+            case .join(let entry):
+                let ready = await entry.task.value
+                if !ready, remainingLaneRetries > 0,
+                   lock.withLock({ !isClosed && activeLane !== entry.lane }) {
+                    // The lane we joined was quarantined or replaced mid-prewarm; retry on the fresh lane.
+                    remainingLaneRetries -= 1
+                    continue
+                }
+                if ready, prewarmSystemFont, !entry.includesSystemFont {
+                    continue
+                }
+                return ready
+            }
+        }
+    }
+
+    /// Mach thread identity of the currently active shared pinned OS executor thread.
+    package func executorThreadIdentity() async throws -> UInt64 {
+        try await runOnActiveLane { _ in
+            UInt64(pthread_mach_thread_np(pthread_self()))
+        }
+    }
+
+    /// Total number of times `nux_renderer_new_metal` succeeded on this shared renderer.
+    package func rendererCreationCount() async throws -> Int {
+        try lock.withLock {
+            guard !isClosed else { throw NuxieNativeRuntimeError.closed }
+            return totalRendererCreations
+        }
+    }
+
+    /// Simulates an unhealthy renderer invalidation so tests can verify clean
+    /// lazy re-creation on the next `prewarm()` or `openEmptySurface(...)`.
+    package func invalidateRendererForTesting() async throws {
+        let lane = try currentLane()
+        try await lane.executor.call {
+            if let current = lane.renderer {
+                self.invalidateOnExecutor(in: lane, matching: current)
+            }
+        }
+    }
+
+    /// Enqueues a raw operation on the active lane's pinned thread so tests can
+    /// deterministically simulate a blocked step and verify executor quarantine.
+    package func enqueueOnActiveLaneForTesting(_ operation: @escaping @Sendable () -> Void) throws {
+        let lane = try currentLane()
+        lane.executor.enqueue(operation)
+    }
+
+    /// Shuts down the active lane's native executor without closing this shared
+    /// renderer, simulating a failed/closed executor to verify automatic lane
+    /// replacement while cleanly freeing any live test renderer handle first.
+    package func shutDownActiveExecutorForTesting() async throws {
+        precondition(self !== Self.shared, "NuxieNativeSharedRenderer.shared must not have its executor shut down")
+        let lane = try currentLane()
+        do {
+            try await lane.executor.callThenShutdown {
+                if let renderer = lane.renderer {
+                    lane.renderer = nil
+                    lane.pixelWidth = 0
+                    lane.pixelHeight = 0
+                    try renderer.close()
+                }
+            }
+        } catch NuxExecutorError.closed {
+            return
+        }
+    }
+
+    /// Pending job count on the active lane's pinned executor, for deterministic tests.
+    package func queuedJobCountForTesting() throws -> Int {
+        try currentLane().executor.queuedJobCountForTesting
+    }
+
+    /// Shuts down an isolated test instance. Never valid on `NuxieNativeSharedRenderer.shared`.
+    package func closeForTesting() async throws {
+        precondition(self !== Self.shared, "NuxieNativeSharedRenderer.shared must not be closed")
+        let (lane, activePrewarm): (Lane, Task<Bool, Never>?) = lock.withLock {
+            isClosed = true
+            hasLiveRenderer = false
+            fontPrewarmed = false
+            rendererGeneration &+= 1
+            let current = activeLane
+            let prewarm = inFlightPrewarm?.task
+            inFlightPrewarm = nil
+            return (current, prewarm)
+        }
+        _ = await activePrewarm?.value
+        guard !lane.isQuarantined else { return }
+        do {
+            try await lane.executor.callThenShutdown {
+                if let renderer = lane.renderer {
+                    lane.renderer = nil
+                    lane.pixelWidth = 0
+                    lane.pixelHeight = 0
+                    try renderer.close()
+                }
+            }
+        } catch NuxExecutorError.closed {
+            return
+        }
+    }
+
+    fileprivate func currentLane() throws -> Lane {
+        try lock.withLock {
+            guard !isClosed else { throw NuxieNativeRuntimeError.closed }
+            return activeLane
+        }
+    }
+
+    fileprivate func runOnActiveLane<T: Sendable>(
+        _ operation: @escaping @Sendable (Lane) throws -> T
+    ) async throws -> T {
+        var lastError: (any Error)?
+        for _ in 0..<3 {
+            let lane = try currentLane()
+            do {
+                return try await lane.call {
+                    try operation(lane)
+                }
+            } catch is LaneQuarantinedError {
+                lastError = LaneQuarantinedError()
+                continue
+            } catch NuxExecutorError.closed {
+                quarantine(lane: lane)
+                lastError = NuxExecutorError.closed
+                continue
+            }
+        }
+        throw lastError ?? NuxieNativeRuntimeError.closed
+    }
+
+    fileprivate func quarantine(lane: Lane) {
+        // Swap `activeLane` BEFORE resuming queued aborts on `lane` so callers
+        // woken by `markQuarantined()` immediately see the replacement lane.
+        lock.withLock {
+            guard !isClosed, activeLane === lane else { return }
+            activeLane = Lane()
+            inFlightPrewarm = nil
+            hasLiveRenderer = false
+            rendererGeneration &+= 1
+        }
+        lane.markQuarantined()
+    }
+
+    private func runPrewarm(on lane: Lane, prewarmSystemFont: Bool, entryID: UUID) async -> Bool {
+        defer {
+            lock.withLock {
+                if inFlightPrewarm?.id == entryID {
+                    inFlightPrewarm = nil
+                }
+            }
+        }
+        async let fontLeaseTask: ExperienceRuntimeSystemFontCache.Lease? = {
+            guard prewarmSystemFont else { return nil }
+            #if canImport(UIKit)
+            return try? ExperienceRuntimeSystemFontCache.shared.prepare(weight: "400", style: "normal")
+            #else
+            return nil
+            #endif
+        }()
+
+        let rendererGenerationAfterInit: UInt64?
+        do {
+            rendererGenerationAfterInit = try await lane.call {
+                _ = try self.ensureRendererOnExecutor(
+                    in: lane,
+                    initialPixelWidth: 1,
+                    initialPixelHeight: 1
+                )
+                return self.lock.withLock { self.rendererGeneration }
+            }
+        } catch NuxExecutorError.closed {
+            // Native executor failed to start or closed permanently: replace the lane
+            // so callers and future prewarms recover on a fresh executor.
+            quarantine(lane: lane)
+            rendererGenerationAfterInit = nil
+        } catch {
+            rendererGenerationAfterInit = nil
+        }
+
+        let fontLease = await fontLeaseTask
+        let rendererReady = rendererGenerationAfterInit != nil
+        var fontImported = false
+        #if !canImport(UIKit)
+        fontImported = true
+        #else
+        if prewarmSystemFont, rendererReady, !lane.isQuarantined, let fontLease {
+            do {
+                try await lane.call {
+                    let renderer = try self.ensureRendererOnExecutor(
+                        in: lane,
+                        initialPixelWidth: 1,
+                        initialPixelHeight: 1
+                    )
+                    let file = try NuxieNativeFileHandle(
+                        executor: lane.executor,
+                        renderer: renderer,
+                        emptyWidth: 1,
+                        emptyHeight: 1,
+                        assets: [.font(name: "System", bytes: fontLease.candidate.bytes)]
+                    )
+                    try file.close()
+                }
+                ExperienceRuntimeSystemFontCache.shared.didImport([fontLease])
+                fontImported = true
+            } catch is LaneQuarantinedError {
+                // Lane was quarantined mid-prewarm; font bytes were not rejected.
+            } catch NuxExecutorError.closed {
+                quarantine(lane: lane)
+            } catch {
+                ExperienceRuntimeSystemFontCache.shared.didFailImport([fontLease])
+            }
+        }
+        #endif
+
+        return lock.withLock {
+            guard !isClosed else { return false }
+            if fontImported {
+                fontPrewarmed = true
+            }
+            guard activeLane === lane, !lane.isQuarantined else { return false }
+            if let observed = rendererGenerationAfterInit,
+               rendererGeneration == observed,
+               hasLiveRenderer {
+                return true
+            }
+            return hasLiveRenderer
+        }
+    }
+
+    fileprivate func ensureRendererOnExecutor(
+        in lane: Lane,
+        initialPixelWidth: UInt32,
+        initialPixelHeight: UInt32
+    ) throws -> NuxieNativeRendererHandle {
+        if lock.withLock({ isClosed }) {
+            throw NuxieNativeRuntimeError.closed
+        }
+        if lane.isQuarantined {
+            throw LaneQuarantinedError()
+        }
+        if let existing = lane.renderer {
+            return existing
+        }
+        let width = max(1, initialPixelWidth)
+        let height = max(1, initialPixelHeight)
+        let created = try NuxieNativeRendererHandle(
+            executor: lane.executor,
+            pixelWidth: width,
+            pixelHeight: height
+        )
+        lane.renderer = created
+        lane.pixelWidth = width
+        lane.pixelHeight = height
+        lock.withLock {
+            totalRendererCreations += 1
+            if activeLane === lane && !isClosed && !lane.isQuarantined {
+                rendererGeneration &+= 1
+                hasLiveRenderer = true
+            }
+        }
+        return created
+    }
+
+    fileprivate func resizeOnExecutor(
+        in lane: Lane,
+        for target: NuxieNativeRendererHandle,
+        pixelWidth: UInt32,
+        pixelHeight: UInt32
+    ) throws -> NuxieNativeRendererOutcome {
+        let outcome = try target.resize(pixelWidth: pixelWidth, pixelHeight: pixelHeight)
+        if outcome.health != .healthy {
+            invalidateOnExecutor(in: lane, matching: target)
+        } else if lane.renderer === target {
+            lane.pixelWidth = pixelWidth
+            lane.pixelHeight = pixelHeight
+        }
+        return outcome
+    }
+
+    fileprivate func prepareRendererOnExecutor(
+        in lane: Lane,
+        for target: NuxieNativeRendererHandle,
+        pixelWidth: UInt32,
+        pixelHeight: UInt32
+    ) throws {
+        if lane.renderer === target {
+            guard lane.pixelWidth != pixelWidth || lane.pixelHeight != pixelHeight else {
+                return
+            }
+        }
+        _ = try resizeOnExecutor(in: lane, for: target, pixelWidth: pixelWidth, pixelHeight: pixelHeight)
+    }
+
+    fileprivate func invalidateOnExecutor(in lane: Lane, matching target: NuxieNativeRendererHandle) {
+        guard lane.renderer === target else { return }
+        lane.renderer = nil
+        lane.pixelWidth = 0
+        lane.pixelHeight = 0
+        lock.withLock {
+            if activeLane === lane {
+                rendererGeneration &+= 1
+                hasLiveRenderer = false
+            }
+        }
+    }
+}
+
 package actor NuxieNativeRuntime {
     private var refusedRowOwners: Set<UInt64> = []
     private var removedRowSnapshots: [UInt64: NuxieNativeViewModelSnapshot] = [:]
@@ -1583,13 +2191,13 @@ package actor NuxieNativeRuntime {
     package var retainedViewModelCount: Int {
         get async throws {
             let state = try requireState()
-            return try await executor.call { state.retainedViewModelCount }
+            return try await runOnExecutor { state.retainedViewModelCount }
         }
     }
 
     package func retainsViewModel(_ reference: NuxieNativeViewModelReference) async throws -> Bool {
         let state = try requireState()
-        return try await executor.call { state.retainsViewModel(reference) }
+        return try await runOnExecutor { state.retainsViewModel(reference) }
     }
 
     private func checkRowWrite(_ identities: [UInt64]) throws {
@@ -1617,53 +2225,73 @@ package actor NuxieNativeRuntime {
 
     private let executor: NuxPinnedThreadExecutor
     private let preparedFile: NuxieNativePreparedFile?
+    private let sharedRenderer: NuxieNativeSharedRenderer?
+    private let sharedLane: NuxieNativeSharedRenderer.Lane?
     private var state: NuxieNativeRuntimeState?
     private let syncStateRef: SyncStateRef
+
+    private var ownsExecutor: Bool {
+        preparedFile == nil && sharedRenderer == nil
+    }
+
+    /// Whether this runtime shares an executor lane that has been quarantined
+    /// after an engine step deadline timeout.
+    package nonisolated var isExecutorQuarantined: Bool {
+        sharedLane?.isQuarantined ?? false
+    }
+
+    /// Quarantines this runtime's shared executor generation without waiting on
+    /// the blocked thread, so sibling players detach on teardown and subsequent
+    /// opens immediately run on a fresh OS thread and Metal renderer.
+    package nonisolated func quarantineSharedExecutor() {
+        guard let sharedRenderer, let sharedLane else { return }
+        sharedRenderer.quarantine(lane: sharedLane)
+    }
 
     fileprivate init(
         executor: NuxPinnedThreadExecutor,
         state: NuxieNativeRuntimeState,
-        preparedFile: NuxieNativePreparedFile? = nil
+        preparedFile: NuxieNativePreparedFile? = nil,
+        sharedRenderer: NuxieNativeSharedRenderer? = nil,
+        sharedLane: NuxieNativeSharedRenderer.Lane? = nil
     ) {
         self.executor = executor
         self.state = state
         self.syncStateRef = SyncStateRef(state)
         self.preparedFile = preparedFile
+        self.sharedRenderer = sharedRenderer
+        self.sharedLane = sharedLane
     }
 
     /// Copies the authored asset catalog through the script-inert import path.
     /// Product code can authenticate and bind its assets before opening the
     /// configured runtime that installs script and Apple platform hooks.
-    package static func inspectAssets(bytes: Data, videoEnabled: Bool = true) async throws
-        -> [NuxieNativeFileAssetDescriptor]
-    {
-        let executor = NuxPinnedThreadExecutor()
-        return try await executor.callThenShutdown {
-            let renderer = try NuxieNativeRendererHandle(
-                executor: executor,
-                pixelWidth: 1,
-                pixelHeight: 1
+    ///
+    /// Routes through `sharedRenderer` (defaulting to `NuxieNativeSharedRenderer.shared`)
+    /// so inspection never spawns a throwaway OS thread or Metal renderer.
+    package static func inspectAssets(
+        bytes: Data,
+        videoEnabled: Bool = true,
+        sharedRenderer: NuxieNativeSharedRenderer = .shared
+    ) async throws -> [NuxieNativeFileAssetDescriptor] {
+        try await sharedRenderer.runOnActiveLane { lane in
+            let renderer = try sharedRenderer.ensureRendererOnExecutor(
+                in: lane,
+                initialPixelWidth: 1,
+                initialPixelHeight: 1
             )
-            let file: NuxieNativeFileHandle
-            do {
-                file = try NuxieNativeFileHandle(
-                    executor: executor,
-                    renderer: renderer,
-                    bytes: bytes,
-                    importMode: videoEnabled ? .videoInspection : .portable
-                )
-            } catch {
-                try? renderer.close()
-                throw error
-            }
+            let file = try NuxieNativeFileHandle(
+                executor: lane.executor,
+                renderer: renderer,
+                bytes: bytes,
+                importMode: videoEnabled ? .videoInspection : .portable
+            )
             do {
                 let assets = try file.assets()
                 try file.close()
-                try renderer.close()
                 return assets
             } catch {
                 try? file.close()
-                try? renderer.close()
                 throw error
             }
         }
@@ -1699,8 +2327,12 @@ package actor NuxieNativeRuntime {
         case model3d(name: String, bytes: Data)
     }
 
-    /// Open an empty command-built CSS-mode surface in this renderer's Metal
-    /// domain, registering `assets` in order before opening `artboardIndex`.
+    /// Open an empty command-built CSS-mode surface in `sharedRenderer`'s Metal
+    /// domain (defaulting to `NuxieNativeSharedRenderer.shared`), registering
+    /// `assets` in order before opening `artboardIndex`.
+    ///
+    /// Pass `sharedRenderer: nil` only when an isolated test explicitly needs a
+    /// dedicated pinned OS thread and Metal renderer.
     package static func openEmptySurface(
         width: Float = 390,
         height: Float = 844,
@@ -1708,8 +2340,31 @@ package actor NuxieNativeRuntime {
         artboardIndex: Int = 0,
         player: NuxieNativePlayerSelection = .defaultScene,
         pixelWidth: UInt32,
-        pixelHeight: UInt32
+        pixelHeight: UInt32,
+        sharedRenderer: NuxieNativeSharedRenderer? = .shared
     ) async throws -> NuxieNativeRuntime {
+        if let sharedRenderer {
+            let (lane, state) = try await sharedRenderer.runOnActiveLane { lane in
+                let state = try NuxieNativeRuntimeState(
+                    sharedRenderer: sharedRenderer,
+                    sharedLane: lane,
+                    emptyWidth: width,
+                    emptyHeight: height,
+                    assets: assets,
+                    artboard: .index(artboardIndex),
+                    selection: player,
+                    pixelWidth: pixelWidth,
+                    pixelHeight: pixelHeight
+                )
+                return (lane, state)
+            }
+            return NuxieNativeRuntime(
+                executor: lane.executor,
+                state: state,
+                sharedRenderer: sharedRenderer,
+                sharedLane: lane
+            )
+        }
         let executor = NuxPinnedThreadExecutor()
         do {
             let state = try await executor.call {
@@ -1782,32 +2437,54 @@ package actor NuxieNativeRuntime {
 
     package func artboards() async throws -> [NuxieNativeArtboardInfo] {
         let state = try requireState()
-        return try await executor.call { try state.file.artboards() }
+        return try await runOnExecutor { try state.file.artboards() }
+    }
+
+    /// Copies the live file's registered asset descriptors.
+    package func fileAssets() async throws -> [NuxieNativeFileAssetDescriptor] {
+        let state = try requireState()
+        return try await runOnExecutor { try state.file.assets() }
+    }
+
+    /// Registers or replaces a named image asset on this runtime's live file.
+    /// Passing empty `bytes` with positive `width` and `height` registers a sized
+    /// placeholder; supplying image bytes later hot-swaps the texture in place on
+    /// the next step without recreating the player.
+    package func registerImage(
+        name: String,
+        bytes: Data,
+        width: Float = 0,
+        height: Float = 0
+    ) async throws {
+        let state = try requireState()
+        try await runOnExecutor {
+            try state.file.registerImage(name: name, bytes: bytes, width: width, height: height)
+        }
     }
 
     package func viewModelCatalog() async throws -> NuxieNativeViewModelCatalog {
         let state = try requireState()
-        return try await executor.call { try state.file.viewModelCatalog() }
+        return try await runOnExecutor { try state.file.viewModelCatalog() }
     }
 
     package func playerInfo() async throws -> NuxieNativePlayerInfo {
         let state = try requireState()
-        return try await executor.call { try state.player.info() }
+        return try await runOnExecutor { try state.player.info() }
     }
 
     package func metalDevice() async throws -> NuxieNativeMetalDevice {
         let state = try requireState()
-        return try await executor.call { try state.renderer.copyDevice() }
+        return try await runOnExecutor { try state.renderer.copyDevice() }
     }
 
     package func stepBegin(incomingScreen: String, stepName: String?) async throws {
         let state = try requireState()
-        try await executor.call { try state.player.stepBegin(incomingScreen: incomingScreen, stepName: stepName) }
+        try await runOnExecutor { try state.player.stepBegin(incomingScreen: incomingScreen, stepName: stepName) }
     }
 
     package func stepEnd(incomingScreen: String, stepName: String?) async throws {
         let state = try requireState()
-        try await executor.call { try state.player.stepEnd(incomingScreen: incomingScreen, stepName: stepName) }
+        try await runOnExecutor { try state.player.stepEnd(incomingScreen: incomingScreen, stepName: stepName) }
     }
 
     /// Begin the nameless step whose arriving end is the row of the page's
@@ -1815,13 +2492,13 @@ package actor NuxieNativeRuntime {
     /// `stepEndRow(incomingKey:)` ends it.
     package func stepBeginRow(incomingKey: Data) async throws {
         let state = try requireState()
-        try await executor.call { try state.player.stepBeginRow(incomingKey: incomingKey) }
+        try await runOnExecutor { try state.player.stepBeginRow(incomingKey: incomingKey) }
     }
 
     /// End the step `stepBeginRow(incomingKey:)` began on the same key.
     package func stepEndRow(incomingKey: Data) async throws {
         let state = try requireState()
-        try await executor.call { try state.player.stepEndRow(incomingKey: incomingKey) }
+        try await runOnExecutor { try state.player.stepEndRow(incomingKey: incomingKey) }
     }
 
     /// Begin the step named `stepName` between two rows of the page's keyed
@@ -1835,7 +2512,7 @@ package actor NuxieNativeRuntime {
     /// `stepEndBetween(outgoingKey:incomingKey:stepName:)` ends it.
     package func stepBeginBetween(outgoingKey: Data, incomingKey: Data, stepName: String) async throws {
         let state = try requireState()
-        try await executor.call {
+        try await runOnExecutor {
             try state.player.stepBeginBetween(outgoingKey: outgoingKey, incomingKey: incomingKey, stepName: stepName)
         }
     }
@@ -1844,7 +2521,7 @@ package actor NuxieNativeRuntime {
     /// began, named by the same two keys and the same name.
     package func stepEndBetween(outgoingKey: Data, incomingKey: Data, stepName: String) async throws {
         let state = try requireState()
-        try await executor.call {
+        try await runOnExecutor {
             try state.player.stepEndBetween(outgoingKey: outgoingKey, incomingKey: incomingKey, stepName: stepName)
         }
     }
@@ -1854,7 +2531,7 @@ package actor NuxieNativeRuntime {
     /// place.
     package func setKeyedRowCollapsed(list: String, key: Data, collapsed: Bool) async throws {
         let state = try requireState()
-        try await executor.call { try state.player.setKeyedRowCollapsed(list: list, key: key, collapsed: collapsed) }
+        try await runOnExecutor { try state.player.setKeyedRowCollapsed(list: list, key: key, collapsed: collapsed) }
     }
 
     package func setRowCollapsed(list: String, index: Int, collapsed: Bool,
@@ -1864,23 +2541,23 @@ package actor NuxieNativeRuntime {
             throw NuxieNativeRuntimeError.invalidNativeValue("row index is outside uint32")
         }
         let state = try requireState()
-        try await executor.call { try state.player.setRowCollapsed(list: list, index: row, collapsed: collapsed) }
+        try await runOnExecutor { try state.player.setRowCollapsed(list: list, index: row, collapsed: collapsed) }
     }
 
     package func setReduceMotion(_ reduceMotion: Bool) async throws {
         let state = try requireState()
-        try await executor.call { try state.player.setReduceMotion(reduceMotion) }
+        try await runOnExecutor { try state.player.setReduceMotion(reduceMotion) }
     }
 
     package func setReduceTransparency(_ reduceTransparency: Bool) async throws {
         let state = try requireState()
-        try await executor.call { try state.player.setReduceTransparency(reduceTransparency) }
+        try await runOnExecutor { try state.player.setReduceTransparency(reduceTransparency) }
     }
 
     /// Discover the schema from the Screen's mapped artboard, never a guessed type name.
     package func defaultSchema(artboardName: String) async throws -> Int {
         let state = try requireState()
-        return try await executor.call {
+        return try await runOnExecutor {
             let artboard = try state.file.makeArtboard(named: artboardName)
             defer { try? artboard.close() }
             let model = try artboard.makeDefaultViewModel()
@@ -1903,7 +2580,7 @@ package actor NuxieNativeRuntime {
         textRunNames: [String] = []
     ) async throws -> NuxieNativePlayerStepResult {
         let state = try requireState()
-        return try await executor.call {
+        return try await runOnExecutor {
             try state.step(
                 inputs: inputs,
                 pointers: pointers,
@@ -1927,7 +2604,7 @@ package actor NuxieNativeRuntime {
         textRunNames: [String] = []
     ) async throws -> (result: NuxieNativePlayerStepResult, snapshot: NuxieNativeViewModelSnapshot?) {
         let state = try requireState()
-        return try await executor.call {
+        return try await runOnExecutor {
             let result = try state.step(inputs: inputs, pointers: pointers, focusInputs: focusInputs,
                 textEdits: textEdits, elapsedSeconds: elapsedSeconds, correlationID: correlationID,
                 textRunNames: textRunNames)
@@ -1941,13 +2618,13 @@ package actor NuxieNativeRuntime {
     /// island. Takes effect on the next `step`.
     package func setIslandNaturalSize(_ object: NuxieNativeSceneObject, size: CGSize?) async throws {
         let state = try requireState()
-        try await executor.call { try state.steppedPlayer.setIslandNaturalSize(object, size: size) }
+        try await runOnExecutor { try state.steppedPlayer.setIslandNaturalSize(object, size: size) }
     }
 
     /// Read step-named UTF-16 editing and composition state for `object` from the last step.
     package func textInputState(for object: NuxieNativeSceneObject) async throws -> NuxieNativeTextInputState {
         let state = try requireState()
-        return try await executor.call { try state.steppedPlayer.textInputState(for: object) }
+        return try await runOnExecutor { try state.steppedPlayer.textInputState(for: object) }
     }
 
     /// Read the world-space caret rectangle at `utf16Offset` inside `object` from the last step.
@@ -1956,7 +2633,7 @@ package actor NuxieNativeRuntime {
         utf16Offset: UInt32
     ) async throws -> NuxieNativeTextInputRect {
         let state = try requireState()
-        return try await executor.call {
+        return try await runOnExecutor {
             try state.steppedPlayer.textInputCaretRect(for: object, utf16Offset: utf16Offset)
         }
     }
@@ -1969,7 +2646,7 @@ package actor NuxieNativeRuntime {
         end: UInt32
     ) async throws -> [NuxieNativeTextInputRect] {
         let state = try requireState()
-        return try await executor.call {
+        return try await runOnExecutor {
             try state.steppedPlayer.textInputSelectionRects(for: object, start: start, end: end)
         }
     }
@@ -1980,7 +2657,7 @@ package actor NuxieNativeRuntime {
         at point: CGPoint
     ) async throws -> UInt32 {
         let state = try requireState()
-        return try await executor.call {
+        return try await runOnExecutor {
             try state.steppedPlayer.textInputOffset(for: object, at: point)
         }
     }
@@ -1990,7 +2667,7 @@ package actor NuxieNativeRuntime {
         for object: NuxieNativeSceneObject,
         utf16Offset: UInt32
     ) -> NuxieNativeTextInputRect? {
-        guard let state = syncStateRef.get() else { return nil }
+        guard !isExecutorQuarantined, let state = syncStateRef.get() else { return nil }
         return try? executor.callSync {
             try state.steppedPlayer.textInputCaretRect(for: object, utf16Offset: utf16Offset)
         }
@@ -2002,7 +2679,7 @@ package actor NuxieNativeRuntime {
         start: UInt32,
         end: UInt32
     ) -> [NuxieNativeTextInputRect]? {
-        guard let state = syncStateRef.get() else { return nil }
+        guard !isExecutorQuarantined, let state = syncStateRef.get() else { return nil }
         return try? executor.callSync {
             try state.steppedPlayer.textInputSelectionRects(for: object, start: start, end: end)
         }
@@ -2013,7 +2690,7 @@ package actor NuxieNativeRuntime {
         for object: NuxieNativeSceneObject,
         at point: CGPoint
     ) -> UInt32? {
-        guard let state = syncStateRef.get() else { return nil }
+        guard !isExecutorQuarantined, let state = syncStateRef.get() else { return nil }
         return try? executor.callSync {
             try state.steppedPlayer.textInputOffset(for: object, at: point)
         }
@@ -2025,20 +2702,20 @@ package actor NuxieNativeRuntime {
     /// and nothing in it is read after the call that wrote it.
     package func islandFrames(_ boxes: [NuxieNativeSceneObject]) async throws -> [NuxieNativeIslandFrame] {
         let state = try requireState()
-        return try await executor.call { try state.steppedPlayer.islandFrames(boxes) }
+        return try await runOnExecutor { try state.steppedPlayer.islandFrames(boxes) }
     }
 
     /// Each field's look from the last step, in order.
     package func textFields(_ fields: [NuxieNativeTextFieldObjects]) async throws -> [NuxieNativeTextFieldLook] {
         let state = try requireState()
-        return try await executor.call { try state.steppedPlayer.textFields(fields) }
+        return try await runOnExecutor { try state.steppedPlayer.textFields(fields) }
     }
 
     /// The words `object` holds in the last step: a field's text or a
     /// text's. A password's text is copied too, so never log it.
     package func sceneText(_ object: NuxieNativeSceneObject) async throws -> String {
         let state = try requireState()
-        return try await executor.call { try state.steppedPlayer.sceneText(object) }
+        return try await runOnExecutor { try state.steppedPlayer.sceneText(object) }
     }
 
     package func snapshot() async throws -> NuxieNativeViewModelSnapshot {
@@ -2046,25 +2723,25 @@ package actor NuxieNativeRuntime {
         guard let viewModel = state.viewModel else {
             throw NuxieNativeRuntimeError.missingHandle("view model")
         }
-        return try await executor.call { try viewModel.snapshot() }
+        return try await runOnExecutor { try viewModel.snapshot() }
     }
 
     package func snapshot(_ reference: NuxieNativeViewModelReference) async throws -> NuxieNativeViewModelSnapshot {
         if let retained = removedRowSnapshots[reference.rawValue] { return retained }
         let state = try requireState()
-        return try await executor.call { try state.snapshot(reference) }
+        return try await runOnExecutor { try state.snapshot(reference) }
     }
 
     package func rootViewModelReference() async throws -> NuxieNativeViewModelReference {
         let state = try requireState()
-        return try await executor.call { try state.rootViewModelReference() }
+        return try await runOnExecutor { try state.rootViewModelReference() }
     }
 
     /// Bind a file-authored global. Platform presentation values belong to one session;
     /// authored shared values retain the default file scope.
     package func bindGlobalViewModel(named name: String, sharingAcrossSessions: Bool = true) async throws -> NuxieNativeViewModelReference? {
         let state = try requireState()
-        return try await executor.call { try state.bindGlobalViewModel(named: name, sharingAcrossSessions: sharingAcrossSessions) }
+        return try await runOnExecutor { try state.bindGlobalViewModel(named: name, sharingAcrossSessions: sharingAcrossSessions) }
     }
 
     /// Bind a file-authored global to its authored instance named `instanceName`, or to the
@@ -2074,7 +2751,7 @@ package actor NuxieNativeRuntime {
     package func bindGlobalViewModel(named name: String,
         authoredInstanceNamed instanceName: String) async throws -> NuxieNativeViewModelReference? {
         let state = try requireState()
-        return try await executor.call {
+        return try await runOnExecutor {
             try state.bindGlobalViewModel(named: name, authoredInstanceNamed: instanceName)
         }
     }
@@ -2084,7 +2761,7 @@ package actor NuxieNativeRuntime {
         authoredInstanceIndex: Int? = nil
     ) async throws -> NuxieNativeViewModelReference {
         let state = try requireState()
-        return try await executor.call {
+        return try await runOnExecutor {
             try state.makeViewModel(
                 schemaIndex: schemaIndex,
                 authoredInstanceIndex: authoredInstanceIndex
@@ -2097,7 +2774,7 @@ package actor NuxieNativeRuntime {
         index: Int, expectedIdentity: UInt64) async throws -> NuxieNativeViewModelReference {
         let state = try requireState()
         let executor = self.executor
-        return try await executor.call {
+        return try await runOnExecutor {
             try state.acquireListItem(owner: owner, path: path, index: index,
                 expectedIdentity: expectedIdentity, executor: executor)
         }
@@ -2109,7 +2786,7 @@ package actor NuxieNativeRuntime {
         _ references: [NuxieNativeViewModelReference]
     ) async throws {
         let state = try requireState()
-        try await executor.call { try state.releaseViewModels(references) }
+        try await runOnExecutor { try state.releaseViewModels(references) }
     }
 
     package func mutateViewModel(
@@ -2118,7 +2795,7 @@ package actor NuxieNativeRuntime {
     ) async throws -> NuxieNativeViewModelMutationResult {
         try checkRowWrite(mutations.flatMap(\.rowWriteIdentities))
         let state = try requireState()
-        return try await executor.call {
+        return try await runOnExecutor {
             try state.mutateViewModel(mutations, correlationID: correlationID)
         }
     }
@@ -2126,13 +2803,13 @@ package actor NuxieNativeRuntime {
     /// Execution-only access to a non-rendering value in the captured field occurrence.
     package func readFieldString(captureID: UUID, nodeID: UInt32, name: String) async throws -> Data {
         let state = try requireState()
-        return try await executor.call { try state.readFieldString(captureID: captureID, nodeID: nodeID, name: name) }
+        return try await runOnExecutor { try state.readFieldString(captureID: captureID, nodeID: nodeID, name: name) }
     }
 
     package func fieldViewModelInstance(captureID: UUID, nodeID: UInt32, name: String) async throws -> UInt64? {
         let state = try requireState()
         let executor = self.executor
-        return try await executor.call {
+        return try await runOnExecutor {
             try state.fieldViewModelInstance(captureID: captureID, nodeID: nodeID, name: name, executor: executor)
         }
     }
@@ -2140,13 +2817,13 @@ package actor NuxieNativeRuntime {
     package func fieldOwnerSnapshot(_ identity: UInt64) async throws -> NuxieNativeViewModelSnapshot {
         if let retained = removedRowSnapshots[identity] { return retained }
         let state = try requireState()
-        return try await executor.call { try state.fieldOwner(identity).snapshot() }
+        return try await runOnExecutor { try state.fieldOwner(identity).snapshot() }
     }
 
     package func mutateFieldOwner(_ identity: UInt64, mutations: [NuxieNativeViewModelMutation]) async throws -> NuxieNativeViewModelMutationResult {
         try checkRowWrite([identity] + mutations.flatMap(\.rowWriteIdentities))
         let state = try requireState()
-        return try await executor.call {
+        return try await runOnExecutor {
             let handle = try state.fieldOwner(identity)
             return try NuxieNativeViewModelHandle.mutate(mutations, correlationID: 0) { reference in
                 guard reference.rawValue == identity else {
@@ -2161,7 +2838,7 @@ package actor NuxieNativeRuntime {
         -> NuxieNativeTextInputGeometry
     {
         let state = try requireState()
-        return try await executor.call {
+        return try await runOnExecutor {
             try state.readFieldGeometry(captureID: captureID, nodeID: nodeID, name: name)
         }
     }
@@ -2171,7 +2848,7 @@ package actor NuxieNativeRuntime {
             try checkRowWrite([owner])
         }
         let state = try requireState()
-        try await executor.call {
+        try await runOnExecutor {
             try state.setFieldContentOffset(captureID: captureID, nodeID: nodeID, name: name, x: x, y: y)
         }
     }
@@ -2185,14 +2862,14 @@ package actor NuxieNativeRuntime {
         guard let viewModel = state.viewModel else {
             throw NuxieNativeRuntimeError.missingHandle("view model")
         }
-        return try await executor.call {
+        return try await runOnExecutor {
             try viewModel.setNumber(value, path: path, correlationID: correlationID)
         }
     }
 
     package func setLayoutSize(width: Float, height: Float) async throws {
         let state = try requireState()
-        try await executor.call {
+        try await runOnExecutor {
             try requireOK(nux_player_layout_size_set(try state.player.require(), width, height),
                 operation: "set player layout size")
         }
@@ -2200,7 +2877,7 @@ package actor NuxieNativeRuntime {
 
     package func layoutSize() async throws -> CGSize {
         let state = try requireState()
-        return try await executor.call {
+        return try await runOnExecutor {
             var size = NuxPlayerLayoutSize()
             size.struct_size = UInt32(MemoryLayout<NuxPlayerLayoutSize>.size)
             try requireOK(nux_player_layout_size(try state.player.require(), &size),
@@ -2215,7 +2892,7 @@ package actor NuxieNativeRuntime {
     /// for any other artboard the call fails.
     package func contentHeight() async throws -> CGFloat {
         let state = try requireState()
-        return try await executor.call {
+        return try await runOnExecutor {
             var height: Float = 0
             try requireOK(nux_player_content_height(try state.player.require(), &height),
                 operation: "read player content height")
@@ -2227,7 +2904,7 @@ package actor NuxieNativeRuntime {
         -> NuxieNativeRendererOutcome
     {
         let state = try requireState()
-        return try await executor.call {
+        return try await runOnExecutor {
             try state.resize(pixelWidth: pixelWidth, pixelHeight: pixelHeight)
         }
     }
@@ -2268,24 +2945,43 @@ package actor NuxieNativeRuntime {
             completion?()
             throw error
         }
+        final class LockedBool: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = false
+            func get() -> Bool { lock.withLock { value } }
+            func set(_ newValue: Bool) { lock.withLock { value = newValue } }
+        }
         let executor = self.executor
-        return try await executor.call {
-            do { try state.prepareRenderer() } catch {
-                completion?()
-                throw error
+        let transferredCompletion = LockedBool()
+        do {
+            return try await runOnExecutor {
+                do { try state.prepareRenderer() } catch {
+                    transferredCompletion.set(true)
+                    completion?()
+                    throw error
+                }
+                transferredCompletion.set(true)
+                let outcome = try state.renderer.render(
+                    player: state.player,
+                    layoutScaleFactor: layoutScaleFactor,
+                    drawable: drawable,
+                    clearColor: clearColor,
+                    readback: readback,
+                    completion: completion
+                )
+                if outcome.health != .healthy {
+                    state.didObserveUnhealthyRenderer()
+                }
+                let semantics = capturesSemantics && outcome.disposition == .presented
+                    ? try state.captureSemantics(executor: executor, textRuns: [], nativeInputs: nativeInputs,
+                        islands: islands) : nil
+                return (outcome, semantics)
             }
-            let outcome = try state.renderer.render(
-                player: state.player,
-                layoutScaleFactor: layoutScaleFactor,
-                drawable: drawable,
-                clearColor: clearColor,
-                readback: readback,
-                completion: completion
-            )
-            let semantics = capturesSemantics && outcome.disposition == .presented
-                ? try state.captureSemantics(executor: executor, textRuns: [], nativeInputs: nativeInputs,
-                    islands: islands) : nil
-            return (outcome, semantics)
+        } catch {
+            if !transferredCompletion.get() {
+                completion?()
+            }
+            throw error
         }
     }
 
@@ -2295,12 +2991,12 @@ package actor NuxieNativeRuntime {
     /// drawn after it already shows them.
     package func setDriver(_ driver: NuxieNativePlayerDriver) async throws {
         let state = try requireState()
-        try await executor.call { try state.player.setDriver(driver) }
+        try await runOnExecutor { try state.player.setDriver(driver) }
     }
 
     package func enableSemantics() async throws {
         let state = try requireState()
-        try await executor.call {
+        try await runOnExecutor {
             try requireOK(nux_player_enable_semantics(try state.player.require()), operation: "enable semantics")
         }
     }
@@ -2320,7 +3016,7 @@ package actor NuxieNativeRuntime {
     package func trustPointerTimes() async throws {
         guard !trustsPointerTimes else { return }
         let state = try requireState()
-        try await executor.call {
+        try await runOnExecutor {
             try requireOK(nux_player_trust_pointer_times(try state.player.require()), operation: "trust pointer times")
         }
         trustsPointerTimes = true
@@ -2330,10 +3026,55 @@ package actor NuxieNativeRuntime {
                                   islands: [NuxieNativeSceneObject] = []) async throws -> NuxieNativeSemanticCapture {
         let state = try requireState()
         let executor = self.executor
-        return try await executor.call {
+        return try await runOnExecutor {
             try state.captureSemantics(executor: executor, textRuns: textRuns, nativeInputs: nativeInputs,
                 islands: islands)
         }
+    }
+
+    /// Synchronous variant of `captureSemantics` for main-thread UIKit
+    /// accessibility queries when per-frame semantic capture is gated off.
+    /// Returns `.immediate` if the pinned thread responds within `timeout`,
+    /// `.pending` reusing that same submitted capture if the thread is busy, or
+    /// `nil` if the runtime is closed or quarantined.
+    package nonisolated func captureSemanticsSyncOrAsync(
+        textRuns: [String] = [],
+        nativeInputs: [String] = [],
+        islands: [NuxieNativeSceneObject] = [],
+        timeout: TimeInterval = 0.05
+    ) -> NuxPinnedThreadExecutor.SyncOrAsyncResult<NuxieNativeSemanticCapture>? {
+        guard !isExecutorQuarantined, let state = syncStateRef.get() else { return nil }
+        let executor = self.executor
+        let operation: @Sendable () throws -> NuxieNativeSemanticCapture = {
+            try state.captureSemantics(
+                executor: executor,
+                textRuns: textRuns,
+                nativeInputs: nativeInputs,
+                islands: islands
+            )
+        }
+        if let sharedLane {
+            return try? sharedLane.callSyncOrAsync(timeout: timeout, operation)
+        }
+        return try? executor.callSyncOrAsync(timeout: timeout, operation)
+    }
+
+    /// Convenience synchronous-only variant returning `nil` on timeout.
+    package nonisolated func captureSemanticsSync(
+        textRuns: [String] = [],
+        nativeInputs: [String] = [],
+        islands: [NuxieNativeSceneObject] = [],
+        timeout: TimeInterval = 0.05
+    ) -> NuxieNativeSemanticCapture? {
+        guard case .immediate(let capture)? = captureSemanticsSyncOrAsync(
+            textRuns: textRuns,
+            nativeInputs: nativeInputs,
+            islands: islands,
+            timeout: timeout
+        ) else {
+            return nil
+        }
+        return capture
     }
 
     package func queueSemanticAction(
@@ -2342,12 +3083,12 @@ package actor NuxieNativeRuntime {
         action: NuxieNativeSemanticAction
     ) async throws {
         let state = try requireState()
-        try await executor.call { try state.queueSemanticAction(captureID: captureID, nodeID: nodeID, action: action) }
+        try await runOnExecutor { try state.queueSemanticAction(captureID: captureID, nodeID: nodeID, action: action) }
     }
 
     package func retireSemanticCapture() async throws {
         let state = try requireState()
-        try await executor.call { try state.retireSemanticCapture() }
+        try await runOnExecutor { try state.retireSemanticCapture() }
     }
 
     /// Bring node `nodeID` of capture `captureID` into view: every scroller
@@ -2359,7 +3100,7 @@ package actor NuxieNativeRuntime {
     /// settles overshoots.
     package func revealSemanticNode(captureID: UUID, nodeID: UInt32) async throws -> Bool {
         let state = try requireState()
-        return try await executor.call { try state.revealSemanticNode(captureID: captureID, nodeID: nodeID) }
+        return try await runOnExecutor { try state.revealSemanticNode(captureID: captureID, nodeID: nodeID) }
     }
 
     /// Move scroll region `region` of capture `captureID` by `dx`, `dy`
@@ -2369,14 +3110,14 @@ package actor NuxieNativeRuntime {
     /// and no move leaves it standing.
     package func scrollRegion(captureID: UUID, region: Int, dx: Float, dy: Float) async throws -> Bool {
         let state = try requireState()
-        return try await executor.call {
+        return try await runOnExecutor {
             try state.scrollRegion(captureID: captureID, region: region, dx: dx, dy: dy)
         }
     }
 
     package func executorThreadIdentity() async throws -> UInt64 {
         _ = try requireState()
-        return try await executor.call {
+        return try await runOnExecutor {
             UInt64(pthread_mach_thread_np(pthread_self()))
         }
     }
@@ -2386,8 +3127,23 @@ package actor NuxieNativeRuntime {
         syncStateRef.clear()
         guard let state else { return }
         self.state = nil
-        if preparedFile == nil {
+        if isExecutorQuarantined {
+            // The shared executor lane was quarantined after a step timeout and
+            // may still be blocked. Enqueue teardown on the original pinned
+            // thread and return immediately so sibling edges never deadlock.
+            executor.enqueue { try? state.close() }
+            return
+        }
+        if ownsExecutor {
             try await executor.callThenShutdown { try state.close() }
+        } else if let sharedLane {
+            do {
+                try await sharedLane.call { try state.close() }
+            } catch is NuxieNativeSharedRenderer.LaneQuarantinedError {
+                // Quarantined while close was queued: leave teardown queued on
+                // the original pinned thread without blocking the caller.
+                executor.enqueue { try? state.close() }
+            }
         } else {
             try await executor.call { try state.close() }
         }
@@ -2396,6 +3152,22 @@ package actor NuxieNativeRuntime {
     private func requireState() throws -> NuxieNativeRuntimeState {
         guard let state else { throw NuxieNativeRuntimeError.closed }
         return state
+    }
+
+    /// Runs a state-bound operation on this runtime's pinned thread. When this
+    /// runtime shares a `NuxieNativeSharedRenderer` lane, uses quarantine-aware
+    /// submission so a wedged sibling cannot strand queued callers indefinitely.
+    fileprivate func runOnExecutor<T: Sendable>(
+        _ operation: @escaping @Sendable () throws -> T
+    ) async throws -> T {
+        if let sharedLane {
+            do {
+                return try await sharedLane.call(operation)
+            } catch is NuxieNativeSharedRenderer.LaneQuarantinedError {
+                throw NuxieNativeRuntimeError.closed
+            }
+        }
+        return try await executor.call(operation)
     }
 }
 
@@ -2482,6 +3254,8 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
     let viewModel: NuxieNativeViewModelHandle?
     let renderer: NuxieNativeRendererHandle
     private let sharedContext: NuxieNativeFileContext?
+    private let sharedRenderer: NuxieNativeSharedRenderer?
+    private let sharedLane: NuxieNativeSharedRenderer.Lane?
     private var pixelWidth: UInt32
     private var pixelHeight: UInt32
     private var retainedViewModels: [UInt64: NuxieNativeViewModelHandle] = [:]
@@ -2508,6 +3282,8 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
         clearingDefaultList: String? = nil
     ) throws {
         sharedContext = nil
+        sharedRenderer = nil
+        sharedLane = nil
         self.pixelWidth = pixelWidth
         self.pixelHeight = pixelHeight
         let renderer = try NuxieNativeRendererHandle(
@@ -2579,6 +3355,8 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
         pixelHeight: UInt32
     ) throws {
         sharedContext = nil
+        sharedRenderer = nil
+        sharedLane = nil
         self.pixelWidth = pixelWidth
         self.pixelHeight = pixelHeight
         let renderer = try NuxieNativeRendererHandle(
@@ -2626,10 +3404,66 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
         }
     }
 
+    init(
+        sharedRenderer: NuxieNativeSharedRenderer,
+        sharedLane: NuxieNativeSharedRenderer.Lane,
+        emptyWidth: Float,
+        emptyHeight: Float,
+        assets: [NuxieNativeRuntime.EmptySurfaceAsset],
+        artboard artboardChoice: NuxieNativeArtboardChoice,
+        selection: NuxieNativePlayerSelection,
+        pixelWidth: UInt32,
+        pixelHeight: UInt32
+    ) throws {
+        self.sharedContext = nil
+        self.sharedRenderer = sharedRenderer
+        self.sharedLane = sharedLane
+        self.pixelWidth = pixelWidth
+        self.pixelHeight = pixelHeight
+        let executor = sharedLane.executor
+        let renderer = try sharedRenderer.ensureRendererOnExecutor(
+            in: sharedLane,
+            initialPixelWidth: pixelWidth,
+            initialPixelHeight: pixelHeight
+        )
+        let file = try NuxieNativeFileHandle(
+            executor: executor,
+            renderer: renderer,
+            emptyWidth: emptyWidth,
+            emptyHeight: emptyHeight,
+            assets: assets
+        )
+        let artboard: NuxieNativeArtboardHandle
+        do {
+            switch artboardChoice {
+            case .named(let name): artboard = try file.makeArtboard(named: name)
+            case .index(let index): artboard = try file.makeArtboard(at: index)
+            }
+        } catch {
+            try? file.close()
+            throw error
+        }
+        do {
+            let players = try Self.makePlayers(artboard: artboard, selection: selection)
+            self.file = file
+            self.artboard = artboard
+            self.players = players
+            self.focusPlayerIndex = try players.firstIndex { try $0.info().kind == .stateMachine }
+            self.viewModel = nil
+            self.renderer = renderer
+        } catch {
+            try? artboard.close()
+            try? file.close()
+            throw error
+        }
+    }
+
     init(context: NuxieNativeFileContext, artboardName: String,
         selection: NuxieNativePlayerSelection, pixelWidth: UInt32, pixelHeight: UInt32,
         bindDefaultViewModel: Bool, clearingDefaultList: String? = nil) throws {
         self.sharedContext = context
+        self.sharedRenderer = nil
+        self.sharedLane = nil
         self.file = context.file
         self.renderer = context.renderer
         self.pixelWidth = pixelWidth
@@ -2663,11 +3497,34 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
         self.pixelWidth = pixelWidth
         self.pixelHeight = pixelHeight
         if let sharedContext { return try sharedContext.resize(pixelWidth: pixelWidth, pixelHeight: pixelHeight) }
+        if let sharedRenderer, let sharedLane {
+            return try sharedRenderer.resizeOnExecutor(
+                in: sharedLane,
+                for: renderer,
+                pixelWidth: pixelWidth,
+                pixelHeight: pixelHeight
+            )
+        }
         return try renderer.resize(pixelWidth: pixelWidth, pixelHeight: pixelHeight)
     }
 
     func prepareRenderer() throws {
-        try sharedContext?.prepareRenderer(pixelWidth: pixelWidth, pixelHeight: pixelHeight)
+        if let sharedContext {
+            try sharedContext.prepareRenderer(pixelWidth: pixelWidth, pixelHeight: pixelHeight)
+        } else if let sharedRenderer, let sharedLane {
+            try sharedRenderer.prepareRendererOnExecutor(
+                in: sharedLane,
+                for: renderer,
+                pixelWidth: pixelWidth,
+                pixelHeight: pixelHeight
+            )
+        }
+    }
+
+    func didObserveUnhealthyRenderer() {
+        if let sharedRenderer, let sharedLane {
+            sharedRenderer.invalidateOnExecutor(in: sharedLane, matching: renderer)
+        }
     }
 
     func close() throws {
@@ -2693,10 +3550,10 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
             { try self.artboard.close() },
         ])
         if sharedContext == nil {
-            operations.append(contentsOf: [
-                { try self.file.close() },
-                { try self.renderer.close() },
-            ])
+            operations.append({ try self.file.close() })
+            if sharedRenderer == nil {
+                operations.append({ try self.renderer.close() })
+            }
         }
         for operation in operations {
             do { try operation() } catch { firstError = firstError ?? error }
@@ -3736,9 +4593,16 @@ private final class NuxieNativeFileHandle: @unchecked Sendable {
         )
         do {
             let markers = try valuePolicy.markers(in: viewModelCatalog())
-            try installValueMarkers(markers)
-            try installValueRules(valuePolicy.rules)
-            try installRuleGroups(valuePolicy.groupsForInstallation(markers: markers))
+            if !markers.isEmpty {
+                try installValueMarkers(markers)
+            }
+            if !valuePolicy.rules.isEmpty {
+                try installValueRules(valuePolicy.rules)
+            }
+            let groups = valuePolicy.groupsForInstallation(markers: markers)
+            if !groups.isEmpty {
+                try installRuleGroups(groups)
+            }
         } catch {
             try? owned.close()
             throw error
@@ -3775,6 +4639,25 @@ private final class NuxieNativeFileHandle: @unchecked Sendable {
         }
     }
 
+    func registerImage(name: String, bytes: Data, width: Float = 0, height: Float = 0) throws {
+        let file = try owned.require()
+        try withStringView(name) { nameView in
+            try bytes.withUnsafeBytes { storage in
+                try requireOK(
+                    nux_file_register_image(
+                        file,
+                        nameView,
+                        storage.bindMemory(to: UInt8.self).baseAddress,
+                        storage.count,
+                        width,
+                        height
+                    ),
+                    operation: "register empty-surface image \(name)"
+                )
+            }
+        }
+    }
+
     private func registerEmptySurfaceAsset(_ asset: NuxieNativeRuntime.EmptySurfaceAsset) throws {
         let file = try owned.require()
         switch asset {
@@ -3793,21 +4676,7 @@ private final class NuxieNativeFileHandle: @unchecked Sendable {
                 }
             }
         case .image(let name, let bytes, let width, let height):
-            try withStringView(name) { nameView in
-                try bytes.withUnsafeBytes { storage in
-                    try requireOK(
-                        nux_file_register_image(
-                            file,
-                            nameView,
-                            storage.bindMemory(to: UInt8.self).baseAddress,
-                            storage.count,
-                            width,
-                            height
-                        ),
-                        operation: "register empty-surface image \(name)"
-                    )
-                }
-            }
+            try registerImage(name: name, bytes: bytes, width: width, height: height)
         case .video(let name, let bytes, let sourceKey, let contentType, let width, let height):
             try withStringView(name) { nameView in
                 try withStringView(sourceKey) { sourceKeyView in
@@ -5934,7 +6803,7 @@ extension NuxieNativeRuntime {
     /// The viewport is the visible view bounds in root-artboard points.
     package func visibleVideoIDs(_ componentIDs: [Int], viewport: CGRect) async throws -> Set<Int> {
         let state = try requireState()
-        return try await executor.call {
+        return try await runOnExecutor {
             let player = try state.player.require()
             var visible = Set<Int>()
             for componentID in componentIDs {
@@ -5953,7 +6822,7 @@ extension NuxieNativeRuntime {
 
     package func videos() async throws -> [NuxieNativeVideoOccurrence] {
         let state = try requireState()
-        return try await executor.call {
+        return try await runOnExecutor {
             let collector = NuxieVideoOccurrenceCollector()
             try requireOK(nux_player_visit_videos(try state.player.require(), { context, pointer in
                 guard let context, let pointer else { return }
@@ -6013,7 +6882,7 @@ extension NuxieNativeRuntime {
     /// Close the actual decoder and drain commands before reclaiming its generation.
     package func reclaimVideoDecoder(componentID: Int, blocked: Bool) async throws -> UInt64 {
         let state = try requireState()
-        return try await executor.call {
+        return try await runOnExecutor {
             var generation: UInt64 = 0
             try requireOK(nux_player_video_reclaim_decoder(try state.player.require(), componentID,
                 blocked ? 1 : 0, &generation), operation: "video reclamation")
@@ -6024,7 +6893,7 @@ extension NuxieNativeRuntime {
     package func videoReadiness(componentID: Int, elapsedSeconds: Double,
         timeoutSeconds: Double, optional: Bool) async throws -> UInt32 {
         let state = try requireState()
-        return try await executor.call {
+        return try await runOnExecutor {
             var value: UInt32 = 0
             try requireOK(nux_player_video_readiness(try state.player.require(), componentID,
                 elapsedSeconds, timeoutSeconds, optional ? 1 : 0, &value), operation: "video readiness")
@@ -6035,14 +6904,14 @@ extension NuxieNativeRuntime {
 
     package func videoCommand(componentID: Int, kind: UInt32, value: Double, reason: UInt32 = 0) async throws {
         let state = try requireState()
-        try await executor.call {
+        try await runOnExecutor {
             try requireOK(nux_player_video_command(try state.player.require(), componentID, kind, value, reason), operation: "video command")
         }
     }
 
     package func videoStep(componentID: Int, observation: UInt32, generation: UInt64, value: Double = 0) async throws -> [NuxieNativeVideoAction] {
         let state = try requireState()
-        return try await executor.call {
+        return try await runOnExecutor {
             let collector = NuxieVideoActionCollector()
             try requireOK(nux_player_video_step(try state.player.require(), componentID, observation, generation, value,
                 { context, pointer in
@@ -6057,7 +6926,7 @@ extension NuxieNativeRuntime {
 
     package func videoPresent(componentID: Int, generation: UInt64, seconds: Double, pixelBuffer: NuxieNativeVideoPixelBuffer) async throws {
         let state = try requireState()
-        try await executor.call {
+        try await runOnExecutor {
             try withExtendedLifetime(pixelBuffer.value) {
                 var frame = NuxVideoPixelBufferFrame()
                 frame.struct_size = UInt32(MemoryLayout<NuxVideoPixelBufferFrame>.size)
@@ -6083,7 +6952,7 @@ extension NuxieNativeRuntime {
             bytes += count
         }
         let state = try requireState()
-        try await executor.call {
+        try await runOnExecutor {
             let storage = NuxieNativeBorrowedStorage()
             let native = cues.map { cue in
                 NuxVideoCaptionCue(start_seconds: cue.startSeconds, end_seconds: cue.endSeconds,
@@ -6100,7 +6969,7 @@ extension NuxieNativeRuntime {
 
     package func videoCaption(componentID: Int) async throws -> NuxieNativeVideoCaption {
         let state = try requireState()
-        return try await executor.call {
+        return try await runOnExecutor {
             let collector = NuxieVideoCaptionCollector()
             try requireOK(nux_player_video_caption(try state.player.require(), componentID, { context, language, text in
                 guard let context else { return }
@@ -6120,7 +6989,7 @@ extension NuxieNativeRuntime {
 
     package func videoClock(componentID: Int, generation: UInt64, seconds: Double, rate: Double, playing: Bool, available: Bool) async throws {
         let state = try requireState()
-        try await executor.call {
+        try await runOnExecutor {
             var sample = NuxVideoClockSample(generation: generation, seconds: seconds, rate: rate,
                 playing: playing ? 1 : 0, available: available ? 1 : 0)
             try requireOK(nux_player_video_report_clock(try state.player.require(), componentID, CACurrentMediaTime(), &sample), operation: "report video clock")
@@ -6159,11 +7028,19 @@ final class NuxieNativeExecutor: @unchecked Sendable {
     }
 
     private let handle: OpaquePointer?
+    private let stateLock = NSLock()
+    private var closed: Bool
 
     init() {
         var handle: OpaquePointer?
         let status = nux_executor_new(&handle)
-        self.handle = status == NUX_STATUS_OK.rawValue ? handle : nil
+        let resolved = status == NUX_STATUS_OK.rawValue ? handle : nil
+        self.handle = resolved
+        self.closed = (resolved == nil)
+    }
+
+    var isClosed: Bool {
+        stateLock.withLock { closed }
     }
 
     deinit {
@@ -6188,6 +7065,7 @@ final class NuxieNativeExecutor: @unchecked Sendable {
         if status != NUX_STATUS_OK.rawValue {
             // Rejected work never transferred ownership; the caller resolves it.
             Unmanaged<Job>.fromOpaque(context).release()
+            stateLock.withLock { closed = true }
             return false
         }
         return true
@@ -6201,6 +7079,7 @@ final class NuxieNativeExecutor: @unchecked Sendable {
     }
 
     func shutdown(_ terminated: @escaping @Sendable () -> Void) throws {
+        stateLock.withLock { closed = true }
         guard let handle else {
             terminated()
             return

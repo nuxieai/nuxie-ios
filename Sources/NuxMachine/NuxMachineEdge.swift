@@ -974,6 +974,13 @@ package actor NuxMachineEdge {
     /// so does a page whose rows the session changed since the edge last
     /// followed them: only a frame's step takes a row's arrival or leaving
     /// ([`followRows`]).
+    /// Whether this edge shares `NuxieNativeSharedRenderer.shared`. Only edges
+    /// with a positive `engineStepDeadline` opt in so unbounded steps can never
+    /// permanently wedge the process-wide shared executor.
+    private var usesSharedRenderer: Bool {
+        (engineStepDeadline ?? 0) > 0
+    }
+
     private var waitsForFrame: Bool {
         guard fault == nil, !closedScreen else { return false }
         if !mailbox.isEmpty || assetNews || screens.contains(where: owesStep) { return true }
@@ -2447,7 +2454,14 @@ package actor NuxMachineEdge {
             screens = []
             for screen in closing {
                 await screen.videoPlayback?.close()
-                try await screen.player?.close()
+                guard let player = screen.player else { continue }
+                if wedgedPlayers.remove(ObjectIdentifier(player)) != nil || player.isExecutorQuarantined {
+                    Task.detached {
+                        try? await player.close()
+                    }
+                    continue
+                }
+                try await player.close()
             }
         }
     }
@@ -2726,10 +2740,10 @@ package actor NuxMachineEdge {
             }
             await gone.videoPlayback?.close()
             guard let player = gone.player else { continue }
-            if wedgedPlayers.remove(ObjectIdentifier(player)) != nil {
-                // Player step previously exceeded `engineStepDeadline` and may
-                // still be blocked on its pinned executor; close asynchronously
-                // so teardown never deadlocks waiting behind a wedged step.
+            if wedgedPlayers.remove(ObjectIdentifier(player)) != nil || player.isExecutorQuarantined {
+                // Player step (or a sibling on its shared executor generation)
+                // exceeded `engineStepDeadline` and may still be blocked on its
+                // pinned thread; close asynchronously so teardown never deadlocks.
                 Task.detached {
                     try? await player.close()
                 }
@@ -3174,6 +3188,7 @@ package actor NuxMachineEdge {
             return nil
         } catch is EngineStepDeadlineExceeded {
             wedgedPlayers.insert(ObjectIdentifier(player))
+            player.quarantineSharedExecutor()
             do {
                 let faultRows = try session.hostFault(.engineDeadline)
                 await apply(faultRows, now: now, &delivery)
@@ -4201,7 +4216,17 @@ package actor NuxMachineEdge {
                 )
             }
         }
-        guard isHere, let deadline = engineStepDeadline, deadline > 0 else {
+        guard let deadline = engineStepDeadline, deadline > 0 else {
+            return try await performStep()
+        }
+        guard isHere else {
+            // Session `engine.deadline` faulting is suppressed while away, but a
+            // detached shared-lane liveness watchdog still protects the
+            // process-wide shared executor if this step genuinely wedges
+            // (including during PrimerDevice's foreground return check).
+            let watchdog = SharedLaneWatchdog()
+            watchdog.arm(deadline: deadline, player: player)
+            defer { watchdog.finish() }
             return try await performStep()
         }
         let sleep = self.sleep
@@ -4214,6 +4239,16 @@ package actor NuxMachineEdge {
                     return
                 }
                 let stepTask = Task {
+                    guard !Task.isCancelled else {
+                        race.settle(.failure(CancellationError()))
+                        return
+                    }
+                    // Keep a detached liveness watchdog tied to the native step
+                    // itself so cancelling the outer Swift frame task never
+                    // leaves a wedged shared-lane step unguarded.
+                    let watchdog = SharedLaneWatchdog()
+                    watchdog.arm(deadline: deadline, player: player)
+                    defer { watchdog.finish() }
                     do {
                         let result = try await performStep()
                         race.settle(.success(result))
@@ -4234,6 +4269,52 @@ package actor NuxMachineEdge {
             }
         } onCancel: {
             race.settle(.failure(CancellationError()))
+        }
+    }
+
+    /// Detached shared-lane liveness watchdog that guarantees a wedged native
+    /// step quarantines `NuxieNativeSharedRenderer.shared` even when session
+    /// `engine.deadline` faulting is suppressed (`!isHere`) or the outer frame
+    /// task is cancelled after native submission.
+    private final class SharedLaneWatchdog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var finished = false
+        private var timer: Task<Void, Never>?
+
+        func arm(deadline: TimeInterval, player: NuxieNativeRuntime) {
+            let clamped = max(0.001, deadline)
+            let nanos = UInt64((clamped * 1_000_000_000.0).rounded())
+            let task = Task.detached(priority: .utility) { [weak self] in
+                do {
+                    try await Task.sleep(nanoseconds: nanos)
+                } catch {
+                    return
+                }
+                guard let self, !self.isFinished else { return }
+                player.quarantineSharedExecutor()
+            }
+            let cancelImmediately: Bool = lock.withLock {
+                if finished { return true }
+                timer = task
+                return false
+            }
+            if cancelImmediately {
+                task.cancel()
+            }
+        }
+
+        private var isFinished: Bool {
+            lock.withLock { finished }
+        }
+
+        func finish() {
+            let pending: Task<Void, Never>? = lock.withLock {
+                finished = true
+                let existing = timer
+                timer = nil
+                return existing
+            }
+            pending?.cancel()
         }
     }
 
@@ -4519,10 +4600,12 @@ package actor NuxMachineEdge {
             canvas = session.sceneCanvas(for: presented)
             let assets = try session.sceneAssets()
             let assetDimensions = try (0..<assets.count).map { try session.sceneAssetDimensions(at: $0) }
+            let sharedRenderer: NuxieNativeSharedRenderer? = usesSharedRenderer ? .shared : nil
             let opened = try await Self.openRecords(
                 records, artboard: artboard, assets: assets, assetDimensions: assetDimensions,
                 supplied: supplied, suppliedVideoURLs: suppliedVideoURLs,
-                failed: failed, trustsNativeShaders: trustsNativeShaders
+                failed: failed, trustsNativeShaders: trustsNativeShaders,
+                sharedRenderer: sharedRenderer
             )
             player = opened.player
             faces = opened.faces
@@ -4649,7 +4732,8 @@ package actor NuxMachineEdge {
                                     supplied: [AssetRequest: Data],
                                     suppliedVideoURLs: [AssetRequest: URL],
                                     failed: [AssetRequest: ExperienceShellRecoveryReason],
-                                    trustsNativeShaders: Bool) async throws
+                                    trustsNativeShaders: Bool,
+                                    sharedRenderer: NuxieNativeSharedRenderer?) async throws
         -> (player: NuxieNativeRuntime, faces: [UInt32: NuxMachineFace], videos: [NuxMachineVideoSource], audioClips: [String: Data]) {
         var external: [Int: Data] = [:]
         var platformFont: [(position: Int, style: NuxMachineFontStyle)] = []
@@ -4784,7 +4868,8 @@ package actor NuxMachineEdge {
                     artboardIndex: artboard,
                     player: .defaultScene,
                     pixelWidth: 390,
-                    pixelHeight: 844
+                    pixelHeight: 844,
+                    sharedRenderer: sharedRenderer
                 )
             } else {
                 player = try await NuxieNativeRuntime.open(

@@ -11,6 +11,7 @@ package final class PrimerStartupMetrics: @unchecked Sendable {
     package struct Snapshot: Equatable, Sendable {
         package let t0ConfigureNanos: UInt64
         package let tCacheHydratedMs: Double?
+        package let tGfxReadyMs: Double?
         package let tSyncStartedMs: Double?
         package let tSyncFinishedMs: Double?
         package let tScreen1OpenedMs: Double?
@@ -29,6 +30,7 @@ package final class PrimerStartupMetrics: @unchecked Sendable {
 
     private let t0ConfigureNanos: UInt64
     private var cacheHydratedNanos: UInt64?
+    private var gfxReadyNanos: UInt64?
     private var syncStartedNanos: UInt64?
     private var syncFinishedNanos: UInt64?
     private var screen1OpenedNanos: UInt64?
@@ -77,6 +79,18 @@ package final class PrimerStartupMetrics: @unchecked Sendable {
         }
         if let recordedMs {
             emit("t_cache_hydrated=\(Self.formatMs(recordedMs))ms warm_cache=\(isWarmCache)")
+        }
+    }
+
+    package func recordGfxReady() {
+        let now = nowUptimeNanos()
+        let recordedMs: Double? = lock.withLock {
+            guard gfxReadyNanos == nil else { return nil }
+            gfxReadyNanos = now
+            return elapsedMs(now)
+        }
+        if let recordedMs {
+            emit("t_gfx_ready=\(Self.formatMs(recordedMs))ms")
         }
     }
 
@@ -212,6 +226,7 @@ package final class PrimerStartupMetrics: @unchecked Sendable {
             emit(
                 "t_first_vblank_painted=\(Self.formatOptionalMs(summary.tFirstVblankPaintedMs)) "
                     + "t_cache_hydrated=\(Self.formatOptionalMs(summary.tCacheHydratedMs)) "
+                    + "t_gfx_ready=\(Self.formatOptionalMs(summary.tGfxReadyMs)) "
                     + "t_sync_started=\(Self.formatOptionalMs(summary.tSyncStartedMs)) "
                     + "t_sync_finished=\(Self.formatOptionalMs(summary.tSyncFinishedMs)) "
                     + "t_screen1_opened=\(Self.formatOptionalMs(summary.tScreen1OpenedMs)) "
@@ -234,6 +249,7 @@ package final class PrimerStartupMetrics: @unchecked Sendable {
         Snapshot(
             t0ConfigureNanos: t0ConfigureNanos,
             tCacheHydratedMs: cacheHydratedNanos.map(elapsedMs),
+            tGfxReadyMs: gfxReadyNanos.map(elapsedMs),
             tSyncStartedMs: syncStartedNanos.map(elapsedMs),
             tSyncFinishedMs: syncFinishedNanos.map(elapsedMs),
             tScreen1OpenedMs: screen1OpenedNanos.map(elapsedMs),

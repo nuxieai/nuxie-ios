@@ -1,4 +1,7 @@
 import Foundation
+#if (os(iOS) || os(macOS)) && !targetEnvironment(macCatalyst)
+import NuxEngine
+#endif
 
 /// Test injection seam for `NuxieCore`. Any `nil` field uses the production implementation.
 struct NuxieCoreOverrides {
@@ -16,6 +19,7 @@ struct NuxieCoreOverrides {
     var testStore: (any NuxieTestStorePurchasing)?
     var syncCoordinatorConfiguration: SyncCoordinatorConfiguration?
     var startupMetrics: PrimerStartupMetrics?
+    var prewarmGfx: (@Sendable () async -> Bool)?
     var debugBuild: Bool?
 }
 
@@ -54,6 +58,7 @@ final class NuxieCore: @unchecked Sendable {
     let lifecycleObserver: NuxieLifecycleObserver
     let startupMetrics: PrimerStartupMetrics
     let nuxExperiences: (any PrimerExperienceRunner)?
+    private let prewarmGfx: @Sendable () async -> Bool
 
     let initialInstallId: UUID
     private let initialSnapshot: SyncStateSnapshot
@@ -75,6 +80,15 @@ final class NuxieCore: @unchecked Sendable {
     ) throws {
         let startupMetrics = overrides.startupMetrics ?? PrimerStartupMetrics()
         self.startupMetrics = startupMetrics
+        if let customPrewarm = overrides.prewarmGfx {
+            self.prewarmGfx = customPrewarm
+        } else {
+            #if (os(iOS) || os(macOS)) && !targetEnvironment(macCatalyst)
+            self.prewarmGfx = { await NuxieNativeSharedRenderer.shared.prewarm() }
+            #else
+            self.prewarmGfx = { false }
+            #endif
+        }
         self.instanceId = instanceId
         self.configuration = configuration
         self.featureInfo = featureInfo
@@ -470,6 +484,18 @@ final class NuxieCore: @unchecked Sendable {
         lifecycleObserver.start(emitLaunchEvents: !suppressBackground)
 
         if !suppressBackground {
+            // Kick off process-wide Metal renderer + default system font prewarm
+            // in parallel with foreground sync only when an experience runner exists
+            // (skipping macOS / machine-less builds where `runner == nil`).
+            if configuration.experiencesEnabled, runner != nil {
+                let prewarmGfx = self.prewarmGfx
+                tasks.append(Task(priority: .userInitiated) { [weak self] in
+                    guard let self, !Task.isCancelled else { return }
+                    let ready = await prewarmGfx()
+                    guard ready, !Task.isCancelled else { return }
+                    self.startupMetrics.recordGfxReady()
+                })
+            }
             tasks.append(Task { [weak self] in
                 guard let self, !Task.isCancelled else { return }
                 await self.syncCoordinator.startForeground()
