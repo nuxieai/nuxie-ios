@@ -6,8 +6,8 @@ let localRuntimePath = ".artifacts/Nux.xcframework"
 let packageRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
 let localRuntimeURL = packageRoot.appendingPathComponent(localRuntimePath)
 let releasedRuntimeBaseURL = "https://github.com/nuxieai/nux/releases/download"
-let releasedRuntimeURL = releasedRuntimeBaseURL + "/nux-apple-v0.11.0/Nux.xcframework.zip"
-let releasedRuntimeChecksum = "56785f6d1e290b05ed7ee806524b25996fa9be522385506bc29d3a461798eec6"
+let releasedRuntimeURL = releasedRuntimeBaseURL + "/nux-apple-v0.12.0/Nux.xcframework.zip"
+let releasedRuntimeChecksum = "f21c9b36d08183a8a0c62edff34085c14850684c22fc8c6e0f7d34166b730799"
 let unstagedRuntimeMessage = "No Nux xcframework is staged at .artifacts/Nux.xcframework. Stage one with `make stage-runtime-xcframework NUX_RUNTIME_XCFRAMEWORK=<path to a built Nux.xcframework>`. NUX_RUNTIME_USE_LOCAL=0 selects the pinned release runtime instead."
 
 func makeNuxBinaryTarget() -> Target {
@@ -50,8 +50,8 @@ let nuxBinaryTarget = makeNuxBinaryTarget()
 // and Nuxie depend on NuxEngine (and NuxMachine on iOS).
 let localMachinePath = ".artifacts/NuxMachine.xcframework"
 let localMachineURL = packageRoot.appendingPathComponent(localMachinePath)
-let releasedMachineURL: String? = "https://github.com/nuxieai/nuxie-ios/releases/download/nux-machine-v0.12.0/NuxMachine.xcframework.zip"
-let releasedMachineChecksum: String? = "5cb9cd446579247d4d57098a14c80e4d295d411455577f8304673cba0639026d"
+let releasedMachineURL: String? = "https://github.com/nuxieai/nuxie-ios/releases/download/nux-machine-v0.13.0/NuxMachine.xcframework.zip"
+let releasedMachineChecksum: String? = "5872f8d67919f41957bd29d5a8ace23bbaf7a0adfe91b5f8fe4b3b6e52c516b1"
 let releasedMachineTargets: [String] = ["aarch64-apple-ios", "aarch64-apple-ios-sim"]
 let unstagedMachineMessage = "No NuxMachine xcframework is staged at .artifacts/NuxMachine.xcframework. Stage one with `make stage-machine-xcframework NUX_MACHINE_XCFRAMEWORK=<path to a built NuxMachine.xcframework>`. NUX_MACHINE_USE_LOCAL=0 selects the pinned release machine instead."
 
