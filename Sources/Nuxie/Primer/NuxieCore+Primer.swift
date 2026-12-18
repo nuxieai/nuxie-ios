@@ -4,12 +4,8 @@ import Foundation
 extension NuxieCore {
     /// Builds the `PrimerExperienceServices` bundle handed to `PrimerExperienceRunner.begin(_:)`.
     func nuxExperienceServices() -> PrimerExperienceServices {
-        let directory = PrimerInstall.directory(
-            storagePath: configuration.internalConfiguration.customStoragePath,
-            apiKey: configuration.apiKey,
-            endpoint: configuration.apiEndpoint
-        )
-        let files = PrimerFiles(directory: directory, session: configuration.internalConfiguration.urlSession ?? .shared)
+        let directory = primerDirectory
+        let files = primerFiles
         let productCache = PrimerProductDiskCache(directory: directory)
         let store = NuxieStoreService(
             products: productService,
@@ -37,7 +33,8 @@ extension NuxieCore {
             sleepProvider: sleepProvider,
             productCache: productCache,
             webSurface: webSurface,
-            startupMetrics: startupMetrics
+            startupMetrics: startupMetrics,
+            initialSnapshot: initialSnapshot
         )
     }
 }

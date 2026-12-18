@@ -432,27 +432,34 @@ final class PrimerBundleSignatureTests: XCTestCase {
         XCTAssertEqual(afterClean.publishedETag, "\"tag-1\"")
         await devStore.close()
 
-        // 3. Reopening with the same trust roots withholds publications during synchronous setup
-        // and verifies them lazily off the setup path before exposing the catalog or validators.
+        // 3. Reopening with the same trust roots fast-verifies cached publications synchronously
+        // during setup so Frame 0 receives the verified catalog and validators immediately.
         let warmDevStore = try SyncStore(
             databaseURL: dbURL,
             initialDistinctId: "anon_1",
             publicationTrustRoots: Self.testDevTrustRoots
         )
-        XCTAssertNil(warmDevStore.initialSynchronousState.published)
+        XCTAssertEqual(warmDevStore.initialSynchronousState.published?.experiences.map(\.experience), ["exp_valid"])
+        XCTAssertEqual(warmDevStore.initialSynchronousState.publishedTag, "tag-1")
+        XCTAssertEqual(warmDevStore.initialSynchronousState.publishedETag, "\"tag-1\"")
+        XCTAssertNotNil(warmDevStore.initialSynchronousState.published?.verifiedCatalog)
         let warmHydrated = await warmDevStore.snapshot()
         XCTAssertEqual(warmHydrated.published?.experiences.map(\.experience), ["exp_valid"])
         XCTAssertEqual(warmHydrated.publishedTag, "tag-1")
         await warmDevStore.close()
 
-        // 4. Reopening the same DB with production trust roots withholds unverified entries synchronously
-        // during setup and drops dev-signed entries lazily off the main setup path.
+        // 4. Reopening the same DB with production trust roots fails closed synchronously
+        // during setup: dev-signed entries are dropped, validators cleared, and cached disks preserved.
         let prodStore = try SyncStore(
             databaseURL: dbURL,
             initialDistinctId: "anon_1",
             publicationTrustRoots: PrimerTrustRoots.keys(for: .production)
         )
-        XCTAssertNil(prodStore.initialSynchronousState.published)
+        XCTAssertEqual(prodStore.initialSynchronousState.published?.experiences, [])
+        XCTAssertEqual(prodStore.initialSynchronousState.published?.hasDroppedEntries, true)
+        XCTAssertNil(prodStore.initialSynchronousState.publishedTag)
+        XCTAssertNil(prodStore.initialSynchronousState.publishedETag)
+        XCTAssertTrue(prodStore.initialSynchronousState.preserveCachedDisksUntilSync)
         let hydrated = await prodStore.snapshot()
         XCTAssertEqual(hydrated.published?.experiences, [])
         XCTAssertEqual(hydrated.published?.hasDroppedEntries, true)

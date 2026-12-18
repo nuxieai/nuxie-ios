@@ -194,6 +194,10 @@ package struct PrimerExperienceServices: Sendable {
     package let webSurface: (any PrimerWebSurfaceService)?
     /// Local-only startup timing metrics recorder owned by `NuxieCore`.
     package let startupMetrics: PrimerStartupMetrics?
+    /// Synchronously hydrated, Ed25519-verified startup snapshot from `SyncStore`
+    /// so `PrimerHost` can list cached experiences and `starts` on Frame 0 without
+    /// waiting for async coordinator actor hops.
+    package let initialSnapshot: SyncStateSnapshot?
 
     package init(directory: URL, files: PrimerFiles, store: any PrimerStoreService, install: UUID,
                  tracks: any PrimerTrackService, transport: any PrimerTransport = PrimerNoServer(),
@@ -202,7 +206,8 @@ package struct PrimerExperienceServices: Sendable {
                  productCache: PrimerProductDiskCache? = nil,
                  openLink: (@Sendable (URL) async -> Bool)? = nil,
                  webSurface: (any PrimerWebSurfaceService)? = nil,
-                 startupMetrics: PrimerStartupMetrics? = nil) {
+                 startupMetrics: PrimerStartupMetrics? = nil,
+                 initialSnapshot: SyncStateSnapshot? = nil) {
         self.directory = directory
         self.files = files
         self.store = store
@@ -215,6 +220,7 @@ package struct PrimerExperienceServices: Sendable {
         self.openLink = openLink
         self.webSurface = webSurface
         self.startupMetrics = startupMetrics
+        self.initialSnapshot = initialSnapshot
     }
 }
 

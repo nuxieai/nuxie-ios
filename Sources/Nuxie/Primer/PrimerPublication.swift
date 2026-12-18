@@ -264,14 +264,14 @@ package struct PrimerPublication: Codable, Equatable, Sendable {
     }
 }
 
-private enum PrimerPublicationValidation {
-    static let environments: Set<String> = ["live", "test"]
+package enum PrimerPublicationValidation {
+    package static let environments: Set<String> = ["live", "test"]
 
-    static func isValidSHA256(_ value: String) -> Bool {
+    package static func isValidSHA256(_ value: String) -> Bool {
         value.utf8.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
 
-    static func isValidSize(_ value: Int) -> Bool {
+    package static func isValidSize(_ value: Int) -> Bool {
         (0...9_007_199_254_740_991).contains(value)
     }
 }

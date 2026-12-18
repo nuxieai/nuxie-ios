@@ -386,7 +386,7 @@ final class PrimerDevice {
         receive(here: appHere())
         let claimed = claimAsk()
         walk { device in
-            guard await device.ask(claimed, fromProfile: true) else { return }
+            guard await device.ask(claimed, fromProfile: true, reuseBootstrapAnswer: true) else { return }
             await device.serverPart()
         }
     }
@@ -412,7 +412,7 @@ final class PrimerDevice {
             holdFinish()
             let claimed = claimAsk()
             walk { device in
-                guard await device.ask(claimed, fromProfile: true) else { return }
+                guard await device.ask(claimed, fromProfile: true, reuseBootstrapAnswer: false) else { return }
                 await device.serverPart()
             }
         } else {
@@ -830,9 +830,17 @@ final class PrimerDevice {
         return ClaimedAsk(ticket: ticket, round: round)
     }
 
-    private func ask(_ claimed: ClaimedAsk, fromProfile: Bool) async -> Bool {
+    private func ask(
+        _ claimed: ClaimedAsk,
+        fromProfile: Bool,
+        reuseBootstrapAnswer: Bool = false
+    ) async -> Bool {
         if let deviceSync {
-            return await askViaDeviceSync(claimed, deviceSync: deviceSync)
+            return await askViaDeviceSync(
+                claimed,
+                deviceSync: deviceSync,
+                reuseBootstrapAnswer: reuseBootstrapAnswer
+            )
         }
         let ticket = claimed.ticket
         guard askTicket == ticket else { return false }
@@ -997,18 +1005,22 @@ final class PrimerDevice {
     /// (for example after a `GET /v1/wait` wake or another walk's sync).
     func receiveSyncSnapshot(_ snapshot: SyncStateSnapshot) {
         guard let deviceSync, !ended, !refused, !snapshot.isTombstoned,
+              snapshot.recordsSyncSequence.value > 0 || snapshot.answersSyncSequence > 0,
               snapshot.distinctId != nil, acceptsDeviceIdentity(snapshot.distinctId) else { return }
         guard snapshot.stateSequence >= lastReceivedStateSequence else { return }
         lastReceivedStateSequence = snapshot.stateSequence
-        if let record = snapshot.records.first(where: { $0.experience == kept.experience }) {
-            latestServerRecord = (id: record.id, generation: record.generation, alive: record.alive)
-        } else {
-            latestServerRecord = nil
+        if snapshot.recordsSyncSequence.value > 0 {
+            if let record = snapshot.records.first(where: { $0.experience == kept.experience }) {
+                latestServerRecord = (id: record.id, generation: record.generation, alive: record.alive)
+            } else {
+                latestServerRecord = nil
+            }
         }
         let needsReportRetirement = pendingUnretiredReports != nil
         let pendingAnswer: (planAnswer: SyncPlanAnswer, data: Data, sentHeld: HeldCopy?, syncSequence: UInt64)?
         if snapshot.answersSyncSequence > 0,
            !snapshot.answersOmittedHave,
+           !snapshot.hasPendingReconciledSync.value,
            let planAnswer = snapshot.answers[kept.experience],
            planAnswer.plan == kept.plan,
            let answerData = planAnswer.answerData,
@@ -1052,12 +1064,14 @@ final class PrimerDevice {
                 )
             }
         }
-        let before = copyTail
-        let next = spawn { device in
-            await before?.value
-            await device.takeCopy(from: snapshot)
+        if snapshot.recordsSyncSequence.value > 0 {
+            let before = copyTail
+            let next = spawn { device in
+                await before?.value
+                await device.takeCopy(from: snapshot)
+            }
+            copyTail = next
         }
-        copyTail = next
     }
 
     /// Reconciles reports that were enqueued into `SyncStore` by an earlier failed
@@ -1131,7 +1145,11 @@ final class PrimerDevice {
         }
     }
 
-    private func askViaDeviceSync(_ claimed: ClaimedAsk, deviceSync: any PrimerSyncChannel) async -> Bool {
+    private func askViaDeviceSync(
+        _ claimed: ClaimedAsk,
+        deviceSync: any PrimerSyncChannel,
+        reuseBootstrapAnswer: Bool
+    ) async -> Bool {
         let ticket = claimed.ticket
         guard askTicket == ticket else { return false }
         defer { if askTicket == ticket { askUnderWay = false } }
@@ -1154,72 +1172,98 @@ final class PrimerDevice {
             }
             guard askTicket == ticket else { return false }
             let open = appHere()
-            let request = spawn { _ -> Result<SyncStateSnapshot, Error> in
-                do {
-                    return .success(try await deviceSync.sync(open: open))
-                } catch {
-                    return .failure(error)
-                }
-            }
-            askOut = { request.cancel() }
-            let outcome = await request.value
-            guard askTicket == ticket else {
-                logger.info("nux.ask \(self.kept.experience, privacy: .public): a superseded ask's answer is dropped")
-                return false
-            }
-            askOut = nil
-            guard let outcome else {
-                askSettled()
-                return true
-            }
             var snapshot: SyncStateSnapshot
-            switch outcome {
-            case .success(let synced):
-                snapshot = synced
-            case .failure(let error):
-                recordDeviceSyncRefusalIfNeeded(error)
-                fail(error, doing: "the sync ask")
-                askSettled()
-                return true
+            var reusedExistingAnswer = false
+            if reuseBootstrapAnswer, lastAppliedAnswer == nil {
+                let existing = await deviceSync.currentState()
+                guard askTicket == ticket else { return false }
+                let existingHasUsableAnswer = !existing.isTombstoned
+                    && existing.stateSequence > 0
+                    && existing.distinctId != nil
+                    && acceptsDeviceIdentity(existing.distinctId)
+                    && existing.answersSyncSequence > 0
+                    && !existing.answersOmittedHave
+                    && !existing.hasPendingReconciledSync.value
+                    && existing.answersReusableInCurrentForeground.value
+                    && (!open || existing.answersWereOpen)
+                    && (existing.answers[kept.experience].map { $0.plan == kept.plan && $0.answerData != nil } ?? false)
+                    && Self.heldCopyMatches(askSnapshot.heldCopy, sent: existing.answersHave[kept.experience])
+                if existingHasUsableAnswer {
+                    snapshot = existing
+                    reusedExistingAnswer = true
+                } else {
+                    snapshot = SyncStateSnapshot()
+                }
+            } else {
+                snapshot = SyncStateSnapshot()
             }
-            guard !ended else { throw CancellationError() }
-            // If we joined an earlier in-flight sync whose `have` predated our held copy,
-            // or hit a `still_open` shortcut that omitted fresh answers or kept an older plan's
-            // cached answer, run one forced full sync (`revision: nil`, bypassing single-flight
-            // joining) so the server evaluates currency and held facts for this plan and copy.
-            let hasUsableAnswerForPlan = snapshot.answers[kept.experience].map {
-                $0.plan == kept.plan && $0.answerData != nil
-            } ?? false
-            let needsFreshCurrencySync = !snapshot.isTombstoned
-                && !snapshot.answersOmittedHave
-                && snapshot.distinctId != nil
-                && acceptsDeviceIdentity(snapshot.distinctId)
-                && (
-                    snapshot.answersSyncSequence <= (lastAppliedAnswer?.syncSequence ?? 0)
-                        || !hasUsableAnswerForPlan
-                        || !Self.heldCopyMatches(askSnapshot.heldCopy, sent: snapshot.answersHave[kept.experience])
-                )
-            if needsFreshCurrencySync {
-                let retry = spawn { _ -> Result<SyncStateSnapshot, Error> in
+            if !reusedExistingAnswer {
+                let request = spawn { _ -> Result<SyncStateSnapshot, Error> in
                     do {
-                        return .success(try await deviceSync.sync(open: open, forceFullSync: true))
+                        return .success(try await deviceSync.sync(open: open))
                     } catch {
                         return .failure(error)
                     }
                 }
-                askOut = { retry.cancel() }
-                let retryOutcome = await retry.value
-                guard askTicket == ticket else { return false }
+                askOut = { request.cancel() }
+                let outcome = await request.value
+                guard askTicket == ticket else {
+                    logger.info("nux.ask \(self.kept.experience, privacy: .public): a superseded ask's answer is dropped")
+                    return false
+                }
                 askOut = nil
-                if case .success(let fresh)? = retryOutcome {
-                    snapshot = fresh
-                } else if case .failure(let error)? = retryOutcome {
+                guard let outcome else {
+                    askSettled()
+                    return true
+                }
+                switch outcome {
+                case .success(let synced):
+                    snapshot = synced
+                case .failure(let error):
                     recordDeviceSyncRefusalIfNeeded(error)
-                    fail(error, doing: "the sync ask retry")
+                    fail(error, doing: "the sync ask")
                     askSettled()
                     return true
                 }
                 guard !ended else { throw CancellationError() }
+                // If we joined an earlier in-flight sync whose `have` predated our held copy,
+                // or hit a `still_open` shortcut that omitted fresh answers or kept an older plan's
+                // cached answer, run one forced full sync (`revision: nil`, bypassing single-flight
+                // joining) so the server evaluates currency and held facts for this plan and copy.
+                let hasUsableAnswerForPlan = snapshot.answers[kept.experience].map {
+                    $0.plan == kept.plan && $0.answerData != nil
+                } ?? false
+                let needsFreshCurrencySync = !snapshot.isTombstoned
+                    && !snapshot.answersOmittedHave
+                    && snapshot.distinctId != nil
+                    && acceptsDeviceIdentity(snapshot.distinctId)
+                    && (
+                        snapshot.answersSyncSequence <= (lastAppliedAnswer?.syncSequence ?? 0)
+                            || !hasUsableAnswerForPlan
+                            || !Self.heldCopyMatches(askSnapshot.heldCopy, sent: snapshot.answersHave[kept.experience])
+                    )
+                if needsFreshCurrencySync {
+                    let retry = spawn { _ -> Result<SyncStateSnapshot, Error> in
+                        do {
+                            return .success(try await deviceSync.sync(open: open, forceFullSync: true))
+                        } catch {
+                            return .failure(error)
+                        }
+                    }
+                    askOut = { retry.cancel() }
+                    let retryOutcome = await retry.value
+                    guard askTicket == ticket else { return false }
+                    askOut = nil
+                    if case .success(let fresh)? = retryOutcome {
+                        snapshot = fresh
+                    } else if case .failure(let error)? = retryOutcome {
+                        recordDeviceSyncRefusalIfNeeded(error)
+                        fail(error, doing: "the sync ask retry")
+                        askSettled()
+                        return true
+                    }
+                    guard !ended else { throw CancellationError() }
+                }
             }
             if !snapshot.isTombstoned,
                snapshot.distinctId != nil,

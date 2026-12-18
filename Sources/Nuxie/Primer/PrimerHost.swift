@@ -311,6 +311,10 @@ package final class PrimerHost: PrimerExperienceRunner {
     /// Highest `SyncStateSnapshot.stateSequence` applied by `applyDeviceState`, preventing
     /// stale reads from rolling back newer streamed publications.
     private var lastAppliedStateSequence: UInt64 = 0
+    /// Inline-ingestion protection epoch captured when the currently listed catalog was
+    /// admitted, passed to `PrimerFiles.keep(_:inlineEpoch:)` so prunes queued before a
+    /// newer catalog lands cannot delete its freshly ingested inline blobs.
+    private var appliedInlineEpoch: UInt64 = 0
     /// When `true`, `keepStored` bypasses uncaptured-track preservation and wipes all disks
     /// immediately (used for `410 Gone` tombstones and install resets).
     private var wipeDisksWithoutPreservingTracks = false
@@ -386,6 +390,10 @@ package final class PrimerHost: PrimerExperienceRunner {
             forName: NSNotification.Name.NSSystemTimeZoneDidChange, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.tellEach(.clock(PrimerClock(timeZone: .current))) }
+        }
+        if services.syncChannel != nil, let initial = services.initialSnapshot {
+            activeDeviceInstallId = initial.installId ?? services.install
+            applyDeviceState(initial)
         }
         list()
         settle()
@@ -502,6 +510,9 @@ package final class PrimerHost: PrimerExperienceRunner {
         catalogIncomplete = false
         catalogProvisional = false
         retainedOmittedFiles.removeAll()
+        if let files = services?.files {
+            appliedInlineEpoch = files.currentInlineProtectionEpoch()
+        }
         wanted = .listed(publications: publications, base: assetBase, person: person)
         list()
         settle()
@@ -681,6 +692,7 @@ package final class PrimerHost: PrimerExperienceRunner {
         hereAllowedDistinctIds = []
         activeDeviceInstallId = nil
         lastAppliedStateSequence = 0
+        appliedInlineEpoch = 0
         verifiedCatalogCache = nil
         catalogIncomplete = false
         catalogProvisional = false
@@ -1330,17 +1342,44 @@ package final class PrimerHost: PrimerExperienceRunner {
     /// again if they could not be fetched; fetch the rest; and close what
     /// is no longer listed: its fetches are stopped, and it is kept until
     /// each has ended.
+    /// Bounds synchronous cached-plan disk reads + SHA-256 verification on
+    /// `@MainActor` during a single `list()` pass so large warm catalogs never
+    /// stall Frame 0. Plans beyond the budget load via the async verified path.
+    private struct SyncPlanReadBudget {
+        static let maxPlans = 8
+        static let maxTotalBytes = 2 * 1_024 * 1_024
+        static let maxSinglePlanBytes = 512 * 1_024
+
+        var remainingPlans: Int = maxPlans
+        var remainingBytes: Int = maxTotalBytes
+
+        mutating func tryReserve(bytes: Int) -> Bool {
+            guard bytes >= 0,
+                  bytes <= Self.maxSinglePlanBytes,
+                  remainingPlans > 0,
+                  bytes <= remainingBytes else {
+                return false
+            }
+            remainingPlans -= 1
+            remainingBytes -= bytes
+            return true
+        }
+    }
+
     private func list() {
         guard let services else { return }
+        var syncPlanBudget = SyncPlanReadBudget()
         var next: [Listed] = []
         if case .listed(let publications, let base, _) = wanted {
             for publication in publications where !next.contains(where: { $0.id == publication.experienceId }) {
                 if let kept = openListings.first(where: { $0.publication == publication && $0.base == base }) {
-                    if kept.unfetched { refetch(kept, services: services) }
+                    if kept.unfetched {
+                        refetch(kept, services: services, settleAfterSyncOpen: false, syncPlanBudget: &syncPlanBudget)
+                    }
                     next.append(kept)
                 } else {
                     let experience = Listed(publication: publication, base: base)
-                    fetch(experience, services: services)
+                    fetch(experience, services: services, settleAfterSyncOpen: false, syncPlanBudget: &syncPlanBudget)
                     next.append(experience)
                 }
             }
@@ -1420,10 +1459,11 @@ package final class PrimerHost: PrimerExperienceRunner {
             kept.namePartial(stored)
             let files = services.files
             let kept = kept
+            let inlineEpoch = appliedInlineEpoch
             let before = pruning
             pruning = Task {
                 await before?.value
-                await files.keep(kept)
+                await files.keep(kept, inlineEpoch: inlineEpoch)
             }
             if catalogProvisional {
                 disk.keep(person: person)
@@ -1451,10 +1491,11 @@ package final class PrimerHost: PrimerExperienceRunner {
         kept.name(stored)
         let files = services.files
         let kept = kept
+        let inlineEpoch = appliedInlineEpoch
         let before = pruning
         pruning = Task {
             await before?.value
-            await files.keep(kept)
+            await files.keep(kept, inlineEpoch: inlineEpoch)
         }
         disk.keep(disks)
     }
@@ -1511,30 +1552,77 @@ package final class PrimerHost: PrimerExperienceRunner {
     /// Fetch the plan of `experience`, then open it; and fetch
     /// each of its pictures and fonts in the background as it is listed.
     /// Each fetch is the listing's until it ends.
-    private func fetch(_ experience: Listed, services: PrimerExperienceServices) {
+    private func fetch(
+        _ experience: Listed,
+        services: PrimerExperienceServices,
+        settleAfterSyncOpen: Bool = true,
+        syncPlanBudget: inout SyncPlanReadBudget
+    ) {
         let publication = experience.publication
         let base = experience.base
         let files = services.files
-        experience.running += 1 + publication.assets.count
-        experience.fetching.append(Task { [weak self, weak experience] in
-            defer { self?.fetchEnded(experience) }
-            do {
-                let planFile = try await files.ensure(key: publication.plan.key, sha256: publication.plan.sha256,
-                                                      sizeBytes: publication.plan.sizeBytes, base: base)
-                guard !Task.isCancelled else { return }
-                let planBytes = try Data(contentsOf: planFile)
-                guard !Task.isCancelled, let self, let experience else { return }
-                self.open(experience, plan: planBytes)
-            } catch {
-                guard !Task.isCancelled else { return }
-                self?.logger.error("""
-                    nux.files \(publication.experienceId, privacy: .public): plan not on the device: \
-                    \(String(describing: error), privacy: .public)
-                    """)
-                experience?.unfetched = true
-                self?.watchConnection()
-            }
-        })
+        let cachedPlan: Data?
+        if files.hasStoredFileSync(sha256: publication.plan.sha256),
+           syncPlanBudget.tryReserve(bytes: publication.plan.sizeBytes) {
+            cachedPlan = files.storedVerifiedSync(
+                sha256: publication.plan.sha256,
+                expectedSize: publication.plan.sizeBytes
+            )
+        } else {
+            cachedPlan = nil
+        }
+        if let cachedPlan {
+            open(experience, plan: cachedPlan, settleAfter: settleAfterSyncOpen)
+        } else {
+            experience.running += 1
+            let planMeta = publication.plan
+            let experienceId = publication.experienceId
+            experience.fetching.append(Task { [weak self, weak experience] in
+                defer { self?.fetchEnded(experience) }
+                do {
+                    // Run download/ensure and verified disk read off `@MainActor` so
+                    // plans exceeding the synchronous Frame-0 budget never stall UI.
+                    let work = Task.detached(priority: .userInitiated) { () async throws -> Data in
+                        let planFile = try await files.ensure(
+                            key: planMeta.key,
+                            sha256: planMeta.sha256,
+                            sizeBytes: planMeta.sizeBytes,
+                            base: base
+                        )
+                        try Task.checkCancellation()
+                        let read = try BoundedFileIO.read(at: planFile, maximumBytes: planMeta.sizeBytes)
+                        guard read.digest.byteCount == planMeta.sizeBytes,
+                              read.digest.sha256 == planMeta.sha256 else {
+                            await files.invalidateIfCorrupt(
+                                sha256: planMeta.sha256,
+                                maximumBytes: max(64 * 1_024 * 1_024, planMeta.sizeBytes)
+                            )
+                            throw BoundedFileVerificationError.sha256Mismatch(
+                                expected: planMeta.sha256,
+                                actual: read.digest.sha256
+                            )
+                        }
+                        return read.data
+                    }
+                    let planBytes = try await withTaskCancellationHandler {
+                        try await work.value
+                    } onCancel: {
+                        work.cancel()
+                    }
+                    guard !Task.isCancelled, let self, let experience else { return }
+                    self.open(experience, plan: planBytes)
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    self?.logger.error("""
+                        nux.files \(experienceId, privacy: .public): plan not on the device: \
+                        \(String(describing: error), privacy: .public)
+                        """)
+                    experience?.unfetched = true
+                    self?.watchConnection()
+                }
+            })
+        }
+        experience.running += publication.assets.count
         for asset in publication.assets {
             experience.fetching.append(Task { [weak self, weak experience] in
                 defer { self?.fetchEnded(experience) }
@@ -1554,16 +1642,30 @@ package final class PrimerHost: PrimerExperienceRunner {
 
     /// Fetch the files of `experience` again, after its plan and views
     /// could not be fetched.
-    private func refetch(_ experience: Listed, services: PrimerExperienceServices) {
+    private func refetch(
+        _ experience: Listed,
+        services: PrimerExperienceServices,
+        settleAfterSyncOpen: Bool = true
+    ) {
+        var budget = SyncPlanReadBudget()
+        refetch(experience, services: services, settleAfterSyncOpen: settleAfterSyncOpen, syncPlanBudget: &budget)
+    }
+
+    private func refetch(
+        _ experience: Listed,
+        services: PrimerExperienceServices,
+        settleAfterSyncOpen: Bool = true,
+        syncPlanBudget: inout SyncPlanReadBudget
+    ) {
         experience.unfetched = false
         experience.fetching.forEach { $0.cancel() }
         experience.fetching = []
-        fetch(experience, services: services)
+        fetch(experience, services: services, settleAfterSyncOpen: settleAfterSyncOpen, syncPlanBudget: &syncPlanBudget)
     }
 
     /// The plan of `experience` is on the device: read which
     /// events its client starts on, and open it from now.
-    private func open(_ experience: Listed, plan: Data) {
+    private func open(_ experience: Listed, plan: Data, settleAfter: Bool = true) {
         do {
             let session = try NuxMachineSession(plan: plan)
             let starts = try session.starts().filter { $0.place == .client && $0.surface != .web }.map(\.event)
@@ -1575,7 +1677,9 @@ package final class PrimerHost: PrimerExperienceRunner {
                 nux.open \(experience.id, privacy: .public) refused: \(String(describing: error), privacy: .public)
                 """)
         }
-        settle()
+        if settleAfter {
+            settle()
+        }
     }
 
     /// What the device kept for the listed person on `experience` may hold
@@ -1642,6 +1746,7 @@ package final class PrimerHost: PrimerExperienceRunner {
         guard let services else { return }
         guard snapshot.stateSequence >= lastAppliedStateSequence else { return }
         lastAppliedStateSequence = snapshot.stateSequence
+        appliedInlineEpoch = snapshot.inlineProtectionEpoch.value
 
         if let incomingInstallId = snapshot.installId {
             if let previousInstallId = activeDeviceInstallId, previousInstallId != incomingInstallId {
@@ -1756,7 +1861,11 @@ package final class PrimerHost: PrimerExperienceRunner {
                 settle()
             }
         }
-        guard snapshot.distinctId != nil else { return }
+        // Only forward snapshots whose `records` or `answers` came from a live `/v1/sync`
+        // (`recordsSyncSequence > 0` or `answersSyncSequence > 0`) — never persisted disk
+        // hydration or non-sync `applyFacts` / Edge `/v1/published` publications.
+        guard snapshot.recordsSyncSequence.value > 0 || snapshot.answersSyncSequence > 0,
+              snapshot.distinctId != nil else { return }
         for (kept, device) in devices where kept.person == person && !device.ended {
             device.receiveSyncSnapshot(snapshot)
         }

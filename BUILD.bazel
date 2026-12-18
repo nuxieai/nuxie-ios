@@ -117,6 +117,7 @@ filegroup(
     name = "sdk_test_inputs",
     testonly = True,
     srcs = glob(["Sources/**", "Tests/**", "fixtures/**", "docs/**", "Examples/Adapters/**"]) + [
+        "//Tests/NuxMachineTests:Fixtures/bytes/two-starts-first/plan.bin",
         "//Tests/NuxMachineTests:Fixtures/bytes/views-slice-1/plan.bin",
     ],
 )
