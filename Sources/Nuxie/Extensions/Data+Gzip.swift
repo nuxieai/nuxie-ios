@@ -316,6 +316,102 @@ extension Data {
 
     return data
   }
+
+  /// Strict bounded RFC 1952 gzip decompression that aborts immediately if output
+  /// would exceed `exactExpectedSize` or `maxBytes`, rejects non-gzip streams (e.g.
+  /// raw zlib), truncated streams, CRC mismatches, and trailing/concatenated members.
+  package func gunzippedBounded(
+    exactExpectedSize: Int,
+    maxBytes: Int
+  ) throws -> Data {
+    guard exactExpectedSize >= 0, maxBytes >= 0, exactExpectedSize <= maxBytes else {
+      throw BoundedGzipError.sizeExceeded(limit: Swift.max(0, Swift.min(exactExpectedSize, maxBytes)))
+    }
+    guard self.count >= 18, self.isGzipped, self.count <= Int(uInt.max) else {
+      throw BoundedGzipError.invalidGzipHeader
+    }
+
+    var stream = z_stream()
+    var status = inflateInit2_(
+      &stream,
+      Gzip.maxWindowBits + 16,
+      ZLIB_VERSION,
+      Int32(DataSize.stream)
+    )
+    guard status == Z_OK else {
+      throw GzipError(code: status, msg: stream.msg)
+    }
+    defer { _ = inflateEnd(&stream) }
+
+    var chunk = [UInt8](repeating: 0, count: DataSize.chunk)
+    var output = Data()
+    output.reserveCapacity(Swift.min(exactExpectedSize, DataSize.chunk))
+
+    while true {
+      let inputOffset = Int(stream.total_in)
+      let remainingIn = self.count - inputOffset
+      let remainingAllowed = exactExpectedSize - output.count
+      let maxOutputStep = Swift.min(chunk.count, remainingAllowed + 1)
+
+      let prevTotalIn = stream.total_in
+      self.withUnsafeBytes { (inputPointer: UnsafeRawBufferPointer) in
+        if remainingIn > 0, let base = inputPointer.bindMemory(to: Bytef.self).baseAddress {
+          stream.next_in = UnsafeMutablePointer<Bytef>(mutating: base).advanced(by: inputOffset)
+          stream.avail_in = uInt(remainingIn)
+        } else {
+          stream.next_in = nil
+          stream.avail_in = 0
+        }
+
+        chunk.withUnsafeMutableBufferPointer { outputPointer in
+          stream.next_out = outputPointer.baseAddress
+          stream.avail_out = uInt(maxOutputStep)
+          status = inflate(&stream, Z_NO_FLUSH)
+          stream.next_out = nil
+        }
+
+        stream.next_in = nil
+      }
+
+      let produced = maxOutputStep - Int(stream.avail_out)
+      if produced > 0 {
+        if output.count + produced > exactExpectedSize {
+          throw BoundedGzipError.sizeExceeded(limit: exactExpectedSize)
+        }
+        output.append(contentsOf: chunk[0..<produced])
+      }
+
+      if status == Z_STREAM_END {
+        break
+      }
+      if status == Z_OK {
+        if produced == 0 && stream.total_in == prevTotalIn {
+          throw BoundedGzipError.corruptStream
+        }
+        continue
+      }
+      if status == Z_BUF_ERROR {
+        throw BoundedGzipError.corruptStream
+      }
+      throw GzipError(code: status, msg: stream.msg)
+    }
+
+    guard Int(stream.total_in) == self.count else {
+      throw BoundedGzipError.trailingBytes
+    }
+    guard output.count == exactExpectedSize else {
+      throw BoundedGzipError.sizeMismatch(expected: exactExpectedSize, actual: output.count)
+    }
+    return output
+  }
+}
+
+package enum BoundedGzipError: Error, Equatable, Sendable {
+  case invalidGzipHeader
+  case sizeExceeded(limit: Int)
+  case sizeMismatch(expected: Int, actual: Int)
+  case trailingBytes
+  case corruptStream
 }
 
 private enum DataSize {

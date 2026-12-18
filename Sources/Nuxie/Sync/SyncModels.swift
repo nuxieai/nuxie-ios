@@ -482,6 +482,54 @@ package struct SyncItem: Codable, Equatable, Sendable {
     }
 }
 
+package struct SyncBootstrapRequest: Codable, Equatable, Sendable {
+    package static let maxHaveBlobs = 512
+    package static let defaultInlineBudgetBytes = 262_144
+    package static let maxInlineBudgetBytes = 524_288
+
+    package let platform: String
+    package let haveBlobs: [String]
+    package let inlineBudgetBytes: Int
+    package let acceptBlobEncodings: [String]
+
+    package init(
+        platform: String = "ios",
+        haveBlobs: [String] = [],
+        inlineBudgetBytes: Int = SyncBootstrapRequest.defaultInlineBudgetBytes,
+        acceptBlobEncodings: [String] = ["gzip"]
+    ) {
+        self.platform = platform
+        self.haveBlobs = Array(haveBlobs.prefix(Self.maxHaveBlobs))
+        self.inlineBudgetBytes = min(max(0, inlineBudgetBytes), Self.maxInlineBudgetBytes)
+        self.acceptBlobEncodings = acceptBlobEncodings
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case platform
+        case haveBlobs = "have_blobs"
+        case inlineBudgetBytes = "inline_budget_bytes"
+        case acceptBlobEncodings = "accept_blob_encodings"
+    }
+}
+
+package struct SyncInlineBlob: Codable, Equatable, Sendable {
+    package let encoding: String
+    package let rawSizeBytes: Int
+    package let dataBase64: String
+
+    package init(encoding: String, rawSizeBytes: Int, dataBase64: String) {
+        self.encoding = encoding
+        self.rawSizeBytes = rawSizeBytes
+        self.dataBase64 = dataBase64
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case encoding
+        case rawSizeBytes = "raw_size_bytes"
+        case dataBase64 = "data_b64"
+    }
+}
+
 package struct SyncRequest: Codable, Equatable, Sendable {
     package let key: String
     package let install: String
@@ -492,6 +540,7 @@ package struct SyncRequest: Codable, Equatable, Sendable {
     package let published: String?
     package let facts: Int64?
     package let revision: Int64?
+    package let bootstrap: SyncBootstrapRequest?
 
     package init(
         key: String,
@@ -502,7 +551,8 @@ package struct SyncRequest: Codable, Equatable, Sendable {
         have: [HeldCopy]? = nil,
         published: String? = nil,
         facts: Int64? = nil,
-        revision: Int64? = nil
+        revision: Int64? = nil,
+        bootstrap: SyncBootstrapRequest? = nil
     ) {
         self.key = key
         self.install = install.uuidString.lowercased()
@@ -513,6 +563,7 @@ package struct SyncRequest: Codable, Equatable, Sendable {
         self.published = published
         self.facts = facts
         self.revision = revision
+        self.bootstrap = bootstrap
     }
 }
 
@@ -977,10 +1028,19 @@ package struct SyncResponse: Codable, Equatable, Sendable {
     package let facts: SyncFacts?
     package let home: String?
     package let assetBaseUrl: String?
+    package let blobs: [String: SyncInlineBlob]?
 
     private enum CodingKeys: String, CodingKey {
         case taken, now, id, heard, revision, records, answers, published, facts, home
         case assetBaseUrl = "asset_base_url"
+        case blobs
+    }
+
+    private struct LossyInlineBlob: Decodable {
+        let result: Result<SyncInlineBlob, Error>
+        init(from decoder: Decoder) {
+            result = Result { try SyncInlineBlob(from: decoder) }
+        }
     }
 
     package init(
@@ -994,7 +1054,8 @@ package struct SyncResponse: Codable, Equatable, Sendable {
         published: SyncPublished? = nil,
         facts: SyncFacts? = nil,
         home: String? = nil,
-        assetBaseUrl: String? = nil
+        assetBaseUrl: String? = nil,
+        blobs: [String: SyncInlineBlob]? = nil
     ) {
         self.taken = taken
         self.now = now
@@ -1007,6 +1068,44 @@ package struct SyncResponse: Codable, Equatable, Sendable {
         self.facts = facts
         self.home = home
         self.assetBaseUrl = assetBaseUrl
+        self.blobs = blobs
+    }
+
+    package init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.taken = try container.decode(Int64.self, forKey: .taken)
+        self.now = try container.decode(Date.self, forKey: .now)
+        self.id = try container.decode(String.self, forKey: .id)
+        self.heard = try container.decodeIfPresent(Date.self, forKey: .heard)
+        self.revision = try container.decode(Int64.self, forKey: .revision)
+        self.records = try container.decodeIfPresent([SyncRecord].self, forKey: .records)
+        self.answers = try container.decodeIfPresent([String: SyncPlanAnswer].self, forKey: .answers)
+        self.published = try container.decodeIfPresent(SyncPublished.self, forKey: .published)
+        self.facts = try container.decodeIfPresent(SyncFacts.self, forKey: .facts)
+        self.home = try container.decodeIfPresent(String.self, forKey: .home)
+        self.assetBaseUrl = try container.decodeIfPresent(String.self, forKey: .assetBaseUrl)
+        if container.contains(.blobs) {
+            if let isNil = try? container.decodeNil(forKey: .blobs), isNil {
+                self.blobs = nil
+            } else if let rawMap = try? container.decode([String: LossyInlineBlob].self, forKey: .blobs) {
+                var parsed: [String: SyncInlineBlob] = [:]
+                parsed.reserveCapacity(rawMap.count)
+                for (key, entry) in rawMap {
+                    switch entry.result {
+                    case .success(let blob):
+                        parsed[key] = blob
+                    case .failure(let error):
+                        LogWarning("SyncResponse dropped unreadable inline blob \(key, privacy: .publicValue): \(error)")
+                    }
+                }
+                self.blobs = parsed
+            } else {
+                LogWarning("SyncResponse ignored non-object inline blobs payload")
+                self.blobs = nil
+            }
+        } else {
+            self.blobs = nil
+        }
     }
 
     package var homeURL: URL? {
@@ -1359,6 +1458,19 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
     /// In-memory monotonic sequence bumped whenever a live `POST /v1/sync` response populates
     /// `answers` without omitting `have`. Always `0` on fresh disk hydration.
     package var answersSyncSequence: UInt64
+    /// In-memory monotonic sequence bumped whenever a live `POST /v1/sync` response delivers
+    /// authoritative `records`. Always `0` on fresh disk hydration and untouched by `applyFacts`
+    /// or Edge `/v1/published`, preventing stale persisted server copies from being replayed.
+    package var recordsSyncSequence: IgnoredEquatable<UInt64> = .init(0)
+    /// In-memory flag set on an intermediate snapshot emitted while newly promoted counted
+    /// events or pending outbox items still require a follow-up sync round.
+    package var hasPendingReconciledSync: IgnoredEquatable<Bool> = .init(false)
+    /// In-memory flag set by `SyncCoordinator` when the snapshot's live answers were
+    /// obtained in the active foreground session without pending reconciliation.
+    package var answersReusableInCurrentForeground: IgnoredEquatable<Bool> = .init(false)
+    /// In-memory inline-ingestion protection epoch stamped at `SyncCoordinator.publish(_:)`
+    /// so `PrimerHost` always prunes against the exact epoch of the snapshot it is admitting.
+    package var inlineProtectionEpoch: IgnoredEquatable<UInt64> = .init(0)
     /// In-memory monotonic sequence stamped by `SyncCoordinator` on every state publication so
     /// asynchronous consumers never roll back newer streamed state with a stale read.
     package var stateSequence: UInt64
@@ -1376,6 +1488,10 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
     /// preventing a stale empty Edge response from authorizing cache pruning
     /// before `/v1/sync` confirms.
     package var preserveCachedDisksUntilSync: Bool
+    /// Fingerprint of the pinned Ed25519 trust roots that verified `published`
+    /// when persisted to disk, allowing synchronous warm hydration to detect
+    /// trust-root rotations immediately.
+    package var verifiedTrustRootFingerprint: String?
 
     package init(
         installId: UUID? = nil,
@@ -1399,7 +1515,8 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
         isTombstoned: Bool = false,
         pendingRegionFactsReset: Bool = false,
         publishedETag: String? = nil,
-        preserveCachedDisksUntilSync: Bool = false
+        preserveCachedDisksUntilSync: Bool = false,
+        verifiedTrustRootFingerprint: String? = nil
     ) {
         self.installId = installId
         self.distinctId = distinctId
@@ -1423,6 +1540,7 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
         self.pendingRegionFactsReset = pendingRegionFactsReset
         self.publishedETag = publishedETag
         self.preserveCachedDisksUntilSync = preserveCachedDisksUntilSync
+        self.verifiedTrustRootFingerprint = verifiedTrustRootFingerprint
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -1432,6 +1550,7 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
         case home, assetBaseUrl, isTombstoned, pendingRegionFactsReset
         case publishedETag
         case preserveCachedDisksUntilSync
+        case verifiedTrustRootFingerprint
     }
 
     package init(from decoder: Decoder) throws {
@@ -1451,6 +1570,10 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
         self.answersPublishedTag = try container.decodeIfPresent(String.self, forKey: .answersPublishedTag)
         self.answersWereOpen = try container.decodeIfPresent(Bool.self, forKey: .answersWereOpen) ?? false
         self.answersSyncSequence = 0
+        self.recordsSyncSequence = .init(0)
+        self.hasPendingReconciledSync = .init(false)
+        self.answersReusableInCurrentForeground = .init(false)
+        self.inlineProtectionEpoch = .init(0)
         self.stateSequence = 0
         self.storeCommitVersion = .init(0)
         self.home = try container.decodeIfPresent(URL.self, forKey: .home)
@@ -1459,6 +1582,7 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
         self.pendingRegionFactsReset = try container.decodeIfPresent(Bool.self, forKey: .pendingRegionFactsReset) ?? false
         self.publishedETag = try container.decodeIfPresent(String.self, forKey: .publishedETag)
         self.preserveCachedDisksUntilSync = try container.decodeIfPresent(Bool.self, forKey: .preserveCachedDisksUntilSync) ?? false
+        self.verifiedTrustRootFingerprint = try container.decodeIfPresent(String.self, forKey: .verifiedTrustRootFingerprint)
     }
 
     package var requestFactsRevision: Int64? {

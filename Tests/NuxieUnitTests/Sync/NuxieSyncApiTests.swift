@@ -50,6 +50,31 @@ final class NuxieSyncApiTests: XCTestCase {
         let ok = try await api.sync(req)
         XCTAssertEqual(ok.revision, 1)
 
+        // Gated outbound gzip compression for POST /v1/sync (`compressSyncRequests: true`)
+        let gzipApi = NuxieSyncApi(
+            apiKey: "pk_test_123",
+            baseURL: SyncEndpoints.staging,
+            urlSession: session,
+            compressSyncRequests: true
+        )
+        SyncApiMockURLProtocol.setHandler { request in
+            XCTAssertEqual(request.url?.path, "/v1/sync")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Encoding"), "gzip")
+            let rawBody = Self.readBody(request)
+            XCTAssertTrue(rawBody.isGzipped, "Expected gzip-compressed POST /v1/sync body when enabled")
+            let inflated = try rawBody.gunzipped()
+            let decoded = try JSONSerialization.jsonObject(with: inflated) as? [String: Any]
+            XCTAssertEqual(decoded?["key"] as? String, "pk_test_123")
+            XCTAssertEqual(decoded?["install"] as? String, installId.uuidString.lowercased())
+            let payload = """
+            {"taken":0,"now":"2025-01-01T00:00:00Z","id":"anon_1","heard":null,"revision":2,"records":[],"answers":{}}
+            """
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, Data(payload.utf8))
+        }
+        let okGzip = try await gzipApi.sync(req)
+        XCTAssertEqual(okGzip.revision, 2)
+
         // 409 syncGap
         SyncApiMockURLProtocol.setHandler { request in
             let response = HTTPURLResponse(url: request.url!, statusCode: 409, httpVersion: nil, headerFields: nil)!

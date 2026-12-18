@@ -103,7 +103,8 @@ package struct PrimerByteSource: NuxMachineByteSource {
                 key: asset.key,
                 sha256: asset.sha256,
                 sizeBytes: asset.sizeBytes,
-                base: base
+                base: base,
+                repairIfCorrupt: false
             )
             let (bytes, digest): (Data, BoundedFileDigest)
             let inspectLimit = max(64 * 1_024 * 1_024, asset.sizeBytes)

@@ -57,11 +57,13 @@ final class NuxieCore: @unchecked Sendable {
     let appLifecycleTracker: AppLifecycleTracker
     let lifecycleObserver: NuxieLifecycleObserver
     let startupMetrics: PrimerStartupMetrics
+    let primerDirectory: URL
+    let primerFiles: PrimerFiles
     let nuxExperiences: (any PrimerExperienceRunner)?
     private let prewarmGfx: @Sendable () async -> Bool
 
     let initialInstallId: UUID
-    private let initialSnapshot: SyncStateSnapshot
+    let initialSnapshot: SyncStateSnapshot
 
     private let runnerStateLock = NSLock()
     private var startupTasks: [Task<Void, Never>] = []
@@ -119,13 +121,26 @@ final class NuxieCore: @unchecked Sendable {
         )
         self.syncStore = syncStore
 
-        // Read initial durable install + cached snapshot synchronously for frame-0 hydration
-        // (with unverified cached publications withheld so SDK setup never blocks on Ed25519).
+        // Read initial durable install + cached snapshot synchronously for frame-0 hydration.
+        // Cached publications are fast-verified against the pinned Ed25519 trust roots
+        // during `SyncStore.init`, failing closed on rotation or tampering.
         let initialInstall = syncStore.initialInstallSnapshot
         let initialSnapshot = syncStore.initialSynchronousState
         self.initialInstallId = initialInstall.installId
         self.initialSnapshot = initialSnapshot
         startupMetrics.recordCacheHydrated(isWarmCache: syncStore.hasWarmHydratedCache)
+
+        let primerDirectory = PrimerInstall.directory(
+            storagePath: internalConfig.customStoragePath,
+            apiKey: configuration.apiKey,
+            endpoint: configuration.apiEndpoint
+        )
+        let primerFiles = PrimerFiles(
+            directory: primerDirectory,
+            session: internalConfig.urlSession ?? .shared
+        )
+        self.primerDirectory = primerDirectory
+        self.primerFiles = primerFiles
 
         let identity = IdentityService(
             initialDistinctId: initialInstall.initialDistinctId,
@@ -148,10 +163,102 @@ final class NuxieCore: @unchecked Sendable {
         )
         self.webFunnelApi = webFunnelApi
 
+        let runner: (any PrimerExperienceRunner)?
+        if !configuration.experiencesEnabled {
+            runner = nil
+        } else if let configuredRunner = configuration.nuxExperiences {
+            runner = configuredRunner
+        } else {
+            #if NUX_MACHINE_ENABLED && canImport(NuxMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
+            if Thread.isMainThread {
+                runner = MainActor.assumeIsolated { PrimerHost() }
+            } else {
+                runner = DispatchQueue.main.sync {
+                    MainActor.assumeIsolated { PrimerHost() }
+                }
+            }
+            #else
+            runner = nil
+            #endif
+        }
+        self.nuxExperiences = runner
+
+        // Register a synchronous boot `haveProvider`, `bootstrapProvider`, and
+        // `inlineBlobHandler` only when an experience runner is actually available
+        // (skipping macOS, Mac Catalyst, and machine-less builds where `runner == nil`,
+        // which would otherwise advertise iOS bootstrap and persist unpruned files).
+        let bootHaveProvider: SyncCoordinator.ScopedHaveProvider?
+        let bootstrapProvider: SyncCoordinator.BootstrapProvider?
+        let inlineBlobHandler: SyncCoordinator.InlineBlobHandler?
+        let inlineProtectionEpochProvider: SyncCoordinator.InlineProtectionEpochProvider?
+        if runner != nil {
+            let trustRoots = PrimerTrustRoots.keys(for: configuration.environment)
+            bootHaveProvider = { @Sendable [weak syncStore, weak identity] in
+                guard let syncStore, let identity else {
+                    return HeldCopies(installId: nil, distinctIds: [], copies: [])
+                }
+                let install = await syncStore.installState()
+                let currentDistinct = identity.snapshot().distinctId
+                guard install.currentDistinctId == currentDistinct else {
+                    return HeldCopies(installId: install.installId, distinctIds: [], copies: [])
+                }
+                return HeldCopies(
+                    installId: install.installId,
+                    distinctIds: [currentDistinct],
+                    copies: []
+                )
+            }
+            bootstrapProvider = { @Sendable [primerFiles] in
+                let cachedHashes = primerFiles.cachedSha256Hashes(limit: SyncBootstrapRequest.maxHaveBlobs)
+                return SyncBootstrapRequest(
+                    platform: "ios",
+                    haveBlobs: cachedHashes,
+                    inlineBudgetBytes: SyncBootstrapRequest.defaultInlineBudgetBytes,
+                    acceptBlobEncodings: ["gzip"]
+                )
+            }
+            inlineBlobHandler = { @Sendable [primerFiles] blobs, updatedSnapshot in
+                guard let published = updatedSnapshot.published else { return }
+                let verifiedPublications: [PrimerPublication]
+                if let preverified = published.verifiedCatalog,
+                   preverified.matches(
+                       defaultEnvironment: defaultPublicationEnvironment,
+                       trustRoots: trustRoots
+                   ) {
+                    verifiedPublications = preverified.publications
+                } else {
+                    verifiedPublications = published.experiences.compactMap {
+                        PrimerPublication(
+                            syncEntry: $0,
+                            defaultEnvironment: defaultPublicationEnvironment,
+                            trustedKeys: trustRoots
+                        )
+                    }
+                }
+                _ = await PrimerBootstrapBlobIngestor.ingest(
+                    blobs: blobs,
+                    verifiedPublications: verifiedPublications,
+                    files: primerFiles
+                )
+            }
+            inlineProtectionEpochProvider = { @Sendable [primerFiles] in
+                primerFiles.currentInlineProtectionEpoch()
+            }
+        } else {
+            bootHaveProvider = nil
+            bootstrapProvider = nil
+            inlineBlobHandler = nil
+            inlineProtectionEpochProvider = nil
+        }
+
         let syncCoordinator = SyncCoordinator(
             api: api,
             store: syncStore,
             configuration: overrides.syncCoordinatorConfiguration ?? SyncCoordinatorConfiguration(),
+            scopedHaveProvider: bootHaveProvider,
+            bootstrapProvider: bootstrapProvider,
+            inlineBlobHandler: inlineBlobHandler,
+            inlineProtectionEpochProvider: inlineProtectionEpochProvider,
             startupMetrics: startupMetrics
         )
         self.syncCoordinator = syncCoordinator
@@ -220,26 +327,6 @@ final class NuxieCore: @unchecked Sendable {
         )
         self.features = features
         featureServiceBox.set(features)
-
-        let runner: (any PrimerExperienceRunner)?
-        if !configuration.experiencesEnabled {
-            runner = nil
-        } else if let configuredRunner = configuration.nuxExperiences {
-            runner = configuredRunner
-        } else {
-            #if NUX_MACHINE_ENABLED && canImport(NuxMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
-            if Thread.isMainThread {
-                runner = MainActor.assumeIsolated { PrimerHost() }
-            } else {
-                runner = DispatchQueue.main.sync {
-                    MainActor.assumeIsolated { PrimerHost() }
-                }
-            }
-            #else
-            runner = nil
-            #endif
-        }
-        self.nuxExperiences = runner
 
         let webFunnel = WebFunnelService(
             coreInstanceId: instanceId,
@@ -500,15 +587,6 @@ final class NuxieCore: @unchecked Sendable {
                 guard let self, !Task.isCancelled else { return }
                 await self.syncCoordinator.startForeground()
             })
-            // Fresh install: race fast Edge `GET /v1/published` in parallel with initial
-            // `/v1/sync` so Nux plans start warming in ~20-50ms instead of waiting on origin Postgres!
-            tasks.append(Task { [weak self] in
-                guard let self, !Task.isCancelled else { return }
-                let hydrated = await self.syncStore.snapshot()
-                if hydrated.published?.hasUsableCatalog != true {
-                    _ = try? await self.syncCoordinator.fetchPublished(onlyIfEmpty: true)
-                }
-            })
         }
 
         let alreadyShutDown: Bool = runnerStateLock.withLock {
@@ -546,13 +624,14 @@ final class NuxieCore: @unchecked Sendable {
         }
         await drainTask?.value
 
-        await syncCoordinator.stopForeground()
+        await syncCoordinator.shutdown()
         await webFunnel.stop()
         await features.stop()
         await transactionObserver.stop()
         if let runner = nuxExperiences {
             await runner.end()
         }
+        await primerFiles.close()
         await syncStore.close()
     }
 

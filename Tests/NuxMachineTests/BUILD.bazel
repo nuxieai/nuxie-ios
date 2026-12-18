@@ -4,7 +4,10 @@ load("//scripts/bazel:machine.bzl", "nux_machine_tests")
 # declare it as a Bazel test input even when the tests-only compiler library is
 # not staged.
 exports_files(
-    ["Fixtures/bytes/views-slice-1/plan.bin"],
+    [
+        "Fixtures/bytes/two-starts-first/plan.bin",
+        "Fixtures/bytes/views-slice-1/plan.bin",
+    ],
     visibility = ["//:__pkg__"],
 )
 

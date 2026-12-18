@@ -238,18 +238,21 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
     private let decoder: JSONDecoder
     private let requestTimeout: TimeInterval
     private let waitTimeout: TimeInterval
+    private let compressSyncRequests: Bool
 
     package init(
         apiKey: String,
         baseURL: URL = SyncEndpoints.production,
         urlSession: URLSession? = nil,
         requestTimeout: TimeInterval = 15,
-        waitTimeout: TimeInterval = 35
+        waitTimeout: TimeInterval = 35,
+        compressSyncRequests: Bool = false
     ) {
         self.apiKey = apiKey
         self.baseURL = baseURL
         self.requestTimeout = requestTimeout
         self.waitTimeout = waitTimeout
+        self.compressSyncRequests = compressSyncRequests
 
         if let urlSession {
             self.session = urlSession
@@ -271,7 +274,7 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
             path: "/v1/sync",
             body: request,
             baseURL: override ?? baseURL,
-            compressGzip: false,
+            compressGzip: compressSyncRequests,
             timeout: requestTimeout
         )
         try validateStatus(response, data: data, route: .sync)

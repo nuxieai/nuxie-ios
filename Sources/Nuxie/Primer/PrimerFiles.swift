@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -90,16 +91,47 @@ package actor PrimerFiles {
     private let directory: URL
     private let session: URLSession
     /// A fetch under way and the asks that wait for it.
+    private struct Waiter {
+        let expectedSize: Int
+        let continuation: CheckedContinuation<URL, Error>
+    }
+
     private struct Fetch {
-        let work: Task<URL, Error>
-        var asks: Set<UUID>
+        let id: UUID
+        let work: Task<Void, Never>
+        var waiters: [UUID: Waiter]
     }
 
     /// The fetch of each file under way, by its SHA-256, so one file is
     /// fetched once however many ask for it. A fetch no ask waits for any
-    /// longer is stopped and leaves this list; the last ask returns only
-    /// once it has stopped, so whoever asked owns it until then.
+    /// longer is stopped and leaves this list; an inline blob arriving via
+    /// `/v1/sync` (`ingestVerifiedBlob`) immediately satisfies every waiting
+    /// ask and cancels the slower CDN fetch.
     private var fetching: [String: Fetch] = [:]
+    /// Cancelled or superseded fetch workers kept tracked until exit so `close()`
+    /// drains every in-flight disk/network task before returning.
+    private var drainingTasks: [UUID: Task<Void, Never>] = [:]
+    private final class InlineEpochCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: UInt64 = 0
+
+        func current() -> UInt64 {
+            lock.withLock { value }
+        }
+
+        func next() -> UInt64 {
+            lock.withLock {
+                value &+= 1
+                return value
+            }
+        }
+    }
+
+    /// Monotonic inline-ingestion protection epoch (`nonisolated` read via lock)
+    /// paired with hashes newly written by `ingestVerifiedBlob` so a stale prune
+    /// queued before the host admits the updated catalog never deletes them.
+    private let inlineEpochCounter = InlineEpochCounter()
+    private var protectedInlineBlobs: [String: UInt64] = [:]
     /// Closed: nothing more is fetched ([`close()`]).
     private var closed = false
 
@@ -109,6 +141,13 @@ package actor PrimerFiles {
         self.session = session
     }
 
+    /// Current monotonic inline-ingestion epoch, snapshotted by the host when
+    /// naming its kept files so `keep(_:inlineEpoch:)` can tell which inline
+    /// writes arrived after the catalog being pruned.
+    package nonisolated func currentInlineProtectionEpoch() -> UInt64 {
+        inlineEpochCounter.current()
+    }
+
     /// Where the file with these bytes is on this device, fetched from `key`
     /// under `base` and checked first if it is not there yet. A fetch that
     /// could not reach the server throws the transport's own error (a
@@ -116,95 +155,238 @@ package actor PrimerFiles {
     /// closed, a file not yet there is not fetched: `CancellationError`.
     /// An ask whose task is cancelled no longer keeps the fetch going; once
     /// no ask does, the fetch is stopped, and the next ask fetches afresh.
-    /// A cancelled ask still returns only when the fetch has ended, so no
-    /// fetch it started runs or writes after it returns.
-    package func ensure(key: String, sha256: String, sizeBytes: Int, base: URL) async throws -> URL {
+    package func ensure(
+        key: String,
+        sha256: String,
+        sizeBytes: Int,
+        base: URL,
+        repairIfCorrupt: Bool = true
+    ) async throws -> URL {
+        try Task.checkCancellation()
         let destination = place(sha256)
-        if FileManager.default.fileExists(atPath: destination.path) { return destination }
+        if FileManager.default.fileExists(atPath: destination.path) {
+            if !repairIfCorrupt {
+                return destination
+            }
+            let inspectLimit = max(64 * 1_024 * 1_024, sizeBytes)
+            do {
+                let digest = try BoundedFileIO.inspect(at: destination, maximumBytes: sizeBytes)
+                if digest.byteCount == sizeBytes && digest.sha256 == sha256 {
+                    return destination
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Corrupt, unreadable, or oversized relative to `sizeBytes`; inspect
+                // up to `inspectLimit` below to distinguish corruption from a valid
+                // content-addressed file whose manifest declared a smaller size.
+            }
+            try Task.checkCancellation()
+            invalidateIfCorrupt(sha256: sha256, maximumBytes: inspectLimit)
+            try Task.checkCancellation()
+            if FileManager.default.fileExists(atPath: destination.path) {
+                let actualSize: Int
+                do {
+                    actualSize = try BoundedFileIO.inspect(at: destination, maximumBytes: inspectLimit).byteCount
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch BoundedFileIOError.valueExceedsLimit(let actual, _) {
+                    actualSize = actual
+                } catch {
+                    actualSize = -1
+                }
+                throw BoundedFileVerificationError.sizeMismatch(expected: sizeBytes, actual: actualSize)
+            }
+        }
         if closed { throw CancellationError() }
+        try Task.checkCancellation()
         let ask = UUID()
-        let work: Task<URL, Error>
+        let fetchId: UUID
         if let running = fetching[sha256] {
-            work = running.work
+            fetchId = running.id
         } else {
-            work = try fetch(key: key, base: base, to: destination, sha256: sha256, sizeBytes: sizeBytes)
-            fetching[sha256] = Fetch(work: work, asks: [])
+            let source = try Self.resolve(key: key, under: base)
+            let newId = UUID()
+            let work = startFetchTask(
+                fetchId: newId,
+                source: source,
+                destination: destination,
+                sha256: sha256,
+                sizeBytes: sizeBytes
+            )
+            fetching[sha256] = Fetch(id: newId, work: work, waiters: [:])
+            fetchId = newId
         }
-        fetching[sha256]?.asks.insert(ask)
-        defer { leave(sha256, work, ask, stopping: false) }
         return try await withTaskCancellationHandler {
-            try await work.value
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL, Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    cancelWaiter(sha256: sha256, fetchId: fetchId, ask: ask)
+                    return
+                }
+                if hasValidStoredFile(sha256: sha256, expectedSize: sizeBytes) {
+                    continuation.resume(returning: destination)
+                    cancelWaiter(sha256: sha256, fetchId: fetchId, ask: ask)
+                    return
+                }
+                guard var running = fetching[sha256], running.id == fetchId else {
+                    if hasValidStoredFile(sha256: sha256, expectedSize: sizeBytes) {
+                        continuation.resume(returning: destination)
+                    } else {
+                        continuation.resume(throwing: CancellationError())
+                    }
+                    return
+                }
+                running.waiters[ask] = Waiter(expectedSize: sizeBytes, continuation: continuation)
+                fetching[sha256] = running
+            }
         } onCancel: {
-            Task { await self.leave(sha256, work, ask, stopping: true) }
+            Task { await self.cancelWaiter(sha256: sha256, fetchId: fetchId, ask: ask) }
         }
     }
 
-    /// The ask `ask` no longer waits for `work`. Once none does, `work`
-    /// leaves the list, stopped first when `stopping`.
-    private func leave(_ sha256: String, _ work: Task<URL, Error>, _ ask: UUID, stopping: Bool) {
-        guard var running = fetching[sha256], running.work == work,
-              running.asks.remove(ask) != nil else { return }
-        guard running.asks.isEmpty else {
+    private func cancelWaiter(sha256: String, fetchId: UUID, ask: UUID) {
+        guard var running = fetching[sha256], running.id == fetchId else { return }
+        if let waiter = running.waiters.removeValue(forKey: ask) {
+            waiter.continuation.resume(throwing: CancellationError())
+        }
+        if running.waiters.isEmpty {
+            fetching[sha256] = nil
+            drainingTasks[running.id] = running.work
+            running.work.cancel()
+        } else {
             fetching[sha256] = running
-            return
         }
-        fetching[sha256] = nil
-        if stopping { work.cancel() }
     }
 
-    /// Fetch the file at `key` under `base`, check it, and write it to
-    /// `destination`.
-    private func fetch(key: String, base: URL, to destination: URL, sha256: String,
-                       sizeBytes: Int) throws -> Task<URL, Error> {
-        let source = try Self.resolve(key: key, under: base)
-        return Task { [directory, session] in
-            try FileManager.default.createDirectory(
-                at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if source.isFileURL {
-                _ = try BoundedFileIO.copyVerified(
-                    from: source, to: destination, expectedSize: sizeBytes,
-                    expectedSHA256: sha256, maximumBytes: sizeBytes)
-            } else {
+    private func isFetchActive(sha256: String, fetchId: UUID) -> Bool {
+        fetching[sha256]?.id == fetchId && !closed
+    }
+
+    private func completeFetch(
+        sha256: String,
+        fetchId: UUID,
+        result: Result<(url: URL, actualSize: Int), Error>
+    ) {
+        drainingTasks.removeValue(forKey: fetchId)
+        guard let running = fetching[sha256], running.id == fetchId else { return }
+        fetching[sha256] = nil
+        for waiter in running.waiters.values {
+            switch result {
+            case .success(let fetched):
+                if waiter.expectedSize == fetched.actualSize {
+                    waiter.continuation.resume(returning: fetched.url)
+                } else {
+                    waiter.continuation.resume(
+                        throwing: BoundedFileVerificationError.sizeMismatch(
+                            expected: waiter.expectedSize,
+                            actual: fetched.actualSize
+                        )
+                    )
+                }
+            case .failure(let error):
+                waiter.continuation.resume(throwing: error)
+            }
+        }
+    }
+
+    /// Fetch the file at `source`, check it, and write it to `destination`.
+    private func startFetchTask(
+        fetchId: UUID,
+        source: URL,
+        destination: URL,
+        sha256: String,
+        sizeBytes: Int
+    ) -> Task<Void, Never> {
+        Task.detached { [self, directory, session] in
+            let result: Result<(url: URL, actualSize: Int), Error>
+            do {
+                try Task.checkCancellation()
+                try FileManager.default.createDirectory(
+                    at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
                 let incoming = directory.appendingPathComponent("incoming", isDirectory: true)
                 try FileManager.default.createDirectory(at: incoming, withIntermediateDirectories: true)
-                let download: BoundedHTTPDownload
-                do {
-                    download = try await BoundedHTTPAcquisition.download(
-                        from: source, using: session, maximumBytes: sizeBytes, temporaryDirectory: incoming)
-                } catch let failed as BoundedHTTPTransportError {
-                    // The transport's own error, so a page's recovery can
-                    // tell no connection from anything else.
-                    throw failed.underlyingError
+                let verifiedSize: Int
+                if source.isFileURL {
+                    // Stage local copies outside `sha256/` so concurrent `keep(_:)`
+                    // pruning can never delete an in-progress temporary file.
+                    let staged = incoming.appendingPathComponent(".\(sha256).\(UUID().uuidString).tmp")
+                    defer { try? FileManager.default.removeItem(at: staged) }
+                    let digest = try BoundedFileIO.copyVerified(
+                        from: source, to: staged, expectedSize: sizeBytes,
+                        expectedSHA256: sha256, maximumBytes: sizeBytes)
+                    try Task.checkCancellation()
+                    guard await self.isFetchActive(sha256: sha256, fetchId: fetchId) else {
+                        throw CancellationError()
+                    }
+                    let promoted = try BoundedFileIO.promotePreverified(
+                        from: staged,
+                        to: destination,
+                        digest: digest,
+                        expectedSize: sizeBytes,
+                        expectedSHA256: sha256
+                    )
+                    verifiedSize = promoted.byteCount
+                } else {
+                    let download: BoundedHTTPDownload
+                    do {
+                        download = try await BoundedHTTPAcquisition.download(
+                            from: source, using: session, maximumBytes: sizeBytes, temporaryDirectory: incoming)
+                    } catch let failed as BoundedHTTPTransportError {
+                        // The transport's own error, so a page's recovery can
+                        // tell no connection from anything else.
+                        throw failed.underlyingError
+                    }
+                    defer { try? FileManager.default.removeItem(at: download.temporaryURL) }
+                    try Task.checkCancellation()
+                    guard await self.isFetchActive(sha256: sha256, fetchId: fetchId) else {
+                        throw CancellationError()
+                    }
+                    let digest = try BoundedFileIO.promotePreverified(
+                        from: download.temporaryURL,
+                        to: destination,
+                        digest: BoundedFileDigest(byteCount: download.byteCount, sha256: download.sha256),
+                        expectedSize: sizeBytes,
+                        expectedSHA256: sha256
+                    )
+                    verifiedSize = digest.byteCount
                 }
-                defer { try? FileManager.default.removeItem(at: download.temporaryURL) }
-                _ = try BoundedFileIO.promotePreverified(
-                    from: download.temporaryURL,
-                    to: destination,
-                    digest: BoundedFileDigest(byteCount: download.byteCount, sha256: download.sha256),
-                    expectedSize: sizeBytes,
-                    expectedSHA256: sha256
-                )
+                result = .success((url: destination, actualSize: verifiedSize))
+            } catch {
+                result = .failure(error)
             }
-            return destination
+            await self.completeFetch(sha256: sha256, fetchId: fetchId, result: result)
         }
     }
 
     /// Stop every fetch under way and fetch nothing more: returns once each
-    /// has stopped. One already stopped because no ask waits for it is its
-    /// last ask's until it ends. What is stored stays.
+    /// has stopped. What is stored stays.
     package func close() async {
         closed = true
-        let running = fetching.values.map(\.work)
-        running.forEach { $0.cancel() }
-        for fetch in running { _ = await fetch.result }
+        let running = Array(fetching.values)
+        fetching.removeAll()
+        for fetch in running {
+            drainingTasks[fetch.id] = fetch.work
+            fetch.work.cancel()
+            for waiter in fetch.waiters.values {
+                waiter.continuation.resume(throwing: CancellationError())
+            }
+        }
+        while !drainingTasks.isEmpty {
+            let pending = Array(drainingTasks.values)
+            for task in pending {
+                await task.value
+            }
+        }
     }
 
     /// Remove every stored file whose SHA-256 `kept` does not name as the
     /// prune reaches that file, not when the prune was asked for or began:
-    /// a file named since stays. A file still being fetched is left: what
-    /// asked for it is kept until its ask returns, and keeps the files
-    /// again as it goes.
-    package func keep(_ kept: PrimerKeptFiles) {
+    /// a file named since stays. A file still being fetched or newly ingested
+    /// after `inlineEpoch` is left until a newer catalog admission names or
+    /// drops it.
+    package func keep(_ kept: PrimerKeptFiles, inlineEpoch: UInt64? = nil) {
+        let effectiveEpoch = inlineEpoch ?? currentInlineProtectionEpoch()
         let stored = directory.appendingPathComponent("sha256", isDirectory: true)
         let names: [String]
         do {
@@ -222,9 +404,22 @@ package actor PrimerFiles {
         }
         kept.initializePartialBaselineIfNeeded(names)
         for name in names where fetching[name] == nil {
+            if name.hasPrefix(".") {
+                let embeddedHash = name.dropFirst().split(separator: ".", maxSplits: 1).first.map(String.init)
+                if let embeddedHash, fetching[embeddedHash] != nil {
+                    continue
+                }
+                if !drainingTasks.isEmpty {
+                    continue
+                }
+            }
+            if let blobEpoch = protectedInlineBlobs[name], blobEpoch > effectiveEpoch {
+                continue
+            }
             kept.removeUnlessNamed(name, at: stored.appendingPathComponent(name))
         }
-        pruneVideoAliases(kept)
+        pruneVideoAliases(kept, inlineEpoch: effectiveEpoch)
+        protectedInlineBlobs = protectedInlineBlobs.filter { $0.value > effectiveEpoch }
     }
 
     /// Ensures the verified video file is stored under `sha256/<hex>` and exposes
@@ -297,7 +492,7 @@ package actor PrimerFiles {
         return alias
     }
 
-    private func pruneVideoAliases(_ kept: PrimerKeptFiles) {
+    private func pruneVideoAliases(_ kept: PrimerKeptFiles, inlineEpoch: UInt64) {
         let videoDir = directory.appendingPathComponent("video", isDirectory: true)
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: videoDir.path) else {
             return
@@ -315,6 +510,9 @@ package actor PrimerFiles {
             }
             let sha256 = name.split(separator: ".", maxSplits: 1).first.map(String.init) ?? name
             guard fetching[sha256] == nil else { continue }
+            if let blobEpoch = protectedInlineBlobs[sha256], blobEpoch > inlineEpoch {
+                continue
+            }
             kept.removeUnlessNamed(sha256, at: entryURL)
         }
     }
@@ -342,13 +540,24 @@ package actor PrimerFiles {
     /// another publication, while genuine on-disk corruption is cleared so a
     /// subsequent retry can fetch and verify a fresh copy from `base`.
     package func invalidateIfCorrupt(sha256: String, maximumBytes: Int = 64 * 1_024 * 1_024) {
-        guard fetching[sha256] == nil else { return }
+        guard !Task.isCancelled, fetching[sha256] == nil else { return }
         let file = place(sha256)
         guard FileManager.default.fileExists(atPath: file.path) else { return }
-        if let digest = try? BoundedFileIO.inspect(at: file, maximumBytes: maximumBytes),
-           digest.sha256 == sha256 {
+        do {
+            let digest = try BoundedFileIO.inspect(at: file, maximumBytes: maximumBytes)
+            if digest.sha256 == sha256 {
+                return
+            }
+        } catch is CancellationError {
+            // Never treat a cancelled task's read abort as on-disk corruption.
             return
+        } catch BoundedFileIOError.valueExceedsLimit {
+            // Never evict a potentially valid shared asset above the inspection ceiling.
+            return
+        } catch {
+            // Unreadable or truncated: evict below.
         }
+        guard !Task.isCancelled else { return }
         try? FileManager.default.removeItem(at: file)
         let videoDir = directory.appendingPathComponent("video", isDirectory: true)
         if let names = try? FileManager.default.contentsOfDirectory(atPath: videoDir.path) {
@@ -362,6 +571,143 @@ package actor PrimerFiles {
     /// Where the file with this SHA-256 is written.
     package func place(_ sha256: String) -> URL {
         directory.appendingPathComponent("sha256", isDirectory: true).appendingPathComponent(sha256)
+    }
+
+    /// Lists valid lowercase 64-hex SHA-256 filenames currently cached under
+    /// `<directory>/sha256/` without opening or reading file contents, sorted
+    /// ascending and capped at `limit`.
+    package nonisolated func cachedSha256Hashes(
+        limit: Int = SyncBootstrapRequest.maxHaveBlobs
+    ) -> [String] {
+        guard limit > 0 else { return [] }
+        let storedDir = directory.appendingPathComponent("sha256", isDirectory: true)
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: storedDir.path) else {
+            return []
+        }
+        var hashes: [String] = []
+        hashes.reserveCapacity(min(names.count, limit))
+        for name in names where PrimerPublicationValidation.isValidSHA256(name) {
+            hashes.append(name)
+        }
+        hashes.sort()
+        if hashes.count > limit {
+            hashes.removeSubrange(limit..<hashes.count)
+        }
+        return hashes
+    }
+
+    /// Returns `true` when `<directory>/sha256/<sha256>` exists and passes both
+    /// byte-length and SHA-256 verification.
+    package func hasValidStoredFile(sha256: String, expectedSize: Int) -> Bool {
+        guard PrimerPublicationValidation.isValidSHA256(sha256), expectedSize >= 0 else {
+            return false
+        }
+        let destination = place(sha256)
+        guard FileManager.default.fileExists(atPath: destination.path),
+              let digest = try? BoundedFileIO.inspect(at: destination, maximumBytes: expectedSize) else {
+            return false
+        }
+        return digest.byteCount == expectedSize && digest.sha256 == sha256
+    }
+
+    /// Returns `true` when `<directory>/sha256/<sha256>` exists and passes both
+    /// byte-length and SHA-256 verification, advancing `protectedInlineBlobs` so
+    /// a stale queued catalog prune cannot remove the cached hit.
+    package func protectVerifiedStoredFile(sha256: String, expectedSize: Int) -> Bool {
+        guard hasValidStoredFile(sha256: sha256, expectedSize: expectedSize) else {
+            return false
+        }
+        let nextEpoch = inlineEpochCounter.next()
+        protectedInlineBlobs[sha256] = nextEpoch
+        return true
+    }
+
+    /// Lightweight synchronous existence check under `<directory>/sha256/`
+    /// without opening or reading file bytes.
+    package nonisolated func hasStoredFileSync(sha256: String) -> Bool {
+        guard PrimerPublicationValidation.isValidSHA256(sha256) else { return false }
+        let file = directory.appendingPathComponent("sha256", isDirectory: true)
+            .appendingPathComponent(sha256)
+        return FileManager.default.fileExists(atPath: file.path)
+    }
+
+    /// Atomically persists an inline-delivered blob whose bytes match `expectedSize`
+    /// and `sha256` directly into `<directory>/sha256/<sha256>`, protecting it
+    /// from any stale queued prune and immediately satisfying any in-flight
+    /// `ensure(...)` fetch for the same hash.
+    @discardableResult
+    package func ingestVerifiedBlob(
+        sha256: String,
+        bytes: Data,
+        expectedSize: Int
+    ) throws -> URL {
+        guard !closed else { throw CancellationError() }
+        guard PrimerPublicationValidation.isValidSHA256(sha256), expectedSize >= 0 else {
+            throw BoundedFileVerificationError.sha256Mismatch(expected: sha256, actual: "")
+        }
+        guard bytes.count == expectedSize else {
+            throw BoundedFileVerificationError.sizeMismatch(expected: expectedSize, actual: bytes.count)
+        }
+        let actualSha256 = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        guard actualSha256 == sha256 else {
+            throw BoundedFileVerificationError.sha256Mismatch(expected: sha256, actual: actualSha256)
+        }
+        let destination = place(sha256)
+        let alreadyValid = FileManager.default.fileExists(atPath: destination.path)
+            && (try? BoundedFileIO.inspect(at: destination, maximumBytes: expectedSize))
+                .map { $0.byteCount == expectedSize && $0.sha256 == sha256 } == true
+        if !alreadyValid {
+            let shaDir = destination.deletingLastPathComponent()
+            let incomingDir = directory.appendingPathComponent("incoming", isDirectory: true)
+            try FileManager.default.createDirectory(at: shaDir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: incomingDir, withIntermediateDirectories: true)
+            let temporaryURL = incomingDir.appendingPathComponent(".\(sha256).\(UUID().uuidString).tmp")
+            defer { try? FileManager.default.removeItem(at: temporaryURL) }
+            try bytes.write(to: temporaryURL, options: [])
+            _ = try BoundedFileIO.promotePreverified(
+                from: temporaryURL,
+                to: destination,
+                digest: BoundedFileDigest(byteCount: bytes.count, sha256: actualSha256),
+                expectedSize: expectedSize,
+                expectedSHA256: sha256
+            )
+        }
+        let nextEpoch = inlineEpochCounter.next()
+        protectedInlineBlobs[sha256] = nextEpoch
+        if let running = fetching.removeValue(forKey: sha256) {
+            drainingTasks[running.id] = running.work
+            running.work.cancel()
+            for waiter in running.waiters.values {
+                if waiter.expectedSize == expectedSize {
+                    waiter.continuation.resume(returning: destination)
+                } else {
+                    waiter.continuation.resume(
+                        throwing: BoundedFileVerificationError.sizeMismatch(
+                            expected: waiter.expectedSize,
+                            actual: expectedSize
+                        )
+                    )
+                }
+            }
+        }
+        return destination
+    }
+
+    /// Synchronously reads and verifies `<directory>/sha256/<sha256>` against
+    /// `expectedSize` and `sha256`, returning `nil` on cache miss or mismatch.
+    package nonisolated func storedVerifiedSync(sha256: String, expectedSize: Int) -> Data? {
+        guard PrimerPublicationValidation.isValidSHA256(sha256), expectedSize >= 0 else {
+            return nil
+        }
+        let file = directory.appendingPathComponent("sha256", isDirectory: true)
+            .appendingPathComponent(sha256)
+        guard FileManager.default.fileExists(atPath: file.path),
+              let result = try? BoundedFileIO.read(at: file, maximumBytes: expectedSize),
+              result.digest.byteCount == expectedSize,
+              result.digest.sha256 == sha256 else {
+            return nil
+        }
+        return result.data
     }
 
     /// The stored file with this SHA-256, read now, or none when it is not

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SQLite3
 
@@ -111,8 +112,12 @@ package actor SyncStore {
     private let decoder: JSONDecoder
     package let maxItemBytes: Int
     private let nowProvider: @Sendable () -> Date
+    private static let syncHydrationVerifyLimit = 32
+    private static let syncHydrationVerifyMaxTotalBytes = 256 * 1_024
+
     private let publicationTrustRoots: [PrimerPinnedPublicKey]
     private let defaultPublicationEnvironment: String
+    private let trustRootFingerprint: String
     /// Initial durable snapshots captured synchronously during `init` (with
     /// cached publications withheld until verified off the setup path).
     package nonisolated let initialInstallSnapshot: SyncInstallState
@@ -126,6 +131,7 @@ package actor SyncStore {
     private var storeCommitVersion: UInt64 = 0
     private var pendingHydrationReverify: SyncStateSnapshot?
     private var nextAnswersSyncSequence: UInt64 = 0
+    private var nextRecordsSyncSequence: UInt64 = 0
     /// Session-scoped sticky fallback flag switched atomically inside `promoteAllEdgeEventsToSync`
     /// so concurrent `enqueueTrackedEvent` calls can never slip an Edge-only row in after promotion.
     private var singleLaneFallbackActive: Bool = false
@@ -145,6 +151,7 @@ package actor SyncStore {
         self.nowProvider = nowProvider
         self.publicationTrustRoots = publicationTrustRoots
         self.defaultPublicationEnvironment = defaultPublicationEnvironment
+        self.trustRootFingerprint = Self.computeTrustRootFingerprint(publicationTrustRoots)
 
         let resolvedPath: String
         if let databaseURL {
@@ -188,7 +195,11 @@ package actor SyncStore {
                 db: rawHandle,
                 initialDistinctId: initialDistinctId,
                 installId: installId,
-                decoder: self.decoder
+                encoder: self.encoder,
+                decoder: self.decoder,
+                defaultPublicationEnvironment: defaultPublicationEnvironment,
+                publicationTrustRoots: publicationTrustRoots,
+                trustRootFingerprint: self.trustRootFingerprint
             )
         } catch {
             sqlite3_close(rawHandle)
@@ -198,7 +209,8 @@ package actor SyncStore {
         self.handle = SyncSQLiteHandle(rawHandle)
         self.initialInstallSnapshot = hydrated.0
         self.initialSynchronousState = hydrated.1
-        self.hasWarmHydratedCache = hydrated.2 != nil || hydrated.1.facts != nil || (hydrated.1.revision ?? 0) > 0
+        let hasCachedPublished = hydrated.1.published != nil || hydrated.2?.published != nil
+        self.hasWarmHydratedCache = hasCachedPublished || hydrated.1.facts != nil || (hydrated.1.revision ?? 0) > 0
         self.cachedInstall = hydrated.0
         self.cachedState = hydrated.1
         self.pendingHydrationReverify = hydrated.2
@@ -230,6 +242,11 @@ package actor SyncStore {
     package func pendingSyncItemCount() throws -> Int {
         let db = try requireDB()
         return try queryInt(db, sql: "SELECT COUNT(*) FROM outbox_log WHERE needs_sync = 1;")
+    }
+
+    package func hasPendingSyncItems() throws -> Bool {
+        let db = try requireDB()
+        return try queryExists(db, sql: "SELECT 1 FROM outbox_log WHERE needs_sync = 1 LIMIT 1;")
     }
 
     package func pendingEdgeEventCount() throws -> Int {
@@ -955,7 +972,7 @@ package actor SyncStore {
                 trustRoots: publicationTrustRoots
             )
         }
-        let (nextInstall, nextState, nextAnswersSeq, ackedEvents): (SyncInstallState, SyncStateSnapshot, UInt64, Int) = try inTransaction(db) {
+        let (nextInstall, nextState, nextAnswersSeq, nextRecordsSeq, ackedEvents): (SyncInstallState, SyncStateSnapshot, UInt64, UInt64, Int) = try inTransaction(db) {
             try assertActive(expectedInstallId: installId, expectedDistinctIds: nil)
 
             // 1. Count and acknowledge sync items <= response.taken and delete rows needing neither lane.
@@ -1008,10 +1025,15 @@ package actor SyncStore {
                 next.lastServerNowLocalAt = nowProvider()
             }
 
+            var updatedRecordsSeq = nextRecordsSyncSequence
             if let records = response.records {
                 next.records = records
+                updatedRecordsSeq &+= 1
+                next.recordsSyncSequence = .init(updatedRecordsSeq)
             } else if identityChanged {
                 next.records = []
+                updatedRecordsSeq &+= 1
+                next.recordsSyncSequence = .init(updatedRecordsSeq)
             }
 
             var updatedAnswersSeq = nextAnswersSyncSequence
@@ -1144,6 +1166,7 @@ package actor SyncStore {
                     next.answersPublishedTag = nil
                 }
                 next.published = mergedPublished
+                next.verifiedTrustRootFingerprint = trustRootFingerprint
                 next.preserveCachedDisksUntilSync = false
             } else if let sentTag = sentPublishedTag,
                       let existing = cachedState.published,
@@ -1162,6 +1185,7 @@ package actor SyncStore {
                     isFromOrigin: true,
                     verifiedCatalog: existing.verifiedCatalog
                 )
+                next.verifiedTrustRootFingerprint = trustRootFingerprint
                 next.preserveCachedDisksUntilSync = false
             }
 
@@ -1215,11 +1239,12 @@ package actor SyncStore {
                 isTombstoned: false,
                 personGeneration: cachedInstall.personGeneration
             )
-            return (installAfter, next, updatedAnswersSeq, ackedEventCount)
+            return (installAfter, next, updatedAnswersSeq, updatedRecordsSeq, ackedEventCount)
         }
         cachedInstall = nextInstall
         let committedState = commitCachedState(nextState)
         nextAnswersSyncSequence = nextAnswersSeq
+        nextRecordsSyncSequence = nextRecordsSeq
         return (committedState, ackedEvents)
     }
 
@@ -1231,7 +1256,7 @@ package actor SyncStore {
     package func acknowledgeGap(through taken: Int64, installId: UUID) throws -> Bool {
         ensureHydratedPublishedVerified()
         let db = try requireDB()
-        let (isContiguous, nextInstall, nextState): (Bool, SyncInstallState, SyncStateSnapshot?) = try inTransaction(db) {
+        let (isContiguous, nextInstall, nextState, updatedRecordsSeq): (Bool, SyncInstallState, SyncStateSnapshot?, UInt64) = try inTransaction(db) {
             try assertActive(expectedInstallId: installId, expectedDistinctIds: nil)
 
             // Inspect the last acknowledged identity mutation (if any) before deleting rows <= taken.
@@ -1275,6 +1300,7 @@ package actor SyncStore {
             let updatedNextN = max(cachedInstall.nextSequenceNumber, updatedLastTaken + 1)
 
             var updatedState: SyncStateSnapshot?
+            var updatedRecordsSeq = nextRecordsSyncSequence
             if let retiredIdentityTarget, retiredIdentityTarget != cachedState.distinctId {
                 var next = cachedState
                 next.distinctId = retiredIdentityTarget
@@ -1286,6 +1312,8 @@ package actor SyncStore {
                 next.answersPublishedTag = nil
                 next.answersWereOpen = false
                 next.answersSyncSequence = 0
+                updatedRecordsSeq &+= 1
+                next.recordsSyncSequence = .init(updatedRecordsSeq)
                 next.facts = nil
                 updatedState = next
                 let stateData = try encodeJSON(next)
@@ -1339,14 +1367,15 @@ package actor SyncStore {
                 throw sqliteError(db)
             }
             if sqlite3_column_type(minStmt, 0) == SQLITE_NULL {
-                return (true, installAfter, updatedState)
+                return (true, installAfter, updatedState, updatedRecordsSeq)
             }
             let minWireN = sqlite3_column_int64(minStmt, 0)
-            return (minWireN == updatedLastTaken + 1, installAfter, updatedState)
+            return (minWireN == updatedLastTaken + 1, installAfter, updatedState, updatedRecordsSeq)
         }
         cachedInstall = nextInstall
         if let nextState {
             _ = commitCachedState(nextState)
+            nextRecordsSyncSequence = updatedRecordsSeq
         }
         return isContiguous
     }
@@ -1757,6 +1786,7 @@ package actor SyncStore {
             var next = cachedState
             next.installId = installId
             next.published = finalPublished
+            next.verifiedTrustRootFingerprint = trustRootFingerprint
             next.publishedETag = finalPublished.hasDroppedEntries ? nil : (etag ?? finalPublished.tag)
             if finalPublished.hasDroppedEntries, next.answersPublishedTag == finalPublished.tag {
                 next.answersPublishedTag = nil
@@ -1817,6 +1847,7 @@ package actor SyncStore {
             var next = cachedState
             next.installId = installId
             next.published = finalPublished
+            next.verifiedTrustRootFingerprint = trustRootFingerprint
             next.publishedETag = finalPublished.hasDroppedEntries ? nil : (etag ?? finalPublished.tag)
             if finalPublished.hasDroppedEntries, next.answersPublishedTag == finalPublished.tag {
                 next.answersPublishedTag = nil
@@ -1835,11 +1866,12 @@ package actor SyncStore {
     package func setHome(_ home: URL, installId: UUID) throws -> (snapshot: SyncStateSnapshot, didChange: Bool) {
         ensureHydratedPublishedVerified()
         let db = try requireDB()
-        let result: (SyncStateSnapshot, Bool) = try inTransaction(db) {
+        let result: (SyncStateSnapshot, Bool, UInt64) = try inTransaction(db) {
             try assertActive(expectedInstallId: installId, expectedDistinctIds: nil)
             var next = cachedState
             next.installId = installId
             let changed = next.home != home
+            var updatedRecordsSeq = nextRecordsSyncSequence
             if changed {
                 next.home = home
                 next.pendingRegionFactsReset = true
@@ -1851,15 +1883,18 @@ package actor SyncStore {
                 next.answersPublishedTag = nil
                 next.answersWereOpen = false
                 next.answersSyncSequence = 0
+                updatedRecordsSeq &+= 1
+                next.recordsSyncSequence = .init(updatedRecordsSeq)
                 try persistStateLocked(db: db, state: next)
             }
-            return (next, changed)
+            return (next, changed, updatedRecordsSeq)
         }
         if result.1 {
             let committed = commitCachedState(result.0)
+            nextRecordsSyncSequence = result.2
             return (committed, true)
         }
-        return result
+        return (result.0, result.1)
     }
 
     // MARK: - Atomic 410 Gone & Install Reset
@@ -1964,9 +1999,8 @@ package actor SyncStore {
         return (result.0, committed)
     }
 
-    /// Runs deferred Ed25519 verification of the cached publication catalog
-    /// off the synchronous SDK setup path before exposing cached entries or
-    /// reusing their validators (`tag`/`ETag`).
+    /// Runs deferred Ed25519 verification for oversized cached publication catalogs
+    /// that exceeded `syncHydrationVerifyLimit` during synchronous hydration.
     private func ensureHydratedPublishedVerified() {
         guard let rawState = pendingHydrationReverify else { return }
         pendingHydrationReverify = nil
@@ -1977,17 +2011,40 @@ package actor SyncStore {
             trustRoots: publicationTrustRoots
         )
         var sanitized = rawState
-        sanitized.published = verified
-        if verified.hasDroppedEntries {
+        let trustRootRotated = rawState.verifiedTrustRootFingerprint != nil
+            && rawState.verifiedTrustRootFingerprint != trustRootFingerprint
+        let finalPublished: SyncPublished
+        if trustRootRotated && !verified.hasDroppedEntries && verified.experiences.isEmpty {
+            finalPublished = SyncPublished(
+                tag: verified.tag,
+                experiences: verified.experiences,
+                countedEvents: verified.countedEvents,
+                assetBaseUrl: verified.assetBaseUrl,
+                hasDroppedEntries: true,
+                isProvisional: verified.isProvisional,
+                isFromOrigin: verified.isFromOrigin,
+                verifiedCatalog: verified.verifiedCatalog
+            )
+        } else {
+            finalPublished = verified
+        }
+        sanitized.published = finalPublished
+        sanitized.verifiedTrustRootFingerprint = trustRootFingerprint
+        if finalPublished.hasDroppedEntries || trustRootRotated {
             sanitized.publishedETag = nil
-            if sanitized.answersPublishedTag == cachedPublished.tag {
+            if sanitized.answersPublishedTag == cachedPublished.tag || trustRootRotated {
                 sanitized.answersPublishedTag = nil
+            }
+            if finalPublished.hasDroppedEntries {
+                sanitized.preserveCachedDisksUntilSync = true
             }
         }
         if cachedPublished.droppedDuringDecode
-            || !verified.isByteEqual(to: cachedPublished)
+            || !finalPublished.isByteEqual(to: cachedPublished)
             || sanitized.publishedETag != rawState.publishedETag
             || sanitized.answersPublishedTag != rawState.answersPublishedTag
+            || sanitized.preserveCachedDisksUntilSync != rawState.preserveCachedDisksUntilSync
+            || sanitized.verifiedTrustRootFingerprint != rawState.verifiedTrustRootFingerprint
         {
             if let db = try? requireDB() {
                 try? inTransaction(db) {
@@ -2414,11 +2471,69 @@ package actor SyncStore {
         )
     }
 
+    private static func computeTrustRootFingerprint(
+        _ trustRoots: [PrimerPinnedPublicKey]
+    ) -> String {
+        var hasher = SHA256()
+        hasher.update(data: Data("nuxie.trust-roots.v1\0".utf8))
+        for root in trustRoots {
+            if let keyId = root.keyId {
+                hasher.update(data: Data([1]))
+                hasher.update(data: Data(keyId.utf8))
+            } else {
+                hasher.update(data: Data([0]))
+            }
+            hasher.update(data: Data([0]))
+            hasher.update(data: root.publicKeyBytes)
+            hasher.update(data: Data([0]))
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func persistStateStatic(
+        db: OpaquePointer,
+        state: SyncStateSnapshot,
+        encoder: JSONEncoder
+    ) throws {
+        let data = try encoder.encode(state)
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(
+            db,
+            "UPDATE install_meta SET state_json = ? WHERE id = 1;",
+            -1,
+            &stmt,
+            nil
+        ) == SQLITE_OK else {
+            throw SyncStoreError.sqliteError(code: sqlite3_errcode(db), message: String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(stmt) }
+        if data.isEmpty {
+            _ = sqlite3_bind_blob(stmt, 1, "", 0, syncSQLiteTransient)
+        } else {
+            _ = data.withUnsafeBytes { rawBuffer in
+                sqlite3_bind_blob(
+                    stmt,
+                    1,
+                    rawBuffer.baseAddress,
+                    Int32(rawBuffer.count),
+                    syncSQLiteTransient
+                )
+            }
+        }
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw SyncStoreError.sqliteError(code: sqlite3_errcode(db), message: String(cString: sqlite3_errmsg(db)))
+        }
+    }
+
     private static func configureAndHydrate(
         db: OpaquePointer,
         initialDistinctId: String?,
         installId: UUID?,
-        decoder: JSONDecoder
+        encoder: JSONEncoder,
+        decoder: JSONDecoder,
+        defaultPublicationEnvironment: String,
+        publicationTrustRoots: [PrimerPinnedPublicKey],
+        trustRootFingerprint: String
     ) throws -> (SyncInstallState, SyncStateSnapshot, SyncStateSnapshot?) {
         _ = sqlite3_exec(db, "PRAGMA journal_mode=WAL;", nil, nil, nil)
         _ = sqlite3_exec(db, "PRAGMA synchronous=NORMAL;", nil, nil, nil)
@@ -2516,19 +2631,102 @@ package actor SyncStore {
             }
 
             let hydrated = try hydrateRowStatic(db: db, decoder: decoder)
-            try executeStatic(db, sql: "COMMIT;")
             let rawState = hydrated.1
-            guard rawState.published != nil else {
+            guard let cachedPublished = rawState.published else {
+                try executeStatic(db, sql: "COMMIT;")
                 return (hydrated.0, rawState, nil)
             }
-            // Always defer Ed25519 verification of cached publications off the
-            // synchronous SDK setup path while withholding them from frame-0
-            // state until verified by the actor (catches both trust-root
-            // rotation and on-disk tampering before reusing tag/ETag).
-            var withheld = rawState
-            withheld.published = nil
-            withheld.publishedETag = nil
-            return (hydrated.0, withheld, rawState)
+
+            let trustRootRotated = rawState.verifiedTrustRootFingerprint != nil
+                && rawState.verifiedTrustRootFingerprint != trustRootFingerprint
+
+            var eagerPrefix: [SyncPublishedExperience] = []
+            eagerPrefix.reserveCapacity(min(cachedPublished.experiences.count, syncHydrationVerifyLimit))
+            var cumulativeManifestBytes = 0
+            for entry in cachedPublished.experiences {
+                guard eagerPrefix.count < syncHydrationVerifyLimit else { break }
+                let entryBytes = entry.manifestBytesBase64.utf8.count
+                guard cumulativeManifestBytes + entryBytes <= syncHydrationVerifyMaxTotalBytes else { break }
+                cumulativeManifestBytes += entryBytes
+                eagerPrefix.append(entry)
+            }
+
+            if eagerPrefix.count == cachedPublished.experiences.count {
+                // Fast-verify cached publications synchronously against the compiled-in
+                // pinned Ed25519 trust roots so Frame 0 receives the verified catalog +
+                // starts without stalling behind async re-verify, while failing closed
+                // on trust-root rotation or any signature mismatch.
+                let verified = Self.filterVerifiedPublished(
+                    cachedPublished,
+                    defaultEnvironment: defaultPublicationEnvironment,
+                    trustRoots: publicationTrustRoots
+                )
+                let finalPublished: SyncPublished
+                if trustRootRotated && !verified.hasDroppedEntries && verified.experiences.isEmpty {
+                    finalPublished = SyncPublished(
+                        tag: verified.tag,
+                        experiences: verified.experiences,
+                        countedEvents: verified.countedEvents,
+                        assetBaseUrl: verified.assetBaseUrl,
+                        hasDroppedEntries: true,
+                        isProvisional: verified.isProvisional,
+                        isFromOrigin: verified.isFromOrigin,
+                        verifiedCatalog: verified.verifiedCatalog
+                    )
+                } else {
+                    finalPublished = verified
+                }
+
+                var sanitized = rawState
+                sanitized.published = finalPublished
+                sanitized.verifiedTrustRootFingerprint = trustRootFingerprint
+                if finalPublished.hasDroppedEntries || trustRootRotated {
+                    sanitized.publishedETag = nil
+                    if sanitized.answersPublishedTag == cachedPublished.tag || trustRootRotated {
+                        sanitized.answersPublishedTag = nil
+                    }
+                    if finalPublished.hasDroppedEntries {
+                        sanitized.preserveCachedDisksUntilSync = true
+                    }
+                }
+                if cachedPublished.droppedDuringDecode
+                    || !finalPublished.isByteEqual(to: cachedPublished)
+                    || sanitized.publishedETag != rawState.publishedETag
+                    || sanitized.answersPublishedTag != rawState.answersPublishedTag
+                    || sanitized.preserveCachedDisksUntilSync != rawState.preserveCachedDisksUntilSync
+                    || sanitized.verifiedTrustRootFingerprint != rawState.verifiedTrustRootFingerprint
+                {
+                    try persistStateStatic(db: db, state: sanitized, encoder: encoder)
+                }
+                try executeStatic(db, sql: "COMMIT;")
+                return (hydrated.0, sanitized, nil)
+            }
+
+            // Oversized catalog (> syncHydrationVerifyLimit or > syncHydrationVerifyMaxTotalBytes):
+            // fast-verify only the bounded leading slice synchronously in provisional/partial mode
+            // (never pruning tail experiences or reusing validators) and verify the full catalog
+            // lazily on the actor's first call.
+            let prefixRaw = SyncPublished(
+                tag: cachedPublished.tag,
+                experiences: eagerPrefix,
+                countedEvents: cachedPublished.countedEvents,
+                assetBaseUrl: cachedPublished.assetBaseUrl,
+                hasDroppedEntries: true,
+                droppedDuringDecode: cachedPublished.droppedDuringDecode,
+                isProvisional: true,
+                isFromOrigin: cachedPublished.isFromOrigin
+            )
+            let prefixVerified = Self.filterVerifiedPublished(
+                prefixRaw,
+                defaultEnvironment: defaultPublicationEnvironment,
+                trustRoots: publicationTrustRoots
+            )
+            var initialPartial = rawState
+            initialPartial.published = prefixVerified
+            initialPartial.publishedETag = nil
+            initialPartial.preserveCachedDisksUntilSync = true
+            try executeStatic(db, sql: "COMMIT;")
+            return (hydrated.0, initialPartial, rawState)
         } catch {
             _ = sqlite3_exec(db, "ROLLBACK;", nil, nil, nil)
             throw error

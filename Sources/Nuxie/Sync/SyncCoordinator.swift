@@ -67,6 +67,9 @@ package struct SyncCoordinatorConfiguration: Equatable, Sendable {
 package actor SyncCoordinator {
     package typealias HaveProvider = @Sendable () async -> [HeldCopy]
     package typealias ScopedHaveProvider = @Sendable () async -> HeldCopies
+    package typealias BootstrapProvider = @Sendable () async -> SyncBootstrapRequest?
+    package typealias InlineBlobHandler = @Sendable ([String: SyncInlineBlob], SyncStateSnapshot) async -> Void
+    package typealias InlineProtectionEpochProvider = @Sendable () -> UInt64
 
     private let api: any NuxieSyncApiProtocol
     private let store: SyncStore
@@ -89,9 +92,20 @@ package actor SyncCoordinator {
     private var locallyTombstoned: Bool = false
     private var pendingTombstoneInstallId: UUID?
 
-    // Held-copy provider owned by the Nux host
+    // Held-copy, bootstrap, and inline blob handlers owned by the host / core
     private var defaultScopedHaveProvider: ScopedHaveProvider?
     private var defaultHaveProviderOwner: UUID?
+    private var bootstrapProvider: BootstrapProvider?
+    private var inlineBlobHandler: InlineBlobHandler?
+    private var inlineProtectionEpochProvider: InlineProtectionEpochProvider?
+    private var needsBootstrapInventory: Bool = true
+    private var inlineBlobIngestionInFlight: Bool = false
+    private var inlineBlobIngestionWaiters: [CheckedContinuation<Void, Never>] = []
+    private var originOutageFallbackTask: Task<Void, Never>?
+    private var originOutageFallbackTaskId: UUID?
+    private var answersPendingReconciliation: Bool = false
+    private var lastAnswersForegroundGeneration: UInt64?
+    private var isShutDown: Bool = false
 
     // Serial FIFO lane state
     private var laneBusy: Bool = false
@@ -124,13 +138,22 @@ package actor SyncCoordinator {
         store: SyncStore,
         configuration: SyncCoordinatorConfiguration = SyncCoordinatorConfiguration(),
         haveProvider: HaveProvider? = nil,
+        scopedHaveProvider: ScopedHaveProvider? = nil,
+        bootstrapProvider: BootstrapProvider? = nil,
+        inlineBlobHandler: InlineBlobHandler? = nil,
+        inlineProtectionEpochProvider: InlineProtectionEpochProvider? = nil,
         startupMetrics: PrimerStartupMetrics? = nil
     ) {
         self.api = api
         self.store = store
         self.config = configuration
+        self.bootstrapProvider = bootstrapProvider
+        self.inlineBlobHandler = inlineBlobHandler
+        self.inlineProtectionEpochProvider = inlineProtectionEpochProvider
         self.startupMetrics = startupMetrics
-        if let haveProvider {
+        if let scopedHaveProvider {
+            self.defaultScopedHaveProvider = scopedHaveProvider
+        } else if let haveProvider {
             self.defaultScopedHaveProvider = { @Sendable in
                 HeldCopies.unscoped(await haveProvider())
             }
@@ -140,6 +163,7 @@ package actor SyncCoordinator {
     deinit {
         waitTask?.cancel()
         heartbeatTask?.cancel()
+        originOutageFallbackTask?.cancel()
         activeLaneCancel?()
         for continuation in subscribers.values {
             continuation.finish()
@@ -149,11 +173,16 @@ package actor SyncCoordinator {
     // MARK: - State & Observation
 
     package func currentState() async -> SyncStateSnapshot {
+        while inlineBlobIngestionInFlight {
+            await withCheckedContinuation { continuation in
+                inlineBlobIngestionWaiters.append(continuation)
+            }
+        }
         // Return the last published stamped snapshot directly whenever available and
         // matching tombstone state so an in-progress store write ahead of `publish(_:)`
         // can never be stamped with the previous publication's sequence.
         if let published = lastPublishedSnapshot, published.isTombstoned == locallyTombstoned {
-            return published
+            return stampRuntimeFlags(published)
         }
         while true {
             let seqBefore = lastPublishedStateSequence
@@ -175,10 +204,10 @@ package actor SyncCoordinator {
                     lastPublishedStoreVersion = snap.storeCommitVersion.value
                 }
                 snap.stateSequence = seqBefore
-                return snap
+                return stampRuntimeFlags(snap)
             }
             if let published = lastPublishedSnapshot, published.isTombstoned == locallyTombstoned {
-                return published
+                return stampRuntimeFlags(published)
             }
         }
     }
@@ -221,6 +250,23 @@ package actor SyncCoordinator {
         defaultHaveProviderOwner = provider == nil ? nil : owner
     }
 
+    package func setBootstrapProvider(_ provider: BootstrapProvider?) {
+        bootstrapProvider = provider
+    }
+
+    package func setInlineBlobHandler(_ handler: InlineBlobHandler?) {
+        inlineBlobHandler = handler
+    }
+
+    private func finishInlineBlobIngestionFence() {
+        inlineBlobIngestionInFlight = false
+        let waiters = inlineBlobIngestionWaiters
+        inlineBlobIngestionWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume()
+        }
+    }
+
     package func stateUpdates(replayCurrent: Bool = true) async -> AsyncStream<SyncStateSnapshot> {
         let id = UUID()
         let initial = replayCurrent ? await currentState() : nil
@@ -239,11 +285,20 @@ package actor SyncCoordinator {
         subscribers.removeValue(forKey: id)
     }
 
+    private func stampRuntimeFlags(_ snapshot: SyncStateSnapshot) -> SyncStateSnapshot {
+        var copy = snapshot
+        let reusableForeground = lastAnswersForegroundGeneration != nil
+            && lastAnswersForegroundGeneration == foregroundGeneration
+        copy.hasPendingReconciledSync = .init(answersPendingReconciliation)
+        copy.answersReusableInCurrentForeground = .init(reusableForeground && !answersPendingReconciliation)
+        return copy
+    }
+
     @discardableResult
     private func publish(_ snapshot: SyncStateSnapshot) -> SyncStateSnapshot {
         let storeVersion = snapshot.storeCommitVersion.value
         if storeVersion > 0, storeVersion < lastPublishedStoreVersion {
-            return lastPublishedSnapshot ?? snapshot
+            return stampRuntimeFlags(lastPublishedSnapshot ?? snapshot)
         }
         if storeVersion > lastPublishedStoreVersion {
             lastPublishedStoreVersion = storeVersion
@@ -251,6 +306,8 @@ package actor SyncCoordinator {
         lastPublishedStateSequence &+= 1
         var stamped = snapshot
         stamped.stateSequence = lastPublishedStateSequence
+        stamped.inlineProtectionEpoch = .init(inlineProtectionEpochProvider?() ?? 0)
+        stamped = stampRuntimeFlags(stamped)
         lastPublishedSnapshot = stamped
         for continuation in subscribers.values {
             continuation.yield(stamped)
@@ -285,6 +342,9 @@ package actor SyncCoordinator {
             )
         }
         outboxVersion &+= 1
+        if (try? await store.hasPendingSyncItems()) == true {
+            answersPendingReconciliation = true
+        }
         return seq
     }
 
@@ -309,6 +369,9 @@ package actor SyncCoordinator {
         }
         if inserted {
             outboxVersion &+= 1
+            if (try? await store.hasPendingSyncItems()) == true {
+                answersPendingReconciliation = true
+            }
         }
         return inserted
     }
@@ -328,6 +391,7 @@ package actor SyncCoordinator {
             )
         }
         outboxVersion &+= 1
+        answersPendingReconciliation = true
         return seq
     }
 
@@ -341,6 +405,7 @@ package actor SyncCoordinator {
             )
         }
         outboxVersion &+= 1
+        answersPendingReconciliation = true
         return seq
     }
 
@@ -354,6 +419,7 @@ package actor SyncCoordinator {
             )
         }
         outboxVersion &+= 1
+        answersPendingReconciliation = true
         return seq
     }
 
@@ -388,6 +454,7 @@ package actor SyncCoordinator {
         }
         if result.didInsert {
             outboxVersion &+= 1
+            answersPendingReconciliation = true
         }
         return result
     }
@@ -527,6 +594,7 @@ package actor SyncCoordinator {
         var skippedEdgeDrainForOutage = false
         var omitHaveOnce = false
         var omitHaveNeedsOpenFollowUp = false
+        var omitBootstrapOnce = false
         var totalAcknowledgedEvents = 0
 
         while true {
@@ -545,7 +613,10 @@ package actor SyncCoordinator {
             }
 
             // Reconcile any unclassified edge events if `published` is already cached.
-            _ = try await store.reconcileEdgeEventsWithPublished()
+            let preReconciled = try await store.reconcileEdgeEventsWithPublished()
+            if preReconciled > 0 {
+                answersPendingReconciliation = true
+            }
 
             // 1. If unclassified edge events exist before the first `published` has arrived,
             //    run one empty sync first so newly classified counted events keep capture order.
@@ -638,6 +709,8 @@ package actor SyncCoordinator {
                     batchLimit: &batchLimit,
                     omitHaveOnce: &omitHaveOnce,
                     omitHaveNeedsOpenFollowUp: &omitHaveNeedsOpenFollowUp,
+                    omitBootstrapOnce: &omitBootstrapOnce,
+                    attemptedBootstrapPublished: &attemptedBootstrapPublished,
                     totalAcknowledgedEvents: &totalAcknowledgedEvents
                 )
                 switch outcome {
@@ -695,6 +768,8 @@ package actor SyncCoordinator {
                     batchLimit: &batchLimit,
                     omitHaveOnce: &omitHaveOnce,
                     omitHaveNeedsOpenFollowUp: &omitHaveNeedsOpenFollowUp,
+                    omitBootstrapOnce: &omitBootstrapOnce,
+                    attemptedBootstrapPublished: &attemptedBootstrapPublished,
                     totalAcknowledgedEvents: &totalAcknowledgedEvents
                 )
                 switch outcome {
@@ -731,8 +806,11 @@ package actor SyncCoordinator {
         batchLimit: inout Int,
         omitHaveOnce: inout Bool,
         omitHaveNeedsOpenFollowUp: inout Bool,
+        omitBootstrapOnce: inout Bool,
+        attemptedBootstrapPublished: inout Bool,
         totalAcknowledgedEvents: inout Int
     ) async throws -> WireRoundOutcome {
+        let roundForegroundGen = foregroundGeneration
         let dedupHave = Self.deduplicateHeldCopies(scopedHave.copies)
         let haveInScope = !omitHave && scopedHave.matches(
             installId: batch.install.installId,
@@ -745,13 +823,29 @@ package actor SyncCoordinator {
         var haveMap: [String: HeldCopy] = [:]
         for copy in wireHave { haveMap[copy.experience] = copy }
         let nuxActive = hasHaveProvider || !wireHave.isEmpty
+        let needsForegroundAnswerRefresh = effectiveOpen
+            && nuxActive
+            && lastAnswersForegroundGeneration != roundForegroundGen
         let needsAnswersRefresh = !wireOmittedHave && (
             batch.state.answersOmittedHave
                 || haveMap != batch.state.answersHave
                 || (nuxActive && batch.state.answersSyncSequence == 0)
                 || ((nuxActive || effectiveOpen) && batch.state.publishedTag != nil && batch.state.answersPublishedTag != batch.state.publishedTag)
                 || (effectiveOpen && !batch.state.answersWereOpen)
+                || needsForegroundAnswerRefresh
         )
+
+        let shouldAttachBootstrap = !isEmptyBootstrapOnly
+            && !omitBootstrapOnce
+            && (needsBootstrapInventory || forceFullSync || batch.state.publishedTag == nil)
+        let bootstrapPayload: SyncBootstrapRequest?
+        if shouldAttachBootstrap, let bootstrapProvider {
+            bootstrapPayload = await bootstrapProvider()
+            try Task.checkCancellation()
+            try checkGeneration(generation)
+        } else {
+            bootstrapPayload = nil
+        }
 
         let request = SyncRequest(
             key: api.apiKey,
@@ -762,7 +856,8 @@ package actor SyncCoordinator {
             have: wireHave,
             published: batch.state.publishedTag,
             facts: batch.containsIdentityChange ? nil : batch.state.requestFactsRevision,
-            revision: (forceFullSync || needsAnswersRefresh || batch.containsIdentityChange) ? nil : batch.state.revision
+            revision: (forceFullSync || needsAnswersRefresh || batch.containsIdentityChange) ? nil : batch.state.revision,
+            bootstrap: bootstrapPayload
         )
 
         do {
@@ -771,6 +866,19 @@ package actor SyncCoordinator {
             }
             try checkGeneration(generation)
             syncRetryNotBefore = nil
+
+            let blobsToIngest: ([String: SyncInlineBlob], InlineBlobHandler)?
+            if let blobs = response.blobs, !blobs.isEmpty, let handler = inlineBlobHandler {
+                blobsToIngest = (blobs, handler)
+                inlineBlobIngestionInFlight = true
+            } else {
+                blobsToIngest = nil
+            }
+            defer {
+                if blobsToIngest != nil {
+                    finishInlineBlobIngestionFence()
+                }
+            }
 
             let (updated, ackedEvents) = try await store.applySyncResponseAndAcknowledge(
                 response,
@@ -782,24 +890,49 @@ package actor SyncCoordinator {
             )
             totalAcknowledgedEvents += ackedEvents
             let reconciled = try await store.reconcileEdgeEventsWithPublished()
+            if let (blobs, handler) = blobsToIngest {
+                try checkGeneration(generation)
+                await handler(blobs, updated)
+                try checkGeneration(generation)
+            }
+            if !isEmptyBootstrapOnly && !omitBootstrapOnce && updated.publishedTag != nil {
+                needsBootstrapInventory = false
+            }
+
+            let remaining = isEmptyBootstrapOnly ? 0 : try await store.pendingSyncItemCount()
+            let madeProgress = batch.items.last.map { response.taken >= $0.n } ?? false
+            let shouldFollowUpOpen = !isEmptyBootstrapOnly && omitHaveNeedsOpenFollowUp && open && remaining == 0
+            let arrivedWhileIdle = batch.items.isEmpty && remaining > 0
+            let willContinuePending = !isEmptyBootstrapOnly
+                && remaining > 0
+                && (madeProgress || isBootstrapEmptySync || reconciled > 0 || arrivedWhileIdle)
+
+            if !isEmptyBootstrapOnly {
+                answersPendingReconciliation = remaining > 0 || shouldFollowUpOpen
+                let receivedFreshAnswers = updated.answersSyncSequence > batch.state.answersSyncSequence
+                if receivedFreshAnswers && !wireOmittedHave && roundForegroundGen == foregroundGeneration {
+                    lastAnswersForegroundGeneration = roundForegroundGen
+                } else if roundForegroundGen != foregroundGeneration {
+                    lastAnswersForegroundGeneration = nil
+                }
+            }
+
             let publishedSnapshot = publish(updated)
 
             if isEmptyBootstrapOnly {
                 return .done(publishedSnapshot)
             }
 
-            // Reset one-shot 413 `omitHave` flag now that this round succeeded.
-            let shouldFollowUpOpen = omitHaveNeedsOpenFollowUp && open
+            // Reset one-shot 413 `omitHave`/`omitBootstrap` flags now that this round succeeded.
             omitHaveOnce = false
             omitHaveNeedsOpenFollowUp = false
+            omitBootstrapOnce = false
 
-            let remaining = try await store.pendingSyncItemCount()
-            let madeProgress = batch.items.last.map { response.taken >= $0.n } ?? false
-            if remaining > 0 && (madeProgress || isBootstrapEmptySync || reconciled > 0) {
+            if willContinuePending {
                 gapRetries = 0
                 return .continueLoop
             }
-            if shouldFollowUpOpen && remaining == 0 {
+            if shouldFollowUpOpen {
                 gapRetries = 0
                 return .continueLoop
             }
@@ -824,6 +957,13 @@ package actor SyncCoordinator {
                     batchLimit = max(1, batch.items.count / 2)
                     return .continueLoop
                 }
+                if bootstrapPayload != nil && !omitBootstrapOnce {
+                    omitBootstrapOnce = true
+                    if isBootstrapEmptySync {
+                        attemptedBootstrapPublished = false
+                    }
+                    return .continueLoop
+                }
                 if !wireHave.isEmpty && (!effectiveOpen || !batch.containsNux) {
                     omitHaveOnce = true
                     omitHaveNeedsOpenFollowUp = effectiveOpen && !batch.items.isEmpty
@@ -846,10 +986,59 @@ package actor SyncCoordinator {
                 await handleGoneLocked(installId: batch.install.installId)
                 throw error
 
+            case .serviceUnavailable, .timeout, .transportError:
+                if !isEmptyBootstrapOnly {
+                    scheduleOriginOutagePublishedFallbackIfNeeded(
+                        batch: batch,
+                        generation: generation
+                    )
+                }
+                throw error
+
+            case .httpError(let statusCode, _, _) where (500...599).contains(statusCode):
+                if !isEmptyBootstrapOnly {
+                    scheduleOriginOutagePublishedFallbackIfNeeded(
+                        batch: batch,
+                        generation: generation
+                    )
+                }
+                throw error
+
             default:
                 throw error
             }
         }
+    }
+
+    /// Degraded fallback: when `/v1/sync` fails due to a `503` / origin `5xx`
+    /// outage and no usable publication catalog is cached yet, schedule Edge
+    /// `GET /v1/published` recovery OFF the serialized mutation lane (single-flight,
+    /// install/generation-fenced) so purchases, calls, flushes, and retries are
+    /// never blocked behind a slow Edge GET.
+    private func scheduleOriginOutagePublishedFallbackIfNeeded(
+        batch: PreparedSyncBatch,
+        generation: UInt64
+    ) {
+        guard !isShutDown, !locallyTombstoned, activeResetCount == 0 else { return }
+        guard batch.state.published?.hasUsableCatalog != true else { return }
+        guard originOutageFallbackTask == nil else { return }
+        let taskId = UUID()
+        originOutageFallbackTaskId = taskId
+        originOutageFallbackTask = Task { [weak self] in
+            guard let self else { return }
+            _ = try? await self.fetchPublished(onlyIfEmpty: true)
+            await self.clearOriginOutageFallbackTask(id: taskId)
+        }
+    }
+
+    private func clearOriginOutageFallbackTask(id: UUID) {
+        guard originOutageFallbackTaskId == id else { return }
+        originOutageFallbackTask = nil
+        originOutageFallbackTaskId = nil
+    }
+
+    private func markBootstrapInventoryNeeded() {
+        needsBootstrapInventory = true
     }
 
     // MARK: - Dual-Lane Edge Events (`POST /v1/events` + `404` Fallback)
@@ -1339,6 +1528,7 @@ package actor SyncCoordinator {
             let result = try await recordSyncRoundTrip(cacheable: true) {
                 try await api.fetchPublished(ifNoneMatch: ifNoneMatch)
             }
+            try Task.checkCancellation()
             try checkGeneration(generation)
             switch result {
             case .modified(let published, let etag):
@@ -1355,10 +1545,16 @@ package actor SyncCoordinator {
                 } catch SyncStoreError.tombstoned {
                     throw SyncCoordinatorError.tombstoned
                 }
+                try Task.checkCancellation()
                 try checkGeneration(generation)
                 if applied.didApply {
-                    publish(applied.snapshot)
+                    // `applyPublishedIfEmpty` already promotes counted events inside its
+                    // transaction; inspect pending sync items directly before publishing.
                     _ = try? await store.reconcileEdgeEventsWithPublished()
+                    if (try? await store.hasPendingSyncItems()) == true {
+                        answersPendingReconciliation = true
+                    }
+                    publish(applied.snapshot)
                 }
                 return applied.snapshot.published
             case .notModified:
@@ -1385,6 +1581,9 @@ package actor SyncCoordinator {
                     installId: install.installId
                 )
                 _ = try await coordinator.store.reconcileEdgeEventsWithPublished()
+                if (try? await coordinator.store.hasPendingSyncItems()) == true {
+                    coordinator.answersPendingReconciliation = true
+                }
                 coordinator.publish(updated)
                 return updated.published
             case .notModified:
@@ -1435,7 +1634,7 @@ package actor SyncCoordinator {
     // MARK: - Foreground Presence (`GET /v1/wait` + 30s `still_open` Heartbeat)
 
     package func startForeground() {
-        guard !isForeground, !locallyTombstoned, activeResetCount == 0 else { return }
+        guard !isShutDown, !isForeground, !locallyTombstoned, activeResetCount == 0 else { return }
         isForeground = true
         foregroundGeneration &+= 1
         let fgGen = foregroundGeneration
@@ -1473,6 +1672,19 @@ package actor SyncCoordinator {
         waitTask = nil
         heartbeatTask?.cancel()
         heartbeatTask = nil
+    }
+
+    /// Cancels foreground presence loops and drains any in-flight off-lane origin
+    /// outage recovery task so `SyncStore.close()` never races with background work.
+    package func shutdown() async {
+        isShutDown = true
+        stopForeground()
+        let fallback = originOutageFallbackTask
+        originOutageFallbackTask = nil
+        originOutageFallbackTaskId = nil
+        fallback?.cancel()
+        activeLaneCancel?()
+        await fallback?.value
     }
 
     private enum WaitDirective: Sendable {
@@ -1607,6 +1819,9 @@ package actor SyncCoordinator {
                     let result = try await api.wait(install: installId, revision: revision, baseURL: pollHome)
                     backoff = initialBackoff
                     if result.changed {
+                        if let coordinator = getCoordinator() {
+                            await coordinator.markBootstrapInventoryNeeded()
+                        }
                         needsOpenSync = true
                     }
                 } catch is CancellationError {
@@ -1688,6 +1903,11 @@ package actor SyncCoordinator {
         pendingTombstoneInstallId = installId
         installGeneration &+= 1
         syncRetryNotBefore = nil
+        answersPendingReconciliation = false
+        lastAnswersForegroundGeneration = nil
+        originOutageFallbackTask?.cancel()
+        originOutageFallbackTask = nil
+        originOutageFallbackTaskId = nil
         stopForeground()
         if let wiped = try? await store.markTombstoned(ifInstallId: installId) {
             pendingTombstoneInstallId = nil
@@ -1716,6 +1936,12 @@ package actor SyncCoordinator {
         installGeneration &+= 1
         let resetGeneration = installGeneration
         syncRetryNotBefore = nil
+        needsBootstrapInventory = true
+        answersPendingReconciliation = false
+        lastAnswersForegroundGeneration = nil
+        originOutageFallbackTask?.cancel()
+        originOutageFallbackTask = nil
+        originOutageFallbackTaskId = nil
         stopForeground()
         activeLaneCancel?()
 
