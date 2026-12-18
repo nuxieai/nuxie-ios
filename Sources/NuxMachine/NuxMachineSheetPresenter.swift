@@ -374,6 +374,22 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
     /// notice to say so.
     package var phoneReducesMotion: () -> Bool = { UIAccessibility.isReduceMotionEnabled }
 
+    /// Optional stand-in for Reduce Transparency (tests); `nil` follows the phone setting.
+    package var reducesTransparency: Bool? {
+        didSet {
+            guard oldValue != reducesTransparency else { return }
+            loop?.requestFrame()
+        }
+    }
+
+    /// Whether the session is told to reduce transparency now.
+    package var transparencyReduced: Bool {
+        reducesTransparency ?? phoneReducesTransparency()
+    }
+
+    /// The phone's Reduce Transparency setting as the presenter reads it.
+    package var phoneReducesTransparency: () -> Bool = { UIAccessibility.isReduceTransparencyEnabled }
+
     /// The environment the session was last told, for checks. None before
     /// the start.
     package private(set) var environment: NuxMachineEnvironment?
@@ -1371,6 +1387,10 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
                                queue: .main) {
                 [weak self] _ in MainActor.assumeIsolated { self?.environmentChanged() }
             },
+            center.addObserver(forName: UIAccessibility.reduceTransparencyStatusDidChangeNotification, object: nil,
+                               queue: .main) {
+                [weak self] _ in MainActor.assumeIsolated { self?.environmentChanged() }
+            },
         ])
     }
 
@@ -1402,7 +1422,12 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
     /// background) are two environments, and each is told.
     private func tellEnvironment(at now: Int64) async {
         guard let edge = loop?.edge else { return }
-        let current = Self.environment(dark: colorScheme == .dark, in: textTraits, reduceMotion: motionReduced)
+        let current = Self.environment(
+            dark: colorScheme == .dark,
+            in: textTraits,
+            reduceMotion: motionReduced,
+            reduceTransparency: transparencyReduced
+        )
         guard current != environment else { return }
         environment = current
         let scheme = current.dark ? "dark" : "light"
@@ -1410,6 +1435,7 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
             machine.environment \(scheme, privacy: .public) \(current.textSize, privacy: .public) \
             sizes \(current.styleSizes, privacy: .public) weights \(current.styleWeights, privacy: .public) \
             reduce motion \(current.reduceMotion, privacy: .public) \
+            reduce transparency \(current.reduceTransparency, privacy: .public) \
             locale \(current.locale, privacy: .public) platform \(current.platform, privacy: .public)
             """)
         await edge.environment(current, now: now)
@@ -1463,6 +1489,7 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
         dark: Bool,
         in traits: UITraitCollection?,
         reduceMotion: Bool,
+        reduceTransparency: Bool = false,
         locale: String = NuxMachineEnvironment.defaultLocale,
         platform: String = NuxMachineEnvironment.defaultPlatform
     ) -> NuxMachineEnvironment {
@@ -1479,6 +1506,7 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
         )
         environment.platformControls = true
         environment.reduceMotion = reduceMotion
+        environment.reduceTransparency = reduceTransparency
         return environment
     }
 

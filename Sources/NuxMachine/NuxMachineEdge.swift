@@ -816,6 +816,10 @@ package actor NuxMachineEdge {
     /// The native pages the edge holds, bottom first: after every
     /// delivery, the pages the session shows.
     private var screens: [Screen] = []
+    /// Most recent accessibility flags forwarded to each `NuxPlayer` so newly
+    /// opened pages inherit them before their first frame.
+    private var lastReduceMotion: Bool?
+    private var lastReduceTransparency: Bool?
 
     /// The bottom entry of the native page on top, while one is shown: the
     /// presentation a host names when the person closes it ([`closed`]) or
@@ -1846,6 +1850,14 @@ package actor NuxMachineEdge {
     package func environment(_ environment: NuxMachineEnvironment, now: Int64) async {
         await inTurn { turn in
             await deliver(turn, stopped: ()) { delivery in
+                lastReduceMotion = environment.reduceMotion
+                lastReduceTransparency = environment.reduceTransparency
+                for screen in screens {
+                    if let player = screen.player {
+                        try? await player.setReduceMotion(environment.reduceMotion)
+                        try? await player.setReduceTransparency(environment.reduceTransparency)
+                    }
+                }
                 let rows: [NuxMachineRow]
                 do {
                     rows = try session.environment(environment, now: now)
@@ -4273,6 +4285,12 @@ package actor NuxMachineEdge {
             try? await player.close()
             fail(Self.openFault(error, doing: "read \(route) aloud"), &delivery)
             return nil
+        }
+        if let reduced = lastReduceMotion {
+            try? await player.setReduceMotion(reduced)
+        }
+        if let reduced = lastReduceTransparency {
+            try? await player.setReduceTransparency(reduced)
         }
         let videoPlayback: NuxMachineVideoPlayback?
         if videoSources.isEmpty {
