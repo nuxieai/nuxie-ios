@@ -1,4 +1,12 @@
 load("//scripts/bazel:machine.bzl", "nux_machine_tests")
 
+# Export the precompiled plan fixture unconditionally so root unit tests can
+# declare it as a Bazel test input even when the tests-only compiler library is
+# not staged.
+exports_files(
+    ["Fixtures/bytes/views-slice-1/plan.bin"],
+    visibility = ["//:__pkg__"],
+)
+
 # Declares the suite only when the machine's tests-only library is staged.
 nux_machine_tests(name = "NuxMachineTests")
