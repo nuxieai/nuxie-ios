@@ -436,6 +436,17 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
     /// route and the host should prepare/open the web surface session while keeping
     /// the native stack held.
     package var onOpenWebSurface: (@MainActor (NuxMachineOpenWebSurface) -> Void)?
+    /// Told once when the first Screen view controller opens for this presenter.
+    package var onFirstScreenOpened: (@MainActor () -> Void)?
+    /// Told once when the first Screen presents its initial visible Metal frame,
+    /// optionally carrying the drawable's monotonic presentation timestamp in
+    /// uptime nanoseconds.
+    package var onFirstVblankPainted: (@MainActor (UInt64?) -> Void)?
+    /// Told when a Screen displays its loading shimmer.
+    package var onLoadingShimmerShown: (@MainActor () -> Void)?
+
+    private var reportedFirstScreenOpened = false
+    private var reportedFirstVblankPainted = false
 
     /// Inline container controller when embedding the root segment directly
     /// inside a host view (`NuxView` / `NuxViewController`), or `nil` for
@@ -1069,10 +1080,20 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
         controller.onRefresh = { [weak self] in self?.send(.refreshTapped) }
         controller.onExit = { [weak self] in self?.send(.exitTapped) }
         controller.onIslandUnplaced = { [weak self] event in self?.onIslandUnplaced?(event) }
+        controller.onLoadingShimmerShown = { [weak self] in self?.onLoadingShimmerShown?() }
+        controller.onFirstFramePresented = { [weak self] presentedUptimeNanos in
+            guard let self, !self.reportedFirstVblankPainted else { return }
+            self.reportedFirstVblankPainted = true
+            self.onFirstVblankPainted?(presentedUptimeNanos)
+        }
         controller.statusText = Self.describe(status)
         applyColorSchemeMode(to: controller)
         controller.onEnvironmentChange = { [weak self] in self?.environmentChanged() }
         controllers[shown] = controller
+        if !reportedFirstScreenOpened {
+            reportedFirstScreenOpened = true
+            onFirstScreenOpened?()
+        }
         return controller
     }
 

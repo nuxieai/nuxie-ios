@@ -1022,6 +1022,17 @@ package final class PrimerHost: PrimerExperienceRunner {
             guard let self, let record else { return }
             self.openWebSurface(surface, in: record)
         }
+        if let startupMetrics = services.startupMetrics {
+            presenter.onFirstScreenOpened = { [weak startupMetrics] in
+                startupMetrics?.recordScreen1Opened()
+            }
+            presenter.onFirstVblankPainted = { [weak startupMetrics] presentedUptimeNanos in
+                startupMetrics?.recordFirstVblankPainted(atUptimeNanos: presentedUptimeNanos)
+            }
+            presenter.onLoadingShimmerShown = { [weak startupMetrics] in
+                startupMetrics?.recordShimmerShown()
+            }
+        }
         presenter.blocked = true
         record.presenter = presenter
         record.device = device

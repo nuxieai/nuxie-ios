@@ -76,6 +76,26 @@ enum BoundedFileIO {
         maximumBytes: Int
     ) throws -> BoundedFileDigest {
         let digest = try inspect(at: temporaryURL, maximumBytes: maximumBytes)
+        return try promotePreverified(
+            from: temporaryURL,
+            to: destinationURL,
+            digest: digest,
+            expectedSize: expectedSize,
+            expectedSHA256: expectedSHA256
+        )
+    }
+
+    /// Atomically promotes an owned download whose byte count and SHA-256 were
+    /// already computed inline while streaming to `temporaryURL`, avoiding a
+    /// redundant post-download disk re-read.
+    /// A failed verification leaves both paths untouched.
+    static func promotePreverified(
+        from temporaryURL: URL,
+        to destinationURL: URL,
+        digest: BoundedFileDigest,
+        expectedSize: Int,
+        expectedSHA256: String
+    ) throws -> BoundedFileDigest {
         guard digest.byteCount == expectedSize else {
             throw BoundedFileVerificationError.sizeMismatch(expected: expectedSize, actual: digest.byteCount)
         }

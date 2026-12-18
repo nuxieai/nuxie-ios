@@ -70,6 +70,91 @@ package enum NuxieSyncApiError: LocalizedError, Equatable, Sendable {
             return nil
         }
     }
+
+    /// `true` when an HTTP response was received from the server (including
+    /// non-2xx error statuses such as `409`, `413`, `421`, `503`), as opposed
+    /// to local request construction, non-HTTP responses, or pre-response
+    /// transport/timeout errors.
+    package var receivedHTTPResponse: Bool {
+        switch self {
+        case .invalidURL, .invalidResponse, .timeout, .transportError:
+            return false
+        case .badRequest, .unauthorized, .notFound, .syncGap,
+             .syncFirstRequired, .conflict, .gone, .payloadTooLarge, .moved,
+             .rateLimited, .serviceUnavailable, .httpError, .decodingError:
+            return true
+        }
+    }
+}
+
+// MARK: - Transport Metrics Probe
+
+/// Scoped task-local transport probe used by `SyncCoordinator` to record HTTP
+/// network round trips at the transport boundary (before JSON decoding) and
+/// exclude responses served purely from `URLCache`.
+package final class SyncRoundTripProbe: @unchecked Sendable {
+    @TaskLocal package static var current: SyncRoundTripProbe?
+
+    private let lock = NSLock()
+    private let onHTTPResponse: (@Sendable (Int) -> Void)?
+    private var observedTransport = false
+
+    package init(onHTTPResponse: (@Sendable (Int) -> Void)? = nil) {
+        self.onHTTPResponse = onHTTPResponse
+    }
+
+    package func recordHTTPResponse(networkTransactionCount: Int) {
+        lock.withLock {
+            observedTransport = true
+        }
+        if networkTransactionCount > 0 {
+            onHTTPResponse?(networkTransactionCount)
+        }
+    }
+
+    package var didObserveTransport: Bool {
+        lock.withLock { observedTransport }
+    }
+}
+
+private final class SyncTaskMetricsDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var networkCount = 1
+
+    var networkResponseCount: Int {
+        lock.withLock { networkCount }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didFinishCollecting metrics: URLSessionTaskMetrics
+    ) {
+        let transactions = metrics.transactionMetrics
+        let count: Int
+        if transactions.isEmpty {
+            count = 1
+        } else {
+            let localCacheCount = transactions.filter { $0.resourceFetchType == .localCache }.count
+            if localCacheCount == transactions.count {
+                count = 0
+            } else {
+                let explicitNetworkCount = transactions.filter {
+                    ($0.resourceFetchType == .networkLoad || $0.resourceFetchType == .serverPush)
+                        && $0.response != nil
+                }.count
+                if explicitNetworkCount > 0 {
+                    count = explicitNetworkCount
+                } else {
+                    // Custom URLProtocol mocks report `.unknown` fetchType.
+                    count = max(1, transactions.count - localCacheCount)
+                }
+            }
+        }
+        lock.withLock {
+            networkCount = count
+        }
+    }
 }
 
 // MARK: - Protocol
@@ -361,6 +446,9 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.timeoutInterval = timeout
+        if #available(iOS 15.0, macOS 12.0, *), url.scheme?.lowercased() == "https" {
+            request.assumesHTTP3Capable = true
+        }
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("gzip", forHTTPHeaderField: "Accept-Encoding")
         request.setValue("Nuxie-iOS-SDK/\(SDKVersion.current)", forHTTPHeaderField: "User-Agent")
@@ -381,8 +469,9 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
     private func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let data: Data
         let response: URLResponse
+        let metricsDelegate = SyncTaskMetricsDelegate()
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await session.data(for: request, delegate: metricsDelegate)
         } catch is CancellationError {
             throw CancellationError()
         } catch let error as URLError where error.code == .cancelled {
@@ -395,6 +484,9 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
         guard let httpResponse = response as? HTTPURLResponse else {
             throw NuxieSyncApiError.invalidResponse
         }
+        SyncRoundTripProbe.current?.recordHTTPResponse(
+            networkTransactionCount: metricsDelegate.networkResponseCount
+        )
         return (data, httpResponse)
     }
 

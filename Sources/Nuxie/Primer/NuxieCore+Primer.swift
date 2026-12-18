@@ -36,7 +36,8 @@ extension NuxieCore {
             ),
             sleepProvider: sleepProvider,
             productCache: productCache,
-            webSurface: webSurface
+            webSurface: webSurface,
+            startupMetrics: startupMetrics
         )
     }
 }

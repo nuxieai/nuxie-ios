@@ -24,11 +24,22 @@ package protocol NuxMachineByteSource: Sendable {
     /// `trustsNativeShaders` fail-closed (`false`) by default for untrusted
     /// sources.
     func shaderBytes(for path: String) async throws -> Data
+
+    /// Optional direct local file URL for disk-backed media assets (such as
+    /// videos) so `AVURLAsset` can read straight from the verified cache file
+    /// without loading multi-MB media into RAM and rewriting a temporary copy.
+    /// Returns `nil` when this source only provides in-memory bytes via
+    /// [`bytes(for:)`].
+    func fileURL(for path: String) async throws -> URL?
 }
 
 package extension NuxMachineByteSource {
     func shaderBytes(for path: String) async throws -> Data {
         try await bytes(for: path)
+    }
+
+    func fileURL(for path: String) async throws -> URL? {
+        nil
     }
 }
 

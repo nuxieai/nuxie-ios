@@ -178,6 +178,12 @@ package final class NuxMachineScreenViewController: UIViewController {
     /// Told when a native platform control reports a changed intrinsic size
     /// (in points) for `box`. Invoked alongside edge natural-size updates.
     package var onIslandNaturalSize: (@MainActor (NuxieNativeSceneObject, CGSize) -> Void)?
+    /// Told when the loading shimmer becomes visible for this Screen.
+    package var onLoadingShimmerShown: (@MainActor () -> Void)?
+    /// Told once when this Screen presents its first visible Metal frame (after
+    /// any loading shell is dismissed), optionally carrying the drawable's
+    /// monotonic presentation timestamp in uptime nanoseconds.
+    package var onFirstFramePresented: (@MainActor (UInt64?) -> Void)?
 
     /// What shows over the surface.
     private enum Shell {
@@ -190,6 +196,18 @@ package final class NuxMachineScreenViewController: UIViewController {
     }
 
     private var shell = Shell.none
+    private var firstVisibleFrameReported = false
+    private var firstDrawablePresented = false
+    private var firstDrawablePresentedUptimeNanos: UInt64?
+    private var shellCoveredSurface = false
+    private var shellDismissalDisplayed = true
+    private var shellDismissedDisplayUptimeNanos: UInt64?
+    private var shellRevealObserver: DisplayBoundaryObserver?
+    private var shimmerDisplayObserver: DisplayBoundaryObserver?
+    #if targetEnvironment(simulator)
+    private var simulatorDrawableObserver: DisplayBoundaryObserver?
+    #endif
+    private var reportedShimmerVisible = false
     /// How long the shimmer shows before the recovery screen and the close.
     private let recoveryDelay: TimeInterval
     /// The wait for that delay, while one runs.
@@ -332,6 +350,15 @@ package final class NuxMachineScreenViewController: UIViewController {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override package func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        observeShimmerDisplayIfNeeded()
+        observeShellDismissalIfNeeded()
+        #if targetEnvironment(simulator)
+        observeSimulatorDrawablePresentationIfNeeded()
+        #endif
+    }
+
     override package func loadView() {
         container.accessibilityIdentifier = "nuxie-machine-screen"
         container.accessibilityLabel = "Screen"
@@ -347,7 +374,20 @@ package final class NuxMachineScreenViewController: UIViewController {
             guard let self else { return }
             // Out of its window the Screen is stepped no more: what the
             // screen reader asked of it goes, so nothing waits for frames.
-            if surface.window == nil { dropScreenReaderRequests() }
+            if surface.window == nil {
+                dropScreenReaderRequests()
+                cancelShimmerObservation()
+                cancelShellRevealObservation()
+                #if targetEnvironment(simulator)
+                cancelSimulatorDrawableObservation()
+                #endif
+            } else {
+                observeShimmerDisplayIfNeeded()
+                observeShellDismissalIfNeeded()
+                #if targetEnvironment(simulator)
+                observeSimulatorDrawablePresentationIfNeeded()
+                #endif
+            }
             loop?.requestFrame()
         }
         surface.translatesAutoresizingMaskIntoConstraints = false
@@ -468,12 +508,21 @@ package final class NuxMachineScreenViewController: UIViewController {
     /// delay, after which the recovery screen and the close show.
     private func showLoading(waitingForRecovery: Bool = true) {
         shell = .loading
+        shellCoveredSurface = true
+        shellDismissalDisplayed = false
+        shellDismissedDisplayUptimeNanos = nil
+        cancelShellRevealObservation()
         recovery.isHidden = true
         closeControl.isHidden = true
         loadingView.isHidden = false
         shimmer.configure(backgroundColor: .systemBackground, palette: palette,
                           reduceMotion: UIAccessibility.isReduceMotionEnabled)
         container.bringSubviewToFront(loadingView)
+        if shimmer.isAnimating, !shimmer.isHidden {
+            observeShimmerDisplayIfNeeded()
+        } else {
+            cancelShimmerObservation()
+        }
         guard waitingForRecovery, recoveryReveal == nil else { return }
         let delay = max(0, recoveryDelay)
         recoveryReveal = Task { @MainActor [weak self] in
@@ -493,6 +542,11 @@ package final class NuxMachineScreenViewController: UIViewController {
         recoveryReveal?.cancel()
         recoveryReveal = nil
         shell = .recovery
+        shellCoveredSurface = true
+        shellDismissalDisplayed = false
+        shellDismissedDisplayUptimeNanos = nil
+        cancelShellRevealObservation()
+        cancelShimmerObservation()
         shimmer.stopAnimating()
         loadingView.isHidden = true
         recovery.isRetrying = false
@@ -516,10 +570,135 @@ package final class NuxMachineScreenViewController: UIViewController {
     /// came back when the files did ([`waitsForFiles`]).
     private func reveal() {
         shell = .none
+        cancelShimmerObservation()
         shimmer.stopAnimating()
         loadingView.isHidden = true
         recovery.isHidden = true
         closeControl.isHidden = true
+        if !firstVisibleFrameReported {
+            if shellCoveredSurface {
+                shellDismissalDisplayed = false
+                shellDismissedDisplayUptimeNanos = nil
+                observeShellDismissalIfNeeded()
+            } else {
+                shellDismissalDisplayed = true
+            }
+        }
+        reportFirstVisibleFrameIfReady()
+    }
+
+    private var isShimmerDisplayEligible: Bool {
+        !reportedShimmerVisible
+            && shell == .loading
+            && !loadingView.isHidden
+            && shimmer.isAnimating
+            && !shimmer.isHidden
+            && isViewLoaded
+            && view.window != nil
+    }
+
+    private func observeShimmerDisplayIfNeeded() {
+        guard isShimmerDisplayEligible, shimmerDisplayObserver == nil else { return }
+        shimmerDisplayObserver = DisplayBoundaryObserver { [weak self] _ in
+            guard let self else { return }
+            self.shimmerDisplayObserver = nil
+            guard self.isShimmerDisplayEligible else { return }
+            self.reportedShimmerVisible = true
+            self.onLoadingShimmerShown?()
+        }
+    }
+
+    private func cancelShimmerObservation() {
+        shimmerDisplayObserver?.cancel()
+        shimmerDisplayObserver = nil
+    }
+
+    private func observeShellDismissalIfNeeded() {
+        guard !firstVisibleFrameReported,
+              shell == .none,
+              shellCoveredSurface,
+              !shellDismissalDisplayed,
+              shellRevealObserver == nil,
+              isViewLoaded,
+              view.window != nil else {
+            return
+        }
+        shellRevealObserver = DisplayBoundaryObserver { [weak self] displayUptimeNanos in
+            guard let self else { return }
+            self.shellRevealObserver = nil
+            guard !self.firstVisibleFrameReported,
+                  self.shell == .none,
+                  self.view.window != nil else {
+                return
+            }
+            self.shellDismissalDisplayed = true
+            self.shellDismissedDisplayUptimeNanos = displayUptimeNanos
+            self.reportFirstVisibleFrameIfReady()
+        }
+    }
+
+    private func cancelShellRevealObservation() {
+        shellRevealObserver?.cancel()
+        shellRevealObserver = nil
+    }
+
+    #if targetEnvironment(simulator)
+    private func observeSimulatorDrawablePresentationIfNeeded() {
+        guard !firstVisibleFrameReported,
+              !firstDrawablePresented,
+              framesDrawn > 0,
+              simulatorDrawableObserver == nil,
+              isViewLoaded,
+              view.window != nil else {
+            return
+        }
+        simulatorDrawableObserver = DisplayBoundaryObserver { [weak self] displayUptimeNanos in
+            guard let self else { return }
+            self.simulatorDrawableObserver = nil
+            guard !self.firstVisibleFrameReported, self.view.window != nil else { return }
+            self.firstDrawablePresented = true
+            if self.firstDrawablePresentedUptimeNanos == nil {
+                self.firstDrawablePresentedUptimeNanos = displayUptimeNanos
+            }
+            self.reportFirstVisibleFrameIfReady()
+        }
+    }
+
+    private func cancelSimulatorDrawableObservation() {
+        simulatorDrawableObserver?.cancel()
+        simulatorDrawableObserver = nil
+    }
+    #else
+    private func markDrawablePresented(uptimeNanos: UInt64) {
+        firstDrawablePresented = true
+        if firstDrawablePresentedUptimeNanos == nil {
+            firstDrawablePresentedUptimeNanos = uptimeNanos
+        }
+        reportFirstVisibleFrameIfReady()
+    }
+    #endif
+
+    private func reportFirstVisibleFrameIfReady() {
+        guard !firstVisibleFrameReported,
+              shell == .none,
+              shellDismissalDisplayed,
+              framesDrawn > 0,
+              firstDrawablePresented else {
+            return
+        }
+        firstVisibleFrameReported = true
+        let effectiveUptimeNanos: UInt64?
+        switch (firstDrawablePresentedUptimeNanos, shellDismissedDisplayUptimeNanos) {
+        case (let presented?, let dismissed?):
+            effectiveUptimeNanos = max(presented, dismissed)
+        case (let presented?, nil):
+            effectiveUptimeNanos = presented
+        case (nil, let dismissed?):
+            effectiveUptimeNanos = dismissed
+        case (nil, nil):
+            effectiveUptimeNanos = nil
+        }
+        onFirstFramePresented?(effectiveUptimeNanos)
     }
 
     /// Offline only when every failed file failed offline: one that failed
@@ -538,6 +717,11 @@ package final class NuxMachineScreenViewController: UIViewController {
         if shell == .loading {
             shimmer.configure(backgroundColor: .systemBackground, palette: palette,
                               reduceMotion: UIAccessibility.isReduceMotionEnabled)
+            if shimmer.isAnimating, !shimmer.isHidden {
+                observeShimmerDisplayIfNeeded()
+            } else {
+                cancelShimmerObservation()
+            }
         }
     }
 
@@ -679,6 +863,20 @@ package final class NuxMachineScreenViewController: UIViewController {
         currentRuntime = runtime
         guard let size = sized else { return .unsized }
         guard let drawable = surface.metalLayer.nextDrawable() else { return .again }
+        #if !targetEnvironment(simulator)
+        if !firstVisibleFrameReported {
+            drawable.addPresentedHandler { [weak self] presentedDrawable in
+                // Metal sets `presentedTime == 0` for dropped/unpresented drawables;
+                // ignore those and keep observing until a frame actually presents.
+                let presentedTime = presentedDrawable.presentedTime
+                guard presentedTime.isFinite, presentedTime > 0 else { return }
+                let presentedUptimeNanos = UInt64((presentedTime * 1_000_000_000.0).rounded())
+                Task { @MainActor [weak self] in
+                    self?.markDrawablePresented(uptimeNanos: presentedUptimeNanos)
+                }
+            }
+        }
+        #endif
         let completion = NuxMachineFrameCompletion()
         let islandBoxes = reads.map(\.island.box) + drawnReads.map(\.field.box)
         let frame = try await runtime.renderFrame(
@@ -689,6 +887,9 @@ package final class NuxMachineScreenViewController: UIViewController {
         try Self.requireHealthy(frame.outcome, doing: "render")
         guard frame.outcome.disposition == .presented else { return .again }
         framesDrawn += 1
+        #if targetEnvironment(simulator)
+        observeSimulatorDrawablePresentationIfNeeded()
+        #endif
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         completePendingTextEdits(completedTextEdits)
@@ -696,6 +897,7 @@ package final class NuxMachineScreenViewController: UIViewController {
         CATransaction.commit()
         drawnAt = size
         if shell != .none, assets == .ready { reveal() }
+        reportFirstVisibleFrameIfReady()
         updateAccessibility()
         if stepping {
             if !steppingInPage {
@@ -2008,6 +2210,109 @@ package final class NuxMachineLane {
         } else {
             begin(waiting.removeFirst())
         }
+    }
+}
+
+/// Waits for the current Core Animation transaction to commit (via a post-commit
+/// main runloop observer) and then observes the next `CADisplayLink` refresh
+/// boundary after commit, reporting the display timestamp in uptime nanoseconds.
+@MainActor
+private final class DisplayBoundaryObserver {
+    private var onDisplay: (@MainActor (UInt64) -> Void)?
+    private var commitMediaTime: CFTimeInterval = 0
+    private var ticksAfterCommit = 0
+    // Touched off the main actor only by `deinit`, after every other use.
+    private nonisolated(unsafe) var runLoopObserver: CFRunLoopObserver?
+    private nonisolated(unsafe) var displayLink: CADisplayLink?
+
+    init(onDisplay: @escaping @MainActor (UInt64) -> Void) {
+        self.onDisplay = onDisplay
+        let activities = CFRunLoopActivity.beforeWaiting.rawValue | CFRunLoopActivity.exit.rawValue
+        // Core Animation commits implicit transactions at `beforeWaiting`/`exit`
+        // with order 2_000_000 (`0x1e8480`); ordering at `CFIndex.max` guarantees
+        // our handler runs strictly after the current transaction commits.
+        if let observer = CFRunLoopObserverCreateWithHandler(
+            kCFAllocatorDefault,
+            activities,
+            false,
+            CFIndex.max,
+            { [weak self] _, _ in
+                MainActor.assumeIsolated {
+                    self?.handlePostCommit()
+                }
+            }
+        ) {
+            self.runLoopObserver = observer
+            CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+        } else {
+            handlePostCommit()
+        }
+    }
+
+    deinit {
+        if let runLoopObserver {
+            CFRunLoopObserverInvalidate(runLoopObserver)
+        }
+        displayLink?.invalidate()
+    }
+
+    func cancel() {
+        onDisplay = nil
+        if let observer = runLoopObserver {
+            runLoopObserver = nil
+            CFRunLoopObserverInvalidate(observer)
+        }
+        displayLink?.invalidate()
+        displayLink = nil
+    }
+
+    private func handlePostCommit() {
+        if let observer = runLoopObserver {
+            runLoopObserver = nil
+            CFRunLoopObserverInvalidate(observer)
+        }
+        guard onDisplay != nil, displayLink == nil else { return }
+        commitMediaTime = CACurrentMediaTime()
+        ticksAfterCommit = 0
+        let link = CADisplayLink(
+            target: DisplayBoundaryLinkTarget(self),
+            selector: #selector(DisplayBoundaryLinkTarget.tick(_:))
+        )
+        displayLink = link
+        link.add(to: .main, forMode: .common)
+    }
+
+    fileprivate func tick(_ link: CADisplayLink) {
+        guard let callback = onDisplay else {
+            cancel()
+            return
+        }
+        ticksAfterCommit += 1
+        if link.timestamp < commitMediaTime, ticksAfterCommit < 2 {
+            return
+        }
+        let nowNanos = DispatchTime.now().uptimeNanoseconds
+        let displayNanos: UInt64
+        if link.timestamp.isFinite, link.timestamp > 0, link.timestamp >= commitMediaTime {
+            displayNanos = min(UInt64((link.timestamp * 1_000_000_000.0).rounded()), nowNanos)
+        } else {
+            displayNanos = nowNanos
+        }
+        cancel()
+        callback(displayNanos)
+    }
+}
+
+@MainActor
+private final class DisplayBoundaryLinkTarget: NSObject {
+    private weak var owner: DisplayBoundaryObserver?
+
+    init(_ owner: DisplayBoundaryObserver) {
+        self.owner = owner
+    }
+
+    @objc func tick(_ link: CADisplayLink) {
+        owner?.tick(link)
     }
 }
 

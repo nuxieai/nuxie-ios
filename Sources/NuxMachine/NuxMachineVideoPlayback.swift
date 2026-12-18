@@ -16,12 +16,20 @@ package struct NuxMachineVideoSource: Sendable {
     package let assetID: UInt32
     package let path: String
     package var bytes: Data?
+    package var fileURL: URL?
     package var fetchFailed: Bool
 
-    package init(assetID: UInt32, path: String, bytes: Data? = nil, fetchFailed: Bool = false) {
+    package init(
+        assetID: UInt32,
+        path: String,
+        bytes: Data? = nil,
+        fileURL: URL? = nil,
+        fetchFailed: Bool = false
+    ) {
         self.assetID = assetID
         self.path = path
         self.bytes = bytes
+        self.fileURL = fileURL
         self.fetchFailed = fetchFailed
     }
 }
@@ -506,16 +514,23 @@ package final class NuxMachineVideoPlayback {
         }
     }
 
+    private enum MediaSourceInput: Sendable {
+        case fileURL(URL)
+        case bytes(Data)
+    }
+
     private final class PreparedMedia: @unchecked Sendable {
-        let file: TempMediaFile
+        /// Scoped temporary file owned by playback when prepared from in-memory bytes;
+        /// `nil` when `asset` reads directly from a caller-owned cached file URL.
+        let tempFile: TempMediaFile?
         let asset: AVURLAsset
         let preferredTransform: CGAffineTransform?
         let duration: Double
         let decodeCost: UInt64
 
-        init(file: TempMediaFile, asset: AVURLAsset, preferredTransform: CGAffineTransform?,
+        init(tempFile: TempMediaFile?, asset: AVURLAsset, preferredTransform: CGAffineTransform?,
              duration: Double, decodeCost: UInt64) {
-            self.file = file
+            self.tempFile = tempFile
             self.asset = asset
             self.preferredTransform = preferredTransform
             self.duration = duration
@@ -633,21 +648,36 @@ package final class NuxMachineVideoPlayback {
     }
 
     /// Updates a video source once the edge's byte source answers for `path`.
-    /// When replacement bytes differ from an already-loaded source, active
-    /// decoders and prepared media for `assetID` are invalidated so playback
+    /// When replacement bytes or file URL differ from an already-loaded source,
+    /// active decoders and prepared media for `assetID` are invalidated so playback
     /// restarts cleanly from `0`.
-    package func updateSource(path: String, bytes: Data?, failed: Bool) {
+    package func updateSource(path: String, bytes: Data? = nil, fileURL: URL? = nil, failed: Bool) {
         guard !closed, let assetID = assetIDByPath[path], var source = sourcesByAssetID[assetID] else { return }
-        let bytesReplaced = bytes != nil && source.bytes != nil && source.bytes != bytes
-        let changed = (source.bytes == nil && bytes != nil) || bytesReplaced || (source.fetchFailed != failed)
-        source.bytes = bytes ?? source.bytes
+        let incomingHasPayload = fileURL != nil || bytes != nil
+        let existingHasPayload = source.fileURL != nil || source.bytes != nil
+        let payloadReplaced: Bool
+        if let fileURL {
+            payloadReplaced = existingHasPayload && (source.fileURL != fileURL || source.bytes != nil)
+        } else if let bytes {
+            payloadReplaced = existingHasPayload && (source.bytes != bytes || source.fileURL != nil)
+        } else {
+            payloadReplaced = false
+        }
+        let changed = (!existingHasPayload && incomingHasPayload) || payloadReplaced || (source.fetchFailed != failed)
+        if let fileURL {
+            source.fileURL = fileURL
+            source.bytes = nil
+        } else if let bytes {
+            source.bytes = bytes
+            source.fileURL = nil
+        }
         source.fetchFailed = failed
         sourcesByAssetID[assetID] = source
         if failed {
             failedAssets.insert(assetID)
             cleanupAsset(assetID)
-        } else if bytes != nil {
-            if bytesReplaced {
+        } else if incomingHasPayload {
+            if payloadReplaced {
                 for decoder in decoders where decoder.assetID == assetID && !decoder.disposed {
                     dispose(decoder)
                 }
@@ -1069,7 +1099,21 @@ package final class NuxMachineVideoPlayback {
                 await reportFailureOnce(for: occurrence)
                 continue
             }
-            if let bytes = source.bytes {
+            if let fileURL = source.fileURL {
+                if !fileURL.isFileURL {
+                    failedAssets.insert(occurrence.assetID)
+                    await reportFailureOnce(for: occurrence)
+                } else if visibleOccurrences.contains(occurrence.componentID),
+                          suspensionReasons.isEmpty,
+                          prepareTasks[occurrence.assetID] == nil {
+                    startPrepare(
+                        assetID: occurrence.assetID,
+                        path: source.path,
+                        contentType: occurrence.contentType,
+                        input: .fileURL(fileURL)
+                    )
+                }
+            } else if let bytes = source.bytes {
                 if bytes.isEmpty {
                     failedAssets.insert(occurrence.assetID)
                     await reportFailureOnce(for: occurrence)
@@ -1080,7 +1124,7 @@ package final class NuxMachineVideoPlayback {
                         assetID: occurrence.assetID,
                         path: source.path,
                         contentType: occurrence.contentType,
-                        bytes: bytes
+                        input: .bytes(bytes)
                     )
                 }
             }
@@ -1243,7 +1287,7 @@ package final class NuxMachineVideoPlayback {
 
     // MARK: - Media Preparation
 
-    private func startPrepare(assetID: UInt32, path: String, contentType: String, bytes: Data) {
+    private func startPrepare(assetID: UInt32, path: String, contentType: String, input: MediaSourceInput) {
         let capturedEpoch = epoch
         nextPrepareToken &+= 1
         let token = nextPrepareToken
@@ -1254,7 +1298,7 @@ package final class NuxMachineVideoPlayback {
                 await hook(assetID)
             }
             let result = await Self.prepareOnBackground(
-                bytes: bytes,
+                input: input,
                 path: path,
                 contentType: contentType,
                 bag: bag
@@ -1262,7 +1306,7 @@ package final class NuxMachineVideoPlayback {
             let cancelled = Task.isCancelled
             await MainActor.run { [weak self] in
                 guard let self else {
-                    if case .success(let prepared) = result { prepared.file.cleanup() }
+                    if case .success(let prepared) = result { prepared.tempFile?.cleanup() }
                     return
                 }
                 let isCurrent = self.prepareTasks[assetID]?.token == token
@@ -1271,17 +1315,19 @@ package final class NuxMachineVideoPlayback {
                     self.cleanupBag.finishTask(for: assetID, token: token)
                 }
                 guard isCurrent, !self.closed, self.epoch == capturedEpoch, !cancelled else {
-                    if case .success(let prepared) = result {
-                        prepared.file.cleanup()
-                        self.cleanupBag.unregister(prepared.file)
+                    if case .success(let prepared) = result, let tempFile = prepared.tempFile {
+                        tempFile.cleanup()
+                        self.cleanupBag.unregister(tempFile)
                     }
                     return
                 }
                 switch result {
                 case .success(let media):
                     guard self.liveAssetIDs.contains(assetID) else {
-                        media.file.cleanup()
-                        self.cleanupBag.unregister(media.file)
+                        if let tempFile = media.tempFile {
+                            tempFile.cleanup()
+                            self.cleanupBag.unregister(tempFile)
+                        }
                         return
                     }
                     self.preparedMedia[assetID] = media
@@ -1303,21 +1349,39 @@ package final class NuxMachineVideoPlayback {
     }
 
     private nonisolated static func prepareOnBackground(
-        bytes: Data,
+        input: MediaSourceInput,
         path: String,
         contentType: String,
         bag: CleanupBag
     ) async -> Result<PreparedMedia, any Error> {
         do {
             try Task.checkCancellation()
-            let file = try TempMediaFile(bytes: bytes, path: path, contentType: contentType)
-            guard bag.register(file) else {
-                file.cleanup()
-                return .failure(CancellationError())
+            let mediaURL: URL
+            let tempFile: TempMediaFile?
+            switch input {
+            case .fileURL(let url):
+                guard url.isFileURL else {
+                    throw NuxieNativeRuntimeError.invalidNativeValue("video file URL must be a local file URL")
+                }
+                let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+                let fileSize = (attributes[.size] as? NSNumber)?.intValue ?? 0
+                guard fileSize > 0 else {
+                    throw NuxieNativeRuntimeError.invalidNativeValue("video file is empty")
+                }
+                mediaURL = url
+                tempFile = nil
+            case .bytes(let bytes):
+                let created = try TempMediaFile(bytes: bytes, path: path, contentType: contentType)
+                guard bag.register(created) else {
+                    created.cleanup()
+                    return .failure(CancellationError())
+                }
+                mediaURL = created.url
+                tempFile = created
             }
             do {
                 try Task.checkCancellation()
-                let asset = AVURLAsset(url: file.url)
+                let asset = AVURLAsset(url: mediaURL)
                 let playable = try await asset.load(.isPlayable)
                 try Task.checkCancellation()
                 let cmDuration = try await asset.load(.duration)
@@ -1331,22 +1395,24 @@ package final class NuxMachineVideoPlayback {
                 let preferredTransform = try await readNonIdentityTransform(for: track)
                 try Task.checkCancellation()
                 let decodeCost: UInt64
-                if let exact = try? await ExperienceVideoDecodeCost.read(url: file.url), exact > 0 {
+                if let exact = try? await ExperienceVideoDecodeCost.read(url: mediaURL), exact > 0 {
                     decodeCost = exact
                 } else {
                     decodeCost = try await fallbackDecodeCost(for: track)
                 }
                 try Task.checkCancellation()
                 return .success(PreparedMedia(
-                    file: file,
+                    tempFile: tempFile,
                     asset: asset,
                     preferredTransform: preferredTransform,
                     duration: duration,
                     decodeCost: decodeCost
                 ))
             } catch {
-                file.cleanup()
-                bag.unregister(file)
+                if let tempFile {
+                    tempFile.cleanup()
+                    bag.unregister(tempFile)
+                }
                 return .failure(error)
             }
         } catch {
@@ -1425,6 +1491,47 @@ package final class NuxMachineVideoPlayback {
     /// Test helper to inspect the live decoder's current playback time in seconds.
     package func decoderCurrentTimeForTesting(componentID: Int) -> Double? {
         decoders.first(where: { $0.componentID == componentID && !$0.disposed })?.player.currentTime().seconds
+    }
+
+    /// Test helper that runs the production background preparation path for
+    /// `assetID` (preferring direct `fileURL` over in-memory `bytes`) and records
+    /// the prepared media on this playback host.
+    package func prepareSourceForTesting(
+        assetID: UInt32,
+        contentType: String = "video/mp4"
+    ) async throws -> (assetURL: URL, duration: Double, decodeCost: UInt64, usedTempFile: Bool) {
+        guard !closed, let source = sourcesByAssetID[assetID] else {
+            throw NuxieNativeRuntimeError.invalidNativeValue("missing video source for asset \(assetID)")
+        }
+        let input: MediaSourceInput
+        if let fileURL = source.fileURL {
+            input = .fileURL(fileURL)
+        } else if let bytes = source.bytes {
+            input = .bytes(bytes)
+        } else {
+            throw NuxieNativeRuntimeError.invalidNativeValue("video source \(assetID) has neither fileURL nor bytes")
+        }
+        let result = await Self.prepareOnBackground(
+            input: input,
+            path: source.path,
+            contentType: contentType,
+            bag: cleanupBag
+        )
+        let media = try result.get()
+        if closed {
+            if let tempFile = media.tempFile {
+                tempFile.cleanup()
+                cleanupBag.unregister(tempFile)
+            }
+            throw CancellationError()
+        }
+        preparedMedia[assetID] = media
+        return (
+            assetURL: media.asset.url,
+            duration: media.duration,
+            decodeCost: media.decodeCost,
+            usedTempFile: media.tempFile != nil
+        )
     }
 
     private func cancelPausedFirstFrameTask(for decoder: Decoder) {
@@ -1844,9 +1951,9 @@ package final class NuxMachineVideoPlayback {
     private func cleanupAsset(_ assetID: UInt32) {
         prepareTasks.removeValue(forKey: assetID)?.task.cancel()
         cleanupBag.cancelTask(for: assetID)
-        if let media = preparedMedia.removeValue(forKey: assetID) {
-            media.file.cleanup()
-            cleanupBag.unregister(media.file)
+        if let media = preparedMedia.removeValue(forKey: assetID), let tempFile = media.tempFile {
+            tempFile.cleanup()
+            cleanupBag.unregister(tempFile)
         }
     }
 
