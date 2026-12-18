@@ -146,6 +146,19 @@ public final class NuxieSDK: @unchecked Sendable {
                         guard isSameCoreAndPerson else { return }
                         sdk.delegate?.nuxie(sdk, didRedeemWebClaim: result)
                     }
+                },
+                onWebClaimFailed: { [weak self] error, expectedPersonGeneration in
+                    guard let sdk = self else { return }
+                    await MainActor.run {
+                        let isSameCoreAndPerson = sdk.lock.withLock {
+                            guard let active = sdk.core, active.instanceId == coreInstanceId else {
+                                return false
+                            }
+                            return active.identity.snapshot().personGeneration == expectedPersonGeneration
+                        }
+                        guard isSameCoreAndPerson else { return }
+                        sdk.delegate?.nuxie(sdk, didFailWebClaim: error)
+                    }
                 }
             )
 
@@ -381,22 +394,34 @@ public final class NuxieSDK: @unchecked Sendable {
         return taker.navigate(to: address)
     }
 
-    // MARK: - Web Funnels & Breakout Checkout
+    // MARK: - Web Funnels & Web Surface Sessions
 
-    /// Returns `true` when `url` carries a Web2App or Breakout return claim token (`/r/<token>`,
-    /// `/funnels/<platformId>/r/<token>`, `?nuxie_claim=<token>`, `?deep_link_sub1=<token>`, or
-    /// the optional `claimQueryParameter`).
+    /// Returns `true` when `url` carries a Web2App or Web Surface Session return claim token
+    /// (`/r/<token>`, `/funnels/<platformId>/r/<token>`, `?nuxie_claim=<token>`,
+    /// `?deep_link_sub1=<token>`, or the optional `claimQueryParameter`).
     public func canHandleWebClaimURL(_ url: URL, claimQueryParameter: String? = nil) -> Bool {
         WebClaimURLParser.extractToken(from: url, claimQueryParameter: claimQueryParameter) != nil
     }
 
     /// Inspects an incoming Universal Link or MMP deep link and redeems any embedded Web2App or
-    /// Breakout return claim token.
+    /// Web Surface Session return claim token.
     ///
     /// Returns `nil` when `url` does not carry a web claim token so callers can fall through to
     /// other deep-link handlers or `navigate(to:)`.
     @discardableResult
     public func handleDeepLink(
+        _ url: URL,
+        claimQueryParameter: String? = nil
+    ) async throws -> WebClaimRedemptionResult? {
+        try await handleWebClaimURL(url, claimQueryParameter: claimQueryParameter)
+    }
+
+    /// Inspects an incoming Universal Link or MMP deep link and redeems any embedded web claim
+    /// token, resuming or cancelling any waiting native Experience and notifying `delegate`.
+    ///
+    /// Returns `nil` when `url` does not carry a web claim token.
+    @discardableResult
+    public func handleWebClaimURL(
         _ url: URL,
         claimQueryParameter: String? = nil
     ) async throws -> WebClaimRedemptionResult? {
@@ -409,8 +434,29 @@ public final class NuxieSDK: @unchecked Sendable {
         return try await redeemWebClaim(token: token)
     }
 
-    /// Redeems a raw Web2App or Breakout return claim token (for example, forwarded from an MMP
-    /// deferred deep-link callback), refreshes entitlements via `/v1/sync`, and notifies `delegate`.
+    /// Extracts and redeems a web claim token from `url`, throwing `WebFunnelError` (`invalid_url`)
+    /// if `url` does not carry a valid claim token.
+    @discardableResult
+    public func redeemWebClaim(
+        url: URL,
+        claimQueryParameter: String? = nil
+    ) async throws -> WebClaimRedemptionResult {
+        guard let token = WebClaimURLParser.extractToken(
+            from: url,
+            claimQueryParameter: claimQueryParameter
+        ) else {
+            throw WebFunnelError(
+                code: "invalid_url",
+                message: "URL does not carry a valid web claim token.",
+                isRetryable: false
+            )
+        }
+        return try await redeemWebClaim(token: token)
+    }
+
+    /// Redeems a raw Web2App or Web Surface Session return claim token (for example, forwarded from
+    /// an MMP deferred deep-link callback), refreshes entitlements via `/v1/sync`, dispatches any
+    /// waiting native Experience transition, and notifies `delegate`.
     @discardableResult
     public func redeemWebClaim(token: String) async throws -> WebClaimRedemptionResult {
         guard let activeCore = lock.withLock({ core }) else {
@@ -424,50 +470,75 @@ public final class NuxieSDK: @unchecked Sendable {
         )
     }
 
-    /// Pre-stages an App2Web Breakout checkout session (`POST /v1/web/breakouts/prepare`) for the
-    /// active customer and synced install.
-    public func prepareWebBreakout(
-        _ request: WebBreakoutRequest
-    ) async throws -> WebBreakoutSession {
+    /// Pre-stages an App-to-Web surface session (`POST /v1/web/sessions/prepare`) for the active
+    /// customer and synced install.
+    public func prepareWebSession(
+        _ request: WebSessionRequest
+    ) async throws -> WebSession {
         guard let activeCore = lock.withLock({ core }) else {
             throw NuxieError.notConfigured
         }
         let initiatingGeneration = activeCore.identity.snapshot().personGeneration
         await activeCore.runFacadeOperation {}
-        return try await activeCore.webFunnel.prepareBreakout(
+        return try await activeCore.webFunnel.prepareWebSession(
             request,
             expectedPersonGeneration: initiatingGeneration
         )
     }
 
-    /// Opens a prepared App2Web Breakout session in the external browser and arms foreground
-    /// entitlement reconciliation upon return.
-    public func openWebBreakout(_ session: WebBreakoutSession) async throws {
+    /// Opens a Web Surface Session in the external browser for `request` (reusing a matching
+    /// pre-staged session if available, otherwise preparing a fresh session) and arms foreground
+    /// status reconciliation upon return.
+    @discardableResult
+    public func openWebSession(
+        _ request: WebSessionRequest
+    ) async throws -> WebSession {
         guard let activeCore = lock.withLock({ core }) else {
             throw NuxieError.notConfigured
         }
         let initiatingGeneration = activeCore.identity.snapshot().personGeneration
         await activeCore.runFacadeOperation {}
-        try await activeCore.webFunnel.openBreakout(
+        return try await activeCore.webFunnel.openWebSession(
+            request,
+            expectedPersonGeneration: initiatingGeneration
+        )
+    }
+
+    /// Opens an already-prepared `WebSession` in the external browser and arms foreground status
+    /// reconciliation upon return.
+    public func openWebSession(_ session: WebSession) async throws {
+        guard let activeCore = lock.withLock({ core }) else {
+            throw NuxieError.notConfigured
+        }
+        let initiatingGeneration = activeCore.identity.snapshot().personGeneration
+        await activeCore.runFacadeOperation {}
+        try await activeCore.webFunnel.openWebSession(
             session,
             expectedPersonGeneration: initiatingGeneration
         )
     }
 
-    /// Prepares an App2Web Breakout session and opens it in the external browser.
-    @discardableResult
-    public func startWebBreakout(
-        _ request: WebBreakoutRequest
-    ) async throws -> WebBreakoutSession {
+    /// Fetches the current server-side lifecycle status for `sessionId`
+    /// (`GET /v1/web/sessions/:id/status`).
+    public func getWebSessionStatus(sessionId: String) async throws -> WebSessionStatus {
         guard let activeCore = lock.withLock({ core }) else {
             throw NuxieError.notConfigured
         }
         let initiatingGeneration = activeCore.identity.snapshot().personGeneration
         await activeCore.runFacadeOperation {}
-        return try await activeCore.webFunnel.startBreakout(
-            request,
+        return try await activeCore.webFunnel.getWebSessionStatus(
+            sessionId: sessionId,
             expectedPersonGeneration: initiatingGeneration
         )
+    }
+
+    /// Reconciles any pending App-to-Web surface session by polling
+    /// `GET /v1/web/sessions/:id/status`, redeeming any issued claim token, and resuming or
+    /// cancelling any waiting native Experience.
+    public func reconcilePendingWebSession() async {
+        guard let activeCore = lock.withLock({ core }) else { return }
+        await activeCore.runFacadeOperation {}
+        await activeCore.webFunnel.reconcilePendingWebSession(waitForGrace: false)
     }
 
     // MARK: - Features & Metering
@@ -565,17 +636,6 @@ public final class NuxieSDK: @unchecked Sendable {
             throw NuxieError.notConfigured
         }
         _ = try await activeCore.syncCoordinator.sync()
-    }
-
-    internal func reconcilePendingBreakoutForTesting() async {
-        guard let activeCore = lock.withLock({ core }) else { return }
-        await activeCore.webFunnel.reconcilePendingBreakoutOnForeground()
-    }
-
-    internal func purchaseViaBreakoutForTesting(_ request: WebBreakoutRequest) async -> WebBreakoutPurchaseOutcome {
-        guard let activeCore = lock.withLock({ core }) else { return .failed }
-        let generation = activeCore.identity.snapshot().personGeneration
-        return await activeCore.webFunnel.purchaseViaBreakout(request, expectedPersonGeneration: generation)
     }
 
     // MARK: - Private

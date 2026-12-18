@@ -201,6 +201,8 @@ package struct NuxMachineSheetState: Equatable, Sendable {
         /// Tell the edge the host's own fault: the person gave up on a page
         /// whose files never came.
         case hostFault(NuxMachineHostFault)
+        /// Open a hosted `surface="web"` session while keeping the native stack held.
+        case openWebSurface(NuxMachineOpenWebSurface)
     }
 
     package private(set) var record: Record = .notStarted
@@ -496,6 +498,8 @@ package struct NuxMachineSheetState: Equatable, Sendable {
         case .assets(let now):
             assets = now
             return [.assets(now)]
+        case .openWebSurface(let surface):
+            return [.openWebSurface(surface)]
         }
     }
 

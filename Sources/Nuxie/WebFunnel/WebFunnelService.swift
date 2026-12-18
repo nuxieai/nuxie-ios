@@ -5,61 +5,25 @@ import UIKit
 import AppKit
 #endif
 
-/// Outcome of an in-place App2Web Breakout purchase triggered by a native Experience `purchase()` action.
-enum WebBreakoutPurchaseOutcome: Equatable, Sendable {
-    case completed
-    case canceled
-    case failed
-}
-
-/// Coordinates Web2App `/r/<token>` claim redemption and App2Web `/b/<entryToken>` Breakout
-/// checkout with `SyncCoordinator`, `FeatureService`, and the host browser.
+/// Coordinates Web2App `/r/<token>` claim redemption and App-to-Web surface sessions
+/// (`/v1/web/sessions/*`) with `SyncCoordinator`, `FeatureService`, `PrimerExperienceRunner`,
+/// and the host browser.
 actor WebFunnelService {
-    private final class BreakoutPurchaseWaiter: @unchecked Sendable {
-        let id = UUID()
-        let breakoutId: String
-        private let lock = NSLock()
-        private var continuation: CheckedContinuation<WebBreakoutPurchaseOutcome, Never>?
-        private var settledOutcome: WebBreakoutPurchaseOutcome?
-
-        init(breakoutId: String) {
-            self.breakoutId = breakoutId
-        }
-
-        func attach(_ continuation: CheckedContinuation<WebBreakoutPurchaseOutcome, Never>) {
-            let immediate: WebBreakoutPurchaseOutcome? = lock.withLock {
-                if let settledOutcome {
-                    return settledOutcome
-                }
-                self.continuation = continuation
-                return nil
-            }
-            if let immediate {
-                continuation.resume(returning: immediate)
-            }
-        }
-
-        @discardableResult
-        func resolve(_ outcome: WebBreakoutPurchaseOutcome) -> Bool {
-            let cont: CheckedContinuation<WebBreakoutPurchaseOutcome, Never>? = lock.withLock {
-                guard settledOutcome == nil else { return nil }
-                settledOutcome = outcome
-                let current = continuation
-                continuation = nil
-                return current
-            }
-            cont?.resume(returning: outcome)
-            return cont != nil
-        }
-    }
-
-    private struct PendingBreakout {
-        let breakoutId: String
+    private struct PendingWebSession {
+        let sessionId: String
+        let authoredExperienceId: String?
+        let experienceId: String?
+        let targetRoute: String?
         let reconcileUntil: Date
         let installId: UUID
         let personGeneration: UInt64
-        var baselineFeatures: [String: FeatureAccess]
-        var purchaseWaiter: BreakoutPurchaseWaiter?
+        var hasWaitingExperience: Bool
+    }
+
+    private struct PrestageEntry {
+        let request: WebSessionRequest
+        let scope: WebSessionScope
+        let session: WebSession
     }
 
     private let coreInstanceId: UUID
@@ -69,13 +33,15 @@ actor WebFunnelService {
     private let identity: IdentityService
     private let dateProvider: DateProviderProtocol
     private let sleepProvider: SleepProviderProtocol
-    private let foregroundBreakoutGraceDelay: TimeInterval
-    private let foregroundBreakoutRetryDelay: TimeInterval
+    private let foregroundSessionGraceDelay: TimeInterval
+    private let foregroundSessionRetryDelay: TimeInterval
     private let openURL: @Sendable (URL) async -> Bool
     private let onClaimRedeemed: @Sendable (WebClaimRedemptionResult, UInt64) async -> Void
+    private let onClaimFailed: @Sendable (WebFunnelError, UInt64) async -> Void
+    private let onWebSessionReturn: @Sendable (PrimerWebSurfaceReturn) async -> Void
 
-    private var pendingBreakout: PendingBreakout?
-    private var finalizingBreakoutWaiters: [UUID: BreakoutPurchaseWaiter] = [:]
+    private var pendingSession: PendingWebSession?
+    private var preStagedSessions: [PrestageEntry] = []
     private var reconciliationTask: Task<Void, Never>?
     private var activeRedemptionCount: Int = 0
     private var redemptionIdleWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
@@ -84,14 +50,11 @@ actor WebFunnelService {
     private static let maxClaimRetries = 2
     private static let minRetryDelay: TimeInterval = 0.1
     private static let maxRetryDelay: TimeInterval = 30.0
-    private static let checkoutReconciliationLifetime: TimeInterval = 45 * 60
-    private static let defaultForegroundBreakoutGraceDelay: TimeInterval = 0.5
-    private static let defaultForegroundBreakoutRetryDelay: TimeInterval = 1.5
-    private static let waiterExpiryGrace: TimeInterval = 30.0
-    private static let minWaiterTimeout: TimeInterval = 60.0
-    private static let maxWaiterTimeout: TimeInterval = 15 * 60
-    private static let timeoutRedemptionGrace: TimeInterval = 15.0
-    private static let maxRedemptionRewaits = 3
+    private static let sessionReconciliationLifetime: TimeInterval = 45 * 60
+    private static let defaultForegroundSessionGraceDelay: TimeInterval = 0.5
+    private static let defaultForegroundSessionRetryDelay: TimeInterval = 1.5
+    private static let minPrestageRemainingLifetime: TimeInterval = 15.0
+    private static let maxPrestageCacheSize = 8
 
     init(
         coreInstanceId: UUID = UUID(),
@@ -101,10 +64,12 @@ actor WebFunnelService {
         identity: IdentityService,
         dateProvider: DateProviderProtocol = SystemDateProvider(),
         sleepProvider: SleepProviderProtocol = SystemSleepProvider(),
-        foregroundBreakoutGraceDelay: TimeInterval = WebFunnelService.defaultForegroundBreakoutGraceDelay,
-        foregroundBreakoutRetryDelay: TimeInterval = WebFunnelService.defaultForegroundBreakoutRetryDelay,
+        foregroundSessionGraceDelay: TimeInterval = WebFunnelService.defaultForegroundSessionGraceDelay,
+        foregroundSessionRetryDelay: TimeInterval = WebFunnelService.defaultForegroundSessionRetryDelay,
         openURL: (@Sendable (URL) async -> Bool)? = nil,
-        onClaimRedeemed: @escaping @Sendable (WebClaimRedemptionResult, UInt64) async -> Void = { _, _ in }
+        onClaimRedeemed: @escaping @Sendable (WebClaimRedemptionResult, UInt64) async -> Void = { _, _ in },
+        onClaimFailed: @escaping @Sendable (WebFunnelError, UInt64) async -> Void = { _, _ in },
+        onWebSessionReturn: @escaping @Sendable (PrimerWebSurfaceReturn) async -> Void = { _ in }
     ) {
         self.coreInstanceId = coreInstanceId
         self.api = api
@@ -113,142 +78,169 @@ actor WebFunnelService {
         self.identity = identity
         self.dateProvider = dateProvider
         self.sleepProvider = sleepProvider
-        self.foregroundBreakoutGraceDelay = max(0, foregroundBreakoutGraceDelay)
-        self.foregroundBreakoutRetryDelay = max(0, foregroundBreakoutRetryDelay)
+        self.foregroundSessionGraceDelay = max(0, foregroundSessionGraceDelay)
+        self.foregroundSessionRetryDelay = max(0, foregroundSessionRetryDelay)
         self.openURL = openURL ?? { url in
             await Self.defaultOpenURL(url)
         }
         self.onClaimRedeemed = onClaimRedeemed
+        self.onClaimFailed = onClaimFailed
+        self.onWebSessionReturn = onWebSessionReturn
     }
 
-    // MARK: - Web2App Claim Redemption
+    // MARK: - Web2App & Session Return Claim Redemption
 
     /// Flushes `/v1/sync`, redeems `token` via `POST /v1/web/claims/redeem`, forces a post-commit
-    /// `/v1/sync` refresh via `FeatureService`, and notifies the host delegate if the initiating
-    /// identity is still active.
+    /// `/v1/sync` refresh via `FeatureService`, dispatches any waiting native Experience return,
+    /// and notifies the host delegate if the initiating identity is still active.
     func redeemClaim(
         token rawToken: String,
         expectedPersonGeneration: UInt64? = nil
     ) async throws -> WebClaimRedemptionResult {
+        try await redeemClaimInternal(
+            token: rawToken,
+            expectedPersonGeneration: expectedPersonGeneration,
+            reconcilingSessionId: nil
+        )
+    }
+
+    private func redeemClaimInternal(
+        token rawToken: String,
+        expectedPersonGeneration: UInt64?,
+        reconcilingSessionId: String?
+    ) async throws -> WebClaimRedemptionResult {
         guard !isStopped else { throw CancellationError() }
+
+        let startIdentity = identity.snapshot()
+        if let expectedPersonGeneration, startIdentity.personGeneration != expectedPersonGeneration {
+            throw CancellationError()
+        }
+
         guard let token = WebClaimURLParser.validateToken(rawToken) else {
-            throw WebFunnelError(
+            let error = WebFunnelError(
                 code: "invalid_token",
                 message: "Claim token must be 16 to 256 base64url characters.",
                 isRetryable: false
             )
+            await notifyClaimFailedIfCurrent(error, expectedPersonGeneration: startIdentity.personGeneration)
+            throw error
         }
 
         activeRedemptionCount += 1
         defer { finishActiveRedemption() }
 
-        // Pin the initiating identity & install BEFORE suspending on `/v1/sync` so a concurrent
-        // account switch or reset can never bind the token to a different customer.
-        let startIdentity = identity.snapshot()
-        if let expectedPersonGeneration, startIdentity.personGeneration != expectedPersonGeneration {
-            throw CancellationError()
-        }
         let startDistinctId = startIdentity.distinctId
         guard !startDistinctId.isEmpty, startDistinctId.utf8.count <= 2048 else {
-            throw WebFunnelError(
+            let error = WebFunnelError(
                 code: "invalid_request",
                 message: "Active distinctId is invalid for claim redemption.",
                 isRetryable: false
             )
+            await notifyClaimFailedIfCurrent(error, expectedPersonGeneration: startIdentity.personGeneration)
+            throw error
         }
         let initialInstall = await syncCoordinator.installState()
         guard !initialInstall.isTombstoned else {
-            throw WebFunnelError(
+            let error = WebFunnelError(
                 code: "install_tombstoned",
                 message: "Install has been reset or erased; call reset() before redeeming a web claim.",
                 statusCode: 410,
                 isRetryable: false
             )
+            await notifyClaimFailedIfCurrent(error, expectedPersonGeneration: startIdentity.personGeneration)
+            throw error
         }
         let startInstallId = initialInstall.installId
 
-        // Flush `/v1/sync` first so this mobile install and active `distinct_id` exist in Device
-        // (and any pending `identify()` transition is already persisted server-side).
-        _ = try await syncBeforeWebCall(
-            expectedIdentity: startIdentity,
-            expectedInstallId: startInstallId,
-            forceFullSync: false
-        )
-
-        var attempt = 0
         let result: WebClaimRedemptionResult
-        while true {
-            try Task.checkCancellation()
-            try verifyPinnedIdentity(
+        do {
+            // Flush `/v1/sync` first so this mobile install and active `distinct_id` exist in Device
+            // (and any pending `identify()` transition is already persisted server-side).
+            _ = try await syncBeforeWebCall(
                 expectedIdentity: startIdentity,
                 expectedInstallId: startInstallId,
-                currentInstall: await syncCoordinator.installState()
+                forceFullSync: false
             )
 
-            do {
-                result = try await api.redeemClaim(
-                    token: token,
-                    installId: startInstallId,
-                    distinctId: startDistinctId
+            var attempt = 0
+            while true {
+                try Task.checkCancellation()
+                try verifyPinnedIdentity(
+                    expectedIdentity: startIdentity,
+                    expectedInstallId: startInstallId,
+                    currentInstall: await syncCoordinator.installState()
                 )
-                break
-            } catch let error as WebFunnelError {
-                guard attempt < Self.maxClaimRetries else {
-                    throw error
-                }
-                if error.statusCode == 403 && error.code == "claim_recipient_unverified" {
-                    attempt += 1
-                    LogDebug("Web claim recipient unverified; resyncing install before retry \(attempt, privacy: .publicValue)")
-                    _ = try await syncBeforeWebCall(
-                        expectedIdentity: startIdentity,
-                        expectedInstallId: startInstallId,
-                        forceFullSync: true
+
+                do {
+                    result = try await api.redeemClaim(
+                        token: token,
+                        installId: startInstallId,
+                        distinctId: startDistinctId
                     )
-                    continue
+                    break
+                } catch let error as WebFunnelError {
+                    guard attempt < Self.maxClaimRetries else {
+                        throw error
+                    }
+                    if error.statusCode == 403 && error.code == "claim_recipient_unverified" {
+                        attempt += 1
+                        LogDebug("Web claim recipient unverified; resyncing install before retry \(attempt, privacy: .publicValue)")
+                        _ = try await syncBeforeWebCall(
+                            expectedIdentity: startIdentity,
+                            expectedInstallId: startInstallId,
+                            forceFullSync: true
+                        )
+                        continue
+                    }
+                    let isBusyOrUnavailable = (error.statusCode == 409 && error.code == "claim_redemption_in_progress")
+                        || error.statusCode == 503
+                    guard isBusyOrUnavailable else {
+                        throw error
+                    }
+                    attempt += 1
+                    let backoff = Double(1 << (attempt - 1)) // 1s, 2s
+                    let serverHint = error.retryAfter ?? 0
+                    let delay = min(
+                        max(max(serverHint, backoff), Self.minRetryDelay),
+                        Self.maxRetryDelay
+                    )
+                    LogDebug("Web claim redemption busy (\(error.code, privacy: .publicValue)); retrying attempt \(attempt, privacy: .publicValue)")
+                    try await sleepProvider.sleep(for: delay)
                 }
-                let isBusyOrUnavailable = (error.statusCode == 409 && error.code == "claim_redemption_in_progress")
-                    || error.statusCode == 503
-                guard isBusyOrUnavailable else {
-                    throw error
-                }
-                attempt += 1
-                let backoff = Double(1 << (attempt - 1)) // 1s, 2s
-                let serverHint = error.retryAfter ?? 0
-                let delay = min(
-                    max(max(serverHint, backoff), Self.minRetryDelay),
-                    Self.maxRetryDelay
-                )
-                LogDebug("Web claim redemption busy (\(error.code, privacy: .publicValue)); retrying attempt \(attempt, privacy: .publicValue)")
-                try await sleepProvider.sleep(for: delay)
             }
+        } catch let error as WebFunnelError {
+            await notifyClaimFailedIfCurrent(
+                error,
+                expectedPersonGeneration: startIdentity.personGeneration,
+                expectedInstallId: startInstallId
+            )
+            throw error
         }
 
-        // Only clear the pending Breakout when both the return kind and breakout ID match.
-        // Move any awaiting native purchase waiter into `finalizingBreakoutWaiters` so concurrent
-        // foreground reconciliation cannot race it to `.canceled`, while `handleIdentityChanged()`
-        // and `stop()` can still cancel it if the customer switches mid-refresh.
-        var matchedBreakoutWaiter: BreakoutPurchaseWaiter?
-        if result.isBreakoutReturn,
-           let breakoutId = result.breakoutId,
-           let pending = pendingBreakout,
-           pending.breakoutId == breakoutId {
-            matchedBreakoutWaiter = pending.purchaseWaiter
-            if let waiter = matchedBreakoutWaiter {
-                finalizingBreakoutWaiters[waiter.id] = waiter
+        // An explicit session ID is authoritative: never clear a newer pending session via
+        // experience-ID fallback when a delayed return names a different session.
+        let explicitSessionId = result.sessionId ?? reconcilingSessionId
+        let matchedPending = pendingSession.flatMap { pending -> PendingWebSession? in
+            if let explicitSessionId {
+                return pending.sessionId == explicitSessionId ? pending : nil
             }
-            pendingBreakout = nil
+            if pending.hasWaitingExperience,
+               pending.personGeneration == startIdentity.personGeneration,
+               pending.installId == startInstallId,
+               let authoredId = result.authoredExperienceId,
+               (pending.authoredExperienceId == authoredId || pending.experienceId == authoredId) {
+                return pending
+            }
+            return nil
         }
-        defer {
-            if let waiter = matchedBreakoutWaiter {
-                finalizingBreakoutWaiters.removeValue(forKey: waiter.id)
-                waiter.resolve(.canceled)
-            }
+        if let matchedPending, pendingSession?.sessionId == matchedPending.sessionId {
+            pendingSession = nil
         }
 
         // Refresh full account facts & `$web_handoff` properties via a non-coalescing post-commit
         // `/v1/sync`. The single-use claim token is already spent server-side, so a transient
         // refresh failure must not discard `result`, and superseded identities must not fire
-        // delegate callbacks or report `.completed` onto the previous customer's purchase.
+        // delegate callbacks or resume an Experience for a different customer.
         let postCommitInstall = await syncCoordinator.installState()
         let stillSameCustomer = !isStopped
             && identity.snapshot().personGeneration == startIdentity.personGeneration
@@ -256,33 +248,12 @@ actor WebFunnelService {
             && !postCommitInstall.isTombstoned
 
         if stillSameCustomer {
-            var refreshedAfterClaim: [String: FeatureAccess]?
             do {
-                refreshedAfterClaim = try await features.refreshFeatures(forceFullSync: true)
+                _ = try await features.refreshFeatures(forceFullSync: true)
             } catch is CancellationError {
                 // Keep post-commit refresh cancellation non-fatal for the already-redeemed result.
             } catch {
                 LogWarning("Post-claim feature refresh failed; background sync will reconcile: \(error)")
-            }
-
-            // If a different claim redeemed while another Breakout purchase is awaiting manual
-            // foreground confirmation, fold only the features attributable to that unrelated claim
-            // into the waiting Breakout's baseline so unrelated grants cannot trigger false
-            // positives without masking an independent Breakout payment's grants.
-            if matchedBreakoutWaiter == nil,
-               let refreshedAfterClaim,
-               var currentPending = pendingBreakout,
-               currentPending.personGeneration == startIdentity.personGeneration,
-               currentPending.installId == startInstallId {
-                let claimedFeatureIds = Set(result.features.keys).union(
-                    result.entitlements.compactMap { $0.value ? $0.key : nil }
-                )
-                for featureId in claimedFeatureIds {
-                    if let updated = refreshedAfterClaim[featureId] {
-                        currentPending.baselineFeatures[featureId] = updated
-                    }
-                }
-                pendingBreakout = currentPending
             }
 
             let postRefreshInstall = await syncCoordinator.installState()
@@ -291,31 +262,54 @@ actor WebFunnelService {
                 && postRefreshInstall.installId == startInstallId
                 && !postRefreshInstall.isTombstoned
 
-            if let waiter = matchedBreakoutWaiter {
-                finalizingBreakoutWaiters.removeValue(forKey: waiter.id)
-                waiter.resolve(stillSameAfterRefresh ? .completed : .canceled)
-            }
-
             if stillSameAfterRefresh {
+                let effectiveSessionId = result.sessionId ?? reconcilingSessionId ?? matchedPending?.sessionId
+                let shouldDispatchRunner = result.cancelled
+                    || (result.returnRoute.map { !$0.isEmpty } ?? false)
+                    || (matchedPending?.hasWaitingExperience == true)
+                if shouldDispatchRunner {
+                    let webReturn = PrimerWebSurfaceReturn(
+                        sessionId: effectiveSessionId,
+                        authoredExperienceId: result.authoredExperienceId ?? matchedPending?.authoredExperienceId,
+                        experienceId: result.webContext?.experienceId ?? matchedPending?.experienceId,
+                        returnRoute: result.returnRoute,
+                        returnParams: result.returnParams ?? [:],
+                        returnMode: result.returnMode ?? .replace,
+                        persistedState: result.persistedState ?? [:],
+                        cancelled: result.cancelled,
+                        person: startIdentity.personGeneration
+                    )
+                    await onWebSessionReturn(webReturn)
+                }
+
                 await onClaimRedeemed(result, startIdentity.personGeneration)
             }
-        } else if let waiter = matchedBreakoutWaiter {
-            finalizingBreakoutWaiters.removeValue(forKey: waiter.id)
-            waiter.resolve(.canceled)
         }
 
         return result
     }
 
-    // MARK: - App2Web Breakout Checkout
+    // MARK: - App-to-Web Surface Sessions
 
-    /// Ensures the mobile install is synced with Device and pre-stages a Breakout checkout session.
-    func prepareBreakout(
-        _ request: WebBreakoutRequest,
+    /// Ensures the mobile install is synced with Device and pre-stages a Web Surface Session.
+    func prepareWebSession(
+        _ request: WebSessionRequest,
         expectedPersonGeneration: UInt64? = nil
-    ) async throws -> WebBreakoutSession {
+    ) async throws -> WebSession {
+        try await prepareWebSessionInternal(
+            request,
+            expectedPersonGeneration: expectedPersonGeneration,
+            cachePrestaged: true
+        )
+    }
+
+    private func prepareWebSessionInternal(
+        _ request: WebSessionRequest,
+        expectedPersonGeneration: UInt64?,
+        cachePrestaged: Bool
+    ) async throws -> WebSession {
         guard !isStopped else { throw CancellationError() }
-        let normalized = try validateBreakoutRequest(request)
+        let normalized = try validateWebSessionRequest(request)
 
         let startIdentity = identity.snapshot()
         if let expectedPersonGeneration, startIdentity.personGeneration != expectedPersonGeneration {
@@ -325,7 +319,7 @@ actor WebFunnelService {
         guard !startDistinctId.isEmpty, startDistinctId.count <= 200 else {
             throw WebFunnelError(
                 code: "invalid_request",
-                message: "Breakout checkout requires a distinctId between 1 and 200 characters.",
+                message: "Web session preparation requires a distinctId between 1 and 200 characters.",
                 isRetryable: false
             )
         }
@@ -333,15 +327,14 @@ actor WebFunnelService {
         guard !initialInstall.isTombstoned else {
             throw WebFunnelError(
                 code: "install_tombstoned",
-                message: "Install has been reset or erased; call reset() before starting Breakout checkout.",
+                message: "Install has been reset or erased; call reset() before starting a web session.",
                 statusCode: 410,
                 isRetryable: false
             )
         }
         let startInstallId = initialInstall.installId
 
-        // Ensure the mobile install row exists on Device before opening `/b/<entryToken>`, which
-        // verifies mobile install ownership before creating a Stripe Checkout Session.
+        // Ensure the mobile install row exists on Device before opening `/s/<sessionToken>`.
         _ = try await syncBeforeWebCall(
             expectedIdentity: startIdentity,
             expectedInstallId: startInstallId,
@@ -354,7 +347,7 @@ actor WebFunnelService {
             currentInstall: await syncCoordinator.installState()
         )
 
-        let rawSession = try await api.prepareBreakout(
+        let rawSession = try await api.prepareWebSession(
             request: normalized,
             installId: startInstallId,
             distinctId: startDistinctId
@@ -366,42 +359,41 @@ actor WebFunnelService {
             currentInstall: await syncCoordinator.installState()
         )
 
-        let scope = WebBreakoutScope(
+        let scope = WebSessionScope(
             coreInstanceId: coreInstanceId,
             installId: startInstallId,
             distinctId: startDistinctId,
             personGeneration: startIdentity.personGeneration
         )
-        return WebBreakoutSession(
-            breakoutId: rawSession.breakoutId,
-            entryURL: rawSession.entryURL,
+        let session = WebSession(
+            sessionId: rawSession.sessionId,
+            sessionUrl: rawSession.sessionUrl,
             expiresAt: rawSession.expiresAt,
+            precreatedStripeSessionId: rawSession.precreatedStripeSessionId,
             preparedScope: scope
         )
+
+        if cachePrestaged {
+            storePrestagedSession(request: normalized, scope: scope, session: session)
+        }
+
+        return session
     }
 
-    /// Opens a prepared Breakout session in the external browser and arms foreground recovery.
-    func openBreakout(
-        _ session: WebBreakoutSession,
-        expectedPersonGeneration: UInt64? = nil
-    ) async throws {
-        try await openBreakoutInternal(
-            session,
-            expectedPersonGeneration: expectedPersonGeneration,
-            purchaseWaiter: nil
-        )
-    }
-
-    private func openBreakoutInternal(
-        _ session: WebBreakoutSession,
-        expectedPersonGeneration: UInt64?,
-        purchaseWaiter: BreakoutPurchaseWaiter?
+    /// Opens a prepared Web Surface Session in the external browser and arms foreground
+    /// status reconciliation upon return.
+    func openWebSession(
+        _ session: WebSession,
+        expectedPersonGeneration: UInt64? = nil,
+        requestContext: WebSessionRequest? = nil,
+        fromExperience: Bool = false,
+        onSessionReady: (@Sendable (String) async -> Void)? = nil
     ) async throws {
         guard !isStopped else { throw CancellationError() }
-        guard WebClaimURLParser.isSafeWebDestination(session.entryURL) else {
+        guard WebClaimURLParser.isSafeWebDestination(session.sessionUrl) else {
             throw WebFunnelError(
                 code: "invalid_url",
-                message: "Breakout entry URL must use https.",
+                message: "Web session URL must use https.",
                 isRetryable: false
             )
         }
@@ -412,14 +404,14 @@ actor WebFunnelService {
         guard !currentInstall.isTombstoned else {
             throw WebFunnelError(
                 code: "install_tombstoned",
-                message: "Install has been reset or erased; call reset() before opening Breakout checkout.",
+                message: "Install has been reset or erased; call reset() before opening a web session.",
                 statusCode: 410,
                 isRetryable: false
             )
         }
 
-        // Re-read live identity AFTER asynchronous store reads so an account switch during
-        // suspension can never launch the previous customer's checkout URL.
+        // Re-read live identity after asynchronous store reads so an account switch during
+        // suspension can never launch a previous customer's session URL.
         let liveIdentity = identity.snapshot()
         if let expectedPersonGeneration, liveIdentity.personGeneration != expectedPersonGeneration {
             throw CancellationError()
@@ -431,8 +423,8 @@ actor WebFunnelService {
                   scope.distinctId == liveIdentity.distinctId
             else {
                 throw WebFunnelError(
-                    code: "breakout_identity_mismatch",
-                    message: "Breakout checkout session belongs to a different account or install; prepare a fresh session.",
+                    code: "web_session_identity_mismatch",
+                    message: "Web session belongs to a different account or install; prepare a fresh session.",
                     isRetryable: false
                 )
             }
@@ -441,8 +433,8 @@ actor WebFunnelService {
         let adjustedNow = snapshot.adjustedNow(localNow: dateProvider.now())
         guard session.expiresAt > adjustedNow else {
             throw WebFunnelError(
-                code: "breakout_expired",
-                message: "Breakout checkout session has expired; prepare a fresh session.",
+                code: "web_session_expired",
+                message: "Web session has expired; prepare a fresh session.",
                 statusCode: 410,
                 isRetryable: false
             )
@@ -450,167 +442,219 @@ actor WebFunnelService {
 
         guard !isStopped, !Task.isCancelled else { throw CancellationError() }
 
-        let baselineFeatures = Self.evaluateFeatures(from: snapshot, at: adjustedNow)
+        // Ensure a single-use session URL is never reused from the pre-stage cache.
+        preStagedSessions.removeAll { $0.session.sessionId == session.sessionId }
+
+        let superseded = pendingSession
         let reconcileUntil = max(
             session.expiresAt,
-            adjustedNow.addingTimeInterval(Self.checkoutReconciliationLifetime)
+            adjustedNow.addingTimeInterval(Self.sessionReconciliationLifetime)
         )
-        let supersededWaiter = pendingBreakout?.purchaseWaiter
-        pendingBreakout = PendingBreakout(
-            breakoutId: session.breakoutId,
+        pendingSession = PendingWebSession(
+            sessionId: session.sessionId,
+            authoredExperienceId: requestContext?.authoredExperienceId,
+            experienceId: requestContext?.experienceId,
+            targetRoute: requestContext?.targetRoute,
             reconcileUntil: reconcileUntil,
             installId: currentInstall.installId,
             personGeneration: liveIdentity.personGeneration,
-            baselineFeatures: baselineFeatures,
-            purchaseWaiter: purchaseWaiter
+            hasWaitingExperience: fromExperience
         )
-        supersededWaiter?.resolve(.canceled)
 
-        let opened = await openURL(session.entryURL)
-        if !opened {
-            if pendingBreakout?.breakoutId == session.breakoutId {
-                pendingBreakout = nil
+        if let superseded,
+           superseded.sessionId != session.sessionId,
+           superseded.hasWaitingExperience,
+           superseded.personGeneration == liveIdentity.personGeneration {
+            await onWebSessionReturn(
+                PrimerWebSurfaceReturn(
+                    sessionId: superseded.sessionId,
+                    authoredExperienceId: superseded.authoredExperienceId,
+                    experienceId: superseded.experienceId,
+                    returnRoute: nil,
+                    returnParams: [:],
+                    returnMode: .replace,
+                    persistedState: [:],
+                    cancelled: true,
+                    person: superseded.personGeneration
+                )
+            )
+            // Revalidate ownership, identity, install, and lifecycle state after awaiting the
+            // runner cancellation so a concurrent switch, shutdown, or newer open cannot launch
+            // a stale browser URL.
+            let postCancelInstall = await syncCoordinator.installState()
+            let postCancelIdentity = identity.snapshot()
+            let stillValidAfterCancel = !isStopped
+                && !Task.isCancelled
+                && !postCancelInstall.isTombstoned
+                && postCancelInstall.installId == currentInstall.installId
+                && postCancelIdentity.personGeneration == liveIdentity.personGeneration
+                && postCancelIdentity.distinctId == liveIdentity.distinctId
+                && pendingSession?.sessionId == session.sessionId
+            guard stillValidAfterCancel else {
+                if pendingSession?.sessionId == session.sessionId {
+                    pendingSession = nil
+                }
+                throw CancellationError()
             }
-            purchaseWaiter?.resolve(.failed)
+        }
+
+        if let onSessionReady {
+            await onSessionReady(session.sessionId)
+            let postReadyInstall = await syncCoordinator.installState()
+            let postReadyIdentity = identity.snapshot()
+            let stillValidAfterReady = !isStopped
+                && !Task.isCancelled
+                && !postReadyInstall.isTombstoned
+                && postReadyInstall.installId == currentInstall.installId
+                && postReadyIdentity.personGeneration == liveIdentity.personGeneration
+                && postReadyIdentity.distinctId == liveIdentity.distinctId
+                && pendingSession?.sessionId == session.sessionId
+            guard stillValidAfterReady else {
+                if pendingSession?.sessionId == session.sessionId {
+                    pendingSession = nil
+                }
+                throw CancellationError()
+            }
+        }
+
+        let opened = await openURL(session.sessionUrl)
+        if !opened {
+            if pendingSession?.sessionId == session.sessionId {
+                pendingSession = nil
+            }
             throw WebFunnelError(
                 code: "browser_launch_failed",
-                message: "Unable to open the Breakout checkout URL in the system browser.",
+                message: "Unable to open the web session URL in the system browser.",
                 isRetryable: false
             )
         }
     }
 
-    /// Prepares and opens a Breakout checkout session for an in-place native Experience
-    /// `purchase()` action, suspending until a matching `breakout_return` claim redeems,
-    /// confirmed manual-return access reconciliation completes, or the user returns without
-    /// purchasing. Never dismisses the active Experience.
-    func purchaseViaBreakout(
-        _ request: WebBreakoutRequest,
-        expectedPersonGeneration: UInt64
-    ) async -> WebBreakoutPurchaseOutcome {
-        guard !Task.isCancelled else { return .canceled }
-        guard !isStopped else { return .failed }
-        guard identity.snapshot().personGeneration == expectedPersonGeneration else {
-            LogInfo("Nux: Web Breakout purchase refused: the person it was asked for is no longer here")
-            return .failed
+    /// Consumes a matching pre-staged `WebSession` when available and unexpired, or prepares a
+    /// fresh session via `POST /v1/web/sessions/prepare`, then opens it in the external browser.
+    func openWebSession(
+        _ request: WebSessionRequest,
+        expectedPersonGeneration: UInt64? = nil,
+        fromExperience: Bool = false,
+        onSessionReady: (@Sendable (String) async -> Void)? = nil
+    ) async throws -> WebSession {
+        guard !isStopped else { throw CancellationError() }
+        let normalized = try validateWebSessionRequest(request)
+
+        let currentInstall = await syncCoordinator.installState()
+        let snapshot = await syncCoordinator.currentState()
+        let liveIdentity = identity.snapshot()
+        if let expectedPersonGeneration, liveIdentity.personGeneration != expectedPersonGeneration {
+            throw CancellationError()
         }
 
-        let session: WebBreakoutSession
-        do {
-            session = try await prepareBreakout(
-                request,
-                expectedPersonGeneration: expectedPersonGeneration
-            )
-        } catch is CancellationError {
-            return Task.isCancelled ? .canceled : .failed
-        } catch {
-            LogWarning("Nux: Web Breakout prepare failed: \(error)")
-            return .failed
-        }
-
-        guard !Task.isCancelled else { return .canceled }
-
-        let waiter = BreakoutPurchaseWaiter(breakoutId: session.breakoutId)
-        do {
-            try await openBreakoutInternal(
-                session,
-                expectedPersonGeneration: session.preparedScope?.personGeneration ?? expectedPersonGeneration,
-                purchaseWaiter: waiter
-            )
-        } catch is CancellationError {
-            waiter.resolve(.canceled)
-            return Task.isCancelled ? .canceled : .failed
-        } catch {
-            waiter.resolve(.failed)
-            LogWarning("Nux: Web Breakout open failed: \(error)")
-            return .failed
-        }
-
-        let currentSnapshot = await syncCoordinator.currentState()
-        let adjustedNow = currentSnapshot.adjustedNow(localNow: dateProvider.now())
-        let remaining = session.expiresAt.timeIntervalSince(adjustedNow) + Self.waiterExpiryGrace
-        let timeoutSeconds = min(max(remaining, Self.minWaiterTimeout), Self.maxWaiterTimeout)
-
-        let timeoutTask = Task { [weak self] in
-            do {
-                try await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
-            } catch {
-                return
-            }
-            guard !Task.isCancelled else { return }
-            await self?.handleWaiterTimeout(
-                waiterId: waiter.id,
-                breakoutId: session.breakoutId
-            )
-        }
-        defer { timeoutTask.cancel() }
-
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                waiter.attach(continuation)
-            }
-        } onCancel: {
-            timeoutTask.cancel()
-            waiter.resolve(.canceled)
-            Task { [weak self] in
-                await self?.detachBreakoutWaiter(waiterId: waiter.id, breakoutId: session.breakoutId)
-            }
-        }
-    }
-
-    /// Prepares a Breakout session and immediately opens it in the external browser.
-    func startBreakout(
-        _ request: WebBreakoutRequest,
-        expectedPersonGeneration: UInt64? = nil
-    ) async throws -> WebBreakoutSession {
-        let session = try await prepareBreakout(
-            request,
-            expectedPersonGeneration: expectedPersonGeneration
+        let currentScope = WebSessionScope(
+            coreInstanceId: coreInstanceId,
+            installId: currentInstall.installId,
+            distinctId: liveIdentity.distinctId,
+            personGeneration: liveIdentity.personGeneration
         )
-        try await openBreakout(
+        let adjustedNow = snapshot.adjustedNow(localNow: dateProvider.now())
+
+        let session: WebSession
+        if let cached = takePrestagedSession(
+            matching: normalized,
+            scope: currentScope,
+            adjustedNow: adjustedNow
+        ) {
+            session = cached
+        } else {
+            session = try await prepareWebSessionInternal(
+                normalized,
+                expectedPersonGeneration: expectedPersonGeneration ?? liveIdentity.personGeneration,
+                cachePrestaged: false
+            )
+        }
+
+        try await openWebSession(
             session,
-            expectedPersonGeneration: session.preparedScope?.personGeneration ?? expectedPersonGeneration
+            expectedPersonGeneration: session.preparedScope?.personGeneration ?? expectedPersonGeneration,
+            requestContext: normalized,
+            fromExperience: fromExperience,
+            onSessionReady: onSessionReady
         )
         return session
     }
 
-    /// Schedules foreground Breakout reconciliation off the FIFO facade admission queue so slow
-    /// or offline browser returns never stall identity changes, cached reads, or return links.
+    /// Fetches the current server-side lifecycle status for `sessionId` (`GET /v1/web/sessions/:id/status`).
+    func getWebSessionStatus(
+        sessionId rawSessionId: String,
+        expectedPersonGeneration: UInt64? = nil
+    ) async throws -> WebSessionStatus {
+        guard !isStopped else { throw CancellationError() }
+        let sessionId = rawSessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard WebClaimURLParser.isSafeSegment(sessionId) else {
+            throw WebFunnelError(
+                code: "invalid_request",
+                message: "sessionId must be 1 to 128 ASCII letters, digits, hyphens, or underscores.",
+                isRetryable: false
+            )
+        }
+
+        let startIdentity = identity.snapshot()
+        if let expectedPersonGeneration, startIdentity.personGeneration != expectedPersonGeneration {
+            throw CancellationError()
+        }
+        let initialInstall = await syncCoordinator.installState()
+        guard !initialInstall.isTombstoned else {
+            throw WebFunnelError(
+                code: "install_tombstoned",
+                message: "Install has been reset or erased; call reset() before checking web session status.",
+                statusCode: 410,
+                isRetryable: false
+            )
+        }
+
+        let status = try await api.getWebSessionStatus(
+            sessionId: sessionId,
+            distinctId: startIdentity.distinctId
+        )
+
+        try verifyPinnedIdentity(
+            expectedIdentity: startIdentity,
+            expectedInstallId: initialInstall.installId,
+            currentInstall: await syncCoordinator.installState()
+        )
+        return status
+    }
+
+    // MARK: - Foreground Reconciliation
+
+    /// Schedules foreground web session reconciliation off the FIFO facade admission queue so
+    /// slow or offline browser returns never stall identity changes, cached reads, or return links.
     func scheduleForegroundReconciliation() {
-        guard !isStopped, pendingBreakout != nil else { return }
+        guard !isStopped, pendingSession != nil else { return }
         reconciliationTask?.cancel()
         reconciliationTask = Task { [weak self] in
-            await self?.reconcilePendingBreakoutOnForeground()
+            await self?.reconcilePendingWebSession(waitForGrace: true)
         }
     }
 
-    /// Refreshes entitlements when returning to the foreground after an opened Breakout session,
-    /// clearing the pending Breakout once newly granted or extended access is confirmed.
-    ///
-    /// When an in-place native Experience `purchase()` action is waiting on this Breakout, waits a
-    /// brief grace window (and yields to any in-flight `redeemClaim`) so Universal Link returns win
-    /// cleanly over manual-return cancellation, then confirms access or unblocks the waiting
-    /// purchase with `.canceled` while preserving passive entitlement reconciliation.
-    func reconcilePendingBreakoutOnForeground() async {
-        guard !isStopped, let initialPending = pendingBreakout else { return }
+    /// Polls `GET /v1/web/sessions/:id/status` for the active pending web session, redeems any
+    /// issued `claimToken`, refreshes features, and resumes or cancels any waiting native Experience.
+    func reconcilePendingWebSession(waitForGrace: Bool = false) async {
+        guard !isStopped, let initialPending = pendingSession else { return }
 
-        if initialPending.purchaseWaiter != nil {
-            if activeRedemptionCount == 0, foregroundBreakoutGraceDelay > 0 {
-                do {
-                    try await sleepProvider.sleep(for: foregroundBreakoutGraceDelay)
-                } catch is CancellationError {
-                    return
-                } catch {
-                    // Ignore sleep errors and proceed to reconciliation.
-                }
+        if waitForGrace && activeRedemptionCount == 0 && foregroundSessionGraceDelay > 0 {
+            do {
+                try await sleepProvider.sleep(for: foregroundSessionGraceDelay)
+            } catch is CancellationError {
+                return
+            } catch {
+                // Proceed to status reconciliation if sleep fails.
             }
-            while activeRedemptionCount > 0 && !isStopped && !Task.isCancelled {
-                await waitForActiveRedemptions()
-            }
-            guard !isStopped, !Task.isCancelled else { return }
         }
+        while activeRedemptionCount > 0 && !isStopped && !Task.isCancelled {
+            await waitForActiveRedemptions()
+        }
+        guard !isStopped, !Task.isCancelled else { return }
 
-        guard let pending = pendingBreakout, pending.breakoutId == initialPending.breakoutId else {
+        guard let pending = pendingSession, pending.sessionId == initialPending.sessionId else {
             return
         }
 
@@ -622,172 +666,440 @@ actor WebFunnelService {
         if isStopped
             || currentInstall.isTombstoned
             || pending.installId != currentInstall.installId
-            || pending.personGeneration != currentIdentity.personGeneration
-            || pending.reconcileUntil <= adjustedNow {
-            if pendingBreakout?.breakoutId == pending.breakoutId {
-                let waiter = pendingBreakout?.purchaseWaiter
-                pendingBreakout = nil
-                waiter?.resolve(.canceled)
+            || pending.personGeneration != currentIdentity.personGeneration {
+            if pendingSession?.sessionId == pending.sessionId {
+                pendingSession = nil
             }
             return
         }
 
-        let confirmedFirstAttempt = await refreshAndConfirmBreakoutAccess(for: pending)
-        if confirmedFirstAttempt || Task.isCancelled || isStopped {
+        if pending.reconcileUntil <= adjustedNow {
+            if pendingSession?.sessionId == pending.sessionId {
+                pendingSession = nil
+            }
+            if pending.hasWaitingExperience {
+                await onWebSessionReturn(
+                    PrimerWebSurfaceReturn(
+                        sessionId: pending.sessionId,
+                        authoredExperienceId: pending.authoredExperienceId,
+                        experienceId: pending.experienceId,
+                        returnRoute: nil,
+                        returnParams: [:],
+                        returnMode: .replace,
+                        persistedState: [:],
+                        cancelled: true,
+                        person: pending.personGeneration
+                    )
+                )
+            }
             return
         }
 
-        guard let activeWaiter = pendingBreakout?.breakoutId == pending.breakoutId
-            ? pendingBreakout?.purchaseWaiter
-            : nil
-        else {
+        let status: WebSessionStatus
+        do {
+            status = try await fetchStatusWithBoundedRetry(for: pending, distinctId: currentIdentity.distinctId)
+        } catch is CancellationError {
             return
-        }
-
-        if activeRedemptionCount == 0, foregroundBreakoutRetryDelay > 0 {
-            do {
-                try await sleepProvider.sleep(for: foregroundBreakoutRetryDelay)
-            } catch is CancellationError {
+        } catch let error as WebFunnelError where error.statusCode == 404 {
+            while activeRedemptionCount > 0 && !isStopped && !Task.isCancelled {
+                await waitForActiveRedemptions()
+            }
+            guard !isStopped, !Task.isCancelled else { return }
+            guard let stillPending = pendingSession, stillPending.sessionId == pending.sessionId else {
                 return
-            } catch {
-                // Ignore sleep errors and proceed to confirmation pass.
             }
+            pendingSession = nil
+            if stillPending.hasWaitingExperience {
+                await onWebSessionReturn(
+                    PrimerWebSurfaceReturn(
+                        sessionId: pending.sessionId,
+                        authoredExperienceId: pending.authoredExperienceId,
+                        experienceId: pending.experienceId,
+                        returnRoute: nil,
+                        returnParams: [:],
+                        returnMode: .replace,
+                        persistedState: [:],
+                        cancelled: true,
+                        person: pending.personGeneration
+                    )
+                )
+            }
+            return
+        } catch {
+            LogDebug("Foreground web session status check failed: \(error)")
+            while activeRedemptionCount > 0 && !isStopped && !Task.isCancelled {
+                await waitForActiveRedemptions()
+            }
+            guard !isStopped, !Task.isCancelled else { return }
+            let latestInstall = await syncCoordinator.installState()
+            let latestIdentity = identity.snapshot()
+            // Re-read pending session AFTER every suspension so a concurrent open or redemption
+            // is never overwritten or resurrected.
+            guard !isStopped,
+                  !Task.isCancelled,
+                  !latestInstall.isTombstoned,
+                  latestInstall.installId == pending.installId,
+                  latestIdentity.personGeneration == pending.personGeneration,
+                  var stillPending = pendingSession,
+                  stillPending.sessionId == pending.sessionId,
+                  stillPending.hasWaitingExperience
+            else {
+                return
+            }
+            // Unblock the waiting native experience while retaining passive `pendingSession`
+            // tracking until `reconcileUntil` so a later foreground can still settle.
+            stillPending.hasWaitingExperience = false
+            pendingSession = stillPending
+            await onWebSessionReturn(
+                PrimerWebSurfaceReturn(
+                    sessionId: pending.sessionId,
+                    authoredExperienceId: pending.authoredExperienceId,
+                    experienceId: pending.experienceId,
+                    returnRoute: nil,
+                    returnParams: [:],
+                    returnMode: .replace,
+                    persistedState: [:],
+                    cancelled: true,
+                    person: pending.personGeneration
+                )
+            )
+            return
         }
+
+        // Wait for any Universal Link redemption that started while the status request was in flight
+        // before deciding whether `pendingSession` still needs settlement.
         while activeRedemptionCount > 0 && !isStopped && !Task.isCancelled {
             await waitForActiveRedemptions()
         }
         guard !isStopped, !Task.isCancelled else { return }
-
-        guard let rechecked = pendingBreakout, rechecked.breakoutId == pending.breakoutId else {
+        guard let stillPending = pendingSession, stillPending.sessionId == pending.sessionId else {
+            return
+        }
+        let postStatusInstall = await syncCoordinator.installState()
+        let postStatusIdentity = identity.snapshot()
+        guard !postStatusInstall.isTombstoned,
+              postStatusInstall.installId == pending.installId,
+              postStatusIdentity.personGeneration == pending.personGeneration
+        else {
+            pendingSession = nil
             return
         }
 
-        let confirmedSecondAttempt = await refreshAndConfirmBreakoutAccess(for: rechecked)
-        if confirmedSecondAttempt || Task.isCancelled || isStopped {
-            return
+        // Redeem any minted claim token first (covers `.completed`, `.cancelled` with claim,
+        // and `.expired` within the server's paid-recovery window).
+        if let claimToken = status.claimToken?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !claimToken.isEmpty {
+            do {
+                _ = try await redeemClaimInternal(
+                    token: claimToken,
+                    expectedPersonGeneration: pending.personGeneration,
+                    reconcilingSessionId: pending.sessionId
+                )
+                return
+            } catch is CancellationError {
+                return
+            } catch let error as WebFunnelError {
+                if error.isRetryable {
+                    LogDebug("Foreground web session claim redemption deferred (\(error.code, privacy: .publicValue))")
+                    while activeRedemptionCount > 0 && !isStopped && !Task.isCancelled {
+                        await waitForActiveRedemptions()
+                    }
+                    guard !isStopped, !Task.isCancelled else { return }
+                    let latestInstall = await syncCoordinator.installState()
+                    let latestIdentity = identity.snapshot()
+                    // Release the waiting native screen after retry exhaustion while keeping
+                    // passive `pendingSession` tracking alive so a future foreground can retry.
+                    guard !isStopped,
+                          !Task.isCancelled,
+                          !latestInstall.isTombstoned,
+                          latestInstall.installId == pending.installId,
+                          latestIdentity.personGeneration == pending.personGeneration,
+                          var stillOwned = pendingSession,
+                          stillOwned.sessionId == pending.sessionId,
+                          stillOwned.hasWaitingExperience
+                    else {
+                        return
+                    }
+                    stillOwned.hasWaitingExperience = false
+                    pendingSession = stillOwned
+                    await onWebSessionReturn(
+                        PrimerWebSurfaceReturn(
+                            sessionId: pending.sessionId,
+                            authoredExperienceId: status.authoredExperienceId ?? pending.authoredExperienceId,
+                            experienceId: pending.experienceId,
+                            returnRoute: nil,
+                            returnParams: [:],
+                            returnMode: .replace,
+                            persistedState: [:],
+                            cancelled: true,
+                            person: pending.personGeneration
+                        )
+                    )
+                    return
+                }
+                while activeRedemptionCount > 0 && !isStopped && !Task.isCancelled {
+                    await waitForActiveRedemptions()
+                }
+                guard !isStopped, !Task.isCancelled else { return }
+                // If another redemption already cleared `pendingSession` and settled the runner,
+                // do not fire a duplicate return callback. Otherwise settle our owned wait now.
+                guard let stillOwned = pendingSession, stillOwned.sessionId == pending.sessionId else {
+                    return
+                }
+                pendingSession = nil
+                guard stillOwned.hasWaitingExperience else { return }
+                if status.status == .completed {
+                    do {
+                        _ = try await features.refreshFeatures(forceFullSync: true)
+                    } catch {
+                        LogDebug("Post-reconcile feature refresh failed: \(error)")
+                    }
+                    let latestInstall = await syncCoordinator.installState()
+                    guard !isStopped,
+                          !latestInstall.isTombstoned,
+                          latestInstall.installId == pending.installId,
+                          identity.snapshot().personGeneration == pending.personGeneration
+                    else {
+                        return
+                    }
+                    let hasRoute = status.returnRoute.map { !$0.isEmpty } ?? false
+                    await onWebSessionReturn(
+                        PrimerWebSurfaceReturn(
+                            sessionId: pending.sessionId,
+                            authoredExperienceId: status.authoredExperienceId ?? pending.authoredExperienceId,
+                            experienceId: pending.experienceId,
+                            returnRoute: hasRoute ? status.returnRoute : nil,
+                            returnParams: hasRoute ? (status.returnParams ?? [:]) : [:],
+                            returnMode: status.returnMode ?? .replace,
+                            persistedState: hasRoute ? (status.persistedState ?? [:]) : [:],
+                            cancelled: !hasRoute,
+                            person: pending.personGeneration
+                        )
+                    )
+                } else {
+                    await onWebSessionReturn(
+                        PrimerWebSurfaceReturn(
+                            sessionId: pending.sessionId,
+                            authoredExperienceId: status.authoredExperienceId ?? pending.authoredExperienceId,
+                            experienceId: pending.experienceId,
+                            returnRoute: nil,
+                            returnParams: [:],
+                            returnMode: .replace,
+                            persistedState: [:],
+                            cancelled: true,
+                            person: pending.personGeneration
+                        )
+                    )
+                }
+                return
+            } catch {
+                LogDebug("Foreground web session claim redemption failed: \(error)")
+                return
+            }
         }
 
-        // Recheck active redemptions before detaching the waiter as `.canceled` so a matching
-        // return claim that began during the second feature refresh can finish first.
-        var redemptionRewaits = 0
-        while activeRedemptionCount > 0 && redemptionRewaits < Self.maxRedemptionRewaits {
-            redemptionRewaits += 1
-            await waitForActiveRedemptions()
-            guard !isStopped, !Task.isCancelled else { return }
-            guard let afterRedemption = pendingBreakout,
-                  afterRedemption.breakoutId == pending.breakoutId,
-                  afterRedemption.purchaseWaiter?.id == activeWaiter.id
+        switch status.status {
+        case .completed:
+            if pendingSession?.sessionId == pending.sessionId {
+                pendingSession = nil
+            }
+            do {
+                _ = try await features.refreshFeatures(forceFullSync: true)
+            } catch {
+                LogDebug("Foreground completed web session feature refresh failed: \(error)")
+            }
+            let afterRefreshInstall = await syncCoordinator.installState()
+            guard !isStopped,
+                  !afterRefreshInstall.isTombstoned,
+                  afterRefreshInstall.installId == pending.installId,
+                  identity.snapshot().personGeneration == pending.personGeneration
             else {
                 return
             }
-            let confirmedAfterRedemption = await refreshAndConfirmBreakoutAccess(for: afterRedemption)
-            if confirmedAfterRedemption || Task.isCancelled || isStopped {
-                return
+            if let returnRoute = status.returnRoute, !returnRoute.isEmpty {
+                await onWebSessionReturn(
+                    PrimerWebSurfaceReturn(
+                        sessionId: pending.sessionId,
+                        authoredExperienceId: status.authoredExperienceId ?? pending.authoredExperienceId,
+                        experienceId: pending.experienceId,
+                        returnRoute: returnRoute,
+                        returnParams: status.returnParams ?? [:],
+                        returnMode: status.returnMode ?? .replace,
+                        persistedState: status.persistedState ?? [:],
+                        cancelled: false,
+                        person: pending.personGeneration
+                    )
+                )
+            } else if stillPending.hasWaitingExperience {
+                await onWebSessionReturn(
+                    PrimerWebSurfaceReturn(
+                        sessionId: pending.sessionId,
+                        authoredExperienceId: status.authoredExperienceId ?? pending.authoredExperienceId,
+                        experienceId: pending.experienceId,
+                        returnRoute: nil,
+                        returnParams: [:],
+                        returnMode: .replace,
+                        persistedState: [:],
+                        cancelled: true,
+                        person: pending.personGeneration
+                    )
+                )
+            }
+
+        case .cancelled, .expired:
+            if pendingSession?.sessionId == pending.sessionId {
+                pendingSession = nil
+            }
+            if stillPending.hasWaitingExperience {
+                await onWebSessionReturn(
+                    PrimerWebSurfaceReturn(
+                        sessionId: pending.sessionId,
+                        authoredExperienceId: status.authoredExperienceId ?? pending.authoredExperienceId,
+                        experienceId: pending.experienceId,
+                        returnRoute: nil,
+                        returnParams: [:],
+                        returnMode: .replace,
+                        persistedState: [:],
+                        cancelled: true,
+                        person: pending.personGeneration
+                    )
+                )
+            }
+
+        case .prepared, .opened:
+            let refreshedNow = (await syncCoordinator.currentState()).adjustedNow(localNow: dateProvider.now())
+            if status.expiresAt <= refreshedNow {
+                if pendingSession?.sessionId == pending.sessionId {
+                    pendingSession = nil
+                }
+            } else if var current = pendingSession, current.sessionId == pending.sessionId {
+                current.hasWaitingExperience = false
+                pendingSession = current
+            }
+            // User returned manually from Safari without completing: unlock any waiting native
+            // Experience cleanly while retaining passive tracking until `reconcileUntil` so a
+            // later completion in Safari still reconciles on subsequent foreground return.
+            if stillPending.hasWaitingExperience {
+                await onWebSessionReturn(
+                    PrimerWebSurfaceReturn(
+                        sessionId: pending.sessionId,
+                        authoredExperienceId: status.authoredExperienceId ?? pending.authoredExperienceId,
+                        experienceId: pending.experienceId,
+                        returnRoute: nil,
+                        returnParams: [:],
+                        returnMode: .replace,
+                        persistedState: [:],
+                        cancelled: true,
+                        person: pending.personGeneration
+                    )
+                )
             }
         }
-
-        // Unblock the waiting native paywall in place while retaining passive `pendingBreakout`
-        // reconciliation until `reconcileUntil` so delayed payment settlements still unlock later.
-        detachAndResolveWaiter(
-            waiterId: activeWaiter.id,
-            breakoutId: pending.breakoutId,
-            outcome: .canceled
-        )
     }
 
-    func handleIdentityChanged() {
-        let waiter = pendingBreakout?.purchaseWaiter
-        pendingBreakout = nil
-        waiter?.resolve(.canceled)
-        let finalizing = Array(finalizingBreakoutWaiters.values)
-        finalizingBreakoutWaiters.removeAll()
-        finalizing.forEach { $0.resolve(.canceled) }
+    private func fetchStatusWithBoundedRetry(
+        for pending: PendingWebSession,
+        distinctId: String
+    ) async throws -> WebSessionStatus {
+        do {
+            return try await api.getWebSessionStatus(
+                sessionId: pending.sessionId,
+                distinctId: distinctId
+            )
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as WebFunnelError where error.statusCode == 404 {
+            throw error
+        } catch {
+            guard pending.hasWaitingExperience else { throw error }
+            if activeRedemptionCount == 0 && foregroundSessionRetryDelay > 0 {
+                try await sleepProvider.sleep(for: foregroundSessionRetryDelay)
+            }
+            while activeRedemptionCount > 0 && !isStopped && !Task.isCancelled {
+                await waitForActiveRedemptions()
+            }
+            guard !isStopped, !Task.isCancelled else { throw CancellationError() }
+            guard let stillPending = pendingSession, stillPending.sessionId == pending.sessionId else {
+                throw CancellationError()
+            }
+            return try await api.getWebSessionStatus(
+                sessionId: stillPending.sessionId,
+                distinctId: distinctId
+            )
+        }
+    }
+
+    func handleIdentityChanged() async {
+        let pendingToCancel = pendingSession
+        pendingSession = nil
+        preStagedSessions.removeAll()
         reconciliationTask?.cancel()
         reconciliationTask = nil
         resumeAllRedemptionIdleWaiters()
+
+        // Release any active native web wait (for example when an anonymous user signs in while
+        // preserving `personGeneration` and keeping existing records mounted in `PrimerHost`).
+        if let pendingToCancel, pendingToCancel.hasWaitingExperience {
+            await onWebSessionReturn(
+                PrimerWebSurfaceReturn(
+                    sessionId: pendingToCancel.sessionId,
+                    authoredExperienceId: pendingToCancel.authoredExperienceId,
+                    experienceId: pendingToCancel.experienceId,
+                    returnRoute: nil,
+                    returnParams: [:],
+                    returnMode: .replace,
+                    persistedState: [:],
+                    cancelled: true,
+                    person: pendingToCancel.personGeneration
+                )
+            )
+        }
     }
 
     func stop() {
         isStopped = true
-        let waiter = pendingBreakout?.purchaseWaiter
-        pendingBreakout = nil
-        waiter?.resolve(.canceled)
-        let finalizing = Array(finalizingBreakoutWaiters.values)
-        finalizingBreakoutWaiters.removeAll()
-        finalizing.forEach { $0.resolve(.canceled) }
+        pendingSession = nil
+        preStagedSessions.removeAll()
         reconciliationTask?.cancel()
         reconciliationTask = nil
         resumeAllRedemptionIdleWaiters()
     }
 
-    private func refreshAndConfirmBreakoutAccess(for pending: PendingBreakout) async -> Bool {
-        do {
-            let refreshed = try await features.refreshFeatures(forceFullSync: true)
-            if Self.hasNewOrExtendedAccess(from: pending.baselineFeatures, to: refreshed) {
-                if pendingBreakout?.breakoutId == pending.breakoutId {
-                    let waiter = pendingBreakout?.purchaseWaiter
-                    pendingBreakout = nil
-                    waiter?.resolve(.completed)
-                }
-                return true
-            }
-            return false
-        } catch is CancellationError {
-            return false
-        } catch {
-            LogDebug("Foreground Breakout reconciliation refresh failed: \(error)")
-            return false
-        }
-    }
+    // MARK: - Pre-stage Cache
 
-    private func handleWaiterTimeout(waiterId: UUID, breakoutId: String) async {
-        // If a return claim redemption is already in flight when the timeout fires, allow it a
-        // short bounded grace period to finish so a near-deadline payment isn't canceled mid-redeem.
-        if activeRedemptionCount > 0 && !isStopped && !Task.isCancelled {
-            let graceTask = Task { [weak self] in
-                await self?.waitForActiveRedemptions()
-            }
-            let capTask = Task {
-                try? await Task.sleep(nanoseconds: UInt64(Self.timeoutRedemptionGrace * 1_000_000_000))
-                graceTask.cancel()
-            }
-            await graceTask.value
-            capTask.cancel()
-        }
-        detachAndResolveWaiter(
-            waiterId: waiterId,
-            breakoutId: breakoutId,
-            outcome: .canceled
-        )
-    }
-
-    private func detachBreakoutWaiter(waiterId: UUID, breakoutId: String) {
-        guard var current = pendingBreakout,
-              current.breakoutId == breakoutId,
-              current.purchaseWaiter?.id == waiterId
-        else {
-            return
-        }
-        current.purchaseWaiter = nil
-        pendingBreakout = current
-    }
-
-    private func detachAndResolveWaiter(
-        waiterId: UUID,
-        breakoutId: String,
-        outcome: WebBreakoutPurchaseOutcome
+    private func storePrestagedSession(
+        request: WebSessionRequest,
+        scope: WebSessionScope,
+        session: WebSession
     ) {
-        guard var current = pendingBreakout,
-              current.breakoutId == breakoutId,
-              let waiter = current.purchaseWaiter,
-              waiter.id == waiterId
-        else {
-            return
+        preStagedSessions.removeAll { entry in
+            (entry.request == request && entry.scope == scope)
+                || entry.session.sessionId == session.sessionId
         }
-        current.purchaseWaiter = nil
-        pendingBreakout = current
-        waiter.resolve(outcome)
+        preStagedSessions.append(PrestageEntry(request: request, scope: scope, session: session))
+        if preStagedSessions.count > Self.maxPrestageCacheSize {
+            preStagedSessions.removeFirst(preStagedSessions.count - Self.maxPrestageCacheSize)
+        }
     }
+
+    private func takePrestagedSession(
+        matching request: WebSessionRequest,
+        scope: WebSessionScope,
+        adjustedNow: Date
+    ) -> WebSession? {
+        let minExpiry = adjustedNow.addingTimeInterval(Self.minPrestageRemainingLifetime)
+        preStagedSessions.removeAll { $0.session.expiresAt <= adjustedNow }
+        guard let index = preStagedSessions.firstIndex(where: { entry in
+            entry.request == request
+                && entry.scope == scope
+                && entry.session.expiresAt > minExpiry
+        }) else {
+            return nil
+        }
+        return preStagedSessions.remove(at: index).session
+    }
+
+    // MARK: - Active Redemption Tracking
 
     private func finishActiveRedemption() {
         activeRedemptionCount = max(0, activeRedemptionCount - 1)
@@ -827,6 +1139,25 @@ actor WebFunnelService {
     }
 
     // MARK: - Helpers
+
+    private func notifyClaimFailedIfCurrent(
+        _ error: WebFunnelError,
+        expectedPersonGeneration: UInt64,
+        expectedInstallId: UUID? = nil
+    ) async {
+        guard !isStopped,
+              identity.snapshot().personGeneration == expectedPersonGeneration
+        else {
+            return
+        }
+        if let expectedInstallId {
+            let install = await syncCoordinator.installState()
+            guard !install.isTombstoned, install.installId == expectedInstallId else {
+                return
+            }
+        }
+        await onClaimFailed(error, expectedPersonGeneration)
+    }
 
     private func syncBeforeWebCall(
         expectedIdentity: IdentitySnapshot,
@@ -988,82 +1319,107 @@ actor WebFunnelService {
         }
     }
 
-    private static func evaluateFeatures(
-        from snapshot: SyncStateSnapshot,
-        at now: Date
-    ) -> [String: FeatureAccess] {
-        guard let facts = snapshot.facts else { return [:] }
-        var result: [String: FeatureAccess] = [:]
-        result.reserveCapacity(facts.access.count)
-        for (key, entry) in facts.access {
-            result[key] = FeatureAccess.evaluate(
-                featureId: key,
-                entry: entry,
-                requiredBalance: 1,
-                at: now
-            )
-        }
-        return result
-    }
+    private func validateWebSessionRequest(_ request: WebSessionRequest) throws -> WebSessionRequest {
+        let authoredExperienceId: String? = try normalizeOptionalSafeSegment(
+            request.authoredExperienceId,
+            field: "authoredExperienceId"
+        )
+        let experienceId: String? = try normalizeOptionalSafeSegment(
+            request.experienceId,
+            field: "experienceId"
+        )
+        let experienceVersionId: String? = try normalizeOptionalSafeSegment(
+            request.experienceVersionId,
+            field: "experienceVersionId"
+        )
 
-    private static func hasNewOrExtendedAccess(
-        from baseline: [String: FeatureAccess],
-        to refreshed: [String: FeatureAccess]
-    ) -> Bool {
-        for (featureId, next) in refreshed where next.allowed {
-            guard let prev = baseline[featureId], prev.allowed else {
-                return true
-            }
-            if next.unlimited && !prev.unlimited {
-                return true
-            }
-            if let nextBalance = next.balance, nextBalance > (prev.balance ?? 0) {
-                return true
-            }
-            switch (prev.ends, next.ends) {
-            case (.some, .none):
-                return true
-            case let (.some(prevEnds), .some(nextEnds)) where nextEnds > prevEnds:
-                return true
-            default:
-                break
-            }
-        }
-        return false
-    }
-
-    private func validateBreakoutRequest(_ request: WebBreakoutRequest) throws -> WebBreakoutRequest {
-        let experienceId = request.experienceId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard WebClaimURLParser.isSafeSegment(experienceId) else {
-            throw WebFunnelError(
-                code: "invalid_request",
-                message: "experienceId must be 1 to 128 ASCII letters, digits, hyphens, or underscores.",
-                isRetryable: false
-            )
-        }
-
-        let productId = request.productId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !productId.isEmpty, productId.count <= 256 else {
-            throw WebFunnelError(
-                code: "invalid_request",
-                message: "productId must be 1 to 256 characters.",
-                isRetryable: false
-            )
-        }
-
-        let variantId: String?
-        if let rawVariant = request.variantId {
-            let trimmed = rawVariant.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, trimmed.count <= 128 else {
+        let targetRoute: String?
+        if let rawRoute = request.targetRoute {
+            let trimmed = rawRoute.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, trimmed.count <= 256 else {
                 throw WebFunnelError(
                     code: "invalid_request",
-                    message: "variantId must be 1 to 128 characters when provided.",
+                    message: "targetRoute must be 1 to 256 characters when provided.",
                     isRetryable: false
                 )
             }
-            variantId = trimmed
+            targetRoute = trimmed
         } else {
-            variantId = nil
+            targetRoute = nil
+        }
+
+        let productId: String?
+        if let rawProduct = request.productId {
+            let trimmed = rawProduct.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, trimmed.count <= 256 else {
+                throw WebFunnelError(
+                    code: "invalid_request",
+                    message: "productId must be 1 to 256 characters when provided.",
+                    isRetryable: false
+                )
+            }
+            productId = trimmed
+        } else {
+            productId = nil
+        }
+
+        guard targetRoute != nil || productId != nil else {
+            throw WebFunnelError(
+                code: "invalid_request",
+                message: "Either targetRoute or productId is required.",
+                isRetryable: false
+            )
+        }
+        if targetRoute != nil && authoredExperienceId == nil && experienceId == nil {
+            throw WebFunnelError(
+                code: "invalid_request",
+                message: "authoredExperienceId or experienceId is required when targetRoute is specified.",
+                isRetryable: false
+            )
+        }
+
+        let targetParams: [String: String]?
+        if let rawParams = request.targetParams, !rawParams.isEmpty {
+            for (key, value) in rawParams {
+                guard !key.isEmpty, value.count <= 500 else {
+                    throw WebFunnelError(
+                        code: "invalid_request",
+                        message: "targetParams values must be at most 500 characters.",
+                        isRetryable: false
+                    )
+                }
+            }
+            targetParams = rawParams
+        } else {
+            targetParams = nil
+        }
+
+        let targetQuery: String?
+        if let rawQuery = request.targetQuery {
+            guard rawQuery.count <= 2048 else {
+                throw WebFunnelError(
+                    code: "invalid_request",
+                    message: "targetQuery must be at most 2048 characters.",
+                    isRetryable: false
+                )
+            }
+            targetQuery = rawQuery.isEmpty ? nil : rawQuery
+        } else {
+            targetQuery = nil
+        }
+
+        let persistedState: [String: WebJSONValue]?
+        if let rawState = request.persistedState, !rawState.isEmpty {
+            guard rawState.values.allSatisfy(\.isValidJSON) else {
+                throw WebFunnelError(
+                    code: "invalid_request",
+                    message: "persistedState contains a non-finite number.",
+                    isRetryable: false
+                )
+            }
+            persistedState = rawState
+        } else {
+            persistedState = nil
         }
 
         let locale: String?
@@ -1096,14 +1452,34 @@ actor WebFunnelService {
             customerEmail = nil
         }
 
-        return WebBreakoutRequest(
+        return WebSessionRequest(
+            authoredExperienceId: authoredExperienceId,
             experienceId: experienceId,
+            experienceVersionId: experienceVersionId,
+            targetRoute: targetRoute,
+            targetParams: targetParams,
+            targetQuery: targetQuery,
+            persistedState: persistedState,
             productId: productId,
-            variantId: variantId,
             locale: locale,
-            screenState: request.screenState,
             customerEmail: customerEmail
         )
+    }
+
+    private func normalizeOptionalSafeSegment(
+        _ raw: String?,
+        field: String
+    ) throws -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard WebClaimURLParser.isSafeSegment(trimmed) else {
+            throw WebFunnelError(
+                code: "invalid_request",
+                message: "\(field) must be 1 to 128 ASCII letters, digits, hyphens, or underscores.",
+                isRetryable: false
+            )
+        }
+        return trimmed
     }
 
     private static func isPlausibleEmail(_ email: String) -> Bool {

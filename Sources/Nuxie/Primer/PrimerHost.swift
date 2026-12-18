@@ -185,6 +185,12 @@ package final class PrimerHost: PrimerExperienceRunner {
         /// Unplaceable islands already reported for this record's showing,
         /// deduped once per `(shown, box)` and reset automatically on a new record.
         var unplacedIslands: Set<NuxMachineUnplacedIsland> = []
+        /// Active App-to-Web surface session ID opened by this record while waiting on web.
+        var pendingWebSessionId: String?
+        /// Whether this record emitted `openWebSurface` and is waiting for resume or cancel.
+        var waitingForWebSurface = false
+        /// In-flight task preparing and opening a hosted web surface session.
+        var openWebSurfaceTask: Task<Void, Never>?
 
         init(experience: Listed, person: UInt64, phase: Phase,
              offeredCopyIdentity: (id: UInt64, generation: UInt32)? = nil) {
@@ -590,6 +596,64 @@ package final class PrimerHost: PrimerExperienceRunner {
         }
     }
 
+    package func handleWebSurfaceReturn(_ webReturn: PrimerWebSurfaceReturn) async {
+        let candidates = records.filter {
+            !$0.closing
+                && $0.person == webReturn.person
+                && $0.presenter?.status.record.isFinal == false
+        }
+
+        let target: PrimerRecord?
+        if let sessionId = webReturn.sessionId {
+            // Explicit session IDs are strictly authoritative: `pendingWebSessionId` is registered
+            // via `onSessionReady` before Safari opens, so a delayed return for an older session
+            // can never steal or cancel a newly preparing or active session.
+            target = candidates.first(where: { $0.pendingWebSessionId == sessionId })
+        } else if webReturn.authoredExperienceId != nil || webReturn.experienceId != nil {
+            // Sessionless claims (e.g. Web2App) only match a waiting record for the same Experience
+            // that is not bound to an explicit App-to-Web session ID.
+            target = candidates.first(where: { record in
+                record.waitingForWebSurface
+                    && record.pendingWebSessionId == nil
+                    && ((webReturn.authoredExperienceId != nil && record.id == webReturn.authoredExperienceId)
+                        || (webReturn.experienceId != nil && record.id == webReturn.experienceId))
+            })
+        } else {
+            target = nil
+        }
+
+        guard let record = target, !record.closing else { return }
+        record.openWebSurfaceTask?.cancel()
+        record.openWebSurfaceTask = nil
+        record.waitingForWebSurface = false
+        record.pendingWebSessionId = nil
+
+        guard let presenter = record.presenter else { return }
+        if webReturn.cancelled || (webReturn.returnRoute?.isEmpty ?? true) {
+            _ = await presenter.webSurfaceCancel()
+        } else if let returnRoute = webReturn.returnRoute {
+            let orderedParams = webReturn.returnParams.keys.sorted().compactMap {
+                webReturn.returnParams[$0]
+            }
+            let stateJSON = WebJSONValue.encodeJSONObject(webReturn.persistedState)
+            let machineMode: NuxMachineWebReturnMode = switch webReturn.returnMode {
+            case .push: .push
+            case .replace: .replace
+            case .go: .go
+            }
+            let resumed = await presenter.webSurfaceResume(
+                route: returnRoute,
+                params: orderedParams,
+                stateJSON: stateJSON,
+                mode: machineMode
+            )
+            if !resumed, await presenter.isWaitingWebSurface() {
+                _ = await presenter.webSurfaceCancel()
+            }
+        }
+        settle()
+    }
+
     package func end() async {
         guard let files = services?.files else { return }
         let deviceSync = services?.syncChannel
@@ -778,6 +842,10 @@ package final class PrimerHost: PrimerExperienceRunner {
     /// closing, until everything it started is done.
     private func close(_ record: PrimerRecord) {
         record.closing = true
+        record.openWebSurfaceTask?.cancel()
+        record.openWebSurfaceTask = nil
+        record.waitingForWebSurface = false
+        record.pendingWebSessionId = nil
         record.presenter?.end()
         // Its edge gives the session back once it has closed, before a
         // record after it opens another.
@@ -950,6 +1018,10 @@ package final class PrimerHost: PrimerExperienceRunner {
             guard let self, let record else { return }
             self.islandUnplaced(event, in: record)
         }
+        presenter.onOpenWebSurface = { [weak self, weak record] surface in
+            guard let self, let record else { return }
+            self.openWebSurface(surface, in: record)
+        }
         presenter.blocked = true
         record.presenter = presenter
         record.device = device
@@ -1050,6 +1122,125 @@ package final class PrimerHost: PrimerExperienceRunner {
             person: record.person
         )
         tracks.capture(track)
+    }
+
+    private func openWebSurface(_ surface: NuxMachineOpenWebSurface, in record: PrimerRecord) {
+        guard !record.closing else { return }
+        guard let webSurface = services?.webSurface else {
+            logger.warning("nux.web_surface \(record.id, privacy: .public): webSurface service unavailable; cancelling web handoff")
+            Task { @MainActor [weak self, weak record] in
+                guard let record, !record.closing else { return }
+                _ = await record.presenter?.webSurfaceCancel()
+                self?.settle()
+            }
+            return
+        }
+
+        let publication = record.experience.publication
+        let persistedState = Self.encodePersistedState(surface.persistedState)
+        let request = WebSessionRequest(
+            experienceId: publication.experienceId,
+            experienceVersionId: publication.experienceVersionId,
+            targetRoute: surface.route,
+            targetParams: surface.params.isEmpty ? nil : surface.params,
+            targetQuery: surface.query,
+            persistedState: persistedState.isEmpty ? nil : persistedState,
+            locale: Self.bcp47LocaleIdentifier(for: Locale.current)
+        )
+
+        record.openWebSurfaceTask?.cancel()
+        record.waitingForWebSurface = true
+        record.pendingWebSessionId = nil
+        let person = record.person
+
+        record.openWebSurfaceTask = Task { @MainActor [weak self, weak record] in
+            do {
+                let session = try await webSurface.openWebSurfaceSession(
+                    request,
+                    expectedPersonGeneration: person,
+                    onSessionReady: { sessionId in
+                        await MainActor.run {
+                            guard let record, !record.closing, record.waitingForWebSurface else {
+                                return
+                            }
+                            record.pendingWebSessionId = sessionId
+                        }
+                    }
+                )
+                guard !Task.isCancelled, let record, !record.closing, record.waitingForWebSurface else {
+                    return
+                }
+                record.pendingWebSessionId = session.sessionId
+            } catch is CancellationError {
+                guard let record, !record.closing, record.waitingForWebSurface else { return }
+                record.waitingForWebSurface = false
+                record.pendingWebSessionId = nil
+                _ = await record.presenter?.webSurfaceCancel()
+                self?.settle()
+            } catch {
+                self?.logger.warning("nux.web_surface \(publication.experienceId, privacy: .public) open failed: \(error.localizedDescription, privacy: .public)")
+                guard let record, !record.closing, record.waitingForWebSurface else { return }
+                record.waitingForWebSurface = false
+                record.pendingWebSessionId = nil
+                _ = await record.presenter?.webSurfaceCancel()
+                self?.settle()
+            }
+        }
+    }
+
+    private static func encodePersistedState(_ fields: [NuxMachineField]) -> [String: WebJSONValue] {
+        var result: [String: WebJSONValue] = [:]
+        result.reserveCapacity(fields.count)
+        for field in fields where !field.name.isEmpty {
+            if let encoded = encodeArgumentValue(field.value) {
+                result[field.name] = encoded
+            }
+        }
+        return result
+    }
+
+    private static func encodeArgumentValue(_ value: NuxMachineArgumentValue) -> WebJSONValue? {
+        switch value {
+        case .bool(let flag):
+            return .bool(flag)
+        case .number(let number):
+            guard number.isFinite else { return nil }
+            let rounded = number.rounded(.towardZero)
+            if rounded == number,
+               number >= -9_007_199_254_740_992,
+               number <= 9_007_199_254_740_992 {
+                let intValue = Int(number)
+                if Double(intValue) == number {
+                    return .int(intValue)
+                }
+            }
+            return .double(number)
+        case .text(let text), .enumeration(let text):
+            return .string(text)
+        case .nothing:
+            return .null
+        case .duration(let ms), .moment(let ms):
+            return .int(Int(clamping: ms))
+        case .shape(let children):
+            var dict: [String: WebJSONValue] = [:]
+            dict.reserveCapacity(children.count)
+            for child in children where !child.name.isEmpty {
+                if let encoded = encodeArgumentValue(child.value) {
+                    dict[child.name] = encoded
+                }
+            }
+            return .object(dict)
+        case .list(let elements):
+            return .array(elements.compactMap(encodeArgumentValue))
+        }
+    }
+
+    private static func bcp47LocaleIdentifier(for locale: Locale) -> String {
+        let base = locale.identifier
+            .split(separator: "@", maxSplits: 1, omittingEmptySubsequences: false)
+            .first
+            .map(String.init) ?? locale.identifier
+        return base.replacingOccurrences(of: "_", with: "-")
     }
 
     /// JSON properties for `island.unplaced`: presentation and scene-object
@@ -1364,7 +1555,7 @@ package final class PrimerHost: PrimerExperienceRunner {
     private func open(_ experience: Listed, plan: Data) {
         do {
             let session = try NuxMachineSession(plan: plan)
-            let starts = try session.starts().filter { $0.place == .client }.map(\.event)
+            let starts = try session.starts().filter { $0.place == .client && $0.surface != .web }.map(\.event)
             experience.opened = (plan, Date(), Set(starts))
             logger.info("nux.open \(experience.id, privacy: .public) starts on \(starts, privacy: .public)")
             handKeptTracks(of: experience, in: session)

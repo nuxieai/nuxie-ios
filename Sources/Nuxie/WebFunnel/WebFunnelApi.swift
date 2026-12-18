@@ -19,11 +19,16 @@ package protocol WebFunnelApiProtocol: Sendable {
         distinctId: String
     ) async throws -> WebClaimRedemptionResult
 
-    func prepareBreakout(
-        request: WebBreakoutRequest,
+    func prepareWebSession(
+        request: WebSessionRequest,
         installId: UUID,
         distinctId: String
-    ) async throws -> WebBreakoutSession
+    ) async throws -> WebSession
+
+    func getWebSessionStatus(
+        sessionId: String,
+        distinctId: String?
+    ) async throws -> WebSessionStatus
 }
 
 // MARK: - Wire Models
@@ -34,38 +39,54 @@ private struct RedeemClaimWireRequest: Encodable {
     let distinct_id: String
 }
 
-private struct PrepareBreakoutWireRequest: Encodable {
+private struct PrepareWebSessionWireRequest: Encodable {
+    let authored_experience_id: String?
+    let experience_id: String?
+    let experience_version_id: String?
     let distinct_id: String
     let install_id: String
-    let experience_id: String
-    let product_id: String
-    let variant_id: String?
+    let target_route: String?
+    let target_params: [String: String]?
+    let target_query: String?
+    let persisted_state: [String: WebJSONValue]?
+    let product_id: String?
     let locale: String?
-    let screen_state: [String: AnyCodable]?
     let customer_email: String?
 
     enum CodingKeys: String, CodingKey {
+        case authored_experience_id
+        case experience_id
+        case experience_version_id
         case distinct_id
         case install_id
-        case experience_id
+        case target_route
+        case target_params
+        case target_query
+        case persisted_state
         case product_id
-        case variant_id
         case locale
-        case screen_state
         case customer_email
     }
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(authored_experience_id, forKey: .authored_experience_id)
+        try container.encodeIfPresent(experience_id, forKey: .experience_id)
+        try container.encodeIfPresent(experience_version_id, forKey: .experience_version_id)
         try container.encode(distinct_id, forKey: .distinct_id)
         try container.encode(install_id, forKey: .install_id)
-        try container.encode(experience_id, forKey: .experience_id)
-        try container.encode(product_id, forKey: .product_id)
-        try container.encodeIfPresent(variant_id, forKey: .variant_id)
-        try container.encodeIfPresent(locale, forKey: .locale)
-        if let screen_state, !screen_state.isEmpty {
-            try container.encode(screen_state, forKey: .screen_state)
+        try container.encodeIfPresent(target_route, forKey: .target_route)
+        if let target_params, !target_params.isEmpty {
+            try container.encode(target_params, forKey: .target_params)
         }
+        if let target_query, !target_query.isEmpty {
+            try container.encode(target_query, forKey: .target_query)
+        }
+        if let persisted_state, !persisted_state.isEmpty {
+            try container.encode(persisted_state, forKey: .persisted_state)
+        }
+        try container.encodeIfPresent(product_id, forKey: .product_id)
+        try container.encodeIfPresent(locale, forKey: .locale)
         try container.encodeIfPresent(customer_email, forKey: .customer_email)
     }
 }
@@ -86,13 +107,35 @@ private struct RedeemClaimWireResponse: Decodable {
     let stripe_customer_id: String?
     let entitlements: [String: Bool]?
     let features: [String: WebClaimFeatureWire]?
+    let customer_properties: [String: WebJSONValue]?
     let web_context: [String: AnyCodable]?
-    let breakout_id: String?
+    let authored_experience_id: String?
+    let return_route: String?
+    let return_params: [String: String]?
+    let return_mode: WebReturnMode?
+    let persisted_state: [String: WebJSONValue]?
+    let session_id: String?
+    let cancelled: Bool?
 }
 
-private struct PrepareBreakoutWireResponse: Decodable {
-    let breakout_id: String
-    let entry_url: String
+private struct PrepareWebSessionWireResponse: Decodable {
+    let session_id: String
+    let session_url: String
+    let expires_at: String
+    let precreated_stripe_session_id: String?
+}
+
+private struct WebSessionStatusWireResponse: Decodable {
+    let session_id: String
+    let status: WebSessionLifecycleStatus
+    let authored_experience_id: String?
+    let target_route: String?
+    let return_route: String?
+    let return_params: [String: String]?
+    let return_mode: WebReturnMode?
+    let persisted_state: [String: WebJSONValue]?
+    let claim_token: String?
+    let completed_at: String?
     let expires_at: String
 }
 
@@ -122,7 +165,7 @@ private final class NoRedirectSessionDelegate: NSObject, URLSessionTaskDelegate,
 // MARK: - HTTP Client
 
 /// Low-level HTTP transport for mobile-authenticated `/v1/web/claims/redeem` and
-/// `/v1/web/breakouts/prepare` routes hosted on `apps/nuxie-api`.
+/// `/v1/web/sessions/*` routes hosted on `apps/nuxie-api`.
 package actor WebFunnelApi: WebFunnelApiProtocol {
     package nonisolated let apiKey: String
     package nonisolated let baseURL: URL
@@ -211,79 +254,160 @@ package actor WebFunnelApi: WebFunnelApiProtocol {
             stripeCustomerId: decoded.stripe_customer_id,
             entitlements: decoded.entitlements ?? [:],
             features: features,
+            customerProperties: decoded.customer_properties ?? [:],
             webContext: context,
-            breakoutId: decoded.breakout_id
+            authoredExperienceId: decoded.authored_experience_id,
+            returnRoute: decoded.return_route,
+            returnParams: decoded.return_params,
+            returnMode: decoded.return_mode,
+            persistedState: decoded.persisted_state,
+            sessionId: decoded.session_id,
+            cancelled: decoded.cancelled ?? false
         )
     }
 
-    package func prepareBreakout(
-        request: WebBreakoutRequest,
+    package func prepareWebSession(
+        request: WebSessionRequest,
         installId: UUID,
         distinctId: String
-    ) async throws -> WebBreakoutSession {
-        let encodedScreenState: [String: AnyCodable]? = request.screenState.isEmpty
-            ? nil
-            : request.screenState.mapValues { value in
-                switch value {
-                case .string(let s): AnyCodable(s)
-                case .int(let i): AnyCodable(i)
-                case .double(let d): AnyCodable(d)
-                case .bool(let b): AnyCodable(b)
-                }
-            }
-
-        let wireBody = PrepareBreakoutWireRequest(
+    ) async throws -> WebSession {
+        let wireBody = PrepareWebSessionWireRequest(
+            authored_experience_id: request.authoredExperienceId,
+            experience_id: request.experienceId,
+            experience_version_id: request.experienceVersionId,
             distinct_id: distinctId,
             install_id: installId.uuidString.lowercased(),
-            experience_id: request.experienceId,
+            target_route: request.targetRoute,
+            target_params: request.targetParams,
+            target_query: request.targetQuery,
+            persisted_state: request.persistedState,
             product_id: request.productId,
-            variant_id: request.variantId,
             locale: request.locale,
-            screen_state: encodedScreenState,
             customer_email: request.customerEmail
         )
-        let (data, response) = try await performPOST(path: "/v1/web/breakouts/prepare", body: wireBody)
+        let (data, response) = try await performPOST(path: "/v1/web/sessions/prepare", body: wireBody)
         try validateStatus(response, data: data)
 
-        let decoded: PrepareBreakoutWireResponse
+        let decoded: PrepareWebSessionWireResponse
         do {
-            decoded = try JSONDecoder().decode(PrepareBreakoutWireResponse.self, from: data)
+            decoded = try JSONDecoder().decode(PrepareWebSessionWireResponse.self, from: data)
         } catch {
             throw WebFunnelError(
                 code: "decoding_error",
-                message: "Failed to decode Breakout preparation response: \(error.localizedDescription)",
+                message: "Failed to decode web session preparation response: \(error.localizedDescription)",
                 statusCode: response.statusCode,
                 isRetryable: false
             )
         }
 
-        guard let entryURL = URL(string: decoded.entry_url),
-              WebClaimURLParser.isSafeWebDestination(entryURL),
+        guard let sessionUrl = URL(string: decoded.session_url),
+              WebClaimURLParser.isSafeWebDestination(sessionUrl),
               let expiresAt = SyncTimestamp.parse(decoded.expires_at),
-              !decoded.breakout_id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+              !decoded.session_id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else {
             throw WebFunnelError(
                 code: "decoding_error",
-                message: "Breakout preparation response contained an invalid entry URL or timestamp.",
+                message: "Web session preparation response contained an invalid URL or timestamp.",
                 statusCode: response.statusCode,
                 isRetryable: false
             )
         }
 
-        return WebBreakoutSession(
-            breakoutId: decoded.breakout_id,
-            entryURL: entryURL,
+        return WebSession(
+            sessionId: decoded.session_id,
+            sessionUrl: sessionUrl,
+            expiresAt: expiresAt,
+            precreatedStripeSessionId: decoded.precreated_stripe_session_id
+        )
+    }
+
+    package func getWebSessionStatus(
+        sessionId: String,
+        distinctId: String?
+    ) async throws -> WebSessionStatus {
+        guard WebClaimURLParser.isSafeSegment(sessionId) else {
+            throw WebFunnelError(
+                code: "invalid_request",
+                message: "sessionId must be 1 to 128 ASCII letters, digits, hyphens, or underscores.",
+                isRetryable: false
+            )
+        }
+
+        var queryItems: [URLQueryItem] = []
+        if let distinctId, !distinctId.isEmpty {
+            queryItems.append(URLQueryItem(name: "distinct_id", value: distinctId))
+        }
+
+        let (data, response) = try await performGET(
+            path: "/v1/web/sessions/\(sessionId)/status",
+            queryItems: queryItems.isEmpty ? nil : queryItems
+        )
+        try validateStatus(response, data: data)
+
+        let decoded: WebSessionStatusWireResponse
+        do {
+            decoded = try JSONDecoder().decode(WebSessionStatusWireResponse.self, from: data)
+        } catch {
+            throw WebFunnelError(
+                code: "decoding_error",
+                message: "Failed to decode web session status response: \(error.localizedDescription)",
+                statusCode: response.statusCode,
+                isRetryable: false
+            )
+        }
+
+        guard let expiresAt = SyncTimestamp.parse(decoded.expires_at),
+              !decoded.session_id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else {
+            throw WebFunnelError(
+                code: "decoding_error",
+                message: "Web session status response contained an invalid identifier or timestamp.",
+                statusCode: response.statusCode,
+                isRetryable: false
+            )
+        }
+
+        return WebSessionStatus(
+            sessionId: decoded.session_id,
+            status: decoded.status,
+            authoredExperienceId: decoded.authored_experience_id,
+            targetRoute: decoded.target_route,
+            returnRoute: decoded.return_route,
+            returnParams: decoded.return_params,
+            returnMode: decoded.return_mode,
+            persistedState: decoded.persisted_state,
+            claimToken: decoded.claim_token,
+            completedAt: decoded.completed_at.flatMap(SyncTimestamp.parse),
             expiresAt: expiresAt
         )
     }
 
     // MARK: - HTTP Mechanics
 
+    private func performGET(
+        path: String,
+        queryItems: [URLQueryItem]?
+    ) async throws -> (Data, HTTPURLResponse) {
+        guard let url = buildURL(path: path, queryItems: queryItems) else {
+            throw WebFunnelError(
+                code: "invalid_url",
+                message: "Invalid web funnel API endpoint URL.",
+                isRetryable: false
+            )
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = requestTimeout
+        applyCommonHeaders(to: &request)
+        return try await execute(request)
+    }
+
     private func performPOST<Body: Encodable>(
         path: String,
         body: Body
     ) async throws -> (Data, HTTPURLResponse) {
-        guard let url = buildURL(path: path) else {
+        guard let url = buildURL(path: path, queryItems: nil) else {
             throw WebFunnelError(
                 code: "invalid_url",
                 message: "Invalid web funnel API endpoint URL.",
@@ -306,12 +430,19 @@ package actor WebFunnelApi: WebFunnelApiProtocol {
         request.httpMethod = "POST"
         request.timeoutInterval = requestTimeout
         request.httpBody = bodyData
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        applyCommonHeaders(to: &request)
+        return try await execute(request)
+    }
+
+    private func applyCommonHeaders(to request: inout URLRequest) {
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("gzip", forHTTPHeaderField: "Accept-Encoding")
         request.setValue("Nuxie-iOS-SDK/\(SDKVersion.current)", forHTTPHeaderField: "User-Agent")
+    }
 
+    private func execute(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let data: Data
         let response: URLResponse
         do {
@@ -344,14 +475,33 @@ package actor WebFunnelApi: WebFunnelApiProtocol {
         return (data, httpResponse)
     }
 
-    private func buildURL(path: String) -> URL? {
+    private static let strictQueryValueAllowed: CharacterSet = {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        return allowed
+    }()
+
+    private func buildURL(path: String, queryItems: [URLQueryItem]?) -> URL? {
         guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: true) else {
             return nil
         }
         let basePath = components.path.hasSuffix("/") ? String(components.path.dropLast()) : components.path
         let normalizedPath = path.hasPrefix("/") ? path : "/\(path)"
         components.path = basePath + normalizedPath
-        components.queryItems = nil
+        if let queryItems, !queryItems.isEmpty {
+            // Encode query keys and values strictly (including `+` as `%2B`) so servers using
+            // form-urlencoded query decoding never turn literal plus signs into spaces.
+            components.percentEncodedQuery = queryItems.map { item in
+                let name = item.name.addingPercentEncoding(withAllowedCharacters: Self.strictQueryValueAllowed) ?? item.name
+                if let value = item.value {
+                    let encodedValue = value.addingPercentEncoding(withAllowedCharacters: Self.strictQueryValueAllowed) ?? value
+                    return "\(name)=\(encodedValue)"
+                }
+                return name
+            }.joined(separator: "&")
+        } else {
+            components.percentEncodedQuery = nil
+        }
         return components.url
     }
 

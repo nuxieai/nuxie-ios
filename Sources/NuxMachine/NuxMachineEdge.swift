@@ -226,6 +226,9 @@ package enum NuxMachineHostRow: Equatable, Sendable {
     /// Where the files the shown pages need stand, told when it changes
     /// ([`NuxMachineAssets`]).
     case assets(NuxMachineAssets)
+    /// Navigation crossed onto a hosted `surface="web"` route; the host opens
+    /// the web surface session while keeping the native stack mounted underneath.
+    case openWebSurface(NuxMachineOpenWebSurface)
 }
 
 /// Where the folder's files that the shown pages draw stand, by path: what
@@ -447,6 +450,12 @@ package enum NuxMachineEdgeEntry: Equatable, Sendable {
     case save([NuxMachineField])
     /// The session took what the host said of the world ([`world`]).
     case world(NuxMachineWorldWord)
+    /// The machine asked the host to open a hosted `surface="web"` route.
+    case openWebSurface(NuxMachineOpenWebSurface)
+    /// The host resumed the waiting native session from a completed web surface.
+    case webSurfaceResume(route: String, params: [String], mode: NuxMachineWebReturnMode)
+    /// The host cancelled a waiting hosted web surface handoff.
+    case webSurfaceCancel
 }
 
 /// What a host says of the world (`nux_machine.h`, THE WORLD), besides
@@ -1513,6 +1522,78 @@ package actor NuxMachineEdge {
     /// Reads and clears the last non-fatal refusal recorded during a driver round.
     package func takeRoundRefusal() async throws -> NuxMachineError? {
         try await inTurn { _ in try session.takeRoundRefusal() }
+    }
+
+    /// Whether the session's open native record is waiting on a hosted `surface="web"` handoff.
+    package func isWaitingWebSurface() async -> Bool {
+        await inTurn { _ in
+            (try? session.isWaitingWebSurface()) ?? false
+        }
+    }
+
+    /// Resumes an open native session waiting on a hosted `surface="web"` handoff.
+    /// Non-fatal refusals return `false` without faulting the running edge so the host
+    /// can recover or keep waiting cleanly.
+    package func webSurfaceResume(
+        route: String,
+        params: [String] = [],
+        stateJSON: String = "",
+        mode: NuxMachineWebReturnMode = .replace,
+        now: Int64
+    ) async -> Bool {
+        await inTurn { turn in
+            await deliver(turn, stopped: false) { delivery in
+                let rows: [NuxMachineRow]
+                do {
+                    rows = try session.webSurfaceResume(
+                        route: route,
+                        params: params,
+                        stateJSON: stateJSON,
+                        mode: mode,
+                        now: now
+                    )
+                } catch let error as NuxMachineError {
+                    if case .faulted = error {
+                        await refused(error, doing: "web_surface_resume", now: now, &delivery)
+                    } else {
+                        Self.logger.warning("web_surface_resume rejected (\(error.code, privacy: .public)) for route \(route, privacy: .public)")
+                    }
+                    return false
+                } catch {
+                    Self.logger.warning("web_surface_resume failed for route \(route, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    return false
+                }
+                log.append(.webSurfaceResume(route: route, params: params, mode: mode))
+                await apply(rows, now: now, &delivery)
+                return true
+            }
+        }
+    }
+
+    /// Cancels a pending hosted `surface="web"` handoff, rolling back slots changed by
+    /// the transition step while keeping the held native route mounted.
+    package func webSurfaceCancel(now: Int64) async -> Bool {
+        await inTurn { turn in
+            await deliver(turn, stopped: false) { delivery in
+                let rows: [NuxMachineRow]
+                do {
+                    rows = try session.webSurfaceCancel(now: now)
+                } catch let error as NuxMachineError {
+                    if case .faulted = error {
+                        await refused(error, doing: "web_surface_cancel", now: now, &delivery)
+                    } else {
+                        Self.logger.warning("web_surface_cancel rejected (\(error.code, privacy: .public))")
+                    }
+                    return false
+                } catch {
+                    Self.logger.warning("web_surface_cancel failed: \(error.localizedDescription, privacy: .public)")
+                    return false
+                }
+                log.append(.webSurfaceCancel)
+                await apply(rows, now: now, &delivery)
+                return true
+            }
+        }
     }
 
     /// Read which files the views draw and ask the byte source for each it
@@ -3903,6 +3984,9 @@ package actor NuxMachineEdge {
                 // The device says the saved slots to the server as well;
                 // this host keeps nothing of its own from them.
                 log.append(.save(fields))
+            case .openWebSurface(let surface):
+                log.append(.openWebSurface(surface))
+                delivery.told(.openWebSurface(surface))
             case .unknown:
                 fail(NuxMachineEdgeFault(code: "edge.unhandled-row", detail: "\(row)"), &delivery)
                 return

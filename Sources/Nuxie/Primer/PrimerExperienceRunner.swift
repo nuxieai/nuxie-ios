@@ -73,6 +73,9 @@ package protocol PrimerExperienceRunner: AnyObject, Sendable {
     var handlesSyncStateDirectly: Bool { get }
     /// Dismisses any currently presented Nux Experience.
     @MainActor func dismiss() async
+    /// Delivers a completed or cancelled App-to-Web surface session return onto any waiting
+    /// native Experience record matching `webReturn`.
+    @MainActor func handleWebSurfaceReturn(_ webReturn: PrimerWebSurfaceReturn) async
 }
 
 extension PrimerExperienceRunner {
@@ -83,6 +86,65 @@ extension PrimerExperienceRunner {
     package func profileAsks(for person: UInt64) async -> PrimerProfileAsks? { nil }
     package func profileAnswered(_ answers: [PrimerProfileAnswer], to asks: PrimerProfileAsks) async {}
     @MainActor package func dismiss() async {}
+    @MainActor package func handleWebSurfaceReturn(_ webReturn: PrimerWebSurfaceReturn) async {}
+}
+
+/// Cross-surface return payload delivered to `PrimerExperienceRunner` when a hosted web surface
+/// session completes or cancels (via `/r/<token>` claim redemption or foreground reconciliation).
+package struct PrimerWebSurfaceReturn: Equatable, Sendable {
+    package let sessionId: String?
+    package let authoredExperienceId: String?
+    package let experienceId: String?
+    package let returnRoute: String?
+    package let returnParams: [String: String]
+    package let returnMode: WebReturnMode
+    package let persistedState: [String: WebJSONValue]
+    package let cancelled: Bool
+    package let person: UInt64
+
+    package init(
+        sessionId: String? = nil,
+        authoredExperienceId: String? = nil,
+        experienceId: String? = nil,
+        returnRoute: String? = nil,
+        returnParams: [String: String] = [:],
+        returnMode: WebReturnMode = .replace,
+        persistedState: [String: WebJSONValue] = [:],
+        cancelled: Bool = false,
+        person: UInt64
+    ) {
+        self.sessionId = sessionId
+        self.authoredExperienceId = authoredExperienceId
+        self.experienceId = experienceId
+        self.returnRoute = returnRoute
+        self.returnParams = returnParams
+        self.returnMode = returnMode
+        self.persistedState = persistedState
+        self.cancelled = cancelled
+        self.person = person
+    }
+}
+
+/// Bridge allowing a native Experience runner to open pre-staged App-to-Web surface sessions.
+package protocol PrimerWebSurfaceService: Sendable {
+    func openWebSurfaceSession(
+        _ request: WebSessionRequest,
+        expectedPersonGeneration: UInt64,
+        onSessionReady: (@Sendable (String) async -> Void)?
+    ) async throws -> WebSession
+}
+
+extension PrimerWebSurfaceService {
+    package func openWebSurfaceSession(
+        _ request: WebSessionRequest,
+        expectedPersonGeneration: UInt64
+    ) async throws -> WebSession {
+        try await openWebSurfaceSession(
+            request,
+            expectedPersonGeneration: expectedPersonGeneration,
+            onSessionReady: nil
+        )
+    }
 }
 
 /// Why the profile that listed the Nux Experiences went.
@@ -128,13 +190,16 @@ package struct PrimerExperienceServices: Sendable {
     /// Injectable URL opener for `nux/app`'s `open_link(url)` (`UNIV-7558`).
     /// When `nil`, the edge opens validated URLs through `UIApplication.shared.open`.
     package let openLink: (@Sendable (URL) async -> Bool)?
+    /// Cross-surface web session service used when a native Experience crosses onto `surface="web"`.
+    package let webSurface: (any PrimerWebSurfaceService)?
 
     package init(directory: URL, files: PrimerFiles, store: any PrimerStoreService, install: UUID,
                  tracks: any PrimerTrackService, transport: any PrimerTransport = PrimerNoServer(),
                  syncChannel: (any PrimerSyncChannel)? = nil,
                  sleepProvider: any SleepProviderProtocol = SystemSleepProvider(),
                  productCache: PrimerProductDiskCache? = nil,
-                 openLink: (@Sendable (URL) async -> Bool)? = nil) {
+                 openLink: (@Sendable (URL) async -> Bool)? = nil,
+                 webSurface: (any PrimerWebSurfaceService)? = nil) {
         self.directory = directory
         self.files = files
         self.store = store
@@ -145,6 +210,7 @@ package struct PrimerExperienceServices: Sendable {
         self.sleepProvider = sleepProvider
         self.productCache = productCache
         self.openLink = openLink
+        self.webSurface = webSurface
     }
 }
 
@@ -274,30 +340,15 @@ package protocol PrimerStoreService: Sendable {
     /// Whether the current person holds an active entitlement or verified
     /// transaction for `id`. Throws a [`PrimerStoreFailure`] if unavailable.
     func has(id: String) async throws -> Bool
-    /// Whether native Experience `purchase()` actions with a declared `web` product ID should
-    /// default to Web Breakout checkout when `checkout` is omitted.
-    var prefersWebBreakout: Bool { get }
     /// Buy the product `id` for `person`, offered by `publication`.
     func purchase(id: String, for person: UInt64, from publication: PrimerPublication) async -> PrimerPurchaseStatus
-    /// Buy `webProductId` via App2Web Breakout checkout in place for `person`, offered by `publication`.
-    func purchaseViaWebBreakout(webProductId: String, for person: UInt64, from publication: PrimerPublication) async -> PrimerPurchaseStatus
     /// Restore `person`'s purchases.
     func restore(for person: UInt64) async -> PrimerPurchaseStatus
 }
 
 extension PrimerStoreService {
-    package var prefersWebBreakout: Bool { false }
-
     package func has(id: String) async throws -> Bool {
         try await product(id: id)?.owned ?? false
-    }
-
-    package func purchaseViaWebBreakout(
-        webProductId: String,
-        for person: UInt64,
-        from publication: PrimerPublication
-    ) async -> PrimerPurchaseStatus {
-        .failed
     }
 }
 

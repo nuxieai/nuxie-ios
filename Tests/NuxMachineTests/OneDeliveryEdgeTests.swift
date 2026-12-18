@@ -318,7 +318,7 @@ final class OneDeliveryEdgeTests: XCTestCase {
     private static func isShowing(_ row: NuxMachineHostRow) -> Bool {
         switch row {
         case .dismiss: return true
-        case .wakeAt, .end, .assets: return false
+        case .wakeAt, .end, .assets, .openWebSurface: return false
         }
     }
 

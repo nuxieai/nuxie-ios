@@ -68,7 +68,8 @@ final class NuxieCore: @unchecked Sendable {
         configuration: NuxieSetupConfiguration,
         featureInfo: FeatureInfo,
         overrides: NuxieCoreOverrides = .init(),
-        onWebClaimRedeemed: @escaping @Sendable (WebClaimRedemptionResult, UInt64) async -> Void = { _, _ in }
+        onWebClaimRedeemed: @escaping @Sendable (WebClaimRedemptionResult, UInt64) async -> Void = { _, _ in },
+        onWebClaimFailed: @escaping @Sendable (WebFunnelError, UInt64) async -> Void = { _, _ in }
     ) throws {
         self.instanceId = instanceId
         self.configuration = configuration
@@ -200,6 +201,26 @@ final class NuxieCore: @unchecked Sendable {
         self.features = features
         featureServiceBox.set(features)
 
+        let runner: (any PrimerExperienceRunner)?
+        if !configuration.experiencesEnabled {
+            runner = nil
+        } else if let configuredRunner = configuration.nuxExperiences {
+            runner = configuredRunner
+        } else {
+            #if NUX_MACHINE_ENABLED && canImport(NuxMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
+            if Thread.isMainThread {
+                runner = MainActor.assumeIsolated { PrimerHost() }
+            } else {
+                runner = DispatchQueue.main.sync {
+                    MainActor.assumeIsolated { PrimerHost() }
+                }
+            }
+            #else
+            runner = nil
+            #endif
+        }
+        self.nuxExperiences = runner
+
         let webFunnel = WebFunnelService(
             coreInstanceId: instanceId,
             api: webFunnelApi,
@@ -209,7 +230,12 @@ final class NuxieCore: @unchecked Sendable {
             dateProvider: dateProvider,
             sleepProvider: sleepProvider,
             openURL: overrides.openExternalURL,
-            onClaimRedeemed: onWebClaimRedeemed
+            onClaimRedeemed: onWebClaimRedeemed,
+            onClaimFailed: onWebClaimFailed,
+            onWebSessionReturn: { webReturn in
+                guard let runner else { return }
+                await runner.handleWebSurfaceReturn(webReturn)
+            }
         )
         self.webFunnel = webFunnel
 
@@ -255,25 +281,6 @@ final class NuxieCore: @unchecked Sendable {
         }
 
         let suppressBackground = internalConfig.suppressBackgroundWork
-        let runner: (any PrimerExperienceRunner)?
-        if !configuration.experiencesEnabled {
-            runner = nil
-        } else if let configuredRunner = configuration.nuxExperiences {
-            runner = configuredRunner
-        } else {
-            #if NUX_MACHINE_ENABLED && canImport(NuxMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
-            if Thread.isMainThread {
-                runner = MainActor.assumeIsolated { PrimerHost() }
-            } else {
-                runner = DispatchQueue.main.sync {
-                    MainActor.assumeIsolated { PrimerHost() }
-                }
-            }
-            #else
-            runner = nil
-            #endif
-        }
-        self.nuxExperiences = runner
         let lifecycleContinuation = continuation!
         self.lifecycleObserver = NuxieLifecycleObserver(
             appLifecycleTracker: lifecycleTracker,

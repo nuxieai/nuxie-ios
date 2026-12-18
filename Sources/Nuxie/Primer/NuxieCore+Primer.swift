@@ -13,10 +13,9 @@ extension NuxieCore {
         let productCache = PrimerProductDiskCache(directory: directory)
         let store = NuxieStoreService(
             products: productService,
-            transactions: transactionService,
-            webFunnel: webFunnel,
-            webCheckoutRouting: configuration.webCheckoutRouting
+            transactions: transactionService
         )
+        let webSurface = NuxieWebSurfaceService(webFunnel: webFunnel)
         let tracks = NuxieTrackService(
             syncCoordinator: syncCoordinator,
             identity: identity,
@@ -36,7 +35,25 @@ extension NuxieCore {
                 publicationTrustRoots: PrimerTrustRoots.keys(for: configuration.environment)
             ),
             sleepProvider: sleepProvider,
-            productCache: productCache
+            productCache: productCache,
+            webSurface: webSurface
+        )
+    }
+}
+
+private struct NuxieWebSurfaceService: PrimerWebSurfaceService {
+    let webFunnel: WebFunnelService
+
+    func openWebSurfaceSession(
+        _ request: WebSessionRequest,
+        expectedPersonGeneration: UInt64,
+        onSessionReady: (@Sendable (String) async -> Void)?
+    ) async throws -> WebSession {
+        try await webFunnel.openWebSession(
+            request,
+            expectedPersonGeneration: expectedPersonGeneration,
+            fromExperience: true,
+            onSessionReady: onSessionReady
         )
     }
 }
