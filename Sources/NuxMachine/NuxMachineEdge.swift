@@ -538,6 +538,11 @@ package struct NuxMachineFrame: Equatable, Sendable {
     /// Only a tap whose touches reached its page is focus
     /// ([`NuxMachineIslandsView.heard(_:taken:placed:forwarded:)`]).
     package let touchesForwarded: Bool
+    /// `true` when `textEdits` / `focusInputs` carried by this frame were
+    /// buffered by the edge because deferred-picture recovery paused player
+    /// stepping; the host retains their pending edit counts until the post-
+    /// recovery draw actually consumes them.
+    package let textEditsDeferred: Bool
 
     package init(reported: [String], keepGoing: Bool, scrolled: [NuxMachineScrolled] = [],
                  settled: Set<NuxMachineShown> = [],
@@ -545,7 +550,8 @@ package struct NuxMachineFrame: Equatable, Sendable {
                  drawnFields: [NuxMachineShown: [NuxMachineDrawnFieldRead]] = [:],
                  covered: [NuxMachineShown: Set<NuxMachineShown>],
                  stepping: Set<NuxMachineShown> = [],
-                 takenPointers: [Int32] = [], touchesForwarded: Bool = false) {
+                 takenPointers: [Int32] = [], touchesForwarded: Bool = false,
+                 textEditsDeferred: Bool = false) {
         self.reported = reported
         self.keepGoing = keepGoing
         self.scrolled = scrolled
@@ -556,6 +562,7 @@ package struct NuxMachineFrame: Equatable, Sendable {
         self.stepping = stepping
         self.takenPointers = takenPointers
         self.touchesForwarded = touchesForwarded
+        self.textEditsDeferred = textEditsDeferred
     }
 }
 
@@ -722,6 +729,11 @@ package actor NuxMachineEdge {
     /// Default deadline for a single engine step before reporting
     /// `HostFault::EngineDeadline`.
     package static let defaultEngineStepDeadline: TimeInterval = 10.0
+    /// Bounded Tier-0 synchronous cache read caps (per asset / per turn) so
+    /// cached small structural/visual assets open synchronously on VSYNC #1
+    /// while oversized cached media stays off the synchronous open path.
+    package static let maxSyncAssetBytes: Int = 2 * 1_024 * 1_024
+    package static let maxSyncTurnBytes: Int = 4 * 1_024 * 1_024
 
     private let session: NuxMachineSession
     private let store: any NuxMachineStore
@@ -732,6 +744,15 @@ package actor NuxMachineEdge {
     /// `nux_product_file_register_shader`. Defaults to `false` (untrusted
     /// portable registration via `nux_file_register_shader`).
     private let trustsNativeShaders: Bool
+    /// When `true` and `records.isEmpty`, uncached `.picture` assets with
+    /// positive intrinsic `(width, height)` register sized placeholders
+    /// (`Data()`) in exact ordinal order so Screen 1 paints immediately without
+    /// waiting on image downloads, then hot-swap via `player.registerImage(...)`
+    /// upon arrival (waking an idle frame loop).
+    private let allowPlaceholderImages: Bool
+    /// Optional one-shot callback invoked once Screen 1 has opened and every
+    /// deferred Tier-2 picture has settled (supplied or failed).
+    private let onScreen1MediaComplete: (@Sendable () -> Void)?
     /// The owner, told only by [`deliver`].
     private let owner: @Sendable (NuxMachineEdgeReport) -> Void
     /// Where the device's disk is kept, handed its bytes after every
@@ -750,6 +771,11 @@ package actor NuxMachineEdge {
     /// Optional pre-start client-read waiter (`UNIV-6488`), invoked before
     /// `session.start(...)` when an event's start entry declares `wait_reads`.
     private let prepareClientReads: (@Sendable ([UInt32]) async -> Void)?
+    /// Optional admission revalidation check invoked immediately before
+    /// executing `session.start(...)` inside the start turn (after any async
+    /// `prepareClientReads` suspension) so a server-gated start whose live
+    /// answer was invalidated mid-preparation defers instead of firing.
+    private let canStart: (@Sendable () async -> Bool)?
     /// Upper bound on how long pre-start `wait_reads` may hold entry start.
     private let clientReadHoldTimeout: TimeInterval
     /// Optional upper bound on a single `player.step(...)` before reporting
@@ -820,6 +846,9 @@ package actor NuxMachineEdge {
         /// Active `<scene3d>` `(ownerId, path)` voices started by this page so
         /// popping or dismissing the page stops its voices cleanly.
         var activeAudioKeys: Set<Scene3dAudioVoiceKey> = []
+        /// Deferred picture paths whose real bytes have already been registered
+        /// on `player` (either at open time or via live `registerImage` upgrade).
+        var upgradedPictures: Set<String> = []
     }
 
     /// The native pages the edge holds, bottom first: after every
@@ -903,8 +932,47 @@ package actor NuxMachineEdge {
         let kind: AssetFetchKind
     }
 
+    private struct DeferredPicture: Hashable, Sendable {
+        let path: String
+        let width: UInt32
+        let height: UInt32
+    }
+
     /// The required files the views draw, in the scene's order. Read at the start.
     private var requiredAssets: [AssetRequest] = []
+    /// Positive-dimension `.picture` assets eligible for non-blocking sized
+    /// placeholders (`Data()`) and live `player.registerImage(...)` hot-swaps.
+    private var deferredPictures: [DeferredPicture] = []
+    private var deferredPictureRequests: Set<AssetRequest> = []
+    /// Deferred picture requests that previously failed download, integrity
+    /// verification, or `player.registerImage(...)`. While non-empty, mounted
+    /// players stay alive behind the recovery shell (preserving session-consumed
+    /// writes, layout, controls, and paused row transitions) while stepping,
+    /// external drawing access, and transition frame asks suspend cleanly until
+    /// verified bytes arrive and register.
+    private var blockingAfterFailure: Set<AssetRequest> = []
+    private var hasDeferredPictureRecoveryBlock: Bool {
+        !blockingAfterFailure.isEmpty
+    }
+    /// Cached flag tracking whether any non-video asset has a recorded failure,
+    /// keeping steady-state `assetsNow()` O(1) even when a non-blocking video
+    /// failure remains in `failed` while displaying its poster.
+    private var hasBlockingAssetFailures = false
+    /// Cached immutable result of `session.hasSceneRecords()` so `askForFiles`
+    /// never copies scene record bytes or repeats FFI lookups.
+    private var cachedHasSceneRecords: Bool?
+    /// Text edits and focus inputs arriving while deferred-picture recovery has
+    /// paused player stepping, replayed in order on the first post-recovery step.
+    private var deferredRecoveryTextEdits: [NuxMachineShown: [NuxieNativeTextEdit]] = [:]
+    private var deferredRecoveryFocusInputs: [NuxMachineShown: [NuxieNativeFocusInput]] = [:]
+    /// Terminal pointer exits (`.up`/`.exit`) for active gestures consumed by
+    /// the frame that enters deferred-picture recovery, replayed as `.exit` on
+    /// the first post-recovery step so preserved players never stay stuck down.
+    private var deferredRecoveryPointerExits: [NuxMachineShown: [Int32: NuxieNativePointerEvent]] = [:]
+    private var shouldPauseAudio: Bool {
+        !isHere || hasDeferredPictureRecoveryBlock
+    }
+    private var reportedScreen1MediaComplete = false
     /// The folder paths of the videos the views declare, in the scene's order.
     /// Videos fetch in parallel with required files and never block opening a
     /// page or showing its poster.
@@ -983,7 +1051,9 @@ package actor NuxMachineEdge {
 
     private var waitsForFrame: Bool {
         guard fault == nil, !closedScreen else { return false }
-        if !mailbox.isEmpty || assetNews || screens.contains(where: owesStep) { return true }
+        if !mailbox.isEmpty || assetNews { return true }
+        if hasDeferredPictureRecoveryBlock { return false }
+        if screens.contains(where: owesStep) { return true }
         if screens.contains(where: { $0.step != nil }) { return true }
         let wanted = showing()
         return screens.contains { screen in
@@ -1143,6 +1213,7 @@ package actor NuxMachineEdge {
         openLink: (@Sendable (URL) async -> Bool)? = nil,
         callHandler: (@Sendable (NuxMachineCall) -> Task<NuxMachineReply, any Error>?)? = nil,
         prepareClientReads: (@Sendable ([UInt32]) async -> Void)? = nil,
+        canStart: (@Sendable () async -> Bool)? = nil,
         clientReadHoldTimeout: TimeInterval = NuxMachineEdge.defaultClientReadHoldTimeout,
         engineStepDeadline: TimeInterval? = nil,
         sleep: (@Sendable (TimeInterval) async throws -> Void)? = nil,
@@ -1150,6 +1221,8 @@ package actor NuxMachineEdge {
         videoDecoderPool: ExperienceVideoDecoderPool? = nil,
         scene3dAudio: Scene3dAudioPlayer? = nil,
         trustsNativeShaders: Bool = false,
+        allowPlaceholderImages: Bool = false,
+        onScreen1MediaComplete: (@Sendable () -> Void)? = nil,
         onReport: @escaping @Sendable (NuxMachineEdgeReport) -> Void
     ) {
         self.init(
@@ -1162,6 +1235,7 @@ package actor NuxMachineEdge {
             openLink: openLink,
             callHandler: callHandler,
             prepareClientReads: prepareClientReads,
+            canStart: canStart,
             clientReadHoldTimeout: clientReadHoldTimeout,
             engineStepDeadline: engineStepDeadline,
             sleep: sleep,
@@ -1169,6 +1243,8 @@ package actor NuxMachineEdge {
             videoDecoderPool: videoDecoderPool,
             scene3dAudio: scene3dAudio,
             trustsNativeShaders: trustsNativeShaders,
+            allowPlaceholderImages: allowPlaceholderImages,
+            onScreen1MediaComplete: onScreen1MediaComplete,
             deliverPress: { try session.scenePress($0, on: $1, now: $2) },
             deliverSlide: { try session.sceneSlide($0, on: $1, now: $2) },
             stepDriver: nil,
@@ -1186,6 +1262,7 @@ package actor NuxMachineEdge {
         openLink: (@Sendable (URL) async -> Bool)? = nil,
         callHandler: (@Sendable (NuxMachineCall) -> Task<NuxMachineReply, any Error>?)? = nil,
         prepareClientReads: (@Sendable ([UInt32]) async -> Void)? = nil,
+        canStart: (@Sendable () async -> Bool)? = nil,
         clientReadHoldTimeout: TimeInterval = NuxMachineEdge.defaultClientReadHoldTimeout,
         engineStepDeadline: TimeInterval? = nil,
         sleep: (@Sendable (TimeInterval) async throws -> Void)? = nil,
@@ -1193,6 +1270,8 @@ package actor NuxMachineEdge {
         videoDecoderPool: ExperienceVideoDecoderPool? = nil,
         scene3dAudio: Scene3dAudioPlayer? = nil,
         trustsNativeShaders: Bool = false,
+        allowPlaceholderImages: Bool = false,
+        onScreen1MediaComplete: (@Sendable () -> Void)? = nil,
         deliverPress: @escaping @Sendable (NuxieNativePress, NuxMachineShown, Int64) throws -> [NuxMachineRow],
         deliverSlide: (@Sendable (NuxieNativePress, NuxMachineShown, Int64) throws -> [NuxMachineRow])? = nil,
         stepDriver: (@Sendable (NuxieNativeRuntime, [NuxieNativePointerEvent], [NuxieNativeFocusInput], [NuxieNativeTextEdit], Float) async throws -> NuxieNativePlayerStepResult)? = nil,
@@ -1202,12 +1281,15 @@ package actor NuxMachineEdge {
         self.store = store
         self.bytes = bytes
         self.trustsNativeShaders = trustsNativeShaders
+        self.allowPlaceholderImages = allowPlaceholderImages
+        self.onScreen1MediaComplete = onScreen1MediaComplete
         self.keepDisk = keepDisk
         self.tracked = tracked
         self.serverCall = serverCall
         self.openLink = openLink ?? Self.defaultOpenLink
         self.callHandler = callHandler
         self.prepareClientReads = prepareClientReads
+        self.canStart = canStart
         self.clientReadHoldTimeout = clientReadHoldTimeout
         self.engineStepDeadline = engineStepDeadline
         self.sleep = sleep ?? Self.defaultSleep
@@ -1274,7 +1356,7 @@ package actor NuxMachineEdge {
     /// when nothing is shown, while it is held for its files, or once the
     /// edge has closed.
     package func screen() async -> NuxieNativeRuntime? {
-        await inTurn { _ in closedScreen ? nil : screens.last?.player }
+        await inTurn { _ in (closedScreen || hasDeferredPictureRecoveryBlock) ? nil : screens.last?.player }
     }
 
     /// What the owner draws for the presentation `shown`: its player while
@@ -1283,7 +1365,7 @@ package actor NuxMachineEdge {
     /// more, so a presentation that replaced it never shows in it.
     package func screen(for shown: NuxMachineShown) async -> NuxieNativeRuntime? {
         await inTurn { _ in
-            guard !closedScreen else { return nil }
+            guard !closedScreen, !hasDeferredPictureRecoveryBlock else { return nil }
             return screens.first(where: { $0.presented.shown == shown })?.player
         }
     }
@@ -1298,7 +1380,9 @@ package actor NuxMachineEdge {
     package func drawing(for shown: NuxMachineShown) async
         -> (player: NuxieNativeRuntime, canvas: UInt32, faces: [UInt32: NuxMachineFace])? {
         await inTurn { _ in
-            guard !closedScreen, let screen = screens.first(where: { $0.presented.shown == shown }),
+            guard !closedScreen,
+                  !hasDeferredPictureRecoveryBlock,
+                  let screen = screens.first(where: { $0.presented.shown == shown }),
                   let player = screen.player else { return nil }
             return (player, screen.canvas, screen.faces)
         }
@@ -1345,7 +1429,15 @@ package actor NuxMachineEdge {
         await inTurn { turn in
             await deliver(turn, stopped: ()) { delivery in
                 guard !closedScreen, fault == nil, !Task.isCancelled else { return }
+                if let canStart, !(await canStart()) {
+                    didNotStart(event, reason: "admission_invalidated", said: "server admission invalidated before start", &delivery)
+                    return
+                }
                 guard await askForFiles(now: now, &delivery) else { return }
+                if let canStart, !(await canStart()) {
+                    didNotStart(event, reason: "admission_invalidated", said: "server admission invalidated before start", &delivery)
+                    return
+                }
                 let rows: [NuxMachineRow]
                 do {
                     rows = try session.start(event: event, values: values, now: now)
@@ -1618,29 +1710,124 @@ package actor NuxMachineEdge {
     /// of a start. False once a refusal has faulted the delivery.
     private func askForFiles(now: Int64, _ delivery: inout Delivery) async -> Bool {
         do {
+            let recordsEmpty: Bool
+            if allowPlaceholderImages {
+                if let cached = cachedHasSceneRecords {
+                    recordsEmpty = !cached
+                } else {
+                    let hasRecords = (try? session.hasSceneRecords()) ?? true
+                    cachedHasSceneRecords = hasRecords
+                    recordsEmpty = !hasRecords
+                }
+            } else {
+                recordsEmpty = false
+            }
+            let assets = try session.sceneAssets()
+            let dimensions = try (0..<assets.count).map { try session.sceneAssetDimensions(at: $0) }
             var required: [AssetRequest] = []
+            var requiredSet: Set<AssetRequest> = []
+            var deferred: [DeferredPicture] = []
             var videos: [String] = []
-            for asset in try session.sceneAssets() {
+            for (position, asset) in assets.enumerated() {
                 switch asset {
                 case .platformFont: break
-                case .font(let path), .picture(let path), .script(let path), .model3d(let path), .audio(let path):
-                    required.append(AssetRequest(path: path, kind: .file))
+                case .font(let path), .script(let path), .model3d(let path), .audio(let path):
+                    let req = AssetRequest(path: path, kind: .file)
+                    required.append(req)
+                    requiredSet.insert(req)
+                case .picture(let path):
+                    let req = AssetRequest(path: path, kind: .file)
+                    let dims = position < dimensions.count ? dimensions[position] : (width: 0, height: 0)
+                    if allowPlaceholderImages && recordsEmpty && dims.width > 0 && dims.height > 0 {
+                        deferred.append(DeferredPicture(path: path, width: dims.width, height: dims.height))
+                    } else {
+                        required.append(req)
+                        requiredSet.insert(req)
+                    }
                 case .shader(let path):
-                    required.append(AssetRequest(path: path, kind: .shader))
+                    let req = AssetRequest(path: path, kind: .shader)
+                    required.append(req)
+                    requiredSet.insert(req)
                 case .video(let path):
                     videos.append(path)
                 }
             }
+            // If a picture path appears both with known and unknown (0x0)
+            // dimensions, keep it strictly blocking in `requiredAssets`.
+            let filteredDeferred = deferred.filter {
+                !requiredSet.contains(AssetRequest(path: $0.path, kind: .file))
+            }
             requiredAssets = required
+            deferredPictures = filteredDeferred
+            deferredPictureRequests = Set(filteredDeferred.map { AssetRequest(path: $0.path, kind: .file) })
             videoPaths = videos
         } catch {
             await refused(error, doing: "the scene's assets", now: now, &delivery)
             return false
         }
-        let requests = requiredAssets + videoPaths.map { AssetRequest(path: $0, kind: .video) }
-        for request in requests where supplied[request] == nil && suppliedVideoURLs[request] == nil
+
+        // Tier-0 bounded synchronous cache lookup: populate verified on-disk
+        // structural assets (and small cached visual images) BEFORE `open()`
+        // evaluates readiness so warm launches never enter `.held` or show a
+        // shimmer, while keeping large cached media and videos off synchronous
+        // reads.
+        var remainingSyncBytes = Self.maxSyncTurnBytes
+        for request in requiredAssets where supplied[request] == nil && failed[request] == nil && fetching[request] == nil {
+            guard remainingSyncBytes > 0 else { break }
+            let limit = min(Self.maxSyncAssetBytes, remainingSyncBytes)
+            let lookup: (data: Data?, bytesRead: Int)
+            switch request.kind {
+            case .file:
+                lookup = bytes.cachedBytesSyncWithCost(for: request.path, maxBytes: limit)
+            case .shader:
+                lookup = bytes.cachedShaderBytesSyncWithCost(for: request.path, maxBytes: limit)
+            case .video:
+                lookup = (nil, 0)
+            }
+            remainingSyncBytes = max(0, remainingSyncBytes - lookup.bytesRead)
+            if let cached = lookup.data, !cached.isEmpty {
+                supplied[request] = cached
+            }
+        }
+        for picture in deferredPictures {
+            let request = AssetRequest(path: picture.path, kind: .file)
+            guard supplied[request] == nil, failed[request] == nil, fetching[request] == nil else { continue }
+            guard remainingSyncBytes > 0 else { break }
+            let limit = min(Self.maxSyncAssetBytes, remainingSyncBytes)
+            let lookup = bytes.cachedBytesSyncWithCost(for: request.path, maxBytes: limit)
+            remainingSyncBytes = max(0, remainingSyncBytes - lookup.bytesRead)
+            if let cached = lookup.data, !cached.isEmpty {
+                supplied[request] = cached
+            }
+        }
+        for path in videoPaths {
+            let request = AssetRequest(path: path, kind: .video)
+            guard supplied[request] == nil, suppliedVideoURLs[request] == nil,
+                  failed[request] == nil, fetching[request] == nil else { continue }
+            if let cachedURL = bytes.cachedFileURLSync(for: path), Self.isNonEmptyLocalFile(cachedURL) {
+                suppliedVideoURLs[request] = cachedURL
+            }
+        }
+
+        // Schedule remaining uncached (or oversized) assets asynchronously with
+        // explicit priority tiers: `P0` (.critical) for blocking structural
+        // assets, `P1` (.visible) for deferred sized pictures and videos.
+        for request in requiredAssets where supplied[request] == nil
             && failed[request] == nil && fetching[request] == nil {
-            ask(request)
+            ask(request, priority: .critical)
+        }
+        for picture in deferredPictures {
+            let request = AssetRequest(path: picture.path, kind: .file)
+            if supplied[request] == nil && failed[request] == nil && fetching[request] == nil {
+                ask(request, priority: .visible)
+            }
+        }
+        for path in videoPaths {
+            let request = AssetRequest(path: path, kind: .video)
+            if supplied[request] == nil && suppliedVideoURLs[request] == nil
+                && failed[request] == nil && fetching[request] == nil {
+                ask(request, priority: .visible)
+            }
         }
         return true
     }
@@ -1771,6 +1958,14 @@ package actor NuxMachineEdge {
             let stopped = Stepped(reported: [], keepGoing: false,
                                   scrolled: scrolls.map { NuxMachineScrolled($0, .refused) }, covered: [:])
             let stepped = await deliver(turn, stopped: stopped) { delivery in
+                if news {
+                    // Hot-swap newly arrived deferred Tier-2 pictures onto
+                    // already-open live players BEFORE `step(...)` so the
+                    // woken frame immediately syncs and draws the upgraded
+                    // GPU texture on this very VSYNC, or demote to recovery
+                    // immediately if a deferred picture failed verification.
+                    await upgradeDeferredPicturesOnOpenScreens(&delivery)
+                }
                 var forwarded = Input(
                     pointers: pointers,
                     semanticTaps: semanticTaps,
@@ -1783,7 +1978,7 @@ package actor NuxMachineEdge {
                     log.append(.droppedTouches(touched))
                     dropped = scrolls.map { NuxMachineScrolled($0, .refused) }
                     forwarded = Input()
-                } else if !forwarded.isEmpty, let touched, stepping(touched) {
+                } else if !forwarded.isEmpty, let touched, !hasDeferredPictureRecoveryBlock, stepping(touched) {
                     log.append(.touchesDuringStep(touched))
                     dropped = scrolls.map { NuxMachineScrolled($0, .refused) }
                     forwarded = Input()
@@ -1809,7 +2004,8 @@ package actor NuxMachineEdge {
                                      covered: stepped.covered,
                                      stepping: closedScreen ? [] : stepping,
                                      takenPointers: stepped.takenPointers,
-                                     touchesForwarded: stepped.touchesForwarded)
+                                     touchesForwarded: stepped.touchesForwarded,
+                                     textEditsDeferred: stepped.textEditsDeferred)
         }
     }
 
@@ -1903,7 +2099,7 @@ package actor NuxMachineEdge {
                 }
                 isHere = here
                 presenceFlag.isHere = here
-                scene3dAudio?.setPaused(!here)
+                scene3dAudio?.setPaused(shouldPauseAudio)
                 log.append(.presence(here: here))
                 await apply(rows, now: now, &delivery)
             }
@@ -2031,11 +2227,25 @@ package actor NuxMachineEdge {
     package func refreshAssets() async {
         await inTurn { turn in
             await deliver(turn, stopped: ()) { _ in
-                let requests = requiredAssets + videoPaths.map { AssetRequest(path: $0, kind: .video) }
-                for request in requests where failed[request] != nil {
+                for request in requiredAssets where failed[request] != nil {
                     failed[request] = nil
-                    ask(request)
+                    ask(request, priority: .critical)
                 }
+                for picture in deferredPictures {
+                    let request = AssetRequest(path: picture.path, kind: .file)
+                    if failed[request] != nil {
+                        failed[request] = nil
+                        ask(request, priority: blockingAfterFailure.contains(request) ? .critical : .visible)
+                    }
+                }
+                for path in videoPaths {
+                    let request = AssetRequest(path: path, kind: .video)
+                    if failed[request] != nil {
+                        failed[request] = nil
+                        ask(request, priority: .visible)
+                    }
+                }
+                recomputeBlockingAssetFailures()
             }
         }
     }
@@ -2054,7 +2264,9 @@ package actor NuxMachineEdge {
     package func hostFault(_ fault: NuxMachineHostFault, now: Int64) async {
         await inTurn { turn in
             await deliver(turn, stopped: ()) { delivery in
-                if fault == .firstFrameDeadline, !screens.contains(where: { $0.player == nil }) {
+                if fault == .firstFrameDeadline,
+                   !screens.contains(where: { $0.player == nil }),
+                   !hasDeferredPictureRecoveryBlock {
                     log.append(.droppedExit)
                     return
                 }
@@ -2444,6 +2656,9 @@ package actor NuxMachineEdge {
         try await inTurn { _ in
             closedScreen = true
             mailbox = []
+            deferredRecoveryTextEdits.removeAll()
+            deferredRecoveryFocusInputs.removeAll()
+            deferredRecoveryPointerExits.removeAll()
             for task in storeTasks.values { task.cancel() }
             storeTasks.removeAll()
             for task in serverTasks.values { task.cancel() }
@@ -2617,22 +2832,30 @@ package actor NuxMachineEdge {
                 return
             }
         }
-        await syncVideoSuspension()
+        await syncMediaSuspension()
         tellAssets(&delivery)
     }
 
-    /// Keep every open screen's video host aligned with cover and app-presence
-    /// suspension: covered pages below the top pause with reason 1, the top
-    /// page clears reason 1, and every page mirrors `!isHere` on reason 2.
-    private func syncVideoSuspension() async {
+    /// Keep every open screen's video and scene3d audio hosts aligned with
+    /// cover, recovery-shell, and app-presence suspension: covered or recovery-
+    /// occluded pages pause with video reason 1 (preserving reason 2 background
+    /// and reason 4 audio-interruption flags), and scene3d audio pauses cleanly
+    /// without discarding active voice keys so loops resume after retry.
+    private func syncMediaSuspension() async {
         guard fault == nil, !closedScreen else { return }
+        scene3dAudio?.setPaused(shouldPauseAudio)
         let topIndex = screens.count - 1
+        let recoverySuspended = hasDeferredPictureRecoveryBlock
         for (index, screen) in screens.enumerated() {
             guard let video = screen.videoPlayback else { continue }
-            let covered = index < topIndex
+            let covered = index < topIndex || recoverySuspended
             await video.setSuspended(reason: 1, enabled: covered)
             await video.setSuspended(reason: 2, enabled: !isHere)
         }
+    }
+
+    private func recomputeBlockingAssetFailures() {
+        hasBlockingAssetFailures = failed.keys.contains { $0.kind != .video }
     }
 
     /// Tell the owner where the files stand, when that changed since it was
@@ -2658,12 +2881,43 @@ package actor NuxMachineEdge {
     /// ([`settleAssets`]) and says ready, and until then nothing the owner
     /// shows would change.
     private func assetsNow() -> NuxMachineAssets? {
-        guard screens.contains(where: { $0.player == nil }) else { return .ready }
-        let failures = requiredAssets.compactMap { request in
-            failed[request].map { NuxMachineAssetFailure(path: request.path, reason: $0) }
+        guard !screens.isEmpty else { return .ready }
+        // O(1) steady-state fast path: avoid per-frame allocations when all
+        // screens are open, no blocking asset has failed (ignoring non-blocking
+        // video failures that show posters), and no deferred recovery is pending.
+        if !hasBlockingAssetFailures && blockingAfterFailure.isEmpty && !screens.contains(where: { $0.player == nil }) {
+            return .ready
+        }
+        var seenFailures = Set<AssetRequest>()
+        var failures: [NuxMachineAssetFailure] = []
+        for request in requiredAssets where seenFailures.insert(request).inserted {
+            if let reason = failed[request] {
+                failures.append(NuxMachineAssetFailure(path: request.path, reason: reason))
+            }
+        }
+        for picture in deferredPictures {
+            let request = AssetRequest(path: picture.path, kind: .file)
+            if seenFailures.insert(request).inserted, let reason = failed[request] {
+                failures.append(NuxMachineAssetFailure(path: request.path, reason: reason))
+            }
         }
         guard failures.isEmpty else { return .failed(failures) }
-        let coming = requiredAssets.compactMap { supplied[$0] == nil ? $0.path : nil }
+        guard screens.contains(where: { $0.player == nil }) || !blockingAfterFailure.isEmpty else {
+            return .ready
+        }
+        var seenComing = Set<AssetRequest>()
+        var coming: [String] = []
+        for request in requiredAssets where supplied[request] == nil && seenComing.insert(request).inserted {
+            coming.append(request.path)
+        }
+        for picture in deferredPictures {
+            let request = AssetRequest(path: picture.path, kind: .file)
+            if blockingAfterFailure.contains(request),
+               supplied[request] == nil,
+               seenComing.insert(request).inserted {
+                coming.append(request.path)
+            }
+        }
         return coming.isEmpty ? nil : .waiting(coming)
     }
 
@@ -2682,25 +2936,118 @@ package actor NuxMachineEdge {
     /// draw has no bytes, it is held with no player instead: the session
     /// shows it all the same, and it opens once the files are in
     /// ([`settleAssets`]).
+    private func hasAllBlockingAssets() -> Bool {
+        requiredAssets.allSatisfy({ supplied[$0] != nil })
+            && blockingAfterFailure.allSatisfy({ supplied[$0] != nil })
+            && deferredPictureRequests.allSatisfy({ failed[$0] == nil })
+    }
+
     private func open(_ presented: NuxMachinePresented, _ delivery: inout Delivery) async {
-        guard requiredAssets.allSatisfy({ supplied[$0] != nil }) else {
+        guard hasAllBlockingAssets() else {
             screens.append(Screen(presented: presented, player: nil, canvas: 0, faces: [:], undrawn: true))
             log.append(.held(presented.shown))
             return
         }
         guard let opened = await openPlayer(for: presented, &delivery) else { return }
         screens.append(Screen(presented: presented, player: opened.player, canvas: opened.canvas,
-                              faces: opened.faces, undrawn: true, videoPlayback: opened.videoPlayback))
+                              faces: opened.faces, undrawn: true, videoPlayback: opened.videoPlayback,
+                              upgradedPictures: opened.upgradedPictures))
         log.append(.opened(presented.shown))
+        maybeReportScreen1MediaComplete()
+    }
+
+    /// Suspends open screens behind the recovery shell when a deferred picture
+    /// fails download, integrity verification, or live registration. Mounted
+    /// players stay alive so session-consumed scene writes, layout, controls,
+    /// active audio loops, and paused row transitions survive intact across Try
+    /// Again; video & audio playback pause via normal suspension flags while
+    /// stepping and external drawing pause until verified bytes register.
+    private func suspendOpenScreensForDeferredFailure() async {
+        for index in screens.indices {
+            screens[index].undrawn = true
+        }
+        await syncMediaSuspension()
+    }
+
+    /// Hot-swaps newly arrived deferred `.picture` bytes onto every already-open
+    /// live player via `player.registerImage(...)`, marking each modified page
+    /// `undrawn = true` so the frame loop steps and draws the upgraded texture
+    /// even if the screen had previously gone idle. Any deferred picture
+    /// acquisition or registration failure suspends open screens behind recovery
+    /// without discarding the mounted scene.
+    private func upgradeDeferredPicturesOnOpenScreens(_ delivery: inout Delivery) async {
+        guard !deferredPictures.isEmpty else { return }
+        var anyDeferredFailed = false
+        for picture in deferredPictures {
+            let request = AssetRequest(path: picture.path, kind: .file)
+            if failed[request] != nil {
+                blockingAfterFailure.insert(request)
+                anyDeferredFailed = true
+            }
+        }
+        if anyDeferredFailed {
+            await suspendOpenScreensForDeferredFailure()
+            return
+        }
+        for index in screens.indices {
+            guard let player = screens[index].player else { continue }
+            for picture in deferredPictures {
+                guard !screens[index].upgradedPictures.contains(picture.path) else { continue }
+                let request = AssetRequest(path: picture.path, kind: .file)
+                guard let bytes = supplied[request], !bytes.isEmpty else { continue }
+                do {
+                    try await player.registerImage(
+                        name: picture.path,
+                        bytes: bytes,
+                        width: Float(picture.width),
+                        height: Float(picture.height)
+                    )
+                    screens[index].upgradedPictures.insert(picture.path)
+                    screens[index].undrawn = true
+                } catch {
+                    Self.logger.error("live image upgrade failed for \(picture.path, privacy: .public): \(error)")
+                    supplied[request] = nil
+                    failed[request] = .unavailable
+                    recomputeBlockingAssetFailures()
+                    blockingAfterFailure.insert(request)
+                    anyDeferredFailed = true
+                }
+            }
+        }
+        if anyDeferredFailed {
+            await suspendOpenScreensForDeferredFailure()
+            return
+        }
+        // Only clear recovery blocks once verified bytes have been registered on
+        // every already-open screen (or are ready for held screens opening next).
+        let wasBlocked = hasDeferredPictureRecoveryBlock
+        blockingAfterFailure = blockingAfterFailure.filter { supplied[$0] == nil }
+        if wasBlocked && !hasDeferredPictureRecoveryBlock {
+            await syncMediaSuspension()
+        }
+        maybeReportScreen1MediaComplete()
+    }
+
+    private func maybeReportScreen1MediaComplete() {
+        guard !reportedScreen1MediaComplete,
+              !hasDeferredPictureRecoveryBlock,
+              let firstOpen = screens.first(where: { $0.player != nil }) else {
+            return
+        }
+        let allUpgraded = deferredPictures.allSatisfy { picture in
+            firstOpen.upgradedPictures.contains(picture.path)
+        }
+        guard allUpgraded else { return }
+        reportedScreen1MediaComplete = true
+        onScreen1MediaComplete?()
     }
 
     /// A frame's delivery for the byte source's answers: supplies newly
-    /// arrived video bytes (or failures) to already-open video hosts, and once
-    /// every required file is in, opens each presentation held for them,
-    /// bottom first. Opening that fails is a fault, as in the sync. The sync
-    /// after it tells the owner where the files stand: ready, still coming, or
-    /// the paths that failed.
+    /// arrived video bytes (or failures) to already-open video hosts, hot-swaps
+    /// newly arrived deferred images onto live players, and once every required
+    /// file is in, opens each presentation held for them, bottom first.
     private func settleAssets(_ delivery: inout Delivery) async {
+        await upgradeDeferredPicturesOnOpenScreens(&delivery)
         if !videoPaths.isEmpty {
             for screen in screens {
                 guard let video = screen.videoPlayback else { continue }
@@ -2716,7 +3063,7 @@ package actor NuxMachineEdge {
                 }
             }
         }
-        guard requiredAssets.allSatisfy({ supplied[$0] != nil }) else { return }
+        guard hasAllBlockingAssets() else { return }
         for index in screens.indices where screens[index].player == nil {
             let presented = screens[index].presented
             guard let opened = await openPlayer(for: presented, &delivery) else { return }
@@ -2724,8 +3071,10 @@ package actor NuxMachineEdge {
             screens[index].canvas = opened.canvas
             screens[index].faces = opened.faces
             screens[index].videoPlayback = opened.videoPlayback
+            screens[index].upgradedPictures = opened.upgradedPictures
             log.append(.opened(presented.shown))
         }
+        maybeReportScreen1MediaComplete()
     }
 
     /// Close every presentation the edge holds above the first `keep`, from
@@ -2734,6 +3083,9 @@ package actor NuxMachineEdge {
     private func closeScreens(keeping keep: Int, _ delivery: inout Delivery) async {
         while screens.count > keep {
             let gone = screens.removeLast()
+            deferredRecoveryTextEdits.removeValue(forKey: gone.presented.shown)
+            deferredRecoveryFocusInputs.removeValue(forKey: gone.presented.shown)
+            deferredRecoveryPointerExits.removeValue(forKey: gone.presented.shown)
             log.append(.gone(gone.presented.shown))
             if !gone.activeAudioKeys.isEmpty {
                 scene3dAudio?.stop(keys: gone.activeAudioKeys)
@@ -2789,6 +3141,7 @@ package actor NuxMachineEdge {
         var covered: [NuxMachineShown: Set<NuxMachineShown>]
         var takenPointers: [Int32] = []
         var touchesForwarded = false
+        var textEditsDeferred = false
     }
 
     /// A frame's delivery: step the players of the presentations the edge
@@ -2856,6 +3209,40 @@ package actor NuxMachineEdge {
             await refused(error, doing: "the moment \(now)", now: now, &delivery)
             return Stepped(reported: [], keepGoing: false, scrolled: unsent, covered: [:])
         }
+        if hasDeferredPictureRecoveryBlock {
+            var deferredEdits = false
+            if let touched {
+                if !input.textEdits.isEmpty {
+                    deferredRecoveryTextEdits[touched, default: []].append(contentsOf: input.textEdits)
+                    deferredEdits = true
+                }
+                if !input.focusInputs.isEmpty {
+                    deferredRecoveryFocusInputs[touched, default: []].append(contentsOf: input.focusInputs)
+                }
+                if !input.pointers.isEmpty {
+                    let downHere = Set(input.pointers.filter { $0.kind == .down }.map(\.pointerID))
+                    for event in input.pointers where (event.kind == .up || event.kind == .exit) && !downHere.contains(event.pointerID) {
+                        deferredRecoveryPointerExits[touched, default: [:]][event.pointerID] = NuxieNativePointerEvent(
+                            kind: .exit,
+                            x: event.x,
+                            y: event.y,
+                            pointerID: event.pointerID,
+                            timestamp: event.timestamp
+                        )
+                    }
+                }
+            }
+            if !input.pointers.isEmpty || !input.semanticTaps.isEmpty || !input.scrolls.isEmpty {
+                log.append(.droppedTouches(touched))
+            }
+            return Stepped(
+                reported: [],
+                keepGoing: false,
+                scrolled: unsent,
+                covered: [:],
+                textEditsDeferred: deferredEdits
+            )
+        }
         var reported: [String] = []
         var keepGoing = false
         var scrolled: [NuxMachineScrolled] = []
@@ -2875,6 +3262,19 @@ package actor NuxMachineEdge {
             if shown == touched {
                 forwarded = waiting
                 waiting = Input()
+            }
+            let bufferedEdits = deferredRecoveryTextEdits.removeValue(forKey: shown) ?? []
+            let bufferedFocus = deferredRecoveryFocusInputs.removeValue(forKey: shown) ?? []
+            let bufferedExitsMap = deferredRecoveryPointerExits.removeValue(forKey: shown) ?? [:]
+            let bufferedExits = bufferedExitsMap.keys.sorted().compactMap { bufferedExitsMap[$0] }
+            if !bufferedEdits.isEmpty || !bufferedFocus.isEmpty || !bufferedExits.isEmpty {
+                forwarded = Input(
+                    pointers: bufferedExits + forwarded.pointers,
+                    semanticTaps: forwarded.semanticTaps,
+                    scrolls: forwarded.scrolls,
+                    focusInputs: bufferedFocus + forwarded.focusInputs,
+                    textEdits: bufferedEdits + forwarded.textEdits
+                )
             }
             guard let step = await stepPlayer(player, of: shown, forwarded, elapsedSeconds: elapsedSeconds,
                                               now: now, scrolled: &scrolled, &delivery) else { continue }
@@ -4062,7 +4462,7 @@ package actor NuxMachineEdge {
     /// Ask the byte source for `request`: the work starts in a task
     /// of its own, as a store's call does ([`perform`]), and whatever asked
     /// goes on. Its answer arrives later ([`assetArrived`]).
-    private func ask(_ request: AssetRequest) {
+    private func ask(_ request: AssetRequest, priority: NuxMachineAssetPriority = .critical) {
         let source = bytes
         // The task holds the edge weakly: an edge let go of takes no answer.
         // It is recorded before this method returns, and its answer needs
@@ -4072,14 +4472,14 @@ package actor NuxMachineEdge {
             do {
                 switch request.kind {
                 case .file:
-                    answer = .success(.data(try await source.bytes(for: request.path)))
+                    answer = .success(.data(try await source.bytes(for: request.path, priority: priority)))
                 case .shader:
-                    answer = .success(.data(try await source.shaderBytes(for: request.path)))
+                    answer = .success(.data(try await source.shaderBytes(for: request.path, priority: priority)))
                 case .video:
-                    if let url = try await source.fileURL(for: request.path) {
+                    if let url = try await source.fileURL(for: request.path, priority: priority) {
                         answer = .success(.fileURL(url))
                     } else {
-                        answer = .success(.data(try await source.bytes(for: request.path)))
+                        answer = .success(.data(try await source.bytes(for: request.path, priority: priority)))
                     }
                 }
             } catch {
@@ -4101,14 +4501,27 @@ package actor NuxMachineEdge {
         case .success(.data(let given)) where !given.isEmpty:
             suppliedVideoURLs[request] = nil
             supplied[request] = given
+            if !deferredPictureRequests.contains(request) {
+                blockingAfterFailure.remove(request)
+            }
         case .success(.fileURL(let url)) where Self.isNonEmptyLocalFile(url):
             supplied[request] = nil
             suppliedVideoURLs[request] = url
+            if !deferredPictureRequests.contains(request) {
+                blockingAfterFailure.remove(request)
+            }
         case .success:
             failed[request] = .unavailable
+            if deferredPictureRequests.contains(request) {
+                blockingAfterFailure.insert(request)
+            }
         case .failure(let error):
             failed[request] = ExperienceShellRecoveryReason(error: error)
+            if deferredPictureRequests.contains(request) {
+                blockingAfterFailure.insert(request)
+            }
         }
+        recomputeBlockingAssetFailures()
         assetNews = true
         askIfWaiting()
     }
@@ -4565,6 +4978,9 @@ package actor NuxMachineEdge {
         guard self.fault == nil else { return }
         self.fault = fault
         mailbox = []
+        deferredRecoveryTextEdits.removeAll()
+        deferredRecoveryFocusInputs.removeAll()
+        deferredRecoveryPointerExits.removeAll()
         stopFetching()
         scene3dAudio?.stopAll()
         for task in serverTasks.values { task.cancel() }
@@ -4587,12 +5003,13 @@ package actor NuxMachineEdge {
     /// stopped, when any of it fails.
     private func openPlayer(for presented: NuxMachinePresented, _ delivery: inout Delivery) async
         -> (player: NuxieNativeRuntime, canvas: UInt32, faces: [UInt32: NuxMachineFace],
-            videoPlayback: NuxMachineVideoPlayback?)? {
+            videoPlayback: NuxMachineVideoPlayback?, upgradedPictures: Set<String>)? {
         let route = presented.route
         let player: NuxieNativeRuntime
         let faces: [UInt32: NuxMachineFace]
         let videoSources: [NuxMachineVideoSource]
         let audioClips: [String: Data]
+        let upgradedPictures: Set<String>
         let canvas: UInt32
         do {
             let records = try session.sceneRecords()
@@ -4604,6 +5021,7 @@ package actor NuxMachineEdge {
             let opened = try await Self.openRecords(
                 records, artboard: artboard, assets: assets, assetDimensions: assetDimensions,
                 supplied: supplied, suppliedVideoURLs: suppliedVideoURLs,
+                deferredPictureRequests: deferredPictureRequests,
                 failed: failed, trustsNativeShaders: trustsNativeShaders,
                 sharedRenderer: sharedRenderer
             )
@@ -4611,6 +5029,7 @@ package actor NuxMachineEdge {
             faces = opened.faces
             videoSources = opened.videos
             audioClips = opened.audioClips
+            upgradedPictures = opened.upgradedPictures
         } catch NuxMachineError.noArtboard {
             fail(NuxMachineEdgeFault(code: "edge.no-view",
                 detail: "present \(route) as \(presented.shown.instance); its component has no view"), &delivery)
@@ -4661,7 +5080,7 @@ package actor NuxMachineEdge {
         if !audioClips.isEmpty {
             ensureScene3dAudio().registerClips(audioClips)
         }
-        return (player, canvas, faces, videoPlayback)
+        return (player, canvas, faces, videoPlayback, upgradedPictures)
     }
 
     private func ensureScene3dAudio() -> Scene3dAudioPlayer {
@@ -4669,7 +5088,7 @@ package actor NuxMachineEdge {
             return existing
         }
         let created = Scene3dAudioPlayer()
-        if !isHere {
+        if shouldPauseAudio {
             created.setPaused(true)
         }
         scene3dAudio = created
@@ -4731,24 +5150,46 @@ package actor NuxMachineEdge {
                                     assetDimensions: [(width: UInt32, height: UInt32)],
                                     supplied: [AssetRequest: Data],
                                     suppliedVideoURLs: [AssetRequest: URL],
+                                    deferredPictureRequests: Set<AssetRequest>,
                                     failed: [AssetRequest: ExperienceShellRecoveryReason],
                                     trustsNativeShaders: Bool,
                                     sharedRenderer: NuxieNativeSharedRenderer?) async throws
-        -> (player: NuxieNativeRuntime, faces: [UInt32: NuxMachineFace], videos: [NuxMachineVideoSource], audioClips: [String: Data]) {
+        -> (player: NuxieNativeRuntime, faces: [UInt32: NuxMachineFace], videos: [NuxMachineVideoSource],
+            audioClips: [String: Data], upgradedPictures: Set<String>) {
         var external: [Int: Data] = [:]
         var platformFont: [(position: Int, style: NuxMachineFontStyle)] = []
         var videos: [NuxMachineVideoSource] = []
         var audioClips: [String: Data] = [:]
+        var upgradedPictures: Set<String> = []
         for (position, asset) in assets.enumerated() {
             switch asset {
             case .platformFont(let style):
                 platformFont.append((position, style))
-            case .font(let path), .picture(let path), .script(let path), .model3d(let path):
+            case .font(let path), .script(let path), .model3d(let path):
                 guard let given = supplied[AssetRequest(path: path, kind: .file)] else {
                     throw NuxMachineEdgeFault(code: "edge.unsupplied-asset",
                         detail: "no bytes for \(path), which a view shows")
                 }
                 external[position] = given
+            case .picture(let path):
+                let request = AssetRequest(path: path, kind: .file)
+                if let given = supplied[request], !given.isEmpty {
+                    external[position] = given
+                    if deferredPictureRequests.contains(request) {
+                        upgradedPictures.insert(path)
+                    }
+                } else if records.isEmpty,
+                          deferredPictureRequests.contains(request),
+                          position < assetDimensions.count,
+                          assetDimensions[position].width > 0,
+                          assetDimensions[position].height > 0 {
+                    // Register a sized empty placeholder in exact ordinal order so
+                    // global asset ordinals (including video sources) never shift.
+                    external[position] = Data()
+                } else {
+                    throw NuxMachineEdgeFault(code: "edge.unsupplied-asset",
+                        detail: "no bytes for \(path), which a view shows")
+                }
             case .audio(let path):
                 guard let given = supplied[AssetRequest(path: path, kind: .file)], !given.isEmpty else {
                     throw NuxMachineEdgeFault(code: "edge.unsupplied-asset",
@@ -4893,7 +5334,7 @@ package actor NuxMachineEdge {
                     break
                 }
             }
-            return (player, faces, videos, audioClips)
+            return (player, faces, videos, audioClips, upgradedPictures)
         } catch {
             ExperienceRuntimeSystemFontCache.shared.didFailImport(leases)
             throw error

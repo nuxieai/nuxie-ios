@@ -132,8 +132,77 @@ package actor PrimerFiles {
     /// queued before the host admits the updated catalog never deletes them.
     private let inlineEpochCounter = InlineEpochCounter()
     private var protectedInlineBlobs: [String: UInt64] = [:]
+    /// Hashes whose on-disk bytes under `<directory>/sha256/<hex>` have already
+    /// passed full length + SHA-256 verification in the current process, bound
+    /// to their POSIX `stat(2)` identity + change timestamps (`st_dev`, `st_ino`,
+    /// `st_size`, `st_ctimespec`, `st_mtimespec`) so any in-place modification
+    /// immediately invalidates the zero-read video fast path.
+    private let verifiedHashesInProcess = VerifiedFileRegistry()
     /// Closed: nothing more is fetched ([`close()`]).
     private var closed = false
+
+    private struct VerifiedFileFingerprint: Equatable, Sendable {
+        let device: UInt64
+        let inode: UInt64
+        let size: Int64
+        let ctimeSec: Int
+        let ctimeNsec: Int
+        let mtimeSec: Int
+        let mtimeNsec: Int
+
+        static func read(at url: URL) -> Self? {
+            url.withUnsafeFileSystemRepresentation { (path: UnsafePointer<CChar>?) -> Self? in
+                guard let path else { return nil }
+                var st = Darwin.stat()
+                let rc: Int32 = stat(path, &st)
+                guard rc == 0 else { return nil }
+                return Self(
+                    device: UInt64(bitPattern: Int64(st.st_dev)),
+                    inode: UInt64(st.st_ino),
+                    size: Int64(st.st_size),
+                    ctimeSec: st.st_ctimespec.tv_sec,
+                    ctimeNsec: st.st_ctimespec.tv_nsec,
+                    mtimeSec: st.st_mtimespec.tv_sec,
+                    mtimeNsec: st.st_mtimespec.tv_nsec
+                )
+            }
+        }
+    }
+
+    private final class VerifiedFileRegistry: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [String: VerifiedFileFingerprint] = [:]
+
+        func record(_ sha256: String, at url: URL) {
+            guard let fp = VerifiedFileFingerprint.read(at: url) else { return }
+            lock.withLock { entries[sha256] = fp }
+        }
+
+        /// Refreshes `ctime` after creating a hardlink alias to an already-verified
+        /// canonical file without ever endorsing an unrelated inode or content write.
+        func refreshAfterHardlink(_ sha256: String, at url: URL) {
+            guard let updated = VerifiedFileFingerprint.read(at: url) else { return }
+            lock.withLock {
+                guard let existing = entries[sha256],
+                      existing.device == updated.device,
+                      existing.inode == updated.inode,
+                      existing.size == updated.size,
+                      existing.mtimeSec == updated.mtimeSec,
+                      existing.mtimeNsec == updated.mtimeNsec else {
+                    return
+                }
+                entries[sha256] = updated
+            }
+        }
+
+        func remove(_ sha256: String) {
+            lock.withLock { _ = entries.removeValue(forKey: sha256) }
+        }
+
+        func matches(_ sha256: String, fingerprint: VerifiedFileFingerprint) -> Bool {
+            lock.withLock { entries[sha256] == fingerprint }
+        }
+    }
 
     /// The files under `directory`, fetched with `session`.
     package init(directory: URL, session: URLSession) {
@@ -172,6 +241,7 @@ package actor PrimerFiles {
             do {
                 let digest = try BoundedFileIO.inspect(at: destination, maximumBytes: sizeBytes)
                 if digest.byteCount == sizeBytes && digest.sha256 == sha256 {
+                    verifiedHashesInProcess.record(sha256, at: destination)
                     return destination
                 }
             } catch is CancellationError {
@@ -352,6 +422,7 @@ package actor PrimerFiles {
                     verifiedSize = digest.byteCount
                 }
                 result = .success((url: destination, actualSize: verifiedSize))
+                self.verifiedHashesInProcess.record(sha256, at: destination)
             } catch {
                 result = .failure(error)
             }
@@ -416,7 +487,11 @@ package actor PrimerFiles {
             if let blobEpoch = protectedInlineBlobs[name], blobEpoch > effectiveEpoch {
                 continue
             }
-            kept.removeUnlessNamed(name, at: stored.appendingPathComponent(name))
+            let placeURL = stored.appendingPathComponent(name)
+            kept.removeUnlessNamed(name, at: placeURL)
+            if !FileManager.default.fileExists(atPath: placeURL.path) {
+                verifiedHashesInProcess.remove(name)
+            }
         }
         pruneVideoAliases(kept, inlineEpoch: effectiveEpoch)
         protectedInlineBlobs = protectedInlineBlobs.filter { $0.value > effectiveEpoch }
@@ -489,6 +564,9 @@ package actor PrimerFiles {
             try? FileManager.default.removeItem(at: tempAlias)
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(renameErrno))
         }
+        if Self.isSameInode(stored, alias) {
+            verifiedHashesInProcess.refreshAfterHardlink(sha256, at: stored)
+        }
         return alias
     }
 
@@ -558,6 +636,7 @@ package actor PrimerFiles {
             // Unreadable or truncated: evict below.
         }
         guard !Task.isCancelled else { return }
+        verifiedHashesInProcess.remove(sha256)
         try? FileManager.default.removeItem(at: file)
         let videoDir = directory.appendingPathComponent("video", isDirectory: true)
         if let names = try? FileManager.default.contentsOfDirectory(atPath: videoDir.path) {
@@ -619,6 +698,7 @@ package actor PrimerFiles {
         }
         let nextEpoch = inlineEpochCounter.next()
         protectedInlineBlobs[sha256] = nextEpoch
+        verifiedHashesInProcess.record(sha256, at: place(sha256))
         return true
     }
 
@@ -674,6 +754,7 @@ package actor PrimerFiles {
         }
         let nextEpoch = inlineEpochCounter.next()
         protectedInlineBlobs[sha256] = nextEpoch
+        verifiedHashesInProcess.record(sha256, at: destination)
         if let running = fetching.removeValue(forKey: sha256) {
             drainingTasks[running.id] = running.work
             running.work.cancel()
@@ -696,18 +777,67 @@ package actor PrimerFiles {
     /// Synchronously reads and verifies `<directory>/sha256/<sha256>` against
     /// `expectedSize` and `sha256`, returning `nil` on cache miss or mismatch.
     package nonisolated func storedVerifiedSync(sha256: String, expectedSize: Int) -> Data? {
+        storedVerifiedSyncWithCost(sha256: sha256, expectedSize: expectedSize).data
+    }
+
+    /// Synchronously reads and verifies `<directory>/sha256/<sha256>` against
+    /// `expectedSize` and `sha256`, also returning the exact byte count read
+    /// from disk so callers can charge failed verifications against their
+    /// synchronous turn budget.
+    package nonisolated func storedVerifiedSyncWithCost(
+        sha256: String,
+        expectedSize: Int
+    ) -> (data: Data?, bytesRead: Int) {
         guard PrimerPublicationValidation.isValidSHA256(sha256), expectedSize >= 0 else {
-            return nil
+            return (nil, 0)
         }
         let file = directory.appendingPathComponent("sha256", isDirectory: true)
             .appendingPathComponent(sha256)
-        guard FileManager.default.fileExists(atPath: file.path),
-              let result = try? BoundedFileIO.read(at: file, maximumBytes: expectedSize),
-              result.digest.byteCount == expectedSize,
-              result.digest.sha256 == sha256 else {
+        guard FileManager.default.fileExists(atPath: file.path) else {
+            return (nil, 0)
+        }
+        do {
+            let result = try BoundedFileIO.read(at: file, maximumBytes: expectedSize)
+            guard result.digest.byteCount == expectedSize,
+                  result.digest.sha256 == sha256 else {
+                return (nil, result.digest.byteCount)
+            }
+            verifiedHashesInProcess.record(sha256, at: file)
+            return (result.data, result.digest.byteCount)
+        } catch BoundedFileIOError.valueExceedsLimit {
+            return (nil, expectedSize)
+        } catch {
+            let actualSize = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.intValue ?? 0
+            return (nil, min(max(0, actualSize), expectedSize))
+        }
+    }
+
+    /// Zero-read synchronous lookup for an already-hardlinked video alias under
+    /// `<directory>/video/<sha256>.<ext>` whose `stat(2)` identity, size, and
+    /// `ctime`/`mtime` timestamps match the canonical file that passed full
+    /// SHA-256 verification in this process. Any in-place modification
+    /// invalidates the fingerprint and falls back to async verification.
+    package nonisolated func cachedVideoAliasURLSync(
+        sha256: String,
+        expectedSize: Int,
+        fileExtension: String
+    ) -> URL? {
+        guard PrimerPublicationValidation.isValidSHA256(sha256), expectedSize > 0 else {
             return nil
         }
-        return result.data
+        let stored = directory.appendingPathComponent("sha256", isDirectory: true)
+            .appendingPathComponent(sha256)
+        let ext = Self.sanitizedVideoExtension(fileExtension)
+        let alias = directory.appendingPathComponent("video", isDirectory: true)
+            .appendingPathComponent("\(sha256).\(ext)", isDirectory: false)
+        guard let storedFP = VerifiedFileFingerprint.read(at: stored),
+              let aliasFP = VerifiedFileFingerprint.read(at: alias),
+              storedFP == aliasFP,
+              storedFP.size == Int64(expectedSize),
+              verifiedHashesInProcess.matches(sha256, fingerprint: storedFP) else {
+            return nil
+        }
+        return alias
     }
 
     /// The stored file with this SHA-256, read now, or none when it is not

@@ -1,6 +1,15 @@
 #if os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
 import Foundation
 
+/// Acquisition priority requested by `NuxMachineEdge` for an uncached asset.
+package enum NuxMachineAssetPriority: Int, Sendable {
+    /// Structural blocking assets (`P0`): fonts, scripts, shaders, `.glb` models,
+    /// startup audio, and unknown-dimension images.
+    case critical = 0
+    /// Visible progressive assets (`P1`): sized placeholder images and active video.
+    case visible = 1
+}
+
 /// Where the edge gets the bytes of a file of the Experience's folder that
 /// a view shows, as a store is where it performs a call: a host seam the
 /// edge asks, and that answers later. The edge asks by the file's path in
@@ -17,6 +26,9 @@ package protocol NuxMachineByteSource: Sendable {
     /// anything else reads as unavailable.
     func bytes(for path: String) async throws -> Data
 
+    /// Priority-aware variant of [`bytes(for:)`]. Defaults to [`bytes(for:)`].
+    func bytes(for path: String, priority: NuxMachineAssetPriority) async throws -> Data
+
     /// The bytes of a compiled shader asset at `path` in the Experience's
     /// folder (`shaders/hero.wgsl`). Production sources override this to
     /// enforce publication shader provenance (asset kind, media type, length,
@@ -25,20 +37,85 @@ package protocol NuxMachineByteSource: Sendable {
     /// sources.
     func shaderBytes(for path: String) async throws -> Data
 
+    /// Priority-aware variant of [`shaderBytes(for:)`]. Defaults to [`shaderBytes(for:)`].
+    func shaderBytes(for path: String, priority: NuxMachineAssetPriority) async throws -> Data
+
     /// Optional direct local file URL for disk-backed media assets (such as
     /// videos) so `AVURLAsset` can read straight from the verified cache file
     /// without loading multi-MB media into RAM and rewriting a temporary copy.
     /// Returns `nil` when this source only provides in-memory bytes via
     /// [`bytes(for:)`].
     func fileURL(for path: String) async throws -> URL?
+
+    /// Priority-aware variant of [`fileURL(for:)`]. Defaults to [`fileURL(for:)`].
+    func fileURL(for path: String, priority: NuxMachineAssetPriority) async throws -> URL?
+
+    /// Optional bounded synchronous cache lookup for an already-verified file
+    /// on disk (`<= maxBytes`). Returns `nil` on cache miss, oversized asset,
+    /// video asset, or verification mismatch so the caller falls back to async
+    /// [`bytes(for:priority:)`].
+    func cachedBytesSync(for path: String, maxBytes: Int) -> Data?
+
+    /// Like [`cachedBytesSync(for:maxBytes:)`], also returning the exact byte
+    /// count read from disk during verification so failed verifications count
+    /// against the caller's synchronous turn budget.
+    func cachedBytesSyncWithCost(for path: String, maxBytes: Int) -> (data: Data?, bytesRead: Int)
+
+    /// Optional bounded synchronous cache lookup for a verified shader asset
+    /// (`<= maxBytes`). Production sources must enforce shader provenance
+    /// (kind, media type, length, and SHA-256) before returning bytes.
+    func cachedShaderBytesSync(for path: String, maxBytes: Int) -> Data?
+
+    /// Like [`cachedShaderBytesSync(for:maxBytes:)`], also returning the exact
+    /// byte count read from disk during verification.
+    func cachedShaderBytesSyncWithCost(for path: String, maxBytes: Int) -> (data: Data?, bytesRead: Int)
+
+    /// Optional zero-read synchronous lookup for an already-hardlinked local
+    /// media file URL (e.g. `<dir>/video/<sha256>.<ext>`), without reading or
+    /// hashing multi-MB video bytes synchronously.
+    func cachedFileURLSync(for path: String) -> URL?
 }
 
 package extension NuxMachineByteSource {
+    func bytes(for path: String, priority: NuxMachineAssetPriority) async throws -> Data {
+        try await bytes(for: path)
+    }
+
     func shaderBytes(for path: String) async throws -> Data {
         try await bytes(for: path)
     }
 
+    func shaderBytes(for path: String, priority: NuxMachineAssetPriority) async throws -> Data {
+        try await shaderBytes(for: path)
+    }
+
     func fileURL(for path: String) async throws -> URL? {
+        nil
+    }
+
+    func fileURL(for path: String, priority: NuxMachineAssetPriority) async throws -> URL? {
+        try await fileURL(for: path)
+    }
+
+    func cachedBytesSync(for path: String, maxBytes: Int) -> Data? {
+        nil
+    }
+
+    func cachedBytesSyncWithCost(for path: String, maxBytes: Int) -> (data: Data?, bytesRead: Int) {
+        let data = cachedBytesSync(for: path, maxBytes: maxBytes)
+        return (data, data?.count ?? 0)
+    }
+
+    func cachedShaderBytesSync(for path: String, maxBytes: Int) -> Data? {
+        nil
+    }
+
+    func cachedShaderBytesSyncWithCost(for path: String, maxBytes: Int) -> (data: Data?, bytesRead: Int) {
+        let data = cachedShaderBytesSync(for: path, maxBytes: maxBytes)
+        return (data, data?.count ?? 0)
+    }
+
+    func cachedFileURLSync(for path: String) -> URL? {
         nil
     }
 }

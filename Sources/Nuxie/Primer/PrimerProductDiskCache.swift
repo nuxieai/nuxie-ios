@@ -44,6 +44,10 @@ package final class PrimerProductDiskCache: @unchecked Sendable {
     private let ioQueue = DispatchQueue(label: "io.nuxie.primer.product-disk-cache", qos: .utility)
     private var snapshot: Snapshot
     private var epoch: UInt64 = 0
+    /// Per-product monotonic entitlement write revision, incremented on every
+    /// purchase, restore, clear, or product ownership write so a slower
+    /// background StoreKit prewarm/refresh cannot overwrite a newer purchase.
+    private var entitlementRevisions: [String: UInt64] = [:]
     private var writeSequence: UInt64 = 0
 
     package convenience init(directory: URL) {
@@ -60,6 +64,14 @@ package final class PrimerProductDiskCache: @unchecked Sendable {
     /// results back so writes from a prior person/session are dropped.
     package func currentEpoch() -> UInt64 {
         lock.withLock { epoch }
+    }
+
+    /// Current monotonic ownership revision for `productId`. Background
+    /// StoreKit refreshes capture this before reading and pass it to
+    /// `store(product:expectedEpoch:expectedEntitlementRevision:)` so a slower
+    /// read observing `owned: false` cannot clobber a concurrent purchase.
+    package func entitlementRevision(for productId: String) -> UInt64 {
+        lock.withLock { entitlementRevisions[productId] ?? 0 }
     }
 
     /// Waits for all queued background disk persistence operations to finish.
@@ -106,13 +118,24 @@ package final class PrimerProductDiskCache: @unchecked Sendable {
 
     /// Saves a `PrimerStoreProduct` snapshot and its `owned` entitlement state,
     /// persisting atomically on the serial background I/O queue. When
-    /// `expectedEpoch` is provided and no longer matches the current epoch,
-    /// the stale write is dropped so ownership cannot leak across users.
-    package func store(product: PrimerStoreProduct, at now: Date = Date(), expectedEpoch: UInt64? = nil) {
+    /// `expectedEpoch` or `expectedEntitlementRevision` is provided and no
+    /// longer matches current state, the stale write is dropped so ownership
+    /// cannot leak across users or clobber a newer purchase/restore.
+    package func store(
+        product: PrimerStoreProduct,
+        at now: Date = Date(),
+        expectedEpoch: UInt64? = nil,
+        expectedEntitlementRevision: UInt64? = nil
+    ) {
         let pending: (UInt64, Data)? = lock.withLock {
             if let expectedEpoch, expectedEpoch != epoch {
                 return nil
             }
+            if let expectedEntitlementRevision,
+               (entitlementRevisions[product.id] ?? 0) != expectedEntitlementRevision {
+                return nil
+            }
+            entitlementRevisions[product.id, default: 0] &+= 1
             snapshot.products[product.id] = CachedProduct(product: product, cachedAt: now)
             snapshot.entitlements[product.id] = CachedEntitlement(owned: product.owned, cachedAt: now)
             guard let data = Self.encode(snapshot) else { return nil }
@@ -143,6 +166,7 @@ package final class PrimerProductDiskCache: @unchecked Sendable {
             if let expectedEpoch, expectedEpoch != epoch {
                 return nil
             }
+            entitlementRevisions[id, default: 0] &+= 1
             snapshot.entitlements[id] = CachedEntitlement(owned: owned, cachedAt: now)
             if let existing = snapshot.products[id], existing.product.owned != owned {
                 let p = existing.product
@@ -175,6 +199,14 @@ package final class PrimerProductDiskCache: @unchecked Sendable {
             if let expectedEpoch, expectedEpoch != epoch {
                 return nil
             }
+            // Advance entitlement revisions for EVERY cached product that is not
+            // confirmed owned (including products with no entitlement entry after
+            // `clearEntitlements()` or an earlier restore) so in-flight prewarm
+            // reads that observed `owned: false` cannot recreate stale negatives.
+            let candidateIds = Set(snapshot.entitlements.keys).union(snapshot.products.keys)
+            for id in candidateIds where snapshot.entitlements[id]?.owned != true {
+                entitlementRevisions[id, default: 0] &+= 1
+            }
             let before = snapshot.entitlements.count
             snapshot.entitlements = snapshot.entitlements.filter { $0.value.owned }
             guard snapshot.entitlements.count != before,
@@ -192,6 +224,33 @@ package final class PrimerProductDiskCache: @unchecked Sendable {
         lock.withLock { Array(snapshot.products.keys).sorted() }
     }
 
+    /// Returns `true` when at least one product is cached AND every cached
+    /// product has a corresponding non-expired entitlement/ownership entry
+    /// (i.e. ownership was not cleared by `clearEntitlements()` or
+    /// `clearUnownedEntitlements()` without subsequent live hydration).
+    ///
+    /// Because `NuxMachineSession.startEntryClientReads` currently exposes only
+    /// `ReadId`s (not price-only vs ownership field granularity), `PrimerHost`
+    /// only skips the blocking pre-start StoreKit hold when both catalog
+    /// metadata AND ownership snapshots are warm and complete.
+    package func hasCompleteWarmSnapshot(maxAge: TimeInterval? = nil, now: Date = Date()) -> Bool {
+        lock.withLock {
+            guard !snapshot.products.isEmpty else { return false }
+            for (id, productEntry) in snapshot.products {
+                if let maxAge, now.timeIntervalSince(productEntry.cachedAt) > maxAge {
+                    return false
+                }
+                guard let entitlementEntry = snapshot.entitlements[id] else {
+                    return false
+                }
+                if let maxAge, now.timeIntervalSince(entitlementEntry.cachedAt) > maxAge {
+                    return false
+                }
+            }
+            return true
+        }
+    }
+
     /// Advances the ownership epoch and clears all ownership/entitlement
     /// snapshots on `reset()` / sign-out / install reset so ownership state
     /// never leaks across users. Cached product metadata keeps its catalog
@@ -200,6 +259,9 @@ package final class PrimerProductDiskCache: @unchecked Sendable {
     package func clearEntitlements() {
         let pending: (UInt64, Data)? = lock.withLock {
             epoch &+= 1
+            for id in Set(snapshot.entitlements.keys).union(snapshot.products.keys) {
+                entitlementRevisions[id, default: 0] &+= 1
+            }
             snapshot.entitlements.removeAll()
             for (id, entry) in snapshot.products where entry.product.owned {
                 let p = entry.product

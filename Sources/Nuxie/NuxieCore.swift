@@ -473,8 +473,10 @@ final class NuxieCore: @unchecked Sendable {
         })
 
         // Start Nux runner + cache-first publication hydration!
+        var experienceServices: PrimerExperienceServices?
         if let runner {
             let services = nuxExperienceServices()
+            experienceServices = services
             let defaultEnv = syncCoordinator.defaultPublicationEnvironment
 
             // Serialize initial identity + runner.begin on the FIFO facade lane so an
@@ -582,6 +584,38 @@ final class NuxieCore: @unchecked Sendable {
                     guard ready, !Task.isCancelled else { return }
                     self.startupMetrics.recordGfxReady()
                 })
+                // Thread 3: warm StoreKit 2 products + ownership snapshots in parallel
+                // with `/v1/sync` and Metal prewarm when cached product IDs exist,
+                // sharing `PrimerHost`'s `PrimerProductDiskCache` so `clearEntitlements()`
+                // epoch fencing applies atomically. Bounded with a cancellation-responsive
+                // race so a stalled StoreKit call can never block `shutdown()`.
+                if let productCache = experienceServices?.productCache,
+                   let storeService = experienceServices?.store {
+                    let cachedIds = productCache.cachedProductIDs()
+                    if !cachedIds.isEmpty {
+                        let epoch = productCache.currentEpoch()
+                        let sleepProvider = self.sleepProvider
+                        tasks.append(Task(priority: .utility) {
+                            await Self.runBoundedCancellable(timeout: 5.0, sleepProvider: sleepProvider) {
+                                await withTaskGroup(of: Void.self) { group in
+                                    for id in cachedIds {
+                                        group.addTask {
+                                            guard !Task.isCancelled else { return }
+                                            let entitlementRev = productCache.entitlementRevision(for: id)
+                                            if let live = try? await storeService.product(id: id), !Task.isCancelled {
+                                                productCache.store(
+                                                    product: live,
+                                                    expectedEpoch: epoch,
+                                                    expectedEntitlementRevision: entitlementRev
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        })
+                    }
+                }
             }
             tasks.append(Task { [weak self] in
                 guard let self, !Task.isCancelled else { return }
@@ -639,6 +673,78 @@ final class NuxieCore: @unchecked Sendable {
         runnerStateLock.withLock {
             nuxAdmissionCounter &+= 1
             return nuxAdmissionCounter
+        }
+    }
+
+    package static func runBoundedCancellable(
+        timeout: TimeInterval,
+        sleepProvider: any SleepProviderProtocol,
+        work: @escaping @Sendable () async -> Void
+    ) async {
+        final class RaceState: @unchecked Sendable {
+            private let lock = NSLock()
+            private var finished = false
+            private var continuation: CheckedContinuation<Void, Never>?
+            private var workTask: Task<Void, Never>?
+            private var timerTask: Task<Void, Never>?
+
+            func install(_ continuation: CheckedContinuation<Void, Never>) -> Bool {
+                lock.withLock {
+                    guard !finished else { return false }
+                    self.continuation = continuation
+                    return true
+                }
+            }
+
+            func attach(work: Task<Void, Never>, timer: Task<Void, Never>) {
+                let cancelNow: Bool = lock.withLock {
+                    if finished { return true }
+                    workTask = work
+                    timerTask = timer
+                    return false
+                }
+                if cancelNow {
+                    work.cancel()
+                    timer.cancel()
+                }
+            }
+
+            func finish() {
+                let taken: (CheckedContinuation<Void, Never>?, Task<Void, Never>?, Task<Void, Never>?) = lock.withLock {
+                    guard !finished else { return (nil, nil, nil) }
+                    finished = true
+                    defer {
+                        continuation = nil
+                        workTask = nil
+                        timerTask = nil
+                    }
+                    return (continuation, workTask, timerTask)
+                }
+                taken.1?.cancel()
+                taken.2?.cancel()
+                taken.0?.resume()
+            }
+        }
+
+        let race = RaceState()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard race.install(continuation) else {
+                    continuation.resume()
+                    return
+                }
+                let workTask = Task.detached(priority: .utility) {
+                    await work()
+                    race.finish()
+                }
+                let timerTask = Task.detached(priority: .utility) {
+                    try? await sleepProvider.sleep(for: timeout)
+                    race.finish()
+                }
+                race.attach(work: workTask, timer: timerTask)
+            }
+        } onCancel: {
+            race.finish()
         }
     }
 

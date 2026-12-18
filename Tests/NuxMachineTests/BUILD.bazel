@@ -6,6 +6,8 @@ load("//scripts/bazel:machine.bzl", "nux_machine_tests")
 exports_files(
     [
         "Fixtures/bytes/two-starts-first/plan.bin",
+        "Fixtures/bytes/views-picture/plan.bin",
+        "Fixtures/views-picture/assets/hero.png",
         "Fixtures/bytes/views-slice-1/plan.bin",
     ],
     visibility = ["//:__pkg__"],

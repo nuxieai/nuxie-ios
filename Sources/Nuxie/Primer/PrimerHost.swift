@@ -110,6 +110,26 @@ import UIKit
 /// is on the device; until then it shows the loading screen, and the
 /// recovery screen if a file fails. That is a step on the way to drawing a
 /// page before its files are in.
+/// Classification for whether a cached experience may start immediately on
+/// Frame 0, wait bounded by `launchAskWait`, or fail closed until a live
+/// server answer arrives.
+package enum PrimerLaunchStartPolicy: Equatable, Sendable {
+    /// Proven independent of unresolved server answers across entry conditions,
+    /// entry actions, and startup-reachable tasks: starts immediately on warm
+    /// cache with zero `launchAskWait` blocking and reconciles reactively when
+    /// `/v1/sync` lands.
+    case clientReady
+    /// Default pre-repin policy: waits for the device's launch ask to settle
+    /// (instant 1-RTT bootstrap answer reuse when online, or `launchAskWait`
+    /// fallback when offline or when no per-plan answer is returned).
+    case defaultLaunchWait
+    /// Explicitly server-gated: requires a live server answer admitted into the
+    /// active machine session before executing entry actions, failing closed on
+    /// timeout, sync failure, or post-fault session renewal until a live answer
+    /// arrives.
+    case serverGated
+}
+
 @MainActor
 package final class PrimerHost: PrimerExperienceRunner {
     /// One listed publication: its files and, once its plan is on the device,
@@ -122,6 +142,7 @@ package final class PrimerHost: PrimerExperienceRunner {
         let publication: PrimerPublication
         let base: URL
         var opened: (plan: Data, at: Date, starts: Set<String>)?
+        var launchStartPolicy: PrimerLaunchStartPolicy = .defaultLaunchWait
         var fetching: [Task<Void, Never>] = []
         /// The fetches it started that have not ended.
         var running = 0
@@ -163,6 +184,9 @@ package final class PrimerHost: PrimerExperienceRunner {
         }
 
         let experience: Listed
+        /// Monotonic per-record UUID that cannot be reused across deallocations,
+        /// binding one-shot startup metrics strictly to the first presented record.
+        let instanceId = UUID()
         /// The person it runs for: what it keeps on disk is hers.
         let person: UInt64
         var phase: Phase
@@ -191,6 +215,10 @@ package final class PrimerHost: PrimerExperienceRunner {
         var waitingForWebSurface = false
         /// In-flight task preparing and opening a hosted web surface session.
         var openWebSurfaceTask: Task<Void, Never>?
+        /// Uptime timestamp when this record's Screen-1 media finished loading,
+        /// retained so `PrimerStartupMetrics.recordScreen1MediaComplete` is
+        /// attributed solely to the first presented experience.
+        var screen1MediaCompletedUptimeNanos: UInt64?
 
         init(experience: Listed, person: UInt64, phase: Phase,
              offeredCopyIdentity: (id: UInt64, generation: UInt32)? = nil) {
@@ -311,6 +339,9 @@ package final class PrimerHost: PrimerExperienceRunner {
     /// Highest `SyncStateSnapshot.stateSequence` applied by `applyDeviceState`, preventing
     /// stale reads from rolling back newer streamed publications.
     private var lastAppliedStateSequence: UInt64 = 0
+    /// Stable UUID of the first `PrimerRecord` that reported `onFirstScreenOpened`,
+    /// binding `tScreen1MediaCompleteMs` strictly to that presented experience.
+    private var firstPresentedRecordId: UUID?
     /// Inline-ingestion protection epoch captured when the currently listed catalog was
     /// admitted, passed to `PrimerFiles.keep(_:inlineEpoch:)` so prunes queued before a
     /// newer catalog lands cannot delete its freshly ingested inline blobs.
@@ -359,6 +390,13 @@ package final class PrimerHost: PrimerExperienceRunner {
     private var pendingInitialDeviceSnapshot: SyncStateSnapshot?
     /// Monotonic token incremented on `begin` and `end` to fence async `deviceSync` setup.
     private var deviceSyncSessionToken: UInt64 = 0
+    /// Three-tier priority media scheduler (`P0` > `P1` > `P2`) owned by this host.
+    private var mediaScheduler: PrimerMediaScheduler?
+    /// Single-flight background StoreKit refresh task triggered when warm cache
+    /// bypasses blocking `wait_reads`; cancelled on `end()`.
+    private var backgroundStoreRefreshTask: Task<Void, Never>?
+    private var backgroundStoreRefreshToken: UUID?
+    private let launchStartPolicyClassifier: (@Sendable (PrimerPublication, NuxMachineSession) -> PrimerLaunchStartPolicy)?
     private let logger = Logger(subsystem: "io.nuxie.sdk", category: "PrimerHost")
 
     /// How long a record waits for its device's launch to hear whether its
@@ -371,10 +409,14 @@ package final class PrimerHost: PrimerExperienceRunner {
     /// when a record starts: by default, the top view controller of the
     /// app's key window. A record waits `askWait` at most for its device's
     /// launch's ask; checks set it to tell how the ask settled.
-    package init(presentingFrom: @escaping @MainActor () -> UIViewController? = { PrimerHost.topViewController() },
-                 askWait: TimeInterval = PrimerHost.launchAskWait) {
+    package init(
+        presentingFrom: @escaping @MainActor () -> UIViewController? = { PrimerHost.topViewController() },
+        askWait: TimeInterval = PrimerHost.launchAskWait,
+        launchStartPolicy: (@Sendable (PrimerPublication, NuxMachineSession) -> PrimerLaunchStartPolicy)? = nil
+    ) {
         self.presentingFrom = presentingFrom
         self.askWait = askWait
+        self.launchStartPolicyClassifier = launchStartPolicy
     }
 
     // MARK: PrimerExperienceRunner
@@ -384,6 +426,7 @@ package final class PrimerHost: PrimerExperienceRunner {
     package func begin(_ services: PrimerExperienceServices) async {
         guard self.services == nil else { return }
         self.services = services
+        mediaScheduler = PrimerMediaScheduler()
         tracks = PrimerTracks(service: services.tracks, install: services.install)
         appHere = UIApplication.shared.applicationState != .background
         timeZoneObserver = NotificationCenter.default.addObserver(
@@ -674,6 +717,7 @@ package final class PrimerHost: PrimerExperienceRunner {
         deviceStateTask?.cancel()
         deviceStateTask = nil
         pendingInitialDeviceSnapshot = nil
+        firstPresentedRecordId = nil
         if let deviceSync, let providerOwner {
             await deviceSync.setHaveProvider(nil, owner: providerOwner)
         }
@@ -707,7 +751,13 @@ package final class PrimerHost: PrimerExperienceRunner {
         online = nil
         if let timeZoneObserver { NotificationCenter.default.removeObserver(timeZoneObserver) }
         timeZoneObserver = nil
+        let scheduler = mediaScheduler
+        mediaScheduler = nil
+        backgroundStoreRefreshTask?.cancel()
+        backgroundStoreRefreshTask = nil
+        backgroundStoreRefreshToken = nil
         services = nil
+        await scheduler?.cancelAll()
         // Each presenter has ended, so a start still in flight stops short
         // of its record; the files stop every fetch under way, a session's
         // included. Once every closing record and listing is over, nothing
@@ -835,8 +885,7 @@ package final class PrimerHost: PrimerExperienceRunner {
         // whose Experience has no device for her is let go.
         let open = records.filter { !$0.closing }
         if !open.contains(where: { if case .starting = $0.phase { true } else { false } }),
-           let next = open.first(where: { if case .queued = $0.phase { true } else { false } }),
-           devices[next.kept]?.asked != false {
+           let next = nextReadyQueuedRecord(in: open, services: services) {
             if !start(next, services: services) {
                 if next.fromCopy {
                     devices[next.kept]?.clearLastOfferedCopy()
@@ -847,6 +896,49 @@ package final class PrimerHost: PrimerExperienceRunner {
         }
         giveTheScreen()
         watchConnection()
+    }
+
+    /// Selects the next queued record to start while strictly preserving
+    /// profile FIFO ordering among equally gated experiences (so network
+    /// completion order never lets a lower-priority listed experience overtake
+    /// an earlier one on the same event). Only `.clientReady` or `.fromCopy`
+    /// records may bypass a head queued record that is waiting on sync.
+    private func nextReadyQueuedRecord(
+        in open: [PrimerRecord],
+        services: PrimerExperienceServices
+    ) -> PrimerRecord? {
+        let queued = open.filter { if case .queued = $0.phase { true } else { false } }
+        guard let head = queued.first else { return nil }
+        if canStartQueuedRecord(head, services: services) {
+            return head
+        }
+        guard services.syncChannel != nil else { return nil }
+        return queued.dropFirst().first { record in
+            (record.fromCopy || record.experience.launchStartPolicy == .clientReady)
+                && canStartQueuedRecord(record, services: services)
+        }
+    }
+
+    private func canStartQueuedRecord(
+        _ record: PrimerRecord,
+        services: PrimerExperienceServices
+    ) -> Bool {
+        guard let device = devices[record.kept] else { return true }
+        if record.fromCopy {
+            return true
+        }
+        guard services.syncChannel != nil else {
+            // Legacy PrimerTransport preserves Q2 launchAskWait fallback behavior.
+            return device.asked
+        }
+        switch record.experience.launchStartPolicy {
+        case .clientReady:
+            return true
+        case .defaultLaunchWait:
+            return device.asked
+        case .serverGated:
+            return device.hasLiveAnswer
+        }
     }
 
     /// End `record` at once, as after a kill: its session is let go with
@@ -1035,8 +1127,15 @@ package final class PrimerHost: PrimerExperienceRunner {
             self.openWebSurface(surface, in: record)
         }
         if let startupMetrics = services.startupMetrics {
-            presenter.onFirstScreenOpened = { [weak startupMetrics] in
-                startupMetrics?.recordScreen1Opened()
+            presenter.onFirstScreenOpened = { [weak self, weak record, weak startupMetrics] in
+                guard let self, let record, let startupMetrics else { return }
+                if self.firstPresentedRecordId == nil {
+                    self.firstPresentedRecordId = record.instanceId
+                    startupMetrics.recordScreen1Opened()
+                    if let completedAt = record.screen1MediaCompletedUptimeNanos {
+                        startupMetrics.recordScreen1MediaComplete(atUptimeNanos: completedAt)
+                    }
+                }
             }
             presenter.onFirstVblankPainted = { [weak startupMetrics] presentedUptimeNanos in
                 startupMetrics?.recordFirstVblankPainted(atUptimeNanos: presentedUptimeNanos)
@@ -1057,19 +1156,39 @@ package final class PrimerHost: PrimerExperienceRunner {
         let prewarmStore = services.store
         let prewarmCache = services.productCache
         let prepareClientReads: (@Sendable ([UInt32]) async -> Void)? = prewarmCache.map { cache in
-            { @Sendable _ in
+            { @Sendable [weak self] _ in
                 let epoch = cache.currentEpoch()
                 let ids = cache.cachedProductIDs()
                 guard !ids.isEmpty else { return }
-                await withTaskGroup(of: Void.self) { group in
-                    for id in ids {
-                        group.addTask {
-                            if let live = try? await prewarmStore.product(id: id) {
-                                cache.store(product: live, expectedEpoch: epoch)
+                let refresh: @Sendable () async -> Void = {
+                    await withTaskGroup(of: Void.self) { group in
+                        for id in ids {
+                            group.addTask {
+                                guard !Task.isCancelled else { return }
+                                let entitlementRev = cache.entitlementRevision(for: id)
+                                if let live = try? await prewarmStore.product(id: id), !Task.isCancelled {
+                                    cache.store(
+                                        product: live,
+                                        expectedEpoch: epoch,
+                                        expectedEntitlementRevision: entitlementRev
+                                    )
+                                }
                             }
                         }
                     }
                 }
+                // When both cached StoreKit products AND their ownership/entitlement
+                // entries are already warm (not cleared by `clearEntitlements()`),
+                // hydrate immediately with zero blocking hold and refresh StoreKit 2
+                // asynchronously in the background. After `clearEntitlements()`,
+                // conservatively wait for live ownership hydration.
+                if cache.hasCompleteWarmSnapshot() {
+                    Task { @MainActor [weak self] in
+                        self?.scheduleBackgroundStoreRefresh(refresh)
+                    }
+                    return
+                }
+                await refresh()
             }
         }
         let sleepProvider = services.sleepProvider
@@ -1078,14 +1197,35 @@ package final class PrimerHost: PrimerExperienceRunner {
         }
         let openLink = services.openLink
         let trustsNativeShaders = record.experience.publication.hasVerifiedEd25519Signature
+        let mediaCompleteCallback: (@Sendable () -> Void)? = services.startupMetrics.map { metrics in
+            { @Sendable [weak self, weak record] in
+                let completedAt = DispatchTime.now().uptimeNanoseconds
+                Task { @MainActor [weak self, weak record] in
+                    guard let self, let record else { return }
+                    if record.screen1MediaCompletedUptimeNanos == nil {
+                        record.screen1MediaCompletedUptimeNanos = completedAt
+                    }
+                    if self.firstPresentedRecordId == record.instanceId {
+                        metrics.recordScreen1MediaComplete(atUptimeNanos: completedAt)
+                    }
+                }
+            }
+        }
         // The record owns each file its page asks for until that ask is
         // over: it is not over before then.
-        let bytes = PrimerByteSource(publication: record.experience.publication, base: record.experience.base,
-                                  files: services.files) { [weak self, weak record] asking in
+        let bytes = PrimerByteSource(
+            publication: record.experience.publication,
+            base: record.experience.base,
+            files: services.files,
+            scheduler: mediaScheduler
+        ) { [weak self, weak record] asking in
             guard let record else { return }
             record.downloads += asking ? 1 : -1
             if record.downloads == 0 { self?.settle() }
         }
+        let requiresLiveAnswerAfterHandoff = services.syncChannel != nil
+            && !record.fromCopy
+            && record.experience.launchStartPolicy == .serverGated
         record.start = Task { [weak self] in
             // The session is the device's: an edge of a record before this
             // one gives it back as it closes, and the device tells it what
@@ -1093,6 +1233,21 @@ package final class PrimerHost: PrimerExperienceRunner {
             // then on, where she is reaches this presenter too, so it starts
             // knowing what the session was told.
             await device.free(for: presenter)
+            if requiresLiveAnswerAfterHandoff, !device.hasLiveAnswer {
+                self?.logger.info("nux.start \(record.id, privacy: .public): session renewed during handoff without live answer; deferring server-gated start")
+                presenter.end()
+                device.recordOver(of: presenter)
+                record.presenter = nil
+                record.device = nil
+                record.start = nil
+                record.startReturned = false
+                record.phase = .queued(beginning)
+                if let self, self.recordsStarted > 0 {
+                    self.recordsStarted -= 1
+                }
+                self?.settle()
+                return
+            }
             if let offered = record.offeredCopyIdentity,
                !device.isQueuedCopyStillCurrent(id: offered.id, generation: offered.generation) {
                 self?.logger.info("nux.start \(record.id, privacy: .public): dropping obsolete server copy after device handoff")
@@ -1100,6 +1255,15 @@ package final class PrimerHost: PrimerExperienceRunner {
                 record.startReturned = true
                 self?.settle()
                 return
+            }
+            let admissionGate = PrimerAdmissionGate(device: device, generation: device.currentLiveAnswerGeneration)
+            let canStartCheck: (@Sendable () async -> Bool)?
+            if requiresLiveAnswerAfterHandoff {
+                canStartCheck = { @Sendable () async -> Bool in
+                    await admissionGate.revalidate()
+                }
+            } else {
+                canStartCheck = nil
             }
             await presenter.start(beginning) { onReport in
                 let edge = device.lend(to: presenter) { session in
@@ -1112,6 +1276,7 @@ package final class PrimerHost: PrimerExperienceRunner {
                         serverCall: device.postServerCall(),
                         openLink: openLink,
                         prepareClientReads: prepareClientReads,
+                        canStart: canStartCheck,
                         engineStepDeadline: NuxMachineEdge.defaultEngineStepDeadline,
                         sleep: edgeSleep,
                         // Native Metal shaders are trusted only when the publication's
@@ -1119,15 +1284,52 @@ package final class PrimerHost: PrimerExperienceRunner {
                         // pinned trust roots before JSON parsing (`shaderBytes(for:)`
                         // additionally enforces kind, media type, byte size, and SHA-256).
                         trustsNativeShaders: trustsNativeShaders,
+                        allowPlaceholderImages: true,
+                        onScreen1MediaComplete: mediaCompleteCallback,
                         onReport: onReport
                     )
                 }
                 return (edge, try NuxMachineSession(plan: opened.plan))
             }
+            if admissionGate.isDeferred {
+                presenter.end()
+                device.recordOver(of: presenter)
+                if !record.closing {
+                    self?.logger.info("nux.start \(record.id, privacy: .public): server admission invalidated before session.start; deferring server-gated start")
+                    record.presenter = nil
+                    record.device = nil
+                    record.start = nil
+                    record.startReturned = false
+                    record.phase = .queued(beginning)
+                    if let self, self.recordsStarted > 0 {
+                        self.recordsStarted -= 1
+                    }
+                } else {
+                    record.startReturned = true
+                }
+                self?.settle()
+                return
+            }
             record.startReturned = true
             self?.settle()
         }
         return true
+    }
+
+    private func scheduleBackgroundStoreRefresh(_ refresh: @escaping @Sendable () async -> Void) {
+        guard let sleepProvider = services?.sleepProvider, backgroundStoreRefreshTask == nil else { return }
+        let token = UUID()
+        backgroundStoreRefreshToken = token
+        backgroundStoreRefreshTask = Task(priority: .utility) { [weak self] in
+            await NuxieCore.runBoundedCancellable(timeout: 5.0, sleepProvider: sleepProvider) {
+                await refresh()
+            }
+            await MainActor.run {
+                guard let self, self.backgroundStoreRefreshToken == token else { return }
+                self.backgroundStoreRefreshTask = nil
+                self.backgroundStoreRefreshToken = nil
+            }
+        }
     }
 
     /// Capture a non-fatal `island.unplaced` Experience event once per
@@ -1561,6 +1763,7 @@ package final class PrimerHost: PrimerExperienceRunner {
         let publication = experience.publication
         let base = experience.base
         let files = services.files
+        let scheduler = mediaScheduler
         let cachedPlan: Data?
         if files.hasStoredFileSync(sha256: publication.plan.sha256),
            syncPlanBudget.tryReserve(bytes: publication.plan.sizeBytes) {
@@ -1580,15 +1783,28 @@ package final class PrimerHost: PrimerExperienceRunner {
             experience.fetching.append(Task { [weak self, weak experience] in
                 defer { self?.fetchEnded(experience) }
                 do {
-                    // Run download/ensure and verified disk read off `@MainActor` so
-                    // plans exceeding the synchronous Frame-0 budget never stall UI.
+                    // Run download/ensure and verified disk read off `@MainActor`
+                    // at `P0` (.critical) so plans preempt background media prefetches
+                    // and never stall the UI thread.
                     let work = Task.detached(priority: .userInitiated) { () async throws -> Data in
-                        let planFile = try await files.ensure(
-                            key: planMeta.key,
-                            sha256: planMeta.sha256,
-                            sizeBytes: planMeta.sizeBytes,
-                            base: base
-                        )
+                        let planFile: URL
+                        if let scheduler {
+                            planFile = try await scheduler.run(key: planMeta.sha256, priority: .critical) {
+                                try await files.ensure(
+                                    key: planMeta.key,
+                                    sha256: planMeta.sha256,
+                                    sizeBytes: planMeta.sizeBytes,
+                                    base: base
+                                )
+                            }
+                        } else {
+                            planFile = try await files.ensure(
+                                key: planMeta.key,
+                                sha256: planMeta.sha256,
+                                sizeBytes: planMeta.sizeBytes,
+                                base: base
+                            )
+                        }
                         try Task.checkCancellation()
                         let read = try BoundedFileIO.read(at: planFile, maximumBytes: planMeta.sizeBytes)
                         guard read.digest.byteCount == planMeta.sizeBytes,
@@ -1622,13 +1838,31 @@ package final class PrimerHost: PrimerExperienceRunner {
                 }
             })
         }
+        // Schedule background catalog assets at `P2` (.prefetch, max 2, strictly
+        // paused while any `P0` plan/structural or `P1` visible Screen-1 media
+        // fetch is queued or active) instead of unbounded parallel downloads.
         experience.running += publication.assets.count
         for asset in publication.assets {
             experience.fetching.append(Task { [weak self, weak experience] in
                 defer { self?.fetchEnded(experience) }
                 do {
-                    _ = try await files.ensure(key: asset.key, sha256: asset.sha256, sizeBytes: asset.sizeBytes,
-                                               base: base)
+                    if let scheduler {
+                        _ = try await scheduler.run(key: asset.sha256, priority: .prefetch) {
+                            try await files.ensure(
+                                key: asset.key,
+                                sha256: asset.sha256,
+                                sizeBytes: asset.sizeBytes,
+                                base: base
+                            )
+                        }
+                    } else {
+                        _ = try await files.ensure(
+                            key: asset.key,
+                            sha256: asset.sha256,
+                            sizeBytes: asset.sizeBytes,
+                            base: base
+                        )
+                    }
                 } catch {
                     guard !Task.isCancelled else { return }
                     self?.logger.error("""
@@ -1669,6 +1903,7 @@ package final class PrimerHost: PrimerExperienceRunner {
         do {
             let session = try NuxMachineSession(plan: plan)
             let starts = try session.starts().filter { $0.place == .client && $0.surface != .web }.map(\.event)
+            experience.launchStartPolicy = launchStartPolicyClassifier?(experience.publication, session) ?? .defaultLaunchWait
             experience.opened = (plan, Date(), Set(starts))
             logger.info("nux.open \(experience.id, privacy: .public) starts on \(starts, privacy: .public)")
             handKeptTracks(of: experience, in: session)
@@ -1990,4 +2225,31 @@ extension NuxMachineSheetStatus.Record {
         }
     }
 }
+private final class PrimerAdmissionGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var deferred = false
+    private let generation: UInt64
+    @MainActor private weak var device: PrimerDevice?
+
+    @MainActor
+    init(device: PrimerDevice, generation: UInt64) {
+        self.device = device
+        self.generation = generation
+    }
+
+    var isDeferred: Bool { lock.withLock { deferred } }
+
+    func revalidate() async -> Bool {
+        let generation = self.generation
+        let valid = await MainActor.run {
+            guard let device = self.device, !device.ended else { return false }
+            return device.hasLiveAnswer && device.currentLiveAnswerGeneration == generation
+        }
+        if !valid {
+            lock.withLock { deferred = true }
+        }
+        return valid
+    }
+}
+
 #endif
