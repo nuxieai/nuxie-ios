@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.0
+
+- Adds standalone zero-cloud Nux + Primer runtime APIs (`NuxLoader`, `NuxView`, `NuxViewController`, `NuxPresenter`, `NuxPresentationHandle`, `NuxTrustPolicy`, `NuxSessionConfiguration`) for running compiled `.nux` bundles from the app bundle, local disk, or self-hosted HTTPS URLs without a Nuxie API key or cloud calls.
+- Adds unified Ed25519 bundle signature verification (`nux.sig.v2`), monotonic anti-rollback version watermarks, deduplicated `.cacheFirstThenRefresh` background refreshes, and checkpoint-preserving `NuxPresentationHandle.teardown()`.
+- Pins the published product `NuxMachine` native artifact [nux-machine-v0.12.0](https://github.com/nuxieai/nuxie-ios/releases/tag/nux-machine-v0.12.0) alongside embedded Nux runtime [nux-apple-v0.11.0](https://github.com/nuxieai/nux/releases/tag/nux-apple-v0.11.0).
+
 ## [0.11.0]
 
 - Adds `<scene3d>` procedural Luau 3D and `Material3D` runtime support via [nux-apple-v0.11.0](https://github.com/nuxieai/nux/releases/tag/nux-apple-v0.11.0).
