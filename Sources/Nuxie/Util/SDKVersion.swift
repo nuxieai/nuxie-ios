@@ -1,5 +1,5 @@
 import Foundation
 
 struct SDKVersion {
-    static let current = "0.11.0"
+    static let current = "0.12.0"
 }
