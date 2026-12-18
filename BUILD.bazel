@@ -118,6 +118,8 @@ filegroup(
     testonly = True,
     srcs = glob(["Sources/**", "Tests/**", "fixtures/**", "docs/**", "Examples/Adapters/**"]) + [
         "//Tests/NuxMachineTests:Fixtures/bytes/two-starts-first/plan.bin",
+        "//Tests/NuxMachineTests:Fixtures/bytes/views-picture/plan.bin",
+        "//Tests/NuxMachineTests:Fixtures/views-picture/assets/hero.png",
         "//Tests/NuxMachineTests:Fixtures/bytes/views-slice-1/plan.bin",
     ],
 )

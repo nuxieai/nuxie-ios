@@ -16,6 +16,7 @@ package final class PrimerStartupMetrics: @unchecked Sendable {
         package let tSyncFinishedMs: Double?
         package let tScreen1OpenedMs: Double?
         package let tFirstVblankPaintedMs: Double?
+        package let tScreen1MediaCompleteMs: Double?
         package let isWarmCache: Bool
         package let warmCacheShimmerShown: Bool
         package let syncRoundTripsBeforePaint: Int
@@ -35,6 +36,7 @@ package final class PrimerStartupMetrics: @unchecked Sendable {
     private var syncFinishedNanos: UInt64?
     private var screen1OpenedNanos: UInt64?
     private var firstVblankPaintedNanos: UInt64?
+    private var screen1MediaCompleteNanos: UInt64?
     private var isWarmCache = false
     private var warmCacheShimmerShown = false
     private var shimmerShownNanos: UInt64?
@@ -185,6 +187,26 @@ package final class PrimerStartupMetrics: @unchecked Sendable {
         }
     }
 
+    package func recordScreen1MediaComplete(atUptimeNanos completedUptimeNanos: UInt64? = nil) {
+        let now = nowUptimeNanos()
+        let recordedMs: Double? = lock.withLock {
+            guard screen1MediaCompleteNanos == nil else { return nil }
+            let effectiveNanos: UInt64
+            if let completedUptimeNanos,
+               completedUptimeNanos >= t0ConfigureNanos,
+               completedUptimeNanos <= now {
+                effectiveNanos = completedUptimeNanos
+            } else {
+                effectiveNanos = now
+            }
+            screen1MediaCompleteNanos = effectiveNanos
+            return elapsedMs(effectiveNanos)
+        }
+        if let recordedMs {
+            emit("t_screen1_media_complete=\(Self.formatMs(recordedMs))ms")
+        }
+    }
+
     package func recordShimmerShown() {
         let now = nowUptimeNanos()
         let flipped: Bool = lock.withLock {
@@ -254,6 +276,7 @@ package final class PrimerStartupMetrics: @unchecked Sendable {
             tSyncFinishedMs: syncFinishedNanos.map(elapsedMs),
             tScreen1OpenedMs: screen1OpenedNanos.map(elapsedMs),
             tFirstVblankPaintedMs: firstVblankPaintedNanos.map(elapsedMs),
+            tScreen1MediaCompleteMs: screen1MediaCompleteNanos.map(elapsedMs),
             isWarmCache: isWarmCache,
             warmCacheShimmerShown: warmCacheShimmerShown,
             syncRoundTripsBeforePaint: firstVblankPaintedNanos == nil

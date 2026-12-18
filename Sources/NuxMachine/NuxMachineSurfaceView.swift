@@ -268,6 +268,25 @@ package final class NuxMachineSurfaceView: UIView {
         }
     }
 
+    /// Cancels every currently active touch on this surface (for example when
+    /// a recovery shell interrupts an in-progress gesture), returning synthetic
+    /// `.exit` events and moving their IDs through `lifted` so normal release
+    /// cleanup frees every slot without leaking pointer IDs.
+    package func cancelActivePointers() -> [NuxieNativePointerEvent] {
+        guard !pointerIDs.isEmpty else { return [] }
+        let activeIDs = pointerIDs.values.sorted()
+        pointerIDs.removeAll()
+        gestureZero = nil
+        touchDown = nil
+        var exits: [NuxieNativePointerEvent] = []
+        exits.reserveCapacity(activeIDs.count)
+        for id in activeIDs {
+            lifted.insert(id)
+            exits.append(NuxieNativePointerEvent(kind: .exit, x: 0, y: 0, pointerID: id, timestamp: 0))
+        }
+        return exits
+    }
+
     private func allocate(_ source: ObjectIdentifier) -> Int32? {
         guard pointerIDs.count < Self.maximumActivePointers else { return nil }
         let used = Set(pointerIDs.values).union(lifted)

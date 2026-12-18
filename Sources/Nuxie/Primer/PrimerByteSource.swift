@@ -22,17 +22,24 @@ package struct PrimerByteSource: NuxMachineByteSource {
     private let publication: PrimerPublication
     private let base: URL
     private let files: PrimerFiles
+    private let scheduler: PrimerMediaScheduler?
     private let asking: @MainActor @Sendable (Bool) -> Void
 
     package init(publication: PrimerPublication, base: URL, files: PrimerFiles,
+                 scheduler: PrimerMediaScheduler? = nil,
                  asking: @escaping @MainActor @Sendable (Bool) -> Void) {
         self.publication = publication
         self.base = base
         self.files = files
+        self.scheduler = scheduler
         self.asking = asking
     }
 
     package func bytes(for path: String) async throws -> Data {
+        try await bytes(for: path, priority: .critical)
+    }
+
+    package func bytes(for path: String, priority: NuxMachineAssetPriority) async throws -> Data {
         guard let asset = publication.assets.first(where: { $0.path == path }) else {
             throw NuxMachineByteSourceFault.noFile(path)
         }
@@ -44,8 +51,27 @@ package struct PrimerByteSource: NuxMachineByteSource {
         }
         await asking(true)
         do {
-            let file = try await files.ensure(key: asset.key, sha256: asset.sha256, sizeBytes: asset.sizeBytes,
-                                              base: base)
+            let mediaPriority: PrimerMediaPriority = priority == .critical ? .critical : .visible
+            let files = files
+            let base = base
+            let file: URL
+            if let scheduler {
+                file = try await scheduler.run(key: asset.sha256, priority: mediaPriority) {
+                    try await files.ensure(
+                        key: asset.key,
+                        sha256: asset.sha256,
+                        sizeBytes: asset.sizeBytes,
+                        base: base
+                    )
+                }
+            } else {
+                file = try await files.ensure(
+                    key: asset.key,
+                    sha256: asset.sha256,
+                    sizeBytes: asset.sizeBytes,
+                    base: base
+                )
+            }
             let bytes = try Data(contentsOf: file)
             await asking(false)
             return bytes
@@ -56,6 +82,10 @@ package struct PrimerByteSource: NuxMachineByteSource {
     }
 
     package func fileURL(for path: String) async throws -> URL? {
+        try await fileURL(for: path, priority: .visible)
+    }
+
+    package func fileURL(for path: String, priority: NuxMachineAssetPriority) async throws -> URL? {
         guard let asset = publication.assets.first(where: { $0.path == path }) else {
             throw NuxMachineByteSourceFault.noFile(path)
         }
@@ -68,13 +98,30 @@ package struct PrimerByteSource: NuxMachineByteSource {
         }
         await asking(true)
         do {
-            let file = try await files.ensureVideoFile(
-                key: asset.key,
-                sha256: asset.sha256,
-                sizeBytes: asset.sizeBytes,
-                base: base,
-                fileExtension: Self.videoFileExtension(path: path, contentType: asset.contentType)
-            )
+            let mediaPriority: PrimerMediaPriority = priority == .critical ? .critical : .visible
+            let files = files
+            let base = base
+            let fileExt = Self.videoFileExtension(path: path, contentType: asset.contentType)
+            let file: URL
+            if let scheduler {
+                file = try await scheduler.run(key: asset.sha256, priority: mediaPriority) {
+                    try await files.ensureVideoFile(
+                        key: asset.key,
+                        sha256: asset.sha256,
+                        sizeBytes: asset.sizeBytes,
+                        base: base,
+                        fileExtension: fileExt
+                    )
+                }
+            } else {
+                file = try await files.ensureVideoFile(
+                    key: asset.key,
+                    sha256: asset.sha256,
+                    sizeBytes: asset.sizeBytes,
+                    base: base,
+                    fileExtension: fileExt
+                )
+            }
             await asking(false)
             return file
         } catch {
@@ -84,6 +131,10 @@ package struct PrimerByteSource: NuxMachineByteSource {
     }
 
     package func shaderBytes(for path: String) async throws -> Data {
+        try await shaderBytes(for: path, priority: .critical)
+    }
+
+    package func shaderBytes(for path: String, priority: NuxMachineAssetPriority) async throws -> Data {
         guard let asset = publication.assets.first(where: { $0.path == path }) else {
             throw NuxMachineByteSourceFault.noFile(path)
         }
@@ -99,13 +150,29 @@ package struct PrimerByteSource: NuxMachineByteSource {
         }
         await asking(true)
         do {
-            let file = try await files.ensure(
-                key: asset.key,
-                sha256: asset.sha256,
-                sizeBytes: asset.sizeBytes,
-                base: base,
-                repairIfCorrupt: false
-            )
+            let mediaPriority: PrimerMediaPriority = priority == .critical ? .critical : .visible
+            let files = files
+            let base = base
+            let file: URL
+            if let scheduler {
+                file = try await scheduler.run(key: asset.sha256, priority: mediaPriority) {
+                    try await files.ensure(
+                        key: asset.key,
+                        sha256: asset.sha256,
+                        sizeBytes: asset.sizeBytes,
+                        base: base,
+                        repairIfCorrupt: false
+                    )
+                }
+            } else {
+                file = try await files.ensure(
+                    key: asset.key,
+                    sha256: asset.sha256,
+                    sizeBytes: asset.sizeBytes,
+                    base: base,
+                    repairIfCorrupt: false
+                )
+            }
             let (bytes, digest): (Data, BoundedFileDigest)
             let inspectLimit = max(64 * 1_024 * 1_024, asset.sizeBytes)
             do {
@@ -128,6 +195,50 @@ package struct PrimerByteSource: NuxMachineByteSource {
             await asking(false)
             throw error
         }
+    }
+
+    package func cachedBytesSync(for path: String, maxBytes: Int) -> Data? {
+        cachedBytesSyncWithCost(for: path, maxBytes: maxBytes).data
+    }
+
+    package func cachedBytesSyncWithCost(for path: String, maxBytes: Int) -> (data: Data?, bytesRead: Int) {
+        guard maxBytes > 0,
+              let asset = publication.assets.first(where: { $0.path == path }),
+              asset.kind != "video",
+              asset.sizeBytes > 0,
+              asset.sizeBytes <= maxBytes else {
+            return (nil, 0)
+        }
+        return files.storedVerifiedSyncWithCost(sha256: asset.sha256, expectedSize: asset.sizeBytes)
+    }
+
+    package func cachedShaderBytesSync(for path: String, maxBytes: Int) -> Data? {
+        cachedShaderBytesSyncWithCost(for: path, maxBytes: maxBytes).data
+    }
+
+    package func cachedShaderBytesSyncWithCost(for path: String, maxBytes: Int) -> (data: Data?, bytesRead: Int) {
+        guard maxBytes > 0,
+              let asset = publication.assets.first(where: { $0.path == path }),
+              asset.kind == "shader",
+              asset.contentType.lowercased() == Self.supportedShaderContentType,
+              asset.sizeBytes > 0,
+              asset.sizeBytes <= maxBytes else {
+            return (nil, 0)
+        }
+        return files.storedVerifiedSyncWithCost(sha256: asset.sha256, expectedSize: asset.sizeBytes)
+    }
+
+    package func cachedFileURLSync(for path: String) -> URL? {
+        guard let asset = publication.assets.first(where: { $0.path == path }),
+              asset.kind == "video",
+              Self.supportedVideoContentTypes.contains(asset.contentType.lowercased()) else {
+            return nil
+        }
+        return files.cachedVideoAliasURLSync(
+            sha256: asset.sha256,
+            expectedSize: asset.sizeBytes,
+            fileExtension: Self.videoFileExtension(path: path, contentType: asset.contentType)
+        )
     }
 
     private static func videoFileExtension(path: String, contentType: String) -> String {

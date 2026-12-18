@@ -857,6 +857,15 @@ package final class NuxMachineSession: @unchecked Sendable {
         return Data(bytes: bytes, count: length)
     }
 
+    /// Whether the plan carries non-empty compiled scene records, without
+    /// copying the scene buffer.
+    package func hasSceneRecords() throws -> Bool {
+        var bytes: UnsafePointer<UInt8>?
+        var length = 0
+        try NuxMachineError.check(nux_machine_scene_records(handle, &bytes, &length))
+        return bytes != nil && length > 0
+    }
+
     /// The artboard the presentation `shown` is drawn in, by its position
     /// among the records' artboards: the records' page, the same for every
     /// presentation. The presentation's component is the page's row keyed

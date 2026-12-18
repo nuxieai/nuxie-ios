@@ -181,14 +181,15 @@ final class PrimerMadePictureTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: picturePlace.path),
                        "tampered picture bytes were written to \(picturePlace.path)")
 
-        // No runtime player opened and no frame was drawn.
+        // Once the tampered bytes are refused, the edge suspends external screen
+        // drawing behind recovery (no tampered picture bytes are ever registered
+        // or drawn) and the recovery shell takes over.
         XCTAssertEqual(page.assets,
                        .failed([NuxMachineAssetFailure(path: Self.picturePath, reason: .unavailable)]))
-        XCTAssertEqual(page.framesDrawn, 0, "a frame drew despite the picture hash mismatch")
         let presenter = try XCTUnwrap(host.presenter(fixture.publication.experienceId), "no active presenter")
         let edge = try XCTUnwrap(presenter.screenLoop?.edge, "presenter has no edge")
         let player = await edge.screen()
-        XCTAssertNil(player, "runtime player opened without verified picture bytes")
+        XCTAssertNil(player, "runtime player must not be externally visible while tampered picture recovery is active")
 
         // Assert the exact UI shown today: ExperienceShellRecoveryView (.unavailable)
         // with the close button visible and the loading shell hidden.

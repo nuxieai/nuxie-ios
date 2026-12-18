@@ -131,6 +131,14 @@ package final class NuxMachineScreenViewController: UIViewController {
     fileprivate var textEdits: [NuxieNativeTextEdit] = []
     /// Per-box counts of queued text edits in `textEdits`, used to settle echo suppression.
     fileprivate var pendingTextEditCounts: [NuxieNativeSceneObject: Int] = [:]
+    /// Per-box counts of text edits buffered by `NuxMachineEdge` while deferred-
+    /// picture recovery paused player stepping; settled only when the preserved
+    /// player consumes and renders them after recovery.
+    private var deferredTextEditCounts: [NuxieNativeSceneObject: Int] = [:]
+    /// Synthetic `.exit` events for gestures interrupted when a shell covered
+    /// the page, flushed to the preserved player on `reveal()` while their
+    /// surface pointer IDs are released immediately to prevent slot leaks.
+    private var deferredPointerExits: [Int32: NuxieNativePointerEvent] = [:]
     /// Focus/key inputs queued by custom drawn inputs (such as Return) for the next frame.
     fileprivate var focusInputs: [NuxieNativeFocusInput] = []
     /// A screen reader's tap that waits for the next frame ([`activate`]).
@@ -220,6 +228,9 @@ package final class NuxMachineScreenViewController: UIViewController {
     private var firstDrawablePresented = false
     private var firstDrawablePresentedUptimeNanos: UInt64?
     private var shellCoveredSurface = false
+    /// Set when the recovery view replaces an already-drawn placeholder page so
+    /// a subsequent Try Again waits for a fresh rendered frame before revealing.
+    private var needsFreshDrawAfterRecovery = false
     private var shellDismissalDisplayed = true
     private var shellDismissedDisplayUptimeNanos: UInt64?
     private var shellRevealObserver: DisplayBoundaryObserver?
@@ -405,9 +416,27 @@ package final class NuxMachineScreenViewController: UIViewController {
         content.onAccessibilityRequested = { [weak self] in
             self?.handleAccessibilityClientRequest()
         }
-        surface.onPointers = { [weak self] pointers in
-            guard let self, let loop = self.loop, !loop.stopped else { return }
-            self.pointers += pointers
+        surface.onPointers = { [weak self] incoming in
+            guard let self else { return }
+            if self.shell != .none {
+                // Release terminal pointer IDs immediately so none of the 64
+                // surface slots can leak while recovery/loading covers the page,
+                // and queue synthetic exits for any previously active gesture.
+                self.heard(incoming, taken: [], placed: false, forwarded: false)
+                let downHere = Set(incoming.filter { $0.kind == .down }.map(\.pointerID))
+                for event in incoming where (event.kind == .up || event.kind == .exit) && !downHere.contains(event.pointerID) {
+                    self.deferredPointerExits[event.pointerID] = NuxieNativePointerEvent(
+                        kind: .exit,
+                        x: event.x,
+                        y: event.y,
+                        pointerID: event.pointerID,
+                        timestamp: event.timestamp
+                    )
+                }
+                return
+            }
+            guard let loop = self.loop, !loop.stopped else { return }
+            self.pointers += incoming
             loop.requestFrame()
         }
         surface.onGeometryChange = { [weak self] in
@@ -438,8 +467,12 @@ package final class NuxMachineScreenViewController: UIViewController {
         content.addSubview(islands)
         islands.listen(on: surface)
         // The islands read the Screen's reach, which stays the Screen's: a
-        // covered Screen's fields are no focus target and take no touch.
-        islands.reach = { [weak self] in self?.reachable ?? false }
+        // covered Screen's fields (including one behind recovery or loading)
+        // are no focus target and take no touch.
+        islands.reach = { [weak self] in
+            guard let self else { return false }
+            return self.reachable && self.shell == .none
+        }
         container.addSubview(content)
         view = container
         // The page, and the surface in it, reach every edge of what the
@@ -531,23 +564,63 @@ package final class NuxMachineScreenViewController: UIViewController {
     /// Follow a change of where the files stand, while the loading screen
     /// is up ([`assets`]).
     private func showAssets() {
-        guard shell != .none else { return }
         switch assets {
+        case .failed(let failures):
+            showRecovery(Self.reason(failures))
         case .waiting:
             // Once the delay has shown the recovery screen it stays: the
             // files are still coming, and Try Again is there.
-            guard shell != .recovery else { return }
+            guard shell != .none, shell != .recovery else { return }
             showLoading()
-        case .failed(let failures):
-            showRecovery(Self.reason(failures))
         case .ready:
+            guard shell != .none else { return }
             recoveryReveal?.cancel()
             recoveryReveal = nil
-            if framesDrawn > 0 {
+            if framesDrawn > 0 && !needsFreshDrawAfterRecovery {
                 reveal()
             } else {
                 showLoading(waitingForRecovery: false)
             }
+        }
+    }
+
+    /// Suspends underlying page touch handling, editing/keyboard focus, and
+    /// accessibility elements while a loading or recovery shell covers the page.
+    private func suspendContentForShell() {
+        content.isUserInteractionEnabled = false
+        content.accessibilityElementsHidden = true
+        let discarded = pointers
+        pointers.removeAll()
+        let downInDiscarded = Set(discarded.filter { $0.kind == .down }.map(\.pointerID))
+        let activeExits = surface.cancelActivePointers()
+        if !discarded.isEmpty {
+            heard(discarded, taken: [], placed: false, forwarded: false)
+        }
+        if !activeExits.isEmpty {
+            heard(activeExits, taken: [], placed: false, forwarded: false)
+        }
+        for event in discarded where (event.kind == .up || event.kind == .exit) && !downInDiscarded.contains(event.pointerID) {
+            deferredPointerExits[event.pointerID] = NuxieNativePointerEvent(
+                kind: .exit,
+                x: event.x,
+                y: event.y,
+                pointerID: event.pointerID,
+                timestamp: event.timestamp
+            )
+        }
+        for event in activeExits where !downInDiscarded.contains(event.pointerID) {
+            deferredPointerExits[event.pointerID] = event
+        }
+        onDemandSemanticsTask?.cancel()
+        onDemandSemanticsTask = nil
+        onDemandSemanticsToken = nil
+        retirePublishedAccessibilityTree(clearLatest: true, suppressSubviews: true)
+        owedWaitsForCover = false
+        if let field = focusedField, let shown = fieldOwners[field.box] {
+            owed = (box: field.box, shown: shown)
+            field.resignFirstResponder()
+        } else {
+            content.endEditing(true)
         }
     }
 
@@ -560,6 +633,7 @@ package final class NuxMachineScreenViewController: UIViewController {
         shellDismissalDisplayed = false
         shellDismissedDisplayUptimeNanos = nil
         cancelShellRevealObservation()
+        suspendContentForShell()
         recovery.isHidden = true
         closeControl.isHidden = true
         loadingView.isHidden = false
@@ -591,10 +665,12 @@ package final class NuxMachineScreenViewController: UIViewController {
         recoveryReveal = nil
         shell = .recovery
         shellCoveredSurface = true
+        needsFreshDrawAfterRecovery = true
         shellDismissalDisplayed = false
         shellDismissedDisplayUptimeNanos = nil
         cancelShellRevealObservation()
         cancelShimmerObservation()
+        suspendContentForShell()
         shimmer.stopAnimating()
         loadingView.isHidden = true
         recovery.isRetrying = false
@@ -618,11 +694,23 @@ package final class NuxMachineScreenViewController: UIViewController {
     /// came back when the files did ([`waitsForFiles`]).
     private func reveal() {
         shell = .none
+        content.isUserInteractionEnabled = true
+        content.accessibilityElementsHidden = false
+        semantics.setActive(true)
         cancelShimmerObservation()
         shimmer.stopAnimating()
         loadingView.isHidden = true
         recovery.isHidden = true
         closeControl.isHidden = true
+        if reachable {
+            payOwed()
+        }
+        if !deferredPointerExits.isEmpty {
+            let exits = deferredPointerExits.keys.sorted().compactMap { deferredPointerExits[$0] }
+            deferredPointerExits.removeAll()
+            pointers.insert(contentsOf: exits, at: 0)
+            loop?.requestFrame()
+        }
         if !firstVisibleFrameReported {
             if shellCoveredSurface {
                 shellDismissalDisplayed = false
@@ -1015,7 +1103,7 @@ package final class NuxMachineScreenViewController: UIViewController {
     }
 
     private func handleAccessibilityClientRequest() {
-        guard !isServingAccessibilityQuery else { return }
+        guard shell == .none, !isServingAccessibilityQuery else { return }
         isServingAccessibilityQuery = true
         defer { isServingAccessibilityQuery = false }
         let alreadyActive = accessibilityClientActive
@@ -1047,7 +1135,8 @@ package final class NuxMachineScreenViewController: UIViewController {
         preferSynchronous: Bool,
         allowRefreshWhenPopulated: Bool = false
     ) {
-        guard framesDrawn > 0,
+        guard shell == .none,
+              framesDrawn > 0,
               !steppingInPage,
               (allowRefreshWhenPopulated || !hasPopulatedAccessibilityElements),
               let runtime = currentRuntime else {
@@ -1147,6 +1236,7 @@ package final class NuxMachineScreenViewController: UIViewController {
         try Self.requireHealthy(frame.outcome, doing: "render")
         guard frame.outcome.disposition == .presented else { return .again }
         framesDrawn += 1
+        needsFreshDrawAfterRecovery = false
         lastDrawCapturedSemantics = captureSemantics
         #if targetEnvironment(simulator)
         observeSimulatorDrawablePresentationIfNeeded()
@@ -1176,15 +1266,15 @@ package final class NuxMachineScreenViewController: UIViewController {
             onDemandSemanticsTask?.cancel()
             onDemandSemanticsTask = nil
             onDemandSemanticsToken = nil
-            if wantsAccessibilityTree(hasIslands: hasIslands) {
+            if shell == .none && wantsAccessibilityTree(hasIslands: hasIslands) {
                 show(capture, markDrawnFrame: true)
             } else {
-                retirePublishedAccessibilityTree(clearLatest: false)
+                retirePublishedAccessibilityTree(clearLatest: false, suppressSubviews: shell != .none)
                 latest = capture
                 surface.scrollRegions = capture.scrollRegions
             }
         } else if !captureSemantics {
-            if wantsAccessibilityTree(hasIslands: hasIslands) {
+            if shell == .none && wantsAccessibilityTree(hasIslands: hasIslands) {
                 // An accessibility client or assistive tech became active while
                 // this draw was in flight. Preserve any elements already
                 // published on demand (and any queued taps/scrolls) and refresh
@@ -1485,6 +1575,20 @@ package final class NuxMachineScreenViewController: UIViewController {
         for (box, count) in counts {
             drawnFields[box]?.completePendingEdits(count)
         }
+    }
+
+    /// Retains pending text-edit counts deferred while recovery paused stepping
+    /// so reconciliation does not overwrite the user's edits before the engine
+    /// consumes them after recovery.
+    package func retainDeferredTextEdits(_ counts: [NuxieNativeSceneObject: Int]) {
+        for (box, count) in counts where count > 0 {
+            deferredTextEditCounts[box, default: 0] += count
+        }
+    }
+
+    package func takeDeferredTextEditCounts() -> [NuxieNativeSceneObject: Int] {
+        defer { deferredTextEditCounts = [:] }
+        return deferredTextEditCounts
     }
 
     /// What the screen reader has asked of this Screen's `scroll`s and has
@@ -1792,7 +1896,7 @@ package final class NuxMachineScreenViewController: UIViewController {
     /// claim is spent whether or not the field can take the keyboard then
     /// ([`refocus(_:)`]).
     private func payOwed(transitionEnded: Bool = false) {
-        guard let claim = owed, reachable, !owedWaitsForCover else { return }
+        guard let claim = owed, reachable, shell == .none, !owedWaitsForCover else { return }
         if !transitionEnded, let transition = runningTransition {
             wait(for: transition)
             return
@@ -2272,7 +2376,13 @@ package final class NuxMachineScreenLoop {
         let now = clock()
         await before(now)
         guard !stopped else {
-            touching?.completePendingTextEdits(textEditCounts)
+            if let touching {
+                touching.completePendingTextEdits(textEditCounts)
+                let deferred = touching.takeDeferredTextEditCounts()
+                if !deferred.isEmpty {
+                    touching.completePendingTextEdits(deferred)
+                }
+            }
             frameInFlight = false
             return
         }
@@ -2312,13 +2422,22 @@ package final class NuxMachineScreenLoop {
                 // only the Screen the frame sized and stepped is drawn.
                 let after = await edge.screen(for: screen.shown)
                 if let after, after === runtime {
-                    let completed = screen === touching ? textEditCounts : [:]
+                    let deferredForScreen = frame.textEditsDeferred ? [:] : screen.takeDeferredTextEditCounts()
+                    var completed = screen === touching ? textEditCounts : [:]
+                    for (box, count) in deferredForScreen {
+                        completed[box, default: 0] += count
+                    }
                     let drawn = try await screen.draw(after, islands: frame.islands[screen.shown] ?? [],
                                                       drawnFields: frame.drawnFields[screen.shown] ?? [],
                                                       completedTextEdits: completed,
                                                       covered: frame.covered[screen.shown] ?? [],
                                                       stepping: frame.stepping.contains(screen.shown))
-                    if drawn == .again { frameRequested = true }
+                    if drawn == .again {
+                        if !deferredForScreen.isEmpty {
+                            screen.retainDeferredTextEdits(deferredForScreen)
+                        }
+                        frameRequested = true
+                    }
                     if drawn == .placed, screen === touching {
                         touchingPlaced = true
                         touchingEditsSettled = true
@@ -2328,7 +2447,11 @@ package final class NuxMachineScreenLoop {
                 }
             }
             if let touching, !touchingEditsSettled, !textEditCounts.isEmpty {
-                touching.completePendingTextEdits(textEditCounts)
+                if frame.textEditsDeferred {
+                    touching.retainDeferredTextEdits(textEditCounts)
+                } else {
+                    touching.completePendingTextEdits(textEditCounts)
+                }
             }
             // Each Screen the frame stepped hears what came of the screen
             // reader's moves it carried, and whether it settled, after its
@@ -2345,8 +2468,14 @@ package final class NuxMachineScreenLoop {
                 touching.frameEnded(frame.scrolled, settled: false)
             }
         } catch {
-            if let touching, !touchingEditsSettled, !textEditCounts.isEmpty {
-                touching.completePendingTextEdits(textEditCounts)
+            if let touching {
+                if !touchingEditsSettled, !textEditCounts.isEmpty {
+                    touching.completePendingTextEdits(textEditCounts)
+                }
+                let deferred = touching.takeDeferredTextEditCounts()
+                if !deferred.isEmpty {
+                    touching.completePendingTextEdits(deferred)
+                }
             }
             frameInFlight = false
             let fault = error as? NuxMachineEdgeFault

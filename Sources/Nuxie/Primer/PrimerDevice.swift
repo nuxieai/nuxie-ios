@@ -247,6 +247,48 @@ final class PrimerDevice {
     /// A newer ask that supersedes it settles it as it would have. Once
     /// settled it stays so.
     private(set) var asked = false
+    /// Whether this device has actually admitted a live server answer into
+    /// `session.answer(...)` (distinct from `asked`, which also becomes `true`
+    /// when `askWait` expires, sync rejects, or the server refuses). Used by
+    /// `PrimerHost` to fail closed on server-gated starts during outages or
+    /// delayed syncs so entry actions never execute with empty server answers.
+    package private(set) var hasLiveAnswer = false
+    private final class LockedGeneration: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: UInt64 = 0
+
+        func current() -> UInt64 { lock.withLock { value } }
+
+        @discardableResult
+        func bump() -> UInt64 {
+            lock.withLock {
+                value &+= 1
+                return value
+            }
+        }
+    }
+
+    /// Monotonic generation bumped on every live-answer invalidation (421 region
+    /// reset, identity reset, session renewal, or device teardown) so queued
+    /// external/in-flight answers from an older epoch are rejected at the exact
+    /// point of session delivery (`run(again:when:_:)`) and never admit `hasLiveAnswer`.
+    private let liveAnswerGenerationBox = LockedGeneration()
+    /// Current live-answer epoch token read by `PrimerHost` when admitting a
+    /// server-gated start so mid-preparation invalidations defer execution.
+    package var currentLiveAnswerGeneration: UInt64 { liveAnswerGenerationBox.current() }
+    /// Highest `answersSyncSequence` already consumed by a prior session before
+    /// `renew()`, preventing `SyncStore.applyFacts` from re-admitting a stale
+    /// pre-renewal answer under a newer `stateSequence`. Reset on 421/identity
+    /// resets where `SyncStore` resets `answersSyncSequence` back to 0.
+    private var minimumFreshAnswerSyncSequence: UInt64 = 0
+    /// Highest `stateSequence` at which a 421/identity reset cleared answers,
+    /// allowing `askViaDeviceSync` to reject pre-invalidation snapshots without
+    /// discarding valid launch answers on unrelated `applyFacts` updates.
+    private var lastInvalidatedStateSequence: UInt64 = 0
+
+    private var answerSequenceFloor: UInt64 {
+        max(lastAppliedAnswer?.syncSequence ?? 0, minimumFreshAnswerSyncSequence)
+    }
     /// Whether the device asks again at the next reconnect: no answer heard
     /// since one was owed.
     private var owesAsk = true
@@ -551,6 +593,7 @@ final class PrimerDevice {
     /// background task let go. A record's edge is closed by its presenter.
     func end() {
         ended = true
+        invalidateLiveAnswer(requireNewerAnswerSequence: false)
         fence.close()
         let cancels = underWay.values
         underWay = [:]
@@ -860,6 +903,7 @@ final class PrimerDevice {
                 if await handIn(held, ticket: ticket) {
                     guard askTicket == ticket else { return false }
                     owesAsk = false
+                    markLiveAnswerAdmitted()
                     await letGoIfDone()
                     askSettled()
                     return true
@@ -910,6 +954,7 @@ final class PrimerDevice {
                 return true
             }
             owesAsk = false
+            markLiveAnswerAdmitted()
             // Whether the answer let the copy go is known before the ask
             // settles, so what the gate held is never told to a copy let
             // go.
@@ -1015,9 +1060,18 @@ final class PrimerDevice {
             } else {
                 latestServerRecord = nil
             }
+            // Region moves (421) and identity resets clear answers alongside
+            // records (`answersSyncSequence == 0`, `answers.isEmpty`); drop
+            // prior live-answer admission and bump the generation fence so
+            // any previously queued answer cannot admit `hasLiveAnswer`.
+            if snapshot.answersSyncSequence == 0 && snapshot.answers.isEmpty {
+                lastInvalidatedStateSequence = max(lastInvalidatedStateSequence, snapshot.stateSequence)
+                invalidateLiveAnswer(requireNewerAnswerSequence: false)
+            }
         }
         let needsReportRetirement = pendingUnretiredReports != nil
-        let pendingAnswer: (planAnswer: SyncPlanAnswer, data: Data, sentHeld: HeldCopy?, syncSequence: UInt64)?
+        let answerGeneration = liveAnswerGenerationBox.current()
+        let pendingAnswer: (planAnswer: SyncPlanAnswer, data: Data, sentHeld: HeldCopy?, syncSequence: UInt64, generation: UInt64)?
         if snapshot.answersSyncSequence > 0,
            !snapshot.answersOmittedHave,
            !snapshot.hasPendingReconciledSync.value,
@@ -1025,12 +1079,13 @@ final class PrimerDevice {
            planAnswer.plan == kept.plan,
            let answerData = planAnswer.answerData,
            !askUnderWay,
-           snapshot.answersSyncSequence > (lastAppliedAnswer?.syncSequence ?? 0) {
+           snapshot.answersSyncSequence > answerSequenceFloor {
             pendingAnswer = (
                 planAnswer: planAnswer,
                 data: answerData,
                 sentHeld: snapshot.answersHave[kept.experience],
-                syncSequence: snapshot.answersSyncSequence
+                syncSequence: snapshot.answersSyncSequence,
+                generation: answerGeneration
             )
         } else {
             pendingAnswer = nil
@@ -1048,7 +1103,8 @@ final class PrimerDevice {
                         pendingAnswer.planAnswer,
                         data: pendingAnswer.data,
                         sentHeld: pendingAnswer.sentHeld,
-                        syncSequence: pendingAnswer.syncSequence
+                        syncSequence: pendingAnswer.syncSequence,
+                        generation: pendingAnswer.generation
                     )
                 }
                 return .acknowledged
@@ -1060,7 +1116,8 @@ final class PrimerDevice {
                     pendingAnswer.planAnswer,
                     data: pendingAnswer.data,
                     sentHeld: pendingAnswer.sentHeld,
-                    syncSequence: pendingAnswer.syncSequence
+                    syncSequence: pendingAnswer.syncSequence,
+                    generation: pendingAnswer.generation
                 )
             }
         }
@@ -1118,27 +1175,35 @@ final class PrimerDevice {
         _ planAnswer: SyncPlanAnswer,
         data: Data,
         sentHeld: HeldCopy?,
-        syncSequence: UInt64
+        syncSequence: UInt64,
+        generation: UInt64
     ) async {
         guard !ended, !refused, !askUnderWay,
-              syncSequence > (lastAppliedAnswer?.syncSequence ?? 0) else { return }
+              liveAnswerGenerationBox.current() == generation,
+              syncSequence > answerSequenceFloor else { return }
         do {
             let handedIn = try await lane { device -> Bool in
                 guard !device.ended, !device.askUnderWay, device.standing == .settled,
-                      syncSequence > (device.lastAppliedAnswer?.syncSequence ?? 0) else { return false }
-                let applied = try await device.run(again: false) { session in
+                      device.liveAnswerGenerationBox.current() == generation,
+                      syncSequence > device.answerSequenceFloor else { return false }
+                let generationBox = device.liveAnswerGenerationBox
+                let applied = try await device.run(
+                    again: false,
+                    when: { generationBox.current() == generation }
+                ) { session, _ in
                     guard try session.askIfCurrent() != nil else { return (false, []) }
                     let currentHeld = try session.heldCopy()
                     guard Self.heldCopyMatches(currentHeld, sent: sentHeld) else { return (false, []) }
                     return (true, try session.answer(data))
-                }
-                if applied {
-                    device.lastAppliedAnswer = (syncSequence, planAnswer)
-                    device.owesAsk = false
-                }
-                return applied
+                } ?? false
+                guard applied, device.liveAnswerGenerationBox.current() == generation else { return false }
+                device.lastAppliedAnswer = (syncSequence, planAnswer)
+                device.minimumFreshAnswerSyncSequence = max(device.minimumFreshAnswerSyncSequence, syncSequence)
+                device.owesAsk = false
+                return true
             }
-            guard handedIn, !ended else { return }
+            guard handedIn, !ended, liveAnswerGenerationBox.current() == generation else { return }
+            markLiveAnswerAdmitted(expectedGeneration: generation)
             await letGoIfDone()
         } catch {
             fail(error, doing: "an external sync answer")
@@ -1179,9 +1244,10 @@ final class PrimerDevice {
                 guard askTicket == ticket else { return false }
                 let existingHasUsableAnswer = !existing.isTombstoned
                     && existing.stateSequence > 0
+                    && existing.stateSequence >= lastInvalidatedStateSequence
                     && existing.distinctId != nil
                     && acceptsDeviceIdentity(existing.distinctId)
-                    && existing.answersSyncSequence > 0
+                    && existing.answersSyncSequence > answerSequenceFloor
                     && !existing.answersOmittedHave
                     && !existing.hasPendingReconciledSync.value
                     && existing.answersReusableInCurrentForeground.value
@@ -1238,7 +1304,7 @@ final class PrimerDevice {
                     && snapshot.distinctId != nil
                     && acceptsDeviceIdentity(snapshot.distinctId)
                     && (
-                        snapshot.answersSyncSequence <= (lastAppliedAnswer?.syncSequence ?? 0)
+                        snapshot.answersSyncSequence <= answerSequenceFloor
                             || !hasUsableAnswerForPlan
                             || !Self.heldCopyMatches(askSnapshot.heldCopy, sent: snapshot.answersHave[kept.experience])
                     )
@@ -1266,32 +1332,43 @@ final class PrimerDevice {
                 }
             }
             if !snapshot.isTombstoned,
+               !snapshot.hasPendingReconciledSync.value,
+               snapshot.stateSequence >= lastInvalidatedStateSequence,
                snapshot.distinctId != nil,
                acceptsDeviceIdentity(snapshot.distinctId),
-               snapshot.answersSyncSequence > 0,
+               snapshot.answersSyncSequence > answerSequenceFloor,
                !snapshot.answersOmittedHave,
-               snapshot.answersSyncSequence > (lastAppliedAnswer?.syncSequence ?? 0),
                let planAnswer = snapshot.answers[kept.experience],
                planAnswer.plan == kept.plan,
                let answerData = planAnswer.answerData {
                 let sentHeld = snapshot.answersHave[kept.experience]
+                let answerGeneration = liveAnswerGenerationBox.current()
                 let handedIn = try await lane { device -> Bool in
-                    guard device.admit(.answer(ticket: ticket)) == .now else { return false }
-                    return try await device.run(again: false) { session in
+                    guard device.liveAnswerGenerationBox.current() == answerGeneration,
+                          snapshot.answersSyncSequence > device.answerSequenceFloor,
+                          device.admit(.answer(ticket: ticket)) == .now else { return false }
+                    let generationBox = device.liveAnswerGenerationBox
+                    let applied = try await device.run(
+                        again: false,
+                        when: { generationBox.current() == answerGeneration }
+                    ) { session, _ in
                         guard try session.askIfCurrent() == askBytes else { return (false, []) }
                         let currentHeld = try session.heldCopy()
                         guard Self.heldCopyMatches(currentHeld, sent: sentHeld) else { return (false, []) }
                         return (true, try session.answer(answerData))
-                    }
+                    } ?? false
+                    return applied && device.liveAnswerGenerationBox.current() == answerGeneration
                 }
                 guard askTicket == ticket else { return false }
-                guard handedIn else {
+                guard handedIn, liveAnswerGenerationBox.current() == answerGeneration else {
                     logger.info("nux.ask \(self.kept.experience, privacy: .public): the copy changed while asked about; the answer is dropped")
                     askSettled()
                     return true
                 }
                 lastAppliedAnswer = (snapshot.answersSyncSequence, planAnswer)
+                minimumFreshAnswerSyncSequence = max(minimumFreshAnswerSyncSequence, snapshot.answersSyncSequence)
                 owesAsk = false
+                markLiveAnswerAdmitted(expectedGeneration: answerGeneration)
                 await letGoIfDone()
             } else if snapshot.answers[kept.experience] != nil,
                       snapshot.answers[kept.experience]?.plan != kept.plan {
@@ -1469,6 +1546,7 @@ final class PrimerDevice {
 
     private func takeCopy(from snapshot: SyncStateSnapshot) async {
         guard edge == nil, !ended, !refused, !snapshot.isTombstoned,
+              !snapshot.hasPendingReconciledSync.value,
               snapshot.distinctId != nil, acceptsDeviceIdentity(snapshot.distinctId),
               snapshot.stateSequence >= lastReceivedStateSequence else { return }
         lastReceivedStateSequence = snapshot.stateSequence
@@ -1947,6 +2025,32 @@ final class PrimerDevice {
     /// for Q2 ([`asked`]), and what the gate held is let through, in order
     /// ([`release()`]). Settling again changes nothing but lets through what
     /// was held since.
+    private func invalidateLiveAnswer(requireNewerAnswerSequence: Bool) {
+        liveAnswerGenerationBox.bump()
+        hasLiveAnswer = false
+        if requireNewerAnswerSequence {
+            minimumFreshAnswerSyncSequence = max(
+                minimumFreshAnswerSyncSequence,
+                lastAppliedAnswer?.syncSequence ?? 0
+            )
+        } else {
+            minimumFreshAnswerSyncSequence = 0
+        }
+        lastAppliedAnswer = nil
+    }
+
+    private func markLiveAnswerAdmitted(expectedGeneration: UInt64? = nil) {
+        guard !ended else { return }
+        if let expectedGeneration, liveAnswerGenerationBox.current() != expectedGeneration {
+            return
+        }
+        let becameLive = !hasLiveAnswer
+        hasLiveAnswer = true
+        if becameLive && asked {
+            onAsked?()
+        }
+    }
+
     private func askSettled() {
         guard !ended else { return }
         waited?.cancel()
@@ -2724,9 +2828,22 @@ final class PrimerDevice {
             sessionId = reopened.sessionId
             fence.updateSessionId(reopened.sessionId)
             resetCallAttempts()
+            // Machine-held server answers are memory-only and are not restored
+            // from disk; clear prior live-answer admission for the replacement
+            // session while preserving the answer sequence floor so an older
+            // answer republished by `applyFacts` cannot restore admission.
+            invalidateLiveAnswer(requireNewerAnswerSequence: true)
+            owesAsk = true
             let now = nuxieMachineNow()
             try direct { session in ((), try session.presence(here: here, now: now)) }
             hereTold = true
+            if deviceSync != nil {
+                let claimed = claimAsk()
+                walk { device in
+                    guard await device.ask(claimed, fromProfile: false, reuseBootstrapAnswer: false) else { return }
+                    await device.serverPart()
+                }
+            }
             logger.info("nux.device \(self.kept.experience, privacy: .public): a fault ended the session; made again")
         } catch {
             fail(error, doing: "making the session again")
