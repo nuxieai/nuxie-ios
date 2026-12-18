@@ -99,7 +99,7 @@ public final class NuxSession {
             self.machineSession = try NuxMachineSession(standalonePlan: bundle.planBytes)
             let starts = (try? machineSession.starts()) ?? []
             self.cachedDeclaredStarts = Self.uniqueClientStartEvents(
-                from: starts.filter { $0.place == .client }.map(\.event)
+                from: starts.filter { $0.place == .client && $0.surface != .web }.map(\.event)
             )
             self.cachedDeclaredResources = (try? machineSession.resources())?
                 .filter(\.isHostSettable)
@@ -652,6 +652,15 @@ public final class NuxSession {
                     scheduleWakeTimer(for: moment)
                 case .assets:
                     break
+                case .openWebSurface:
+                    // Standalone sessions have no Nuxie cloud host to open a hosted web surface;
+                    // cancel the handoff explicitly so the machine rolls back instead of hanging.
+                    if let edge = activeEdge {
+                        let nowMs = effectiveNow(explicit: nil)
+                        Task {
+                            _ = await edge.webSurfaceCancel(now: nowMs)
+                        }
+                    }
                 }
             }
             // Scope dismissal state to the terminal presentation: if a later delivery

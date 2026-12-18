@@ -303,6 +303,11 @@ public final class NuxViewController: UIViewController {
         presenter.onEdgeReport = { [weak self] report in
             self?.handleEdgeReport(report)
         }
+        presenter.onOpenWebSurface = { [weak presenter] _ in
+            Task { @MainActor in
+                _ = await presenter?.webSurfaceCancel()
+            }
+        }
 
         let monitor = NuxStandaloneWorldMonitor(
             onClockChange: { [weak presenter] tz in
@@ -348,7 +353,7 @@ public final class NuxViewController: UIViewController {
 
         // 3. Prepare beginning — defer fresh-start validation failure when a checkpoint may resume.
         let starts = try session.starts()
-        let clientEvents = NuxSession.uniqueClientStartEvents(from: starts.filter { $0.place == .client }.map(\.event))
+        let clientEvents = NuxSession.uniqueClientStartEvents(from: starts.filter { $0.place == .client && $0.surface != .web }.map(\.event))
         let beginning: NuxMachineBeginning
         if persistenceURL != nil {
             let freshStart = try? (
@@ -408,7 +413,7 @@ public final class NuxViewController: UIViewController {
                     lastDismissReason = reason
                 case .end:
                     sawEnd = true
-                case .wakeAt, .assets:
+                case .wakeAt, .assets, .openWebSurface:
                     break
                 }
             }
@@ -733,6 +738,11 @@ public enum NuxPresenter {
                 self?.handleStatus(status)
             }
             presenter.colorSchemeMode = configuration.colorScheme.engineMode
+            presenter.onOpenWebSurface = { [weak presenter] _ in
+                Task { @MainActor in
+                    _ = await presenter?.webSurfaceCancel()
+                }
+            }
             presenter.onScreenClaim = { [weak self] claim in
                 guard let self else { return }
                 if !claim.showing {
@@ -754,7 +764,7 @@ public enum NuxPresenter {
                             self.lastDismissReason = reason
                         case .end:
                             sawEnd = true
-                        case .wakeAt, .assets:
+                        case .wakeAt, .assets, .openWebSurface:
                             break
                         }
                     }
@@ -811,7 +821,7 @@ public enum NuxPresenter {
             appliedResources = initialResources
 
             let starts = try session.starts()
-            let clientEvents = NuxSession.uniqueClientStartEvents(from: starts.filter { $0.place == .client }.map(\.event))
+            let clientEvents = NuxSession.uniqueClientStartEvents(from: starts.filter { $0.place == .client && $0.surface != .web }.map(\.event))
             let beginning: NuxMachineBeginning
             if persistenceURL != nil {
                 let freshStart = try? (

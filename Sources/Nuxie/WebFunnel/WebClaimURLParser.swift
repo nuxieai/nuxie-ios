@@ -1,6 +1,6 @@
 import Foundation
 
-/// Parses and validates Web2App claim handoff URLs, claim tokens, and Breakout entry URLs.
+/// Parses and validates Web2App claim handoff URLs, claim tokens, and Web Surface Session URLs.
 ///
 /// Raw tokens are never logged by helpers in this namespace.
 package enum WebClaimURLParser {

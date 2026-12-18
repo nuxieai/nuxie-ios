@@ -416,6 +416,11 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
     /// and `.fault(...)` without duplicating presenter state).
     package var onEdgeReport: (@MainActor (NuxMachineEdgeReport) -> Void)?
 
+    /// Told on the main actor when navigation crosses onto a hosted `surface="web"`
+    /// route and the host should prepare/open the web surface session while keeping
+    /// the native stack held.
+    package var onOpenWebSurface: (@MainActor (NuxMachineOpenWebSurface) -> Void)?
+
     /// Inline container controller when embedding the root segment directly
     /// inside a host view (`NuxView` / `NuxViewController`), or `nil` for
     /// standard modal presentation over `host`.
@@ -660,6 +665,60 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
         }
     }
 
+    /// Whether the presenter's active machine record is currently waiting on a
+    /// hosted `surface="web"` handoff.
+    package func isWaitingWebSurface() async -> Bool {
+        guard !ended, let edge = loop?.edge else { return false }
+        return await edge.isWaitingWebSurface()
+    }
+
+    /// Resumes an active machine record waiting on a hosted `surface="web"` session
+    /// inside the presenter's delivery lane.
+    @discardableResult
+    package func webSurfaceResume(
+        route: String,
+        params: [String] = [],
+        stateJSON: String = "",
+        mode: NuxMachineWebReturnMode = .replace
+    ) async -> Bool {
+        guard !ended, let loop else { return false }
+        let edge = loop.edge
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            loop.delivery.post({ now -> Bool in
+                await edge.webSurfaceResume(
+                    route: route,
+                    params: params,
+                    stateJSON: stateJSON,
+                    mode: mode,
+                    now: now
+                )
+            }, then: { [weak self] resumed in
+                if let self, !self.ended {
+                    self.takeReports()
+                }
+                continuation.resume(returning: resumed)
+            })
+        }
+    }
+
+    /// Cancels an active machine record's pending hosted `surface="web"` handoff
+    /// inside the presenter's delivery lane.
+    @discardableResult
+    package func webSurfaceCancel() async -> Bool {
+        guard !ended, let loop else { return false }
+        let edge = loop.edge
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            loop.delivery.post({ now -> Bool in
+                await edge.webSurfaceCancel(now: now)
+            }, then: { [weak self] cancelled in
+                if let self, !self.ended {
+                    self.takeReports()
+                }
+                continuation.resume(returning: cancelled)
+            })
+        }
+    }
+
     /// End the record now, wherever it is, for a host that is shutting
     /// down: its pages go without animation, at once, or one still coming
     /// up as soon as it is up; the loop stops and the
@@ -831,6 +890,8 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
             refresh()
         case .hostFault(let fault):
             tellHostFault(fault)
+        case .openWebSurface(let surface):
+            onOpenWebSurface?(surface)
         case .release:
             // The lane's own work keeps what it uses until it is over; the
             // presenter keeps nothing.
