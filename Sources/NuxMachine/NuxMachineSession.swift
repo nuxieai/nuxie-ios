@@ -2106,6 +2106,11 @@ package struct NuxMachineEnvironment: Equatable, Sendable {
     /// reads it to choose a `move` row's step, which then plays the plain
     /// fade with nothing flying; a host tells it and never chooses by it.
     package var reduceMotion: Bool = false
+    /// Whether the person asked the phone to reduce transparency
+    /// (`UIAccessibility.isReduceTransparencyEnabled`). Forwarded directly to
+    /// each `NuxPlayer` via `nux_player_set_reduce_transparency` so
+    /// `backdrop-filter` falls back cleanly without breaking machine C-ABI layout.
+    package var reduceTransparency: Bool = false
     /// The person's BCP-47 locale tag (e.g. `"en-US"`), normalized with `-`.
     package var locale: String
     /// The host platform identifier (`"ios"`).

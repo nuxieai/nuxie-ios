@@ -307,12 +307,14 @@ final class NuxMachineSheetPresenterTests: XCTestCase {
         let presenter = NuxMachineSheetPresenter(host: host) { _ in }
         let phone = PhoneSetting()
         presenter.phoneReducesMotion = { phone.reducesMotion }
+        presenter.phoneReducesTransparency = { phone.reducesTransparency }
         let midnight = Self.wallNow() / Self.day * Self.day
         Self.move(presenter, to: midnight + 17 * Self.hour)
         await presenter.start(plan: plan, store: ProbeStore(), bytes: NoFolderFiles(), event: "started")
         let edge = try XCTUnwrap(presenter.edge, "the record did not stay open")
         XCTAssertEqual(presenter.environment?.reduceMotion, false)
-        XCTAssertEqual(presenter.noticesObserved, 1, "the presenter does not observe Reduce Motion alone")
+        XCTAssertEqual(presenter.environment?.reduceTransparency, false)
+        XCTAssertEqual(presenter.noticesObserved, 2, "the presenter observes Reduce Motion and Reduce Transparency")
 
         let center = NotificationCenter.default
         center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
@@ -326,11 +328,16 @@ final class NuxMachineSheetPresenterTests: XCTestCase {
         phone.reducesMotion = true
         center.post(name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
         try await waitUntil("Reduce Motion is told") { presenter.environment?.reduceMotion == true }
+        phone.reducesTransparency = true
+        center.post(name: UIAccessibility.reduceTransparencyStatusDidChangeNotification, object: nil)
+        try await waitUntil("Reduce Transparency is told") { presenter.environment?.reduceTransparency == true }
         try await Task.sleep(nanoseconds: 300_000_000)
         let told = await Self.presences(edge)
         XCTAssertEqual(told, [false, true], "away and back did not each reach the session once")
         let reduced = await Self.reducedMotion(edge)
-        XCTAssertEqual(reduced, [false, true], "the change of Reduce Motion did not reach the session once")
+        XCTAssertEqual(reduced, [false, true, true], "the change of Reduce Motion did not reach the session once")
+        let reducedTransparency = await Self.reducedTransparency(edge)
+        XCTAssertEqual(reducedTransparency, [false, false, true], "the change of Reduce Transparency did not reach the session once")
 
         Self.move(presenter, to: midnight + 18 * Self.hour + 60_000)
         try await waitUntil("the record finishes") { presenter.status.record == .ended }
@@ -341,16 +348,20 @@ final class NuxMachineSheetPresenterTests: XCTestCase {
         await presenter.presence(here: true)
         phone.reducesMotion = false
         center.post(name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
+        phone.reducesTransparency = false
+        center.post(name: UIAccessibility.reduceTransparencyStatusDidChangeNotification, object: nil)
         try await Task.sleep(nanoseconds: 300_000_000)
         XCTAssertEqual(presenter.presencesTold, toldBefore, "a notice was told after the release")
         XCTAssertEqual(presenter.presencesWaiting, [], "a notice was kept after the release")
         XCTAssertEqual(presenter.environment?.reduceMotion, true, "Reduce Motion was told after the release")
+        XCTAssertEqual(presenter.environment?.reduceTransparency, true, "Reduce Transparency was told after the release")
         withExtendedLifetime(host) {}
     }
 
     /// The phone's Reduce Motion setting, as a check changes it.
     private final class PhoneSetting {
         var reducesMotion = false
+        var reducesTransparency = false
     }
 
     /// Whether each environment the session took asked to reduce motion,
@@ -358,6 +369,13 @@ final class NuxMachineSheetPresenterTests: XCTestCase {
     private static func reducedMotion(_ edge: NuxMachineEdge) async -> [Bool] {
         await edge.log.compactMap { entry -> Bool? in
             if case .environment(let environment) = entry { return environment.reduceMotion }
+            return nil
+        }
+    }
+
+    private static func reducedTransparency(_ edge: NuxMachineEdge) async -> [Bool] {
+        await edge.log.compactMap { entry -> Bool? in
+            if case .environment(let environment) = entry { return environment.reduceTransparency }
             return nil
         }
     }

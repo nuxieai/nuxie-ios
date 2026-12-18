@@ -1,5 +1,6 @@
 #if (os(iOS) || os(macOS)) && !targetEnvironment(macCatalyst)
 import Foundation
+import Darwin
 import CoreGraphics
 import CoreVideo
 import ImageIO
@@ -1836,6 +1837,16 @@ package actor NuxieNativeRuntime {
         }
         let state = try requireState()
         try await executor.call { try state.player.setRowCollapsed(list: list, index: row, collapsed: collapsed) }
+    }
+
+    package func setReduceMotion(_ reduceMotion: Bool) async throws {
+        let state = try requireState()
+        try await executor.call { try state.player.setReduceMotion(reduceMotion) }
+    }
+
+    package func setReduceTransparency(_ reduceTransparency: Bool) async throws {
+        let state = try requireState()
+        try await executor.call { try state.player.setReduceTransparency(reduceTransparency) }
     }
 
     /// Discover the schema from the Screen's mapped artboard, never a guessed type name.
@@ -4243,11 +4254,36 @@ private final class NuxieNativePlayerHandle: @unchecked Sendable {
         }, operation: "collapse keyed page row")
     }
 
+    private typealias SetPlayerFlagFn = @convention(c) (OpaquePointer?, UInt8) -> UInt32
+
+    private static let setReduceMotionFn: SetPlayerFlagFn? = resolvePlayerFlagSymbol("nux_player_set_reduce_motion")
+    private static let setReduceTransparencyFn: SetPlayerFlagFn? = resolvePlayerFlagSymbol("nux_player_set_reduce_transparency")
+
+    private static func resolvePlayerFlagSymbol(_ name: String) -> SetPlayerFlagFn? {
+        let rtldDefault = UnsafeMutableRawPointer(bitPattern: -2)
+        guard let sym = name.withCString({ dlsym(rtldDefault, $0) }) else {
+            return nil
+        }
+        return unsafeBitCast(sym, to: SetPlayerFlagFn.self)
+    }
+
     func setRowCollapsed(list: String, index: UInt32, collapsed: Bool) throws {
         let player = try owned.require()
         try requireOK(withStringView(list) {
             nux_player_set_row_collapsed(player, $0, index, collapsed ? 1 : 0)
         }, operation: "collapse page row")
+    }
+
+    func setReduceMotion(_ reduceMotion: Bool) throws {
+        let player = try owned.require()
+        guard let fn = Self.setReduceMotionFn else { return }
+        try requireOK(fn(player, reduceMotion ? 1 : 0), operation: "set player reduce motion")
+    }
+
+    func setReduceTransparency(_ reduceTransparency: Bool) throws {
+        let player = try owned.require()
+        guard let fn = Self.setReduceTransparencyFn else { return }
+        try requireOK(fn(player, reduceTransparency ? 1 : 0), operation: "set player reduce transparency")
     }
 
     func info() throws -> NuxieNativePlayerInfo {
