@@ -116,7 +116,9 @@ alias(name = "NuxieTestSupportMac", actual = ":NuxieTestSupport")
 filegroup(
     name = "sdk_test_inputs",
     testonly = True,
-    srcs = glob(["Sources/**", "Tests/**", "fixtures/**", "docs/**", "Examples/Adapters/**"]),
+    srcs = glob(["Sources/**", "Tests/**", "fixtures/**", "docs/**", "Examples/Adapters/**"]) + [
+        "//Tests/NuxMachineTests:Fixtures/bytes/views-slice-1/plan.bin",
+    ],
 )
 
 apple_resource_group(

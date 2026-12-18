@@ -1,5 +1,4 @@
 #if os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
-import Darwin
 import Foundation
 import NuxEngine
 @_implementationOnly import NuxMachineC
@@ -128,14 +127,6 @@ package final class NuxMachineSession: @unchecked Sendable {
 
     // MARK: The plan
 
-    /// Whether the linked `NuxMachine` C library exports the cross-surface web
-    /// handoff C symbols (`nux_machine_web_surface_resume`, etc.).
-    package static var supportsWebSurfaceCAPI: Bool {
-        NuxMachineWebSurfaceSymbols.webSurfaceResume != nil
-            && NuxMachineWebSurfaceSymbols.webSurfaceCancel != nil
-            && NuxMachineWebSurfaceSymbols.isWaitingWebSurface != nil
-    }
-
     /// The entries of the plan that start on an event a host sees, in the
     /// plan's order: the event's name, the side that starts it, and its entry
     /// surface (`nux_machine_start_count`, `nux_machine_start_event`,
@@ -150,14 +141,9 @@ package final class NuxMachineSession: @unchecked Sendable {
             // Copy the borrowed event name immediately before any subsequent C call on `handle`.
             let eventName = NuxMachineStrings.copy(event) ?? ""
             let resolvedPlace = NuxMachinePlace(rawValue: place) ?? .unknown
-            let surface: NuxMachineEntrySurface
-            if let fn = NuxMachineWebSurfaceSymbols.startEntrySurface {
-                var rawSurface: UInt32 = 0
-                try NuxMachineError.check(fn(handle, index, &rawSurface))
-                surface = NuxMachineEntrySurface(rawValue: rawSurface) ?? .unknown
-            } else {
-                surface = NuxMachineEntrySurface(fallbackPlace: resolvedPlace)
-            }
+            var rawSurface: UInt32 = 0
+            try NuxMachineError.check(nux_machine_start_entry_surface(handle, index, &rawSurface))
+            let surface = NuxMachineEntrySurface(cSurface: rawSurface)
             return NuxMachineStart(
                 event: eventName,
                 place: resolvedPlace,
@@ -166,23 +152,15 @@ package final class NuxMachineSession: @unchecked Sendable {
         }
     }
 
-    /// Entry surface (`NUX_MACHINE_ENTRY_SURFACE_*`) for start entry `startIndex`.
-    /// Falls back to inferring from `starts()[startIndex].place` when running
-    /// against an earlier `NuxMachine` binary that does not export the symbol.
+    /// Entry surface (`NUX_MACHINE_ENTRY_SURFACE_*`) for start entry `startIndex`
+    /// (`nux_machine_start_entry_surface`).
     package func startEntrySurface(at startIndex: Int) throws -> NuxMachineEntrySurface {
         guard startIndex >= 0 else {
             throw NuxMachineError.outOfRange
         }
-        if let fn = NuxMachineWebSurfaceSymbols.startEntrySurface {
-            var rawSurface: UInt32 = 0
-            try NuxMachineError.check(fn(handle, startIndex, &rawSurface))
-            return NuxMachineEntrySurface(rawValue: rawSurface) ?? .unknown
-        }
-        let entries = try starts()
-        guard startIndex < entries.count else {
-            throw NuxMachineError.outOfRange
-        }
-        return entries[startIndex].surface
+        var rawSurface: UInt32 = 0
+        try NuxMachineError.check(nux_machine_start_entry_surface(handle, startIndex, &rawSurface))
+        return NuxMachineEntrySurface(cSurface: rawSurface)
     }
 
     /// Client-side `ReadId`s that start entry `startIndex` (in the same index
@@ -732,14 +710,9 @@ package final class NuxMachineSession: @unchecked Sendable {
 
     /// Whether the open native record is currently waiting for a hosted
     /// `surface="web"` session to complete or cancel (`nux_machine_is_waiting_web_surface`).
-    /// Returns `false` when running against an earlier `NuxMachine` binary that
-    /// does not export the symbol.
     package func isWaitingWebSurface() throws -> Bool {
-        guard let fn = NuxMachineWebSurfaceSymbols.isWaitingWebSurface else {
-            return false
-        }
         var waiting = false
-        try NuxMachineError.check(fn(handle, &waiting))
+        try NuxMachineError.check(nux_machine_is_waiting_web_surface(handle, &waiting))
         return waiting
     }
 
@@ -752,18 +725,21 @@ package final class NuxMachineSession: @unchecked Sendable {
         mode: NuxMachineWebReturnMode = .replace,
         now: Int64
     ) throws -> [NuxMachineRow] {
-        guard let fn = NuxMachineWebSurfaceSymbols.webSurfaceResume else {
-            throw NuxMachineError.valueNotCarried
-        }
         let status: UInt32 = NuxMachineStrings.lend([route, stateJSON] + params) { views in
             let routeView = views[0]
-            let stateView = views[1]
+            let stateView = stateJSON.isEmpty
+                ? NuxMachineC.NuxMachineStr(ptr: nil, len: 0)
+                : views[1]
             let paramViews = Array(views.dropFirst(2))
             if paramViews.isEmpty {
-                return fn(handle, routeView, nil, 0, stateView, mode.rawValue, now)
+                return nux_machine_web_surface_resume(
+                    handle, routeView, nil, 0, stateView, mode.carried, now
+                )
             }
             return paramViews.withUnsafeBufferPointer { buffer in
-                fn(handle, routeView, buffer.baseAddress, buffer.count, stateView, mode.rawValue, now)
+                nux_machine_web_surface_resume(
+                    handle, routeView, buffer.baseAddress, buffer.count, stateView, mode.carried, now
+                )
             }
         }
         return try delivered(status)
@@ -773,10 +749,7 @@ package final class NuxMachineSession: @unchecked Sendable {
     /// changed by the transition step and leaving the held native route mounted
     /// (`nux_machine_web_surface_cancel`).
     package func webSurfaceCancel(now: Int64) throws -> [NuxMachineRow] {
-        guard let fn = NuxMachineWebSurfaceSymbols.webSurfaceCancel else {
-            throw NuxMachineError.valueNotCarried
-        }
-        return try delivered(fn(handle, now))
+        try delivered(nux_machine_web_surface_cancel(handle, now))
     }
 
     /// What is shown: the record's presented stack, bottom first, each
@@ -1566,35 +1539,25 @@ package final class NuxMachineSession: @unchecked Sendable {
     }
 
     private func readOpenWebSurfaceRow(_ index: Int) throws -> NuxMachineRow {
-        guard let routeFn = NuxMachineWebSurfaceSymbols.effectOpenWebSurfaceRoute,
-              let paramCountFn = NuxMachineWebSurfaceSymbols.effectOpenWebSurfaceParamCount,
-              let paramFn = NuxMachineWebSurfaceSymbols.effectOpenWebSurfaceParam,
-              let stateCountFn = NuxMachineWebSurfaceSymbols.effectOpenWebSurfaceStateCount,
-              let stateValueFn = NuxMachineWebSurfaceSymbols.effectOpenWebSurfaceStateValue
-        else {
-            return .unknown(kind: NuxMachineStatus.rowOpenWebSurface)
-        }
-
         var rawRoute = NuxMachineC.NuxMachineStr(ptr: nil, len: 0)
-        try NuxMachineError.check(routeFn(handle, index, &rawRoute))
+        try NuxMachineError.check(nux_machine_effect_open_web_surface_route(handle, index, &rawRoute))
         let route = NuxMachineStrings.copy(rawRoute) ?? ""
 
-        var query: String?
-        if let queryFn = NuxMachineWebSurfaceSymbols.effectOpenWebSurfaceQuery {
-            var rawQuery = NuxMachineC.NuxMachineStr(ptr: nil, len: 0)
-            try NuxMachineError.check(queryFn(handle, index, &rawQuery))
-            let copied = NuxMachineStrings.copy(rawQuery) ?? ""
-            query = copied.isEmpty ? nil : copied
-        }
+        var rawQuery = NuxMachineC.NuxMachineStr(ptr: nil, len: 0)
+        try NuxMachineError.check(nux_machine_effect_open_web_surface_query(handle, index, &rawQuery))
+        let copiedQuery = NuxMachineStrings.copy(rawQuery) ?? ""
+        let query = copiedQuery.isEmpty ? nil : copiedQuery
 
         var paramCount = 0
-        try NuxMachineError.check(paramCountFn(handle, index, &paramCount))
+        try NuxMachineError.check(nux_machine_effect_open_web_surface_param_count(handle, index, &paramCount))
         var params: [String: String] = [:]
         params.reserveCapacity(paramCount)
         for paramIndex in 0..<paramCount {
             var rawName = NuxMachineC.NuxMachineStr(ptr: nil, len: 0)
             var rawValue = NuxMachineC.NuxMachineStr(ptr: nil, len: 0)
-            try NuxMachineError.check(paramFn(handle, index, paramIndex, &rawName, &rawValue))
+            try NuxMachineError.check(
+                nux_machine_effect_open_web_surface_param(handle, index, paramIndex, &rawName, &rawValue)
+            )
             let name = NuxMachineStrings.copy(rawName) ?? ""
             let value = NuxMachineStrings.copy(rawValue) ?? ""
             if !name.isEmpty {
@@ -1603,8 +1566,8 @@ package final class NuxMachineSession: @unchecked Sendable {
         }
 
         let persistedState = try fields(
-            count: { stateCountFn(handle, index, &$0) },
-            node: { stateValueFn(handle, index, $0, &$1) }
+            count: { nux_machine_effect_open_web_surface_state_count(handle, index, &$0) },
+            node: { nux_machine_effect_open_web_surface_state_value(handle, index, $0, &$1) }
         )
         return .openWebSurface(
             NuxMachineOpenWebSurface(
@@ -1655,11 +1618,12 @@ package enum NuxMachineEntrySurface: UInt32, Equatable, Sendable {
     case web = 2
     case unknown = 0xFFFF_FFFF
 
-    package init(fallbackPlace: NuxMachinePlace) {
-        switch fallbackPlace {
-        case .client: self = .client
-        case .server: self = .server
-        case .unknown: self = .unknown
+    fileprivate init(cSurface: UInt32) {
+        switch cSurface {
+        case NuxMachineStatus.entrySurfaceClient: self = .client
+        case NuxMachineStatus.entrySurfaceServer: self = .server
+        case NuxMachineStatus.entrySurfaceWeb: self = .web
+        default: self = .unknown
         }
     }
 }
@@ -1670,6 +1634,14 @@ package enum NuxMachineWebReturnMode: UInt32, Equatable, Sendable {
     case push = 0
     case replace = 1
     case go = 2
+
+    fileprivate var carried: UInt32 {
+        switch self {
+        case .push: NuxMachineStatus.webReturnPush
+        case .replace: NuxMachineStatus.webReturnReplace
+        case .go: NuxMachineStatus.webReturnGo
+        }
+    }
 }
 
 /// Payload carried by `NUX_MACHINE_ROW_OPEN_WEB_SURFACE`.
@@ -1706,7 +1678,15 @@ package struct NuxMachineStart: Equatable, Sendable {
     ) {
         self.event = event
         self.place = place
-        self.surface = surface ?? NuxMachineEntrySurface(fallbackPlace: place)
+        if let surface {
+            self.surface = surface
+        } else {
+            switch place {
+            case .client: self.surface = .client
+            case .server: self.surface = .server
+            case .unknown: self.surface = .unknown
+            }
+        }
     }
 }
 
@@ -3218,7 +3198,13 @@ private enum NuxMachineStatus {
     static let rowNote = UInt32(NUX_MACHINE_ROW_NOTE)
     static let rowHandOver = UInt32(NUX_MACHINE_ROW_HAND_OVER)
     static let rowSave = UInt32(NUX_MACHINE_ROW_SAVE)
-    static let rowOpenWebSurface: UInt32 = 11
+    static let rowOpenWebSurface = UInt32(NUX_MACHINE_ROW_OPEN_WEB_SURFACE)
+    static let entrySurfaceClient = UInt32(NUX_MACHINE_ENTRY_SURFACE_CLIENT)
+    static let entrySurfaceServer = UInt32(NUX_MACHINE_ENTRY_SURFACE_SERVER)
+    static let entrySurfaceWeb = UInt32(NUX_MACHINE_ENTRY_SURFACE_WEB)
+    static let webReturnPush = UInt32(NUX_MACHINE_WEB_RETURN_PUSH)
+    static let webReturnReplace = UInt32(NUX_MACHINE_WEB_RETURN_REPLACE)
+    static let webReturnGo = UInt32(NUX_MACHINE_WEB_RETURN_GO)
     static let valueBoolean = UInt32(NUX_MACHINE_VALUE_BOOLEAN)
     static let valueNumber = UInt32(NUX_MACHINE_VALUE_NUMBER)
     static let valueText = UInt32(NUX_MACHINE_VALUE_TEXT)
@@ -3285,75 +3271,5 @@ private enum NuxMachineStrings {
         guard let pointer = ptr else { return nil }
         return String(decoding: UnsafeBufferPointer(start: pointer, count: len), as: UTF8.self)
     }
-}
-
-/// Dynamically resolved C symbols for cross-surface `surface="web"` transitions.
-/// Resolved via `dlsym(RTLD_DEFAULT, ...)` so this module compiles and runs cleanly
-/// against earlier `NuxMachine` archives while lighting up automatically once the
-/// updated runtime archive is linked.
-private enum NuxMachineWebSurfaceSymbols {
-    typealias StartEntrySurfaceFn = @convention(c) (
-        OpaquePointer?, Int, UnsafeMutablePointer<UInt32>?
-    ) -> UInt32
-    typealias IsWaitingWebSurfaceFn = @convention(c) (
-        OpaquePointer?, UnsafeMutablePointer<Bool>?
-    ) -> UInt32
-    typealias EffectOpenWebSurfaceRouteFn = @convention(c) (
-        OpaquePointer?, Int, UnsafeMutablePointer<NuxMachineC.NuxMachineStr>?
-    ) -> UInt32
-    typealias EffectOpenWebSurfaceQueryFn = @convention(c) (
-        OpaquePointer?, Int, UnsafeMutablePointer<NuxMachineC.NuxMachineStr>?
-    ) -> UInt32
-    typealias EffectOpenWebSurfaceParamCountFn = @convention(c) (
-        OpaquePointer?, Int, UnsafeMutablePointer<Int>?
-    ) -> UInt32
-    typealias EffectOpenWebSurfaceParamFn = @convention(c) (
-        OpaquePointer?, Int, Int,
-        UnsafeMutablePointer<NuxMachineC.NuxMachineStr>?,
-        UnsafeMutablePointer<NuxMachineC.NuxMachineStr>?
-    ) -> UInt32
-    typealias EffectOpenWebSurfaceStateCountFn = @convention(c) (
-        OpaquePointer?, Int, UnsafeMutablePointer<Int>?
-    ) -> UInt32
-    typealias EffectOpenWebSurfaceStateValueFn = @convention(c) (
-        OpaquePointer?, Int, Int, UnsafeMutablePointer<NuxMachineC.NuxMachineArgument>?
-    ) -> UInt32
-    typealias WebSurfaceResumeFn = @convention(c) (
-        OpaquePointer?,
-        NuxMachineC.NuxMachineStr,
-        UnsafePointer<NuxMachineC.NuxMachineStr>?,
-        Int,
-        NuxMachineC.NuxMachineStr,
-        UInt32,
-        Int64
-    ) -> UInt32
-    typealias WebSurfaceCancelFn = @convention(c) (OpaquePointer?, Int64) -> UInt32
-
-    private static func resolve<Fn>(_ name: String, as type: Fn.Type) -> Fn? {
-        let rtldDefault = UnsafeMutableRawPointer(bitPattern: -2)
-        guard let symbol = dlsym(rtldDefault, name) else { return nil }
-        return unsafeBitCast(symbol, to: type)
-    }
-
-    static let startEntrySurface: StartEntrySurfaceFn? =
-        resolve("nux_machine_start_entry_surface", as: StartEntrySurfaceFn.self)
-    static let isWaitingWebSurface: IsWaitingWebSurfaceFn? =
-        resolve("nux_machine_is_waiting_web_surface", as: IsWaitingWebSurfaceFn.self)
-    static let effectOpenWebSurfaceRoute: EffectOpenWebSurfaceRouteFn? =
-        resolve("nux_machine_effect_open_web_surface_route", as: EffectOpenWebSurfaceRouteFn.self)
-    static let effectOpenWebSurfaceQuery: EffectOpenWebSurfaceQueryFn? =
-        resolve("nux_machine_effect_open_web_surface_query", as: EffectOpenWebSurfaceQueryFn.self)
-    static let effectOpenWebSurfaceParamCount: EffectOpenWebSurfaceParamCountFn? =
-        resolve("nux_machine_effect_open_web_surface_param_count", as: EffectOpenWebSurfaceParamCountFn.self)
-    static let effectOpenWebSurfaceParam: EffectOpenWebSurfaceParamFn? =
-        resolve("nux_machine_effect_open_web_surface_param", as: EffectOpenWebSurfaceParamFn.self)
-    static let effectOpenWebSurfaceStateCount: EffectOpenWebSurfaceStateCountFn? =
-        resolve("nux_machine_effect_open_web_surface_state_count", as: EffectOpenWebSurfaceStateCountFn.self)
-    static let effectOpenWebSurfaceStateValue: EffectOpenWebSurfaceStateValueFn? =
-        resolve("nux_machine_effect_open_web_surface_state_value", as: EffectOpenWebSurfaceStateValueFn.self)
-    static let webSurfaceResume: WebSurfaceResumeFn? =
-        resolve("nux_machine_web_surface_resume", as: WebSurfaceResumeFn.self)
-    static let webSurfaceCancel: WebSurfaceCancelFn? =
-        resolve("nux_machine_web_surface_cancel", as: WebSurfaceCancelFn.self)
 }
 #endif

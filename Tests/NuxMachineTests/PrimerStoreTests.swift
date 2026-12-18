@@ -659,7 +659,7 @@ final class PrimerStoreTests: XCTestCase {
         ])
     }
 
-    func testWebSurfaceDynamicCAPIFallbacksSafelyWhenRuntimeSymbolsAreAbsent() async throws {
+    func testWebSurfaceCallsWhenNotWaitingRejectSafelyWithoutFaulting() async throws {
         let service = FakeStore(products: [Self.yearly])
         let store = PrimerStore(service: service, person: Self.her, publication: Self.version)
         let edge = try NuxMachineEdge(
@@ -680,7 +680,7 @@ final class PrimerStoreTests: XCTestCase {
         XCTAssertFalse(waiting)
 
         let resumed = await edge.webSurfaceResume(
-            route: "card",
+            route: "does_not_exist",
             params: [],
             stateJSON: #"{"decided":true}"#,
             mode: .replace,
