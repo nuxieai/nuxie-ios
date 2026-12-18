@@ -31,6 +31,9 @@ final class NuxieSyncApiTests: XCTestCase {
         // 200 OK
         SyncApiMockURLProtocol.setHandler { request in
             XCTAssertEqual(request.url?.path, "/v1/sync")
+            if #available(iOS 15.0, macOS 12.0, *) {
+                XCTAssertTrue(request.assumesHTTP3Capable, "HTTPS sync requests must opt into HTTP/3")
+            }
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer pk_test_123")
             XCTAssertNil(request.value(forHTTPHeaderField: "Content-Encoding"), "POST /v1/sync must send plain JSON")
             let body = Self.readBody(request)
@@ -165,6 +168,27 @@ final class NuxieSyncApiTests: XCTestCase {
         } catch let error as NuxieSyncApiError {
             XCTAssertEqual(error, .syncFirstRequired(message: "please sync first"))
         }
+    }
+
+    func testAssumesHTTP3CapableDisabledForPlainHTTP() async throws {
+        let httpApi = NuxieSyncApi(
+            apiKey: "pk_test_123",
+            baseURL: URL(string: "http://127.0.0.1:8080")!,
+            urlSession: session
+        )
+        let req = SyncRequest(key: "pk_test_123", install: UUID(), personId: "anon_1", open: true)
+        SyncApiMockURLProtocol.setHandler { request in
+            if #available(iOS 15.0, macOS 12.0, *) {
+                XCTAssertFalse(request.assumesHTTP3Capable, "Plain HTTP requests must not set assumesHTTP3Capable")
+            }
+            let payload = """
+            {"taken":0,"now":"2025-01-01T00:00:00Z","id":"anon_1","heard":null,"revision":1,"records":[],"answers":{}}
+            """
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, Data(payload.utf8))
+        }
+        let ok = try await httpApi.sync(req)
+        XCTAssertEqual(ok.revision, 1)
     }
 
     private static func readBody(_ request: URLRequest) -> Data {

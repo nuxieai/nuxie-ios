@@ -192,6 +192,8 @@ package struct PrimerExperienceServices: Sendable {
     package let openLink: (@Sendable (URL) async -> Bool)?
     /// Cross-surface web session service used when a native Experience crosses onto `surface="web"`.
     package let webSurface: (any PrimerWebSurfaceService)?
+    /// Local-only startup timing metrics recorder owned by `NuxieCore`.
+    package let startupMetrics: PrimerStartupMetrics?
 
     package init(directory: URL, files: PrimerFiles, store: any PrimerStoreService, install: UUID,
                  tracks: any PrimerTrackService, transport: any PrimerTransport = PrimerNoServer(),
@@ -199,7 +201,8 @@ package struct PrimerExperienceServices: Sendable {
                  sleepProvider: any SleepProviderProtocol = SystemSleepProvider(),
                  productCache: PrimerProductDiskCache? = nil,
                  openLink: (@Sendable (URL) async -> Bool)? = nil,
-                 webSurface: (any PrimerWebSurfaceService)? = nil) {
+                 webSurface: (any PrimerWebSurfaceService)? = nil,
+                 startupMetrics: PrimerStartupMetrics? = nil) {
         self.directory = directory
         self.files = files
         self.store = store
@@ -211,6 +214,7 @@ package struct PrimerExperienceServices: Sendable {
         self.productCache = productCache
         self.openLink = openLink
         self.webSurface = webSurface
+        self.startupMetrics = startupMetrics
     }
 }
 

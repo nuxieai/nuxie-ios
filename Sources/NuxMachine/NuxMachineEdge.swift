@@ -884,12 +884,18 @@ package actor NuxMachineEdge {
         rowHalfReader = reader
     }
 
-    /// Distinguishes shader provenance fetches (`shaderBytes(for:)`) from
-    /// generic file fetches (`bytes(for:)`) so a `.shader` asset never reuses
-    /// an unverified non-shader fetch even if both reference the same path.
+    /// Distinguishes shader provenance fetches (`shaderBytes(for:)`) and video
+    /// direct-file fetches (`fileURL(for:)` with fallback to `bytes(for:)`) from
+    /// generic file fetches (`bytes(for:)`).
     private enum AssetFetchKind: Hashable, Sendable {
         case file
         case shader
+        case video
+    }
+
+    private enum AssetPayload: Sendable {
+        case data(Data)
+        case fileURL(URL)
     }
 
     private struct AssetRequest: Hashable, Sendable {
@@ -931,6 +937,8 @@ package actor NuxMachineEdge {
     private var scene3dAudio: Scene3dAudioPlayer?
     /// The bytes the source gave, by asset request.
     private var supplied: [AssetRequest: Data] = [:]
+    /// Direct local file URLs supplied for disk-backed video assets (zero-copy).
+    private var suppliedVideoURLs: [AssetRequest: URL] = [:]
     /// The requests the source could not give, and why.
     private var failed: [AssetRequest: ExperienceShellRecoveryReason] = [:]
     /// The asks in flight, by asset request, until their answer arrives.
@@ -1622,8 +1630,9 @@ package actor NuxMachineEdge {
             await refused(error, doing: "the scene's assets", now: now, &delivery)
             return false
         }
-        let requests = requiredAssets + videoPaths.map { AssetRequest(path: $0, kind: .file) }
-        for request in requests where supplied[request] == nil && failed[request] == nil && fetching[request] == nil {
+        let requests = requiredAssets + videoPaths.map { AssetRequest(path: $0, kind: .video) }
+        for request in requests where supplied[request] == nil && suppliedVideoURLs[request] == nil
+            && failed[request] == nil && fetching[request] == nil {
             ask(request)
         }
         return true
@@ -2015,7 +2024,7 @@ package actor NuxMachineEdge {
     package func refreshAssets() async {
         await inTurn { turn in
             await deliver(turn, stopped: ()) { _ in
-                let requests = requiredAssets + videoPaths.map { AssetRequest(path: $0, kind: .file) }
+                let requests = requiredAssets + videoPaths.map { AssetRequest(path: $0, kind: .video) }
                 for request in requests where failed[request] != nil {
                     failed[request] = nil
                     ask(request)
@@ -2682,11 +2691,13 @@ package actor NuxMachineEdge {
             for screen in screens {
                 guard let video = screen.videoPlayback else { continue }
                 for path in videoPaths {
-                    let request = AssetRequest(path: path, kind: .file)
-                    if let data = supplied[request] {
-                        await video.updateSource(path: path, bytes: data, failed: false)
+                    let request = AssetRequest(path: path, kind: .video)
+                    if let url = suppliedVideoURLs[request] {
+                        await video.updateSource(path: path, bytes: nil, fileURL: url, failed: false)
+                    } else if let data = supplied[request] {
+                        await video.updateSource(path: path, bytes: data, fileURL: nil, failed: false)
                     } else if failed[request] != nil {
-                        await video.updateSource(path: path, bytes: nil, failed: true)
+                        await video.updateSource(path: path, bytes: nil, fileURL: nil, failed: true)
                     }
                 }
             }
@@ -4042,16 +4053,20 @@ package actor NuxMachineEdge {
         // It is recorded before this method returns, and its answer needs
         // the actor, so the answer cannot arrive before it is recorded.
         fetching[request] = Task { [weak self] in
-            let answer: Result<Data, any Error>
+            let answer: Result<AssetPayload, any Error>
             do {
-                let data: Data
                 switch request.kind {
                 case .file:
-                    data = try await source.bytes(for: request.path)
+                    answer = .success(.data(try await source.bytes(for: request.path)))
                 case .shader:
-                    data = try await source.shaderBytes(for: request.path)
+                    answer = .success(.data(try await source.shaderBytes(for: request.path)))
+                case .video:
+                    if let url = try await source.fileURL(for: request.path) {
+                        answer = .success(.fileURL(url))
+                    } else {
+                        answer = .success(.data(try await source.bytes(for: request.path)))
+                    }
                 }
-                answer = .success(data)
             } catch {
                 answer = .failure(error)
             }
@@ -4059,17 +4074,21 @@ package actor NuxMachineEdge {
         }
     }
 
-    /// The byte source answered for `request`: its bytes are kept, or, when it
-    /// had none, why ([`ExperienceShellRecoveryReason`]). It opens nothing,
-    /// tells the owner nothing and takes no turn; it asks the host for the
-    /// frame whose turn acts on it ([`settleAssets`]). An answer for a
-    /// stopped or closed edge is not kept.
-    private func assetArrived(_ request: AssetRequest, _ answer: Result<Data, any Error>) {
+    /// The byte source answered for `request`: its bytes or local file URL are
+    /// kept, or, when it had none, why ([`ExperienceShellRecoveryReason`]). It
+    /// opens nothing, tells the owner nothing and takes no turn; it asks the
+    /// host for the frame whose turn acts on it ([`settleAssets`]). An answer
+    /// for a stopped or closed edge is not kept.
+    private func assetArrived(_ request: AssetRequest, _ answer: Result<AssetPayload, any Error>) {
         fetching[request] = nil
         guard fault == nil, !closedScreen else { return }
         switch answer {
-        case .success(let given) where !given.isEmpty:
+        case .success(.data(let given)) where !given.isEmpty:
+            suppliedVideoURLs[request] = nil
             supplied[request] = given
+        case .success(.fileURL(let url)) where Self.isNonEmptyLocalFile(url):
+            supplied[request] = nil
+            suppliedVideoURLs[request] = url
         case .success:
             failed[request] = .unavailable
         case .failure(let error):
@@ -4077,6 +4096,15 @@ package actor NuxMachineEdge {
         }
         assetNews = true
         askIfWaiting()
+    }
+
+    private static func isNonEmptyLocalFile(_ url: URL) -> Bool {
+        guard url.isFileURL,
+              let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = attributes[.size] as? NSNumber else {
+            return false
+        }
+        return size.intValue > 0
     }
 
     /// Cancel every ask in flight: the edge has stopped or closed, and
@@ -4493,7 +4521,8 @@ package actor NuxMachineEdge {
             let assetDimensions = try (0..<assets.count).map { try session.sceneAssetDimensions(at: $0) }
             let opened = try await Self.openRecords(
                 records, artboard: artboard, assets: assets, assetDimensions: assetDimensions,
-                supplied: supplied, failed: failed, trustsNativeShaders: trustsNativeShaders
+                supplied: supplied, suppliedVideoURLs: suppliedVideoURLs,
+                failed: failed, trustsNativeShaders: trustsNativeShaders
             )
             player = opened.player
             faces = opened.faces
@@ -4618,6 +4647,7 @@ package actor NuxMachineEdge {
     private static func openRecords(_ records: Data, artboard: Int, assets: [NuxMachineSceneAsset],
                                     assetDimensions: [(width: UInt32, height: UInt32)],
                                     supplied: [AssetRequest: Data],
+                                    suppliedVideoURLs: [AssetRequest: URL],
                                     failed: [AssetRequest: ExperienceShellRecoveryReason],
                                     trustsNativeShaders: Bool) async throws
         -> (player: NuxieNativeRuntime, faces: [UInt32: NuxMachineFace], videos: [NuxMachineVideoSource], audioClips: [String: Data]) {
@@ -4648,11 +4678,12 @@ package actor NuxMachineEdge {
                 }
                 external[position] = given
             case .video(let path):
-                let request = AssetRequest(path: path, kind: .file)
+                let request = AssetRequest(path: path, kind: .video)
                 videos.append(NuxMachineVideoSource(
                     assetID: UInt32(position),
                     path: path,
                     bytes: supplied[request],
+                    fileURL: suppliedVideoURLs[request],
                     fetchFailed: failed[request] != nil
                 ))
             }

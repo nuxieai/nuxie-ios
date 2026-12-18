@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Why a Nux Experience's file is not on this device.
@@ -176,9 +177,13 @@ package actor PrimerFiles {
                     throw failed.underlyingError
                 }
                 defer { try? FileManager.default.removeItem(at: download.temporaryURL) }
-                _ = try BoundedFileIO.promoteVerified(
-                    from: download.temporaryURL, to: destination, expectedSize: sizeBytes,
-                    expectedSHA256: sha256, maximumBytes: sizeBytes)
+                _ = try BoundedFileIO.promotePreverified(
+                    from: download.temporaryURL,
+                    to: destination,
+                    digest: BoundedFileDigest(byteCount: download.byteCount, sha256: download.sha256),
+                    expectedSize: sizeBytes,
+                    expectedSHA256: sha256
+                )
             }
             return destination
         }
@@ -219,6 +224,116 @@ package actor PrimerFiles {
         for name in names where fetching[name] == nil {
             kept.removeUnlessNamed(name, at: stored.appendingPathComponent(name))
         }
+        pruneVideoAliases(kept)
+    }
+
+    /// Ensures the verified video file is stored under `sha256/<hex>` and exposes
+    /// an extension-preserved hardlink under `video/<hex>.<ext>` so `AVURLAsset`
+    /// can read directly from disk without loading multi-MB video bytes into RAM
+    /// or rewriting a temporary copy.
+    package func ensureVideoFile(
+        key: String,
+        sha256: String,
+        sizeBytes: Int,
+        base: URL,
+        fileExtension: String
+    ) async throws -> URL {
+        let stored = try await ensure(key: key, sha256: sha256, sizeBytes: sizeBytes, base: base)
+        let ext = Self.sanitizedVideoExtension(fileExtension)
+        let videoDir = directory.appendingPathComponent("video", isDirectory: true)
+        try FileManager.default.createDirectory(at: videoDir, withIntermediateDirectories: true)
+        let alias = videoDir.appendingPathComponent("\(sha256).\(ext)", isDirectory: false)
+        if Self.isSameInode(stored, alias) {
+            return alias
+        }
+        // When the filesystem forced a copy fallback (different inode), reuse the
+        // existing alias if its on-disk size and SHA-256 still match.
+        if FileManager.default.fileExists(atPath: alias.path) {
+            do {
+                let digest = try BoundedFileIO.inspect(at: alias, maximumBytes: sizeBytes)
+                if digest.byteCount == sizeBytes, digest.sha256 == sha256 {
+                    return alias
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Corrupt, truncated, or unreadable alias; rebuild atomically below.
+            }
+        }
+        try Task.checkCancellation()
+        let tempAlias = videoDir.appendingPathComponent(".\(sha256).\(ext).\(UUID().uuidString).tmp", isDirectory: false)
+        var linked = false
+        let linkResult = stored.withUnsafeFileSystemRepresentation { sourcePath in
+            tempAlias.withUnsafeFileSystemRepresentation { linkPath in
+                guard let sourcePath, let linkPath else { return Int32(-1) }
+                return Darwin.link(sourcePath, linkPath)
+            }
+        }
+        if linkResult == 0 {
+            linked = true
+        } else {
+            let linkErrno = errno
+            if linkErrno == EXDEV || linkErrno == ENOTSUP || linkErrno == EOPNOTSUPP || linkErrno == EPERM {
+                try FileManager.default.copyItem(at: stored, to: tempAlias)
+                linked = true
+            } else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(linkErrno))
+            }
+        }
+        guard linked else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        let renameResult = tempAlias.withUnsafeFileSystemRepresentation { sourcePath in
+            alias.withUnsafeFileSystemRepresentation { destinationPath in
+                guard let sourcePath, let destinationPath else { return Int32(-1) }
+                return Darwin.rename(sourcePath, destinationPath)
+            }
+        }
+        guard renameResult == 0 else {
+            let renameErrno = errno
+            try? FileManager.default.removeItem(at: tempAlias)
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(renameErrno))
+        }
+        return alias
+    }
+
+    private func pruneVideoAliases(_ kept: PrimerKeptFiles) {
+        let videoDir = directory.appendingPathComponent("video", isDirectory: true)
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: videoDir.path) else {
+            return
+        }
+        for name in names {
+            let entryURL = videoDir.appendingPathComponent(name)
+            if name.hasPrefix(".") {
+                // `ensureVideoFile` performs link+rename synchronously on this actor,
+                // so any `.tmp` entry observed here is an abandoned temp hardlink
+                // left behind by a prior crash.
+                if name.hasSuffix(".tmp") {
+                    try? FileManager.default.removeItem(at: entryURL)
+                }
+                continue
+            }
+            let sha256 = name.split(separator: ".", maxSplits: 1).first.map(String.init) ?? name
+            guard fetching[sha256] == nil else { continue }
+            kept.removeUnlessNamed(sha256, at: entryURL)
+        }
+    }
+
+    private static func sanitizedVideoExtension(_ raw: String) -> String {
+        let normalized = raw.lowercased()
+        return ["mp4", "mov", "m4v", "webm"].contains(normalized) ? normalized : "mp4"
+    }
+
+    private static func isSameInode(_ lhs: URL, _ rhs: URL) -> Bool {
+        guard let lhsAttrs = try? FileManager.default.attributesOfItem(atPath: lhs.path),
+              let rhsAttrs = try? FileManager.default.attributesOfItem(atPath: rhs.path),
+              let lhsInode = lhsAttrs[.systemFileNumber] as? NSNumber,
+              let rhsInode = rhsAttrs[.systemFileNumber] as? NSNumber,
+              let lhsDevice = lhsAttrs[.systemNumber] as? NSNumber,
+              let rhsDevice = rhsAttrs[.systemNumber] as? NSNumber else {
+            return false
+        }
+        return lhsDevice == rhsDevice && lhsInode == rhsInode
     }
 
     /// Remove a stored file only when no fetch is currently writing it and the
@@ -235,6 +350,13 @@ package actor PrimerFiles {
             return
         }
         try? FileManager.default.removeItem(at: file)
+        let videoDir = directory.appendingPathComponent("video", isDirectory: true)
+        if let names = try? FileManager.default.contentsOfDirectory(atPath: videoDir.path) {
+            let prefix = "\(sha256)."
+            for name in names where name.hasPrefix(prefix) {
+                try? FileManager.default.removeItem(at: videoDir.appendingPathComponent(name))
+            }
+        }
     }
 
     /// Where the file with this SHA-256 is written.

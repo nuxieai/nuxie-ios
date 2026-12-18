@@ -71,6 +71,7 @@ package actor SyncCoordinator {
     private let api: any NuxieSyncApiProtocol
     private let store: SyncStore
     private let config: SyncCoordinatorConfiguration
+    private let startupMetrics: PrimerStartupMetrics?
 
     /// Default environment for `PrimerPublication` manifests that omit `environment`.
     package nonisolated var defaultPublicationEnvironment: String {
@@ -122,11 +123,13 @@ package actor SyncCoordinator {
         api: any NuxieSyncApiProtocol,
         store: SyncStore,
         configuration: SyncCoordinatorConfiguration = SyncCoordinatorConfiguration(),
-        haveProvider: HaveProvider? = nil
+        haveProvider: HaveProvider? = nil,
+        startupMetrics: PrimerStartupMetrics? = nil
     ) {
         self.api = api
         self.store = store
         self.config = configuration
+        self.startupMetrics = startupMetrics
         if let haveProvider {
             self.defaultScopedHaveProvider = { @Sendable in
                 HeldCopies.unscoped(await haveProvider())
@@ -763,7 +766,9 @@ package actor SyncCoordinator {
         )
 
         do {
-            let response = try await api.sync(request, baseURL: batch.state.home)
+            let response = try await recordSyncRoundTrip {
+                try await api.sync(request, baseURL: batch.state.home)
+            }
             try checkGeneration(generation)
             syncRetryNotBefore = nil
 
@@ -925,7 +930,9 @@ package actor SyncCoordinator {
         if initialSnapshot.published == nil, try await store.hasUnclassifiedEdgeEvents() {
             var classifiedViaEdge = false
             do {
-                let fetched = try await api.fetchPublished(ifNoneMatch: nil)
+                let fetched = try await recordSyncRoundTrip(cacheable: true) {
+                    try await api.fetchPublished(ifNoneMatch: nil)
+                }
                 try checkGeneration(generation)
                 if case .modified(let published, let etag) = fetched {
                     let applied = try await store.applyPublishedIfEmpty(
@@ -1329,7 +1336,9 @@ package actor SyncCoordinator {
             // delays the other. `SyncStore.applyPublishedIfEmpty` fences admission
             // atomically against `installId` and `hasUsableCatalog`, while
             // `storeCommitVersion` prevents out-of-order `publish` rollbacks.
-            let result = try await api.fetchPublished(ifNoneMatch: ifNoneMatch)
+            let result = try await recordSyncRoundTrip(cacheable: true) {
+                try await api.fetchPublished(ifNoneMatch: ifNoneMatch)
+            }
             try checkGeneration(generation)
             switch result {
             case .modified(let published, let etag):
@@ -1364,7 +1373,9 @@ package actor SyncCoordinator {
             }
             let state = await coordinator.store.snapshot()
             let ifNoneMatch = state.publishedETag ?? state.publishedTag
-            let result = try await coordinator.api.fetchPublished(ifNoneMatch: ifNoneMatch)
+            let result = try await coordinator.recordSyncRoundTrip(cacheable: true) {
+                try await coordinator.api.fetchPublished(ifNoneMatch: ifNoneMatch)
+            }
             try coordinator.checkGeneration(generation)
             switch result {
             case .modified(let published, let etag):
@@ -1378,6 +1389,45 @@ package actor SyncCoordinator {
                 return updated.published
             case .notModified:
                 return state.published
+            }
+        }
+    }
+
+    private func recordSyncRoundTrip<T>(
+        cacheable: Bool = false,
+        _ operation: () async throws -> T
+    ) async throws -> T {
+        guard let startupMetrics else {
+            return try await operation()
+        }
+        let startedAtNanos = startupMetrics.currentUptimeNanos()
+        if !cacheable {
+            startupMetrics.recordSyncStarted(atUptimeNanos: startedAtNanos)
+        }
+        let probe = SyncRoundTripProbe { [startupMetrics] networkTransactionCount in
+            if cacheable {
+                startupMetrics.recordSyncStarted(atUptimeNanos: startedAtNanos)
+            }
+            startupMetrics.recordSyncFinished(count: networkTransactionCount)
+        }
+        return try await SyncRoundTripProbe.$current.withValue(probe) {
+            do {
+                let value = try await operation()
+                if !probe.didObserveTransport {
+                    if cacheable {
+                        startupMetrics.recordSyncStarted(atUptimeNanos: startedAtNanos)
+                    }
+                    startupMetrics.recordSyncFinished()
+                }
+                return value
+            } catch let error as NuxieSyncApiError {
+                if !probe.didObserveTransport, error.receivedHTTPResponse {
+                    if cacheable {
+                        startupMetrics.recordSyncStarted(atUptimeNanos: startedAtNanos)
+                    }
+                    startupMetrics.recordSyncFinished()
+                }
+                throw error
             }
         }
     }

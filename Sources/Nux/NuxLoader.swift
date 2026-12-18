@@ -2366,6 +2366,9 @@ private final class NuxStrictHTTPClient: @unchecked Sendable {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.cachePolicy = .reloadIgnoringLocalCacheData
+        if #available(iOS 15.0, macOS 12.0, *), url.scheme?.lowercased() == "https" {
+            request.assumesHTTP3Capable = true
+        }
         if let ifNoneMatch, !ifNoneMatch.isEmpty {
             request.setValue(ifNoneMatch, forHTTPHeaderField: "If-None-Match")
         }

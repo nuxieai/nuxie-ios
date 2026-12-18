@@ -117,6 +117,9 @@ package actor SyncStore {
     /// cached publications withheld until verified off the setup path).
     package nonisolated let initialInstallSnapshot: SyncInstallState
     package nonisolated let initialSynchronousState: SyncStateSnapshot
+    /// `true` when durable state (cached catalog, facts, or non-zero revision)
+    /// was already present in `sync.db` during synchronous startup hydration.
+    package nonisolated let hasWarmHydratedCache: Bool
 
     private var cachedInstall: SyncInstallState
     private var cachedState: SyncStateSnapshot
@@ -195,6 +198,7 @@ package actor SyncStore {
         self.handle = SyncSQLiteHandle(rawHandle)
         self.initialInstallSnapshot = hydrated.0
         self.initialSynchronousState = hydrated.1
+        self.hasWarmHydratedCache = hydrated.2 != nil || hydrated.1.facts != nil || (hydrated.1.revision ?? 0) > 0
         self.cachedInstall = hydrated.0
         self.cachedState = hydrated.1
         self.pendingHydrationReverify = hydrated.2

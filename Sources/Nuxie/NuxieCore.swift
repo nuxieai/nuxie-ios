@@ -15,6 +15,7 @@ struct NuxieCoreOverrides {
     var purchaseAccountOwnershipStore: PurchaseAccountOwnershipStoreProtocol?
     var testStore: (any NuxieTestStorePurchasing)?
     var syncCoordinatorConfiguration: SyncCoordinatorConfiguration?
+    var startupMetrics: PrimerStartupMetrics?
     var debugBuild: Bool?
 }
 
@@ -51,6 +52,7 @@ final class NuxieCore: @unchecked Sendable {
     let systemEvents: SystemEventSink
     let appLifecycleTracker: AppLifecycleTracker
     let lifecycleObserver: NuxieLifecycleObserver
+    let startupMetrics: PrimerStartupMetrics
     let nuxExperiences: (any PrimerExperienceRunner)?
 
     let initialInstallId: UUID
@@ -71,6 +73,8 @@ final class NuxieCore: @unchecked Sendable {
         onWebClaimRedeemed: @escaping @Sendable (WebClaimRedemptionResult, UInt64) async -> Void = { _, _ in },
         onWebClaimFailed: @escaping @Sendable (WebFunnelError, UInt64) async -> Void = { _, _ in }
     ) throws {
+        let startupMetrics = overrides.startupMetrics ?? PrimerStartupMetrics()
+        self.startupMetrics = startupMetrics
         self.instanceId = instanceId
         self.configuration = configuration
         self.featureInfo = featureInfo
@@ -107,6 +111,7 @@ final class NuxieCore: @unchecked Sendable {
         let initialSnapshot = syncStore.initialSynchronousState
         self.initialInstallId = initialInstall.installId
         self.initialSnapshot = initialSnapshot
+        startupMetrics.recordCacheHydrated(isWarmCache: syncStore.hasWarmHydratedCache)
 
         let identity = IdentityService(
             initialDistinctId: initialInstall.initialDistinctId,
@@ -132,7 +137,8 @@ final class NuxieCore: @unchecked Sendable {
         let syncCoordinator = SyncCoordinator(
             api: api,
             store: syncStore,
-            configuration: overrides.syncCoordinatorConfiguration ?? SyncCoordinatorConfiguration()
+            configuration: overrides.syncCoordinatorConfiguration ?? SyncCoordinatorConfiguration(),
+            startupMetrics: startupMetrics
         )
         self.syncCoordinator = syncCoordinator
 
