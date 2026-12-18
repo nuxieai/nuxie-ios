@@ -80,6 +80,26 @@ package final class NuxMachineScreenViewController: UIViewController {
 
     /// Frames drawn to the screen.
     package private(set) var framesDrawn = 0
+    /// Whether the most recent presented `draw(...)` captured a semantic snapshot.
+    package private(set) var lastDrawCapturedSemantics = false
+    /// Whether an external accessibility client has queried accessibility elements.
+    package var accessibilityClientActiveForTesting: Bool { accessibilityClientActive }
+    /// Whether UIKit accessibility elements are currently populated for the latest frame.
+    package var hasPopulatedAccessibilityElementsForTesting: Bool { hasPopulatedAccessibilityElements }
+    /// The surface's currently published scroll regions, for unit tests.
+    package var surfaceScrollRegionsForTesting: [NuxieNativeScrollRegion]? { surface.scrollRegions }
+    /// Whether a drawn frame has published semantics since the last `frameEnded`, for unit tests.
+    package var shownSinceFrameForTesting: Bool { shownSinceFrame }
+    /// Whether an asynchronous on-demand semantic capture is currently in flight, for unit tests.
+    package var hasPendingOnDemandSemanticsForTesting: Bool { onDemandSemanticsTask != nil }
+    /// Returns whether iOS assistive technology currently requires semantic capture.
+    /// Overridable by tests to verify live VoiceOver / Switch Control / AssistiveTouch
+    /// transitions without mutating system accessibility settings.
+    package var isAssistiveTechnologyRunning: @MainActor () -> Bool = {
+        UIAccessibility.isVoiceOverRunning
+            || UIAccessibility.isSwitchControlRunning
+            || UIAccessibility.isAssistiveTouchRunning
+    }
 
     /// What a swipe back from the edge on this page does now, as the
     /// machine last answered it: `nil` for anything not shown as a push.
@@ -235,7 +255,7 @@ package final class NuxMachineScreenViewController: UIViewController {
     private let container = UIView()
     /// The page as the person sees it: the surface, and the islands' fields
     /// over it. The keyboard moves it ([`keyboardChanged(_:)`]).
-    private let content = UIView()
+    private let content = SemanticContentView()
     /// The platform's fields over the input islands of every presentation
     /// the Screen's page draws, its rows' among them, at the surface's size.
     /// Only a focused field takes its own touches; a tap on any other is
@@ -289,6 +309,20 @@ package final class NuxMachineScreenViewController: UIViewController {
         view: content, pageScrolled: { [weak self] argument in self?.pageScrolled(argument) })
     /// The snapshot the elements show now; an activation acts on it only.
     private var latest: NuxieNativeSemanticCapture?
+    /// Whether an external accessibility client (such as XCUITest, Voice Control,
+    /// or Accessibility Inspector) has queried `content.accessibilityElements`.
+    private var accessibilityClientActive = false
+    /// Whether `semantics` currently exposes elements for the latest drawn frame.
+    private var hasPopulatedAccessibilityElements = false
+    /// Re-entry guard while synchronously fulfilling an accessibility query.
+    private var isServingAccessibilityQuery = false
+    /// Island boxes from the most recent `draw(...)`, reused if assistive tech
+    /// turns on mid-screen and triggers an on-demand semantic capture.
+    private var lastIslandBoxes: [NuxieNativeSceneObject] = []
+    /// In-flight on-demand semantic capture triggered when assistive tech or an
+    /// accessibility client becomes active after a frame skipped semantics.
+    private var onDemandSemanticsTask: Task<Void, Never>?
+    private var onDemandSemanticsToken: UUID?
     /// Whether the surface's layer has been given the engine's Metal device,
     /// which every Screen the engine opens shares.
     private var deviceConfigured = false
@@ -357,6 +391,9 @@ package final class NuxMachineScreenViewController: UIViewController {
         #if targetEnvironment(simulator)
         observeSimulatorDrawablePresentationIfNeeded()
         #endif
+        if needsAncestorScrollRegions && surface.scrollRegions == nil && framesDrawn > 0 {
+            loop?.requestFrame()
+        }
     }
 
     override package func loadView() {
@@ -365,6 +402,9 @@ package final class NuxMachineScreenViewController: UIViewController {
         container.accessibilityElementsHidden = !reachable
         surface.isAccessibilityElement = false
         semantics.setActive(true)
+        content.onAccessibilityRequested = { [weak self] in
+            self?.handleAccessibilityClientRequest()
+        }
         surface.onPointers = { [weak self] pointers in
             guard let self, let loop = self.loop, !loop.stopped else { return }
             self.pointers += pointers
@@ -424,6 +464,14 @@ package final class NuxMachineScreenViewController: UIViewController {
         for name in [UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardWillHideNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(keyboardChanged(_:)), name: name,
                                                    object: nil)
+        }
+        for name in [
+            UIAccessibility.voiceOverStatusDidChangeNotification,
+            UIAccessibility.switchControlStatusDidChangeNotification,
+            UIAccessibility.assistiveTouchStatusDidChangeNotification,
+        ] {
+            NotificationCenter.default.addObserver(self, selector: #selector(accessibilityStatusChanged(_:)),
+                                                   name: name, object: nil)
         }
         addShell()
         updateAccessibility()
@@ -856,6 +904,214 @@ package final class NuxMachineScreenViewController: UIViewController {
     /// again, with the reader's focus moved to the row now on top, and
     /// measures the content again, forward and back. The fields are placed
     /// from every frame, a step's included.
+    /// Whether assistive technology (VoiceOver, Switch Control, AssistiveTouch)
+    /// is currently running.
+    private var isAssistiveTechnologyActive: Bool {
+        isAssistiveTechnologyRunning()
+    }
+
+    /// Whether this Screen is presented in a sheet or embedded inline inside a
+    /// host container whose ancestor pan recognizer (`UISheetPresentationController`,
+    /// `UIScrollView`, `UIPageViewController`, or custom draggable container)
+    /// consults `NuxMachineSurfaceView.gestureRecognizerShouldBegin` and needs
+    /// live `surface.scrollRegions`.
+    private var needsAncestorScrollRegions: Bool {
+        if presented.presentation == .sheet {
+            return true
+        }
+        var ignoredRecognizers = Set<ObjectIdentifier>()
+        var ancestorVC: UIViewController? = self
+        while let current = ancestorVC {
+            if let segment = current as? NuxMachineSegmentController {
+                if segment.isSheet {
+                    return true
+                }
+                if let pop = segment.interactivePopGestureRecognizer {
+                    ignoredRecognizers.insert(ObjectIdentifier(pop))
+                }
+                if #available(iOS 26.0, *),
+                   let contentPop = segment.interactiveContentPopGestureRecognizer {
+                    ignoredRecognizers.insert(ObjectIdentifier(contentPop))
+                }
+            }
+            if current.presentingViewController != nil {
+                if current.presentationController is UISheetPresentationController {
+                    return true
+                }
+                switch current.modalPresentationStyle {
+                case .pageSheet, .formSheet:
+                    return true
+                default:
+                    break
+                }
+            }
+            ancestorVC = current.parent
+        }
+        var ancestorView = surface.superview
+        while let view = ancestorView {
+            if let recognizers = view.gestureRecognizers,
+               recognizers.contains(where: { recognizer in
+                   recognizer.isEnabled
+                       && recognizer is UIPanGestureRecognizer
+                       && !(recognizer is UIScreenEdgePanGestureRecognizer)
+                       && !ignoredRecognizers.contains(ObjectIdentifier(recognizer))
+               }) {
+                return true
+            }
+            ancestorView = view.superview
+        }
+        return false
+    }
+
+    /// Whether full accessibility elements and island node associations should
+    /// be published to UIKit.
+    private func wantsAccessibilityTree(hasIslands: Bool) -> Bool {
+        isAssistiveTechnologyActive || accessibilityClientActive || hasIslands
+    }
+
+    /// Whether `draw(...)` should capture a semantic snapshot on this frame.
+    ///
+    /// Skips per-frame semantic FFI copies when no assistive technology or
+    /// accessibility client is observing, no native islands require node-to-control
+    /// association, and no enclosing sheet or ancestor pan gesture needs scroll regions.
+    package func shouldCaptureSemantics(hasIslands: Bool) -> Bool {
+        wantsAccessibilityTree(hasIslands: hasIslands) || needsAncestorScrollRegions
+    }
+
+    /// Runs `applySize` + `draw` directly on `runtime` for unit tests verifying
+    /// semantic gating without compiling a `.pr` plan.
+    package func applySizeAndDrawForTesting(
+        _ runtime: NuxieNativeRuntime,
+        islands reads: [NuxMachineIslandRead] = [],
+        drawnFields drawnReads: [NuxMachineDrawnFieldRead] = [],
+        stepping: Bool = false
+    ) async throws -> Bool {
+        try await applySize(runtime)
+        let drawn = try await draw(
+            runtime,
+            islands: reads,
+            drawnFields: drawnReads,
+            covered: [],
+            stepping: stepping
+        )
+        return drawn == .placed
+    }
+
+    /// Waits for any in-flight on-demand semantic capture triggered by a live
+    /// accessibility transition or query, for deterministic unit tests.
+    package func waitForOnDemandSemanticsForTesting() async {
+        await onDemandSemanticsTask?.value
+    }
+
+    @objc private func accessibilityStatusChanged(_ notification: Notification) {
+        if isAssistiveTechnologyActive {
+            captureSemanticsOnDemand(preferSynchronous: false)
+        } else {
+            accessibilityClientActive = false
+            if !wantsAccessibilityTree(hasIslands: !lastIslandBoxes.isEmpty) {
+                retirePublishedAccessibilityTree(clearLatest: !needsAncestorScrollRegions)
+            }
+        }
+    }
+
+    private func handleAccessibilityClientRequest() {
+        guard !isServingAccessibilityQuery else { return }
+        isServingAccessibilityQuery = true
+        defer { isServingAccessibilityQuery = false }
+        let alreadyActive = accessibilityClientActive
+        accessibilityClientActive = true
+        if !hasPopulatedAccessibilityElements || !alreadyActive {
+            captureSemanticsOnDemand(preferSynchronous: true)
+        }
+    }
+
+    /// Clears published UIKit accessibility elements and drops pending
+    /// screen-reader actions/scroll requests so the display loop rests cleanly
+    /// whenever semantic element publication is withdrawn.
+    ///
+    /// Pass `suppressSubviews: true` during transitions (`stepping`) so UIKit
+    /// sets `content.accessibilityElements = []` unconditionally rather than
+    /// falling back to default subview traversal over mounted native controls.
+    private func retirePublishedAccessibilityTree(clearLatest: Bool, suppressSubviews: Bool = false) {
+        dropScreenReaderRequests()
+        if hasPopulatedAccessibilityElements || suppressSubviews {
+            hasPopulatedAccessibilityElements = false
+            semantics.clear()
+        }
+        if clearLatest {
+            latest = nil
+        }
+    }
+
+    private func captureSemanticsOnDemand(
+        preferSynchronous: Bool,
+        allowRefreshWhenPopulated: Bool = false
+    ) {
+        guard framesDrawn > 0,
+              !steppingInPage,
+              (allowRefreshWhenPopulated || !hasPopulatedAccessibilityElements),
+              let runtime = currentRuntime else {
+            return
+        }
+        if !allowRefreshWhenPopulated, let capture = latest {
+            semantics.setActive(true)
+            show(capture, markDrawnFrame: false)
+            return
+        }
+        // Check for a pending async capture BEFORE attempting a synchronous
+        // read so repeated accessibility queries after a timeout never stack
+        // redundant 50 ms main-thread waits or queue duplicate captures.
+        guard onDemandSemanticsTask == nil else { return }
+        let islandBoxes = lastIslandBoxes
+        var pendingSyncCapture: Task<NuxieNativeSemanticCapture, Error>?
+        if preferSynchronous {
+            switch runtime.captureSemanticsSyncOrAsync(islands: islandBoxes) {
+            case .immediate(let capture):
+                semantics.setActive(true)
+                show(capture, markDrawnFrame: false)
+                return
+            case .pending(let pending):
+                // Reuse the exact single in-flight capture rather than
+                // submitting a second semantic traversal on the executor.
+                pendingSyncCapture = pending
+            case nil:
+                return
+            }
+        }
+        let token = UUID()
+        onDemandSemanticsToken = token
+        let reusedCapture = pendingSyncCapture
+        onDemandSemanticsTask = Task { @MainActor [weak self] in
+            defer {
+                if self?.onDemandSemanticsToken == token {
+                    self?.onDemandSemanticsTask = nil
+                    self?.onDemandSemanticsToken = nil
+                }
+            }
+            guard let self else { return }
+            let capture: NuxieNativeSemanticCapture?
+            if let reusedCapture {
+                capture = try? await reusedCapture.value
+            } else {
+                capture = try? await runtime.captureSemantics(islands: islandBoxes)
+            }
+            guard let capture else {
+                self.loop?.requestFrame()
+                return
+            }
+            guard !Task.isCancelled,
+                  self.currentRuntime === runtime,
+                  !self.steppingInPage,
+                  (allowRefreshWhenPopulated || !self.hasPopulatedAccessibilityElements),
+                  self.wantsAccessibilityTree(hasIslands: !self.lastIslandBoxes.isEmpty)
+            else {
+                return
+            }
+            self.semantics.setActive(true)
+            self.show(capture, markDrawnFrame: false)
+        }
+    }
+
     fileprivate func draw(_ runtime: NuxieNativeRuntime, islands reads: [NuxMachineIslandRead],
                           drawnFields drawnReads: [NuxMachineDrawnFieldRead] = [],
                           completedTextEdits: [NuxieNativeSceneObject: Int] = [:],
@@ -879,14 +1135,19 @@ package final class NuxMachineScreenViewController: UIViewController {
         #endif
         let completion = NuxMachineFrameCompletion()
         let islandBoxes = reads.map(\.island.box) + drawnReads.map(\.field.box)
+        lastIslandBoxes = islandBoxes
+        let hasIslands = !islandBoxes.isEmpty
+        let captureSemantics = !stepping && shouldCaptureSemantics(hasIslands: hasIslands)
         let frame = try await runtime.renderFrame(
             layoutScaleFactor: size.scale, drawable: .available(NuxieNativeDrawable(drawable)),
-            clearColor: canvas, capturesSemantics: true, islands: islandBoxes,
+            clearColor: canvas, capturesSemantics: captureSemantics,
+            islands: captureSemantics ? islandBoxes : [],
             completion: { completion.fire() })
         await completion.wait()
         try Self.requireHealthy(frame.outcome, doing: "render")
         guard frame.outcome.disposition == .presented else { return .again }
         framesDrawn += 1
+        lastDrawCapturedSemantics = captureSemantics
         #if targetEnvironment(simulator)
         observeSimulatorDrawablePresentationIfNeeded()
         #endif
@@ -902,7 +1163,7 @@ package final class NuxMachineScreenViewController: UIViewController {
         if stepping {
             if !steppingInPage {
                 steppingInPage = true
-                semantics.clear()
+                retirePublishedAccessibilityTree(clearLatest: true, suppressSubviews: true)
             }
             return .placed
         }
@@ -911,7 +1172,34 @@ package final class NuxMachineScreenViewController: UIViewController {
             semantics.setActive(true)
             semantics.requestFocusOnNextPresentation()
         }
-        if let semantics = frame.semantics { show(semantics) }
+        if let capture = frame.semantics {
+            onDemandSemanticsTask?.cancel()
+            onDemandSemanticsTask = nil
+            onDemandSemanticsToken = nil
+            if wantsAccessibilityTree(hasIslands: hasIslands) {
+                show(capture, markDrawnFrame: true)
+            } else {
+                retirePublishedAccessibilityTree(clearLatest: false)
+                latest = capture
+                surface.scrollRegions = capture.scrollRegions
+            }
+        } else if !captureSemantics {
+            if wantsAccessibilityTree(hasIslands: hasIslands) {
+                // An accessibility client or assistive tech became active while
+                // this draw was in flight. Preserve any elements already
+                // published on demand (and any queued taps/scrolls) and refresh
+                // in place to the newly presented frame's semantic tree.
+                onDemandSemanticsTask?.cancel()
+                onDemandSemanticsTask = nil
+                onDemandSemanticsToken = nil
+                captureSemanticsOnDemand(preferSynchronous: false, allowRefreshWhenPopulated: true)
+            } else {
+                retirePublishedAccessibilityTree(clearLatest: true)
+                if needsAncestorScrollRegions && surface.scrollRegions == nil {
+                    loop?.requestFrame()
+                }
+            }
+        }
         // A sheet that rests at its content's height reads it from the
         // page on top.
         if let segment = navigationController as? NuxMachineSegmentController, segment.fitsContent,
@@ -935,8 +1223,16 @@ package final class NuxMachineScreenViewController: UIViewController {
     /// gestures on it reach this Screen as they do from the node's element
     /// ([`NuxMachineIslandField.read(as:focused:scroll:)`]).
     package func show(_ capture: NuxieNativeSemanticCapture) {
+        show(capture, markDrawnFrame: true)
+    }
+
+    private func show(_ capture: NuxieNativeSemanticCapture, markDrawnFrame: Bool) {
         latest = capture
-        shownSinceFrame = true
+        hasPopulatedAccessibilityElements = true
+        if markDrawnFrame {
+            shownSinceFrame = true
+        }
+        semantics.setActive(true)
         // A sheet's swipe asks the surface about the scroll regions of the
         // frame on screen ([`NuxMachineSheetPan`]).
         surface.scrollRegions = capture.scrollRegions
@@ -1146,6 +1442,9 @@ package final class NuxMachineScreenViewController: UIViewController {
     /// screen reader's keeps a frame coming. Answers to requests already in
     /// a frame still arrive and change nothing.
     fileprivate func dropScreenReaderRequests() {
+        onDemandSemanticsTask?.cancel()
+        onDemandSemanticsTask = nil
+        onDemandSemanticsToken = nil
         semanticTap = nil
         scrolling.detach()
     }
@@ -1638,6 +1937,36 @@ package final class NuxMachineScreenViewController: UIViewController {
         guard points.isFinite, scale.isFinite, points > 0, scale > 0 else { return 0 }
         let value = ceil(Double(points * scale))
         return value < Double(UInt32.max) ? UInt32(value) : UInt32.max
+    }
+}
+
+/// Page content container that notifies its controller when an accessibility
+/// client (such as VoiceOver, Voice Control, Accessibility Inspector, or XCUITest)
+/// reads its accessibility elements while per-frame semantic capture is gated off.
+@MainActor
+private final class SemanticContentView: UIView {
+    var onAccessibilityRequested: (@MainActor () -> Void)?
+    private var isUpdatingAccessibilityElements = false
+
+    override var accessibilityElements: [Any]? {
+        get {
+            if !isUpdatingAccessibilityElements {
+                onAccessibilityRequested?()
+            }
+            return super.accessibilityElements
+        }
+        set {
+            isUpdatingAccessibilityElements = true
+            defer { isUpdatingAccessibilityElements = false }
+            super.accessibilityElements = newValue
+        }
+    }
+
+    override func accessibilityElementCount() -> Int {
+        if !isUpdatingAccessibilityElements {
+            onAccessibilityRequested?()
+        }
+        return super.accessibilityElementCount()
     }
 }
 

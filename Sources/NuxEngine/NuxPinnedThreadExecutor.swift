@@ -44,6 +44,13 @@ package final class NuxPinnedThreadExecutor: @unchecked Sendable {
         _ = native.submit(operation, abandoned: {})
     }
 
+    package func submit(
+        _ operation: @escaping @Sendable () -> Void,
+        abandoned: @escaping @Sendable () -> Void
+    ) -> Bool {
+        native.submit(operation, abandoned: abandoned)
+    }
+
     private final class SyncResultBox<Value>: @unchecked Sendable {
         private let lock = NSLock()
         private var value: Result<Value, Error>?
@@ -55,6 +62,76 @@ package final class NuxPinnedThreadExecutor: @unchecked Sendable {
         func get() -> Result<Value, Error>? {
             lock.withLock { value }
         }
+    }
+
+    package enum SyncOrAsyncResult<Value: Sendable>: Sendable {
+        case immediate(Value)
+        case pending(Task<Value, Error>)
+    }
+
+    private final class SyncOrAsyncBox<Value: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var result: Result<Value, Error>?
+        private var continuation: CheckedContinuation<Value, Error>?
+        private let semaphore = DispatchSemaphore(value: 0)
+
+        func resolve(_ result: Result<Value, Error>) {
+            let pending: CheckedContinuation<Value, Error>? = lock.withLock {
+                guard self.result == nil else { return nil }
+                self.result = result
+                let cont = continuation
+                continuation = nil
+                return cont
+            }
+            semaphore.signal()
+            pending?.resume(with: result)
+        }
+
+        func waitSynchronously(timeout: TimeInterval) -> Result<Value, Error>? {
+            let waited = semaphore.wait(timeout: .now() + timeout)
+            guard waited == .success else { return nil }
+            return lock.withLock { result }
+        }
+
+        func awaitResult() async throws -> Value {
+            try await withCheckedThrowingContinuation { continuation in
+                let immediate: Result<Value, Error>? = lock.withLock {
+                    if let result {
+                        return result
+                    }
+                    self.continuation = continuation
+                    return nil
+                }
+                if let immediate {
+                    continuation.resume(with: immediate)
+                }
+            }
+        }
+    }
+
+    /// Submits `operation` once and waits up to `timeout` synchronously.
+    /// If the pinned thread finishes within `timeout`, returns `.immediate`;
+    /// otherwise returns `.pending` backed by that same submitted operation so
+    /// callers do not queue a duplicate native job.
+    package func callSyncOrAsync<T: Sendable>(
+        timeout: TimeInterval = 0.05,
+        _ operation: @escaping @Sendable () throws -> T
+    ) throws -> SyncOrAsyncResult<T> {
+        let box = SyncOrAsyncBox<T>()
+        let submitted = native.submit({
+            box.resolve(Result(catching: operation))
+        }, abandoned: {
+            box.resolve(.failure(NuxExecutorError.closed))
+        })
+        guard submitted else {
+            throw NuxExecutorError.closed
+        }
+        if let immediate = box.waitSynchronously(timeout: timeout) {
+            return .immediate(try immediate.get())
+        }
+        return .pending(Task {
+            try await box.awaitResult()
+        })
     }
 
     /// Runs `operation` on the pinned runtime thread and waits up to `timeout`
@@ -82,6 +159,8 @@ package final class NuxPinnedThreadExecutor: @unchecked Sendable {
         }
         return try result.get()
     }
+
+    package var isClosed: Bool { native.isClosed }
 
     package var queuedJobCountForTesting: Int { native.pendingCount }
 
