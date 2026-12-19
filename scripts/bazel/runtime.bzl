@@ -106,6 +106,48 @@ def _detect_machine_simulator_archs(ctx, bundle):
                 archs.append("x86_64")
     return archs
 
+_COMPILE_MODULEMAP = """\
+module NuxMachineCompileC {
+    header "nux_machine_compile.h"
+    export *
+}
+"""
+
+def _stage_tests_only_xcframework(ctx, staged):
+    """Materialize a tests-only XCFramework exposing NuxMachineCompileC instead of NuxMachineC.
+
+    The production Nux.xcframework already defines module NuxMachineC across all
+    slices; isolating the compiler-only module avoids Clang module redefinition
+    errors in Bazel when NuxMachineTestSupport imports both targets.
+    """
+    info_plist = staged.get_child("Info.plist")
+    if info_plist.exists:
+        ctx.symlink(info_plist, "NuxMachine.xcframework/Info.plist")
+    for entry in staged.readdir():
+        if entry.basename == "Info.plist":
+            continue
+        if not entry.is_dir:
+            ctx.symlink(entry, "NuxMachine.xcframework/" + entry.basename)
+            continue
+        slice_rel = "NuxMachine.xcframework/" + entry.basename
+        for child in entry.readdir():
+            if child.basename != "Headers" or not child.is_dir:
+                ctx.symlink(child, slice_rel + "/" + child.basename)
+                continue
+            headers_rel = slice_rel + "/Headers"
+            for hdr in child.readdir():
+                if hdr.is_dir and hdr.basename in ("NuxMachineC", "NuxMachineCompileC"):
+                    nested_rel = headers_rel + "/" + hdr.basename
+                    for nested in hdr.readdir():
+                        if nested.basename == "module.modulemap":
+                            ctx.file(nested_rel + "/module.modulemap", _COMPILE_MODULEMAP)
+                        else:
+                            ctx.symlink(nested, nested_rel + "/" + nested.basename)
+                elif hdr.basename == "module.modulemap":
+                    ctx.file(headers_rel + "/module.modulemap", _COMPILE_MODULEMAP)
+                else:
+                    ctx.symlink(hdr, headers_rel + "/" + hdr.basename)
+
 def _machine_repository_impl(ctx):
     staged = ctx.path(ctx.attr.metadata).dirname.dirname.get_child(".artifacts/NuxMachine.xcframework")
     # Watched whether or not it exists, so staging or removing the local
@@ -128,13 +170,16 @@ def _machine_repository_impl(ctx):
 
     if use_local:
         ctx.watch_tree(staged)
-        ctx.symlink(staged, "NuxMachine.xcframework")
         # Only the tests-only library carries the compiler's header; the
         # production NuxMachine runtime ABI is unified inside Nux.xcframework.
         purpose = "tests-only" if _bundle_carries_compiler(ctx, staged) else "product"
         available = True
         simulator_archs = _detect_machine_simulator_archs(ctx, staged)
-        ctx.file("BUILD.bazel", _MACHINE_BUILD.format(testonly = repr(purpose == "tests-only")))
+        if purpose == "tests-only":
+            _stage_tests_only_xcframework(ctx, staged)
+            ctx.file("BUILD.bazel", _MACHINE_BUILD.format(testonly = "True"))
+        else:
+            ctx.file("BUILD.bazel", "")
     else:
         ctx.file("BUILD.bazel", "")
     ctx.file("staged.bzl", "MACHINE_STAGED = " + repr(available) + "\n" +

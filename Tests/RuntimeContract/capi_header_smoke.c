@@ -1,4 +1,5 @@
 #include "nux_product_extension.h"
+#include "nux_machine.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -41,4 +42,5 @@ void typecheck_nux_capi(const uint8_t *bytes, size_t len) {
     (void)nux_capi_result_free(result);
     (void)nux_file_free(file);
     (void)nux_renderer_free(renderer);
+    (void)nux_machine_closed(NULL, 0, 0);
 }

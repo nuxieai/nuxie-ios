@@ -121,7 +121,11 @@ def main() -> None:
                 f"{library['LibraryIdentifier']} nux_machine.h is missing required symbols {missing}"
             )
         modulemap = headers / "module.modulemap"
-        if not modulemap.is_file() or "module NuxMachineC" not in modulemap.read_text():
+        modulemap_text = modulemap.read_text() if modulemap.is_file() else ""
+        has_valid_module = "module NuxMachineC" in modulemap_text or (
+            purpose == "tests-only" and "module NuxMachineCompileC" in modulemap_text
+        )
+        if not has_valid_module:
             fail(f"{library['LibraryIdentifier']} has no module map declaring NuxMachineC")
         carries_compiler = (headers / COMPILER_HEADER).is_file() or (headers_root / COMPILER_HEADER).is_file()
         if carries_compiler != (purpose == "tests-only"):

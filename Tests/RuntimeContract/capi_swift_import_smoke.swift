@@ -1,4 +1,5 @@
 import NuxC
+import NuxMachineC
 
 func typecheckNuxC(bytes: UnsafePointer<UInt8>, count: Int) {
     precondition(nux_capi_abi_version() == UInt32(NUX_CAPI_ABI_VERSION))
@@ -30,4 +31,8 @@ func typecheckNuxC(bytes: UnsafePointer<UInt8>, count: Int) {
     operation.fit = UInt32(NUX_RENDERER_FIT_CONTAIN_CENTER)
     var outcome = NuxRendererOutcome()
     outcome.struct_size = UInt32(MemoryLayout<NuxRendererOutcome>.size)
+
+    let emptyStr = NuxMachineStr(ptr: nil, len: 0)
+    _ = emptyStr
+    _ = nux_machine_closed(nil, 0, 0)
 }
