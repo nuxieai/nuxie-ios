@@ -24,6 +24,7 @@ package struct PrimerByteSource: NuxMachineByteSource {
     private let files: PrimerFiles
     private let scheduler: PrimerMediaScheduler?
     private let asking: @MainActor @Sendable (Bool) -> Void
+    private let inFlightPromotions = InFlightPromotions()
 
     package init(publication: PrimerPublication, base: URL, files: PrimerFiles,
                  scheduler: PrimerMediaScheduler? = nil,
@@ -35,33 +36,77 @@ package struct PrimerByteSource: NuxMachineByteSource {
         self.asking = asking
     }
 
+    package func promote(for path: String, to priority: NuxMachineAssetPriority) -> Bool {
+        guard let asset = publication.assets.first(where: { $0.path == path }) else {
+            return false
+        }
+        if asset.kind == "video" {
+            guard Self.supportedVideoContentTypes.contains(asset.contentType.lowercased()) else {
+                return false
+            }
+        } else if asset.kind == "shader" {
+            guard asset.contentType.lowercased() == Self.supportedShaderContentType else {
+                return false
+            }
+        }
+        let mediaPriority = Self.mediaPriority(for: priority)
+        let taskPriority = Self.taskPriority(for: mediaPriority)
+        inFlightPromotions.promote(
+            path: path,
+            sha256: asset.sha256,
+            to: mediaPriority,
+            scheduler: scheduler
+        )
+        if let scheduler {
+            Task { await scheduler.promote(key: asset.sha256, to: mediaPriority) }
+        }
+        let files = files
+        let sha256 = asset.sha256
+        Task { await files.promoteTransferPriority(sha256: sha256, to: taskPriority) }
+        return true
+    }
+
     package func bytes(for path: String) async throws -> Data {
         try await bytes(for: path, priority: .critical)
     }
 
     package func bytes(for path: String, priority: NuxMachineAssetPriority) async throws -> Data {
         guard let asset = publication.assets.first(where: { $0.path == path }) else {
+            inFlightPromotions.discardPending(forPath: path)
             throw NuxMachineByteSourceFault.noFile(path)
         }
         if asset.kind == "video" {
             let normalizedType = asset.contentType.lowercased()
             guard Self.supportedVideoContentTypes.contains(normalizedType) else {
+                inFlightPromotions.discardPending(forPath: path)
                 throw NuxMachineByteSourceFault.unsupportedMediaType(path: path, contentType: asset.contentType)
             }
         }
+        let call = inFlightPromotions.beginCall(
+            path: path,
+            sha256: asset.sha256,
+            requestedPriority: Self.mediaPriority(for: priority),
+            scheduler: scheduler
+        )
+        defer {
+            inFlightPromotions.endCall(path: path, id: call.id, scheduler: scheduler)
+        }
+        try Task.checkCancellation()
         await asking(true)
         do {
-            let mediaPriority = Self.mediaPriority(for: priority)
+            let mediaPriority = call.jobHandle.priority
             let files = files
             let base = base
+            let priorityHandle = call.httpPriorityHandle
             let file: URL
             if let scheduler {
-                file = try await scheduler.run(key: asset.sha256, priority: mediaPriority) {
+                file = try await scheduler.run(key: asset.sha256, priority: mediaPriority, jobHandle: call.jobHandle) {
                     try await files.ensure(
                         key: asset.key,
                         sha256: asset.sha256,
                         sizeBytes: asset.sizeBytes,
-                        base: base
+                        base: base,
+                        priorityHandle: priorityHandle
                     )
                 }
             } else {
@@ -69,7 +114,8 @@ package struct PrimerByteSource: NuxMachineByteSource {
                     key: asset.key,
                     sha256: asset.sha256,
                     sizeBytes: asset.sizeBytes,
-                    base: base
+                    base: base,
+                    priorityHandle: priorityHandle
                 )
             }
             let bytes = try Data(contentsOf: file)
@@ -87,6 +133,7 @@ package struct PrimerByteSource: NuxMachineByteSource {
 
     package func fileURL(for path: String, priority: NuxMachineAssetPriority) async throws -> URL? {
         guard let asset = publication.assets.first(where: { $0.path == path }) else {
+            inFlightPromotions.discardPending(forPath: path)
             throw NuxMachineByteSourceFault.noFile(path)
         }
         guard asset.kind == "video" else {
@@ -94,23 +141,36 @@ package struct PrimerByteSource: NuxMachineByteSource {
         }
         let normalizedType = asset.contentType.lowercased()
         guard Self.supportedVideoContentTypes.contains(normalizedType) else {
+            inFlightPromotions.discardPending(forPath: path)
             throw NuxMachineByteSourceFault.unsupportedMediaType(path: path, contentType: asset.contentType)
         }
+        let call = inFlightPromotions.beginCall(
+            path: path,
+            sha256: asset.sha256,
+            requestedPriority: Self.mediaPriority(for: priority),
+            scheduler: scheduler
+        )
+        defer {
+            inFlightPromotions.endCall(path: path, id: call.id, scheduler: scheduler)
+        }
+        try Task.checkCancellation()
         await asking(true)
         do {
-            let mediaPriority = Self.mediaPriority(for: priority)
+            let mediaPriority = call.jobHandle.priority
             let files = files
             let base = base
             let fileExt = Self.videoFileExtension(path: path, contentType: asset.contentType)
+            let priorityHandle = call.httpPriorityHandle
             let file: URL
             if let scheduler {
-                file = try await scheduler.run(key: asset.sha256, priority: mediaPriority) {
+                file = try await scheduler.run(key: asset.sha256, priority: mediaPriority, jobHandle: call.jobHandle) {
                     try await files.ensureVideoFile(
                         key: asset.key,
                         sha256: asset.sha256,
                         sizeBytes: asset.sizeBytes,
                         base: base,
-                        fileExtension: fileExt
+                        fileExtension: fileExt,
+                        priorityHandle: priorityHandle
                     )
                 }
             } else {
@@ -119,7 +179,8 @@ package struct PrimerByteSource: NuxMachineByteSource {
                     sha256: asset.sha256,
                     sizeBytes: asset.sizeBytes,
                     base: base,
-                    fileExtension: fileExt
+                    fileExtension: fileExt,
+                    priorityHandle: priorityHandle
                 )
             }
             await asking(false)
@@ -136,9 +197,11 @@ package struct PrimerByteSource: NuxMachineByteSource {
 
     package func shaderBytes(for path: String, priority: NuxMachineAssetPriority) async throws -> Data {
         guard let asset = publication.assets.first(where: { $0.path == path }) else {
+            inFlightPromotions.discardPending(forPath: path)
             throw NuxMachineByteSourceFault.noFile(path)
         }
         guard asset.kind == "shader" else {
+            inFlightPromotions.discardPending(forPath: path)
             throw NuxMachineByteSourceFault.unexpectedAssetKind(
                 path: path,
                 expected: "shader",
@@ -146,22 +209,35 @@ package struct PrimerByteSource: NuxMachineByteSource {
             )
         }
         guard asset.contentType.lowercased() == Self.supportedShaderContentType else {
+            inFlightPromotions.discardPending(forPath: path)
             throw NuxMachineByteSourceFault.unsupportedMediaType(path: path, contentType: asset.contentType)
         }
+        let call = inFlightPromotions.beginCall(
+            path: path,
+            sha256: asset.sha256,
+            requestedPriority: Self.mediaPriority(for: priority),
+            scheduler: scheduler
+        )
+        defer {
+            inFlightPromotions.endCall(path: path, id: call.id, scheduler: scheduler)
+        }
+        try Task.checkCancellation()
         await asking(true)
         do {
-            let mediaPriority = Self.mediaPriority(for: priority)
+            let mediaPriority = call.jobHandle.priority
             let files = files
             let base = base
+            let priorityHandle = call.httpPriorityHandle
             let file: URL
             if let scheduler {
-                file = try await scheduler.run(key: asset.sha256, priority: mediaPriority) {
+                file = try await scheduler.run(key: asset.sha256, priority: mediaPriority, jobHandle: call.jobHandle) {
                     try await files.ensure(
                         key: asset.key,
                         sha256: asset.sha256,
                         sizeBytes: asset.sizeBytes,
                         base: base,
-                        repairIfCorrupt: false
+                        repairIfCorrupt: false,
+                        priorityHandle: priorityHandle
                     )
                 }
             } else {
@@ -170,7 +246,8 @@ package struct PrimerByteSource: NuxMachineByteSource {
                     sha256: asset.sha256,
                     sizeBytes: asset.sizeBytes,
                     base: base,
-                    repairIfCorrupt: false
+                    repairIfCorrupt: false,
+                    priorityHandle: priorityHandle
                 )
             }
             let (bytes, digest): (Data, BoundedFileDigest)
@@ -246,6 +323,132 @@ package struct PrimerByteSource: NuxMachineByteSource {
         case .critical: .critical
         case .visible: .visible
         case .prefetch: .prefetch
+        }
+    }
+
+    fileprivate static func taskPriority(for priority: PrimerMediaPriority) -> Float {
+        switch priority {
+        case .critical: URLSessionTask.highPriority
+        case .visible: URLSessionTask.defaultPriority
+        case .prefetch: URLSessionTask.lowPriority
+        }
+    }
+
+    private final class InFlightPromotions: @unchecked Sendable {
+        final class CallState: @unchecked Sendable {
+            let id: UUID
+            let sha256: String
+            let jobHandle: PrimerMediaJobHandle
+            let httpPriorityHandle: BoundedHTTPDownloadPriorityHandle
+            var syncDemandToken: UUID?
+
+            init(
+                id: UUID,
+                sha256: String,
+                jobHandle: PrimerMediaJobHandle,
+                httpPriorityHandle: BoundedHTTPDownloadPriorityHandle,
+                syncDemandToken: UUID?
+            ) {
+                self.id = id
+                self.sha256 = sha256
+                self.jobHandle = jobHandle
+                self.httpPriorityHandle = httpPriorityHandle
+                self.syncDemandToken = syncDemandToken
+            }
+        }
+
+        private let lock = NSLock()
+        private var activeCallsByPath: [String: [UUID: CallState]] = [:]
+        private var pendingPromotionsByPath: [String: PrimerMediaPriority] = [:]
+
+        func beginCall(
+            path: String,
+            sha256: String,
+            requestedPriority: PrimerMediaPriority,
+            scheduler: PrimerMediaScheduler?
+        ) -> CallState {
+            let callId = UUID()
+            return lock.withLock {
+                let pending = pendingPromotionsByPath.removeValue(forKey: path)
+                let effective = pending.map { min(requestedPriority, $0) } ?? requestedPriority
+                let jobHandle = PrimerMediaJobHandle(initialPriority: effective)
+                let httpPriorityHandle = BoundedHTTPDownloadPriorityHandle(
+                    initialPriority: PrimerByteSource.taskPriority(for: effective)
+                )
+                let token = (effective < .prefetch)
+                    ? scheduler?.registerForegroundDemandSync(key: sha256)
+                    : nil
+                let state = CallState(
+                    id: callId,
+                    sha256: sha256,
+                    jobHandle: jobHandle,
+                    httpPriorityHandle: httpPriorityHandle,
+                    syncDemandToken: token
+                )
+                activeCallsByPath[path, default: [:]][callId] = state
+                return state
+            }
+        }
+
+        func endCall(path: String, id: UUID, scheduler: PrimerMediaScheduler?) {
+            let removed: (state: CallState, token: UUID?)? = lock.withLock {
+                guard var bucket = activeCallsByPath[path],
+                      let state = bucket.removeValue(forKey: id) else {
+                    return nil
+                }
+                if bucket.isEmpty {
+                    activeCallsByPath.removeValue(forKey: path)
+                } else {
+                    activeCallsByPath[path] = bucket
+                }
+                let token = state.syncDemandToken
+                state.syncDemandToken = nil
+                return (state, token)
+            }
+            guard let removed else { return }
+            removed.state.jobHandle.markFinished()
+            if let token = removed.token {
+                scheduler?.releaseForegroundDemandSync(token: token)
+            }
+        }
+
+        func discardPending(forPath path: String) {
+            lock.withLock {
+                _ = pendingPromotionsByPath.removeValue(forKey: path)
+            }
+        }
+
+        func promote(
+            path: String,
+            sha256: String,
+            to priority: PrimerMediaPriority,
+            scheduler: PrimerMediaScheduler?
+        ) {
+            let taskPriority = PrimerByteSource.taskPriority(for: priority)
+            let matchingCalls: [CallState] = lock.withLock {
+                let hasActiveForPath = !(activeCallsByPath[path]?.isEmpty ?? true)
+                if !hasActiveForPath {
+                    if let existing = pendingPromotionsByPath[path] {
+                        pendingPromotionsByPath[path] = min(existing, priority)
+                    } else {
+                        pendingPromotionsByPath[path] = priority
+                    }
+                }
+                var calls: [CallState] = []
+                for (activePath, bucket) in activeCallsByPath {
+                    for call in bucket.values where activePath == path || call.sha256 == sha256 {
+                        if priority < .prefetch, call.syncDemandToken == nil, let scheduler {
+                            call.syncDemandToken = scheduler.registerForegroundDemandSync(key: sha256)
+                        }
+                        calls.append(call)
+                    }
+                }
+                return calls
+            }
+            for call in matchingCalls {
+                call.jobHandle.promote(to: priority)
+                call.httpPriorityHandle.promote(to: taskPriority)
+            }
         }
     }
 

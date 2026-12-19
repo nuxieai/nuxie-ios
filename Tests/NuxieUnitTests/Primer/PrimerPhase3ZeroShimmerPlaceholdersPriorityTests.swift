@@ -432,6 +432,147 @@ final class PrimerPhase3ZeroShimmerPlaceholdersPriorityTests: XCTestCase {
         _ = try? await holder.value
     }
 
+    func testMediaSchedulerPromotesActiveP2InPlacePreemptsUnrelatedP2AndBalancesStats() async throws {
+        let scheduler = PrimerMediaScheduler(maxCritical: 2, maxVisible: 2, maxPrefetch: 2)
+        let activeStarted = P33CounterGate(target: 2)
+        let promotedGate = P33Gate()
+        let promotedAttempts = P33LockedBox<Int>(0)
+        let unrelatedPreempted = P33Gate()
+        let unrelatedAttempts = P33LockedBox<Int>(0)
+        let dispatchOrder = P33LockedBox<[String]>([])
+        let queuedPromotedStarted = P33Gate()
+        let queuedPromotedGate = P33Gate()
+
+        let activePromoted = Task {
+            try await scheduler.run(key: "active_promoted", priority: .prefetch) {
+                promotedAttempts.mutate { $0 += 1 }
+                await activeStarted.increment()
+                await promotedGate.wait()
+                try Task.checkCancellation()
+                return "promoted_ok"
+            }
+        }
+        let activeUnrelated = Task {
+            try await scheduler.run(key: "active_unrelated", priority: .prefetch) {
+                let attempt = unrelatedAttempts.mutate { n -> Int in
+                    n += 1
+                    return n
+                }
+                if attempt == 1 {
+                    await activeStarted.increment()
+                    do {
+                        try await Task.sleep(nanoseconds: 10_000_000_000)
+                    } catch is CancellationError {
+                        await unrelatedPreempted.open()
+                        throw CancellationError()
+                    }
+                }
+                dispatchOrder.mutate { $0.append("active_unrelated") }
+                return "unrelated_ok"
+            }
+        }
+        await activeStarted.wait()
+
+        // Queue two more P2 jobs in FIFO order behind the 2 saturated P2 slots.
+        let queuedOther = Task {
+            try await scheduler.run(key: "queued_other", priority: .prefetch) {
+                dispatchOrder.mutate { $0.append("queued_other") }
+                return "queued_other_ok"
+            }
+        }
+        let queuedPromoted = Task {
+            try await scheduler.run(key: "queued_promoted", priority: .prefetch) {
+                dispatchOrder.mutate { $0.append("queued_promoted") }
+                await queuedPromotedStarted.open()
+                await queuedPromotedGate.wait()
+                return "queued_promoted_ok"
+            }
+        }
+        let queueDeadline = Date().addingTimeInterval(3)
+        while await scheduler.stats().pendingP2 < 2, Date() < queueDeadline {
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+
+        // Promote the active P2 transfer in place to P0: it MUST NOT be cancelled,
+        // its active tier MUST reclassify to P0, and the unrelated active P2 MUST
+        // be preempted immediately.
+        await scheduler.promote(key: "active_promoted", to: .critical)
+        await unrelatedPreempted.wait()
+
+        let preemptDeadline = Date().addingTimeInterval(3)
+        while await scheduler.stats().activeP2 > 0, Date() < preemptDeadline {
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+        let duringActivePromotion = await scheduler.stats()
+        XCTAssertEqual(duringActivePromotion.activeP0, 1, "Promoted active P2 job must reclassify into activeP0")
+        XCTAssertEqual(duringActivePromotion.activeP2, 0, "Unrelated active P2 must yield when sibling P2 promotes to P0")
+        XCTAssertEqual(promotedAttempts.get(), 1, "Active P2 promoted in place must never restart")
+
+        // Promote `queued_promoted` (which queued AFTER `queued_other`) to P1:
+        // it must dispatch immediately ahead of `queued_other` and `active_unrelated`.
+        await scheduler.promote(key: "queued_promoted", to: .visible)
+        await queuedPromotedStarted.wait()
+        XCTAssertEqual(
+            dispatchOrder.get(),
+            ["queued_promoted"],
+            "Promoted queued P2 item must jump ahead of remaining P2 items"
+        )
+        let duringBothForeground = await scheduler.stats()
+        XCTAssertEqual(duringBothForeground.activeP0, 1)
+        XCTAssertEqual(duringBothForeground.activeP1, 1)
+        XCTAssertEqual(duringBothForeground.activeP2, 0)
+
+        await promotedGate.open()
+        await queuedPromotedGate.open()
+        let activePromotedResult = try await activePromoted.value
+        let queuedPromotedResult = try await queuedPromoted.value
+        let queuedOtherResult = try await queuedOther.value
+        let unrelatedResult = try await activeUnrelated.value
+        XCTAssertEqual(activePromotedResult, "promoted_ok")
+        XCTAssertEqual(queuedPromotedResult, "queued_promoted_ok")
+        XCTAssertEqual(queuedOtherResult, "queued_other_ok")
+        XCTAssertEqual(unrelatedResult, "unrelated_ok")
+        XCTAssertEqual(promotedAttempts.get(), 1, "Promoted active job must complete in a single attempt")
+        XCTAssertEqual(dispatchOrder.get().first, "queued_promoted")
+
+        let finalStats = await scheduler.stats()
+        XCTAssertEqual(finalStats.activeP0, 0)
+        XCTAssertEqual(finalStats.activeP1, 0)
+        XCTAssertEqual(finalStats.activeP2, 0)
+        XCTAssertEqual(finalStats.pendingP0, 0)
+        XCTAssertEqual(finalStats.pendingP1, 0)
+        XCTAssertEqual(finalStats.pendingP2, 0)
+
+        // Verify cancelAll() on an in-place promoted P2->P0 job preserves exact tier
+        // accounting so activeP0 drains back to 0 cleanly.
+        let cancelScheduler = PrimerMediaScheduler(maxCritical: 1, maxVisible: 1, maxPrefetch: 1)
+        let startedForCancel = P33Gate()
+        let taskToCancel = Task {
+            try await cancelScheduler.run(key: "promoted_cancel", priority: .prefetch) {
+                await startedForCancel.open()
+                try await Task.sleep(nanoseconds: 10_000_000_000)
+                return "never"
+            }
+        }
+        await startedForCancel.wait()
+        await cancelScheduler.promote(key: "promoted_cancel", to: .critical)
+        let beforeCancel = await cancelScheduler.stats()
+        XCTAssertEqual(beforeCancel.activeP0, 1)
+        XCTAssertEqual(beforeCancel.activeP2, 0)
+
+        await cancelScheduler.cancelAll()
+        do {
+            _ = try await taskToCancel.value
+            XCTFail("Expected CancellationError after cancelAll() on promoted active job")
+        } catch is CancellationError {
+            // expected
+        }
+        let afterCancel = await cancelScheduler.stats()
+        XCTAssertEqual(afterCancel.activeP0, 0, "cancelAll() must release promoted activeP0 tier accurately")
+        XCTAssertEqual(afterCancel.activeP1, 0)
+        XCTAssertEqual(afterCancel.activeP2, 0)
+    }
+
     // MARK: - 2. PrimerProductDiskCache Complete Warm Ownership Check
 
     func testProductDiskCacheCompleteWarmSnapshotGatesOnClearEntitlements() {
