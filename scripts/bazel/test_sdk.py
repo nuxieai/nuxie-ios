@@ -715,7 +715,7 @@ class NativeCommandSelectionTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "cannot use a local NuxMachine stage"):
                     sdk.preparation_output(args)
 
-    def test_consumer_checker_supports_per_architecture_machine_dependencies(self):
+    def test_consumer_checker_supports_unified_runtime_machine_module(self):
         spec = importlib.util.spec_from_file_location("check_consumer", Path(__file__).resolve().parent / "check-consumer.py")
         check_consumer = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(check_consumer)
@@ -732,12 +732,11 @@ class NativeCommandSelectionTests(unittest.TestCase):
             engine_res.mkdir(parents=True)
             (engine_res / "PrivacyInfo.xcprivacy").write_text("ok")
             (root / "runtime/Nux.xcframework/sim/Headers").mkdir(parents=True)
-            (root / "runtime/NuxMachine.xcframework/sim/Headers").mkdir(parents=True)
-            for arch, mods in (("arm64", ("Nuxie", "Nux", "NuxEngine", "NuxMachine")), ("x86_64", ("Nuxie", "Nux", "NuxEngine"))):
+            for arch in ("arm64", "x86_64"):
                 static = root / f"ios-simulator/Release/static/{arch}"
                 static.mkdir(parents=True)
                 (static / "Nuxie.h").write_bytes(b"// header")
-                for mod in mods:
+                for mod in ("Nuxie", "Nux", "NuxEngine", "NuxMachine"):
                     (static / f"{mod}.swiftmodule").write_bytes(b"mod")
             manifest = {
                 "sourceDirty": False,
@@ -755,6 +754,7 @@ class NativeCommandSelectionTests(unittest.TestCase):
                         {"module": "Nuxie", "architecture": "x86_64", "path": "ios-simulator/Release/static/x86_64/Nuxie.swiftmodule"},
                         {"module": "Nux", "architecture": "x86_64", "path": "ios-simulator/Release/static/x86_64/Nux.swiftmodule"},
                         {"module": "NuxEngine", "architecture": "x86_64", "path": "ios-simulator/Release/static/x86_64/NuxEngine.swiftmodule"},
+                        {"module": "NuxMachine", "architecture": "x86_64", "path": "ios-simulator/Release/static/x86_64/NuxMachine.swiftmodule"},
                     ],
                     "swiftHeaders": [
                         {"module": "Nuxie", "architecture": "arm64", "path": "ios-simulator/Release/static/arm64/Nuxie.h"},
@@ -766,7 +766,6 @@ class NativeCommandSelectionTests(unittest.TestCase):
                     ],
                     "nativeDependencies": [
                         {"module": "NuxC", "headers": "runtime/Nux.xcframework/sim/Headers"},
-                        {"module": "NuxMachineC", "headers": "runtime/NuxMachine.xcframework/sim/Headers", "architectures": ["arm64"]},
                     ],
                 }],
             }
@@ -778,9 +777,8 @@ class NativeCommandSelectionTests(unittest.TestCase):
                 check_consumer.verify(manifest_path, "ios-simulator", "Release", "arm64")
                 check_consumer.verify(manifest_path, "ios-simulator", "Release", "x86_64")
             self.assertEqual(len(calls), 4)
-            # arm64 includes NuxMachineC headers; x86_64 does not
-            self.assertIn(str(root / "runtime/NuxMachine.xcframework/sim/Headers"), calls[0])
-            self.assertNotIn(str(root / "runtime/NuxMachine.xcframework/sim/Headers"), calls[2])
+            self.assertIn(str(root / "runtime/Nux.xcframework/sim/Headers"), calls[0])
+            self.assertIn(str(root / "runtime/Nux.xcframework/sim/Headers"), calls[2])
 
     def test_validate_machine_selection_rejects_missing_local_stage_before_pool(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -814,48 +812,18 @@ class NativeCommandSelectionTests(unittest.TestCase):
             (nested / "nux_machine_compile.h").write_text("")
             self.assertEqual(sdk.staged_machine_purpose(link), "tests-only")
 
-    def test_machine_dependencies_resolves_nested_nux_machine_c_modulemap(self):
+    def test_runtime_root_materializes_when_pruned_from_execroot(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            bundle = root / "runtime/NuxMachine.xcframework"
-            slice_dir = bundle / "ios-arm64-simulator"
-            nested = slice_dir / "Headers/NuxMachineC"
-            nested.mkdir(parents=True)
-            (slice_dir / "libnux_machine_capi.a").write_bytes(b"archive")
-            (nested / "module.modulemap").write_text('module NuxMachineC { header "nux_machine.h" }\n')
-            (bundle / "Info.plist").write_bytes(plistlib.dumps({"AvailableLibraries": [
-                {"LibraryIdentifier": "ios-arm64-simulator", "LibraryPath": "libnux_machine_capi.a",
-                 "HeadersPath": "Headers", "SupportedPlatform": "ios",
-                 "SupportedPlatformVariant": "simulator", "SupportedArchitectures": ["arm64"]},
-            ]}))
-            dep = sdk.machine_dependencies(root, "ios-simulator", ["arm64"])
-            self.assertEqual(dep["headers"], "runtime/NuxMachine.xcframework/ios-arm64-simulator/Headers")
-            self.assertEqual(dep["moduleMap"], "runtime/NuxMachine.xcframework/ios-arm64-simulator/Headers/NuxMachineC/module.modulemap")
-
-    def test_machine_and_runtime_root_materialize_when_pruned_from_execroot(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            machine_info = root / "execroot/external/+runtime+nux_machine/NuxMachine.xcframework/Info.plist"
             runtime_info = root / "execroot/external/+runtime+nux_runtime_release/Nux.xcframework/Info.plist"
             calls = []
 
             def fake_run(command, **kwargs):
                 calls.append(command)
-                if "@nux_machine//:xcframework" in command:
-                    machine_info.parent.mkdir(parents=True, exist_ok=True)
-                    machine_info.write_text("plist")
-                elif "@nux_runtime_release//:xcframework" in command:
+                if "@nux_runtime_release//:xcframework" in command:
                     runtime_info.parent.mkdir(parents=True, exist_ok=True)
                     runtime_info.write_text("plist")
 
-            with patch.object(sdk, "bazel_command", return_value=["bazel"]), \
-                    patch.object(sdk, "outputs", return_value=[machine_info]), \
-                    patch.object(sdk, "run", side_effect=fake_run):
-                resolved = sdk.machine_root(["--cpu=ios_sim_arm64"])
-            self.assertEqual(resolved, machine_info.parent)
-            self.assertEqual(calls, [["bazel", "build", "--cpu=ios_sim_arm64", "@nux_machine//:xcframework"]])
-
-            calls.clear()
             with patch.object(sdk, "bazel_command", return_value=["bazel"]), \
                     patch.object(sdk, "outputs", return_value=[runtime_info]), \
                     patch.object(sdk, "run", side_effect=fake_run):

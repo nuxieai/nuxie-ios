@@ -1,13 +1,6 @@
-# The Nux machine's SDK module in the Xcode project. `make generate` includes
-# this file whenever any NuxMachine.xcframework (product or tests-only) is
-# staged at .artifacts/NuxMachine.xcframework (unless NUX_MACHINE_USE_LOCAL=0).
-#
-# Each machine target finds the machine's C module (NuxMachineC) in the
-# staged library's slice for the SDK being built, and NuxieSDK links both
-# NuxMachine and that slice's static archive. The library is not given to
-# Xcode as an xcframework because Xcode copies static xcframework headers into
-# one include folder, where NuxMachineC's module map would collide with
-# NuxC's.
+# The Nux machine's SDK module in the Xcode project. The production NuxMachine
+# runtime C ABI (NuxMachineC) is unified inside .artifacts/Nux.xcframework
+# across all iOS device and simulator slices (arm64 and x86_64).
 
 targets:
   NuxMachine:
@@ -21,12 +14,12 @@ targets:
     dependencies:
       - target: NuxEngine
         link: false
+      - framework: .artifacts/Nux.xcframework
+        embed: false
+        link: false
     settings:
-      "SWIFT_INCLUDE_PATHS[sdk=iphonesimulator*]": $(inherited) $(SRCROOT)/${NUX_MACHINE_SIM_HEADERS}
-      "SWIFT_INCLUDE_PATHS[sdk=iphoneos*]": $(inherited) $(SRCROOT)/${NUX_MACHINE_DEV_HEADERS}
       "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphoneos*]": $(inherited) NUX_MACHINE_ENABLED
-      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*][arch=arm64]": $(inherited) NUX_MACHINE_ENABLED
-      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*][arch=x86_64]": $(inherited) ${NUX_MACHINE_SIM_X86_64_CONDITION}
+      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*]": $(inherited) NUX_MACHINE_ENABLED NUX_MACHINE_SIM_X86_64
       PRODUCT_NAME: NuxMachine
       PRODUCT_MODULE_NAME: NuxMachine
       SWIFT_PACKAGE_NAME: Nuxie
@@ -42,23 +35,17 @@ targets:
         link: false
     settings:
       "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphoneos*]": $(inherited) NUX_MACHINE_ENABLED
-      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*][arch=arm64]": $(inherited) NUX_MACHINE_ENABLED
-      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*][arch=x86_64]": $(inherited) ${NUX_MACHINE_SIM_X86_64_CONDITION}
+      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*]": $(inherited) NUX_MACHINE_ENABLED NUX_MACHINE_SIM_X86_64
 
-  # Added to NuxieSDK and NuxieSDKUnitTests in project.yml when any machine
-  # library (product or tests-only) is staged: NuxieSDK links NuxMachine and
-  # the machine archive on iOS architectures present in the staged artifact.
   NuxieSDK:
     dependencies:
       - target: NuxMachine
         link: true
     settings:
       "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphoneos*]": $(inherited) NUX_MACHINE_ENABLED
-      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*][arch=arm64]": $(inherited) NUX_MACHINE_ENABLED
-      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*][arch=x86_64]": $(inherited) ${NUX_MACHINE_SIM_X86_64_CONDITION}
-      "OTHER_LDFLAGS[sdk=iphonesimulator*][arch=arm64]": $(inherited) $(SRCROOT)/${NUX_MACHINE_SIM_LIB} $(NUX_MACHINE_FORCE_LOAD)
-      "OTHER_LDFLAGS[sdk=iphonesimulator*][arch=x86_64]": $(inherited) ${NUX_MACHINE_SIM_X86_64_LDFLAG}
-      "OTHER_LDFLAGS[sdk=iphoneos*]": $(inherited) $(SRCROOT)/${NUX_MACHINE_DEV_LIB} $(NUX_MACHINE_FORCE_LOAD)
+      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*]": $(inherited) NUX_MACHINE_ENABLED NUX_MACHINE_SIM_X86_64
+      "OTHER_LDFLAGS[sdk=iphonesimulator*]": $(inherited) $(NUX_MACHINE_FORCE_LOAD)
+      "OTHER_LDFLAGS[sdk=iphoneos*]": $(inherited) $(NUX_MACHINE_FORCE_LOAD)
 
   NuxieSDKUnitTests:
     dependencies:
@@ -66,8 +53,7 @@ targets:
         link: false
     settings:
       "NUX_MACHINE_CONDITIONS[sdk=iphoneos*]": NUX_MACHINE_ENABLED
-      "NUX_MACHINE_CONDITIONS[sdk=iphonesimulator*][arch=arm64]": NUX_MACHINE_ENABLED
-      "NUX_MACHINE_CONDITIONS[sdk=iphonesimulator*][arch=x86_64]": ${NUX_MACHINE_SIM_X86_64_CONDITION}
+      "NUX_MACHINE_CONDITIONS[sdk=iphonesimulator*]": NUX_MACHINE_ENABLED NUX_MACHINE_SIM_X86_64
 
   NuxTests:
     dependencies:
@@ -75,8 +61,6 @@ targets:
         link: true
     settings:
       "NUX_MACHINE_CONDITIONS[sdk=iphoneos*]": NUX_MACHINE_ENABLED
-      "NUX_MACHINE_CONDITIONS[sdk=iphonesimulator*][arch=arm64]": NUX_MACHINE_ENABLED
-      "NUX_MACHINE_CONDITIONS[sdk=iphonesimulator*][arch=x86_64]": ${NUX_MACHINE_SIM_X86_64_CONDITION}
-      "OTHER_LDFLAGS[sdk=iphonesimulator*][arch=arm64]": $(inherited) $(SRCROOT)/${NUX_MACHINE_SIM_LIB} $(NUX_MACHINE_FORCE_LOAD)
-      "OTHER_LDFLAGS[sdk=iphonesimulator*][arch=x86_64]": $(inherited) ${NUX_MACHINE_SIM_X86_64_LDFLAG}
-      "OTHER_LDFLAGS[sdk=iphoneos*]": $(inherited) $(SRCROOT)/${NUX_MACHINE_DEV_LIB} $(NUX_MACHINE_FORCE_LOAD)
+      "NUX_MACHINE_CONDITIONS[sdk=iphonesimulator*]": NUX_MACHINE_ENABLED NUX_MACHINE_SIM_X86_64
+      "OTHER_LDFLAGS[sdk=iphonesimulator*]": $(inherited) $(NUX_MACHINE_FORCE_LOAD)
+      "OTHER_LDFLAGS[sdk=iphoneos*]": $(inherited) $(NUX_MACHINE_FORCE_LOAD)

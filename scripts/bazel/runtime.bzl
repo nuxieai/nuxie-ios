@@ -107,11 +107,9 @@ def _detect_machine_simulator_archs(ctx, bundle):
     return archs
 
 def _machine_repository_impl(ctx):
-    metadata_path = ctx.path(ctx.attr.machine_metadata) if ctx.attr.machine_metadata else None
-    metadata = json.decode(ctx.read(metadata_path)) if metadata_path and metadata_path.exists else {}
     staged = ctx.path(ctx.attr.metadata).dirname.dirname.get_child(".artifacts/NuxMachine.xcframework")
-    # Watched whether or not it exists, so staging or removing the library
-    # changes the graph on the next command.
+    # Watched whether or not it exists, so staging or removing the local
+    # tests-only compiler library changes the graph on the next command.
     ctx.watch(staged)
     local = ctx.getenv("NUX_MACHINE_USE_LOCAL", "")
     if local not in ["", "0", "1"]:
@@ -131,55 +129,12 @@ def _machine_repository_impl(ctx):
     if use_local:
         ctx.watch_tree(staged)
         ctx.symlink(staged, "NuxMachine.xcframework")
-        # The library says what it is by its headers: only the tests-only
-        # library carries the compiler's header.
+        # Only the tests-only library carries the compiler's header; the
+        # production NuxMachine runtime ABI is unified inside Nux.xcframework.
         purpose = "tests-only" if _bundle_carries_compiler(ctx, staged) else "product"
         available = True
         simulator_archs = _detect_machine_simulator_archs(ctx, staged)
         ctx.file("BUILD.bazel", _MACHINE_BUILD.format(testonly = repr(purpose == "tests-only")))
-    elif metadata:
-        release = metadata.get("release", "")
-        url = metadata.get("url", "")
-        checksum = metadata.get("checksum", "")
-        declared_targets = metadata.get("targets", [])
-        if type(declared_targets) != "list" or any([type(item) != "string" for item in declared_targets]):
-            fail("Runtime/machine-artifact.json targets must be a list of strings")
-        any_populated = bool(release) or bool(url) or bool(checksum) or bool(declared_targets)
-        if any_populated:
-            if not (release and url and checksum and declared_targets):
-                fail("Runtime/machine-artifact.json must either leave release, url, checksum, and targets empty or populate all four")
-            ctx.download_and_extract(
-                url = url,
-                sha256 = checksum,
-                type = "zip",
-            )
-            extracted = ctx.path("NuxMachine.xcframework")
-            if not extracted.get_child("Info.plist").exists:
-                fail("The pinned machine archive did not contain NuxMachine.xcframework")
-            # Release pins must always be product archives, never tests-only compiler archives.
-            archive_meta = ctx.path("NuxMachine.metadata.json")
-            if archive_meta.exists:
-                archive_purpose = json.decode(ctx.read(archive_meta)).get("purpose")
-                if archive_purpose != "product":
-                    fail("The pinned NuxMachine release archive declares purpose " + repr(archive_purpose) + "; release pins require 'product'")
-            if _bundle_carries_compiler(ctx, extracted):
-                fail("The pinned NuxMachine release archive carries nux_machine_compile.h (tests-only); release pins require a product archive")
-            for slice_name in ["ios-arm64", "ios-arm64-simulator", "ios-arm64_x86_64-simulator", "ios-x86_64-simulator"]:
-                if extracted.get_child(slice_name + "/Headers/module.modulemap").exists:
-                    fail("The pinned NuxMachine release archive places module.modulemap directly under Headers/, which collides with Nux.xcframework in Xcode; nest headers under Headers/NuxMachineC/")
-            purpose = "product"
-            available = True
-            simulator_archs = _detect_machine_simulator_archs(ctx, extracted)
-            has_ios_arm64 = extracted.get_child("ios-arm64").exists
-            if ("aarch64-apple-ios" in declared_targets) != has_ios_arm64:
-                fail("The pinned NuxMachine release archive device slice disagrees with Runtime/machine-artifact.json targets")
-            if ("aarch64-apple-ios-sim" in declared_targets) != ("arm64" in simulator_archs):
-                fail("The pinned NuxMachine release archive arm64 simulator slice disagrees with Runtime/machine-artifact.json targets")
-            if ("x86_64-apple-ios" in declared_targets) != ("x86_64" in simulator_archs):
-                fail("The pinned NuxMachine release archive x86_64 simulator slice disagrees with Runtime/machine-artifact.json targets")
-            ctx.file("BUILD.bazel", _MACHINE_BUILD.format(testonly = "False"))
-        else:
-            ctx.file("BUILD.bazel", "")
     else:
         ctx.file("BUILD.bazel", "")
     ctx.file("staged.bzl", "MACHINE_STAGED = " + repr(available) + "\n" +
@@ -190,7 +145,6 @@ _machine_repository = repository_rule(
     implementation = _machine_repository_impl,
     attrs = {
         "metadata": attr.label(allow_single_file = True, mandatory = True),
-        "machine_metadata": attr.label(allow_single_file = True),
     },
 )
 
@@ -207,7 +161,6 @@ def _runtime_impl(ctx):
     _machine_repository(
         name = "nux_machine",
         metadata = artifacts[0].metadata,
-        machine_metadata = artifacts[0].machine_metadata,
     )
 
 runtime = module_extension(
@@ -215,7 +168,6 @@ runtime = module_extension(
     tag_classes = {
         "artifact": tag_class(attrs = {
             "metadata": attr.label(mandatory = True),
-            "machine_metadata": attr.label(),
         }),
     },
 )

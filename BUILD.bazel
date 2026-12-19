@@ -7,7 +7,7 @@ load("//scripts/bazel:sdk.bzl", "sdk_framework_module", "sdk_ios_test_runner", "
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["Package.swift", "Package.resolved", "Runtime/artifact.json", "Runtime/artifact-set.json", "Runtime/machine-artifact.json"])
+exports_files(["Package.swift", "Package.resolved", "Runtime/artifact.json", "Runtime/artifact-set.json"])
 
 _SWIFT = ["-swift-version", "5", "-strict-concurrency=complete"]
 _TEST_SWIFT = ["-swift-version", "5"]

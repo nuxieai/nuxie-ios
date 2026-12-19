@@ -62,6 +62,7 @@ for slice in "${slices[@]}"; do
         "${identifier}/Headers/nux_capi_apple.h"
         "${identifier}/Headers/nux_capi.generated.h"
         "${identifier}/Headers/nux_capi.h"
+        "${identifier}/Headers/nux_machine.h"
         "${identifier}/Headers/nux_product_extension.h"
         "${identifier}/Headers/module.modulemap"
     )
@@ -83,8 +84,12 @@ for slice in "${slices[@]}"; do
         echo "${module_map} does not expose the NuxC module" >&2
         exit 1
     fi
-    if [[ "$(grep -Ec '^[[:space:]]*module[[:space:]]+' "${module_map}")" -ne 1 ]]; then
-        echo "${module_map} must expose one C module" >&2
+    if ! grep -Fxq 'module NuxMachineC {' "${module_map}"; then
+        echo "${module_map} does not expose the NuxMachineC module" >&2
+        exit 1
+    fi
+    if [[ "$(grep -Ec '^[[:space:]]*module[[:space:]]+' "${module_map}")" -ne 2 ]]; then
+        echo "${module_map} must expose exactly NuxC and NuxMachineC modules" >&2
         exit 1
     fi
     if grep -Eq '^[[:space:]]*module[[:space:]]+Nuxie(RuntimeFFI|ProductFFI|RuntimeLegacy)[[:space:]]*\{' "${module_map}"; then
@@ -319,6 +324,7 @@ for archive in "${archives[@]}"; do
     require_symbol "${archive}" _nux_view_model_instance_snapshot
     require_symbol "${archive}" _nux_renderer_new_metal
     require_symbol "${archive}" _nux_product_file_import_configured
+    require_symbol "${archive}" _nux_machine_closed
 done
 
 if [[ "${simulator_only}" -eq 1 ]]; then
