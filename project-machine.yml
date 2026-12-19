@@ -8,12 +8,26 @@
 # without the debugger attached.
 
 targets:
-  # In tests-only probe builds, force-load NuxMachine into Nuxie.framework so
-  # NuxieExperienceRuntimeHostApp reuses the SDK's single copy of NuxMachine
-  # without duplicate Objective-C class registrations.
+  NuxMachine:
+    settings:
+      "SWIFT_INCLUDE_PATHS[sdk=iphonesimulator*]": $(inherited) $(SRCROOT)/${NUX_MACHINE_SIM_HEADERS}
+      "SWIFT_INCLUDE_PATHS[sdk=iphoneos*]": $(inherited) $(SRCROOT)/${NUX_MACHINE_DEV_HEADERS}
+
+  # In tests-only probe builds, force-load NuxMachine into Nuxie.framework and
+  # link the sole tests-only machine archive (Nux-tests-only-engine.xcframework
+  # has _nux_machine_* localized and NuxMachineC stripped).
   NuxieSDK:
     settings:
       NUX_MACHINE_FORCE_LOAD: -Wl,-force_load,$(BUILT_PRODUCTS_DIR)/libNuxMachine.a
+      "OTHER_LDFLAGS[sdk=iphonesimulator*][arch=arm64]": $(inherited) $(SRCROOT)/${NUX_MACHINE_SIM_LIB} $(NUX_MACHINE_FORCE_LOAD)
+      "OTHER_LDFLAGS[sdk=iphonesimulator*][arch=x86_64]": $(inherited) ${NUX_MACHINE_SIM_X86_64_LDFLAG}
+      "OTHER_LDFLAGS[sdk=iphoneos*]": $(inherited) $(SRCROOT)/${NUX_MACHINE_DEV_LIB} $(NUX_MACHINE_FORCE_LOAD)
+
+  NuxTests:
+    settings:
+      "OTHER_LDFLAGS[sdk=iphonesimulator*][arch=arm64]": $(inherited) $(SRCROOT)/${NUX_MACHINE_SIM_LIB} $(NUX_MACHINE_FORCE_LOAD)
+      "OTHER_LDFLAGS[sdk=iphonesimulator*][arch=x86_64]": $(inherited) ${NUX_MACHINE_SIM_X86_64_LDFLAG}
+      "OTHER_LDFLAGS[sdk=iphoneos*]": $(inherited) $(SRCROOT)/${NUX_MACHINE_DEV_LIB} $(NUX_MACHINE_FORCE_LOAD)
 
   NuxMachineTestSupport:
     type: library.static

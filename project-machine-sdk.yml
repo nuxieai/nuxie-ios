@@ -14,7 +14,7 @@ targets:
     dependencies:
       - target: NuxEngine
         link: false
-      - framework: .artifacts/Nux.xcframework
+      - framework: ${NUX_RUNTIME_XCFRAMEWORK_PATH}
         embed: false
         link: false
     settings:

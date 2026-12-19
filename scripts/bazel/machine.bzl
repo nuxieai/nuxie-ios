@@ -19,15 +19,16 @@ load("//scripts/bazel:sdk.bzl", "sdk_ios_test_runner", "sdk_nux_machine_copts", 
 _TESTS_ONLY = MACHINE_PURPOSE == "tests-only"
 
 def nux_machine_module(name):
-    """The Swift module over the unified NuxMachineC ABI in Nux.xcframework."""
+    """The Swift module over the unified NuxMachineC ABI (or tests-only compiler archive when staged)."""
     swift_library(
         name = name,
+        testonly = _TESTS_ONLY,
         module_name = "NuxMachine",
         package_name = "Nuxie",
         srcs = native.glob(["*.swift"]),
         copts = ["-swift-version", "5", "-strict-concurrency=complete"] + sdk_nux_machine_copts(),
         # NuxMachine is independent of Nuxie and Nux; standalone Nux and Nuxie depend on it on iOS.
-        deps = ["//:NuxEngine", "@nux_runtime_release//:runtime"],
+        deps = ["//:NuxEngine", "@nux_machine//:machine" if _TESTS_ONLY else "@nux_runtime_release//:runtime"],
         visibility = [
             "//:__pkg__",
             "//Sources/NuxMachineTestSupport:__pkg__",

@@ -3,48 +3,21 @@ import Foundation
 import PackageDescription
 
 let localRuntimePath = ".artifacts/Nux.xcframework"
+let localTestsOnlyRuntimePath = ".artifacts/Nux-tests-only-engine.xcframework"
 let packageRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
 let localRuntimeURL = packageRoot.appendingPathComponent(localRuntimePath)
+let localTestsOnlyRuntimeURL = packageRoot.appendingPathComponent(localTestsOnlyRuntimePath)
 let releasedRuntimeBaseURL = "https://github.com/nuxieai/nux/releases/download"
 let releasedRuntimeURL = releasedRuntimeBaseURL + "/nux-apple-v0.13.0/Nux.xcframework.zip"
 let releasedRuntimeChecksum = "cd6f4907d16c9b5248bab5dd5ef66587e7fe8b887e4e9f59cf694435de6c2f69"
 let unstagedRuntimeMessage = "No Nux xcframework is staged at .artifacts/Nux.xcframework. Stage one with `make stage-runtime-xcframework NUX_RUNTIME_XCFRAMEWORK=<path to a built Nux.xcframework>`. NUX_RUNTIME_USE_LOCAL=0 selects the pinned release runtime instead."
 
-func makeNuxBinaryTarget() -> Target {
-    // Unset: a staged runtime wins when one exists (development); otherwise the
-    // pinned release (SwiftPM customers never stage one). 1 requires the stage;
-    // 0 always selects the pinned release.
-    let localRuntimeSelection = ProcessInfo.processInfo.environment["NUX_RUNTIME_USE_LOCAL"]
-    let runtimeIsStaged = FileManager.default.fileExists(atPath: localRuntimeURL.path)
-    switch localRuntimeSelection {
-    case "1":
-        guard runtimeIsStaged else {
-            fatalError(unstagedRuntimeMessage)
-        }
-        return .binaryTarget(name: "NuxBinary", path: localRuntimePath)
-    case nil where runtimeIsStaged:
-        return .binaryTarget(name: "NuxBinary", path: localRuntimePath)
-    case nil, "0":
-        break
-    default:
-        fatalError("NUX_RUNTIME_USE_LOCAL must be unset, 1 or 0")
-    }
-
-    return .binaryTarget(
-        name: "NuxBinary",
-        url: releasedRuntimeURL,
-        checksum: releasedRuntimeChecksum
-    )
-}
-
-let nuxBinaryTarget = makeNuxBinaryTarget()
-
 // The Nux machine's runtime C ABI (NuxMachineC) is unified inside
 // Nux.xcframework across all iOS device and simulator slices (arm64 and
-// x86_64). NuxMachine depends on NuxEngine and NuxBinary on iOS.
-// Only local tests-only compiler support (NuxMachineTestSupport) uses an
-// optional staged .artifacts/NuxMachine.xcframework carrying
-// nux_machine_compile.h.
+// x86_64). Only local tests-only compiler support (NuxMachineTestSupport)
+// stages .artifacts/NuxMachine.xcframework alongside an engine-only
+// .artifacts/Nux-tests-only-engine.xcframework so exactly one NuxMachineC
+// implementation and session table is linked.
 let localMachinePath = ".artifacts/NuxMachine.xcframework"
 let localMachineURL = packageRoot.appendingPathComponent(localMachinePath)
 let unstagedMachineMessage = "No NuxMachine xcframework is staged at .artifacts/NuxMachine.xcframework. Stage one with `make stage-machine-xcframework NUX_MACHINE_XCFRAMEWORK=<path to a built NuxMachine.xcframework>`. NUX_MACHINE_USE_LOCAL=0 selects the pinned release machine instead."
@@ -73,10 +46,6 @@ let machineTestsOnly: Bool = {
         "ios-arm64_x86_64-simulator/Headers/NuxMachineC/nux_machine_compile.h",
         "ios-x86_64-simulator/Headers/NuxMachineC/nux_machine_compile.h",
         "ios-arm64/Headers/NuxMachineC/nux_machine_compile.h",
-        "ios-arm64-simulator/Headers/NuxMachineCompileC/nux_machine_compile.h",
-        "ios-arm64_x86_64-simulator/Headers/NuxMachineCompileC/nux_machine_compile.h",
-        "ios-x86_64-simulator/Headers/NuxMachineCompileC/nux_machine_compile.h",
-        "ios-arm64/Headers/NuxMachineCompileC/nux_machine_compile.h",
         "ios-arm64-simulator/Headers/nux_machine_compile.h",
         "ios-arm64_x86_64-simulator/Headers/nux_machine_compile.h",
         "ios-x86_64-simulator/Headers/nux_machine_compile.h",
@@ -85,12 +54,59 @@ let machineTestsOnly: Bool = {
         FileManager.default.fileExists(atPath: localMachineURL.appendingPathComponent(relative).path)
     }
 }()
+
+func makeNuxBinaryTarget() -> Target {
+    // Unset: a staged runtime wins when one exists (development); otherwise the
+    // pinned release (SwiftPM customers never stage one). 1 requires the stage;
+    // 0 always selects the pinned release.
+    let localRuntimeSelection = ProcessInfo.processInfo.environment["NUX_RUNTIME_USE_LOCAL"]
+    let runtimeIsStaged = FileManager.default.fileExists(atPath: localRuntimeURL.path)
+    switch localRuntimeSelection {
+    case "1":
+        guard runtimeIsStaged else {
+            fatalError(unstagedRuntimeMessage)
+        }
+        if machineTestsOnly {
+            guard FileManager.default.fileExists(atPath: localTestsOnlyRuntimeURL.path) else {
+                fatalError("Tests-only NuxMachine.xcframework requires .artifacts/Nux-tests-only-engine.xcframework; run `make stage-machine-xcframework NUX_MACHINE_XCFRAMEWORK=<path>` after staging Nux.xcframework.")
+            }
+            return .binaryTarget(name: "NuxBinary", path: localTestsOnlyRuntimePath)
+        }
+        return .binaryTarget(name: "NuxBinary", path: localRuntimePath)
+    case nil where runtimeIsStaged:
+        if machineTestsOnly {
+            guard FileManager.default.fileExists(atPath: localTestsOnlyRuntimeURL.path) else {
+                fatalError("Tests-only NuxMachine.xcframework requires .artifacts/Nux-tests-only-engine.xcframework; run `make stage-machine-xcframework NUX_MACHINE_XCFRAMEWORK=<path>` after staging Nux.xcframework.")
+            }
+            return .binaryTarget(name: "NuxBinary", path: localTestsOnlyRuntimePath)
+        }
+        return .binaryTarget(name: "NuxBinary", path: localRuntimePath)
+    case nil, "0":
+        if machineTestsOnly {
+            guard FileManager.default.fileExists(atPath: localTestsOnlyRuntimeURL.path) else {
+                fatalError("Tests-only NuxMachine.xcframework requires .artifacts/Nux-tests-only-engine.xcframework; run `make fetch-runtime-xcframework` and `make stage-machine-xcframework NUX_MACHINE_XCFRAMEWORK=<path>`.")
+            }
+            return .binaryTarget(name: "NuxBinary", path: localTestsOnlyRuntimePath)
+        }
+    default:
+        fatalError("NUX_RUNTIME_USE_LOCAL must be unset, 1 or 0")
+    }
+
+    return .binaryTarget(
+        name: "NuxBinary",
+        url: releasedRuntimeURL,
+        checksum: releasedRuntimeChecksum
+    )
+}
+
+let nuxBinaryTarget = makeNuxBinaryTarget()
+
 let machineTargets: [Target] = [
     .target(
         name: "NuxMachine",
         dependencies: [
             "NuxEngine",
-            .target(name: "NuxBinary", condition: .when(platforms: [.iOS])),
+            .target(name: machineTestsOnly ? "NuxMachineBinary" : "NuxBinary", condition: .when(platforms: [.iOS])),
         ],
         path: "Sources/NuxMachine",
         exclude: ["BUILD.bazel"],
