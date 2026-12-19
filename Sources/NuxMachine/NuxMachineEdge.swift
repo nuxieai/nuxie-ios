@@ -977,6 +977,11 @@ package actor NuxMachineEdge {
             screen.assetScope.deferredPictureRequests.contains { blockingAfterFailure.contains($0) }
         }
     }
+    /// Asset scopes of arriving screens currently inside `sync()` (between
+    /// `promoteInFlightAssets` and `screens.append`) so an actor-reentrant
+    /// `assetArrived` completing or failing mid-`openPlayer(...)` is never
+    /// dropped as an off-screen asset.
+    private var openingScopes: [ScreenAssetScope] = []
     /// Cached flag tracking whether any non-video asset belonging to an active
     /// screen has a recorded failure, keeping steady-state `assetsNow()` O(1)
     /// even when a non-blocking video failure remains in `failed` while
@@ -3019,6 +3024,8 @@ package actor NuxMachineEdge {
             let arrivingWithScopes = arriving.map { presented in
                 (presented: presented, scope: screenAssetScope(for: presented.route, catalog: catalog))
             }
+            openingScopes = arrivingWithScopes.map(\.scope)
+            defer { openingScopes = [] }
             var remainingSyncBytes = Self.maxSyncTurnBytes
             for entry in arrivingWithScopes {
                 populateCachedAssetsSync(for: entry.scope, remainingSyncBytes: &remainingSyncBytes)
@@ -3034,6 +3041,7 @@ package actor NuxMachineEdge {
                     return
                 }
             }
+            openingScopes = []
             prefetchOffscreenAssets(catalog: catalog)
         }
         recomputeBlockingAssetFailures()
@@ -3080,10 +3088,12 @@ package actor NuxMachineEdge {
 
     private func isActiveDeferredPicture(_ request: AssetRequest) -> Bool {
         screens.contains { $0.assetScope.deferredPictureRequests.contains(request) }
+            || openingScopes.contains { $0.deferredPictureRequests.contains(request) }
     }
 
     private func isActiveScreenAsset(_ request: AssetRequest) -> Bool {
         screens.contains { $0.assetScope.allRequests.contains(request) }
+            || openingScopes.contains { $0.allRequests.contains(request) }
     }
 
     /// Tell the owner where the files stand, when that changed since it was
@@ -4855,6 +4865,7 @@ package actor NuxMachineEdge {
         fetchingPriority = [:]
         fetchingPriorityBox = [:]
         fetchingToken = [:]
+        openingScopes = []
         assetNews = false
     }
 

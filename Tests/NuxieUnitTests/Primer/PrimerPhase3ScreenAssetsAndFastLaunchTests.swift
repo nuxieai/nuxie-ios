@@ -1758,8 +1758,162 @@ final class PrimerPhase3ScreenAssetsAndFastLaunchTests: XCTestCase {
         } else {
             XCTFail("Failing a promoted P2->P0 transfer must surface .failed recovery on Screen 2; got \(reportedAssets.get())")
         }
+        let askDrainDeadline = Date().addingTimeInterval(3.0)
+        while activeAskDelta.get() != 0, Date() < askDrainDeadline {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
         XCTAssertEqual(activeAskDelta.get(), 0)
 
+        try await edge.close()
+        await files.close()
+    }
+
+    func testSimultaneousPromotedP2AndSiblingNewP0ProtectsPromotedAssetWhilePreemptingUnrelatedP2() async throws {
+        let root = try Self.loadVectorsRoot()
+        let (planBytes, _) = try Self.loadPlanData(named: "perScreenAssets", from: root)
+        let assetsBase = Self.fixturesRoot().appendingPathComponent("sdk/fast-launch/per-screen-assets")
+        let sheetGlb = try Data(contentsOf: assetsBase.appendingPathComponent("assets/a_sheet_model.glb"))
+        let sheetFont = try Data(contentsOf: assetsBase.appendingPathComponent("assets/b_sheet_font.ttf"))
+        let sheetPhoto = try Data(contentsOf: assetsBase.appendingPathComponent("assets/c_sheet_photo.png"))
+        let screen1Hero = try Data(contentsOf: assetsBase.appendingPathComponent("assets/d_screen1_hero.png"))
+        let customOverlay = try Data(contentsOf: assetsBase.appendingPathComponent("assets/e_custom_overlay.png"))
+        let screen1Font = try Data(contentsOf: assetsBase.appendingPathComponent("assets/f_screen1_font.ttf"))
+
+        let entry = try Self.signedExperience(
+            experienceId: "exp_univ_8814_sibling_preempt",
+            planBytes: planBytes,
+            assets: [
+                ("assets/a_sheet_model.glb", "model3d", "assets/a_sheet_model.glb", "model/gltf-binary", sheetGlb),
+                ("assets/b_sheet_font.ttf", "font", "assets/b_sheet_font.ttf", "font/ttf", sheetFont),
+                ("assets/c_sheet_photo.png", "image", "assets/c_sheet_photo.png", "image/png", sheetPhoto),
+                ("assets/d_screen1_hero.png", "image", "assets/d_screen1_hero.png", "image/png", screen1Hero),
+                ("assets/e_custom_overlay.png", "image", "assets/e_custom_overlay.png", "image/png", customOverlay),
+                ("assets/f_screen1_font.ttf", "font", "assets/f_screen1_font.ttf", "font/ttf", screen1Font),
+            ]
+        )
+        let publication = try XCTUnwrap(
+            PrimerPublication(syncEntry: entry, defaultEnvironment: "test", trustedKeys: Self.testDevTrustRoots)
+        )
+
+        let hostName = "univ8814-sibling-\(UUID().uuidString.lowercased()).test"
+        let controller = P34ChunkedAssetController(
+            payloads: [
+                "assets/a_sheet_model.glb": sheetGlb,
+                "assets/b_sheet_font.ttf": sheetFont,
+                "assets/c_sheet_photo.png": sheetPhoto,
+            ],
+            pausedPaths: ["assets/a_sheet_model.glb", "assets/b_sheet_font.ttf"]
+        )
+        P34ChunkedAssetURLProtocol.register(controller, forHost: hostName)
+        defer { P34ChunkedAssetURLProtocol.unregister(host: hostName) }
+
+        let sessionConfig = URLSessionConfiguration.ephemeral
+        sessionConfig.protocolClasses = [P34ChunkedAssetURLProtocol.self]
+        let urlSession = URLSession(configuration: sessionConfig)
+        defer { urlSession.invalidateAndCancel() }
+
+        let filesDir = tempDir.appendingPathComponent("univ8814-sibling-files", isDirectory: true)
+        let files = PrimerFiles(directory: filesDir, session: urlSession)
+        for screen1Bytes in [screen1Font, screen1Hero, customOverlay] {
+            _ = try await files.ingestVerifiedBlob(
+                sha256: Self.sha256Hex(screen1Bytes),
+                bytes: screen1Bytes,
+                expectedSize: screen1Bytes.count
+            )
+        }
+
+        let scheduler = PrimerMediaScheduler(maxCritical: 4, maxVisible: 4, maxPrefetch: 4)
+        let unrelatedStarted = P34Gate()
+        let unrelatedPreempted = P34Gate()
+        let unrelatedP2Task = Task {
+            try await scheduler.run(key: "unrelated_bg_sha", priority: .prefetch) {
+                await unrelatedStarted.open()
+                do {
+                    try await Task.sleep(nanoseconds: 10_000_000_000)
+                } catch is CancellationError {
+                    await unrelatedPreempted.open()
+                    throw CancellationError()
+                }
+                return "unrelated_done"
+            }
+        }
+        await unrelatedStarted.wait()
+
+        let byteSource = PrimerByteSource(
+            publication: publication,
+            base: try XCTUnwrap(URL(string: "https://\(hostName)/")),
+            files: files,
+            scheduler: scheduler,
+            asking: { _ in }
+        )
+
+        let planHandle = try NuxMachinePlanHandle(plan: planBytes)
+        let machineSession = try planHandle.openSession()
+        let edge = NuxMachineEdge(
+            session: machineSession,
+            store: P34NoopStore(),
+            bytes: byteSource,
+            allowPlaceholderImages: true,
+            onReport: { _ in }
+        )
+
+        await edge.start(event: "opened", now: 1_000)
+        let stack1 = await edge.stack
+        let screen1Shown = try XCTUnwrap(stack1.first?.shown)
+
+        // Wait until both `.glb` and `.ttf` are mid-transfer at P2, then fail `.glb`
+        // while at P2 (so on Screen 2 arrival, `.glb` starts a brand-new P0 task in the
+        // SAME `sync()` that promotes in-flight `.ttf` from P2 -> P0!).
+        await controller.waitForFirstChunk("assets/a_sheet_model.glb")
+        await controller.waitForFirstChunk("assets/b_sheet_font.ttf")
+        controller.fail("assets/a_sheet_model.glb", error: URLError(.notConnectedToInternet))
+        await edge.assetAnswered(path: "assets/a_sheet_model.glb")
+
+        // Navigate to Screen 2: `.ttf` promotes P2 -> P0 while sibling `.glb` starts a new P0.
+        let tap = try await captureSemanticTap(
+            edge: edge,
+            shown: screen1Shown,
+            label: "Open 3D Sheet",
+            now: 1_016
+        )
+        _ = await edge.frame(
+            semanticTaps: [tap],
+            on: screen1Shown,
+            elapsedSeconds: 1.0 / 60.0,
+            now: 1_032
+        )
+
+        // Unrelated P2 must be preempted immediately, while promoted `.ttf` MUST stay alive
+        // with requestCount == 1 and cancelCount == 0 despite sibling `.glb` starting at P0!
+        await unrelatedPreempted.wait()
+        let fontBoosted = await controller.waitForPriority(
+            "assets/b_sheet_font.ttf",
+            atLeast: URLSessionTask.highPriority
+        )
+        XCTAssertTrue(fontBoosted, "Promoted .ttf must boost to highPriority")
+        XCTAssertEqual(controller.requestCount(for: "assets/b_sheet_font.ttf"), 1, "Sibling new P0 must not preempt promoted .ttf")
+        XCTAssertEqual(controller.cancelCount(for: "assets/b_sheet_font.ttf"), 0, "Promoted .ttf must never be cancelled")
+
+        // Wait for the retried P0 `.glb` to deliver its first chunk, then release both!
+        let glbRetryDeadline = Date().addingTimeInterval(3.0)
+        while controller.firstChunkCount(for: "assets/a_sheet_model.glb") < 2, Date() < glbRetryDeadline {
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+        XCTAssertEqual(controller.requestCount(for: "assets/a_sheet_model.glb"), 2)
+        controller.release("assets/a_sheet_model.glb")
+        controller.release("assets/b_sheet_font.ttf")
+        await edge.assetsAnswered()
+        _ = await edge.frame(elapsedSeconds: 1.0 / 60.0, now: 1_048)
+
+        let stack2 = await edge.stack
+        let screen2Shown = try XCTUnwrap(stack2.last?.shown)
+        let screen2Drawing = await edge.drawing(for: screen2Shown)
+        XCTAssertNotNil(screen2Drawing, "Screen 2 must mount cleanly after sibling P0 + promoted P2 complete")
+        XCTAssertEqual(controller.requestCount(for: "assets/b_sheet_font.ttf"), 1)
+        XCTAssertEqual(controller.cancelCount(for: "assets/b_sheet_font.ttf"), 0)
+
+        await scheduler.cancelAll()
+        _ = try? await unrelatedP2Task.value
         try await edge.close()
         await files.close()
     }
@@ -2197,14 +2351,15 @@ private final class P34ChunkedAssetController: @unchecked Sendable {
     private var requestOrder: [String] = []
     private var initialPriorities: [String: Float] = [:]
     private var activeStreams: [String: [StreamState]] = [:]
-    private var firstChunkDeliveredPaths: Set<String> = []
-    private var firstChunkPathWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
-    private var firstChunkCountWaiters: [(target: Int, continuation: CheckedContinuation<Void, Never>)] = []
-    private var cancelWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
+    private var firstChunkCounts: [String: Int] = [:]
 
     init(payloads: [String: Data], pausedPaths: Set<String>) {
         self.payloads = payloads
         self.pausedPaths = pausedPaths
+    }
+
+    func firstChunkCount(for path: String) -> Int {
+        lock.withLock { firstChunkCounts[path] ?? 0 }
     }
 
     func requestCount(for path: String) -> Int {
@@ -2224,7 +2379,7 @@ private final class P34ChunkedAssetController: @unchecked Sendable {
     }
 
     func pathsWithFirstChunk() -> Set<String> {
-        lock.withLock { firstChunkDeliveredPaths }
+        lock.withLock { Set(firstChunkCounts.keys) }
     }
 
     func currentTaskPriority(for path: String) -> Float? {
@@ -2242,43 +2397,37 @@ private final class P34ChunkedAssetController: @unchecked Sendable {
         return (currentTaskPriority(for: path) ?? -1) >= expected - 0.001
     }
 
-    func waitForFirstChunk(_ path: String) async {
-        let already: Bool = lock.withLock { firstChunkDeliveredPaths.contains(path) }
-        guard !already else { return }
-        await withCheckedContinuation { continuation in
-            let resumeNow: Bool = lock.withLock {
-                if firstChunkDeliveredPaths.contains(path) { return true }
-                firstChunkPathWaiters[path, default: []].append(continuation)
-                return false
+    func waitForFirstChunk(_ path: String, timeout: TimeInterval = 5.0) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if lock.withLock({ (firstChunkCounts[path] ?? 0) > 0 }) {
+                return
             }
-            if resumeNow { continuation.resume() }
+            try? await Task.sleep(nanoseconds: 2_000_000)
         }
+        XCTFail("Timed out waiting for first HTTP chunk of \(path)")
     }
 
-    func waitForFirstChunkCount(_ target: Int) async {
-        let already: Bool = lock.withLock { firstChunkDeliveredPaths.count >= target }
-        guard !already else { return }
-        await withCheckedContinuation { continuation in
-            let resumeNow: Bool = lock.withLock {
-                if firstChunkDeliveredPaths.count >= target { return true }
-                firstChunkCountWaiters.append((target: target, continuation: continuation))
-                return false
+    func waitForFirstChunkCount(_ target: Int, timeout: TimeInterval = 5.0) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if lock.withLock({ firstChunkCounts.count >= target }) {
+                return
             }
-            if resumeNow { continuation.resume() }
+            try? await Task.sleep(nanoseconds: 2_000_000)
         }
+        XCTFail("Timed out waiting for \(target) first HTTP chunks; got \(pathsWithFirstChunk())")
     }
 
-    func waitForCancellation(_ path: String) async {
-        let already: Bool = lock.withLock { (cancelCounts[path] ?? 0) > 0 }
-        guard !already else { return }
-        await withCheckedContinuation { continuation in
-            let resumeNow: Bool = lock.withLock {
-                if (cancelCounts[path] ?? 0) > 0 { return true }
-                cancelWaiters[path, default: []].append(continuation)
-                return false
+    func waitForCancellation(_ path: String, timeout: TimeInterval = 5.0) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if lock.withLock({ (cancelCounts[path] ?? 0) > 0 }) {
+                return
             }
-            if resumeNow { continuation.resume() }
+            try? await Task.sleep(nanoseconds: 2_000_000)
         }
+        XCTFail("Timed out waiting for HTTP cancellation of \(path)")
     }
 
     func release(_ path: String) {
@@ -2293,8 +2442,12 @@ private final class P34ChunkedAssetController: @unchecked Sendable {
                 guard shouldSend, let proto = stream.urlProtocol else { return }
                 let remainder = stream.payload.dropFirst(stream.splitIndex)
                 if !remainder.isEmpty {
+                    let stillActive = lock.withLock { !stream.stopped }
+                    guard stillActive else { return }
                     proto.client?.urlProtocol(proto, didLoad: Data(remainder))
                 }
+                let stillActive = lock.withLock { !stream.stopped }
+                guard stillActive else { return }
                 proto.client?.urlProtocolDidFinishLoading(proto)
             }
         }
@@ -2315,7 +2468,7 @@ private final class P34ChunkedAssetController: @unchecked Sendable {
         }
     }
 
-    fileprivate func start(_ proto: URLProtocol) -> StreamState? {
+    fileprivate func prepare(_ proto: URLProtocol) -> (stream: StreamState, url: URL, shouldPause: Bool)? {
         guard let url = proto.request.url else {
             proto.client?.urlProtocol(proto, didFailWithError: URLError(.badURL))
             return nil
@@ -2337,6 +2490,10 @@ private final class P34ChunkedAssetController: @unchecked Sendable {
             }
             activeStreams[path, default: []].append(stream)
         }
+        return (stream, url, shouldPause)
+    }
+
+    fileprivate func beginStreaming(_ stream: StreamState, url: URL, shouldPause: Bool) {
         queue.async { [self] in
             let shouldSend: Bool = lock.withLock { !stream.stopped }
             guard shouldSend, let activeProto = stream.urlProtocol else { return }
@@ -2344,29 +2501,17 @@ private final class P34ChunkedAssetController: @unchecked Sendable {
                 url: url,
                 statusCode: 200,
                 httpVersion: "HTTP/1.1",
-                headerFields: ["Content-Length": "\(payload.count)"]
+                headerFields: ["Content-Length": "\(stream.payload.count)"]
             )!
             activeProto.client?.urlProtocol(activeProto, didReceive: response, cacheStoragePolicy: .notAllowed)
             if shouldPause {
-                let firstHalf = Data(payload.prefix(stream.splitIndex))
+                let stillActive = lock.withLock { !stream.stopped }
+                guard stillActive else { return }
+                let firstHalf = Data(stream.payload.prefix(stream.splitIndex))
                 activeProto.client?.urlProtocol(activeProto, didLoad: firstHalf)
-                let (pathWaiters, countWaiters): ([CheckedContinuation<Void, Never>], [CheckedContinuation<Void, Never>]) = lock.withLock {
-                    firstChunkDeliveredPaths.insert(path)
-                    let pw = firstChunkPathWaiters.removeValue(forKey: path) ?? []
-                    var cw: [CheckedContinuation<Void, Never>] = []
-                    var remaining: [(target: Int, continuation: CheckedContinuation<Void, Never>)] = []
-                    for waiter in firstChunkCountWaiters {
-                        if firstChunkDeliveredPaths.count >= waiter.target {
-                            cw.append(waiter.continuation)
-                        } else {
-                            remaining.append(waiter)
-                        }
-                    }
-                    firstChunkCountWaiters = remaining
-                    return (pw, cw)
+                lock.withLock {
+                    firstChunkCounts[stream.path, default: 0] += 1
                 }
-                for waiter in pathWaiters { waiter.resume() }
-                for waiter in countWaiters { waiter.resume() }
             } else {
                 let shouldFinish: Bool = lock.withLock {
                     guard !stream.stopped else { return false }
@@ -2374,32 +2519,26 @@ private final class P34ChunkedAssetController: @unchecked Sendable {
                     return true
                 }
                 guard shouldFinish else { return }
-                activeProto.client?.urlProtocol(activeProto, didLoad: payload)
+                activeProto.client?.urlProtocol(activeProto, didLoad: stream.payload)
+                let stillActive = lock.withLock { !stream.stopped }
+                guard stillActive else { return }
                 activeProto.client?.urlProtocolDidFinishLoading(activeProto)
             }
         }
-        return stream
     }
 
     fileprivate func stop(_ stream: StreamState) {
-        let wasAlreadyStopped: Bool = lock.withLock {
-            if stream.stopped { return true }
+        lock.withLock {
+            guard !stream.stopped else { return }
             stream.stopped = true
-            return false
-        }
-        guard !wasAlreadyStopped else { return }
-        // Drain any in-flight client callback on `queue` before returning from `stopLoading()`.
-        queue.sync {}
-        let waiters: [CheckedContinuation<Void, Never>] = lock.withLock {
             if var list = activeStreams[stream.path] {
                 list.removeAll { $0 === stream }
                 activeStreams[stream.path] = list
             }
-            guard !stream.completedNormally else { return [] }
-            cancelCounts[stream.path, default: 0] += 1
-            return cancelWaiters.removeValue(forKey: stream.path) ?? []
+            if !stream.completedNormally {
+                cancelCounts[stream.path, default: 0] += 1
+            }
         }
-        for waiter in waiters { waiter.resume() }
     }
 }
 
@@ -2441,11 +2580,12 @@ private final class P34ChunkedAssetURLProtocol: URLProtocol, @unchecked Sendable
             client?.urlProtocol(self, didFailWithError: URLError(.cannotFindHost))
             return
         }
-        let started = controller.start(self)
+        guard let prepared = controller.prepare(self) else { return }
         stateLock.withLock {
             self.controller = controller
-            self.stream = started
+            self.stream = prepared.stream
         }
+        controller.beginStreaming(prepared.stream, url: prepared.url, shouldPause: prepared.shouldPause)
     }
 
     override func stopLoading() {
