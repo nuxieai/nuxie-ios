@@ -8,8 +8,8 @@ let packageRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
 let localRuntimeURL = packageRoot.appendingPathComponent(localRuntimePath)
 let localTestsOnlyRuntimeURL = packageRoot.appendingPathComponent(localTestsOnlyRuntimePath)
 let releasedRuntimeBaseURL = "https://github.com/nuxieai/nux/releases/download"
-let releasedRuntimeURL = releasedRuntimeBaseURL + "/nux-apple-v0.13.0/Nux.xcframework.zip"
-let releasedRuntimeChecksum = "cd6f4907d16c9b5248bab5dd5ef66587e7fe8b887e4e9f59cf694435de6c2f69"
+let releasedRuntimeURL = releasedRuntimeBaseURL + "/nux-apple-v0.14.0/Nux.xcframework.zip"
+let releasedRuntimeChecksum = "47f1441c01659e71f7c80aca0305b68b7bf049b5445712dd9853dc091ef2ef3e"
 let unstagedRuntimeMessage = "No Nux xcframework is staged at .artifacts/Nux.xcframework. Stage one with `make stage-runtime-xcframework NUX_RUNTIME_XCFRAMEWORK=<path to a built Nux.xcframework>`. NUX_RUNTIME_USE_LOCAL=0 selects the pinned release runtime instead."
 
 // The Nux machine's runtime C ABI (NuxMachineC) is unified inside

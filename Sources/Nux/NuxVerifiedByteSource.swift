@@ -265,7 +265,7 @@ public struct NuxLoadedBundle: Sendable {
     public let manifest: NuxBundleManifest
     /// Verbatim `manifest.json` SHA-256 hex digest.
     public let manifestSha256: String
-    /// Verified `plan.bin` binary payload (`PLAN_FORMAT_VERSION = 30`).
+    /// Verified `plan.bin` binary payload (`PLAN_FORMAT_VERSION = 33`).
     public let planBytes: Data
     /// Verified Ed25519 signature metadata when loaded under `.signed(...)`.
     public let verifiedSignature: NuxVerifiedSignature?

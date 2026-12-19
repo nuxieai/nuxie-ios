@@ -224,11 +224,11 @@ final class NuxSigningAndManifestTests: XCTestCase {
     func testManifestPlanFormatShaderMetadataAndHeaderChecks() throws {
         let planBytes = NuxTestFixtures.makePlanBytes()
 
-        // Non-30 planFormat fails policy.
-        let badFormat = try NuxTestFixtures.makeManifestBytes(planFormat: 29, planBytes: planBytes)
+        // Non-33 planFormat fails policy.
+        let badFormat = try NuxTestFixtures.makeManifestBytes(planFormat: 32, planBytes: planBytes)
         let badFormatManifest = try NuxBundleManifest.parse(from: badFormat)
         XCTAssertThrowsError(try badFormatManifest.validatePolicy()) { error in
-            XCTAssertEqual(error as? NuxError, .unsupportedPlanFormat(required: 29, supported: 30))
+            XCTAssertEqual(error as? NuxError, .unsupportedPlanFormat(required: 32, supported: 33))
         }
 
         // Shader missing shaderSpec or wrong contentType fails manifest parse.
@@ -251,10 +251,10 @@ final class NuxSigningAndManifestTests: XCTestCase {
         )
         XCTAssertThrowsError(try NuxBundleManifest.parse(from: wrongMime))
 
-        // Plan binary header validation checks PRMP magic and format 30.
+        // Plan binary header validation checks PRMP magic and format 33.
         try NuxBundleManifest.validatePlanBinaryHeader(planBytes)
-        XCTAssertThrowsError(try NuxBundleManifest.validatePlanBinaryHeader(NuxTestFixtures.makePlanBytes(formatVersion: 29)))
-        XCTAssertThrowsError(try NuxBundleManifest.validatePlanBinaryHeader(Data("NOPE\u{1e}\u{00}".utf8)))
+        XCTAssertThrowsError(try NuxBundleManifest.validatePlanBinaryHeader(NuxTestFixtures.makePlanBytes(formatVersion: 32)))
+        XCTAssertThrowsError(try NuxBundleManifest.validatePlanBinaryHeader(Data("NOPE\u{21}\u{00}".utf8)))
     }
 
     // MARK: - NuxValue Deterministic JSON Encoding
