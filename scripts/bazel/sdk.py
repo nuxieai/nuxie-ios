@@ -245,21 +245,6 @@ def runtime_slice(runtime: Path, sdk_platform: str, architectures: list[str]) ->
     return libraries[0]
 
 
-def machine_root(flags: list[str]) -> Path:
-    roots = set()
-    for file in outputs("@nux_machine//:xcframework", flags):
-        for ancestor in file.parents:
-            if ancestor.name == "NuxMachine.xcframework":
-                roots.add(ancestor)
-                break
-    if len(roots) != 1:
-        raise ValueError("Expected one NuxMachine XCFramework")
-    root = roots.pop()
-    if not root.exists():
-        run(bazel_command() + ["build", *flags, "@nux_machine//:xcframework"])
-    return root
-
-
 def stage_framework_dependencies(target: str, flags: list[str], sdk_platform: str, stage: Path) -> list[Path]:
     """Retain the Swift/C imports needed to load the compiled framework."""
     run(bazel_command() + ["build", *flags,
@@ -425,24 +410,6 @@ def runtime_dependencies(directory: Path, sdk_platform: str, architectures: list
                               "ImageIO", "Metal", "QuartzCore", "Security"]}
 
 
-def machine_dependencies(directory: Path, sdk_platform: str, architectures: list[str]) -> dict:
-    """Select compile/link inputs from the actual NuxMachine XCFramework slice metadata."""
-    machine = directory / "runtime/NuxMachine.xcframework"
-    library = runtime_slice(machine, sdk_platform, architectures)
-    slice_path = machine / library["LibraryIdentifier"]
-    native_archive = slice_path / library["LibraryPath"]
-    headers = slice_path / library["HeadersPath"]
-    nested_modulemap = headers / "NuxMachineC" / "module.modulemap"
-    modulemap = nested_modulemap if nested_modulemap.is_file() else headers / "module.modulemap"
-    if not native_archive.is_file() or not modulemap.is_file():
-        raise ValueError("The pinned machine slice must contain its static archive and C ABI module map")
-    return {"module": "NuxMachineC", "library": native_archive.relative_to(directory).as_posix(),
-            "headers": headers.relative_to(directory).as_posix(),
-            "moduleMap": modulemap.relative_to(directory).as_posix(),
-            "architectures": list(architectures),
-            "sdkFrameworks": ["Foundation", "Network", "UIKit"]}
-
-
 def check_owned_output(output: Path) -> None:
     if not output.exists() or not any(output.iterdir()):
         return
@@ -504,7 +471,6 @@ def prepare(args: argparse.Namespace) -> None:
         raise ValueError("SDK distribution preparation requires committed source; --allow-dirty is for development artifacts")
     output.parent.mkdir(parents=True, exist_ok=True)
     products = []
-    machine_linked_products: dict[int, list[str]] = {}
     with tempfile.TemporaryDirectory(prefix="nuxie-sdk-stage-", dir=output.parent) as temporary:
         stage = Path(temporary) / "products"
         stage.mkdir()
@@ -517,7 +483,7 @@ def prepare(args: argparse.Namespace) -> None:
                        "framework": f"{sdk_platform}/{args.configuration}/Nuxie.framework", "module": "Nuxie",
                        "architectures": architectures, "staticLibraries": [], "swiftModules": [],
                        "swiftHeaders": [], "swiftDependencies": ["NuxEngine", "Nux"], "resourceBundles": []}
-            machine_architectures: list[str] = []
+            has_machine = False
             for architecture in architectures:
                 # Distribution preparation must ignore any gitignored local machine stage.
                 flags = options(args.configuration, sdk_platform, architecture) + ["--repo_env=NUX_MACHINE_USE_LOCAL=0"]
@@ -537,10 +503,7 @@ def prepare(args: argparse.Namespace) -> None:
                     selection = f'filter("{pattern}", deps(//:{target}))'
                     module_outputs = outputs(selection, flags)
                     if module == "NuxMachine" and module_outputs:
-                        machine_architectures.append(architecture)
-                        machine_stage = stage / "runtime/NuxMachine.xcframework"
-                        if not machine_stage.exists():
-                            shutil.copytree(machine_root(flags), machine_stage, symlinks=True)
+                        has_machine = True
                     for source in module_outputs:
                         if source.suffix not in {".a", ".swiftmodule", ".swiftinterface", ".swiftdoc", ".swiftsourceinfo", ".h"}:
                             continue
@@ -554,9 +517,8 @@ def prepare(args: argparse.Namespace) -> None:
                             product["swiftModules"].append(reference)
                         elif source.suffix == ".h":
                             product["swiftHeaders"].append(reference)
-            if machine_architectures:
+            if has_machine:
                 product["swiftDependencies"].append("NuxMachine")
-                machine_linked_products[len(products)] = machine_architectures
             resource_bundles = []
             for bundle_name in ("Nuxie_Nuxie.bundle", "Nuxie_NuxEngine.bundle"):
                 resources = [path for path in (stage / product["framework"]).rglob(bundle_name)
@@ -571,11 +533,8 @@ def prepare(args: argparse.Namespace) -> None:
             if sdk_platform != "macos":
                 run([str(ROOT / "scripts/verify-customer-framework.sh"), str(stage / product["framework"])])
         shutil.copytree(runtime_root(flags), stage / "runtime/Nux.xcframework", symlinks=True)
-        for index, product in enumerate(products):
-            native_deps = [runtime_dependencies(stage, product["platform"], product["architectures"])]
-            if index in machine_linked_products:
-                native_deps.append(machine_dependencies(stage, product["platform"], machine_linked_products[index]))
-            product["nativeDependencies"] = native_deps
+        for product in products:
+            product["nativeDependencies"] = [runtime_dependencies(stage, product["platform"], product["architectures"])]
         licenses = stage / "licenses"
         licenses.mkdir()
         for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):

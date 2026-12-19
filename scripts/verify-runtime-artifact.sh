@@ -83,7 +83,7 @@ if [[ "${simulator_only}" -eq 1 ]]; then
     macos_headers="${simulator_headers}"
 fi
 
-expected_headers="$(printf '%s\n' module.modulemap nux_capi.generated.h nux_capi.h nux_capi_apple.h nux_product_extension.h)"
+expected_headers="$(printf '%s\n' module.modulemap nux_capi.generated.h nux_capi.h nux_capi_apple.h nux_machine.h nux_product_extension.h)"
 for headers in "${device_headers}" "${simulator_headers}" "${macos_headers}"; do
     actual_headers="$(cd "${headers}" && find . -mindepth 1 -print | sed 's#^\./##' | LC_ALL=C sort)"
     if [[ "${actual_headers}" != "${expected_headers}" ]]; then
@@ -92,7 +92,7 @@ for headers in "${device_headers}" "${simulator_headers}" "${macos_headers}"; do
         exit 1
     fi
 done
-for public_header in module.modulemap nux_capi.generated.h nux_capi.h nux_capi_apple.h nux_product_extension.h; do
+for public_header in module.modulemap nux_capi.generated.h nux_capi.h nux_capi_apple.h nux_machine.h nux_product_extension.h; do
     cmp "${device_headers}/${public_header}" "${simulator_headers}/${public_header}"
     cmp "${device_headers}/${public_header}" "${macos_headers}/${public_header}"
 done
@@ -119,11 +119,13 @@ fi
 # mutually exclusive feature guards, so scanning its raw text would treat
 # Android-only declarations as part of the Apple link contract.
 public_headers="${temporary}/public-headers-apple.h"
+public_headers_input="${temporary}/public-headers-input.c"
+printf '#include "nux_product_extension.h"\n#include "nux_machine.h"\n' > "${public_headers_input}"
 xcrun --sdk iphoneos clang \
     -E -P -x c \
     -target arm64-apple-ios15.0 \
     -I"${device_headers}" \
-    "${device_headers}/nux_product_extension.h" \
+    "${public_headers_input}" \
     -o "${public_headers}"
 
 for library in "${libraries[@]}"; do

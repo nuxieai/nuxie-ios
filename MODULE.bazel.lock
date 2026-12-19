@@ -280,8 +280,8 @@
   "moduleExtensions": {
     "//scripts/bazel:runtime.bzl%runtime": {
       "general": {
-        "bzlTransitiveDigest": "XGVhLrnXsejuXNcQHk1r69kQpecyFZH56+v810oddck=",
-        "usagesDigest": "bhDwjx+gYtysgMEC1QMl2JCY78I1DUB6DNjTdXpc2zU=",
+        "bzlTransitiveDigest": "T2YHJpyEVrroVN/vpc5K13+EQkvQJNRVOooriM4x2h4=",
+        "usagesDigest": "zxGTSG6J6a7ridxUgDGuQfJw342dq55MkV88xa19ptk=",
         "recordedInputs": [],
         "generatedRepoSpecs": {
           "nux_runtime_release": {
@@ -293,8 +293,7 @@
           "nux_machine": {
             "repoRuleId": "@@//scripts/bazel:runtime.bzl%_machine_repository",
             "attributes": {
-              "metadata": "@@//:Runtime/artifact.json",
-              "machine_metadata": "@@//:Runtime/machine-artifact.json"
+              "metadata": "@@//:Runtime/artifact.json"
             }
           }
         }

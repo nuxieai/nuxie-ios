@@ -12,36 +12,6 @@ import tempfile
 import urllib.parse
 
 
-ALLOWED_MACHINE_TARGETS = {
-    "aarch64-apple-ios",
-    "aarch64-apple-ios-sim",
-    "x86_64-apple-ios",
-}
-REQUIRED_MACHINE_TARGETS = {
-    "aarch64-apple-ios",
-    "aarch64-apple-ios-sim",
-}
-RELEASE_TAG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
-RELEASED_MACHINE_TARGETS_RE = re.compile(
-    r"^\s*let\s+releasedMachineTargets\s*:\s*\[String\]\s*=\s*(\[[^\]]*\])\s*$",
-    re.MULTILINE,
-)
-
-
-def parse_released_machine_targets(package_swift_text: str) -> list[str]:
-    matches = RELEASED_MACHINE_TARGETS_RE.findall(package_swift_text)
-    if len(matches) != 1:
-        fail("Package.swift must declare releasedMachineTargets: [String] once")
-    raw_literal = matches[0]
-    try:
-        parsed = json.loads(raw_literal)
-    except json.JSONDecodeError as error:
-        fail(f"Package.swift releasedMachineTargets is not a plain string array literal: {error}")
-    if not isinstance(parsed, list) or not all(isinstance(item, str) for item in parsed):
-        fail("Package.swift releasedMachineTargets must contain only strings")
-    return parsed
-
-
 def fail(message: str) -> None:
     raise SystemExit(f"runtime-package-pin: {message}")
 
@@ -118,241 +88,17 @@ def nuxie_swift_defines(manifest: dict) -> set[str]:
     return defines
 
 
-def validate_machine_metadata(machine_metadata: dict) -> bool:
-    """Validate Runtime/machine-artifact.json and return True when pinned."""
-    if not isinstance(machine_metadata, dict):
-        fail("machine artifact metadata must be a JSON object")
-    if set(machine_metadata) != {"release", "url", "checksum", "targets"}:
-        fail("machine artifact metadata must contain only release, url, checksum, and targets")
-    for key in ("release", "url", "checksum"):
-        if not isinstance(machine_metadata[key], str):
-            fail(f"machine artifact metadata {key} must be a string")
-    targets = machine_metadata["targets"]
-    if not isinstance(targets, list) or not all(isinstance(item, str) for item in targets):
-        fail("machine artifact metadata targets must be a list of strings")
-
-    populated = any(
-        (
-            bool(machine_metadata["release"]),
-            bool(machine_metadata["url"]),
-            bool(machine_metadata["checksum"]),
-            bool(targets),
-        )
-    )
-    if not populated:
-        return False
-
-    if not (
-        machine_metadata["release"]
-        and machine_metadata["url"]
-        and machine_metadata["checksum"]
-        and targets
-    ):
-        fail("machine-artifact.json must either leave release/url/checksum/targets empty or populate all four")
-    release = machine_metadata["release"]
-    if RELEASE_TAG_RE.fullmatch(release) is None or ".." in release:
-        fail(f"machine-artifact.json release tag is invalid: {release!r}")
-    if re.fullmatch(r"[0-9a-f]{64}", machine_metadata["checksum"]) is None:
-        fail("machine-artifact.json checksum is not a lowercase SHA-256")
-
-    parsed_url = urllib.parse.urlsplit(machine_metadata["url"])
-    url_pattern = rf"^/nuxieai/[^/]+/releases/download/{re.escape(release)}/[^/]+\.zip$"
-    if (
-        parsed_url.scheme != "https"
-        or parsed_url.netloc != "github.com"
-        or re.fullmatch(url_pattern, parsed_url.path) is None
-        or parsed_url.query
-        or parsed_url.fragment
-    ):
-        fail("machine-artifact.json URL is not an immutable nuxieai GitHub release zip asset")
-
-    if targets != sorted(set(targets)):
-        fail("machine-artifact.json targets must be sorted and unique")
-    unknown_targets = set(targets) - ALLOWED_MACHINE_TARGETS
-    if unknown_targets:
-        fail(f"machine-artifact.json contains unsupported targets: {sorted(unknown_targets)}")
-    if not REQUIRED_MACHINE_TARGETS.issubset(targets):
-        fail("machine-artifact.json targets must include aarch64-apple-ios and aarch64-apple-ios-sim")
-    return True
-
-
-def validate_machine_manifest(
-    machine_metadata: dict,
-    machine_manifest: dict,
-    package_swift_text: str | None = None,
-) -> None:
-    """Verify dumped Package.swift manifest matches Runtime/machine-artifact.json."""
-    pinned = validate_machine_metadata(machine_metadata)
-    if package_swift_text is not None:
-        declared_targets = parse_released_machine_targets(package_swift_text)
-        if declared_targets != machine_metadata["targets"]:
-            fail(
-                "Package.swift releasedMachineTargets differs from "
-                "Runtime/machine-artifact.json targets"
-            )
-    machine_targets = [
-        target
-        for target in machine_manifest.get("targets", [])
-        if target.get("name") == "NuxMachineBinary"
-    ]
-    defines = nuxie_swift_defines(machine_manifest)
-    if pinned:
-        if len(machine_targets) != 1:
-            fail("Package.swift must declare one NuxMachineBinary when machine-artifact.json is populated")
-        target = machine_targets[0]
-        if target.get("type") != "binary" or target.get("path") is not None:
-            fail("NUX_MACHINE_USE_LOCAL=0 must select the pinned remote NuxMachineBinary")
-        if (
-            target.get("url") != machine_metadata["url"]
-            or target.get("checksum") != machine_metadata["checksum"]
-        ):
-            fail("Package.swift NuxMachineBinary pin differs from Runtime/machine-artifact.json")
-        if "NUX_MACHINE_ENABLED" not in defines:
-            fail("Package.swift must define NUX_MACHINE_ENABLED when NuxMachineBinary is pinned")
-        expects_x86_64 = "x86_64-apple-ios" in machine_metadata["targets"]
-        has_x86_64 = "NUX_MACHINE_SIM_X86_64" in defines
-        if has_x86_64 != expects_x86_64:
-            fail(
-                "Package.swift NUX_MACHINE_SIM_X86_64 define disagrees with "
-                "Runtime/machine-artifact.json targets"
-            )
-    else:
-        if machine_targets:
-            fail("Package.swift declares a pinned NuxMachineBinary while Runtime/machine-artifact.json is empty")
-        if "NUX_MACHINE_ENABLED" in defines or "NUX_MACHINE_SIM_X86_64" in defines:
-            fail("Package.swift defines machine Swift flags while Runtime/machine-artifact.json is empty")
-
-
-def write_machine_info_plist(bundle_root: pathlib.Path, sim_archs: list[str]) -> None:
-    sim_id = (
-        "ios-arm64_x86_64-simulator"
-        if "x86_64" in sim_archs and "arm64" in sim_archs
-        else "ios-x86_64-simulator"
-        if sim_archs == ["x86_64"]
-        else "ios-arm64-simulator"
-    )
-    bundle_root.mkdir(parents=True, exist_ok=True)
-    plist = {
-        "AvailableLibraries": [
-            {
-                "LibraryIdentifier": "ios-arm64",
-                "LibraryPath": "libnux_machine_capi.a",
-                "HeadersPath": "Headers",
-                "SupportedPlatform": "ios",
-                "SupportedArchitectures": ["arm64"],
-            },
-            {
-                "LibraryIdentifier": sim_id,
-                "LibraryPath": "libnux_machine_capi.a",
-                "HeadersPath": "Headers",
-                "SupportedPlatform": "ios",
-                "SupportedPlatformVariant": "simulator",
-                "SupportedArchitectures": sim_archs,
-            },
-        ],
-        "CFBundlePackageType": "XFWK",
-    }
-    with open(bundle_root / "Info.plist", "wb") as handle:
-        plistlib.dump(plist, handle)
-
-
-def verify_machine_slice_detection(package_root: pathlib.Path) -> None:
-    """Verify Package.swift detects arm64-only vs universal simulator slices for local and remote pins."""
-    original_manifest = (package_root / "Package.swift").read_text(encoding="utf-8")
-    with tempfile.TemporaryDirectory(prefix="nuxie-machine-package-pin-") as temporary:
-        base = pathlib.Path(temporary)
-
-        # 1. Local staged arm64-only XCFramework -> NUX_MACHINE_ENABLED only.
-        local_arm64 = base / "local-arm64"
-        local_arm64.mkdir()
-        (local_arm64 / "Package.swift").write_text(original_manifest, encoding="utf-8")
-        write_machine_info_plist(
-            local_arm64 / ".artifacts" / "NuxMachine.xcframework", ["arm64"]
-        )
-        arm64_defines = nuxie_swift_defines(dump_package(local_arm64, "0", "1"))
-        if "NUX_MACHINE_ENABLED" not in arm64_defines or "NUX_MACHINE_SIM_X86_64" in arm64_defines:
-            fail("arm64-only local NuxMachine.xcframework must not define NUX_MACHINE_SIM_X86_64")
-
-        # 2. Local staged universal XCFramework -> NUX_MACHINE_ENABLED + NUX_MACHINE_SIM_X86_64.
-        local_uni = base / "local-universal"
-        local_uni.mkdir()
-        (local_uni / "Package.swift").write_text(original_manifest, encoding="utf-8")
-        write_machine_info_plist(
-            local_uni / ".artifacts" / "NuxMachine.xcframework", ["arm64", "x86_64"]
-        )
-        uni_defines = nuxie_swift_defines(dump_package(local_uni, "0", "1"))
-        if "NUX_MACHINE_ENABLED" not in uni_defines or "NUX_MACHINE_SIM_X86_64" not in uni_defines:
-            fail("universal local NuxMachine.xcframework must define NUX_MACHINE_SIM_X86_64")
-
-        # 3. Invalid env selection, missing local stage, and unset customer path.
-        missing_local = base / "missing-local"
-        missing_local.mkdir()
-        (missing_local / "Package.swift").write_text(original_manifest, encoding="utf-8")
-        require_dump_failure(
-            missing_local,
-            "0",
-            "NUX_MACHINE_USE_LOCAL must be unset, 1 or 0",
-            machine_selection="invalid",
-        )
-        require_dump_failure(
-            missing_local,
-            "0",
-            "No NuxMachine xcframework is staged at .artifacts/NuxMachine.xcframework.",
-            machine_selection="1",
-        )
-        # Unstaged customer checkout with NUX_MACHINE_USE_LOCAL unset must match explicit 0.
-        unstaged_customer = dump_package(missing_local, "0", None)
-        unstaged_explicit = dump_package(missing_local, "0", "0")
-        if nuxie_swift_defines(unstaged_customer) != nuxie_swift_defines(unstaged_explicit):
-            fail("unset NUX_MACHINE_USE_LOCAL disagreed with NUX_MACHINE_USE_LOCAL=0 when unstaged")
-
-        # 4. Synthetic pinned remote manifests (arm64-only vs universal) read releasedMachineTargets
-        # directly without any Runtime/machine-artifact.json fallback file.
-        fake_url = "https://github.com/nuxieai/nuxie-ios/releases/download/nux-machine-v0.0.1/NuxMachine.xcframework.zip"
-        fake_checksum = "a" * 64
-        for name, targets, expect_x86_64 in (
-            ("remote-arm64", ["aarch64-apple-ios", "aarch64-apple-ios-sim"], False),
-            ("remote-universal", ["aarch64-apple-ios", "aarch64-apple-ios-sim", "x86_64-apple-ios"], True),
-        ):
-            fixture = base / name
-            fixture.mkdir(parents=True)
-            patched, url_count = re.subn(
-                r"let releasedMachineURL: String\? = .*",
-                f'let releasedMachineURL: String? = "{fake_url}"',
-                original_manifest,
-                count=1,
-            )
-            patched, checksum_count = re.subn(
-                r"let releasedMachineChecksum: String\? = .*",
-                f'let releasedMachineChecksum: String? = "{fake_checksum}"',
-                patched,
-                count=1,
-            )
-            swift_targets = ", ".join(f'"{t}"' for t in targets)
-            patched, targets_count = re.subn(
-                r"let releasedMachineTargets: \[String\] = .*",
-                f"let releasedMachineTargets: [String] = [{swift_targets}]",
-                patched,
-                count=1,
-            )
-            if (url_count, checksum_count, targets_count) != (1, 1, 1):
-                fail("Package.swift release pin constants could not be patched cleanly")
-            (fixture / "Package.swift").write_text(patched, encoding="utf-8")
-            pin_doc = {
-                "release": "nux-machine-v0.0.1",
-                "url": fake_url,
-                "checksum": fake_checksum,
-                "targets": targets,
-            }
-            for selection in ("0", None):
-                manifest = dump_package(fixture, "0", selection)
-                validate_machine_manifest(pin_doc, manifest, package_swift_text=patched)
-                has_x86_64 = "NUX_MACHINE_SIM_X86_64" in nuxie_swift_defines(manifest)
-                if has_x86_64 != expect_x86_64:
-                    fail(
-                        f"synthetic {name} fixture (NUX_MACHINE_USE_LOCAL={selection!r}) "
-                        f"produced unexpected NUX_MACHINE_SIM_X86_64={has_x86_64}"
-                    )
+def verify_unified_machine_manifest(manifest: dict) -> None:
+    """Verify NuxMachine is wired directly to the unified NuxBinary on all iOS slices."""
+    targets = {target.get("name"): target for target in manifest.get("targets", [])}
+    if "NuxMachine" not in targets:
+        fail("Package.swift must declare NuxMachine backed by the unified NuxBinary")
+    if "NuxMachineBinary" in targets:
+        fail("Package.swift must not declare a separate remote NuxMachineBinary")
+    defines = nuxie_swift_defines(manifest)
+    for required in ("NUX_MACHINE_ENABLED", "NUX_MACHINE_SIM_X86_64"):
+        if required not in defines:
+            fail(f"Package.swift must define {required} on iOS for the unified runtime")
 
 
 def validate_luau_bytecode_bounds(artifact_set: dict) -> tuple[int, int]:
@@ -556,18 +302,14 @@ def main(argv=None) -> None:
             "No Nux xcframework is staged at .artifacts/Nux.xcframework.",
         )
 
-    # Also verify Package.swift's pinned NuxMachine target stays in lockstep with
-    # Runtime/machine-artifact.json so SwiftPM manifest caching never drifts.
-    machine_metadata_path = metadata_path.with_name("machine-artifact.json")
-    try:
-        machine_metadata = json.loads(machine_metadata_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as error:
-        fail(f"cannot read {machine_metadata_path}: {error}")
-
-    package_swift_text = (package_root / "Package.swift").read_text(encoding="utf-8")
-    machine_manifest = dump_package(package_root, "0", "0")
-    validate_machine_manifest(machine_metadata, machine_manifest, package_swift_text=package_swift_text)
-    verify_machine_slice_detection(package_root)
+    # Verify Package.swift wires NuxMachine directly onto the unified NuxBinary.
+    verify_unified_machine_manifest(dump_package(package_root, "0", "0"))
+    require_dump_failure(
+        package_root,
+        "0",
+        "NUX_MACHINE_USE_LOCAL must be unset, 1 or 0",
+        machine_selection="invalid",
+    )
 
     print(f"Runtime package pin passed: {metadata['release']} URL and checksum are atomic")
 

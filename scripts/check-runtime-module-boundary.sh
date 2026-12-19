@@ -208,9 +208,9 @@ for item in targets.get("Nux", {}).get("dependencies", []):
         raise SystemExit(1)
 
 if "NuxMachine" in targets:
-    if not has_ios_only_dependency("NuxMachine", "NuxMachineBinary"):
+    if not has_ios_only_dependency("NuxMachine", "NuxBinary"):
         print(
-            "NuxMachineBinary must remain an iOS-only dependency of NuxMachine.",
+            "NuxBinary must remain an iOS-only dependency of NuxMachine.",
             file=sys.stderr,
         )
         raise SystemExit(1)

@@ -10,7 +10,7 @@ nothing, so the SDK's graph is the graph without the machine. Nothing in
 the Nuxie product depends on them.
 """
 
-load("@nux_machine//:staged.bzl", "MACHINE_PURPOSE", "MACHINE_STAGED")
+load("@nux_machine//:staged.bzl", "MACHINE_PURPOSE")
 load("@rules_apple//apple:ios.bzl", "ios_ui_test", "ios_unit_test")
 load("@rules_apple//apple:resources.bzl", "apple_resource_group")
 load("@rules_swift//swift:swift_library.bzl", "swift_library")
@@ -19,18 +19,15 @@ load("//scripts/bazel:sdk.bzl", "sdk_ios_test_runner", "sdk_nux_machine_copts", 
 _TESTS_ONLY = MACHINE_PURPOSE == "tests-only"
 
 def nux_machine_module(name):
-    """The Swift module over the machine's C interface and the engine."""
-    if not MACHINE_STAGED:
-        return
+    """The Swift module over the unified NuxMachineC ABI in Nux.xcframework."""
     swift_library(
         name = name,
-        testonly = _TESTS_ONLY,
         module_name = "NuxMachine",
         package_name = "Nuxie",
         srcs = native.glob(["*.swift"]),
         copts = ["-swift-version", "5", "-strict-concurrency=complete"] + sdk_nux_machine_copts(),
         # NuxMachine is independent of Nuxie and Nux; standalone Nux and Nuxie depend on it on iOS.
-        deps = ["//:NuxEngine", "@nux_machine//:machine"],
+        deps = ["//:NuxEngine", "@nux_runtime_release//:runtime"],
         visibility = [
             "//:__pkg__",
             "//Sources/NuxMachineTestSupport:__pkg__",

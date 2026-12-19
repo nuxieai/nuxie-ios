@@ -28,18 +28,11 @@ def load_pin_module():
 
 pin = load_pin_module()
 
-FAKE_RELEASE = "nux-machine-v1.0.0"
-FAKE_URL = f"https://github.com/nuxieai/nuxie-ios/releases/download/{FAKE_RELEASE}/NuxMachine.xcframework.zip"
-FAKE_CHECKSUM = "a" * 64
-ARM64_TARGETS = ["aarch64-apple-ios", "aarch64-apple-ios-sim"]
-UNIVERSAL_TARGETS = ["aarch64-apple-ios", "aarch64-apple-ios-sim", "x86_64-apple-ios"]
-
-
 def make_manifest(
-    url: str | None = None,
-    checksum: str | None = None,
+    *,
+    has_machine_target: bool = True,
+    has_separate_machine_binary: bool = False,
     defines: list[str] | None = None,
-    path: str | None = None,
 ) -> dict:
     targets: list[dict] = [
         {
@@ -50,147 +43,38 @@ def make_manifest(
             ],
         }
     ]
-    if url is not None or path is not None:
-        entry: dict = {"name": "NuxMachineBinary", "type": "binary"}
-        if url is not None:
-            entry["url"] = url
-        if checksum is not None:
-            entry["checksum"] = checksum
-        if path is not None:
-            entry["path"] = path
-        targets.append(entry)
+    if has_machine_target:
+        targets.append({"name": "NuxMachine", "type": "regular"})
+    if has_separate_machine_binary:
+        targets.append({"name": "NuxMachineBinary", "type": "binary"})
     return {"targets": targets}
 
 
-class MachinePinValidationTests(unittest.TestCase):
-    def test_unpinned_empty_metadata_and_manifest_pass(self):
-        metadata = {"release": "", "url": "", "checksum": "", "targets": []}
-        self.assertFalse(pin.validate_machine_metadata(metadata))
-        pin.validate_machine_manifest(metadata, make_manifest())
-
-    def test_unpinned_metadata_rejects_unexpected_binary_target_or_defines(self):
-        metadata = {"release": "", "url": "", "checksum": "", "targets": []}
-        with self.assertRaises(SystemExit):
-            pin.validate_machine_manifest(
-                metadata,
-                make_manifest(url=FAKE_URL, checksum=FAKE_CHECKSUM, defines=["NUX_MACHINE_ENABLED"]),
-            )
-        with self.assertRaises(SystemExit):
-            pin.validate_machine_manifest(
-                metadata,
-                make_manifest(defines=["NUX_MACHINE_ENABLED"]),
-            )
-
-    def test_partial_pin_is_rejected(self):
-        for partial in (
-            {"release": FAKE_RELEASE, "url": "", "checksum": "", "targets": []},
-            {"release": FAKE_RELEASE, "url": FAKE_URL, "checksum": "", "targets": ARM64_TARGETS},
-            {"release": FAKE_RELEASE, "url": FAKE_URL, "checksum": FAKE_CHECKSUM, "targets": []},
-            {"release": "", "url": FAKE_URL, "checksum": FAKE_CHECKSUM, "targets": ARM64_TARGETS},
-        ):
-            with self.subTest(partial=partial), self.assertRaises(SystemExit):
-                pin.validate_machine_metadata(partial)
-
-    def test_pinned_arm64_only_manifest_passes_and_rejects_x86_64_define(self):
-        metadata = {
-            "release": FAKE_RELEASE,
-            "url": FAKE_URL,
-            "checksum": FAKE_CHECKSUM,
-            "targets": ARM64_TARGETS,
-        }
-        self.assertTrue(pin.validate_machine_metadata(metadata))
-        pin.validate_machine_manifest(
-            metadata,
-            make_manifest(url=FAKE_URL, checksum=FAKE_CHECKSUM, defines=["NUX_MACHINE_ENABLED"]),
+class UnifiedMachineManifestTests(unittest.TestCase):
+    def test_unified_manifest_passes(self):
+        pin.verify_unified_machine_manifest(
+            make_manifest(defines=["NUX_MACHINE_ENABLED", "NUX_MACHINE_SIM_X86_64"])
         )
+
+    def test_rejects_separate_machine_binary_or_missing_defines(self):
         with self.assertRaises(SystemExit):
-            pin.validate_machine_manifest(
-                metadata,
+            pin.verify_unified_machine_manifest(
                 make_manifest(
-                    url=FAKE_URL,
-                    checksum=FAKE_CHECKSUM,
+                    has_separate_machine_binary=True,
                     defines=["NUX_MACHINE_ENABLED", "NUX_MACHINE_SIM_X86_64"],
-                ),
-            )
-
-    def test_pinned_universal_manifest_requires_x86_64_define(self):
-        metadata = {
-            "release": FAKE_RELEASE,
-            "url": FAKE_URL,
-            "checksum": FAKE_CHECKSUM,
-            "targets": UNIVERSAL_TARGETS,
-        }
-        pin.validate_machine_manifest(
-            metadata,
-            make_manifest(
-                url=FAKE_URL,
-                checksum=FAKE_CHECKSUM,
-                defines=["NUX_MACHINE_ENABLED", "NUX_MACHINE_SIM_X86_64"],
-            ),
-        )
-        with self.assertRaises(SystemExit):
-            pin.validate_machine_manifest(
-                metadata,
-                make_manifest(url=FAKE_URL, checksum=FAKE_CHECKSUM, defines=["NUX_MACHINE_ENABLED"]),
-            )
-
-    def test_mismatched_url_checksum_or_invalid_targets_are_rejected(self):
-        metadata = {
-            "release": FAKE_RELEASE,
-            "url": FAKE_URL,
-            "checksum": FAKE_CHECKSUM,
-            "targets": ARM64_TARGETS,
-        }
-        with self.assertRaises(SystemExit):
-            pin.validate_machine_manifest(
-                metadata,
-                make_manifest(url=FAKE_URL, checksum="b" * 64, defines=["NUX_MACHINE_ENABLED"]),
+                )
             )
         with self.assertRaises(SystemExit):
-            pin.validate_machine_metadata({**metadata, "url": "https://example.com/bad.zip"})
-        with self.assertRaises(SystemExit):
-            pin.validate_machine_metadata({**metadata, "checksum": "not-a-sha"})
-        with self.assertRaises(SystemExit):
-            pin.validate_machine_metadata({**metadata, "targets": ["aarch64-apple-ios"]})
-        with self.assertRaises(SystemExit):
-            pin.validate_machine_metadata({**metadata, "targets": list(reversed(ARM64_TARGETS))})
-        for bad_release in ("v1..2", "../escape", "bad/slash"):
-            with self.subTest(bad_release=bad_release), self.assertRaises(SystemExit):
-                pin.validate_machine_metadata({**metadata, "release": bad_release})
-
-    def test_package_swift_released_machine_targets_must_match_metadata_in_both_states(self):
-        unpinned_meta = {"release": "", "url": "", "checksum": "", "targets": []}
-        pin.validate_machine_manifest(
-            unpinned_meta,
-            make_manifest(),
-            package_swift_text="let releasedMachineTargets: [String] = []\n",
-        )
-        with self.assertRaises(SystemExit):
-            pin.validate_machine_manifest(
-                unpinned_meta,
-                make_manifest(),
-                package_swift_text='let releasedMachineTargets: [String] = ["aarch64-apple-ios"]\n',
-            )
-
-        pinned_meta = {
-            "release": FAKE_RELEASE,
-            "url": FAKE_URL,
-            "checksum": FAKE_CHECKSUM,
-            "targets": ARM64_TARGETS,
-        }
-        pin.validate_machine_manifest(
-            pinned_meta,
-            make_manifest(url=FAKE_URL, checksum=FAKE_CHECKSUM, defines=["NUX_MACHINE_ENABLED"]),
-            package_swift_text='let releasedMachineTargets: [String] = ["aarch64-apple-ios", "aarch64-apple-ios-sim"]\n',
-        )
-        with self.assertRaises(SystemExit):
-            pin.validate_machine_manifest(
-                pinned_meta,
-                make_manifest(url=FAKE_URL, checksum=FAKE_CHECKSUM, defines=["NUX_MACHINE_ENABLED"]),
-                package_swift_text='let releasedMachineTargets: [String] = ["aarch64-apple-ios", "aarch64-apple-ios-sim", "x86_64-apple-ios"]\n',
+            pin.verify_unified_machine_manifest(
+                make_manifest(defines=["NUX_MACHINE_ENABLED"])
             )
         with self.assertRaises(SystemExit):
-            pin.parse_released_machine_targets("// missing declaration\n")
+            pin.verify_unified_machine_manifest(
+                make_manifest(
+                    has_machine_target=False,
+                    defines=["NUX_MACHINE_ENABLED", "NUX_MACHINE_SIM_X86_64"],
+                )
+            )
 
 
 class ArtifactSetValidationTests(unittest.TestCase):

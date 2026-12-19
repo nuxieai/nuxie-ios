@@ -40,6 +40,5 @@ use_repo(
 runtime = use_extension("//scripts/bazel:runtime.bzl", "runtime")
 runtime.artifact(
     metadata = "//:Runtime/artifact.json",
-    machine_metadata = "//:Runtime/machine-artifact.json",
 )
 use_repo(runtime, "nux_machine", "nux_runtime_release")

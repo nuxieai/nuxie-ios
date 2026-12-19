@@ -32,7 +32,7 @@ def verify(manifest_path: Path, platform: str, configuration: str, architecture:
     modules = {item["module"]: root / item["path"] for item in product["swiftModules"]
                if item["architecture"] == architecture}
     expected_modules = {"Nuxie", "Nux", "NuxEngine"}
-    if any(dep.get("module") == "NuxMachineC" for dep in active_native):
+    if "NuxMachine" in product.get("swiftDependencies", []) and platform != "macos":
         expected_modules.add("NuxMachine")
     if set(modules) != expected_modules or not all(path.is_file() for path in modules.values()):
         raise ValueError(
