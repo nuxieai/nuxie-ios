@@ -82,6 +82,16 @@ package protocol NuxMachineByteSource: Sendable {
     /// media file URL (e.g. `<dir>/video/<sha256>.<ext>`), without reading or
     /// hashing multi-MB video bytes synchronously.
     func cachedFileURLSync(for path: String) -> URL?
+
+    /// Cooperatively promotes an already in-flight fetch for `path` to
+    /// `priority` without cancelling an active transfer.
+    ///
+    /// Returns `true` when this source handles in-place priority promotion on
+    /// the existing request (for example `PrimerByteSource` promoting via
+    /// `PrimerMediaScheduler` and `PrimerFiles` while keeping the active HTTP
+    /// transfer alive). Returns `false` by default for sources without in-place
+    /// promotion, instructing the caller to restart at `priority`.
+    func promote(for path: String, to priority: NuxMachineAssetPriority) -> Bool
 }
 
 package extension NuxMachineByteSource {
@@ -125,6 +135,10 @@ package extension NuxMachineByteSource {
 
     func cachedFileURLSync(for path: String) -> URL? {
         nil
+    }
+
+    func promote(for path: String, to priority: NuxMachineAssetPriority) -> Bool {
+        false
     }
 }
 

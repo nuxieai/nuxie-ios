@@ -1280,7 +1280,647 @@ final class PrimerPhase3ScreenAssetsAndFastLaunchTests: XCTestCase {
         try await edge.close()
     }
 
+    // MARK: - 8. UNIV-8814: Cooperative In-Place P2 -> P0/P1 Promotion Without Cancelling Active PrimerFiles Downloads
+
+    func testPromotedScreen2PrefetchJoinsActivePrimerFilesTransferWithSingleHTTPRequestAndBoostsPriority() async throws {
+        let root = try Self.loadVectorsRoot()
+        let (planBytes, _) = try Self.loadPlanData(named: "perScreenAssets", from: root)
+        let assetsBase = Self.fixturesRoot().appendingPathComponent("sdk/fast-launch/per-screen-assets")
+        let sheetGlb = try Data(contentsOf: assetsBase.appendingPathComponent("assets/a_sheet_model.glb"))
+        let sheetFont = try Data(contentsOf: assetsBase.appendingPathComponent("assets/b_sheet_font.ttf"))
+        let sheetPhoto = try Data(contentsOf: assetsBase.appendingPathComponent("assets/c_sheet_photo.png"))
+        let screen1Hero = try Data(contentsOf: assetsBase.appendingPathComponent("assets/d_screen1_hero.png"))
+        let customOverlay = try Data(contentsOf: assetsBase.appendingPathComponent("assets/e_custom_overlay.png"))
+        let screen1Font = try Data(contentsOf: assetsBase.appendingPathComponent("assets/f_screen1_font.ttf"))
+
+        let screen2Paths: Set<String> = [
+            "assets/a_sheet_model.glb",
+            "assets/b_sheet_font.ttf",
+            "assets/c_sheet_photo.png",
+        ]
+        let allAssets: [(path: String, kind: String, key: String, contentType: String, bytes: Data)] = [
+            ("assets/a_sheet_model.glb", "model3d", "assets/a_sheet_model.glb", "model/gltf-binary", sheetGlb),
+            ("assets/b_sheet_font.ttf", "font", "assets/b_sheet_font.ttf", "font/ttf", sheetFont),
+            ("assets/c_sheet_photo.png", "image", "assets/c_sheet_photo.png", "image/png", sheetPhoto),
+            ("assets/d_screen1_hero.png", "image", "assets/d_screen1_hero.png", "image/png", screen1Hero),
+            ("assets/e_custom_overlay.png", "image", "assets/e_custom_overlay.png", "image/png", customOverlay),
+            ("assets/f_screen1_font.ttf", "font", "assets/f_screen1_font.ttf", "font/ttf", screen1Font),
+        ]
+
+        let entry = try Self.signedExperience(
+            experienceId: "exp_univ_8814_promote",
+            planBytes: planBytes,
+            assets: allAssets
+        )
+        let publication = try XCTUnwrap(
+            PrimerPublication(syncEntry: entry, defaultEnvironment: "test", trustedKeys: Self.testDevTrustRoots)
+        )
+
+        let hostName = "univ8814-promote-\(UUID().uuidString.lowercased()).test"
+        let controller = P34ChunkedAssetController(
+            payloads: [
+                "assets/a_sheet_model.glb": sheetGlb,
+                "assets/b_sheet_font.ttf": sheetFont,
+                "assets/c_sheet_photo.png": sheetPhoto,
+            ],
+            pausedPaths: screen2Paths
+        )
+        P34ChunkedAssetURLProtocol.register(controller, forHost: hostName)
+        defer { P34ChunkedAssetURLProtocol.unregister(host: hostName) }
+
+        let sessionConfig = URLSessionConfiguration.ephemeral
+        sessionConfig.protocolClasses = [P34ChunkedAssetURLProtocol.self]
+        let urlSession = URLSession(configuration: sessionConfig)
+        defer { urlSession.invalidateAndCancel() }
+
+        let filesDir = tempDir.appendingPathComponent("univ8814-promote-files", isDirectory: true)
+        let files = PrimerFiles(directory: filesDir, session: urlSession)
+        // Pre-seed Screen 1 assets on disk so Screen 1 opens immediately on Tier-0
+        // and schedules Screen 2's 3 uncached assets at P2 (2 active, 1 queued).
+        for screen1Bytes in [screen1Font, screen1Hero, customOverlay] {
+            _ = try await files.ingestVerifiedBlob(
+                sha256: Self.sha256Hex(screen1Bytes),
+                bytes: screen1Bytes,
+                expectedSize: screen1Bytes.count
+            )
+        }
+
+        let scheduler = PrimerMediaScheduler(maxCritical: 4, maxVisible: 4, maxPrefetch: 2)
+        let activeAskDelta = P34LockedBox<Int>(0)
+        let totalAskStarts = P34LockedBox<Int>(0)
+        let byteSource = PrimerByteSource(
+            publication: publication,
+            base: try XCTUnwrap(URL(string: "https://\(hostName)/")),
+            files: files,
+            scheduler: scheduler
+        ) { asking in
+            if asking {
+                totalAskStarts.mutate { $0 += 1 }
+                activeAskDelta.mutate { $0 += 1 }
+            } else {
+                activeAskDelta.mutate { $0 -= 1 }
+            }
+        }
+
+        let planHandle = try NuxMachinePlanHandle(plan: planBytes)
+        let machineSession = try planHandle.openSession()
+        let reportedAssets = P34LockedBox<[NuxMachineAssets]>([])
+        let edge = NuxMachineEdge(
+            session: machineSession,
+            store: P34NoopStore(),
+            bytes: byteSource,
+            allowPlaceholderImages: true,
+            onReport: { report in
+                if case .delivered(_, let rows) = report {
+                    for row in rows {
+                        if case .assets(let state) = row {
+                            reportedAssets.mutate { $0.append(state) }
+                        }
+                    }
+                }
+            }
+        )
+
+        await edge.start(event: "opened", now: 1_000)
+        let stack1 = await edge.stack
+        XCTAssertEqual(stack1.map(\.route), ["first"])
+        let screen1Shown = try XCTUnwrap(stack1.first?.shown)
+
+        // Wait until 2 of Screen 2's P2 prefetches are actively mid-transfer in PrimerFiles
+        // (first HTTP chunk already received and paused) and the 3rd is queued in pendingPrefetch.
+        await controller.waitForFirstChunkCount(2)
+        let statsDeadline = Date().addingTimeInterval(3.0)
+        while Date() < statsDeadline {
+            let s = await scheduler.stats()
+            if s.activeP2 == 2 && s.pendingP2 == 1 { break }
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        let beforeStats = await scheduler.stats()
+        XCTAssertEqual(beforeStats.activeP2, 2, "Expected 2 active P2 transfers before navigation")
+        XCTAssertEqual(beforeStats.pendingP2, 1, "Expected 1 queued P2 transfer before navigation")
+        let activeBeforePromotion = controller.pathsWithFirstChunk()
+        XCTAssertEqual(activeBeforePromotion.count, 2)
+        for path in activeBeforePromotion {
+            XCTAssertEqual(controller.requestCount(for: path), 1, "\(path) should have 1 HTTP request before promotion")
+            XCTAssertEqual(controller.cancelCount(for: path), 0, "\(path) must not have been cancelled before promotion")
+            XCTAssertEqual(
+                controller.initialPriority(for: path),
+                URLSessionTask.lowPriority,
+                "\(path) should start at URLSessionTask.lowPriority while at P2"
+            )
+        }
+
+        // Navigate to Screen 2 (`sheet_3d`) via semantic tap on `"Open 3D Sheet"`.
+        let tap = try await captureSemanticTap(
+            edge: edge,
+            shown: screen1Shown,
+            label: "Open 3D Sheet",
+            now: 1_016
+        )
+        _ = await edge.frame(
+            semanticTaps: [tap],
+            on: screen1Shown,
+            elapsedSeconds: 1.0 / 60.0,
+            now: 1_032
+        )
+
+        let stack2 = await edge.stack
+        XCTAssertEqual(stack2.map(\.route), ["first", "sheet_3d"])
+        let screen2Shown = try XCTUnwrap(stack2.last?.shown)
+
+        // All 3 Screen-2 assets must now be actively mid-transfer (the 2 previously active P2
+        // transfers promoted in place without cancellation + the 3rd queued asset promoted into P0/P1!).
+        await controller.waitForFirstChunkCount(3)
+        let promoStatsDeadline = Date().addingTimeInterval(3.0)
+        while Date() < promoStatsDeadline {
+            let s = await scheduler.stats()
+            if s.activeP0 == 2 && s.activeP1 == 1 && s.activeP2 == 0 && s.pendingP2 == 0 { break }
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        let promotedStats = await scheduler.stats()
+        XCTAssertEqual(promotedStats.activeP0, 2, "Screen 2 .glb and .ttf must both occupy activeP0")
+        XCTAssertEqual(promotedStats.activeP1, 1, "Screen 2 deferred .png must occupy activeP1")
+        XCTAssertEqual(promotedStats.activeP2, 0, "No Screen 2 asset should remain in activeP2 after promotion")
+        XCTAssertEqual(promotedStats.pendingP2, 0, "Queued Screen 2 asset must be promoted out of pendingP2")
+
+        // Verify live URLSessionTask.priority was boosted in place and ZERO HTTP requests were cancelled or restarted!
+        let glbPriorityBoosted = await controller.waitForPriority(
+            "assets/a_sheet_model.glb",
+            atLeast: URLSessionTask.highPriority
+        )
+        let fontPriorityBoosted = await controller.waitForPriority(
+            "assets/b_sheet_font.ttf",
+            atLeast: URLSessionTask.highPriority
+        )
+        let photoPriorityBoosted = await controller.waitForPriority(
+            "assets/c_sheet_photo.png",
+            atLeast: URLSessionTask.defaultPriority
+        )
+        XCTAssertTrue(glbPriorityBoosted, "Promoted .glb URLSessionTask priority must boost to highPriority")
+        XCTAssertTrue(fontPriorityBoosted, "Promoted .ttf URLSessionTask priority must boost to highPriority")
+        XCTAssertTrue(photoPriorityBoosted, "Promoted .png URLSessionTask priority must boost to at least defaultPriority")
+
+        for path in screen2Paths {
+            XCTAssertEqual(controller.requestCount(for: path), 1, "\(path) must have exact HTTP request count == 1 after promotion")
+            XCTAssertEqual(controller.cancelCount(for: path), 0, "\(path) must NEVER be cancelled/restarted from byte 0 on promotion")
+        }
+        XCTAssertEqual(totalAskStarts.get(), 3, "In-place promotion must reuse the 3 existing asks without spawning duplicates")
+
+        // Release the second half of every paused HTTP stream -> Screen 2 completes seamlessly!
+        for path in screen2Paths {
+            controller.release(path)
+        }
+        await edge.assetsAnswered()
+        _ = await edge.frame(elapsedSeconds: 1.0 / 60.0, now: 1_048)
+
+        let screen2Drawing = await edge.drawing(for: screen2Shown)
+        XCTAssertNotNil(screen2Drawing, "Screen 2 must mount cleanly once promoted single-flight transfers complete")
+        XCTAssertEqual(reportedAssets.get().last, .ready)
+        if let drawing2 = screen2Drawing {
+            XCTAssertNotNil(drawing2.faces[1], "Screen 2 font face at global ordinal 1 must be decoded from promoted transfer")
+        }
+        for path in screen2Paths {
+            XCTAssertEqual(controller.requestCount(for: path), 1, "Final HTTP request count for \(path) must stay == 1")
+            XCTAssertEqual(controller.cancelCount(for: path), 0, "Final HTTP cancel count for \(path) must stay == 0")
+        }
+
+        let afterStats = await scheduler.stats()
+        XCTAssertEqual(afterStats.activeP0, 0)
+        XCTAssertEqual(afterStats.activeP1, 0)
+        XCTAssertEqual(afterStats.activeP2, 0)
+        XCTAssertEqual(activeAskDelta.get(), 0, "PrimerByteSource asking(true/false) must stay strictly balanced")
+
+        try await edge.close()
+        await files.close()
+    }
+
+    func testClosingEdgeAfterPromotionCancelsUnderlyingPrimerFilesTransferCleanly() async throws {
+        let root = try Self.loadVectorsRoot()
+        let (planBytes, _) = try Self.loadPlanData(named: "perScreenAssets", from: root)
+        let assetsBase = Self.fixturesRoot().appendingPathComponent("sdk/fast-launch/per-screen-assets")
+        let sheetGlb = try Data(contentsOf: assetsBase.appendingPathComponent("assets/a_sheet_model.glb"))
+        let sheetFont = try Data(contentsOf: assetsBase.appendingPathComponent("assets/b_sheet_font.ttf"))
+        let sheetPhoto = try Data(contentsOf: assetsBase.appendingPathComponent("assets/c_sheet_photo.png"))
+        let screen1Hero = try Data(contentsOf: assetsBase.appendingPathComponent("assets/d_screen1_hero.png"))
+        let customOverlay = try Data(contentsOf: assetsBase.appendingPathComponent("assets/e_custom_overlay.png"))
+        let screen1Font = try Data(contentsOf: assetsBase.appendingPathComponent("assets/f_screen1_font.ttf"))
+
+        let screen2Paths: Set<String> = [
+            "assets/a_sheet_model.glb",
+            "assets/b_sheet_font.ttf",
+            "assets/c_sheet_photo.png",
+        ]
+        let entry = try Self.signedExperience(
+            experienceId: "exp_univ_8814_close",
+            planBytes: planBytes,
+            assets: [
+                ("assets/a_sheet_model.glb", "model3d", "assets/a_sheet_model.glb", "model/gltf-binary", sheetGlb),
+                ("assets/b_sheet_font.ttf", "font", "assets/b_sheet_font.ttf", "font/ttf", sheetFont),
+                ("assets/c_sheet_photo.png", "image", "assets/c_sheet_photo.png", "image/png", sheetPhoto),
+                ("assets/d_screen1_hero.png", "image", "assets/d_screen1_hero.png", "image/png", screen1Hero),
+                ("assets/e_custom_overlay.png", "image", "assets/e_custom_overlay.png", "image/png", customOverlay),
+                ("assets/f_screen1_font.ttf", "font", "assets/f_screen1_font.ttf", "font/ttf", screen1Font),
+            ]
+        )
+        let publication = try XCTUnwrap(
+            PrimerPublication(syncEntry: entry, defaultEnvironment: "test", trustedKeys: Self.testDevTrustRoots)
+        )
+
+        let hostName = "univ8814-close-\(UUID().uuidString.lowercased()).test"
+        let controller = P34ChunkedAssetController(
+            payloads: [
+                "assets/a_sheet_model.glb": sheetGlb,
+                "assets/b_sheet_font.ttf": sheetFont,
+                "assets/c_sheet_photo.png": sheetPhoto,
+            ],
+            pausedPaths: screen2Paths
+        )
+        P34ChunkedAssetURLProtocol.register(controller, forHost: hostName)
+        defer { P34ChunkedAssetURLProtocol.unregister(host: hostName) }
+
+        let sessionConfig = URLSessionConfiguration.ephemeral
+        sessionConfig.protocolClasses = [P34ChunkedAssetURLProtocol.self]
+        let urlSession = URLSession(configuration: sessionConfig)
+        defer { urlSession.invalidateAndCancel() }
+
+        let filesDir = tempDir.appendingPathComponent("univ8814-close-files", isDirectory: true)
+        let files = PrimerFiles(directory: filesDir, session: urlSession)
+        for screen1Bytes in [screen1Font, screen1Hero, customOverlay] {
+            _ = try await files.ingestVerifiedBlob(
+                sha256: Self.sha256Hex(screen1Bytes),
+                bytes: screen1Bytes,
+                expectedSize: screen1Bytes.count
+            )
+        }
+
+        let scheduler = PrimerMediaScheduler(maxCritical: 4, maxVisible: 4, maxPrefetch: 3)
+        let activeAskDelta = P34LockedBox<Int>(0)
+        let byteSource = PrimerByteSource(
+            publication: publication,
+            base: try XCTUnwrap(URL(string: "https://\(hostName)/")),
+            files: files,
+            scheduler: scheduler
+        ) { asking in
+            activeAskDelta.mutate { $0 += asking ? 1 : -1 }
+        }
+
+        let planHandle = try NuxMachinePlanHandle(plan: planBytes)
+        let machineSession = try planHandle.openSession()
+        let edge = NuxMachineEdge(
+            session: machineSession,
+            store: P34NoopStore(),
+            bytes: byteSource,
+            allowPlaceholderImages: true,
+            onReport: { _ in }
+        )
+
+        await edge.start(event: "opened", now: 1_000)
+        let stack1 = await edge.stack
+        let screen1Shown = try XCTUnwrap(stack1.first?.shown)
+
+        // Wait until all 3 Screen-2 P2 prefetches are paused mid-transfer inside PrimerFiles.
+        await controller.waitForFirstChunkCount(3)
+
+        // Navigate to Screen 2 so all 3 promote in place to P0/P1 without restarting.
+        let tap = try await captureSemanticTap(
+            edge: edge,
+            shown: screen1Shown,
+            label: "Open 3D Sheet",
+            now: 1_016
+        )
+        _ = await edge.frame(
+            semanticTaps: [tap],
+            on: screen1Shown,
+            elapsedSeconds: 1.0 / 60.0,
+            now: 1_032
+        )
+        let glbBoosted = await controller.waitForPriority(
+            "assets/a_sheet_model.glb",
+            atLeast: URLSessionTask.highPriority
+        )
+        XCTAssertTrue(glbBoosted)
+        for path in screen2Paths {
+            XCTAssertEqual(controller.requestCount(for: path), 1)
+            XCTAssertEqual(controller.cancelCount(for: path), 0)
+        }
+
+        // Now close the edge while all 3 promoted downloads are still mid-transfer ->
+        // every underlying PrimerFiles HTTP transfer must cancel cleanly!
+        try await edge.close()
+        for path in screen2Paths {
+            await controller.waitForCancellation(path)
+            XCTAssertEqual(controller.requestCount(for: path), 1, "\(path) must not restart on close")
+            XCTAssertEqual(controller.cancelCount(for: path), 1, "\(path) HTTP transfer must cancel when edge closes")
+        }
+
+        let drainDeadline = Date().addingTimeInterval(3.0)
+        while Date() < drainDeadline {
+            let s = await scheduler.stats()
+            if s.activeP0 == 0 && s.activeP1 == 0 && s.activeP2 == 0 && activeAskDelta.get() == 0 {
+                break
+            }
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        let finalStats = await scheduler.stats()
+        XCTAssertEqual(finalStats.activeP0, 0)
+        XCTAssertEqual(finalStats.activeP1, 0)
+        XCTAssertEqual(finalStats.activeP2, 0)
+        XCTAssertEqual(activeAskDelta.get(), 0, "asking(true/false) must return to 0 after edge.close()")
+
+        // No partial/corrupt files may exist in PrimerFiles canonical sha256 storage.
+        let glbPlace = await files.place(Self.sha256Hex(sheetGlb))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: glbPlace.path))
+
+        await files.close()
+    }
+
+    func testFailingPromotedPrimerFilesTransferSurfacesRecoveryOnScreen2() async throws {
+        let root = try Self.loadVectorsRoot()
+        let (planBytes, _) = try Self.loadPlanData(named: "perScreenAssets", from: root)
+        let assetsBase = Self.fixturesRoot().appendingPathComponent("sdk/fast-launch/per-screen-assets")
+        let sheetGlb = try Data(contentsOf: assetsBase.appendingPathComponent("assets/a_sheet_model.glb"))
+        let sheetFont = try Data(contentsOf: assetsBase.appendingPathComponent("assets/b_sheet_font.ttf"))
+        let sheetPhoto = try Data(contentsOf: assetsBase.appendingPathComponent("assets/c_sheet_photo.png"))
+        let screen1Hero = try Data(contentsOf: assetsBase.appendingPathComponent("assets/d_screen1_hero.png"))
+        let customOverlay = try Data(contentsOf: assetsBase.appendingPathComponent("assets/e_custom_overlay.png"))
+        let screen1Font = try Data(contentsOf: assetsBase.appendingPathComponent("assets/f_screen1_font.ttf"))
+
+        let entry = try Self.signedExperience(
+            experienceId: "exp_univ_8814_fail_after_promo",
+            planBytes: planBytes,
+            assets: [
+                ("assets/a_sheet_model.glb", "model3d", "assets/a_sheet_model.glb", "model/gltf-binary", sheetGlb),
+                ("assets/b_sheet_font.ttf", "font", "assets/b_sheet_font.ttf", "font/ttf", sheetFont),
+                ("assets/c_sheet_photo.png", "image", "assets/c_sheet_photo.png", "image/png", sheetPhoto),
+                ("assets/d_screen1_hero.png", "image", "assets/d_screen1_hero.png", "image/png", screen1Hero),
+                ("assets/e_custom_overlay.png", "image", "assets/e_custom_overlay.png", "image/png", customOverlay),
+                ("assets/f_screen1_font.ttf", "font", "assets/f_screen1_font.ttf", "font/ttf", screen1Font),
+            ]
+        )
+        let publication = try XCTUnwrap(
+            PrimerPublication(syncEntry: entry, defaultEnvironment: "test", trustedKeys: Self.testDevTrustRoots)
+        )
+
+        let hostName = "univ8814-fail-\(UUID().uuidString.lowercased()).test"
+        let controller = P34ChunkedAssetController(
+            payloads: [
+                "assets/a_sheet_model.glb": sheetGlb,
+                "assets/b_sheet_font.ttf": sheetFont,
+                "assets/c_sheet_photo.png": sheetPhoto,
+            ],
+            pausedPaths: ["assets/a_sheet_model.glb"]
+        )
+        P34ChunkedAssetURLProtocol.register(controller, forHost: hostName)
+        defer { P34ChunkedAssetURLProtocol.unregister(host: hostName) }
+
+        let sessionConfig = URLSessionConfiguration.ephemeral
+        sessionConfig.protocolClasses = [P34ChunkedAssetURLProtocol.self]
+        let urlSession = URLSession(configuration: sessionConfig)
+        defer { urlSession.invalidateAndCancel() }
+
+        let filesDir = tempDir.appendingPathComponent("univ8814-fail-files", isDirectory: true)
+        let files = PrimerFiles(directory: filesDir, session: urlSession)
+        for screen1Bytes in [screen1Font, screen1Hero, customOverlay] {
+            _ = try await files.ingestVerifiedBlob(
+                sha256: Self.sha256Hex(screen1Bytes),
+                bytes: screen1Bytes,
+                expectedSize: screen1Bytes.count
+            )
+        }
+
+        let scheduler = PrimerMediaScheduler(maxCritical: 4, maxVisible: 4, maxPrefetch: 3)
+        let activeAskDelta = P34LockedBox<Int>(0)
+        let byteSource = PrimerByteSource(
+            publication: publication,
+            base: try XCTUnwrap(URL(string: "https://\(hostName)/")),
+            files: files,
+            scheduler: scheduler
+        ) { asking in
+            activeAskDelta.mutate { $0 += asking ? 1 : -1 }
+        }
+
+        let planHandle = try NuxMachinePlanHandle(plan: planBytes)
+        let machineSession = try planHandle.openSession()
+        let reportedAssets = P34LockedBox<[NuxMachineAssets]>([])
+        let edge = NuxMachineEdge(
+            session: machineSession,
+            store: P34NoopStore(),
+            bytes: byteSource,
+            allowPlaceholderImages: true,
+            onReport: { report in
+                if case .delivered(_, let rows) = report {
+                    for row in rows {
+                        if case .assets(let state) = row {
+                            reportedAssets.mutate { $0.append(state) }
+                        }
+                    }
+                }
+            }
+        )
+
+        await edge.start(event: "opened", now: 1_000)
+        let stack1 = await edge.stack
+        let screen1Shown = try XCTUnwrap(stack1.first?.shown)
+
+        // Wait for .glb to pause mid-transfer at P2 while Screen 1 remains healthy.
+        await controller.waitForFirstChunk("assets/a_sheet_model.glb")
+        XCTAssertTrue(reportedAssets.get().isEmpty)
+
+        // Navigate to Screen 2 -> promotes .glb in place to P0.
+        let tap = try await captureSemanticTap(
+            edge: edge,
+            shown: screen1Shown,
+            label: "Open 3D Sheet",
+            now: 1_016
+        )
+        _ = await edge.frame(
+            semanticTaps: [tap],
+            on: screen1Shown,
+            elapsedSeconds: 1.0 / 60.0,
+            now: 1_032
+        )
+        let glbBoosted = await controller.waitForPriority(
+            "assets/a_sheet_model.glb",
+            atLeast: URLSessionTask.highPriority
+        )
+        XCTAssertTrue(glbBoosted)
+
+        // Now fail the promoted in-flight HTTP transfer -> Screen 2 must report `.failed(.offline)`.
+        controller.fail("assets/a_sheet_model.glb", error: URLError(.notConnectedToInternet))
+        await edge.assetsAnswered()
+        _ = await edge.frame(elapsedSeconds: 1.0 / 60.0, now: 1_048)
+
+        XCTAssertEqual(controller.requestCount(for: "assets/a_sheet_model.glb"), 1)
+        XCTAssertEqual(controller.cancelCount(for: "assets/a_sheet_model.glb"), 0)
+        if case .failed(let failures)? = reportedAssets.get().last {
+            XCTAssertEqual(failures.map(\.path), ["assets/a_sheet_model.glb"])
+            XCTAssertEqual(failures.first?.reason, .offline)
+        } else {
+            XCTFail("Failing a promoted P2->P0 transfer must surface .failed recovery on Screen 2; got \(reportedAssets.get())")
+        }
+        XCTAssertEqual(activeAskDelta.get(), 0)
+
+        try await edge.close()
+        await files.close()
+    }
+
+    func testPromotedQueuedP2AssetJumpsAheadOfRemainingP2ItemsInPrimerMediaScheduler() async throws {
+        let blockerBytes = Data("blocker-p0-asset-bytes".utf8)
+        let bgFirstBytes = Data("background-first-p2-bytes".utf8)
+        let bgPromotedBytes = Data("background-promoted-p2-bytes".utf8)
+        let root = try Self.loadVectorsRoot()
+        let (planBytes, _) = try Self.loadPlanData(named: "clientReady", from: root)
+
+        let entry = try Self.signedExperience(
+            experienceId: "exp_univ_8814_queued",
+            planBytes: planBytes,
+            assets: [
+                ("assets/blocker.bin", "image", "assets/blocker.bin", "image/png", blockerBytes),
+                ("assets/bg_first.bin", "image", "assets/bg_first.bin", "image/png", bgFirstBytes),
+                ("assets/bg_promoted.bin", "image", "assets/bg_promoted.bin", "image/png", bgPromotedBytes),
+            ]
+        )
+        let publication = try XCTUnwrap(
+            PrimerPublication(syncEntry: entry, defaultEnvironment: "test", trustedKeys: Self.testDevTrustRoots)
+        )
+
+        let hostName = "univ8814-queued-\(UUID().uuidString.lowercased()).test"
+        let controller = P34ChunkedAssetController(
+            payloads: [
+                "assets/blocker.bin": blockerBytes,
+                "assets/bg_first.bin": bgFirstBytes,
+                "assets/bg_promoted.bin": bgPromotedBytes,
+            ],
+            pausedPaths: ["assets/blocker.bin", "assets/bg_promoted.bin"]
+        )
+        P34ChunkedAssetURLProtocol.register(controller, forHost: hostName)
+        defer { P34ChunkedAssetURLProtocol.unregister(host: hostName) }
+
+        let sessionConfig = URLSessionConfiguration.ephemeral
+        sessionConfig.protocolClasses = [P34ChunkedAssetURLProtocol.self]
+        let urlSession = URLSession(configuration: sessionConfig)
+        defer { urlSession.invalidateAndCancel() }
+
+        let filesDir = tempDir.appendingPathComponent("univ8814-queued-files", isDirectory: true)
+        let files = PrimerFiles(directory: filesDir, session: urlSession)
+        let scheduler = PrimerMediaScheduler(maxCritical: 1, maxVisible: 1, maxPrefetch: 1)
+        let byteSource = PrimerByteSource(
+            publication: publication,
+            base: try XCTUnwrap(URL(string: "https://\(hostName)/")),
+            files: files,
+            scheduler: scheduler,
+            asking: { _ in }
+        )
+
+        // Hold the single P0 slot so both P2 requests queue in `pendingPrefetch` in FIFO order.
+        let blockerTask = Task {
+            try await byteSource.bytes(for: "assets/blocker.bin", priority: .critical)
+        }
+        await controller.waitForFirstChunk("assets/blocker.bin")
+
+        let bgFirstTask = Task {
+            try await byteSource.bytes(for: "assets/bg_first.bin", priority: .prefetch)
+        }
+        let waitFirstDeadline = Date().addingTimeInterval(3.0)
+        while await scheduler.stats().pendingP2 < 1, Date() < waitFirstDeadline {
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+
+        let bgPromotedTask = Task {
+            try await byteSource.bytes(for: "assets/bg_promoted.bin", priority: .prefetch)
+        }
+        let waitSecondDeadline = Date().addingTimeInterval(3.0)
+        while await scheduler.stats().pendingP2 < 2, Date() < waitSecondDeadline {
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+
+        // Cooperatively promote `bg_promoted.bin` (queued 2nd) from P2 -> P0.
+        XCTAssertTrue(byteSource.promote(for: "assets/bg_promoted.bin", to: .critical))
+        let promoQueueDeadline = Date().addingTimeInterval(3.0)
+        while Date() < promoQueueDeadline {
+            let s = await scheduler.stats()
+            if s.pendingP0 == 1 && s.pendingP2 == 1 { break }
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+        let queuedStats = await scheduler.stats()
+        XCTAssertEqual(queuedStats.pendingP0, 1, "Promoted queued P2 item must move into pendingP0")
+        XCTAssertEqual(queuedStats.pendingP2, 1, "Unpromoted P2 item must remain in pendingP2")
+
+        // Release blocker -> `bg_promoted.bin` must dispatch ahead of `bg_first.bin` at highPriority!
+        controller.release("assets/blocker.bin")
+        let blockerResult = try await blockerTask.value
+        XCTAssertEqual(blockerResult, blockerBytes)
+
+        await controller.waitForFirstChunk("assets/bg_promoted.bin")
+        XCTAssertEqual(
+            controller.requestCount(for: "assets/bg_first.bin"),
+            0,
+            "Unpromoted P2 item must remain paused while promoted P0 item transfers"
+        )
+        XCTAssertEqual(
+            controller.initialPriority(for: "assets/bg_promoted.bin"),
+            URLSessionTask.highPriority,
+            "Promoted queued item must start its URLSessionTask directly at highPriority"
+        )
+
+        controller.release("assets/bg_promoted.bin")
+        let promotedResult = try await bgPromotedTask.value
+        let firstResult = try await bgFirstTask.value
+        XCTAssertEqual(promotedResult, bgPromotedBytes)
+        XCTAssertEqual(firstResult, bgFirstBytes)
+        XCTAssertEqual(
+            controller.recordedRequestOrder(),
+            ["assets/blocker.bin", "assets/bg_promoted.bin", "assets/bg_first.bin"],
+            "Promoted queued P2 item must dispatch strictly ahead of earlier-queued P2 item"
+        )
+        XCTAssertEqual(controller.requestCount(for: "assets/bg_promoted.bin"), 1)
+        XCTAssertEqual(controller.requestCount(for: "assets/bg_first.bin"), 1)
+        XCTAssertEqual(controller.cancelCount(for: "assets/bg_promoted.bin"), 0)
+
+        await files.close()
+    }
+
     // MARK: - Helpers
+
+    private func captureSemanticTap(
+        edge: NuxMachineEdge,
+        shown: NuxMachineShown,
+        label: String,
+        now: Int64
+    ) async throws -> NuxMachineSemanticTap {
+        let maybePlayer = await edge.screen(for: shown)
+        let player = try XCTUnwrap(maybePlayer)
+        try await player.setLayoutSize(width: 390, height: 844)
+        _ = try await player.resize(pixelWidth: 390, pixelHeight: 844)
+        _ = await edge.frame(elapsedSeconds: 1.0 / 60.0, now: now)
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let drawableOpt: NuxieNativeDrawable? = await MainActor.run {
+            let layer = CAMetalLayer()
+            layer.device = device
+            layer.pixelFormat = .bgra8Unorm
+            layer.framebufferOnly = false
+            layer.drawableSize = CGSize(width: 390, height: 844)
+            layer.maximumDrawableCount = 2
+            layer.allowsNextDrawableTimeout = true
+            return layer.nextDrawable().map(NuxieNativeDrawable.init)
+        }
+        let drawable = try XCTUnwrap(drawableOpt)
+        let renderedGate = P34Gate()
+        let rendered = try await player.renderFrame(
+            layoutScaleFactor: 1.0,
+            drawable: .available(drawable),
+            clearColor: 0x00000000,
+            capturesSemantics: true,
+            completion: { Task { await renderedGate.open() } }
+        )
+        await renderedGate.wait()
+        let semantics = try XCTUnwrap(rendered.semantics)
+        let node = try XCTUnwrap(
+            semantics.tree.nodes.first(where: { $0.label == label }),
+            "Expected semantic node '\(label)' in \(semantics.tree.nodes.map(\.label))"
+        )
+        return NuxMachineSemanticTap(captureID: semantics.id, nodeID: node.id)
+    }
 
     private func seedWarmCache(
         storagePath: URL,
@@ -1526,6 +2166,299 @@ private final class P34ScopedByteSource: NuxMachineByteSource, @unchecked Sendab
             throw NuxMachineByteSourceFault.noFile(path)
         }
         return data
+    }
+}
+
+private final class P34ChunkedAssetController: @unchecked Sendable {
+    fileprivate final class StreamState: @unchecked Sendable {
+        let path: String
+        let payload: Data
+        let splitIndex: Int
+        weak var urlProtocol: URLProtocol?
+        weak var task: URLSessionTask?
+        var completedNormally = false
+        var stopped = false
+
+        init(path: String, payload: Data, urlProtocol: URLProtocol, task: URLSessionTask?) {
+            self.path = path
+            self.payload = payload
+            self.splitIndex = max(1, payload.count / 2)
+            self.urlProtocol = urlProtocol
+            self.task = task
+        }
+    }
+
+    private let lock = NSLock()
+    private let queue = DispatchQueue(label: "com.nuxie.test.p34-chunked-http")
+    private let payloads: [String: Data]
+    private let pausedPaths: Set<String>
+    private var requestCounts: [String: Int] = [:]
+    private var cancelCounts: [String: Int] = [:]
+    private var requestOrder: [String] = []
+    private var initialPriorities: [String: Float] = [:]
+    private var activeStreams: [String: [StreamState]] = [:]
+    private var firstChunkDeliveredPaths: Set<String> = []
+    private var firstChunkPathWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
+    private var firstChunkCountWaiters: [(target: Int, continuation: CheckedContinuation<Void, Never>)] = []
+    private var cancelWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
+
+    init(payloads: [String: Data], pausedPaths: Set<String>) {
+        self.payloads = payloads
+        self.pausedPaths = pausedPaths
+    }
+
+    func requestCount(for path: String) -> Int {
+        lock.withLock { requestCounts[path] ?? 0 }
+    }
+
+    func cancelCount(for path: String) -> Int {
+        lock.withLock { cancelCounts[path] ?? 0 }
+    }
+
+    func recordedRequestOrder() -> [String] {
+        lock.withLock { requestOrder }
+    }
+
+    func initialPriority(for path: String) -> Float? {
+        lock.withLock { initialPriorities[path] }
+    }
+
+    func pathsWithFirstChunk() -> Set<String> {
+        lock.withLock { firstChunkDeliveredPaths }
+    }
+
+    func currentTaskPriority(for path: String) -> Float? {
+        lock.withLock { activeStreams[path]?.last?.task?.priority }
+    }
+
+    func waitForPriority(_ path: String, atLeast expected: Float) async -> Bool {
+        let deadline = Date().addingTimeInterval(3.0)
+        while Date() < deadline {
+            if let current = currentTaskPriority(for: path), current >= expected - 0.001 {
+                return true
+            }
+            try? await Task.sleep(nanoseconds: 2_000_000)
+        }
+        return (currentTaskPriority(for: path) ?? -1) >= expected - 0.001
+    }
+
+    func waitForFirstChunk(_ path: String) async {
+        let already: Bool = lock.withLock { firstChunkDeliveredPaths.contains(path) }
+        guard !already else { return }
+        await withCheckedContinuation { continuation in
+            let resumeNow: Bool = lock.withLock {
+                if firstChunkDeliveredPaths.contains(path) { return true }
+                firstChunkPathWaiters[path, default: []].append(continuation)
+                return false
+            }
+            if resumeNow { continuation.resume() }
+        }
+    }
+
+    func waitForFirstChunkCount(_ target: Int) async {
+        let already: Bool = lock.withLock { firstChunkDeliveredPaths.count >= target }
+        guard !already else { return }
+        await withCheckedContinuation { continuation in
+            let resumeNow: Bool = lock.withLock {
+                if firstChunkDeliveredPaths.count >= target { return true }
+                firstChunkCountWaiters.append((target: target, continuation: continuation))
+                return false
+            }
+            if resumeNow { continuation.resume() }
+        }
+    }
+
+    func waitForCancellation(_ path: String) async {
+        let already: Bool = lock.withLock { (cancelCounts[path] ?? 0) > 0 }
+        guard !already else { return }
+        await withCheckedContinuation { continuation in
+            let resumeNow: Bool = lock.withLock {
+                if (cancelCounts[path] ?? 0) > 0 { return true }
+                cancelWaiters[path, default: []].append(continuation)
+                return false
+            }
+            if resumeNow { continuation.resume() }
+        }
+    }
+
+    func release(_ path: String) {
+        let streams: [StreamState] = lock.withLock { activeStreams[path] ?? [] }
+        for stream in streams {
+            queue.async { [self] in
+                let shouldSend: Bool = lock.withLock {
+                    guard !stream.stopped, !stream.completedNormally else { return false }
+                    stream.completedNormally = true
+                    return true
+                }
+                guard shouldSend, let proto = stream.urlProtocol else { return }
+                let remainder = stream.payload.dropFirst(stream.splitIndex)
+                if !remainder.isEmpty {
+                    proto.client?.urlProtocol(proto, didLoad: Data(remainder))
+                }
+                proto.client?.urlProtocolDidFinishLoading(proto)
+            }
+        }
+    }
+
+    func fail(_ path: String, error: Error) {
+        let streams: [StreamState] = lock.withLock { activeStreams[path] ?? [] }
+        for stream in streams {
+            queue.async { [self] in
+                let shouldSend: Bool = lock.withLock {
+                    guard !stream.stopped, !stream.completedNormally else { return false }
+                    stream.completedNormally = true
+                    return true
+                }
+                guard shouldSend, let proto = stream.urlProtocol else { return }
+                proto.client?.urlProtocol(proto, didFailWithError: error)
+            }
+        }
+    }
+
+    fileprivate func start(_ proto: URLProtocol) -> StreamState? {
+        guard let url = proto.request.url else {
+            proto.client?.urlProtocol(proto, didFailWithError: URLError(.badURL))
+            return nil
+        }
+        let path = url.path.hasPrefix("/") ? String(url.path.dropFirst()) : url.path
+        guard let payload = payloads[path] else {
+            let response = HTTPURLResponse(url: url, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)!
+            proto.client?.urlProtocol(proto, didReceive: response, cacheStoragePolicy: .notAllowed)
+            proto.client?.urlProtocolDidFinishLoading(proto)
+            return nil
+        }
+        let stream = StreamState(path: path, payload: payload, urlProtocol: proto, task: proto.task)
+        let shouldPause = pausedPaths.contains(path)
+        lock.withLock {
+            requestCounts[path, default: 0] += 1
+            requestOrder.append(path)
+            if initialPriorities[path] == nil, let priority = proto.task?.priority {
+                initialPriorities[path] = priority
+            }
+            activeStreams[path, default: []].append(stream)
+        }
+        queue.async { [self] in
+            let shouldSend: Bool = lock.withLock { !stream.stopped }
+            guard shouldSend, let activeProto = stream.urlProtocol else { return }
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Length": "\(payload.count)"]
+            )!
+            activeProto.client?.urlProtocol(activeProto, didReceive: response, cacheStoragePolicy: .notAllowed)
+            if shouldPause {
+                let firstHalf = Data(payload.prefix(stream.splitIndex))
+                activeProto.client?.urlProtocol(activeProto, didLoad: firstHalf)
+                let (pathWaiters, countWaiters): ([CheckedContinuation<Void, Never>], [CheckedContinuation<Void, Never>]) = lock.withLock {
+                    firstChunkDeliveredPaths.insert(path)
+                    let pw = firstChunkPathWaiters.removeValue(forKey: path) ?? []
+                    var cw: [CheckedContinuation<Void, Never>] = []
+                    var remaining: [(target: Int, continuation: CheckedContinuation<Void, Never>)] = []
+                    for waiter in firstChunkCountWaiters {
+                        if firstChunkDeliveredPaths.count >= waiter.target {
+                            cw.append(waiter.continuation)
+                        } else {
+                            remaining.append(waiter)
+                        }
+                    }
+                    firstChunkCountWaiters = remaining
+                    return (pw, cw)
+                }
+                for waiter in pathWaiters { waiter.resume() }
+                for waiter in countWaiters { waiter.resume() }
+            } else {
+                let shouldFinish: Bool = lock.withLock {
+                    guard !stream.stopped else { return false }
+                    stream.completedNormally = true
+                    return true
+                }
+                guard shouldFinish else { return }
+                activeProto.client?.urlProtocol(activeProto, didLoad: payload)
+                activeProto.client?.urlProtocolDidFinishLoading(activeProto)
+            }
+        }
+        return stream
+    }
+
+    fileprivate func stop(_ stream: StreamState) {
+        let wasAlreadyStopped: Bool = lock.withLock {
+            if stream.stopped { return true }
+            stream.stopped = true
+            return false
+        }
+        guard !wasAlreadyStopped else { return }
+        // Drain any in-flight client callback on `queue` before returning from `stopLoading()`.
+        queue.sync {}
+        let waiters: [CheckedContinuation<Void, Never>] = lock.withLock {
+            if var list = activeStreams[stream.path] {
+                list.removeAll { $0 === stream }
+                activeStreams[stream.path] = list
+            }
+            guard !stream.completedNormally else { return [] }
+            cancelCounts[stream.path, default: 0] += 1
+            return cancelWaiters.removeValue(forKey: stream.path) ?? []
+        }
+        for waiter in waiters { waiter.resume() }
+    }
+}
+
+private final class P34ChunkedAssetURLProtocol: URLProtocol, @unchecked Sendable {
+    private static let registryLock = NSLock()
+    private static var controllers: [String: P34ChunkedAssetController] = [:]
+
+    private let stateLock = NSLock()
+    private var controller: P34ChunkedAssetController?
+    private var stream: P34ChunkedAssetController.StreamState?
+
+    static func register(_ controller: P34ChunkedAssetController, forHost host: String) {
+        registryLock.withLock { controllers[host] = controller }
+    }
+
+    static func unregister(host: String) {
+        registryLock.withLock { _ = controllers.removeValue(forKey: host) }
+    }
+
+    private static func controller(for url: URL?) -> P34ChunkedAssetController? {
+        guard let host = url?.host else { return nil }
+        return registryLock.withLock { controllers[host] }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        controller(for: request.url) != nil
+    }
+
+    override class func canInit(with task: URLSessionTask) -> Bool {
+        controller(for: task.currentRequest?.url ?? task.originalRequest?.url) != nil
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
+    override func startLoading() {
+        guard let controller = Self.controller(for: request.url) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.cannotFindHost))
+            return
+        }
+        let started = controller.start(self)
+        stateLock.withLock {
+            self.controller = controller
+            self.stream = started
+        }
+    }
+
+    override func stopLoading() {
+        let pair: (P34ChunkedAssetController?, P34ChunkedAssetController.StreamState?) = stateLock.withLock {
+            defer {
+                self.controller = nil
+                self.stream = nil
+            }
+            return (self.controller, self.stream)
+        }
+        if let controller = pair.0, let stream = pair.1 {
+            controller.stop(stream)
+        }
     }
 }
 #endif

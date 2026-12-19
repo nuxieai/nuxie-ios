@@ -99,6 +99,7 @@ package actor PrimerFiles {
     private struct Fetch {
         let id: UUID
         let work: Task<Void, Never>
+        let priorityHandle: BoundedHTTPDownloadPriorityHandle
         var waiters: [UUID: Waiter]
     }
 
@@ -229,7 +230,8 @@ package actor PrimerFiles {
         sha256: String,
         sizeBytes: Int,
         base: URL,
-        repairIfCorrupt: Bool = true
+        repairIfCorrupt: Bool = true,
+        priorityHandle: BoundedHTTPDownloadPriorityHandle? = nil
     ) async throws -> URL {
         try Task.checkCancellation()
         let destination = place(sha256)
@@ -273,18 +275,23 @@ package actor PrimerFiles {
         let ask = UUID()
         let fetchId: UUID
         if let running = fetching[sha256] {
+            if let priorityHandle {
+                running.priorityHandle.promote(to: priorityHandle.priority)
+            }
             fetchId = running.id
         } else {
             let source = try Self.resolve(key: key, under: base)
             let newId = UUID()
+            let effectiveHandle = priorityHandle ?? BoundedHTTPDownloadPriorityHandle()
             let work = startFetchTask(
                 fetchId: newId,
                 source: source,
                 destination: destination,
                 sha256: sha256,
-                sizeBytes: sizeBytes
+                sizeBytes: sizeBytes,
+                priorityHandle: effectiveHandle
             )
-            fetching[sha256] = Fetch(id: newId, work: work, waiters: [:])
+            fetching[sha256] = Fetch(id: newId, work: work, priorityHandle: effectiveHandle, waiters: [:])
             fetchId = newId
         }
         return try await withTaskCancellationHandler {
@@ -360,13 +367,20 @@ package actor PrimerFiles {
         }
     }
 
+    /// Promotes the underlying HTTP transfer priority for an in-flight fetch of
+    /// `sha256` without cancelling or restarting the transfer.
+    package func promoteTransferPriority(sha256: String, to taskPriority: Float) {
+        fetching[sha256]?.priorityHandle.promote(to: taskPriority)
+    }
+
     /// Fetch the file at `source`, check it, and write it to `destination`.
     private func startFetchTask(
         fetchId: UUID,
         source: URL,
         destination: URL,
         sha256: String,
-        sizeBytes: Int
+        sizeBytes: Int,
+        priorityHandle: BoundedHTTPDownloadPriorityHandle
     ) -> Task<Void, Never> {
         Task.detached { [self, directory, session] in
             let result: Result<(url: URL, actualSize: Int), Error>
@@ -401,7 +415,12 @@ package actor PrimerFiles {
                     let download: BoundedHTTPDownload
                     do {
                         download = try await BoundedHTTPAcquisition.download(
-                            from: source, using: session, maximumBytes: sizeBytes, temporaryDirectory: incoming)
+                            from: source,
+                            using: session,
+                            maximumBytes: sizeBytes,
+                            temporaryDirectory: incoming,
+                            priorityHandle: priorityHandle
+                        )
                     } catch let failed as BoundedHTTPTransportError {
                         // The transport's own error, so a page's recovery can
                         // tell no connection from anything else.
@@ -506,9 +525,16 @@ package actor PrimerFiles {
         sha256: String,
         sizeBytes: Int,
         base: URL,
-        fileExtension: String
+        fileExtension: String,
+        priorityHandle: BoundedHTTPDownloadPriorityHandle? = nil
     ) async throws -> URL {
-        let stored = try await ensure(key: key, sha256: sha256, sizeBytes: sizeBytes, base: base)
+        let stored = try await ensure(
+            key: key,
+            sha256: sha256,
+            sizeBytes: sizeBytes,
+            base: base,
+            priorityHandle: priorityHandle
+        )
         let ext = Self.sanitizedVideoExtension(fileExtension)
         let videoDir = directory.appendingPathComponent("video", isDirectory: true)
         try FileManager.default.createDirectory(at: videoDir, withIntermediateDirectories: true)

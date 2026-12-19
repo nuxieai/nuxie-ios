@@ -18,6 +18,47 @@ struct BoundedHTTPDownload {
     let sha256: String
 }
 
+/// Thread-safe handle allowing callers (such as `PrimerFiles`) to boost an
+/// active or about-to-start `URLSessionTask`'s priority in place (for example
+/// on `P2 -> P0/P1` promotion) without cancelling or restarting the transfer.
+package final class BoundedHTTPDownloadPriorityHandle: @unchecked Sendable {
+    private let lock = NSLock()
+    private var currentPriority: Float
+    private weak var task: URLSessionTask?
+
+    package init(initialPriority: Float = URLSessionTask.defaultPriority) {
+        self.currentPriority = Self.clamped(initialPriority)
+    }
+
+    func attach(_ task: URLSessionTask) {
+        let priority: Float = lock.withLock {
+            self.task = task
+            return currentPriority
+        }
+        task.priority = priority
+    }
+
+    /// Monotonically boosts the transfer priority without ever downgrading.
+    package func promote(to priority: Float) {
+        let clamped = Self.clamped(priority)
+        let target: URLSessionTask? = lock.withLock {
+            guard clamped > currentPriority else { return nil }
+            currentPriority = clamped
+            return task
+        }
+        target?.priority = clamped
+    }
+
+    package var priority: Float {
+        lock.withLock { currentPriority }
+    }
+
+    private static func clamped(_ value: Float) -> Float {
+        guard value.isFinite else { return URLSessionTask.defaultPriority }
+        return min(max(value, URLSessionTask.lowPriority), URLSessionTask.highPriority)
+    }
+}
+
 final class BoundedHTTPRedirectDelegate: NSObject, URLSessionTaskDelegate,
     @unchecked Sendable
 {
@@ -579,6 +620,7 @@ enum BoundedHTTPAcquisition {
         maximumBytes: Int,
         temporaryDirectory: URL = FileManager.default.temporaryDirectory,
         allowsConstrainedNetworkAccess: Bool = true,
+        priorityHandle: BoundedHTTPDownloadPriorityHandle? = nil,
         responseValidator: (@Sendable (URLResponse) throws -> Void)? = nil,
         redirectValidator: (@Sendable (URL) -> Bool)? = nil
     ) async throws -> BoundedHTTPDownload {
@@ -613,6 +655,7 @@ enum BoundedHTTPAcquisition {
                 if #available(iOS 15.0, macOS 12.0, *) {
                     dataTask.delegate = delegate
                 }
+                priorityHandle?.attach(dataTask)
                 delegate.start(task: dataTask, continuation: continuation)
             }
         } onCancel: {
