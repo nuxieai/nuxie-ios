@@ -70,12 +70,17 @@ let machineTestsOnly: Bool = {
 }()
 let machineSupportsSimX86_64: Bool = {
     guard machineTestsOnly else { return true }
-    return [
-        "ios-arm64_x86_64-simulator",
-        "ios-x86_64-simulator",
-    ].contains { slice in
-        FileManager.default.fileExists(atPath: localMachineURL.appendingPathComponent(slice).path)
+    let plistURL = localMachineURL.appendingPathComponent("Info.plist")
+    if let data = try? Data(contentsOf: plistURL),
+       let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+       let libs = plist["AvailableLibraries"] as? [[String: Any]] {
+        return libs.contains { lib in
+            (lib["SupportedPlatform"] as? String) == "ios"
+                && (lib["SupportedPlatformVariant"] as? String) == "simulator"
+                && ((lib["SupportedArchitectures"] as? [String])?.contains("x86_64") ?? false)
+        }
     }
+    return false
 }()
 let machineSwiftDefines: [SwiftSetting] = {
     var defines: [SwiftSetting] = [
