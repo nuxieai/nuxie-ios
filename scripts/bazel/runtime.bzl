@@ -38,6 +38,8 @@ def _runtime_repository_impl(ctx):
     machine_local = ctx.getenv("NUX_MACHINE_USE_LOCAL", "")
     if machine_local not in ["", "0", "1"]:
         fail("NUX_MACHINE_USE_LOCAL must be unset, 1 or 0")
+    if machine_local != "0" and staged_machine.exists:
+        ctx.watch_tree(staged_machine)
     if machine_local == "1":
         if not staged_machine.exists:
             fail(_UNSTAGED_MACHINE_MESSAGE)
@@ -48,8 +50,6 @@ def _runtime_repository_impl(ctx):
         and staged_machine.exists
         and _bundle_carries_compiler(ctx, staged_machine)
     )
-    if tests_only_machine:
-        ctx.watch_tree(staged_machine)
 
     if local == "1":
         staged = repo_root.get_child(".artifacts/Nux.xcframework")
