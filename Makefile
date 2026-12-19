@@ -168,6 +168,7 @@ generate: check-staged-runtime-xcframework check-xcodegen check-privacy-manifest
 	@set -eu; \
 	MACHINE_SDK=YES; \
 	MACHINE=NO; \
+	RUNTIME_XCFRAMEWORK="$(STAGED_RUNTIME_XCFRAMEWORK)"; \
 	SIM_HEADERS=".artifacts/NuxMachine.xcframework/ios-arm64-simulator/Headers"; \
 	SIM_LIB=".artifacts/NuxMachine.xcframework/ios-arm64-simulator/libnux_machine_capi.a"; \
 	DEV_HEADERS=".artifacts/NuxMachine.xcframework/ios-arm64/Headers"; \
@@ -177,12 +178,17 @@ generate: check-staged-runtime-xcframework check-xcodegen check-privacy-manifest
 	if [ "$${NUX_MACHINE_USE_LOCAL-}" != "0" ] && [ -f "$(STAGED_MACHINE_XCFRAMEWORK)/Info.plist" ]; then \
 		eval "$$(python3 scripts/resolve-machine-slices.py "$(STAGED_MACHINE_XCFRAMEWORK)")"; \
 	fi; \
-	CURRENT_HASH=$$( (echo "machine_sdk=$$MACHINE_SDK machine=$$MACHINE sim_h=$$SIM_HEADERS sim_l=$$SIM_LIB dev_h=$$DEV_HEADERS dev_l=$$DEV_LIB x86=$$SIM_X86_64_COND"; cat project.yml project-machine-sdk.yml project-machine.yml; find Sources Tests Examples -type f -print | sort) | shasum -a 256 | awk '{print $$1}' ); \
+	if [ "$$MACHINE" = "YES" ]; then \
+		RUNTIME_XCFRAMEWORK="$(RUNTIME_ARTIFACTS_DIR)/Nux-tests-only-engine.xcframework"; \
+		python3 scripts/strip-machine-from-runtime.py "$(STAGED_RUNTIME_XCFRAMEWORK)" "$$RUNTIME_XCFRAMEWORK"; \
+	fi; \
+	CURRENT_HASH=$$( (echo "machine_sdk=$$MACHINE_SDK machine=$$MACHINE runtime=$$RUNTIME_XCFRAMEWORK sim_h=$$SIM_HEADERS sim_l=$$SIM_LIB dev_h=$$DEV_HEADERS dev_l=$$DEV_LIB x86=$$SIM_X86_64_COND"; cat project.yml project-machine-sdk.yml project-machine.yml; find Sources Tests Examples -type f -print | sort) | shasum -a 256 | awk '{print $$1}' ); \
 	STORED_HASH=$$(cat "$(XCODEGEN_INPUTS)" 2>/dev/null || true); \
 	if [ -d "$(XCODEPROJ)" ] && [ "$$CURRENT_HASH" = "$$STORED_HASH" ]; then \
 		echo "Xcode project is up to date."; \
 	else \
 		echo "Generating Xcode project..."; \
+		NUX_RUNTIME_XCFRAMEWORK_PATH=$$RUNTIME_XCFRAMEWORK \
 		NUXIE_XCODEGEN_MACHINE_SDK=$$MACHINE_SDK \
 		NUXIE_XCODEGEN_MACHINE=$$MACHINE \
 		NUX_MACHINE_SIM_HEADERS=$$SIM_HEADERS \
@@ -218,6 +224,9 @@ stage-runtime-xcframework:
 	scripts/verify-runtime-artifact.sh --xcframework "$$candidate" $(RUNTIME_SLICE_OPTION); \
 	rm -rf "$(STAGED_RUNTIME_XCFRAMEWORK)"; \
 	mv "$$candidate" "$(STAGED_RUNTIME_XCFRAMEWORK)"; \
+	if [ -f "$(STAGED_MACHINE_XCFRAMEWORK)/Info.plist" ] && [ "$$(python3 scripts/resolve-machine-slices.py --purpose "$(STAGED_MACHINE_XCFRAMEWORK)")" = "tests-only" ]; then \
+		python3 scripts/strip-machine-from-runtime.py "$(STAGED_RUNTIME_XCFRAMEWORK)" "$(RUNTIME_ARTIFACTS_DIR)/Nux-tests-only-engine.xcframework"; \
+	fi; \
 	echo "Staged $(STAGED_RUNTIME_XCFRAMEWORK)"
 
 # The Nux machine's library is the product one (no compiler) or the tests-only
@@ -240,10 +249,14 @@ stage-machine-xcframework:
 	ditto "$$source" "$$temporary/NuxMachine.xcframework"; \
 	cp "$$metadata" "$$temporary/NuxMachine.metadata.json"; \
 	scripts/verify-machine-xcframework.py "$$temporary/NuxMachine.xcframework" "$$temporary/NuxMachine.metadata.json"; \
-	python3 -c 'import pathlib, sys; b = pathlib.Path(sys.argv[1]); m = "module NuxMachineCompileC {\n    header \"nux_machine_compile.h\"\n    export *\n}\n"; [p.write_text(m, encoding="utf-8") for p in b.glob("*/Headers/**/module.modulemap") if (p.parent / "nux_machine_compile.h").is_file()]' "$$temporary/NuxMachine.xcframework"; \
 	rm -rf "$(STAGED_MACHINE_XCFRAMEWORK)"; \
 	mv -f "$$temporary/NuxMachine.metadata.json" "$(RUNTIME_ARTIFACTS_DIR)/NuxMachine.metadata.json"; \
 	mv "$$temporary/NuxMachine.xcframework" "$(STAGED_MACHINE_XCFRAMEWORK)"; \
+	if [ -d "$(STAGED_RUNTIME_XCFRAMEWORK)" ] && [ "$$(python3 scripts/resolve-machine-slices.py --purpose "$(STAGED_MACHINE_XCFRAMEWORK)")" = "tests-only" ]; then \
+		python3 scripts/strip-machine-from-runtime.py "$(STAGED_RUNTIME_XCFRAMEWORK)" "$(RUNTIME_ARTIFACTS_DIR)/Nux-tests-only-engine.xcframework"; \
+	else \
+		rm -rf "$(RUNTIME_ARTIFACTS_DIR)/Nux-tests-only-engine.xcframework"; \
+	fi; \
 	rm -f .build/manifest.db; \
 	echo "Staged $(STAGED_MACHINE_XCFRAMEWORK) (pass NUX_MACHINE_USE_LOCAL=1 for SwiftPM if a prior manifest was cached)"
 

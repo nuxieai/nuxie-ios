@@ -25,25 +25,55 @@ filegroup(name = "xcframework", srcs = glob(["Nux.xcframework/**"]))
 def _runtime_repository_impl(ctx):
     metadata_path = ctx.path(ctx.attr.metadata)
     metadata = json.decode(ctx.read(metadata_path))
+    repo_root = metadata_path.dirname.dirname
     local = ctx.getenv("NUX_RUNTIME_USE_LOCAL", "1")
     if local not in ["0", "1"]:
         fail("NUX_RUNTIME_USE_LOCAL must be unset, 1 or 0")
+
+    # Watch any local tests-only NuxMachine.xcframework: when present, strip
+    # NuxMachineC and localize _nux_machine_* out of the runtime view so the
+    # tests-only compiler archive is the sole machine implementation.
+    staged_machine = repo_root.get_child(".artifacts/NuxMachine.xcframework")
+    ctx.watch(staged_machine)
+    machine_local = ctx.getenv("NUX_MACHINE_USE_LOCAL", "")
+    if machine_local not in ["", "0", "1"]:
+        fail("NUX_MACHINE_USE_LOCAL must be unset, 1 or 0")
+    tests_only_machine = (
+        machine_local != "0"
+        and staged_machine.exists
+        and _bundle_carries_compiler(ctx, staged_machine)
+    )
+    if tests_only_machine:
+        ctx.watch_tree(staged_machine)
+
     if local == "1":
-        staged = metadata_path.dirname.dirname.get_child(".artifacts/Nux.xcframework")
+        staged = repo_root.get_child(".artifacts/Nux.xcframework")
         if not staged.exists:
             fail(_UNSTAGED_RUNTIME_MESSAGE)
         ctx.watch_tree(staged)
-        ctx.symlink(staged, "Nux.xcframework")
+        raw_runtime = staged
     else:
         ctx.download_and_extract(
             url = metadata["url"],
             sha256 = metadata["checksum"],
             type = "zip",
+            output = "_raw" if tests_only_machine else "",
         )
-        if not ctx.path("Nux.xcframework/Info.plist").exists:
+        raw_runtime = ctx.path("_raw/Nux.xcframework") if tests_only_machine else ctx.path("Nux.xcframework")
+        if not raw_runtime.get_child("Info.plist").exists:
             fail("The pinned archive did not contain Nux.xcframework")
+
+    if tests_only_machine:
+        stripper = repo_root.get_child("scripts/strip-machine-from-runtime.py")
+        ctx.watch(stripper)
+        result = ctx.execute(["python3", str(stripper), str(raw_runtime), str(ctx.path("Nux.xcframework"))])
+        if result.return_code != 0:
+            fail("Failed to prepare tests-only engine runtime without NuxMachineC:\n" + result.stderr)
+    elif local == "1":
+        ctx.symlink(raw_runtime, "Nux.xcframework")
+
     ctx.file("BUILD.bazel", _BUILD)
-    ctx.file("source-root.bzl", "SDK_SOURCE_ROOT = " + repr(str(metadata_path.dirname.dirname)) + "\n")
+    ctx.file("source-root.bzl", "SDK_SOURCE_ROOT = " + repr(str(repo_root)) + "\n")
 
 _MACHINE_BUILD = """\
 load("@rules_apple//apple:apple.bzl", "apple_static_xcframework_import")
@@ -106,48 +136,6 @@ def _detect_machine_simulator_archs(ctx, bundle):
                 archs.append("x86_64")
     return archs
 
-_COMPILE_MODULEMAP = """\
-module NuxMachineCompileC {
-    header "nux_machine_compile.h"
-    export *
-}
-"""
-
-def _stage_tests_only_xcframework(ctx, staged):
-    """Materialize a tests-only XCFramework exposing NuxMachineCompileC instead of NuxMachineC.
-
-    The production Nux.xcframework already defines module NuxMachineC across all
-    slices; isolating the compiler-only module avoids Clang module redefinition
-    errors in Bazel when NuxMachineTestSupport imports both targets.
-    """
-    info_plist = staged.get_child("Info.plist")
-    if info_plist.exists:
-        ctx.symlink(info_plist, "NuxMachine.xcframework/Info.plist")
-    for entry in staged.readdir():
-        if entry.basename == "Info.plist":
-            continue
-        if not entry.is_dir:
-            ctx.symlink(entry, "NuxMachine.xcframework/" + entry.basename)
-            continue
-        slice_rel = "NuxMachine.xcframework/" + entry.basename
-        for child in entry.readdir():
-            if child.basename != "Headers" or not child.is_dir:
-                ctx.symlink(child, slice_rel + "/" + child.basename)
-                continue
-            headers_rel = slice_rel + "/Headers"
-            for hdr in child.readdir():
-                if hdr.is_dir and hdr.basename in ("NuxMachineC", "NuxMachineCompileC"):
-                    nested_rel = headers_rel + "/" + hdr.basename
-                    for nested in hdr.readdir():
-                        if nested.basename == "module.modulemap":
-                            ctx.file(nested_rel + "/module.modulemap", _COMPILE_MODULEMAP)
-                        else:
-                            ctx.symlink(nested, nested_rel + "/" + nested.basename)
-                elif hdr.basename == "module.modulemap":
-                    ctx.file(headers_rel + "/module.modulemap", _COMPILE_MODULEMAP)
-                else:
-                    ctx.symlink(hdr, headers_rel + "/" + hdr.basename)
-
 def _machine_repository_impl(ctx):
     staged = ctx.path(ctx.attr.metadata).dirname.dirname.get_child(".artifacts/NuxMachine.xcframework")
     # Watched whether or not it exists, so staging or removing the local
@@ -176,7 +164,7 @@ def _machine_repository_impl(ctx):
         available = True
         simulator_archs = _detect_machine_simulator_archs(ctx, staged)
         if purpose == "tests-only":
-            _stage_tests_only_xcframework(ctx, staged)
+            ctx.symlink(staged, "NuxMachine.xcframework")
             ctx.file("BUILD.bazel", _MACHINE_BUILD.format(testonly = "True"))
         else:
             ctx.file("BUILD.bazel", "")

@@ -1,7 +1,7 @@
 #if os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
 import Foundation
 import NuxMachine
-@_implementationOnly import NuxMachineCompileC
+@_implementationOnly import NuxMachineC
 
 // FOR TESTS ONLY. The tests-only machine library adds the `.pr` compiler
 // and a fixed stand-in world (`nux_machine_compile.h`); this module is the
@@ -35,14 +35,14 @@ extension NuxMachineSession {
         let borrowed = files.flatMap { [$0.path, $0.text] } + assets.map(\.path)
             + drawings.flatMap { [$0.set, $0.name, $0.body] } + [root, app, experience]
         let status: UInt32 = try CompileStrings.lend(borrowed) { views in
-            var given: [NuxMachineCompileC.NuxMachineFile] = []
+            var given: [NuxMachineC.NuxMachineFile] = []
             for at in files.indices {
-                given.append(NuxMachineCompileC.NuxMachineFile(path: views[2 * at], text: views[2 * at + 1]))
+                given.append(NuxMachineC.NuxMachineFile(path: views[2 * at], text: views[2 * at + 1]))
             }
             let rows = assets.enumerated().map { at, asset in asset.carried(path: views[2 * files.count + at]) }
             let drawn = 2 * files.count + assets.count
             let icons = drawings.enumerated().map { at, drawing in
-                NuxMachineCompileC.NuxMachineDrawing(set: views[drawn + 3 * at], name: views[drawn + 3 * at + 1],
+                NuxMachineC.NuxMachineDrawing(set: views[drawn + 3 * at], name: views[drawn + 3 * at + 1],
                                   width: drawing.width, height: drawing.height, body: views[drawn + 3 * at + 2])
             }
             let tail = views.count - 3
@@ -115,33 +115,33 @@ extension NuxMachineSheetPresenter {
 extension NuxMachineAsset {
     /// The row as the header lays it out, its path lent for the call: the
     /// one place the struct is made.
-    fileprivate func carried(path lent: NuxMachineCompileC.NuxMachineStr) -> NuxMachineCompileC.NuxMachineAsset {
+    fileprivate func carried(path lent: NuxMachineC.NuxMachineStr) -> NuxMachineC.NuxMachineAsset {
         switch kind {
         case .picture(let width, let height):
-            NuxMachineCompileC.NuxMachineAsset(path: lent, kind: UInt32(NUX_MACHINE_ASSET_PICTURE), bytes: byteCount,
+            NuxMachineC.NuxMachineAsset(path: lent, kind: UInt32(NUX_MACHINE_ASSET_PICTURE), bytes: byteCount,
                             width: width, height: height)
         case .font:
-            NuxMachineCompileC.NuxMachineAsset(path: lent, kind: UInt32(NUX_MACHINE_ASSET_FONT), bytes: byteCount, width: 0, height: 0)
+            NuxMachineC.NuxMachineAsset(path: lent, kind: UInt32(NUX_MACHINE_ASSET_FONT), bytes: byteCount, width: 0, height: 0)
         case .video(let width, let height):
-            NuxMachineCompileC.NuxMachineAsset(path: lent, kind: UInt32(NUX_MACHINE_ASSET_VIDEO), bytes: byteCount,
+            NuxMachineC.NuxMachineAsset(path: lent, kind: UInt32(NUX_MACHINE_ASSET_VIDEO), bytes: byteCount,
                             width: width, height: height)
         case .shader:
-            NuxMachineCompileC.NuxMachineAsset(path: lent, kind: UInt32(NUX_MACHINE_ASSET_SHADER), bytes: byteCount, width: 0, height: 0)
+            NuxMachineC.NuxMachineAsset(path: lent, kind: UInt32(NUX_MACHINE_ASSET_SHADER), bytes: byteCount, width: 0, height: 0)
         case .model3d:
             // Matches `NUX_MACHINE_ASSET_MODEL3D = 9` in `nux_machine.h`.
-            NuxMachineCompileC.NuxMachineAsset(path: lent, kind: 9, bytes: byteCount, width: 0, height: 0)
+            NuxMachineC.NuxMachineAsset(path: lent, kind: 9, bytes: byteCount, width: 0, height: 0)
         case .audio:
             // Matches `NUX_MACHINE_ASSET_AUDIO = 10` in `nux_machine.h`.
-            NuxMachineCompileC.NuxMachineAsset(path: lent, kind: 10, bytes: byteCount, width: 0, height: 0)
+            NuxMachineC.NuxMachineAsset(path: lent, kind: 10, bytes: byteCount, width: 0, height: 0)
         case .other:
-            NuxMachineCompileC.NuxMachineAsset(path: lent, kind: UInt32(NUX_MACHINE_ASSET_OTHER), bytes: byteCount, width: 0, height: 0)
+            NuxMachineC.NuxMachineAsset(path: lent, kind: UInt32(NUX_MACHINE_ASSET_OTHER), bytes: byteCount, width: 0, height: 0)
         }
     }
 }
 
 /// Strings lent to the compiler for the length of one call.
 private enum CompileStrings {
-    static func lend<Result>(_ strings: [String], _ body: ([NuxMachineCompileC.NuxMachineStr]) throws -> Result) rethrows -> Result {
+    static func lend<Result>(_ strings: [String], _ body: ([NuxMachineC.NuxMachineStr]) throws -> Result) rethrows -> Result {
         let buffers = strings.map { string -> UnsafeMutableBufferPointer<UInt8> in
             let bytes = Array(string.utf8)
             let buffer = UnsafeMutableBufferPointer<UInt8>.allocate(capacity: max(bytes.count, 1))
@@ -150,7 +150,7 @@ private enum CompileStrings {
         }
         defer { buffers.forEach { $0.deallocate() } }
         let views = zip(strings, buffers).map { string, buffer in
-            NuxMachineCompileC.NuxMachineStr(ptr: UnsafePointer(buffer.baseAddress), len: string.utf8.count)
+            NuxMachineC.NuxMachineStr(ptr: UnsafePointer(buffer.baseAddress), len: string.utf8.count)
         }
         return try body(views)
     }

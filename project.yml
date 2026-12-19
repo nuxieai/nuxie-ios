@@ -33,7 +33,7 @@ targets:
         excludes:
           - PrivacyInfo.xcprivacy
     dependencies:
-      - framework: .artifacts/Nux.xcframework
+      - framework: ${NUX_RUNTIME_XCFRAMEWORK_PATH}
         embed: false
         link: true
       - sdk: libz.tbd
@@ -67,7 +67,7 @@ targets:
         excludes:
           - PrivacyInfo.xcprivacy
     dependencies:
-      - framework: .artifacts/Nux.xcframework
+      - framework: ${NUX_RUNTIME_XCFRAMEWORK_PATH}
         embed: false
         link: true
       - sdk: libz.tbd
@@ -164,7 +164,7 @@ targets:
       # final framework link. This is a linker input only; SDK source may not
       # import the low-level NuxC module (enforced by the runtime-module
       # boundary check).
-      - framework: .artifacts/Nux.xcframework
+      - framework: ${NUX_RUNTIME_XCFRAMEWORK_PATH}
         embed: false
         link: true
       - sdk: libz.tbd
@@ -214,7 +214,7 @@ targets:
         link: true
       # Static target binary dependencies are not propagated to the final
       # framework link, so the released runtime remains an explicit input.
-      - framework: .artifacts/Nux.xcframework
+      - framework: ${NUX_RUNTIME_XCFRAMEWORK_PATH}
         embed: false
         link: true
       - sdk: libz.tbd
@@ -337,7 +337,7 @@ targets:
     dependencies:
       - target: Nux
       - target: NuxEngine
-      - framework: .artifacts/Nux.xcframework
+      - framework: ${NUX_RUNTIME_XCFRAMEWORK_PATH}
         embed: false
         link: true
       - sdk: libz.tbd
@@ -364,7 +364,7 @@ targets:
     dependencies:
       - target: NuxMac
       - target: NuxEngineMac
-      - framework: .artifacts/Nux.xcframework
+      - framework: ${NUX_RUNTIME_XCFRAMEWORK_PATH}
         embed: false
         link: true
       - sdk: libz.tbd
