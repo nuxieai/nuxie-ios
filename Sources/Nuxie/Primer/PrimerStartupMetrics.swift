@@ -20,6 +20,7 @@ package final class PrimerStartupMetrics: @unchecked Sendable {
         package let isWarmCache: Bool
         package let warmCacheShimmerShown: Bool
         package let syncRoundTripsBeforePaint: Int
+        package let blockingSyncWaitsBeforePaint: Int
     }
 
     private static let maxPostScreen1SyncTimestamps = 64
@@ -47,6 +48,7 @@ package final class PrimerStartupMetrics: @unchecked Sendable {
     private var syncCompletionsBeforeWindow = 0
     private var postScreen1SyncFinishTimestampsNanos: [UInt64] = []
     private var syncRoundTripsBeforePaint = 0
+    private var blockingSyncWaitsBeforePaint = 0
 
     package init(
         nowUptimeNanos: @escaping @Sendable () -> UInt64 = { DispatchTime.now().uptimeNanoseconds },
@@ -222,6 +224,17 @@ package final class PrimerStartupMetrics: @unchecked Sendable {
         }
     }
 
+    package func recordBlockingSyncWait() {
+        let updated: Int? = lock.withLock {
+            guard firstVblankPaintedNanos == nil else { return nil }
+            blockingSyncWaitsBeforePaint += 1
+            return blockingSyncWaitsBeforePaint
+        }
+        if let updated {
+            emit("blocking_sync_waits_before_paint=\(updated)")
+        }
+    }
+
     package func recordFirstVblankPainted(atUptimeNanos presentedUptimeNanos: UInt64? = nil) {
         let now = nowUptimeNanos()
         let completedSnapshot: Snapshot? = lock.withLock {
@@ -254,7 +267,8 @@ package final class PrimerStartupMetrics: @unchecked Sendable {
                     + "t_screen1_opened=\(Self.formatOptionalMs(summary.tScreen1OpenedMs)) "
                     + "warm_cache=\(summary.isWarmCache) "
                     + "warm_cache_shimmer_shown=\(summary.warmCacheShimmerShown) "
-                    + "sync_round_trips_before_paint=\(summary.syncRoundTripsBeforePaint)"
+                    + "sync_round_trips_before_paint=\(summary.syncRoundTripsBeforePaint) "
+                    + "blocking_sync_waits_before_paint=\(summary.blockingSyncWaitsBeforePaint)"
             )
         }
     }
@@ -281,7 +295,8 @@ package final class PrimerStartupMetrics: @unchecked Sendable {
             warmCacheShimmerShown: warmCacheShimmerShown,
             syncRoundTripsBeforePaint: firstVblankPaintedNanos == nil
                 ? (syncCompletionsBeforeWindow + postScreen1SyncFinishTimestampsNanos.count)
-                : syncRoundTripsBeforePaint
+                : syncRoundTripsBeforePaint,
+            blockingSyncWaitsBeforePaint: blockingSyncWaitsBeforePaint
         )
     }
 

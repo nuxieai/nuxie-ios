@@ -1,0 +1,189 @@
+{
+  "suite": "sdk/fast-launch",
+  "version": 1,
+  "issue": "UNIV-8801",
+  "planFormatVersion": 33,
+  "contract": "Cross-SDK fast-launch contract shared by nuxie-ios (reference SDK) and nuxie-android covering compiler-derived entry server-dependency classification (nux_machine_start_entry_requires_server_answers), fail-closed timeout/failure behavior, late live-answer admission, unassigned assigned() experiment reads, counted-event reconciliation barriers, and per-screen asset scoping (nux_machine_scene_screen_assets preserving original global asset ordinals and Presentation::in_scene() transitions).",
+  "wireAnswers": {
+    "currentEmptyHeldHex": "50524d430405000100000000000000",
+    "currentAssignedSleepHex": "50524d430405000100000001000000000000000305000000736c656570"
+  },
+  "plans": {
+    "clientReady": {
+      "planPath": "sdk/fast-launch/client-ready/plan.bin",
+      "planSha256": "9837483bdb85b055ded084b483bbe802a63b36ab259265ec95f085ece59c0567",
+      "planSizeBytes": 2274,
+      "starts": [
+        {
+          "index": 0,
+          "event": "opened",
+          "place": "client",
+          "requiresServerAnswers": false,
+          "expectedPolicy": "clientReady"
+        }
+      ],
+      "expectedWarmLaunch": {
+        "blockingSyncWaitsBeforePaint": 0,
+        "startsWhileSyncStalled": true,
+        "warmCacheShimmerShown": false
+      }
+    },
+    "serverGatedCounted": {
+      "planPath": "sdk/fast-launch/server-gated-counted/plan.bin",
+      "planSha256": "2d8040e28bb260e06af4c5531fb15d7f63b69d5e287e1195dd5e597205f742fd",
+      "planSizeBytes": 2349,
+      "countedEvents": [
+        "promo_seen"
+      ],
+      "starts": [
+        {
+          "index": 0,
+          "event": "promo_seen",
+          "place": "client",
+          "requiresServerAnswers": true,
+          "expectedPolicy": "serverGated"
+        }
+      ],
+      "expectedFailureAndTimeout": {
+        "startsOnServiceUnavailable": 0,
+        "startsAfterAskWaitTimeout": 0,
+        "startsAfterLateLiveAnswer": 1
+      },
+      "expectedCountedEventReconciliation": {
+        "startsWhileReconciliationSyncHeld": 0,
+        "startsAfterReconciledSyncCompletes": 1
+      }
+    },
+    "assignedExperiment": {
+      "planPath": "sdk/fast-launch/assigned-experiment/plan.bin",
+      "planSha256": "c9a7147913ca3c1eb36d5a79b6b0262b22e06b89b99df75760260e667ddeeac6",
+      "planSizeBytes": 2845,
+      "starts": [
+        {
+          "index": 0,
+          "event": "opened",
+          "place": "client",
+          "requiresServerAnswers": true,
+          "expectedPolicy": "serverGated"
+        }
+      ],
+      "expectedAssignmentGating": {
+        "startsWithoutLiveAnswer": 0,
+        "presentedRoutesWithUnassignedEmptyHeldAnswer": [],
+        "presentedRoutesWithAssignedSleepAnswer": [
+          "welcome"
+        ]
+      }
+    },
+    "mixedEntries": {
+      "planPath": "sdk/fast-launch/mixed-entries/plan.bin",
+      "planSha256": "abdfd3935ffd99529470936311e3266b3e86e4e9b9f80f56d4cbf6b30dcf7b8e",
+      "planSizeBytes": 3787,
+      "starts": [
+        {
+          "index": 0,
+          "event": "quick_open",
+          "place": "client",
+          "requiresServerAnswers": false,
+          "expectedPolicy": "clientReady"
+        },
+        {
+          "index": 1,
+          "event": "promo_open",
+          "place": "client",
+          "requiresServerAnswers": true,
+          "expectedPolicy": "serverGated"
+        }
+      ]
+    },
+    "perScreenAssets": {
+      "planPath": "sdk/fast-launch/per-screen-assets/plan.bin",
+      "planSha256": "81810357bbac5f6e9bfb68a8445135c1ab0059cd86645479adab8e18e74186e0",
+      "planSizeBytes": 7706,
+      "starts": [
+        {
+          "index": 0,
+          "event": "opened",
+          "place": "client",
+          "requiresServerAnswers": false,
+          "expectedPolicy": "clientReady"
+        }
+      ],
+      "globalAssets": [
+        {
+          "ordinal": 0,
+          "kind": "platformFont",
+          "path": "System"
+        },
+        {
+          "ordinal": 1,
+          "kind": "font",
+          "path": "assets/b_sheet_font.ttf",
+          "sha256": "ea879cc16b566f2b07ddc73e2576080bf0ebe2c10198c561caac5cf3c7f3fdea",
+          "sizeBytes": 22156
+        },
+        {
+          "ordinal": 2,
+          "kind": "font",
+          "path": "assets/f_screen1_font.ttf",
+          "sha256": "ea879cc16b566f2b07ddc73e2576080bf0ebe2c10198c561caac5cf3c7f3fdea",
+          "sizeBytes": 22156
+        },
+        {
+          "ordinal": 3,
+          "kind": "picture",
+          "path": "assets/c_sheet_photo.png",
+          "sha256": "bbd19cd88f82bd05a2d5b1f9f0e414f0ae0099eed91b335e25446cadffbb0a1f",
+          "sizeBytes": 197
+        },
+        {
+          "ordinal": 4,
+          "kind": "picture",
+          "path": "assets/d_screen1_hero.png",
+          "sha256": "bbd19cd88f82bd05a2d5b1f9f0e414f0ae0099eed91b335e25446cadffbb0a1f",
+          "sizeBytes": 197
+        },
+        {
+          "ordinal": 5,
+          "kind": "picture",
+          "path": "assets/e_custom_overlay.png",
+          "sha256": "bbd19cd88f82bd05a2d5b1f9f0e414f0ae0099eed91b335e25446cadffbb0a1f",
+          "sizeBytes": 197
+        },
+        {
+          "ordinal": 6,
+          "kind": "model3d",
+          "path": "assets/a_sheet_model.glb",
+          "sha256": "14969aa7cf812225726cf40e4042a99f41fa2dcc1c6f7be3fdf3c3f6a0b7632c",
+          "sizeBytes": 400
+        }
+      ],
+      "routeAssetOrdinals": {
+        "first": [
+          0,
+          2,
+          4,
+          5
+        ],
+        "sheet_3d": [
+          0,
+          1,
+          3,
+          5,
+          6
+        ]
+      },
+      "unknownRoute": "does_not_exist",
+      "screen1ExcludedPaths": [
+        "assets/a_sheet_model.glb",
+        "assets/b_sheet_font.ttf",
+        "assets/c_sheet_photo.png"
+      ],
+      "screen1IncludedPaths": [
+        "assets/f_screen1_font.ttf",
+        "assets/d_screen1_hero.png",
+        "assets/e_custom_overlay.png"
+      ]
+    }
+  }
+}

@@ -1,0 +1,11 @@
+test "quick entry opens locally"
+  event quick_open
+  expect route quick
+  tap "close"
+  expect ended
+
+test "promo entry opens under cap"
+  event promo_open
+  expect route promo
+  tap "close"
+  expect ended

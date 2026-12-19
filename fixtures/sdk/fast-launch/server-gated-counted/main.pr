@@ -1,0 +1,33 @@
+use count from "nuxie/person"
+
+routes nav
+  offer "/"
+
+event client promo_seen()
+
+component Root
+  resource seen = count("promo_seen")
+
+  on promo_seen
+    start
+
+  action start
+    if seen < 2
+      nav = push(nav, path("offer"))
+
+  action close
+    exit
+
+  view
+    for e in stack(nav) key=e.id
+      Offer(close=close)  presentation="sheet" swipe="close"
+
+component Offer
+  props
+    close: action
+
+  view
+    column width="100%" height="100%" padding=20 gap=16 background-color=#0d1214
+      text "Server counted offer" id="title" font-size=20 color=#eef3f1
+      button id="close" press=close
+        text "Close" font-size=16 color=#eef3f1

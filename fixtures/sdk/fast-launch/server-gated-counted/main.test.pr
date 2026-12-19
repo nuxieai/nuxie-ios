@@ -1,0 +1,5 @@
+test "shows offer while count is below cap"
+  event promo_seen
+  expect route offer
+  tap "close"
+  expect ended

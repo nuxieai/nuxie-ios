@@ -849,6 +849,10 @@ package actor NuxMachineEdge {
         /// Deferred picture paths whose real bytes have already been registered
         /// on `player` (either at open time or via live `registerImage` upgrade).
         var upgradedPictures: Set<String> = []
+        /// Per-page asset dependency scope resolved via
+        /// `nux_machine_scene_screen_assets(session, presented.route)` (failing
+        /// closed to all plan assets when unresolved or for legacy `.riv` plans).
+        let assetScope: ScreenAssetScope
     }
 
     /// The native pages the edge holds, bottom first: after every
@@ -938,29 +942,46 @@ package actor NuxMachineEdge {
         let height: UInt32
     }
 
-    /// The required files the views draw, in the scene's order. Read at the start.
-    private var requiredAssets: [AssetRequest] = []
-    /// Positive-dimension `.picture` assets eligible for non-blocking sized
-    /// placeholders (`Data()`) and live `player.registerImage(...)` hot-swaps.
-    private var deferredPictures: [DeferredPicture] = []
-    private var deferredPictureRequests: Set<AssetRequest> = []
+    /// Immutable plan-level scene asset catalog queried once from `session`.
+    private struct SceneAssetCatalog: Sendable {
+        let recordsEmpty: Bool
+        let assets: [NuxMachineSceneAsset]
+        let dimensions: [(width: UInt32, height: UInt32)]
+    }
+
+    /// Per-page asset dependencies resolved via `nux_machine_scene_screen_assets`
+    /// while preserving original global asset ordinals (`0..<catalog.assets.count`).
+    private struct ScreenAssetScope: Sendable {
+        let ordinals: [Int]
+        let ordinalSet: Set<Int>
+        let required: [AssetRequest]
+        let deferredPictures: [DeferredPicture]
+        let deferredPictureRequests: Set<AssetRequest>
+        let videoPaths: [String]
+        let allRequests: Set<AssetRequest>
+    }
+
+    /// Cached immutable scene asset catalog for this edge's plan.
+    private var sceneAssetCatalog: SceneAssetCatalog?
+    /// Cached per-route resolved global asset ordinals (`nux_machine_scene_screen_assets`).
+    private var routeAssetOrdinalsCache: [String: [Int]] = [:]
     /// Deferred picture requests that previously failed download, integrity
-    /// verification, or `player.registerImage(...)`. While non-empty, mounted
-    /// players stay alive behind the recovery shell (preserving session-consumed
-    /// writes, layout, controls, and paused row transitions) while stepping,
-    /// external drawing access, and transition frame asks suspend cleanly until
-    /// verified bytes arrive and register.
+    /// verification, or `player.registerImage(...)`. While non-empty for an
+    /// active screen, mounted players stay alive behind the recovery shell
+    /// (preserving session-consumed writes, layout, controls, and paused row
+    /// transitions) while stepping, external drawing access, and transition
+    /// frame asks suspend cleanly until verified bytes arrive and register.
     private var blockingAfterFailure: Set<AssetRequest> = []
     private var hasDeferredPictureRecoveryBlock: Bool {
-        !blockingAfterFailure.isEmpty
+        !blockingAfterFailure.isEmpty && screens.contains { screen in
+            screen.assetScope.deferredPictureRequests.contains { blockingAfterFailure.contains($0) }
+        }
     }
-    /// Cached flag tracking whether any non-video asset has a recorded failure,
-    /// keeping steady-state `assetsNow()` O(1) even when a non-blocking video
-    /// failure remains in `failed` while displaying its poster.
+    /// Cached flag tracking whether any non-video asset belonging to an active
+    /// screen has a recorded failure, keeping steady-state `assetsNow()` O(1)
+    /// even when a non-blocking video failure remains in `failed` while
+    /// displaying its poster or an off-screen asset is uncached.
     private var hasBlockingAssetFailures = false
-    /// Cached immutable result of `session.hasSceneRecords()` so `askForFiles`
-    /// never copies scene record bytes or repeats FFI lookups.
-    private var cachedHasSceneRecords: Bool?
     /// Text edits and focus inputs arriving while deferred-picture recovery has
     /// paused player stepping, replayed in order on the first post-recovery step.
     private var deferredRecoveryTextEdits: [NuxMachineShown: [NuxieNativeTextEdit]] = [:]
@@ -973,10 +994,6 @@ package actor NuxMachineEdge {
         !isHere || hasDeferredPictureRecoveryBlock
     }
     private var reportedScreen1MediaComplete = false
-    /// The folder paths of the videos the views declare, in the scene's order.
-    /// Videos fetch in parallel with required files and never block opening a
-    /// page or showing its poster.
-    private var videoPaths: [String] = []
     /// Whether the person is currently in the app (`presence(here:)`).
     private var isHere = true
     /// Thread-safe mirror of `isHere` consulted by deadline timer tasks so an
@@ -1011,6 +1028,14 @@ package actor NuxMachineEdge {
     private var failed: [AssetRequest: ExperienceShellRecoveryReason] = [:]
     /// The asks in flight, by asset request, until their answer arrives.
     private var fetching: [AssetRequest: Task<Void, Never>] = [:]
+    /// Priority of each in-flight fetch so navigating to a prefetched screen
+    /// promotes `.prefetch` (`P2`) transfers immediately to `.critical` (`P0`)
+    /// or `.visible` (`P1`).
+    private var fetchingPriority: [AssetRequest: NuxMachineAssetPriority] = [:]
+    /// Monotonic token per asset request fencing cancelled lower-priority fetch
+    /// completions from overwriting promoted requests or recording stale errors.
+    private var fetchingToken: [AssetRequest: UInt64] = [:]
+    private var nextFetchToken: UInt64 = 0
     /// Whether an answer arrived that no frame's turn has looked at yet.
     private var assetNews = false
     /// Where the files stand, as the owner was last told.
@@ -1409,11 +1434,9 @@ package actor NuxMachineEdge {
             // Query `wait_reads` without holding the `inTurn` delivery lock
             // across the async client-read wait so `close()`, `environment()`,
             // and `presence()` remain responsive while StoreKit settles.
-            let waitReads: [UInt32]? = await inTurn { turn in
-                await deliver(turn, stopped: nil) { delivery in
-                    guard await askForFiles(now: now, &delivery) else { return nil }
-                    return (try? session.startEntryClientReads(for: event)) ?? []
-                }
+            let waitReads: [UInt32]? = await inTurn { _ in
+                guard fault == nil, !closedScreen else { return nil }
+                return (try? session.startEntryClientReads(for: event)) ?? []
             }
             guard let waitReads else { return }
             if !waitReads.isEmpty {
@@ -1429,11 +1452,6 @@ package actor NuxMachineEdge {
         await inTurn { turn in
             await deliver(turn, stopped: ()) { delivery in
                 guard !closedScreen, fault == nil, !Task.isCancelled else { return }
-                if let canStart, !(await canStart()) {
-                    didNotStart(event, reason: "admission_invalidated", said: "server admission invalidated before start", &delivery)
-                    return
-                }
-                guard await askForFiles(now: now, &delivery) else { return }
                 if let canStart, !(await canStart()) {
                     didNotStart(event, reason: "admission_invalidated", said: "server admission invalidated before start", &delivery)
                     return
@@ -1552,7 +1570,6 @@ package actor NuxMachineEdge {
     package func copy(_ copy: Data, now: Int64) async {
         await inTurn { turn in
             await deliver(turn, stopped: ()) { delivery in
-                guard await askForFiles(now: now, &delivery) else { return }
                 let rows: [NuxMachineRow]
                 do {
                     rows = try session.copy(copy, now: now)
@@ -1576,7 +1593,6 @@ package actor NuxMachineEdge {
     package func resume(now: Int64) async -> Bool {
         await inTurn { turn in
             await deliver(turn, stopped: false) { delivery in
-                guard await askForFiles(now: now, &delivery) else { return false }
                 let resumed: Bool
                 let rows: [NuxMachineRow]
                 do {
@@ -1705,74 +1721,139 @@ package actor NuxMachineEdge {
         }
     }
 
-    /// Read which files the views draw and ask the byte source for each it
-    /// has not given yet, without waiting for its answers: the first part
-    /// of a start. False once a refusal has faulted the delivery.
-    private func askForFiles(now: Int64, _ delivery: inout Delivery) async -> Bool {
-        do {
-            let recordsEmpty: Bool
-            if allowPlaceholderImages {
-                if let cached = cachedHasSceneRecords {
-                    recordsEmpty = !cached
-                } else {
-                    let hasRecords = (try? session.hasSceneRecords()) ?? true
-                    cachedHasSceneRecords = hasRecords
-                    recordsEmpty = !hasRecords
-                }
-            } else {
-                recordsEmpty = false
-            }
-            let assets = try session.sceneAssets()
-            let dimensions = try (0..<assets.count).map { try session.sceneAssetDimensions(at: $0) }
-            var required: [AssetRequest] = []
-            var requiredSet: Set<AssetRequest> = []
-            var deferred: [DeferredPicture] = []
-            var videos: [String] = []
-            for (position, asset) in assets.enumerated() {
-                switch asset {
-                case .platformFont: break
-                case .font(let path), .script(let path), .model3d(let path), .audio(let path):
-                    let req = AssetRequest(path: path, kind: .file)
-                    required.append(req)
-                    requiredSet.insert(req)
-                case .picture(let path):
-                    let req = AssetRequest(path: path, kind: .file)
-                    let dims = position < dimensions.count ? dimensions[position] : (width: 0, height: 0)
-                    if allowPlaceholderImages && recordsEmpty && dims.width > 0 && dims.height > 0 {
-                        deferred.append(DeferredPicture(path: path, width: dims.width, height: dims.height))
-                    } else {
-                        required.append(req)
-                        requiredSet.insert(req)
-                    }
-                case .shader(let path):
-                    let req = AssetRequest(path: path, kind: .shader)
-                    required.append(req)
-                    requiredSet.insert(req)
-                case .video(let path):
-                    videos.append(path)
-                }
-            }
-            // If a picture path appears both with known and unknown (0x0)
-            // dimensions, keep it strictly blocking in `requiredAssets`.
-            let filteredDeferred = deferred.filter {
-                !requiredSet.contains(AssetRequest(path: $0.path, kind: .file))
-            }
-            requiredAssets = required
-            deferredPictures = filteredDeferred
-            deferredPictureRequests = Set(filteredDeferred.map { AssetRequest(path: $0.path, kind: .file) })
-            videoPaths = videos
-        } catch {
-            await refused(error, doing: "the scene's assets", now: now, &delivery)
-            return false
+    /// Loads and caches the plan's immutable scene asset table and intrinsic
+    /// dimensions once per edge.
+    private func loadSceneAssetCatalog() throws -> SceneAssetCatalog {
+        if let cached = sceneAssetCatalog {
+            return cached
         }
+        let hasRecords = (try? session.hasSceneRecords()) ?? true
+        let assets = try session.sceneAssets()
+        let dimensions = try (0..<assets.count).map { try session.sceneAssetDimensions(at: $0) }
+        let catalog = SceneAssetCatalog(
+            recordsEmpty: !hasRecords,
+            assets: assets,
+            dimensions: dimensions
+        )
+        sceneAssetCatalog = catalog
+        return catalog
+    }
 
+    /// Resolves the sorted, deduplicated original global asset ordinals
+    /// (`0..<catalog.assets.count`) required by `route` (including
+    /// `Presentation::in_scene()` transitions: `fade`, `none`, `custom`).
+    /// Fails closed to the full asset list whenever `recordsEmpty` is `false`
+    /// (legacy `.riv` plans) or `nux_machine_scene_screen_assets` reports an
+    /// error or out-of-range ordinal.
+    private func resolveAssetOrdinals(for route: String, catalog: SceneAssetCatalog) -> [Int] {
+        guard !catalog.assets.isEmpty else { return [] }
+        guard catalog.recordsEmpty else {
+            return Array(0..<catalog.assets.count)
+        }
+        if let cached = routeAssetOrdinalsCache[route] {
+            return cached
+        }
+        let resolved: [Int]
+        do {
+            let raw = try session.sceneScreenAssets(for: route)
+            if raw.allSatisfy({ $0 >= 0 && $0 < catalog.assets.count }) {
+                var seen = Set<Int>()
+                var deduped: [Int] = []
+                deduped.reserveCapacity(raw.count)
+                for ordinal in raw where seen.insert(ordinal).inserted {
+                    deduped.append(ordinal)
+                }
+                deduped.sort()
+                resolved = deduped
+            } else {
+                Self.logger.warning(
+                    "sceneScreenAssets returned out-of-range ordinal for route \(route, privacy: .public); failing closed to all assets"
+                )
+                resolved = Array(0..<catalog.assets.count)
+            }
+        } catch {
+            Self.logger.info(
+                "sceneScreenAssets unavailable for route \(route, privacy: .public) (\(String(describing: error), privacy: .public)); failing closed to all assets"
+            )
+            resolved = Array(0..<catalog.assets.count)
+        }
+        routeAssetOrdinalsCache[route] = resolved
+        return resolved
+    }
+
+    /// Partitions ONLY the global ordinals required for `route` into blocking
+    /// Tier-1 structural requests, non-blocking Tier-2 sized placeholder
+    /// pictures, and non-blocking Tier-2 videos.
+    private func screenAssetScope(for route: String, catalog: SceneAssetCatalog) -> ScreenAssetScope {
+        let ordinals = resolveAssetOrdinals(for: route, catalog: catalog)
+        var required: [AssetRequest] = []
+        var requiredSet: Set<AssetRequest> = []
+        var deferred: [DeferredPicture] = []
+        var videos: [String] = []
+        var allRequests: Set<AssetRequest> = []
+        for position in ordinals {
+            let asset = catalog.assets[position]
+            switch asset {
+            case .platformFont:
+                break
+            case .font(let path), .script(let path), .model3d(let path), .audio(let path):
+                let req = AssetRequest(path: path, kind: .file)
+                required.append(req)
+                requiredSet.insert(req)
+                allRequests.insert(req)
+            case .picture(let path):
+                let req = AssetRequest(path: path, kind: .file)
+                allRequests.insert(req)
+                let dims = position < catalog.dimensions.count
+                    ? catalog.dimensions[position]
+                    : (width: 0, height: 0)
+                if allowPlaceholderImages && catalog.recordsEmpty && dims.width > 0 && dims.height > 0 {
+                    deferred.append(DeferredPicture(path: path, width: dims.width, height: dims.height))
+                } else {
+                    required.append(req)
+                    requiredSet.insert(req)
+                }
+            case .shader(let path):
+                let req = AssetRequest(path: path, kind: .shader)
+                required.append(req)
+                requiredSet.insert(req)
+                allRequests.insert(req)
+            case .video(let path):
+                videos.append(path)
+                allRequests.insert(AssetRequest(path: path, kind: .video))
+            }
+        }
+        // If a picture path appears both with known and unknown (0x0)
+        // dimensions, keep it strictly blocking in `required`.
+        let filteredDeferred = deferred.filter {
+            !requiredSet.contains(AssetRequest(path: $0.path, kind: .file))
+        }
+        let deferredRequestSet = Set(filteredDeferred.map { AssetRequest(path: $0.path, kind: .file) })
+        return ScreenAssetScope(
+            ordinals: ordinals,
+            ordinalSet: Set(ordinals),
+            required: required,
+            deferredPictures: filteredDeferred,
+            deferredPictureRequests: deferredRequestSet,
+            videoPaths: videos,
+            allRequests: allRequests
+        )
+    }
+
+    /// Performs bounded Tier-0 synchronous cache lookup and schedules async
+    /// `P0` (`.critical`) / `P1` (`.visible`) fetches strictly for `scope`'s
+    /// required, deferred-picture, and video assets — never reading or
+    /// blocking on off-screen Screen 2+ assets.
+    private func acquireAssets(for scope: ScreenAssetScope, remainingSyncBytes: inout Int) {
         // Tier-0 bounded synchronous cache lookup: populate verified on-disk
-        // structural assets (and small cached visual images) BEFORE `open()`
-        // evaluates readiness so warm launches never enter `.held` or show a
-        // shimmer, while keeping large cached media and videos off synchronous
-        // reads.
-        var remainingSyncBytes = Self.maxSyncTurnBytes
-        for request in requiredAssets where supplied[request] == nil && failed[request] == nil && fetching[request] == nil {
+        // structural assets (and small cached visual images) strictly for THIS
+        // page's scope BEFORE `open()` evaluates readiness so warm launches
+        // never enter `.held` or show a shimmer, while keeping off-screen
+        // assets, large cached media, and videos off synchronous reads.
+        for request in scope.required where supplied[request] == nil && failed[request] == nil {
+            if let existingPriority = fetchingPriority[request], existingPriority <= .critical {
+                continue
+            }
             guard remainingSyncBytes > 0 else { break }
             let limit = min(Self.maxSyncAssetBytes, remainingSyncBytes)
             let lookup: (data: Data?, bytesRead: Int)
@@ -1786,25 +1867,30 @@ package actor NuxMachineEdge {
             }
             remainingSyncBytes = max(0, remainingSyncBytes - lookup.bytesRead)
             if let cached = lookup.data, !cached.isEmpty {
+                cancelFetch(for: request)
                 supplied[request] = cached
             }
         }
-        for picture in deferredPictures {
+        for picture in scope.deferredPictures {
             let request = AssetRequest(path: picture.path, kind: .file)
-            guard supplied[request] == nil, failed[request] == nil, fetching[request] == nil else { continue }
+            guard supplied[request] == nil, failed[request] == nil else { continue }
+            if let existingPriority = fetchingPriority[request], existingPriority <= .visible {
+                continue
+            }
             guard remainingSyncBytes > 0 else { break }
             let limit = min(Self.maxSyncAssetBytes, remainingSyncBytes)
             let lookup = bytes.cachedBytesSyncWithCost(for: request.path, maxBytes: limit)
             remainingSyncBytes = max(0, remainingSyncBytes - lookup.bytesRead)
             if let cached = lookup.data, !cached.isEmpty {
+                cancelFetch(for: request)
                 supplied[request] = cached
             }
         }
-        for path in videoPaths {
+        for path in scope.videoPaths {
             let request = AssetRequest(path: path, kind: .video)
-            guard supplied[request] == nil, suppliedVideoURLs[request] == nil,
-                  failed[request] == nil, fetching[request] == nil else { continue }
+            guard supplied[request] == nil, suppliedVideoURLs[request] == nil, failed[request] == nil else { continue }
             if let cachedURL = bytes.cachedFileURLSync(for: path), Self.isNonEmptyLocalFile(cachedURL) {
+                cancelFetch(for: request)
                 suppliedVideoURLs[request] = cachedURL
             }
         }
@@ -1812,24 +1898,55 @@ package actor NuxMachineEdge {
         // Schedule remaining uncached (or oversized) assets asynchronously with
         // explicit priority tiers: `P0` (.critical) for blocking structural
         // assets, `P1` (.visible) for deferred sized pictures and videos.
-        for request in requiredAssets where supplied[request] == nil
-            && failed[request] == nil && fetching[request] == nil {
+        // Any in-flight `.prefetch` (`P2`) transfer is promoted immediately.
+        for request in scope.required where supplied[request] == nil && failed[request] == nil {
             ask(request, priority: .critical)
         }
-        for picture in deferredPictures {
+        for picture in scope.deferredPictures {
             let request = AssetRequest(path: picture.path, kind: .file)
-            if supplied[request] == nil && failed[request] == nil && fetching[request] == nil {
+            if supplied[request] == nil && failed[request] == nil {
                 ask(request, priority: .visible)
             }
         }
-        for path in videoPaths {
+        for path in scope.videoPaths {
             let request = AssetRequest(path: path, kind: .video)
-            if supplied[request] == nil && suppliedVideoURLs[request] == nil
-                && failed[request] == nil && fetching[request] == nil {
+            if supplied[request] == nil && suppliedVideoURLs[request] == nil && failed[request] == nil {
                 ask(request, priority: .visible)
             }
         }
-        return true
+    }
+
+    /// Schedules uncached off-screen assets (not referenced by any currently
+    /// mounted page) at Tier-3 `.prefetch` (`P2`) priority without performing
+    /// synchronous disk reads or affecting active-screen readiness.
+    private func prefetchOffscreenAssets(catalog: SceneAssetCatalog) {
+        guard allowPlaceholderImages, catalog.recordsEmpty, !screens.isEmpty else { return }
+        var activeOrdinals = Set<Int>()
+        for screen in screens {
+            activeOrdinals.formUnion(screen.assetScope.ordinalSet)
+        }
+        var seen = Set<AssetRequest>()
+        for (position, asset) in catalog.assets.enumerated() where !activeOrdinals.contains(position) {
+            let request: AssetRequest
+            switch asset {
+            case .platformFont:
+                continue
+            case .font(let path), .picture(let path), .script(let path), .model3d(let path), .audio(let path):
+                request = AssetRequest(path: path, kind: .file)
+            case .shader(let path):
+                request = AssetRequest(path: path, kind: .shader)
+            case .video(let path):
+                request = AssetRequest(path: path, kind: .video)
+            }
+            guard seen.insert(request).inserted else { continue }
+            guard supplied[request] == nil,
+                  suppliedVideoURLs[request] == nil,
+                  failed[request] == nil,
+                  fetching[request] == nil else {
+                continue
+            }
+            ask(request, priority: .prefetch)
+        }
     }
 
     /// A call of the device's on the session this edge holds
@@ -2227,22 +2344,25 @@ package actor NuxMachineEdge {
     package func refreshAssets() async {
         await inTurn { turn in
             await deliver(turn, stopped: ()) { _ in
-                for request in requiredAssets where failed[request] != nil {
-                    failed[request] = nil
-                    ask(request, priority: .critical)
-                }
-                for picture in deferredPictures {
-                    let request = AssetRequest(path: picture.path, kind: .file)
-                    if failed[request] != nil {
+                var retried = Set<AssetRequest>()
+                for screen in screens {
+                    for request in screen.assetScope.required where failed[request] != nil && retried.insert(request).inserted {
                         failed[request] = nil
-                        ask(request, priority: blockingAfterFailure.contains(request) ? .critical : .visible)
+                        ask(request, priority: .critical)
                     }
-                }
-                for path in videoPaths {
-                    let request = AssetRequest(path: path, kind: .video)
-                    if failed[request] != nil {
-                        failed[request] = nil
-                        ask(request, priority: .visible)
+                    for picture in screen.assetScope.deferredPictures {
+                        let request = AssetRequest(path: picture.path, kind: .file)
+                        if failed[request] != nil && retried.insert(request).inserted {
+                            failed[request] = nil
+                            ask(request, priority: blockingAfterFailure.contains(request) ? .critical : .visible)
+                        }
+                    }
+                    for path in screen.assetScope.videoPaths {
+                        let request = AssetRequest(path: path, kind: .video)
+                        if failed[request] != nil && retried.insert(request).inserted {
+                            failed[request] = nil
+                            ask(request, priority: .visible)
+                        }
                     }
                 }
                 recomputeBlockingAssetFailures()
@@ -2543,7 +2663,7 @@ package actor NuxMachineEdge {
     /// without one. For a check that needs to know which frame acts on
     /// them.
     package func assetsAnswered() async {
-        while let work = fetching.values.first {
+        while let work = fetching.first(where: { fetchingPriority[$0.key] != .prefetch })?.value {
             await work.value
         }
     }
@@ -2825,13 +2945,29 @@ package actor NuxMachineEdge {
             await closeScreens(keeping: 0, &delivery)
             return
         }
-        for presented in wanted.dropFirst(keep) {
-            await open(presented, &delivery)
-            guard fault == nil else {
+        let arriving = wanted.dropFirst(keep)
+        if !arriving.isEmpty {
+            let catalog: SceneAssetCatalog
+            do {
+                catalog = try loadSceneAssetCatalog()
+            } catch {
+                fail(Self.openFault(error, doing: "read the scene's assets"), &delivery)
                 await closeScreens(keeping: 0, &delivery)
                 return
             }
+            var remainingSyncBytes = Self.maxSyncTurnBytes
+            for presented in arriving {
+                let scope = screenAssetScope(for: presented.route, catalog: catalog)
+                acquireAssets(for: scope, remainingSyncBytes: &remainingSyncBytes)
+                await open(presented, scope: scope, catalog: catalog, &delivery)
+                guard fault == nil else {
+                    await closeScreens(keeping: 0, &delivery)
+                    return
+                }
+            }
+            prefetchOffscreenAssets(catalog: catalog)
         }
+        recomputeBlockingAssetFailures()
         await syncMediaSuspension()
         tellAssets(&delivery)
     }
@@ -2855,7 +2991,18 @@ package actor NuxMachineEdge {
     }
 
     private func recomputeBlockingAssetFailures() {
-        hasBlockingAssetFailures = failed.keys.contains { $0.kind != .video }
+        hasBlockingAssetFailures = screens.contains { screen in
+            screen.assetScope.required.contains { failed[$0] != nil }
+                || screen.assetScope.deferredPictureRequests.contains { failed[$0] != nil }
+        }
+    }
+
+    private func isActiveDeferredPicture(_ request: AssetRequest) -> Bool {
+        screens.contains { $0.assetScope.deferredPictureRequests.contains(request) }
+    }
+
+    private func isActiveScreenAsset(_ request: AssetRequest) -> Bool {
+        screens.contains { $0.assetScope.allRequests.contains(request) }
     }
 
     /// Tell the owner where the files stand, when that changed since it was
@@ -2883,39 +3030,46 @@ package actor NuxMachineEdge {
     private func assetsNow() -> NuxMachineAssets? {
         guard !screens.isEmpty else { return .ready }
         // O(1) steady-state fast path: avoid per-frame allocations when all
-        // screens are open, no blocking asset has failed (ignoring non-blocking
-        // video failures that show posters), and no deferred recovery is pending.
-        if !hasBlockingAssetFailures && blockingAfterFailure.isEmpty && !screens.contains(where: { $0.player == nil }) {
+        // screens are open, no blocking asset for any active screen has failed
+        // (ignoring non-blocking video failures that show posters and unmounted
+        // off-screen assets), and no deferred recovery is pending.
+        if !hasBlockingAssetFailures && !hasDeferredPictureRecoveryBlock && !screens.contains(where: { $0.player == nil }) {
             return .ready
         }
         var seenFailures = Set<AssetRequest>()
         var failures: [NuxMachineAssetFailure] = []
-        for request in requiredAssets where seenFailures.insert(request).inserted {
-            if let reason = failed[request] {
-                failures.append(NuxMachineAssetFailure(path: request.path, reason: reason))
+        for screen in screens {
+            for request in screen.assetScope.required where seenFailures.insert(request).inserted {
+                if let reason = failed[request] {
+                    failures.append(NuxMachineAssetFailure(path: request.path, reason: reason))
+                }
             }
-        }
-        for picture in deferredPictures {
-            let request = AssetRequest(path: picture.path, kind: .file)
-            if seenFailures.insert(request).inserted, let reason = failed[request] {
-                failures.append(NuxMachineAssetFailure(path: request.path, reason: reason))
+            for picture in screen.assetScope.deferredPictures {
+                let request = AssetRequest(path: picture.path, kind: .file)
+                if seenFailures.insert(request).inserted, let reason = failed[request] {
+                    failures.append(NuxMachineAssetFailure(path: request.path, reason: reason))
+                }
             }
         }
         guard failures.isEmpty else { return .failed(failures) }
-        guard screens.contains(where: { $0.player == nil }) || !blockingAfterFailure.isEmpty else {
+        guard screens.contains(where: { $0.player == nil }) || hasDeferredPictureRecoveryBlock else {
             return .ready
         }
         var seenComing = Set<AssetRequest>()
         var coming: [String] = []
-        for request in requiredAssets where supplied[request] == nil && seenComing.insert(request).inserted {
-            coming.append(request.path)
-        }
-        for picture in deferredPictures {
-            let request = AssetRequest(path: picture.path, kind: .file)
-            if blockingAfterFailure.contains(request),
-               supplied[request] == nil,
-               seenComing.insert(request).inserted {
-                coming.append(request.path)
+        for screen in screens {
+            if screen.player == nil {
+                for request in screen.assetScope.required where supplied[request] == nil && seenComing.insert(request).inserted {
+                    coming.append(request.path)
+                }
+            }
+            for picture in screen.assetScope.deferredPictures {
+                let request = AssetRequest(path: picture.path, kind: .file)
+                if blockingAfterFailure.contains(request),
+                   supplied[request] == nil,
+                   seenComing.insert(request).inserted {
+                    coming.append(request.path)
+                }
             }
         }
         return coming.isEmpty ? nil : .waiting(coming)
@@ -2932,26 +3086,30 @@ package actor NuxMachineEdge {
     }
 
     /// Open one presentation the session shows and the edge does not hold,
-    /// over those below it, with a player of its own. While a file its views
-    /// draw has no bytes, it is held with no player instead: the session
-    /// shows it all the same, and it opens once the files are in
+    /// over those below it, with a player of its own. While a file required by
+    /// this page's `scope` has no bytes, it is held with no player instead: the
+    /// session shows it all the same, and it opens once its files are in
     /// ([`settleAssets`]).
-    private func hasAllBlockingAssets() -> Bool {
-        requiredAssets.allSatisfy({ supplied[$0] != nil })
-            && blockingAfterFailure.allSatisfy({ supplied[$0] != nil })
-            && deferredPictureRequests.allSatisfy({ failed[$0] == nil })
+    private func hasAllBlockingAssets(for scope: ScreenAssetScope) -> Bool {
+        scope.required.allSatisfy({ supplied[$0] != nil })
+            && scope.deferredPictureRequests.allSatisfy({ !blockingAfterFailure.contains($0) && failed[$0] == nil })
     }
 
-    private func open(_ presented: NuxMachinePresented, _ delivery: inout Delivery) async {
-        guard hasAllBlockingAssets() else {
-            screens.append(Screen(presented: presented, player: nil, canvas: 0, faces: [:], undrawn: true))
+    private func open(
+        _ presented: NuxMachinePresented,
+        scope: ScreenAssetScope,
+        catalog: SceneAssetCatalog,
+        _ delivery: inout Delivery
+    ) async {
+        guard hasAllBlockingAssets(for: scope) else {
+            screens.append(Screen(presented: presented, player: nil, canvas: 0, faces: [:], undrawn: true, assetScope: scope))
             log.append(.held(presented.shown))
             return
         }
-        guard let opened = await openPlayer(for: presented, &delivery) else { return }
+        guard let opened = await openPlayer(for: presented, scope: scope, catalog: catalog, &delivery) else { return }
         screens.append(Screen(presented: presented, player: opened.player, canvas: opened.canvas,
                               faces: opened.faces, undrawn: true, videoPlayback: opened.videoPlayback,
-                              upgradedPictures: opened.upgradedPictures))
+                              upgradedPictures: opened.upgradedPictures, assetScope: scope))
         log.append(.opened(presented.shown))
         maybeReportScreen1MediaComplete()
     }
@@ -2976,13 +3134,15 @@ package actor NuxMachineEdge {
     /// acquisition or registration failure suspends open screens behind recovery
     /// without discarding the mounted scene.
     private func upgradeDeferredPicturesOnOpenScreens(_ delivery: inout Delivery) async {
-        guard !deferredPictures.isEmpty else { return }
+        guard screens.contains(where: { !$0.assetScope.deferredPictures.isEmpty }) else { return }
         var anyDeferredFailed = false
-        for picture in deferredPictures {
-            let request = AssetRequest(path: picture.path, kind: .file)
-            if failed[request] != nil {
-                blockingAfterFailure.insert(request)
-                anyDeferredFailed = true
+        for screen in screens {
+            for picture in screen.assetScope.deferredPictures {
+                let request = AssetRequest(path: picture.path, kind: .file)
+                if failed[request] != nil {
+                    blockingAfterFailure.insert(request)
+                    anyDeferredFailed = true
+                }
             }
         }
         if anyDeferredFailed {
@@ -2991,7 +3151,7 @@ package actor NuxMachineEdge {
         }
         for index in screens.indices {
             guard let player = screens[index].player else { continue }
-            for picture in deferredPictures {
+            for picture in screens[index].assetScope.deferredPictures {
                 guard !screens[index].upgradedPictures.contains(picture.path) else { continue }
                 let request = AssetRequest(path: picture.path, kind: .file)
                 guard let bytes = supplied[request], !bytes.isEmpty else { continue }
@@ -3034,7 +3194,7 @@ package actor NuxMachineEdge {
               let firstOpen = screens.first(where: { $0.player != nil }) else {
             return
         }
-        let allUpgraded = deferredPictures.allSatisfy { picture in
+        let allUpgraded = firstOpen.assetScope.deferredPictures.allSatisfy { picture in
             firstOpen.upgradedPictures.contains(picture.path)
         }
         guard allUpgraded else { return }
@@ -3044,29 +3204,36 @@ package actor NuxMachineEdge {
 
     /// A frame's delivery for the byte source's answers: supplies newly
     /// arrived video bytes (or failures) to already-open video hosts, hot-swaps
-    /// newly arrived deferred images onto live players, and once every required
-    /// file is in, opens each presentation held for them, bottom first.
+    /// newly arrived deferred images onto live players, and once a held page's
+    /// required files are in, opens it, bottom first.
     private func settleAssets(_ delivery: inout Delivery) async {
         await upgradeDeferredPicturesOnOpenScreens(&delivery)
-        if !videoPaths.isEmpty {
-            for screen in screens {
-                guard let video = screen.videoPlayback else { continue }
-                for path in videoPaths {
-                    let request = AssetRequest(path: path, kind: .video)
-                    if let url = suppliedVideoURLs[request] {
-                        await video.updateSource(path: path, bytes: nil, fileURL: url, failed: false)
-                    } else if let data = supplied[request] {
-                        await video.updateSource(path: path, bytes: data, fileURL: nil, failed: false)
-                    } else if failed[request] != nil {
-                        await video.updateSource(path: path, bytes: nil, fileURL: nil, failed: true)
-                    }
+        for screen in screens {
+            guard let video = screen.videoPlayback, !screen.assetScope.videoPaths.isEmpty else { continue }
+            for path in screen.assetScope.videoPaths {
+                let request = AssetRequest(path: path, kind: .video)
+                if let url = suppliedVideoURLs[request] {
+                    await video.updateSource(path: path, bytes: nil, fileURL: url, failed: false)
+                } else if let data = supplied[request] {
+                    await video.updateSource(path: path, bytes: data, fileURL: nil, failed: false)
+                } else if failed[request] != nil {
+                    await video.updateSource(path: path, bytes: nil, fileURL: nil, failed: true)
                 }
             }
         }
-        guard hasAllBlockingAssets() else { return }
+        guard screens.contains(where: { $0.player == nil }) else { return }
+        let catalog: SceneAssetCatalog
+        do {
+            catalog = try loadSceneAssetCatalog()
+        } catch {
+            fail(Self.openFault(error, doing: "read the scene's assets"), &delivery)
+            return
+        }
         for index in screens.indices where screens[index].player == nil {
+            let scope = screens[index].assetScope
+            guard hasAllBlockingAssets(for: scope) else { continue }
             let presented = screens[index].presented
-            guard let opened = await openPlayer(for: presented, &delivery) else { return }
+            guard let opened = await openPlayer(for: presented, scope: scope, catalog: catalog, &delivery) else { return }
             screens[index].player = opened.player
             screens[index].canvas = opened.canvas
             screens[index].faces = opened.faces
@@ -4459,10 +4626,31 @@ package actor NuxMachineEdge {
 
     // MARK: The byte source
 
+    private func cancelFetch(for request: AssetRequest) {
+        fetching[request]?.cancel()
+        fetching[request] = nil
+        fetchingPriority[request] = nil
+        nextFetchToken &+= 1
+        fetchingToken[request] = nextFetchToken
+    }
+
     /// Ask the byte source for `request`: the work starts in a task
     /// of its own, as a store's call does ([`perform`]), and whatever asked
-    /// goes on. Its answer arrives later ([`assetArrived`]).
+    /// goes on. Its answer arrives later ([`assetArrived`]). If an existing
+    /// in-flight fetch is running at a strictly lower priority (e.g. `.prefetch`
+    /// while a screen now demands `.critical` or `.visible`), cancels and
+    /// promotes it immediately.
     private func ask(_ request: AssetRequest, priority: NuxMachineAssetPriority = .critical) {
+        if let existingPriority = fetchingPriority[request] {
+            if existingPriority <= priority {
+                return
+            }
+            cancelFetch(for: request)
+        }
+        nextFetchToken &+= 1
+        let token = nextFetchToken
+        fetchingToken[request] = token
+        fetchingPriority[request] = priority
         let source = bytes
         // The task holds the edge weakly: an edge let go of takes no answer.
         // It is recorded before this method returns, and its answer needs
@@ -4485,7 +4673,7 @@ package actor NuxMachineEdge {
             } catch {
                 answer = .failure(error)
             }
-            await self?.assetArrived(request, answer)
+            await self?.assetArrived(request, token: token, priority: priority, answer)
         }
     }
 
@@ -4493,35 +4681,53 @@ package actor NuxMachineEdge {
     /// kept, or, when it had none, why ([`ExperienceShellRecoveryReason`]). It
     /// opens nothing, tells the owner nothing and takes no turn; it asks the
     /// host for the frame whose turn acts on it ([`settleAssets`]). An answer
-    /// for a stopped or closed edge is not kept.
-    private func assetArrived(_ request: AssetRequest, _ answer: Result<AssetPayload, any Error>) {
+    /// for a stopped, closed, or superseded edge request is ignored.
+    private func assetArrived(
+        _ request: AssetRequest,
+        token: UInt64,
+        priority: NuxMachineAssetPriority,
+        _ answer: Result<AssetPayload, any Error>
+    ) {
+        guard fetchingToken[request] == token else { return }
         fetching[request] = nil
+        fetchingPriority[request] = nil
         guard fault == nil, !closedScreen else { return }
+        let activeScreenNeedsAsset = isActiveScreenAsset(request)
+        let activeDeferred = isActiveDeferredPicture(request)
         switch answer {
         case .success(.data(let given)) where !given.isEmpty:
             suppliedVideoURLs[request] = nil
             supplied[request] = given
-            if !deferredPictureRequests.contains(request) {
+            failed[request] = nil
+            if !activeDeferred {
                 blockingAfterFailure.remove(request)
             }
         case .success(.fileURL(let url)) where Self.isNonEmptyLocalFile(url):
             supplied[request] = nil
             suppliedVideoURLs[request] = url
-            if !deferredPictureRequests.contains(request) {
+            failed[request] = nil
+            if !activeDeferred {
                 blockingAfterFailure.remove(request)
             }
         case .success:
+            if priority == .prefetch && !activeScreenNeedsAsset {
+                return
+            }
             failed[request] = .unavailable
-            if deferredPictureRequests.contains(request) {
+            if activeDeferred {
                 blockingAfterFailure.insert(request)
             }
         case .failure(let error):
+            if priority == .prefetch && !activeScreenNeedsAsset {
+                return
+            }
             failed[request] = ExperienceShellRecoveryReason(error: error)
-            if deferredPictureRequests.contains(request) {
+            if activeDeferred {
                 blockingAfterFailure.insert(request)
             }
         }
         recomputeBlockingAssetFailures()
+        guard activeScreenNeedsAsset else { return }
         assetNews = true
         askIfWaiting()
     }
@@ -4540,6 +4746,8 @@ package actor NuxMachineEdge {
     private func stopFetching() {
         for work in fetching.values { work.cancel() }
         fetching = [:]
+        fetchingPriority = [:]
+        fetchingToken = [:]
         assetNews = false
     }
 
@@ -5001,7 +5209,12 @@ package actor NuxMachineEdge {
     /// presenting step made, and any made while it was held, are held for
     /// that driver and land in the player's first step. None, with the edge
     /// stopped, when any of it fails.
-    private func openPlayer(for presented: NuxMachinePresented, _ delivery: inout Delivery) async
+    private func openPlayer(
+        for presented: NuxMachinePresented,
+        scope: ScreenAssetScope,
+        catalog: SceneAssetCatalog,
+        _ delivery: inout Delivery
+    ) async
         -> (player: NuxieNativeRuntime, canvas: UInt32, faces: [UInt32: NuxMachineFace],
             videoPlayback: NuxMachineVideoPlayback?, upgradedPictures: Set<String>)? {
         let route = presented.route
@@ -5015,13 +5228,12 @@ package actor NuxMachineEdge {
             let records = try session.sceneRecords()
             let artboard = try session.sceneArtboard(for: presented.shown)
             canvas = session.sceneCanvas(for: presented)
-            let assets = try session.sceneAssets()
-            let assetDimensions = try (0..<assets.count).map { try session.sceneAssetDimensions(at: $0) }
             let sharedRenderer: NuxieNativeSharedRenderer? = usesSharedRenderer ? .shared : nil
             let opened = try await Self.openRecords(
-                records, artboard: artboard, assets: assets, assetDimensions: assetDimensions,
+                records, artboard: artboard, assets: catalog.assets, assetDimensions: catalog.dimensions,
+                includedOrdinals: scope.ordinalSet,
                 supplied: supplied, suppliedVideoURLs: suppliedVideoURLs,
-                deferredPictureRequests: deferredPictureRequests,
+                deferredPictureRequests: scope.deferredPictureRequests,
                 failed: failed, trustsNativeShaders: trustsNativeShaders,
                 sharedRenderer: sharedRenderer
             )
@@ -5148,6 +5360,7 @@ package actor NuxMachineEdge {
     /// hold none is left out, and its field draws in the system font.
     private static func openRecords(_ records: Data, artboard: Int, assets: [NuxMachineSceneAsset],
                                     assetDimensions: [(width: UInt32, height: UInt32)],
+                                    includedOrdinals: Set<Int>,
                                     supplied: [AssetRequest: Data],
                                     suppliedVideoURLs: [AssetRequest: URL],
                                     deferredPictureRequests: Set<AssetRequest>,
@@ -5161,7 +5374,11 @@ package actor NuxMachineEdge {
         var videos: [NuxMachineVideoSource] = []
         var audioClips: [String: Data] = [:]
         var upgradedPictures: Set<String> = []
+        let scopedEmptySurface = records.isEmpty
         for (position, asset) in assets.enumerated() {
+            if scopedEmptySurface && !includedOrdinals.contains(position) {
+                continue
+            }
             switch asset {
             case .platformFont(let style):
                 platformFont.append((position, style))
@@ -5240,8 +5457,52 @@ package actor NuxMachineEdge {
             // A phone's size in points until the owner lays it out at its
             // view's size, before the first step.
             let player: NuxieNativeRuntime
+            var registeredAssetIDByPosition: [Int: UInt32] = [:]
             if records.isEmpty {
+                let declaredNames = Set(assets.map { asset -> String in
+                    switch asset {
+                    case .platformFont(.normal): "System"
+                    case .platformFont(.italic): "System Italic"
+                    case .font(let p), .picture(let p), .video(let p), .script(let p),
+                         .shader(let p), .model3d(let p), .audio(let p):
+                        p
+                    }
+                })
+                var reservedPrefix = "__nux_reserved_slot_"
+                while declaredNames.contains(where: { $0.hasPrefix(reservedPrefix) }) {
+                    reservedPrefix += "_"
+                }
+                let needsSlotReservation = assets.indices.contains { position in
+                    if !includedOrdinals.contains(position) { return true }
+                    if case .audio = assets[position] { return true }
+                    return false
+                }
+                var nextSurfaceAssetID: UInt32 = 0
+                var seenFontIDs: [String: UInt32] = [:]
+                var seenImageIDs: [String: UInt32] = [:]
+                var seenVideoIDs: [String: UInt32] = [:]
+                var seenScriptIDs: [String: UInt32] = [:]
+                var seenShaderIDs: [String: UInt32] = [:]
+                var seenModelIDs: [String: UInt32] = [:]
+                func recordRegistration(_ name: String, in map: inout [String: UInt32]) -> UInt32 {
+                    if let existing = map[name] {
+                        return existing
+                    }
+                    let assigned = nextSurfaceAssetID
+                    nextSurfaceAssetID &+= 1
+                    map[name] = assigned
+                    return assigned
+                }
                 let surfaceAssets: [NuxieNativeRuntime.EmptySurfaceAsset] = try assets.enumerated().compactMap { position, asset in
+                    if !includedOrdinals.contains(position) {
+                        // Reserve an empty 1x1 placeholder slot with a collision-free
+                        // name so EngineAssetStore assigns exact original global
+                        // ordinals to all following visible fonts and videos without
+                        // decoding or allocating GPU textures for off-screen assets.
+                        let slotName = "\(reservedPrefix)\(position)"
+                        registeredAssetIDByPosition[position] = recordRegistration(slotName, in: &seenImageIDs)
+                        return .image(name: slotName, bytes: Data(), width: 1, height: 1)
+                    }
                     let dims = position < assetDimensions.count ? assetDimensions[position] : (width: 0, height: 0)
                     switch asset {
                     case .platformFont(let style):
@@ -5250,18 +5511,21 @@ package actor NuxMachineEdge {
                                 detail: "no bytes for platform font \(style.rawValue)")
                         }
                         let name = style == .italic ? "System Italic" : "System"
+                        registeredAssetIDByPosition[position] = recordRegistration(name, in: &seenFontIDs)
                         return .font(name: name, bytes: bytes)
                     case .font(let path):
                         guard let bytes = external[position] else {
                             throw NuxMachineEdgeFault(code: "edge.unsupplied-asset",
                                 detail: "no bytes for \(path), which a view shows")
                         }
+                        registeredAssetIDByPosition[position] = recordRegistration(path, in: &seenFontIDs)
                         return .font(name: path, bytes: bytes)
                     case .picture(let path):
                         guard let bytes = external[position] else {
                             throw NuxMachineEdgeFault(code: "edge.unsupplied-asset",
                                 detail: "no bytes for \(path), which a view shows")
                         }
+                        registeredAssetIDByPosition[position] = recordRegistration(path, in: &seenImageIDs)
                         return .image(
                             name: path,
                             bytes: bytes,
@@ -5269,6 +5533,7 @@ package actor NuxMachineEdge {
                             height: Float(dims.height)
                         )
                     case .video(let path):
+                        registeredAssetIDByPosition[position] = recordRegistration(path, in: &seenVideoIDs)
                         return .video(
                             name: path,
                             bytes: Data(),
@@ -5282,23 +5547,32 @@ package actor NuxMachineEdge {
                             throw NuxMachineEdgeFault(code: "edge.unsupplied-asset",
                                 detail: "no bytes for \(path), which a view shows")
                         }
+                        registeredAssetIDByPosition[position] = recordRegistration(path, in: &seenScriptIDs)
                         return .script(name: path, bytes: bytes)
                     case .shader(let path):
                         guard let bytes = external[position] else {
                             throw NuxMachineEdgeFault(code: "edge.unsupplied-asset",
                                 detail: "no bytes for \(path), which a view shows")
                         }
+                        registeredAssetIDByPosition[position] = recordRegistration(path, in: &seenShaderIDs)
                         return .shader(name: path, bytes: bytes, trustedNativeShader: trustsNativeShaders)
                     case .model3d(let path):
                         guard let bytes = external[position] else {
                             throw NuxMachineEdgeFault(code: "edge.unsupplied-asset",
                                 detail: "no bytes for \(path), which a view shows")
                         }
+                        registeredAssetIDByPosition[position] = recordRegistration(path, in: &seenModelIDs)
                         return .model3d(name: path, bytes: bytes)
                     case .audio:
                         // Audio clips are played by `Scene3dAudioPlayer` on the
                         // host from `"scene3d.audio"` commands and are never
-                        // registered on `nux::File`.
+                        // registered on `nux::File`. Reserve the ordinal slot so
+                        // subsequent fonts/videos retain their global ordinal.
+                        if needsSlotReservation {
+                            let slotName = "\(reservedPrefix)\(position)"
+                            registeredAssetIDByPosition[position] = recordRegistration(slotName, in: &seenImageIDs)
+                            return .image(name: slotName, bytes: Data(), width: 1, height: 1)
+                        }
                         return nil
                     }
                 }
@@ -5323,12 +5597,31 @@ package actor NuxMachineEdge {
                     ))
             }
             ExperienceRuntimeSystemFontCache.shared.didImport(leases)
+            if records.isEmpty, !videos.isEmpty {
+                videos = videos.map { source in
+                    let pos = Int(source.assetID)
+                    guard let resolvedID = registeredAssetIDByPosition[pos], resolvedID != source.assetID else {
+                        return source
+                    }
+                    return NuxMachineVideoSource(
+                        assetID: resolvedID,
+                        path: source.path,
+                        bytes: source.bytes,
+                        fileURL: source.fileURL,
+                        fetchFailed: source.fetchFailed
+                    )
+                }
+            }
             var faces: [UInt32: NuxMachineFace] = [:]
             for (position, asset) in assets.enumerated() {
+                if scopedEmptySurface && !includedOrdinals.contains(position) {
+                    continue
+                }
                 switch asset {
                 case .font, .platformFont:
                     if let bytes = external[position], let face = NuxMachineFace(bytes) {
-                        faces[UInt32(position)] = face
+                        let assetID = registeredAssetIDByPosition[position] ?? UInt32(position)
+                        faces[assetID] = face
                     }
                 case .picture, .video, .script, .shader, .model3d, .audio:
                     break

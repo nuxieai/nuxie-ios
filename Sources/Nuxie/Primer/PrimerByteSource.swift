@@ -51,7 +51,7 @@ package struct PrimerByteSource: NuxMachineByteSource {
         }
         await asking(true)
         do {
-            let mediaPriority: PrimerMediaPriority = priority == .critical ? .critical : .visible
+            let mediaPriority = Self.mediaPriority(for: priority)
             let files = files
             let base = base
             let file: URL
@@ -98,7 +98,7 @@ package struct PrimerByteSource: NuxMachineByteSource {
         }
         await asking(true)
         do {
-            let mediaPriority: PrimerMediaPriority = priority == .critical ? .critical : .visible
+            let mediaPriority = Self.mediaPriority(for: priority)
             let files = files
             let base = base
             let fileExt = Self.videoFileExtension(path: path, contentType: asset.contentType)
@@ -150,7 +150,7 @@ package struct PrimerByteSource: NuxMachineByteSource {
         }
         await asking(true)
         do {
-            let mediaPriority: PrimerMediaPriority = priority == .critical ? .critical : .visible
+            let mediaPriority = Self.mediaPriority(for: priority)
             let files = files
             let base = base
             let file: URL
@@ -239,6 +239,14 @@ package struct PrimerByteSource: NuxMachineByteSource {
             expectedSize: asset.sizeBytes,
             fileExtension: Self.videoFileExtension(path: path, contentType: asset.contentType)
         )
+    }
+
+    private static func mediaPriority(for priority: NuxMachineAssetPriority) -> PrimerMediaPriority {
+        switch priority {
+        case .critical: .critical
+        case .visible: .visible
+        case .prefetch: .prefetch
+        }
     }
 
     private static func videoFileExtension(path: String, contentType: String) -> String {

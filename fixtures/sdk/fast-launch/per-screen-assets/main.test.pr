@@ -1,0 +1,11 @@
+test "navigates from first to custom overlay and separate sheet"
+  event opened
+  expect route first
+  tap "open_overlay"
+  expect route overlay
+  tap "back"
+  expect route first
+  tap "open_sheet"
+  expect route sheet_3d
+  tap "close"
+  expect ended

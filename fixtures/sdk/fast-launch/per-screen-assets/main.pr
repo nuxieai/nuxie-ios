@@ -1,0 +1,80 @@
+use model3d from "nux/graphics"
+
+font "SheetFont" = "assets/b_sheet_font.ttf"
+font "Screen1Font" = "assets/f_screen1_font.ttf"
+
+routes nav
+  sheet_3d "/sheet"
+  first "/"
+  overlay "/overlay"
+
+event client opened()
+
+component Root
+  on opened
+    open
+
+  action open
+    nav = push(nav, path("first"))
+
+  action open_overlay
+    nav = push(nav, path("overlay"))
+
+  action open_sheet
+    nav = push(nav, path("sheet_3d"))
+
+  action go_back
+    nav = back(nav)
+
+  action close
+    exit
+
+  view
+    for e in stack(nav) key=e.id
+      if e.name == "sheet_3d"
+        Sheet3d(back=go_back, close=close)  presentation="sheet" swipe="close"
+      if e.name == "first"
+        First(open_overlay=open_overlay, open_sheet=open_sheet, close=close)  presentation="cover"
+      if e.name == "overlay"
+        Overlay(back=go_back)  presentation="custom"
+
+component Sheet3d
+  props
+    back: action
+    close: action
+
+  view
+    column width="100%" height="100%" padding=20 gap=16 background-color=#12121a
+      text "Screen Two 3D" font-family="SheetFont" font-size=20 color=#eef3f1 id="sheet_title"
+      model3d "assets/a_sheet_model.glb" id="sheet_model" width=120 height=120 yaw=30
+      image "assets/c_sheet_photo.png" width=64 height=64 fit="contain" id="sheet_photo"
+      button id="close" press=close
+        text "Done" font-family="SheetFont" font-size=16 color=#eef3f1
+
+component First
+  props
+    open_overlay: action
+    open_sheet: action
+    close: action
+
+  view
+    column width="100%" height="100%" padding=20 gap=16 background-color=#0d1214
+      text "Screen One" font-family="Screen1Font" font-size=20 color=#eef3f1 id="first_title" shared-element="title_anchor"
+      image "assets/d_screen1_hero.png" width=64 height=64 fit="contain" id="first_hero"
+      button id="open_overlay" press=open_overlay
+        text "Overlay" font-family="Screen1Font" font-size=16 color=#eef3f1
+      button id="open_sheet" press=open_sheet
+        text "Open 3D Sheet" font-family="Screen1Font" font-size=16 color=#eef3f1
+      button id="close" press=close
+        text "Close" font-family="Screen1Font" font-size=16 color=#eef3f1
+
+component Overlay
+  props
+    back: action
+
+  view
+    column width="100%" height="100%" padding=20 gap=16 background-color=#111820
+      text "Overlay" font-size=20 color=#eef3f1 id="overlay_title" shared-element="title_anchor"
+      image "assets/e_custom_overlay.png" width=64 height=64 fit="contain" id="overlay_img"
+      button id="back" press=back
+        text "Back" font-size=16 color=#eef3f1
