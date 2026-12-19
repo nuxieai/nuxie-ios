@@ -4,6 +4,8 @@
 
 Updates the embedded runtime to [nux-apple-v0.14.0](https://github.com/nuxieai/nux/releases/tag/nux-apple-v0.14.0).
 
+**Breaking standalone bundle format change (`PRMP` v30 → v33):** `NuxBundleManifest.supportedPlanFormat` is updated from `30` to `33` to match `nux-apple-v0.14.0`. Standalone `.nux` bundles built for `0.12.0` (`planFormat: 30`) will be rejected by manifest and binary-header validation. Consumers using standalone bundles must rebuild with a PRMP v33-compatible `nux` compiler (`0.14.0+`), re-sign signed bundles, and increment the bundle `version` when anti-rollback protection is enabled (since `NuxAntiRollbackStore` rejects modified manifests at the same version).
+
 Nux Apple 0.14.0
 
 Source: `611beb370e111ac9f621fcf730e29c3c3b309b46`

@@ -402,8 +402,8 @@ test_suite(name = "sdk_tests", tests = [":NuxieSDKUnitTests", ":NuxieSDKIntegrat
         cmd = "$(location //scripts/bazel:app-plist.py) $(location " + source + ") $@ " + version + " 1",
     )
     for name, source, version in [
-        ("experience_host_plist", "Tests/ExperienceRuntimeHostApp/Sources/Info.plist", "0.12.0"),
-        ("reference_app_plist", "Examples/ExperienceRuntimeReferenceApp/Sources/Info.plist", "0.12.0"),
+        ("experience_host_plist", "Tests/ExperienceRuntimeHostApp/Sources/Info.plist", "0.12.1"),
+        ("reference_app_plist", "Examples/ExperienceRuntimeReferenceApp/Sources/Info.plist", "0.12.1"),
         ("e2e_app_plist", "Examples/E2EApp/Sources/App/Info.plist", "1.0"),
     ]
 ]
