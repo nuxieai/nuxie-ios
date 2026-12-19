@@ -2667,6 +2667,14 @@ package actor NuxMachineEdge {
         }
     }
 
+    /// Wait until any in-flight fetch for `path` (including `.prefetch`) has
+    /// completed and delivered its answer through [`assetArrived`]. For tests.
+    package func assetAnswered(path: String) async {
+        while let work = fetching.first(where: { $0.key.path == path })?.value {
+            await work.value
+        }
+    }
+
     /// Whether work only a frame consumes waits for one ([`waitsForFrame`]),
     /// between deliveries. For checks: a host runs frames by the edge's asks
     /// ([`frameAsks`]) and never needs to read this.

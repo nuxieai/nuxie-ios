@@ -476,8 +476,12 @@ final class PrimerPhase3ScreenAssetsAndFastLaunchTests: XCTestCase {
         )
         core.start()
 
-        try await Task.sleep(nanoseconds: 50_000_000)
-        await host.offer(PrimerEvent(name: "promo_seen", at: Date().addingTimeInterval(1), values: [:], person: 1))
+        let hydrateDeadline = Date().addingTimeInterval(2.5)
+        while metrics.snapshot().blockingSyncWaitsBeforePaint == 0, Date() < hydrateDeadline {
+            await host.offer(PrimerEvent(name: "promo_seen", at: Date().addingTimeInterval(1), values: [:], person: 1))
+            if metrics.snapshot().blockingSyncWaitsBeforePaint > 0 { break }
+            try await Task.sleep(nanoseconds: 15_000_000)
+        }
         // Wait well past 0.05s askWait while sync is failing with 503.
         try await Task.sleep(nanoseconds: 180_000_000)
 
@@ -541,6 +545,7 @@ final class PrimerPhase3ScreenAssetsAndFastLaunchTests: XCTestCase {
             await holdA.wait()
             return SyncResponse(taken: req.items.last?.n ?? 0, now: Date(), id: req.person.id, heard: Date(), revision: 1, records: [], answers: [:])
         }
+        let metricsA = PrimerStartupMetrics()
         let presentingA = UIViewController()
         let hostA = PrimerHost(presentingFrom: { presentingA }, askWait: 0.05)
         let configA = NuxieConfiguration(apiKey: apiKeyA)
@@ -552,12 +557,23 @@ final class PrimerPhase3ScreenAssetsAndFastLaunchTests: XCTestCase {
         var overridesA = NuxieCoreOverrides()
         overridesA.api = apiA
         overridesA.prewarmGfx = { true }
+        overridesA.startupMetrics = metricsA
         let coreA = try NuxieCore(configuration: NuxieSetupConfiguration(from: configA), featureInfo: FeatureInfo(), overrides: overridesA)
         coreA.start()
-        try await Task.sleep(nanoseconds: 50_000_000)
-        await hostA.offer(PrimerEvent(name: "promo_open", at: Date().addingTimeInterval(1), values: [:], person: 1))
+        let deadlineA = Date().addingTimeInterval(2.5)
+        while metricsA.snapshot().blockingSyncWaitsBeforePaint == 0, Date() < deadlineA {
+            await hostA.offer(PrimerEvent(name: "promo_open", at: Date().addingTimeInterval(1), values: [:], person: 1))
+            if metricsA.snapshot().blockingSyncWaitsBeforePaint > 0 { break }
+            try await Task.sleep(nanoseconds: 15_000_000)
+        }
         try await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertGreaterThanOrEqual(
+            metricsA.snapshot().blockingSyncWaitsBeforePaint,
+            1,
+            "Server-dependent `promo_open` must hydrate, match, and actively block behind sync"
+        )
         XCTAssertEqual(hostA.recordsStarted, 0, "Server-dependent `promo_open` entry must fail closed while sync is stalled")
+        XCTAssertEqual(hostA.recordsExecuted, 0)
         await holdA.open()
         await coreA.shutdown()
 
@@ -686,6 +702,7 @@ final class PrimerPhase3ScreenAssetsAndFastLaunchTests: XCTestCase {
         let api = P34MockSyncApi(apiKey: apiKey) { _, _ in
             throw NuxieSyncApiError.serviceUnavailable(retryAfter: nil, message: "offline")
         }
+        let metricsC = PrimerStartupMetrics()
         let presenting = UIViewController()
         let host = PrimerHost(presentingFrom: { presenting }, askWait: 0.05)
         let config = NuxieConfiguration(apiKey: apiKey)
@@ -697,12 +714,23 @@ final class PrimerPhase3ScreenAssetsAndFastLaunchTests: XCTestCase {
         var overrides = NuxieCoreOverrides()
         overrides.api = api
         overrides.prewarmGfx = { true }
+        overrides.startupMetrics = metricsC
         let core = try NuxieCore(configuration: NuxieSetupConfiguration(from: config), featureInfo: FeatureInfo(), overrides: overrides)
         core.start()
-        try await Task.sleep(nanoseconds: 50_000_000)
-        await host.offer(PrimerEvent(name: "opened", at: Date().addingTimeInterval(1), values: [:], person: 1))
+        let deadlineC = Date().addingTimeInterval(2.5)
+        while metricsC.snapshot().blockingSyncWaitsBeforePaint == 0, Date() < deadlineC {
+            await host.offer(PrimerEvent(name: "opened", at: Date().addingTimeInterval(1), values: [:], person: 1))
+            if metricsC.snapshot().blockingSyncWaitsBeforePaint > 0 { break }
+            try await Task.sleep(nanoseconds: 15_000_000)
+        }
         try await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertGreaterThanOrEqual(
+            metricsC.snapshot().blockingSyncWaitsBeforePaint,
+            1,
+            "Assigned experiment entry must hydrate, match, and actively block behind sync when offline"
+        )
         XCTAssertEqual(host.recordsStarted, 0, "Assigned experiment entry must stay fail-closed when offline")
+        XCTAssertEqual(host.recordsExecuted, 0)
         await core.shutdown()
     }
 
@@ -1005,6 +1033,8 @@ final class PrimerPhase3ScreenAssetsAndFastLaunchTests: XCTestCase {
         await source.waitUntilRequested("assets/d_screen1_hero.png")
         await source.waitUntilRequested("assets/e_custom_overlay.png")
         await source.waitUntilRequested("assets/a_sheet_model.glb")
+        await source.waitUntilRequested("assets/b_sheet_font.ttf")
+        await source.waitUntilRequested("assets/c_sheet_photo.png")
         XCTAssertEqual(source.lastRequestedPriority(for: "assets/d_screen1_hero.png"), .visible)
         XCTAssertEqual(source.lastRequestedPriority(for: "assets/e_custom_overlay.png"), .visible)
         XCTAssertEqual(source.lastRequestedPriority(for: "assets/a_sheet_model.glb"), .prefetch)
@@ -1017,6 +1047,7 @@ final class PrimerPhase3ScreenAssetsAndFastLaunchTests: XCTestCase {
         await source.release("assets/d_screen1_hero.png")
         await source.release("assets/e_custom_overlay.png")
         await edge.assetsAnswered()
+        await edge.assetAnswered(path: "assets/a_sheet_model.glb")
         _ = await edge.frame(elapsedSeconds: 1.0 / 60.0, now: 1_016)
         XCTAssertTrue(
             reportedAssets.get().isEmpty,
