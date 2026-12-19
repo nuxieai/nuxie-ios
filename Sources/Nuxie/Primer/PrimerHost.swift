@@ -141,7 +141,13 @@ package final class PrimerHost: PrimerExperienceRunner {
     private final class Listed {
         let publication: PrimerPublication
         let base: URL
-        var opened: (plan: Data, at: Date, starts: Set<String>)?
+        var opened: (
+            plan: Data,
+            planHandle: NuxMachinePlanHandle,
+            at: Date,
+            starts: Set<String>,
+            eventStartPolicies: [String: PrimerLaunchStartPolicy]
+        )?
         var launchStartPolicy: PrimerLaunchStartPolicy = .defaultLaunchWait
         var fetching: [Task<Void, Never>] = []
         /// The fetches it started that have not ended.
@@ -219,6 +225,9 @@ package final class PrimerHost: PrimerExperienceRunner {
         /// retained so `PrimerStartupMetrics.recordScreen1MediaComplete` is
         /// attributed solely to the first presented experience.
         var screen1MediaCompletedUptimeNanos: UInt64?
+        /// Whether this queued record has already recorded a blocking sync wait
+        /// in `PrimerStartupMetrics` so repeated `settle()` passes count once.
+        var recordedBlockingSyncWait = false
 
         init(experience: Listed, person: UInt64, phase: Phase,
              offeredCopyIdentity: (id: UInt64, generation: UInt32)? = nil) {
@@ -898,6 +907,14 @@ package final class PrimerHost: PrimerExperienceRunner {
         watchConnection()
     }
 
+    private func launchStartPolicy(for record: PrimerRecord) -> PrimerLaunchStartPolicy {
+        if case .queued(.event(let name, _)) = record.phase,
+           let eventPolicy = record.experience.opened?.eventStartPolicies[name] {
+            return eventPolicy
+        }
+        return record.experience.launchStartPolicy
+    }
+
     /// Selects the next queued record to start while strictly preserving
     /// profile FIFO ordering among equally gated experiences (so network
     /// completion order never lets a lower-priority listed experience overtake
@@ -912,9 +929,13 @@ package final class PrimerHost: PrimerExperienceRunner {
         if canStartQueuedRecord(head, services: services) {
             return head
         }
+        if !head.recordedBlockingSyncWait {
+            head.recordedBlockingSyncWait = true
+            services.startupMetrics?.recordBlockingSyncWait()
+        }
         guard services.syncChannel != nil else { return nil }
         return queued.dropFirst().first { record in
-            (record.fromCopy || record.experience.launchStartPolicy == .clientReady)
+            (record.fromCopy || launchStartPolicy(for: record) == .clientReady)
                 && canStartQueuedRecord(record, services: services)
         }
     }
@@ -931,7 +952,7 @@ package final class PrimerHost: PrimerExperienceRunner {
             // Legacy PrimerTransport preserves Q2 launchAskWait fallback behavior.
             return device.asked
         }
-        switch record.experience.launchStartPolicy {
+        switch launchStartPolicy(for: record) {
         case .clientReady:
             return true
         case .defaultLaunchWait:
@@ -975,7 +996,7 @@ package final class PrimerHost: PrimerExperienceRunner {
             refusals[person] = refusal
             do {
                 let device = try PrimerDevice(
-                    kept: kept, plan: opened.plan, transport: services.transport,
+                    kept: kept, planHandle: opened.planHandle, transport: services.transport,
                     syncChannel: services.syncChannel,
                     deviceInstallId: activeDeviceInstallId,
                     allowedDeviceDistinctIds: { [weak self] in
@@ -1225,7 +1246,7 @@ package final class PrimerHost: PrimerExperienceRunner {
         }
         let requiresLiveAnswerAfterHandoff = services.syncChannel != nil
             && !record.fromCopy
-            && record.experience.launchStartPolicy == .serverGated
+            && launchStartPolicy(for: record) == .serverGated
         record.start = Task { [weak self] in
             // The session is the device's: an edge of a record before this
             // one gives it back as it closes, and the device tells it what
@@ -1289,7 +1310,7 @@ package final class PrimerHost: PrimerExperienceRunner {
                         onReport: onReport
                     )
                 }
-                return (edge, try NuxMachineSession(plan: opened.plan))
+                return (edge, try opened.planHandle.openSession())
             }
             if admissionGate.isDeferred {
                 presenter.end()
@@ -1897,14 +1918,47 @@ package final class PrimerHost: PrimerExperienceRunner {
         fetch(experience, services: services, settleAfterSyncOpen: settleAfterSyncOpen, syncPlanBudget: &syncPlanBudget)
     }
 
-    /// The plan of `experience` is on the device: read which
-    /// events its client starts on, and open it from now.
+    /// The plan of `experience` is on the device: decode once into a shared
+    /// [`NuxMachinePlanHandle`], read which events its client starts on and
+    /// their compiler-derived server-answer dependency classification, and
+    /// open it from now.
     private func open(_ experience: Listed, plan: Data, settleAfter: Bool = true) {
         do {
-            let session = try NuxMachineSession(plan: plan)
-            let starts = try session.starts().filter { $0.place == .client && $0.surface != .web }.map(\.event)
-            experience.launchStartPolicy = launchStartPolicyClassifier?(experience.publication, session) ?? .defaultLaunchWait
-            experience.opened = (plan, Date(), Set(starts))
+            let planHandle = try NuxMachinePlanHandle(plan: plan)
+            let session = try planHandle.openSession()
+            let declaredStarts = try session.starts()
+            let nativeClientStarts = declaredStarts.enumerated().filter { _, entry in
+                entry.place == .client && entry.surface != .web
+            }
+            let starts = nativeClientStarts.map(\.element.event)
+            var eventPolicies: [String: PrimerLaunchStartPolicy] = [:]
+            if let classifier = launchStartPolicyClassifier {
+                let overridePolicy = classifier(experience.publication, session)
+                experience.launchStartPolicy = overridePolicy
+                for event in starts {
+                    eventPolicies[event] = overridePolicy
+                }
+            } else {
+                var anyServerGated = false
+                for (index, entry) in nativeClientStarts {
+                    let requiresServer: Bool
+                    do {
+                        requiresServer = try planHandle.startEntryRequiresServerAnswers(at: index)
+                    } catch {
+                        requiresServer = true
+                    }
+                    if requiresServer {
+                        anyServerGated = true
+                        eventPolicies[entry.event] = .serverGated
+                    } else if eventPolicies[entry.event] == nil {
+                        eventPolicies[entry.event] = .clientReady
+                    }
+                }
+                experience.launchStartPolicy = anyServerGated
+                    ? .serverGated
+                    : (starts.isEmpty ? .defaultLaunchWait : .clientReady)
+            }
+            experience.opened = (plan, planHandle, Date(), Set(starts), eventPolicies)
             logger.info("nux.open \(experience.id, privacy: .public) starts on \(starts, privacy: .public)")
             handKeptTracks(of: experience, in: session)
         } catch {

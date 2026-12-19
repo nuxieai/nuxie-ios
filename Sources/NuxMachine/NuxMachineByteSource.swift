@@ -2,12 +2,20 @@
 import Foundation
 
 /// Acquisition priority requested by `NuxMachineEdge` for an uncached asset.
-package enum NuxMachineAssetPriority: Int, Sendable {
+package enum NuxMachineAssetPriority: Int, Comparable, Sendable {
     /// Structural blocking assets (`P0`): fonts, scripts, shaders, `.glb` models,
-    /// startup audio, and unknown-dimension images.
+    /// startup audio, and unknown-dimension images required by an active page.
     case critical = 0
-    /// Visible progressive assets (`P1`): sized placeholder images and active video.
+    /// Visible progressive assets (`P1`): sized placeholder images and active
+    /// video required by an active page.
     case visible = 1
+    /// Deferred off-screen assets (`P2`): assets belonging only to separate-page
+    /// screens not yet mounted, prefetched strictly behind `P0` and `P1`.
+    case prefetch = 2
+
+    package static func < (lhs: Self, rhs: Self) -> Bool {
+        lhs.rawValue < rhs.rawValue
+    }
 }
 
 /// Where the edge gets the bytes of a file of the Experience's folder that

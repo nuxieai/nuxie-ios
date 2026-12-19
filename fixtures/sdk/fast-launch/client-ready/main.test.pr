@@ -1,0 +1,11 @@
+test "starts locally when online without server answers"
+  event opened
+  expect route welcome
+  expect text "title" == "Ready from cache"
+  tap "close"
+  expect ended
+
+test "does not start when offline"
+  offline
+  event opened
+  expect route none

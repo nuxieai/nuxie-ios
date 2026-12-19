@@ -1,0 +1,9 @@
+test "waits while assigned is pending then shows assigned variant"
+  event opened
+  expect route none
+  assigned answers "sleep"
+  expect route welcome
+  expect text "title" == "Sleep"
+  expect sent exposed name="headline"
+  tap "close"
+  expect ended

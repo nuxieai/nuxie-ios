@@ -328,8 +328,24 @@ final class PrimerDevice {
                      appHere: @escaping @MainActor () -> Bool,
                      worldNow: @escaping @MainActor () -> (online: Bool, clear: Bool),
                      rounds: PrimerProfileRounds? = nil) throws {
+        let planHandle = try NuxMachinePlanHandle(plan: plan)
+        try self.init(kept: kept, planHandle: planHandle, transport: transport,
+                      syncChannel: syncChannel, deviceInstallId: deviceInstallId,
+                      allowedDeviceDistinctIds: allowedDeviceDistinctIds,
+                      disk: disk, tracks: tracks, refusal: refusal,
+                      askWait: askWait, appHere: appHere, worldNow: worldNow, rounds: rounds)
+    }
+
+    convenience init(kept: PrimerDisk.Kept, planHandle: NuxMachinePlanHandle, transport: any PrimerTransport,
+                     syncChannel: (any PrimerSyncChannel)? = nil,
+                     deviceInstallId: UUID? = nil,
+                     allowedDeviceDistinctIds: @escaping @MainActor () -> Set<String> = { [] },
+                     disk: PrimerDisk, tracks: PrimerTracks?, refusal: PrimerRefusal, askWait: TimeInterval,
+                     appHere: @escaping @MainActor () -> Bool,
+                     worldNow: @escaping @MainActor () -> (online: Bool, clear: Bool),
+                     rounds: PrimerProfileRounds? = nil) throws {
         try self.init(kept: kept,
-                      openSession: { try NuxMachineSession(plan: plan) },
+                      openSession: { try planHandle.openSession() },
                       transport: transport, syncChannel: syncChannel, deviceInstallId: deviceInstallId,
                       allowedDeviceDistinctIds: allowedDeviceDistinctIds,
                       disk: disk, tracks: tracks, refusal: refusal,

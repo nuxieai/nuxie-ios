@@ -25,6 +25,146 @@ import NuxEngine
 /// (`PrimerDevice`). Every call reads what it gives back before it returns,
 /// because the strings the interface lends stay valid only until the next
 /// call.
+/// Lightweight event start entry metadata read directly from an immutable
+/// [`NuxMachinePlanHandle`] without opening a session.
+package struct NuxMachinePlanStart: Equatable, Sendable {
+    package let event: String
+    package let place: NuxMachinePlace
+    package let requiresServerAnswers: Bool
+
+    package init(event: String, place: NuxMachinePlace, requiresServerAnswers: Bool) {
+        self.event = event
+        self.place = place
+        self.requiresServerAnswers = requiresServerAnswers
+    }
+}
+
+/// An immutable, validated compiled `plan.bin` decoded once behind
+/// `NuxMachinePlan*` (`nux_machine_plan_open`) and safely shared across
+/// multiple [`NuxMachineSession`] instances without reparsing the binary plan.
+///
+/// `NuxMachinePlan` is immutable and thread-safe for concurrent reads; the
+/// C library tracks active readers and Swift ARC calls `nux_machine_plan_free`
+/// only after the final strong reference is released.
+package final class NuxMachinePlanHandle: @unchecked Sendable {
+    private let handle: OpaquePointer
+    /// The plan's numeric name, as the compiler gave it.
+    package let planName: UInt64
+
+    /// Decode and validate compiled `plan.bin` bytes once into an immutable
+    /// handle (`nux_machine_plan_open`).
+    package init(plan: Data) throws {
+        var opened: OpaquePointer?
+        var name: UInt64 = 0
+        var refusals = [UInt8](repeating: 0, count: 64 * 1024)
+        let capacity = refusals.count
+        var refusalsLength = 0
+        let status = plan.withUnsafeBytes { bytes in
+            refusals.withUnsafeMutableBufferPointer { buffer in
+                nux_machine_plan_open(
+                    bytes.bindMemory(to: UInt8.self).baseAddress,
+                    bytes.count,
+                    &opened,
+                    &name,
+                    buffer.baseAddress,
+                    capacity,
+                    &refusalsLength
+                )
+            }
+        }
+        if status == NuxMachineStatus.refused {
+            let length = min(refusalsLength, capacity)
+            throw NuxMachineError.refused(String(decoding: refusals[0..<length], as: UTF8.self))
+        }
+        try NuxMachineError.check(status)
+        guard let opened else { throw NuxMachineError.nullArgument }
+        self.handle = opened
+        self.planName = name
+    }
+
+    deinit {
+        _ = nux_machine_plan_free(handle)
+    }
+
+    /// How many event start entries this plan declares (`nux_machine_plan_start_count`).
+    package func startCount() throws -> Int {
+        var count = 0
+        try NuxMachineError.check(nux_machine_plan_start_count(handle, &count))
+        return count
+    }
+
+    /// Whether the `startIndex`-th event start entry may depend on server
+    /// answers (`nux_machine_plan_start_entry_requires_server_answers`).
+    package func startEntryRequiresServerAnswers(at startIndex: Int) throws -> Bool {
+        guard startIndex >= 0 else {
+            throw NuxMachineError.outOfRange
+        }
+        var requires = true
+        try NuxMachineError.check(
+            nux_machine_plan_start_entry_requires_server_answers(handle, startIndex, &requires)
+        )
+        return requires
+    }
+
+    /// Event start entries declared by this plan without opening a session
+    /// (`nux_machine_plan_start_count`, `nux_machine_plan_start_event`,
+    /// `nux_machine_plan_start_entry_requires_server_answers`).
+    package func startEvents() throws -> [NuxMachinePlanStart] {
+        let count = try startCount()
+        return try (0..<count).map { index in
+            var event = NuxMachineC.NuxMachineStr(ptr: nil, len: 0)
+            var place: UInt32 = 0
+            try NuxMachineError.check(nux_machine_plan_start_event(handle, index, &event, &place))
+            let eventName = NuxMachineStrings.copy(event) ?? ""
+            let resolvedPlace = NuxMachinePlace(rawValue: place) ?? .unknown
+            let requiresServer = try startEntryRequiresServerAnswers(at: index)
+            return NuxMachinePlanStart(
+                event: eventName,
+                place: resolvedPlace,
+                requiresServerAnswers: requiresServer
+            )
+        }
+    }
+
+    /// Open a cloud-synced session reusing this decoded plan without reparsing
+    /// (`nux_machine_session_open_plan`).
+    package func openSession() throws -> NuxMachineSession {
+        try NuxMachineSession(planHandle: self)
+    }
+
+    /// Open a standalone session reusing this decoded plan without reparsing
+    /// (`nux_machine_session_open_plan_standalone`).
+    package func openStandaloneSession() throws -> NuxMachineSession {
+        try NuxMachineSession(standalonePlanHandle: self)
+    }
+
+    fileprivate func openRawSession(standalone: Bool) throws -> (OpaquePointer, UInt64) {
+        var session: OpaquePointer?
+        var name: UInt64 = 0
+        var refusals = [UInt8](repeating: 0, count: 64 * 1024)
+        let capacity = refusals.count
+        var refusalsLength = 0
+        let status = refusals.withUnsafeMutableBufferPointer { buffer in
+            if standalone {
+                return nux_machine_session_open_plan_standalone(
+                    handle, &session, &name, buffer.baseAddress, capacity, &refusalsLength
+                )
+            } else {
+                return nux_machine_session_open_plan(
+                    handle, &session, &name, buffer.baseAddress, capacity, &refusalsLength
+                )
+            }
+        }
+        if status == NuxMachineStatus.refused {
+            let length = min(refusalsLength, capacity)
+            throw NuxMachineError.refused(String(decoding: refusals[0..<length], as: UTF8.self))
+        }
+        try NuxMachineError.check(status)
+        guard let session else { throw NuxMachineError.nullArgument }
+        return (session, name)
+    }
+}
+
 package final class NuxMachineSession: @unchecked Sendable {
     private let handle: OpaquePointer
     /// The plan's name, as the compiler gave it.
@@ -68,6 +208,20 @@ package final class NuxMachineSession: @unchecked Sendable {
     /// cloud-sync call.
     package convenience init(standalonePlan plan: Data) throws {
         let (session, name) = try Self.openSession(plan: plan, using: nux_machine_session_open_standalone)
+        self.init(adopting: session, planName: name)
+    }
+
+    /// Open a cloud-synced session reusing an already-decoded [`NuxMachinePlanHandle`]
+    /// without reparsing `plan.bin` (`nux_machine_session_open_plan`).
+    package convenience init(planHandle: NuxMachinePlanHandle) throws {
+        let (session, name) = try planHandle.openRawSession(standalone: false)
+        self.init(adopting: session, planName: name)
+    }
+
+    /// Open a standalone session reusing an already-decoded [`NuxMachinePlanHandle`]
+    /// without reparsing `plan.bin` (`nux_machine_session_open_plan_standalone`).
+    package convenience init(standalonePlanHandle: NuxMachinePlanHandle) throws {
+        let (session, name) = try standalonePlanHandle.openRawSession(standalone: true)
         self.init(adopting: session, planName: name)
     }
 
@@ -161,6 +315,37 @@ package final class NuxMachineSession: @unchecked Sendable {
         var rawSurface: UInt32 = 0
         try NuxMachineError.check(nux_machine_start_entry_surface(handle, startIndex, &rawSurface))
         return NuxMachineEntrySurface(cSurface: rawSurface)
+    }
+
+    /// Compiler-derived server-answer dependency check for start entry `startIndex`
+    /// (in the same index space as [`starts()`]): returns `true` whenever entry
+    /// conditions, entry actions, `else_` actions, transitive derives, route/stack
+    /// props, or startup-eligible tasks may depend on server answers (`nux_machine_start_entry_requires_server_answers`).
+    package func startEntryRequiresServerAnswers(at startIndex: Int) throws -> Bool {
+        guard startIndex >= 0 else {
+            throw NuxMachineError.outOfRange
+        }
+        var requires = true
+        try NuxMachineError.check(
+            nux_machine_start_entry_requires_server_answers(handle, startIndex, &requires)
+        )
+        return requires
+    }
+
+    /// Whether starting on native client event `event` may depend on server
+    /// answers. Fails closed (`true`) when no native client entry matches `event`
+    /// or when any matching entry requires server answers.
+    package func startEventRequiresServerAnswers(for event: String) throws -> Bool {
+        let entries = try starts()
+        var matchedAny = false
+        for (index, entry) in entries.enumerated()
+            where entry.place == .client && entry.surface != .web && entry.event == event {
+            matchedAny = true
+            if try startEntryRequiresServerAnswers(at: index) {
+                return true
+            }
+        }
+        return !matchedAny
     }
 
     /// Client-side `ReadId`s that start entry `startIndex` (in the same index
@@ -938,6 +1123,30 @@ package final class NuxMachineSession: @unchecked Sendable {
         var height: UInt32 = 0
         try NuxMachineError.check(nux_machine_scene_asset_dimensions(handle, position, &width, &height))
         return (width, height)
+    }
+
+    /// Sorted, deduplicated original global asset ordinals (`0..<sceneAssets().count`)
+    /// required by `route` (including routes reachable via `Presentation::in_scene()`
+    /// transitions: `fade`, `none`, and `custom`), via `nux_machine_scene_screen_assets`.
+    /// Throws `NuxMachineError.outOfRange` when `route` is not declared by the plan.
+    package func sceneScreenAssets(for route: String) throws -> [Int] {
+        try NuxMachineStrings.lend([route]) { views in
+            var total = 0
+            try NuxMachineError.check(
+                nux_machine_scene_screen_assets(handle, views[0], nil, 0, &total)
+            )
+            guard total > 0 else { return [] }
+            var ordinals = [Int](repeating: 0, count: total)
+            var written = 0
+            try NuxMachineError.check(
+                ordinals.withUnsafeMutableBufferPointer { buffer in
+                    nux_machine_scene_screen_assets(
+                        handle, views[0], buffer.baseAddress, buffer.count, &written
+                    )
+                }
+            )
+            return Array(ordinals.prefix(min(written, ordinals.count)))
+        }
     }
 
     /// Whether the session holds scene writes for the presentation `shown`
@@ -3090,6 +3299,8 @@ package enum NuxMachineError: Error, Equatable, Sendable {
     /// The resource is runtime-owned (`"device"`, `next HH:MM`), not a
     /// host-settable client resource, or the supplied value/JSON does not fit.
     case resourceDoesNotFit
+    /// The handle is not a live `NuxMachinePlan` opened by `nux_machine_plan_open`.
+    case notAPlan
 
     /// The header's name for the status, as a fault code reads it.
     package var code: String {
@@ -3134,6 +3345,7 @@ package enum NuxMachineError: Error, Equatable, Sendable {
         case .serverUnavailable: "server_unavailable"
         case .unknownResource: "unknown_resource"
         case .resourceDoesNotFit: "resource_does_not_fit"
+        case .notAPlan: "not_a_plan"
         }
     }
 
@@ -3188,6 +3400,7 @@ package enum NuxMachineError: Error, Equatable, Sendable {
         UInt32(NUX_MACHINE_SERVER_UNAVAILABLE): .serverUnavailable,
         UInt32(NUX_MACHINE_UNKNOWN_RESOURCE): .unknownResource,
         UInt32(NUX_MACHINE_RESOURCE_DOES_NOT_FIT): .resourceDoesNotFit,
+        UInt32(NUX_MACHINE_NOT_A_PLAN): .notAPlan,
     ]
 }
 

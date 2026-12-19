@@ -286,8 +286,9 @@ public final class NuxViewController: UIViewController {
         let session: NuxMachineSession
         let addressSession: NuxMachineSession
         do {
-            session = try NuxMachineSession(standalonePlan: loadedBundle.planBytes)
-            addressSession = try NuxMachineSession(standalonePlan: loadedBundle.planBytes)
+            let planHandle = try NuxMachinePlanHandle(plan: loadedBundle.planBytes)
+            session = try planHandle.openStandaloneSession()
+            addressSession = try planHandle.openStandaloneSession()
         } catch let machineError as NuxMachineError {
             throw NuxError.machineFault(code: "machine.\(machineError.code)", detail: "\(machineError)")
         }
@@ -731,8 +732,9 @@ public enum NuxPresenter {
 
         private func runModal(loadedBundle: NuxLoadedBundle, host: UIViewController) async throws {
             let nowMs = NuxSession.currentEpochMilliseconds()
-            let session = try NuxMachineSession(standalonePlan: loadedBundle.planBytes)
-            let addressSession = try NuxMachineSession(standalonePlan: loadedBundle.planBytes)
+            let planHandle = try NuxMachinePlanHandle(plan: loadedBundle.planBytes)
+            let session = try planHandle.openStandaloneSession()
+            let addressSession = try planHandle.openStandaloneSession()
 
             let presenter = NuxMachineSheetPresenter(host: host) { [weak self] status in
                 self?.handleStatus(status)
