@@ -146,7 +146,15 @@ def strip_xcframework(source: pathlib.Path, destination: pathlib.Path) -> None:
 def main() -> None:
     if len(sys.argv) != 3:
         raise SystemExit("usage: strip-machine-from-runtime.py <source-Nux.xcframework> <output-Nux.xcframework>")
-    strip_xcframework(pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(sys.argv[2]).resolve())
+    raw_source = pathlib.Path(sys.argv[1])
+    raw_destination = pathlib.Path(sys.argv[2])
+    if raw_destination.is_symlink():
+        raise SystemExit(f"refusing to overwrite symlink destination: {raw_destination}")
+    source = raw_source.resolve()
+    destination = raw_destination.parent.resolve() / raw_destination.name
+    if source == destination.resolve():
+        raise SystemExit(f"source and destination must not resolve to the same path: {source}")
+    strip_xcframework(source, destination)
 
 
 if __name__ == "__main__":

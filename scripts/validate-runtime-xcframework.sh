@@ -88,14 +88,19 @@ for slice in "${slices[@]}"; do
         echo "${module_map} does not expose the NuxMachineC module" >&2
         exit 1
     fi
-    if ! grep -Fq 'header "nux_machine.h"' "${module_map}"; then
-        echo "${module_map} does not include nux_machine.h in NuxMachineC" >&2
-        exit 1
-    fi
-    if [[ "$(grep -Ec '^[[:space:]]*module[[:space:]]+' "${module_map}")" -ne 2 ]]; then
-        echo "${module_map} must expose exactly NuxC and NuxMachineC modules" >&2
-        exit 1
-    fi
+    python3 - "${module_map}" <<'PY'
+import re
+import sys
+
+text = open(sys.argv[1], encoding="utf-8").read()
+blocks = dict(re.findall(r"module\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{([^}]*)\}", text, re.DOTALL))
+if set(blocks.keys()) != {"NuxC", "NuxMachineC"}:
+    raise SystemExit(f"{sys.argv[1]} must expose exactly NuxC and NuxMachineC modules (got {sorted(blocks.keys())})")
+if 'header "nux_machine.h"' not in blocks["NuxMachineC"]:
+    raise SystemExit(f"{sys.argv[1]} must declare header \"nux_machine.h\" inside module NuxMachineC")
+if 'header "nux_machine.h"' in blocks["NuxC"]:
+    raise SystemExit(f"{sys.argv[1]} must not declare header \"nux_machine.h\" inside module NuxC")
+PY
     if grep -Eq '^[[:space:]]*module[[:space:]]+Nuxie(RuntimeFFI|ProductFFI|RuntimeLegacy)[[:space:]]*\{' "${module_map}"; then
         echo "${module_map} exposes a retired product runtime module" >&2
         exit 1

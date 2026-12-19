@@ -19,7 +19,8 @@ targets:
         link: false
     settings:
       "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphoneos*]": $(inherited) NUX_MACHINE_ENABLED
-      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*]": $(inherited) NUX_MACHINE_ENABLED NUX_MACHINE_SIM_X86_64
+      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*][arch=arm64]": $(inherited) NUX_MACHINE_ENABLED
+      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*][arch=x86_64]": $(inherited) ${NUX_MACHINE_SIM_X86_64_CONDITION}
       PRODUCT_NAME: NuxMachine
       PRODUCT_MODULE_NAME: NuxMachine
       SWIFT_PACKAGE_NAME: Nuxie
@@ -35,7 +36,8 @@ targets:
         link: false
     settings:
       "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphoneos*]": $(inherited) NUX_MACHINE_ENABLED
-      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*]": $(inherited) NUX_MACHINE_ENABLED NUX_MACHINE_SIM_X86_64
+      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*][arch=arm64]": $(inherited) NUX_MACHINE_ENABLED
+      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*][arch=x86_64]": $(inherited) ${NUX_MACHINE_SIM_X86_64_CONDITION}
 
   NuxieSDK:
     dependencies:
@@ -43,8 +45,10 @@ targets:
         link: true
     settings:
       "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphoneos*]": $(inherited) NUX_MACHINE_ENABLED
-      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*]": $(inherited) NUX_MACHINE_ENABLED NUX_MACHINE_SIM_X86_64
-      "OTHER_LDFLAGS[sdk=iphonesimulator*]": $(inherited) $(NUX_MACHINE_FORCE_LOAD)
+      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*][arch=arm64]": $(inherited) NUX_MACHINE_ENABLED
+      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*][arch=x86_64]": $(inherited) ${NUX_MACHINE_SIM_X86_64_CONDITION}
+      "OTHER_LDFLAGS[sdk=iphonesimulator*][arch=arm64]": $(inherited) $(NUX_MACHINE_FORCE_LOAD)
+      "OTHER_LDFLAGS[sdk=iphonesimulator*][arch=x86_64]": $(inherited) ${NUX_MACHINE_SIM_X86_64_LDFLAG}
       "OTHER_LDFLAGS[sdk=iphoneos*]": $(inherited) $(NUX_MACHINE_FORCE_LOAD)
 
   NuxieSDKUnitTests:
@@ -53,7 +57,8 @@ targets:
         link: false
     settings:
       "NUX_MACHINE_CONDITIONS[sdk=iphoneos*]": NUX_MACHINE_ENABLED
-      "NUX_MACHINE_CONDITIONS[sdk=iphonesimulator*]": NUX_MACHINE_ENABLED NUX_MACHINE_SIM_X86_64
+      "NUX_MACHINE_CONDITIONS[sdk=iphonesimulator*][arch=arm64]": NUX_MACHINE_ENABLED
+      "NUX_MACHINE_CONDITIONS[sdk=iphonesimulator*][arch=x86_64]": ${NUX_MACHINE_SIM_X86_64_CONDITION}
 
   NuxTests:
     dependencies:
@@ -61,6 +66,8 @@ targets:
         link: true
     settings:
       "NUX_MACHINE_CONDITIONS[sdk=iphoneos*]": NUX_MACHINE_ENABLED
-      "NUX_MACHINE_CONDITIONS[sdk=iphonesimulator*]": NUX_MACHINE_ENABLED NUX_MACHINE_SIM_X86_64
-      "OTHER_LDFLAGS[sdk=iphonesimulator*]": $(inherited) $(NUX_MACHINE_FORCE_LOAD)
+      "NUX_MACHINE_CONDITIONS[sdk=iphonesimulator*][arch=arm64]": NUX_MACHINE_ENABLED
+      "NUX_MACHINE_CONDITIONS[sdk=iphonesimulator*][arch=x86_64]": ${NUX_MACHINE_SIM_X86_64_CONDITION}
+      "OTHER_LDFLAGS[sdk=iphonesimulator*][arch=arm64]": $(inherited) $(NUX_MACHINE_FORCE_LOAD)
+      "OTHER_LDFLAGS[sdk=iphonesimulator*][arch=x86_64]": $(inherited) ${NUX_MACHINE_SIM_X86_64_LDFLAG}
       "OTHER_LDFLAGS[sdk=iphoneos*]": $(inherited) $(NUX_MACHINE_FORCE_LOAD)

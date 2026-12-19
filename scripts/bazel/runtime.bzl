@@ -38,6 +38,11 @@ def _runtime_repository_impl(ctx):
     machine_local = ctx.getenv("NUX_MACHINE_USE_LOCAL", "")
     if machine_local not in ["", "0", "1"]:
         fail("NUX_MACHINE_USE_LOCAL must be unset, 1 or 0")
+    if machine_local == "1":
+        if not staged_machine.exists:
+            fail(_UNSTAGED_MACHINE_MESSAGE)
+        if not _bundle_carries_compiler(ctx, staged_machine):
+            fail("NUX_MACHINE_USE_LOCAL=1 requires a tests-only NuxMachine.xcframework (with nux_machine_compile.h); the production NuxMachine runtime ABI is unified inside Nux.xcframework — stage a unified Nux.xcframework instead.")
     tests_only_machine = (
         machine_local != "0"
         and staged_machine.exists
@@ -161,12 +166,15 @@ def _machine_repository_impl(ctx):
         # Only the tests-only library carries the compiler's header; the
         # production NuxMachine runtime ABI is unified inside Nux.xcframework.
         purpose = "tests-only" if _bundle_carries_compiler(ctx, staged) else "product"
-        available = True
+        if local == "1" and purpose != "tests-only":
+            fail("NUX_MACHINE_USE_LOCAL=1 requires a tests-only NuxMachine.xcframework (with nux_machine_compile.h); the production NuxMachine runtime ABI is unified inside Nux.xcframework — stage a unified Nux.xcframework instead.")
+        available = purpose == "tests-only"
         simulator_archs = _detect_machine_simulator_archs(ctx, staged)
         if purpose == "tests-only":
             ctx.symlink(staged, "NuxMachine.xcframework")
             ctx.file("BUILD.bazel", _MACHINE_BUILD.format(testonly = "True"))
         else:
+            purpose = None
             ctx.file("BUILD.bazel", "")
     else:
         ctx.file("BUILD.bazel", "")

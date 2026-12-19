@@ -32,7 +32,7 @@ func typecheckNuxC(bytes: UnsafePointer<UInt8>, count: Int) {
     var outcome = NuxRendererOutcome()
     outcome.struct_size = UInt32(MemoryLayout<NuxRendererOutcome>.size)
 
-    let emptyStr = NuxMachineStr(ptr: nil, len: 0)
+    let emptyStr = NuxMachineC.NuxMachineStr(ptr: nil, len: 0)
     _ = emptyStr
-    _ = nux_machine_closed(nil, 0, 0)
+    _ = NuxMachineC.nux_machine_closed(nil, 0, 0)
 }
