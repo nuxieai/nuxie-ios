@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.12.1
+
+Updates the embedded runtime to [nux-apple-v0.14.0](https://github.com/nuxieai/nux/releases/tag/nux-apple-v0.14.0).
+
+Nux Apple 0.14.0
+
+Source: `611beb370e111ac9f621fcf730e29c3c3b309b46`
+
+Slim-runtime size comparison against immutable `apple-runtime-v0.4.0` (`e2c8ecff2cd80f47b07909888a5fb3699593348d`; SIZE_REPORT SHA-256 `992a2a852993ab5e550bdd218184fae9dd1d3cdb129e96d0a8d19ecc092198af`):
+
+| Artifact | Metric | Before (bytes) | After (bytes) | Delta (bytes) |
+| --- | --- | ---: | ---: | ---: |
+| full-apple | compressedBytes | 82078954 | 21300838 | -60778116 |
+| full-apple | expandedBytes | 252039298 | 49790062 | -202249236 |
+| ios-only | compressedBytes | 49176625 | 12941289 | -36235336 |
+| ios-only | expandedBytes | 150926259 | 30384103 | -120542156 |
+
 ## 0.12.0
 
 - Adds standalone zero-cloud Nux + Primer runtime APIs (`NuxLoader`, `NuxView`, `NuxViewController`, `NuxPresenter`, `NuxPresentationHandle`, `NuxTrustPolicy`, `NuxSessionConfiguration`) for running compiled `.nux` bundles from the app bundle, local disk, or self-hosted HTTPS URLs without a Nuxie API key or cloud calls.
