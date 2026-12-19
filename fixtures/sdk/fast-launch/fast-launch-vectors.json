@@ -98,8 +98,8 @@
     },
     "perScreenAssets": {
       "planPath": "sdk/fast-launch/per-screen-assets/plan.bin",
-      "planSha256": "81810357bbac5f6e9bfb68a8445135c1ab0059cd86645479adab8e18e74186e0",
-      "planSizeBytes": 7706,
+      "planSha256": "03b6c77ea852f67af3448e4d4c72fa0abcb9f88d41dcf78183f9bef0556b6336",
+      "planSizeBytes": 7694,
       "starts": [
         {
           "index": 0,
@@ -119,8 +119,8 @@
           "ordinal": 1,
           "kind": "font",
           "path": "assets/b_sheet_font.ttf",
-          "sha256": "ea879cc16b566f2b07ddc73e2576080bf0ebe2c10198c561caac5cf3c7f3fdea",
-          "sizeBytes": 22156
+          "sha256": "b481b059ee94961c7b18585a596935aaa7cc44b68879c096d2cd06922e0431b1",
+          "sizeBytes": 2208
         },
         {
           "ordinal": 2,
@@ -133,22 +133,22 @@
           "ordinal": 3,
           "kind": "picture",
           "path": "assets/c_sheet_photo.png",
-          "sha256": "bbd19cd88f82bd05a2d5b1f9f0e414f0ae0099eed91b335e25446cadffbb0a1f",
-          "sizeBytes": 197
+          "sha256": "9f7d0cbb69200291a6afbb191220201eec6efee863cb82d0a1bca26adb80d1c8",
+          "sizeBytes": 82
         },
         {
           "ordinal": 4,
           "kind": "picture",
           "path": "assets/d_screen1_hero.png",
-          "sha256": "bbd19cd88f82bd05a2d5b1f9f0e414f0ae0099eed91b335e25446cadffbb0a1f",
-          "sizeBytes": 197
+          "sha256": "d21687fb4f03e458fbb5be956c18faf655c425996bd29b8fdee338fd3dd44adb",
+          "sizeBytes": 82
         },
         {
           "ordinal": 5,
           "kind": "picture",
           "path": "assets/e_custom_overlay.png",
-          "sha256": "bbd19cd88f82bd05a2d5b1f9f0e414f0ae0099eed91b335e25446cadffbb0a1f",
-          "sizeBytes": 197
+          "sha256": "6bbaa46d07ef291a9a2091bb68f7c7146fed8d02b8e0a6ee30e417c37aee9646",
+          "sizeBytes": 82
         },
         {
           "ordinal": 6,

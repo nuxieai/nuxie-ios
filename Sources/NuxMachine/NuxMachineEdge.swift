@@ -1416,15 +1416,14 @@ package actor NuxMachineEdge {
     /// The host saw the event `event`, with its `values` by name, at `now`
     /// (milliseconds since the Unix epoch), and the machine's rows for it
     /// are applied. What the machine did not deliver of the values is
-    /// logged, a line for each. The byte source is
-    /// asked first for each file the views draw that it has not given yet,
-    /// and the start does not wait for its answers.
+    /// logged, a line for each. Required files for each newly presented page
+    /// are acquired per screen inside [`sync`] without blocking the start on
+    /// network downloads.
     ///
     /// A start that did not happen is no fault: no entry starts on the
     /// event, or the machine declined it for a reason that says nothing is
     /// wrong (`once`, `if`, `unstarted` and the rest). Then nothing is
-    /// applied, the session holds what it held, the files already asked
-    /// for stay asked for, and the owner hears
+    /// applied, the session holds what it held, and the owner hears
     /// [`notStarted`](NuxMachineEdgeReport.notStarted); the edge is not
     /// stopped, so a later start is delivered. A start declined for a
     /// reason that says something is wrong is a fault, `machine.declined`,
@@ -1561,8 +1560,8 @@ package actor NuxMachineEdge {
 
     /// A record begins on `copy`, the copy the server gave a device that
     /// held none (`nux_machine_copy`), at `now`: a delivery like a start
-    /// ([`start(event:values:now:)`]), the byte source asked first for each
-    /// file the views draw. A copy the session does not take (none, or one
+    /// ([`start(event:values:now:)`]), with required files acquired per screen
+    /// inside [`sync`]. A copy the session does not take (none, or one
     /// it may not open now) starts nothing and is no fault: nothing is
     /// applied and the owner hears
     /// [`notStarted`](NuxMachineEdgeReport.notStarted). Bytes that are no
@@ -2940,10 +2939,15 @@ package actor NuxMachineEdge {
         // What a swipe down would do is read again with what is shown: a
         // kept presentation takes the session's answer as it is now.
         for index in 0..<keep { screens[index].presented = wanted[index] }
+        let closedAny = screens.count > keep
         await closeScreens(keeping: keep, &delivery)
         guard fault == nil else {
             await closeScreens(keeping: 0, &delivery)
             return
+        }
+        if closedAny {
+            pruneInactiveAssetFailures()
+            await upgradeDeferredPicturesOnOpenScreens(&delivery)
         }
         let arriving = wanted.dropFirst(keep)
         if !arriving.isEmpty {
@@ -2970,6 +2974,18 @@ package actor NuxMachineEdge {
         recomputeBlockingAssetFailures()
         await syncMediaSuspension()
         tellAssets(&delivery)
+    }
+
+    /// Prunes recorded failures and deferred-picture recovery blocks for assets
+    /// no longer referenced by any currently mounted screen so popping a failed
+    /// page never leaves stale failures that poison later revisits.
+    private func pruneInactiveAssetFailures() {
+        if !failed.isEmpty {
+            failed = failed.filter { isActiveScreenAsset($0.key) }
+        }
+        if !blockingAfterFailure.isEmpty {
+            blockingAfterFailure = blockingAfterFailure.filter { isActiveDeferredPicture($0) }
+        }
     }
 
     /// Keep every open screen's video and scene3d audio hosts aligned with
@@ -3015,6 +3031,14 @@ package actor NuxMachineEdge {
     /// frame, and that frame's delivery tells it.
     private func tellAssets(_ delivery: inout Delivery) {
         guard !delivery.isUnstarted, let now = assetsNow(), now != assetsTold else { return }
+        if case .failed = assetsTold, case .ready = now {
+            // Controllers that entered the recovery shell require a fresh draw
+            // before revealing content; mark surviving open screens undrawn so
+            // `waitsForFrame` schedules that frame even when idle.
+            for index in screens.indices where screens[index].player != nil {
+                screens[index].undrawn = true
+            }
+        }
         assetsTold = now
         log.append(.assets(now))
         delivery.told(.assets(now))
@@ -3145,10 +3169,6 @@ package actor NuxMachineEdge {
                 }
             }
         }
-        if anyDeferredFailed {
-            await suspendOpenScreensForDeferredFailure()
-            return
-        }
         for index in screens.indices {
             guard let player = screens[index].player else { continue }
             for picture in screens[index].assetScope.deferredPictures {
@@ -3174,14 +3194,23 @@ package actor NuxMachineEdge {
                 }
             }
         }
+        // Only clear recovery blocks for requests that are not failed and whose
+        // verified bytes have been registered on every open screen referencing them.
+        let wasBlocked = hasDeferredPictureRecoveryBlock
+        blockingAfterFailure = blockingAfterFailure.filter { request in
+            if failed[request] != nil || supplied[request] == nil {
+                return true
+            }
+            return screens.contains { screen in
+                screen.player != nil
+                    && screen.assetScope.deferredPictureRequests.contains(request)
+                    && !screen.upgradedPictures.contains(request.path)
+            }
+        }
         if anyDeferredFailed {
             await suspendOpenScreensForDeferredFailure()
             return
         }
-        // Only clear recovery blocks once verified bytes have been registered on
-        // every already-open screen (or are ready for held screens opening next).
-        let wasBlocked = hasDeferredPictureRecoveryBlock
-        blockingAfterFailure = blockingAfterFailure.filter { supplied[$0] == nil }
         if wasBlocked && !hasDeferredPictureRecoveryBlock {
             await syncMediaSuspension()
         }
@@ -4710,7 +4739,7 @@ package actor NuxMachineEdge {
                 blockingAfterFailure.remove(request)
             }
         case .success:
-            if priority == .prefetch && !activeScreenNeedsAsset {
+            if !activeScreenNeedsAsset {
                 return
             }
             failed[request] = .unavailable
@@ -4718,7 +4747,7 @@ package actor NuxMachineEdge {
                 blockingAfterFailure.insert(request)
             }
         case .failure(let error):
-            if priority == .prefetch && !activeScreenNeedsAsset {
+            if !activeScreenNeedsAsset {
                 return
             }
             failed[request] = ExperienceShellRecoveryReason(error: error)
@@ -5472,11 +5501,6 @@ package actor NuxMachineEdge {
                 while declaredNames.contains(where: { $0.hasPrefix(reservedPrefix) }) {
                     reservedPrefix += "_"
                 }
-                let needsSlotReservation = assets.indices.contains { position in
-                    if !includedOrdinals.contains(position) { return true }
-                    if case .audio = assets[position] { return true }
-                    return false
-                }
                 var nextSurfaceAssetID: UInt32 = 0
                 var seenFontIDs: [String: UInt32] = [:]
                 var seenImageIDs: [String: UInt32] = [:]
@@ -5568,12 +5592,9 @@ package actor NuxMachineEdge {
                         // host from `"scene3d.audio"` commands and are never
                         // registered on `nux::File`. Reserve the ordinal slot so
                         // subsequent fonts/videos retain their global ordinal.
-                        if needsSlotReservation {
-                            let slotName = "\(reservedPrefix)\(position)"
-                            registeredAssetIDByPosition[position] = recordRegistration(slotName, in: &seenImageIDs)
-                            return .image(name: slotName, bytes: Data(), width: 1, height: 1)
-                        }
-                        return nil
+                        let slotName = "\(reservedPrefix)\(position)"
+                        registeredAssetIDByPosition[position] = recordRegistration(slotName, in: &seenImageIDs)
+                        return .image(name: slotName, bytes: Data(), width: 1, height: 1)
                     }
                 }
                 player = try await NuxieNativeRuntime.openEmptySurface(

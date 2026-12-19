@@ -48,6 +48,8 @@ package final class PrimerStartupMetrics: @unchecked Sendable {
     private var syncCompletionsBeforeWindow = 0
     private var postScreen1SyncFinishTimestampsNanos: [UInt64] = []
     private var syncRoundTripsBeforePaint = 0
+    private var blockingSyncWaitsBeforeWindow = 0
+    private var postScreen1BlockingSyncWaitTimestampsNanos: [UInt64] = []
     private var blockingSyncWaitsBeforePaint = 0
 
     package init(
@@ -224,11 +226,32 @@ package final class PrimerStartupMetrics: @unchecked Sendable {
         }
     }
 
-    package func recordBlockingSyncWait() {
+    package func recordBlockingSyncWait(atUptimeNanos waitUptimeNanos: UInt64? = nil) {
+        let now = nowUptimeNanos()
         let updated: Int? = lock.withLock {
-            guard firstVblankPaintedNanos == nil else { return nil }
-            blockingSyncWaitsBeforePaint += 1
-            return blockingSyncWaitsBeforePaint
+            let effectiveNanos: UInt64
+            if let waitUptimeNanos,
+               waitUptimeNanos >= t0ConfigureNanos,
+               waitUptimeNanos <= now {
+                effectiveNanos = waitUptimeNanos
+            } else {
+                effectiveNanos = now
+            }
+            if let paintedNanos = firstVblankPaintedNanos {
+                guard effectiveNanos <= paintedNanos else { return nil }
+                blockingSyncWaitsBeforePaint += 1
+                return blockingSyncWaitsBeforePaint
+            }
+            if screen1OpenedNanos == nil {
+                blockingSyncWaitsBeforeWindow += 1
+            } else {
+                postScreen1BlockingSyncWaitTimestampsNanos.append(effectiveNanos)
+                if postScreen1BlockingSyncWaitTimestampsNanos.count > Self.maxPostScreen1SyncTimestamps {
+                    postScreen1BlockingSyncWaitTimestampsNanos.removeFirst()
+                    blockingSyncWaitsBeforeWindow += 1
+                }
+            }
+            return blockingSyncWaitsBeforeWindow + postScreen1BlockingSyncWaitTimestampsNanos.count
         }
         if let updated {
             emit("blocking_sync_waits_before_paint=\(updated)")
@@ -252,6 +275,9 @@ package final class PrimerStartupMetrics: @unchecked Sendable {
             syncRoundTripsBeforePaint = syncCompletionsBeforeWindow
                 + postScreen1SyncFinishTimestampsNanos.filter { $0 <= effectiveNanos }.count
             postScreen1SyncFinishTimestampsNanos.removeAll(keepingCapacity: false)
+            blockingSyncWaitsBeforePaint = blockingSyncWaitsBeforeWindow
+                + postScreen1BlockingSyncWaitTimestampsNanos.filter { $0 <= effectiveNanos }.count
+            postScreen1BlockingSyncWaitTimestampsNanos.removeAll(keepingCapacity: false)
             if let shimmerShownNanos, shimmerShownNanos > effectiveNanos {
                 warmCacheShimmerShown = false
             }
@@ -296,7 +322,9 @@ package final class PrimerStartupMetrics: @unchecked Sendable {
             syncRoundTripsBeforePaint: firstVblankPaintedNanos == nil
                 ? (syncCompletionsBeforeWindow + postScreen1SyncFinishTimestampsNanos.count)
                 : syncRoundTripsBeforePaint,
-            blockingSyncWaitsBeforePaint: blockingSyncWaitsBeforePaint
+            blockingSyncWaitsBeforePaint: firstVblankPaintedNanos == nil
+                ? (blockingSyncWaitsBeforeWindow + postScreen1BlockingSyncWaitTimestampsNanos.count)
+                : blockingSyncWaitsBeforePaint
         )
     }
 

@@ -171,10 +171,13 @@ final class PrimerPhase3ScreenAssetsAndFastLaunchTests: XCTestCase {
         XCTAssertEqual(String(decoding: emptyHeld.prefix(4), as: UTF8.self), "PRMC")
         XCTAssertEqual(String(decoding: assignedSleep.prefix(4), as: UTF8.self), "PRMC")
 
-        // Verify every per-screen-assets binary file matches its recorded digest and size.
+        // Verify every per-screen-assets binary file matches its recorded digest and size,
+        // and that all 6 content-addressed files have pairwise-distinct SHA-256 digests so
+        // real content-addressed caches (iOS PrimerFiles / Android store) isolate Screen 1 vs 2.
         let (_, perScreenSpec) = try Self.loadPlanData(named: "perScreenAssets", from: root)
         let globalAssets = try XCTUnwrap(perScreenSpec["globalAssets"] as? [[String: Any]])
         let assetsBase = Self.fixturesRoot().appendingPathComponent("sdk/fast-launch/per-screen-assets")
+        var seenAssetShas = Set<String>()
         for asset in globalAssets {
             guard let expectedSha = asset["sha256"] as? String,
                   let expectedSize = asset["sizeBytes"] as? Int,
@@ -184,7 +187,42 @@ final class PrimerPhase3ScreenAssetsAndFastLaunchTests: XCTestCase {
             let fileBytes = try Data(contentsOf: assetsBase.appendingPathComponent(relPath))
             XCTAssertEqual(fileBytes.count, expectedSize, relPath)
             XCTAssertEqual(Self.sha256Hex(fileBytes), expectedSha, relPath)
+            XCTAssertTrue(seenAssetShas.insert(expectedSha).inserted, "Asset \(relPath) must have a unique SHA-256")
         }
+        XCTAssertEqual(seenAssetShas.count, 6)
+    }
+
+    func testStartupMetricsBlockingSyncWaitReconcilesAgainstPresentedTimestamp() {
+        let clock = P34LockedBox<UInt64>(1_000_000_000)
+        let metrics = PrimerStartupMetrics(nowUptimeNanos: { clock.get() })
+        metrics.recordCacheHydrated(isWarmCache: true)
+
+        // Wait #1 recorded before Screen-1 opens (t = 5ms) MUST count.
+        clock.set(1_005_000_000)
+        metrics.recordBlockingSyncWait()
+        XCTAssertEqual(metrics.snapshot().blockingSyncWaitsBeforePaint, 1)
+
+        // Screen 1 opens at t = 10ms, actually presents at t = 16ms, but a second
+        // experience queues a blocking sync wait at t = 20ms before Metal's async
+        // `addPresentedHandler` callback arrives at t = 25ms.
+        clock.set(1_010_000_000)
+        metrics.recordScreen1Opened()
+        clock.set(1_020_000_000)
+        metrics.recordBlockingSyncWait()
+        XCTAssertEqual(metrics.snapshot().blockingSyncWaitsBeforePaint, 2)
+
+        clock.set(1_025_000_000)
+        metrics.recordFirstVblankPainted(atUptimeNanos: 1_016_000_000)
+        XCTAssertEqual(
+            metrics.snapshot().blockingSyncWaitsBeforePaint,
+            1,
+            "Blocking wait at t=20ms after presentation at t=16ms must be excluded once addPresentedHandler reconciles"
+        )
+
+        // Subsequent waits after paint are ignored.
+        clock.set(1_030_000_000)
+        metrics.recordBlockingSyncWait()
+        XCTAssertEqual(metrics.snapshot().blockingSyncWaitsBeforePaint, 1)
     }
 
     #if NUX_MACHINE_ENABLED && canImport(NuxMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
@@ -343,14 +381,17 @@ final class PrimerPhase3ScreenAssetsAndFastLaunchTests: XCTestCase {
 
         let startedAt = Date()
         let deadline = startedAt.addingTimeInterval(2.5)
-        while host.recordsStarted == 0, Date() < deadline {
-            await host.offer(PrimerEvent(name: "opened", at: Date().addingTimeInterval(1), values: [:], person: 1))
-            if host.recordsStarted > 0 { break }
+        while host.recordsExecuted == 0, Date() < deadline {
+            if host.recordsStarted == 0 {
+                await host.offer(PrimerEvent(name: "opened", at: Date().addingTimeInterval(1), values: [:], person: 1))
+            }
+            if host.recordsExecuted > 0 { break }
             try await Task.sleep(nanoseconds: 15_000_000)
         }
         let elapsed = Date().timeIntervalSince(startedAt)
 
         XCTAssertEqual(host.recordsStarted, 1, "Compiler-classified client-ready warm launch must start immediately")
+        XCTAssertEqual(host.recordsExecuted, 1, "Compiler-classified client-ready warm launch must execute past handoff")
         XCTAssertLessThan(elapsed, 2.5, "Client-ready warm launch must not stall on 10s launchAskWait")
         let snapshot = metrics.snapshot()
         XCTAssertEqual(snapshot.blockingSyncWaitsBeforePaint, 0, "Client-ready warm launch must record 0 blocking sync waits")
@@ -553,13 +594,24 @@ final class PrimerPhase3ScreenAssetsAndFastLaunchTests: XCTestCase {
         overridesB.startupMetrics = metricsB
         let coreB = try NuxieCore(configuration: NuxieSetupConfiguration(from: configB), featureInfo: FeatureInfo(), overrides: overridesB)
         coreB.start()
-        let deadlineB = Date().addingTimeInterval(2.5)
-        while hostB.recordsStarted == 0, Date() < deadlineB {
-            await hostB.offer(PrimerEvent(name: "quick_open", at: Date().addingTimeInterval(1), values: [:], person: 1))
-            if hostB.recordsStarted > 0 { break }
+        let deadlineB = Date().addingTimeInterval(3.0)
+        var offeredB = false
+        while hostB.recordsExecuted == 0, Date() < deadlineB {
+            if !offeredB || hostB.recordsStarted == 0 {
+                await hostB.offer(PrimerEvent(name: "quick_open", at: Date().addingTimeInterval(1), values: [:], person: 1))
+                offeredB = true
+            }
             try await Task.sleep(nanoseconds: 15_000_000)
         }
-        XCTAssertEqual(hostB.recordsStarted, 1, "Client-ready `quick_open` entry must start immediately without waiting on sync")
+        // Keep `/v1/sync` stalled for 100ms more to confirm `quick_open` cleared handoff
+        // and executed `presenter.start` once without aborting or spin-looping.
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(
+            hostB.recordsExecuted,
+            1,
+            "Client-ready `quick_open` entry on a mixed plan must clear handoff and execute immediately while sync is stalled"
+        )
+        XCTAssertEqual(hostB.recordsStarted, 1, "Client-ready `quick_open` entry must start once without spin-looping")
         XCTAssertEqual(metricsB.snapshot().blockingSyncWaitsBeforePaint, 0)
         await holdB.open()
         await coreB.shutdown()
@@ -1049,6 +1101,150 @@ final class PrimerPhase3ScreenAssetsAndFastLaunchTests: XCTestCase {
             XCTAssertNotNil(drawing2.faces[1], "Screen-2 font face must retain original global ordinal 1")
             XCTAssertNil(drawing2.faces[2], "Off-screen Screen-1 font at global ordinal 2 must not be loaded into Screen-2")
         }
+
+        try await edge.close()
+    }
+
+    func testPoppingFailedScreen2RecoversScreen1AndAllowsCleanRevisit() async throws {
+        let root = try Self.loadVectorsRoot()
+        let (planBytes, _) = try Self.loadPlanData(named: "perScreenAssets", from: root)
+        let assetsBase = Self.fixturesRoot().appendingPathComponent("sdk/fast-launch/per-screen-assets")
+        let sheetGlb = try Data(contentsOf: assetsBase.appendingPathComponent("assets/a_sheet_model.glb"))
+        let sheetFont = try Data(contentsOf: assetsBase.appendingPathComponent("assets/b_sheet_font.ttf"))
+        let sheetPhoto = try Data(contentsOf: assetsBase.appendingPathComponent("assets/c_sheet_photo.png"))
+        let screen1Hero = try Data(contentsOf: assetsBase.appendingPathComponent("assets/d_screen1_hero.png"))
+        let customOverlay = try Data(contentsOf: assetsBase.appendingPathComponent("assets/e_custom_overlay.png"))
+        let screen1Font = try Data(contentsOf: assetsBase.appendingPathComponent("assets/f_screen1_font.ttf"))
+
+        let planHandle = try NuxMachinePlanHandle(plan: planBytes)
+        let session = try planHandle.openSession()
+
+        let source = P34ScopedByteSource(
+            syncCachedFiles: [
+                "assets/f_screen1_font.ttf": screen1Font,
+                "assets/d_screen1_hero.png": screen1Hero,
+                "assets/e_custom_overlay.png": customOverlay,
+            ],
+            asyncFiles: [
+                "assets/a_sheet_model.glb": sheetGlb,
+                "assets/b_sheet_font.ttf": sheetFont,
+                "assets/c_sheet_photo.png": sheetPhoto,
+                "assets/d_screen1_hero.png": screen1Hero,
+                "assets/e_custom_overlay.png": customOverlay,
+                "assets/f_screen1_font.ttf": screen1Font,
+            ]
+        )
+
+        let reportedAssets = P34LockedBox<[NuxMachineAssets]>([])
+        let edge = NuxMachineEdge(
+            session: session,
+            store: P34NoopStore(),
+            bytes: source,
+            allowPlaceholderImages: true,
+            onReport: { report in
+                if case .delivered(_, let rows) = report {
+                    for row in rows {
+                        if case .assets(let state) = row {
+                            reportedAssets.mutate { $0.append(state) }
+                        }
+                    }
+                }
+            }
+        )
+
+        await edge.start(event: "opened", now: 1_000)
+        let stackInitial = await edge.stack
+        let screen1Shown = try XCTUnwrap(stackInitial.first?.shown)
+        let maybeScreen1Player = await edge.screen(for: screen1Shown)
+        let screen1Player = try XCTUnwrap(maybeScreen1Player)
+        try await screen1Player.setLayoutSize(width: 390, height: 844)
+        _ = try await screen1Player.resize(pixelWidth: 390, pixelHeight: 844)
+        _ = await edge.frame(elapsedSeconds: 1.0 / 60.0, now: 1_016)
+
+        // Render Screen 1 to capture semantic tap target for opening Screen 2 (`sheet_3d`).
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let captureOpenSheetTap: () async throws -> NuxMachineSemanticTap = {
+            let drawableOpt: NuxieNativeDrawable? = await MainActor.run {
+                let layer = CAMetalLayer()
+                layer.device = device
+                layer.pixelFormat = .bgra8Unorm
+                layer.framebufferOnly = false
+                layer.drawableSize = CGSize(width: 390, height: 844)
+                layer.maximumDrawableCount = 2
+                layer.allowsNextDrawableTimeout = true
+                return layer.nextDrawable().map(NuxieNativeDrawable.init)
+            }
+            let drawable = try XCTUnwrap(drawableOpt)
+            let gate = P34Gate()
+            let rendered = try await screen1Player.renderFrame(
+                layoutScaleFactor: 1.0,
+                drawable: .available(drawable),
+                clearColor: 0x00000000,
+                capturesSemantics: true,
+                completion: { Task { await gate.open() } }
+            )
+            await gate.wait()
+            let semantics = try XCTUnwrap(rendered.semantics)
+            let node = try XCTUnwrap(semantics.tree.nodes.first(where: { $0.label == "Open 3D Sheet" }))
+            return NuxMachineSemanticTap(captureID: semantics.id, nodeID: node.id)
+        }
+
+        // Navigate to Screen 2 and fail its required `.glb` at P0 -> `.failed` reported.
+        let tap1 = try await captureOpenSheetTap()
+        _ = await edge.frame(
+            semanticTaps: [tap1],
+            on: screen1Shown,
+            elapsedSeconds: 1.0 / 60.0,
+            now: 1_032
+        )
+        let stackAfterPush1 = await edge.stack
+        XCTAssertEqual(stackAfterPush1.map(\.route), ["first", "sheet_3d"])
+        let screen2FirstShown = try XCTUnwrap(stackAfterPush1.last?.shown)
+
+        await source.waitUntilRequested("assets/a_sheet_model.glb", priority: .critical)
+        await source.failNext("assets/a_sheet_model.glb")
+        await source.release("assets/a_sheet_model.glb")
+        await source.release("assets/b_sheet_font.ttf")
+        await source.release("assets/c_sheet_photo.png")
+        await edge.assetsAnswered()
+        _ = await edge.frame(elapsedSeconds: 1.0 / 60.0, now: 1_048)
+
+        if case .failed(let failures)? = reportedAssets.get().last {
+            XCTAssertTrue(failures.contains(where: { $0.path == "assets/a_sheet_model.glb" }))
+        } else {
+            XCTFail("Expected .failed for Screen 2 .glb; got \(reportedAssets.get())")
+        }
+
+        // Close/pop Screen 2 -> Screen 1 must return to `.ready` AND schedule a fresh draw
+        // (`waitingForFrame() == true`) so recovery-shell dismissal never stalls behind shimmer!
+        await edge.closed(screen2FirstShown, now: 1_064)
+        let stackAfterPop = await edge.stack
+        XCTAssertEqual(stackAfterPop.map(\.route), ["first"])
+        XCTAssertEqual(reportedAssets.get().last, .ready, "Popping failed Screen 2 must restore asset state to .ready")
+        let needsDraw = await edge.waitingForFrame()
+        XCTAssertTrue(needsDraw, "Transitioning from .failed to .ready after popping Screen 2 must mark Screen 1 undrawn")
+        _ = await edge.frame(elapsedSeconds: 1.0 / 60.0, now: 1_080)
+
+        // Re-navigate to Screen 2 with `.glb` now succeeding -> stale failure from the popped
+        // page must NOT poison Screen 2; it must retry cleanly and mount!
+        await source.resetGate("assets/a_sheet_model.glb")
+        let tap2 = try await captureOpenSheetTap()
+        _ = await edge.frame(
+            semanticTaps: [tap2],
+            on: screen1Shown,
+            elapsedSeconds: 1.0 / 60.0,
+            now: 1_096
+        )
+        let stackAfterPush2 = await edge.stack
+        XCTAssertEqual(stackAfterPush2.map(\.route), ["first", "sheet_3d"])
+        let screen2SecondShown = try XCTUnwrap(stackAfterPush2.last?.shown)
+        await source.release("assets/a_sheet_model.glb")
+        await edge.assetsAnswered()
+        _ = await edge.frame(elapsedSeconds: 1.0 / 60.0, now: 1_112)
+
+        let screen2Drawing = await edge.drawing(for: screen2SecondShown)
+        XCTAssertNotNil(screen2Drawing, "Revisited Screen 2 must retry cleanly and open after earlier failure was popped")
+        XCTAssertEqual(reportedAssets.get().last, .ready)
 
         try await edge.close()
     }

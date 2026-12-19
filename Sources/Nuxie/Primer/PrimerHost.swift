@@ -373,6 +373,9 @@ package final class PrimerHost: PrimerExperienceRunner {
     private var appHere = true
     /// How many records the host has started, for checks.
     package private(set) var recordsStarted = 0
+    /// How many started records completed handoff and executed `presenter.start`
+    /// without deferring for server admission, for checks.
+    package private(set) var recordsExecuted = 0
     private var offers: [Offer] = []
     /// Every record ends at the next settle: the person changed, the
     /// profiles were cleared, or the host ends.
@@ -907,10 +910,20 @@ package final class PrimerHost: PrimerExperienceRunner {
         watchConnection()
     }
 
-    private func launchStartPolicy(for record: PrimerRecord) -> PrimerLaunchStartPolicy {
-        if case .queued(.event(let name, _)) = record.phase,
-           let eventPolicy = record.experience.opened?.eventStartPolicies[name] {
+    private func launchStartPolicy(
+        for experience: Listed,
+        beginning: NuxMachineBeginning
+    ) -> PrimerLaunchStartPolicy {
+        if case .event(let name, _) = beginning,
+           let eventPolicy = experience.opened?.eventStartPolicies[name] {
             return eventPolicy
+        }
+        return experience.launchStartPolicy
+    }
+
+    private func launchStartPolicy(for record: PrimerRecord) -> PrimerLaunchStartPolicy {
+        if case .queued(let beginning) = record.phase {
+            return launchStartPolicy(for: record.experience, beginning: beginning)
         }
         return record.experience.launchStartPolicy
     }
@@ -1165,6 +1178,7 @@ package final class PrimerHost: PrimerExperienceRunner {
                 startupMetrics?.recordShimmerShown()
             }
         }
+        let recordPolicy = launchStartPolicy(for: record.experience, beginning: beginning)
         presenter.blocked = true
         record.presenter = presenter
         record.device = device
@@ -1246,7 +1260,7 @@ package final class PrimerHost: PrimerExperienceRunner {
         }
         let requiresLiveAnswerAfterHandoff = services.syncChannel != nil
             && !record.fromCopy
-            && launchStartPolicy(for: record) == .serverGated
+            && recordPolicy == .serverGated
         record.start = Task { [weak self] in
             // The session is the device's: an edge of a record before this
             // one gives it back as it closes, and the device tells it what
@@ -1331,6 +1345,7 @@ package final class PrimerHost: PrimerExperienceRunner {
                 self?.settle()
                 return
             }
+            self?.recordsExecuted += 1
             record.startReturned = true
             self?.settle()
         }
