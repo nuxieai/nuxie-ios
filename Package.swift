@@ -47,25 +47,36 @@ let nuxBinaryTarget = makeNuxBinaryTarget()
 // nux_machine_compile.h.
 let localMachinePath = ".artifacts/NuxMachine.xcframework"
 let localMachineURL = packageRoot.appendingPathComponent(localMachinePath)
+let unstagedMachineMessage = "No NuxMachine xcframework is staged at .artifacts/NuxMachine.xcframework. Stage one with `make stage-machine-xcframework NUX_MACHINE_XCFRAMEWORK=<path to a built NuxMachine.xcframework>`. NUX_MACHINE_USE_LOCAL=0 selects the pinned release machine instead."
 let machineSwiftDefines: [SwiftSetting] = [
     .define("NUX_MACHINE_ENABLED", .when(platforms: [.iOS])),
     .define("NUX_MACHINE_SIM_X86_64", .when(platforms: [.iOS])),
 ]
 let localMachineSelection = ProcessInfo.processInfo.environment["NUX_MACHINE_USE_LOCAL"]
+let machineIsStaged = FileManager.default.fileExists(atPath: localMachineURL.path)
 let machineTestsOnly: Bool = {
     switch localMachineSelection {
-    case nil, "1":
+    case "1":
+        guard machineIsStaged else {
+            fatalError(unstagedMachineMessage)
+        }
+    case nil:
         break
     case "0":
         return false
     default:
         fatalError("NUX_MACHINE_USE_LOCAL must be unset, 1 or 0")
     }
+    guard machineIsStaged else { return false }
     return [
         "ios-arm64-simulator/Headers/NuxMachineC/nux_machine_compile.h",
         "ios-arm64_x86_64-simulator/Headers/NuxMachineC/nux_machine_compile.h",
         "ios-x86_64-simulator/Headers/NuxMachineC/nux_machine_compile.h",
         "ios-arm64/Headers/NuxMachineC/nux_machine_compile.h",
+        "ios-arm64-simulator/Headers/NuxMachineCompileC/nux_machine_compile.h",
+        "ios-arm64_x86_64-simulator/Headers/NuxMachineCompileC/nux_machine_compile.h",
+        "ios-x86_64-simulator/Headers/NuxMachineCompileC/nux_machine_compile.h",
+        "ios-arm64/Headers/NuxMachineCompileC/nux_machine_compile.h",
         "ios-arm64-simulator/Headers/nux_machine_compile.h",
         "ios-arm64_x86_64-simulator/Headers/nux_machine_compile.h",
         "ios-x86_64-simulator/Headers/nux_machine_compile.h",

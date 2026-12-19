@@ -19,14 +19,14 @@ find_swift_importers() {
     } | LC_ALL=C sort -u
 }
 
-sdk_ffi_imports="$(find_swift_importers 'NuxC|NuxieRuntimeC|NuxieRuntimeFFI|NuxieProductFFI|NuxMachineC|PrimerMachineC' Sources/Nuxie Sources/Nux)"
+sdk_ffi_imports="$(find_swift_importers 'NuxC|NuxieRuntimeC|NuxieRuntimeFFI|NuxieProductFFI|NuxMachineC|NuxMachineCompileC|PrimerMachineC' Sources/Nuxie Sources/Nux)"
 if [[ -n "${sdk_ffi_imports}" ]]; then
     echo "The Nux or Nuxie SDK imports a native C/FFI module directly; import NuxEngine or NuxMachine instead." >&2
     printf '%s\n' "${sdk_ffi_imports}" >&2
     exit 1
 fi
 
-if rg -n '(?:^|;)[[:space:]]*(?:(?:(?:private|fileprivate|internal|package|public)|@[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?)[[:space:]]+)*@_exported[[:space:]]+(?:(?:(?:private|fileprivate|internal|package|public)|@[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?)[[:space:]]+)*import[[:space:]]+(?:NuxC|NuxieRuntimeC|NuxieRuntimeFFI|NuxieProductFFI|NuxMachineC|PrimerMachineC)(?:\.|[[:space:];]|$)' Sources; then
+if rg -n '(?:^|;)[[:space:]]*(?:(?:(?:private|fileprivate|internal|package|public)|@[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?)[[:space:]]+)*@_exported[[:space:]]+(?:(?:(?:private|fileprivate|internal|package|public)|@[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?)[[:space:]]+)*import[[:space:]]+(?:NuxC|NuxieRuntimeC|NuxieRuntimeFFI|NuxieProductFFI|NuxMachineC|NuxMachineCompileC|PrimerMachineC)(?:\.|[[:space:];]|$)' Sources; then
     echo "The runtime FFI must not be re-exported through a Swift module." >&2
     exit 1
 fi
@@ -52,7 +52,7 @@ if [[ "${capi_imports}" != "${allowed_capi_imports}" ]]; then
     exit 1
 fi
 
-machine_capi_imports="$(find_swift_importers 'NuxMachineC|PrimerMachineC' Sources)"
+machine_capi_imports="$(find_swift_importers 'NuxMachineC|NuxMachineCompileC|PrimerMachineC' Sources)"
 unexpected_machine_capi_imports="$(
     printf '%s\n' "${machine_capi_imports}" | awk 'NF && $0 != "Sources/NuxMachine/NuxMachineSession.swift" && $0 != "Sources/NuxMachineTestSupport/NuxMachineCompile.swift"'
 )"

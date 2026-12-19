@@ -88,6 +88,10 @@ for slice in "${slices[@]}"; do
         echo "${module_map} does not expose the NuxMachineC module" >&2
         exit 1
     fi
+    if ! grep -Fq 'header "nux_machine.h"' "${module_map}"; then
+        echo "${module_map} does not include nux_machine.h in NuxMachineC" >&2
+        exit 1
+    fi
     if [[ "$(grep -Ec '^[[:space:]]*module[[:space:]]+' "${module_map}")" -ne 2 ]]; then
         echo "${module_map} must expose exactly NuxC and NuxMachineC modules" >&2
         exit 1

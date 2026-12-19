@@ -301,6 +301,12 @@ def main(argv=None) -> None:
             "1",
             "No Nux xcframework is staged at .artifacts/Nux.xcframework.",
         )
+        require_dump_failure(
+            missing_fixture,
+            "0",
+            "No NuxMachine xcframework is staged at .artifacts/NuxMachine.xcframework.",
+            machine_selection="1",
+        )
 
     # Verify Package.swift wires NuxMachine directly onto the unified NuxBinary.
     verify_unified_machine_manifest(dump_package(package_root, "0", "0"))

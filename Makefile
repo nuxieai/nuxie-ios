@@ -240,6 +240,7 @@ stage-machine-xcframework:
 	ditto "$$source" "$$temporary/NuxMachine.xcframework"; \
 	cp "$$metadata" "$$temporary/NuxMachine.metadata.json"; \
 	scripts/verify-machine-xcframework.py "$$temporary/NuxMachine.xcframework" "$$temporary/NuxMachine.metadata.json"; \
+	python3 -c 'import pathlib, sys; b = pathlib.Path(sys.argv[1]); m = "module NuxMachineCompileC {\n    header \"nux_machine_compile.h\"\n    export *\n}\n"; [p.write_text(m, encoding="utf-8") for p in b.glob("*/Headers/**/module.modulemap") if (p.parent / "nux_machine_compile.h").is_file()]' "$$temporary/NuxMachine.xcframework"; \
 	rm -rf "$(STAGED_MACHINE_XCFRAMEWORK)"; \
 	mv -f "$$temporary/NuxMachine.metadata.json" "$(RUNTIME_ARTIFACTS_DIR)/NuxMachine.metadata.json"; \
 	mv "$$temporary/NuxMachine.xcframework" "$(STAGED_MACHINE_XCFRAMEWORK)"; \

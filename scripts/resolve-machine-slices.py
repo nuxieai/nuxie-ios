@@ -7,6 +7,26 @@ import shlex
 import sys
 
 
+COMPILE_MODULEMAP = 'module NuxMachineCompileC {\n    header "nux_machine_compile.h"\n    export *\n}\n'
+
+
+def _ensure_compile_headers(bundle: pathlib.Path, slice_id: str, headers_dir: pathlib.Path) -> str:
+    modulemap = headers_dir / "module.modulemap"
+    if modulemap.is_file() and "module NuxMachineCompileC" in modulemap.read_text(encoding="utf-8"):
+        return headers_dir.as_posix()
+    shim_dir = bundle.parent / ".nux-machine-compile-headers" / slice_id
+    shim_dir.mkdir(parents=True, exist_ok=True)
+    for header_name in ("nux_machine.h", "nux_machine_compile.h"):
+        source = headers_dir / header_name
+        target = shim_dir / header_name
+        if source.is_file():
+            if target.exists() or target.is_symlink():
+                target.unlink()
+            target.symlink_to(source.resolve())
+    (shim_dir / "module.modulemap").write_text(COMPILE_MODULEMAP, encoding="utf-8")
+    return shim_dir.as_posix()
+
+
 def resolve(bundle: pathlib.Path) -> dict:
     info_plist = bundle / "Info.plist"
     if not info_plist.is_file():
@@ -23,15 +43,21 @@ def resolve(bundle: pathlib.Path) -> dict:
     if sim is None or dev is None:
         raise SystemExit("NuxMachine.xcframework must contain iOS device and simulator slices")
     sim_h_root = pathlib.Path(f"{bundle.as_posix()}/{sim['LibraryIdentifier']}/{sim['HeadersPath']}")
-    sim_h = (sim_h_root / "NuxMachineC").as_posix() if (sim_h_root / "NuxMachineC" / "module.modulemap").is_file() else sim_h_root.as_posix()
+    sim_h_dir = sim_h_root / "NuxMachineC" if (sim_h_root / "NuxMachineC" / "module.modulemap").is_file() else sim_h_root
     sim_l = f"{bundle.as_posix()}/{sim['LibraryIdentifier']}/{sim['LibraryPath']}"
     dev_h_root = pathlib.Path(f"{bundle.as_posix()}/{dev['LibraryIdentifier']}/{dev['HeadersPath']}")
-    dev_h = (dev_h_root / "NuxMachineC").as_posix() if (dev_h_root / "NuxMachineC" / "module.modulemap").is_file() else dev_h_root.as_posix()
+    dev_h_dir = dev_h_root / "NuxMachineC" if (dev_h_root / "NuxMachineC" / "module.modulemap").is_file() else dev_h_root
     dev_l = f"{bundle.as_posix()}/{dev['LibraryIdentifier']}/{dev['LibraryPath']}"
     has_compiler = (
-        (pathlib.Path(sim_h) / "nux_machine_compile.h").is_file()
-        or (pathlib.Path(dev_h) / "nux_machine_compile.h").is_file()
+        (sim_h_dir / "nux_machine_compile.h").is_file()
+        or (dev_h_dir / "nux_machine_compile.h").is_file()
     )
+    if has_compiler:
+        sim_h = _ensure_compile_headers(bundle, sim["LibraryIdentifier"], sim_h_dir)
+        dev_h = _ensure_compile_headers(bundle, dev["LibraryIdentifier"], dev_h_dir)
+    else:
+        sim_h = sim_h_dir.as_posix()
+        dev_h = dev_h_dir.as_posix()
     sim_has_x86_64 = "x86_64" in sim.get("SupportedArchitectures", [])
     return {
         "sim_h": sim_h,
