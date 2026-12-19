@@ -576,8 +576,15 @@ def validate_machine_selection(command: str) -> None:
     selection = os.environ.get("NUX_MACHINE_USE_LOCAL", "")
     if selection not in ("", "0", "1"):
         raise ValueError("NUX_MACHINE_USE_LOCAL must be unset, 1 or 0")
-    if selection == "1" and command != "prepare" and not (ROOT / STAGED_MACHINE).is_dir():
-        raise ValueError(UNSTAGED_MACHINE_MESSAGE)
+    if selection == "1" and command != "prepare":
+        staged = ROOT / STAGED_MACHINE
+        if not staged.is_dir():
+            raise ValueError(UNSTAGED_MACHINE_MESSAGE)
+        if staged_machine_purpose(staged) != "tests-only":
+            raise ValueError(
+                "NUX_MACHINE_USE_LOCAL=1 requires a tests-only NuxMachine.xcframework (with nux_machine_compile.h); "
+                "the production NuxMachine runtime ABI is unified inside Nux.xcframework — stage a unified Nux.xcframework instead."
+            )
 
 
 def pool_dispatch(args):

@@ -1,5 +1,5 @@
 """Native Apple build targets and the existing source-based test fixture seam."""
-load("@nux_machine//:staged.bzl", "MACHINE_PURPOSE")
+load("@nux_machine//:staged.bzl", "MACHINE_PURPOSE", "MACHINE_SIMULATOR_ARCHS")
 load("@nux_runtime_release//:source-root.bzl", "SDK_SOURCE_ROOT")
 load("@rules_apple//apple:providers.bzl", "AppleBundleInfo")
 load("@rules_apple//apple/testing/default_runner:ios_xctestrun_runner.bzl", "ios_xctestrun_runner")
@@ -164,38 +164,46 @@ sdk_framework_module = rule(
 _MACHINE_HOST = "//Tests/ExperienceRuntimeHostApp/Machine:NuxMachineHost"
 _MACHINE_FIXTURES = "//Tests/NuxMachineTests:NuxMachineTests_fixtures"
 
+_MACHINE_HAS_SIM_X86_64 = (MACHINE_PURPOSE != "tests-only") or ("x86_64" in MACHINE_SIMULATOR_ARCHS)
+
 def _sdk_nux_machine_select(value):
-    return select({
+    branches = {
         "@apple_support//configs:ios_arm64": value,
         "@apple_support//configs:ios_arm64e": value,
         "@apple_support//configs:ios_sim_arm64": value,
-        "@apple_support//configs:ios_x86_64": value,
         "//conditions:default": [],
-    })
+    }
+    if _MACHINE_HAS_SIM_X86_64:
+        branches["@apple_support//configs:ios_x86_64"] = value
+    return select(branches)
 
 def sdk_nux_machine_deps():
-    """The Nuxie module's iOS-only dependency on NuxMachine across all iOS architectures."""
+    """The Nuxie module's iOS-only dependency on NuxMachine across supported iOS architectures."""
     return _sdk_nux_machine_select(["//Sources/NuxMachine"])
 
 def sdk_nux_machine_copts():
-    """Swift compiler flags enabling NuxMachine integration across all iOS architectures."""
-    return select({
+    """Swift compiler flags enabling NuxMachine integration across supported iOS architectures."""
+    branches = {
         "@apple_support//configs:ios_arm64": ["-DNUX_MACHINE_ENABLED"],
         "@apple_support//configs:ios_arm64e": ["-DNUX_MACHINE_ENABLED"],
         "@apple_support//configs:ios_sim_arm64": ["-DNUX_MACHINE_ENABLED"],
-        "@apple_support//configs:ios_x86_64": ["-DNUX_MACHINE_ENABLED", "-DNUX_MACHINE_SIM_X86_64"],
         "//conditions:default": [],
-    })
+    }
+    if _MACHINE_HAS_SIM_X86_64:
+        branches["@apple_support//configs:ios_x86_64"] = ["-DNUX_MACHINE_ENABLED", "-DNUX_MACHINE_SIM_X86_64"]
+    return select(branches)
 
 def sdk_nux_machine_defines():
-    """Swift defines enabling NuxMachine integration across all iOS architectures."""
-    return select({
+    """Swift defines enabling NuxMachine integration across supported iOS architectures."""
+    branches = {
         "@apple_support//configs:ios_arm64": ["NUX_MACHINE_ENABLED"],
         "@apple_support//configs:ios_arm64e": ["NUX_MACHINE_ENABLED"],
         "@apple_support//configs:ios_sim_arm64": ["NUX_MACHINE_ENABLED"],
-        "@apple_support//configs:ios_x86_64": ["NUX_MACHINE_ENABLED", "NUX_MACHINE_SIM_X86_64"],
         "//conditions:default": [],
-    })
+    }
+    if _MACHINE_HAS_SIM_X86_64:
+        branches["@apple_support//configs:ios_x86_64"] = ["NUX_MACHINE_ENABLED", "NUX_MACHINE_SIM_X86_64"]
+    return select(branches)
 
 def sdk_machine_host_deps(deps):
     """The runtime host app's module deps, with the machine's host screen when the tests-only library is staged."""

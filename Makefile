@@ -173,10 +173,14 @@ generate: check-staged-runtime-xcframework check-xcodegen check-privacy-manifest
 	SIM_LIB=".artifacts/NuxMachine.xcframework/ios-arm64-simulator/libnux_machine_capi.a"; \
 	DEV_HEADERS=".artifacts/NuxMachine.xcframework/ios-arm64/Headers"; \
 	DEV_LIB=".artifacts/NuxMachine.xcframework/ios-arm64/libnux_machine_capi.a"; \
-	SIM_X86_64_COND=""; \
-	SIM_X86_64_LDFLAG=""; \
+	SIM_X86_64_COND="NUX_MACHINE_ENABLED NUX_MACHINE_SIM_X86_64"; \
+	SIM_X86_64_LDFLAG='$$(NUX_MACHINE_FORCE_LOAD)'; \
 	if [ "$${NUX_MACHINE_USE_LOCAL-}" != "0" ] && [ -f "$(STAGED_MACHINE_XCFRAMEWORK)/Info.plist" ]; then \
 		eval "$$(python3 scripts/resolve-machine-slices.py "$(STAGED_MACHINE_XCFRAMEWORK)")"; \
+		if [ "$$MACHINE" != "YES" ]; then \
+			SIM_X86_64_COND="NUX_MACHINE_ENABLED NUX_MACHINE_SIM_X86_64"; \
+			SIM_X86_64_LDFLAG='$$(NUX_MACHINE_FORCE_LOAD)'; \
+		fi; \
 	fi; \
 	if [ "$$MACHINE" = "YES" ]; then \
 		RUNTIME_XCFRAMEWORK="$(RUNTIME_ARTIFACTS_DIR)/Nux-tests-only-engine.xcframework"; \
@@ -226,6 +230,8 @@ stage-runtime-xcframework:
 	mv "$$candidate" "$(STAGED_RUNTIME_XCFRAMEWORK)"; \
 	if [ -f "$(STAGED_MACHINE_XCFRAMEWORK)/Info.plist" ] && [ "$$(python3 scripts/resolve-machine-slices.py --purpose "$(STAGED_MACHINE_XCFRAMEWORK)")" = "tests-only" ]; then \
 		python3 scripts/strip-machine-from-runtime.py "$(STAGED_RUNTIME_XCFRAMEWORK)" "$(RUNTIME_ARTIFACTS_DIR)/Nux-tests-only-engine.xcframework"; \
+	else \
+		rm -rf "$(RUNTIME_ARTIFACTS_DIR)/Nux-tests-only-engine.xcframework"; \
 	fi; \
 	echo "Staged $(STAGED_RUNTIME_XCFRAMEWORK)"
 
@@ -271,20 +277,32 @@ test-machine:
 # The fetcher checks the archive before extraction and the verifier checks the
 # public Apple contract without compiling or inspecting Rust source.
 fetch-runtime-xcframework:
-	@scripts/fetch-runtime-xcframework.sh \
+	@set -eu; \
+	scripts/fetch-runtime-xcframework.sh \
 		"$(RUNTIME_ARTIFACT_METADATA)" \
 		"$(DOWNLOADED_RUNTIME_ARCHIVE)" \
-		"$(STAGED_RUNTIME_XCFRAMEWORK)"
+		"$(STAGED_RUNTIME_XCFRAMEWORK)"; \
+	if [ -f "$(STAGED_MACHINE_XCFRAMEWORK)/Info.plist" ] && [ "$$(python3 scripts/resolve-machine-slices.py --purpose "$(STAGED_MACHINE_XCFRAMEWORK)")" = "tests-only" ]; then \
+		python3 scripts/strip-machine-from-runtime.py "$(STAGED_RUNTIME_XCFRAMEWORK)" "$(RUNTIME_ARTIFACTS_DIR)/Nux-tests-only-engine.xcframework"; \
+	else \
+		rm -rf "$(RUNTIME_ARTIFACTS_DIR)/Nux-tests-only-engine.xcframework"; \
+	fi
 
 # Final release qualification must prove that a cached migration archive cannot
 # influence selection. The fetch remains atomic: the existing stage is replaced
 # only after the newly downloaded archive passes the slim-runtime contract.
 fetch-runtime-xcframework-clean:
-	@scripts/fetch-runtime-xcframework.sh \
+	@set -eu; \
+	scripts/fetch-runtime-xcframework.sh \
 		"$(RUNTIME_ARTIFACT_METADATA)" \
 		"$(DOWNLOADED_RUNTIME_ARCHIVE)" \
 		"$(STAGED_RUNTIME_XCFRAMEWORK)" \
-		--fresh
+		--fresh; \
+	if [ -f "$(STAGED_MACHINE_XCFRAMEWORK)/Info.plist" ] && [ "$$(python3 scripts/resolve-machine-slices.py --purpose "$(STAGED_MACHINE_XCFRAMEWORK)")" = "tests-only" ]; then \
+		python3 scripts/strip-machine-from-runtime.py "$(STAGED_RUNTIME_XCFRAMEWORK)" "$(RUNTIME_ARTIFACTS_DIR)/Nux-tests-only-engine.xcframework"; \
+	else \
+		rm -rf "$(RUNTIME_ARTIFACTS_DIR)/Nux-tests-only-engine.xcframework"; \
+	fi
 
 verify-runtime-artifact:
 	@scripts/verify-runtime-artifact.sh \

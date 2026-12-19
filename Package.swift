@@ -21,25 +21,10 @@ let unstagedRuntimeMessage = "No Nux xcframework is staged at .artifacts/Nux.xcf
 let localMachinePath = ".artifacts/NuxMachine.xcframework"
 let localMachineURL = packageRoot.appendingPathComponent(localMachinePath)
 let unstagedMachineMessage = "No NuxMachine xcframework is staged at .artifacts/NuxMachine.xcframework. Stage one with `make stage-machine-xcframework NUX_MACHINE_XCFRAMEWORK=<path to a built NuxMachine.xcframework>`. NUX_MACHINE_USE_LOCAL=0 selects the pinned release machine instead."
-let machineSwiftDefines: [SwiftSetting] = [
-    .define("NUX_MACHINE_ENABLED", .when(platforms: [.iOS])),
-    .define("NUX_MACHINE_SIM_X86_64", .when(platforms: [.iOS])),
-]
+let localRuntimeSelection = ProcessInfo.processInfo.environment["NUX_RUNTIME_USE_LOCAL"]
 let localMachineSelection = ProcessInfo.processInfo.environment["NUX_MACHINE_USE_LOCAL"]
 let machineIsStaged = FileManager.default.fileExists(atPath: localMachineURL.path)
-let machineTestsOnly: Bool = {
-    switch localMachineSelection {
-    case "1":
-        guard machineIsStaged else {
-            fatalError(unstagedMachineMessage)
-        }
-    case nil:
-        break
-    case "0":
-        return false
-    default:
-        fatalError("NUX_MACHINE_USE_LOCAL must be unset, 1 or 0")
-    }
+let machineCarriesCompiler: Bool = {
     guard machineIsStaged else { return false }
     return [
         "ios-arm64-simulator/Headers/NuxMachineC/nux_machine_compile.h",
@@ -54,12 +39,58 @@ let machineTestsOnly: Bool = {
         FileManager.default.fileExists(atPath: localMachineURL.appendingPathComponent(relative).path)
     }
 }()
+let machineTestsOnly: Bool = {
+    if let localRuntimeSelection, localRuntimeSelection != "0" && localRuntimeSelection != "1" {
+        fatalError("NUX_RUNTIME_USE_LOCAL must be unset, 1 or 0")
+    }
+    switch localMachineSelection {
+    case "1":
+        guard machineIsStaged else {
+            fatalError(unstagedMachineMessage)
+        }
+        guard machineCarriesCompiler else {
+            fatalError("NUX_MACHINE_USE_LOCAL=1 requires a tests-only NuxMachine.xcframework (with nux_machine_compile.h); the production NuxMachine runtime ABI is unified inside Nux.xcframework — stage a unified Nux.xcframework instead.")
+        }
+        if localRuntimeSelection == "0" {
+            fatalError("NUX_MACHINE_USE_LOCAL=1 cannot be combined with NUX_RUNTIME_USE_LOCAL=0 in SwiftPM because the pinned remote Nux.xcframework already exports NuxMachineC; fetch/stage Nux.xcframework locally with `make fetch-runtime-xcframework` and unset NUX_RUNTIME_USE_LOCAL (or set NUX_RUNTIME_USE_LOCAL=1).")
+        }
+        return true
+    case nil:
+        // Explicit remote runtime selection must always resolve the pinned
+        // remote release archive rather than a local stripped engine.
+        if localRuntimeSelection == "0" {
+            return false
+        }
+        return machineCarriesCompiler
+    case "0":
+        return false
+    default:
+        fatalError("NUX_MACHINE_USE_LOCAL must be unset, 1 or 0")
+    }
+}()
+let machineSupportsSimX86_64: Bool = {
+    guard machineTestsOnly else { return true }
+    return [
+        "ios-arm64_x86_64-simulator",
+        "ios-x86_64-simulator",
+    ].contains { slice in
+        FileManager.default.fileExists(atPath: localMachineURL.appendingPathComponent(slice).path)
+    }
+}()
+let machineSwiftDefines: [SwiftSetting] = {
+    var defines: [SwiftSetting] = [
+        .define("NUX_MACHINE_ENABLED", .when(platforms: [.iOS])),
+    ]
+    if machineSupportsSimX86_64 {
+        defines.append(.define("NUX_MACHINE_SIM_X86_64", .when(platforms: [.iOS])))
+    }
+    return defines
+}()
 
 func makeNuxBinaryTarget() -> Target {
     // Unset: a staged runtime wins when one exists (development); otherwise the
     // pinned release (SwiftPM customers never stage one). 1 requires the stage;
     // 0 always selects the pinned release.
-    let localRuntimeSelection = ProcessInfo.processInfo.environment["NUX_RUNTIME_USE_LOCAL"]
     let runtimeIsStaged = FileManager.default.fileExists(atPath: localRuntimeURL.path)
     switch localRuntimeSelection {
     case "1":
@@ -81,13 +112,15 @@ func makeNuxBinaryTarget() -> Target {
             return .binaryTarget(name: "NuxBinary", path: localTestsOnlyRuntimePath)
         }
         return .binaryTarget(name: "NuxBinary", path: localRuntimePath)
-    case nil, "0":
+    case nil:
         if machineTestsOnly {
             guard FileManager.default.fileExists(atPath: localTestsOnlyRuntimeURL.path) else {
                 fatalError("Tests-only NuxMachine.xcframework requires .artifacts/Nux-tests-only-engine.xcframework; run `make fetch-runtime-xcframework` and `make stage-machine-xcframework NUX_MACHINE_XCFRAMEWORK=<path>`.")
             }
             return .binaryTarget(name: "NuxBinary", path: localTestsOnlyRuntimePath)
         }
+    case "0":
+        break
     default:
         fatalError("NUX_RUNTIME_USE_LOCAL must be unset, 1 or 0")
     }
