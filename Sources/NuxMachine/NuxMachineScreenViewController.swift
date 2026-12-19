@@ -580,6 +580,7 @@ package final class NuxMachineScreenViewController: UIViewController {
                 reveal()
             } else {
                 showLoading(waitingForRecovery: false)
+                loop?.requestFrame()
             }
         }
     }
