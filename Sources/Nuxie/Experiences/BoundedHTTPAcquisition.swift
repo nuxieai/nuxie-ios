@@ -31,22 +31,20 @@ package final class BoundedHTTPDownloadPriorityHandle: @unchecked Sendable {
     }
 
     func attach(_ task: URLSessionTask) {
-        let priority: Float = lock.withLock {
+        lock.withLock {
             self.task = task
-            return currentPriority
+            task.priority = currentPriority
         }
-        task.priority = priority
     }
 
     /// Monotonically boosts the transfer priority without ever downgrading.
     package func promote(to priority: Float) {
         let clamped = Self.clamped(priority)
-        let target: URLSessionTask? = lock.withLock {
-            guard clamped > currentPriority else { return nil }
+        lock.withLock {
+            guard clamped > currentPriority else { return }
             currentPriority = clamped
-            return task
+            task?.priority = clamped
         }
-        target?.priority = clamped
     }
 
     package var priority: Float {
@@ -149,7 +147,8 @@ private class BoundedHTTPStreamDelegate: NSObject, URLSessionDataDelegate, @unch
 
     func start(
         task: URLSessionDataTask,
-        continuation: CheckedContinuation<BoundedHTTPDownload, Error>
+        continuation: CheckedContinuation<BoundedHTTPDownload, Error>,
+        priorityHandle: BoundedHTTPDownloadPriorityHandle?
     ) {
         let shouldResume: Bool = lock.withLock {
             self.task = task
@@ -162,6 +161,7 @@ private class BoundedHTTPStreamDelegate: NSObject, URLSessionDataDelegate, @unch
             return true
         }
         if shouldResume {
+            priorityHandle?.attach(task)
             task.resume()
             // Re-check cancellation after `resume()` so a cancel racing between
             // `hasStarted = true` and `task.resume()` always reaches URLSession.
@@ -655,8 +655,7 @@ enum BoundedHTTPAcquisition {
                 if #available(iOS 15.0, macOS 12.0, *) {
                     dataTask.delegate = delegate
                 }
-                priorityHandle?.attach(dataTask)
-                delegate.start(task: dataTask, continuation: continuation)
+                delegate.start(task: dataTask, continuation: continuation, priorityHandle: priorityHandle)
             }
         } onCancel: {
             delegate.cancel()

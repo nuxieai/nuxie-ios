@@ -573,6 +573,67 @@ final class PrimerPhase3ZeroShimmerPlaceholdersPriorityTests: XCTestCase {
         XCTAssertEqual(afterCancel.activeP2, 0)
     }
 
+    func testMediaSchedulerTwoStepP2ToP1ToP0PromotionAndPriorityHandleMonotonicity() async throws {
+        // 1. Two-step P2 -> P1 -> P0 active promotion without a jobHandle keeps counters exact.
+        let scheduler = PrimerMediaScheduler(maxCritical: 2, maxVisible: 2, maxPrefetch: 2)
+        let started = P33Gate()
+        let finishGate = P33Gate()
+        let task = Task {
+            try await scheduler.run(key: "two_step", priority: .prefetch) {
+                await started.open()
+                await finishGate.wait()
+                return "done"
+            }
+        }
+        await started.wait()
+        let atP2 = await scheduler.stats()
+        XCTAssertEqual(atP2.activeP2, 1)
+
+        await scheduler.promote(key: "two_step", to: .visible)
+        let atP1 = await scheduler.stats()
+        XCTAssertEqual(atP1.activeP1, 1)
+        XCTAssertEqual(atP1.activeP2, 0)
+
+        await scheduler.promote(key: "two_step", to: .critical)
+        let atP0 = await scheduler.stats()
+        XCTAssertEqual(atP0.activeP0, 1)
+        XCTAssertEqual(atP0.activeP1, 0)
+        XCTAssertEqual(atP0.activeP2, 0)
+
+        // Calling promote with a lower tier must never downgrade.
+        await scheduler.promote(key: "two_step", to: .visible)
+        let stillP0 = await scheduler.stats()
+        XCTAssertEqual(stillP0.activeP0, 1)
+        XCTAssertEqual(stillP0.activeP1, 0)
+
+        await finishGate.open()
+        let result = try await task.value
+        XCTAssertEqual(result, "done")
+        let drained = await scheduler.stats()
+        XCTAssertEqual(drained.activeP0, 0)
+        XCTAssertEqual(drained.activeP1, 0)
+        XCTAssertEqual(drained.activeP2, 0)
+
+        // 2. BoundedHTTPDownloadPriorityHandle never downgrades URLSessionTask.priority
+        //    under concurrent attach() and promote() calls.
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let url = try XCTUnwrap(URL(string: "https://example.invalid/asset.bin"))
+        for _ in 0..<25 {
+            let handle = BoundedHTTPDownloadPriorityHandle(initialPriority: URLSessionTask.lowPriority)
+            let dataTask = session.dataTask(with: url)
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { handle.attach(dataTask) }
+                group.addTask { handle.promote(to: URLSessionTask.defaultPriority) }
+                group.addTask { handle.promote(to: URLSessionTask.highPriority) }
+                group.addTask { handle.promote(to: URLSessionTask.lowPriority) }
+            }
+            XCTAssertEqual(handle.priority, URLSessionTask.highPriority)
+            XCTAssertEqual(dataTask.priority, URLSessionTask.highPriority)
+            dataTask.cancel()
+        }
+    }
+
     // MARK: - 2. PrimerProductDiskCache Complete Warm Ownership Check
 
     func testProductDiskCacheCompleteWarmSnapshotGatesOnClearEntitlements() {
