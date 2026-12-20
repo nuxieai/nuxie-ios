@@ -285,30 +285,39 @@ public final class NuxDefaultAuthAdapter: NuxAuthAdapter, @unchecked Sendable {
         let localizedReason = reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "Verify your identity"
             : reason
-        return await withCheckedContinuation { continuation in
-            context.evaluatePolicy(
-                .deviceOwnerAuthenticationWithBiometrics,
-                localizedReason: localizedReason
-            ) { success, error in
-                if success {
-                    continuation.resume(returning: .authenticated)
-                    return
-                }
-                guard let laError = error as? LAError else {
-                    continuation.resume(returning: .failed)
-                    return
-                }
-                switch laError.code {
-                case .userCancel, .appCancel, .systemCancel:
+        let cancelBox = NuxBiometricCancelBox(context: context)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if cancelBox.isCancelled {
                     continuation.resume(returning: .canceled)
-                case .userFallback:
-                    continuation.resume(returning: .fallback)
-                case .biometryNotAvailable, .biometryNotEnrolled, .passcodeNotSet:
-                    continuation.resume(returning: .unavailable)
-                default:
-                    continuation.resume(returning: .failed)
+                    return
+                }
+                context.evaluatePolicy(
+                    .deviceOwnerAuthenticationWithBiometrics,
+                    localizedReason: localizedReason
+                ) { success, error in
+                    if success {
+                        continuation.resume(returning: .authenticated)
+                        return
+                    }
+                    guard let laError = error as? LAError else {
+                        continuation.resume(returning: .failed)
+                        return
+                    }
+                    switch laError.code {
+                    case .userCancel, .appCancel, .systemCancel:
+                        continuation.resume(returning: .canceled)
+                    case .userFallback:
+                        continuation.resume(returning: .fallback)
+                    case .biometryNotAvailable, .biometryNotEnrolled, .passcodeNotSet:
+                        continuation.resume(returning: .unavailable)
+                    default:
+                        continuation.resume(returning: .failed)
+                    }
                 }
             }
+        } onCancel: {
+            cancelBox.cancel()
         }
         #else
         return .unavailable
@@ -317,29 +326,38 @@ public final class NuxDefaultAuthAdapter: NuxAuthAdapter, @unchecked Sendable {
 
     public func signInWithApple(scopes: [NuxAuthScope]) async -> NuxAuthCredential {
         #if os(iOS) && !targetEnvironment(macCatalyst) && canImport(AuthenticationServices)
-        return await withCheckedContinuation { continuation in
-            Task { @MainActor [weak self] in
-                guard let self, let initialAnchor = self.resolvePresentationAnchor() else {
-                    continuation.resume(returning: NuxAuthCredential(status: .unavailable, provider: .apple))
-                    return
+        let cancelBox = NuxAuthorizationCancelBox()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                Task { @MainActor [weak self] in
+                    guard let self, let initialAnchor = self.resolvePresentationAnchor() else {
+                        continuation.resume(returning: NuxAuthCredential(status: .unavailable, provider: .apple))
+                        return
+                    }
+                    let provider = ASAuthorizationAppleIDProvider()
+                    let request = provider.createRequest()
+                    var requestedScopes: [ASAuthorization.Scope] = []
+                    if scopes.contains(.email) { requestedScopes.append(.email) }
+                    if scopes.contains(.fullName) { requestedScopes.append(.fullName) }
+                    if !requestedScopes.isEmpty {
+                        request.requestedScopes = requestedScopes
+                    }
+                    let coordinator = NuxAuthAuthorizationCoordinator(
+                        provider: .apple,
+                        anchorProvider: { [weak self] in
+                            self?.resolvePresentationAnchor() ?? initialAnchor
+                        },
+                        continuation: continuation
+                    )
+                    if cancelBox.attach(coordinator) {
+                        coordinator.cancel()
+                        return
+                    }
+                    coordinator.start(request: request)
                 }
-                let provider = ASAuthorizationAppleIDProvider()
-                let request = provider.createRequest()
-                var requestedScopes: [ASAuthorization.Scope] = []
-                if scopes.contains(.email) { requestedScopes.append(.email) }
-                if scopes.contains(.fullName) { requestedScopes.append(.fullName) }
-                if !requestedScopes.isEmpty {
-                    request.requestedScopes = requestedScopes
-                }
-                let coordinator = NuxAppleAuthCoordinator(
-                    provider: .apple,
-                    anchorProvider: { [weak self] in
-                        self?.resolvePresentationAnchor() ?? initialAnchor
-                    },
-                    continuation: continuation
-                )
-                coordinator.start(request: request)
             }
+        } onCancel: {
+            cancelBox.cancel()
         }
         #else
         return NuxAuthCredential(status: .unavailable, provider: .apple)
@@ -360,25 +378,34 @@ public final class NuxDefaultAuthAdapter: NuxAuthAdapter, @unchecked Sendable {
         guard let challengeData = Self.decodeWebAuthnChallenge(challenge) else {
             return NuxAuthCredential(status: .failed, provider: .passkey)
         }
-        return await withCheckedContinuation { continuation in
-            Task { @MainActor [weak self] in
-                guard let self, let initialAnchor = self.resolvePresentationAnchor() else {
-                    continuation.resume(returning: NuxAuthCredential(status: .unavailable, provider: .passkey))
-                    return
+        let cancelBox = NuxAuthorizationCancelBox()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                Task { @MainActor [weak self] in
+                    guard let self, let initialAnchor = self.resolvePresentationAnchor() else {
+                        continuation.resume(returning: NuxAuthCredential(status: .unavailable, provider: .passkey))
+                        return
+                    }
+                    let provider = ASAuthorizationPlatformPublicKeyCredentialProvider(
+                        relyingPartyIdentifier: rpID
+                    )
+                    let request = provider.createCredentialAssertionRequest(challenge: challengeData)
+                    let coordinator = NuxAuthAuthorizationCoordinator(
+                        provider: .passkey,
+                        anchorProvider: { [weak self] in
+                            self?.resolvePresentationAnchor() ?? initialAnchor
+                        },
+                        continuation: continuation
+                    )
+                    if cancelBox.attach(coordinator) {
+                        coordinator.cancel()
+                        return
+                    }
+                    coordinator.start(request: request)
                 }
-                let provider = ASAuthorizationPlatformPublicKeyCredentialProvider(
-                    relyingPartyIdentifier: rpID
-                )
-                let request = provider.createCredentialAssertionRequest(challenge: challengeData)
-                let coordinator = NuxAppleAuthCoordinator(
-                    provider: .passkey,
-                    anchorProvider: { [weak self] in
-                        self?.resolvePresentationAnchor() ?? initialAnchor
-                    },
-                    continuation: continuation
-                )
-                coordinator.start(request: request)
             }
+        } onCancel: {
+            cancelBox.cancel()
         }
         #else
         return NuxAuthCredential(status: .unavailable, provider: .passkey)
@@ -464,14 +491,68 @@ public final class NuxDefaultAuthAdapter: NuxAuthAdapter, @unchecked Sendable {
     #endif
 }
 
+#if canImport(LocalAuthentication)
+private final class NuxBiometricCancelBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    private let context: LAContext
+
+    init(context: LAContext) {
+        self.context = context
+    }
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        lock.unlock()
+        context.invalidate()
+    }
+}
+#endif
+
 #if os(iOS) && !targetEnvironment(macCatalyst) && canImport(AuthenticationServices)
+private final class NuxAuthorizationCancelBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    private var coordinator: NuxAuthAuthorizationCoordinator?
+
+    func attach(_ coordinator: NuxAuthAuthorizationCoordinator) -> Bool {
+        lock.lock()
+        let alreadyCancelled = cancelled
+        if !alreadyCancelled {
+            self.coordinator = coordinator
+        }
+        lock.unlock()
+        return alreadyCancelled
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let active = coordinator
+        coordinator = nil
+        lock.unlock()
+        if let active {
+            Task { @MainActor in
+                active.cancel()
+            }
+        }
+    }
+}
+
 @MainActor
-private final class NuxAppleAuthCoordinator: NSObject, ASAuthorizationControllerDelegate, ASAuthorizationControllerPresentationContextProviding {
+private final class NuxAuthAuthorizationCoordinator: NSObject, ASAuthorizationControllerDelegate, ASAuthorizationControllerPresentationContextProviding {
     private let anchorProvider: @MainActor @Sendable () -> ASPresentationAnchor
     private var continuation: CheckedContinuation<NuxAuthCredential, Never>?
     private var controller: ASAuthorizationController?
     private let provider: NuxAuthProvider
-    private var selfRetain: NuxAppleAuthCoordinator?
+    private var selfRetain: NuxAuthAuthorizationCoordinator?
 
     init(
         provider: NuxAuthProvider,
@@ -491,6 +572,13 @@ private final class NuxAppleAuthCoordinator: NSObject, ASAuthorizationController
         controller.presentationContextProvider = self
         self.controller = controller
         controller.performRequests()
+    }
+
+    func cancel() {
+        if #available(iOS 16.0, *) {
+            controller?.cancel()
+        }
+        complete(with: NuxAuthCredential(status: .canceled, provider: provider))
     }
 
     func presentationAnchor(for controller: ASAuthorizationController) -> ASPresentationAnchor {

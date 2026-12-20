@@ -6,13 +6,13 @@ import FamilyControls
 
 /// Optional Apple FamilyControls (`Screen Time`) permissions provider.
 ///
-/// Packaged as a separate `NuxScreenTime` SwiftPM product because Apple requires
+/// Packaged as a separate `NuxFamilyControls` SwiftPM product because Apple requires
 /// the restricted `com.apple.developer.family-controls` entitlement for apps
 /// that link `FamilyControls.framework`.
 ///
 /// Pass an optional `fallback` provider (such as `NuxSystemPermissionsProvider`
 /// from `NuxPermissions`) to compose Screen Time with all other iOS permissions.
-public struct NuxScreenTimePermissionsProvider: NuxPermissionsProvider, Sendable {
+public struct NuxFamilyControlsPermissionsProvider: NuxPermissionsProvider, Sendable {
     private let fallback: (any NuxPermissionsProvider)?
 
     public init(wrapping fallback: (any NuxPermissionsProvider)? = nil) {
@@ -37,8 +37,19 @@ public struct NuxScreenTimePermissionsProvider: NuxPermissionsProvider, Sendable
         }
         do {
             try await AuthorizationCenter.shared.requestAuthorization(for: .individual)
+        } catch let error as FamilyControlsError {
+            switch error {
+            case .authorizationCanceled:
+                break
+            case .restricted, .unavailable, .authenticationMethodUnavailable,
+                 .invalidAccountType, .invalidArgument, .authorizationConflict,
+                 .networkError, .unauthorized:
+                return .unknown
+            @unknown default:
+                return .unknown
+            }
         } catch {
-            // Re-read status below so declined/failed requests report accurately.
+            return .unknown
         }
         return Self.mapStatus(AuthorizationCenter.shared.authorizationStatus)
         #else

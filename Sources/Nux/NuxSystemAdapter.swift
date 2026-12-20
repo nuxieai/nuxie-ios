@@ -410,6 +410,10 @@ private final class NuxPhotoPickerCoordinator: NSObject, PHPickerViewControllerD
     private var continuation: CheckedContinuation<NuxMediaPickResult, Never>?
     private var selfRetain: NuxPhotoPickerCoordinator?
     private var isLoadingResults = false
+    private var isCancelled = false
+    private var loadTask: Task<Void, Never>?
+    private var activeProgress: Progress?
+    private var createdTempURLs: [URL] = []
 
     init(
         picker: PHPickerViewController,
@@ -422,6 +426,12 @@ private final class NuxPhotoPickerCoordinator: NSObject, PHPickerViewControllerD
     }
 
     func cancel() {
+        isCancelled = true
+        activeProgress?.cancel()
+        activeProgress = nil
+        loadTask?.cancel()
+        loadTask = nil
+        cleanupTempFiles()
         if let picker, picker.presentingViewController != nil {
             picker.dismiss(animated: false)
         }
@@ -429,24 +439,45 @@ private final class NuxPhotoPickerCoordinator: NSObject, PHPickerViewControllerD
     }
 
     func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
-        picker.dismiss(animated: true)
         guard !results.isEmpty else {
-            finish(NuxMediaPickResult(status: .canceled, items: []))
+            picker.dismiss(animated: true) { [weak self] in
+                self?.finish(NuxMediaPickResult(status: .canceled, items: []))
+            }
             return
         }
         isLoadingResults = true
         let providers = results.map(\.itemProvider)
-        Task { @MainActor in
-            var items: [NuxPickedMediaItem] = []
-            for provider in providers {
-                if let item = await Self.loadPickedItemOnMainActor(from: provider) {
-                    items.append(item)
+        picker.dismiss(animated: true) { [weak self] in
+            guard let self, !self.isCancelled else { return }
+            self.loadTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                var items: [NuxPickedMediaItem] = []
+                for provider in providers {
+                    if self.isCancelled || Task.isCancelled {
+                        self.cleanupTempFiles()
+                        return
+                    }
+                    if let (item, tempURL) = await self.loadPickedItemOnMainActor(from: provider) {
+                        if self.isCancelled || Task.isCancelled {
+                            try? FileManager.default.removeItem(at: tempURL)
+                            self.cleanupTempFiles()
+                            return
+                        }
+                        self.createdTempURLs.append(tempURL)
+                        items.append(item)
+                    }
                 }
-            }
-            if items.isEmpty {
-                self.finish(NuxMediaPickResult(status: .unavailable, items: []))
-            } else {
-                self.finish(NuxMediaPickResult(status: .selected, items: items))
+                self.activeProgress = nil
+                if self.isCancelled || Task.isCancelled {
+                    self.cleanupTempFiles()
+                    return
+                }
+                if items.isEmpty {
+                    self.finish(NuxMediaPickResult(status: .unavailable, items: []))
+                } else {
+                    self.createdTempURLs.removeAll()
+                    self.finish(NuxMediaPickResult(status: .selected, items: items))
+                }
             }
         }
     }
@@ -461,11 +492,20 @@ private final class NuxPhotoPickerCoordinator: NSObject, PHPickerViewControllerD
         guard let continuation else { return }
         self.continuation = nil
         self.picker = nil
+        self.loadTask = nil
+        self.activeProgress = nil
         self.selfRetain = nil
         continuation.resume(returning: result)
     }
 
-    private static func loadPickedItemOnMainActor(from provider: NSItemProvider) async -> NuxPickedMediaItem? {
+    private func cleanupTempFiles() {
+        for url in createdTempURLs {
+            try? FileManager.default.removeItem(at: url)
+        }
+        createdTempURLs.removeAll()
+    }
+
+    private func loadPickedItemOnMainActor(from provider: NSItemProvider) async -> (NuxPickedMediaItem, URL)? {
         if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
             return await loadFileItemOnMainActor(provider: provider, typeIdentifier: UTType.movie.identifier, kind: .video)
         }
@@ -475,13 +515,13 @@ private final class NuxPhotoPickerCoordinator: NSObject, PHPickerViewControllerD
         return nil
     }
 
-    private static func loadFileItemOnMainActor(
+    private func loadFileItemOnMainActor(
         provider: NSItemProvider,
         typeIdentifier: String,
         kind: NuxPickedMediaKind
-    ) async -> NuxPickedMediaItem? {
+    ) async -> (NuxPickedMediaItem, URL)? {
         await withCheckedContinuation { continuation in
-            provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { url, _ in
+            let progress = provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { url, _ in
                 guard let url else {
                     continuation.resume(returning: nil)
                     return
@@ -497,16 +537,18 @@ private final class NuxPhotoPickerCoordinator: NSObject, PHPickerViewControllerD
                         width = Double(image.size.width * image.scale)
                         height = Double(image.size.height * image.scale)
                     }
-                    continuation.resume(returning: NuxPickedMediaItem(
+                    let item = NuxPickedMediaItem(
                         uri: dest.absoluteString,
                         kind: kind,
                         width: width,
                         height: height
-                    ))
+                    )
+                    continuation.resume(returning: (item, dest))
                 } catch {
                     continuation.resume(returning: nil)
                 }
             }
+            self.activeProgress = progress
         }
     }
 }

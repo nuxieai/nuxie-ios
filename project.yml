@@ -221,19 +221,19 @@ targets:
       CODE_SIGN_STYLE: Automatic
       CODE_SIGN_IDENTITY: ""
 
-  NuxScreenTime:
+  NuxFamilyControls:
     type: library.static
     platform: iOS
     sources:
-      - path: Sources/NuxScreenTime
-        name: NuxScreenTime
+      - path: Sources/NuxFamilyControls
+        name: NuxFamilyControls
     dependencies:
       - target: Nux
         link: false
     settings:
-      PRODUCT_BUNDLE_IDENTIFIER: com.nuxie.nux.screentime
-      PRODUCT_NAME: NuxScreenTime
-      PRODUCT_MODULE_NAME: NuxScreenTime
+      PRODUCT_BUNDLE_IDENTIFIER: com.nuxie.nux.familycontrols
+      PRODUCT_NAME: NuxFamilyControls
+      PRODUCT_MODULE_NAME: NuxFamilyControls
       SWIFT_PACKAGE_NAME: Nuxie
       SWIFT_STRICT_CONCURRENCY: complete
       SWIFT_VERSION: 5.9
@@ -241,19 +241,19 @@ targets:
       CODE_SIGN_STYLE: Automatic
       CODE_SIGN_IDENTITY: ""
 
-  NuxScreenTimeMac:
+  NuxFamilyControlsMac:
     type: library.static
     platform: macOS
     sources:
-      - path: Sources/NuxScreenTime
-        name: NuxScreenTime
+      - path: Sources/NuxFamilyControls
+        name: NuxFamilyControls
     dependencies:
       - target: NuxMac
         link: false
     settings:
-      PRODUCT_BUNDLE_IDENTIFIER: com.nuxie.nux.screentime.macos
-      PRODUCT_NAME: NuxScreenTime
-      PRODUCT_MODULE_NAME: NuxScreenTime
+      PRODUCT_BUNDLE_IDENTIFIER: com.nuxie.nux.familycontrols.macos
+      PRODUCT_NAME: NuxFamilyControls
+      PRODUCT_MODULE_NAME: NuxFamilyControls
       SWIFT_PACKAGE_NAME: Nuxie
       SWIFT_STRICT_CONCURRENCY: complete
       SWIFT_VERSION: 5.9
@@ -457,7 +457,7 @@ targets:
       - target: Nux
       - target: NuxPermissions
       - target: NuxHealth
-      - target: NuxScreenTime
+      - target: NuxFamilyControls
       - target: NuxEngine
       - framework: ${NUX_RUNTIME_XCFRAMEWORK_PATH}
         embed: false
@@ -487,7 +487,7 @@ targets:
       - target: NuxMac
       - target: NuxPermissionsMac
       - target: NuxHealthMac
-      - target: NuxScreenTimeMac
+      - target: NuxFamilyControlsMac
       - target: NuxEngineMac
       - framework: ${NUX_RUNTIME_XCFRAMEWORK_PATH}
         embed: false
