@@ -1057,6 +1057,81 @@ final class PrimerPhase3ZeroShimmerPlaceholdersPriorityTests: XCTestCase {
         await isoScheduler.cancelAll()
         _ = try? await catalog1.value
         _ = try? await catalog2.value
+
+        // 5. While a preempted P2 job promoted to P0 is still unwinding, queued
+        //    unrelated P2 work MUST remain paused even if the original foreground
+        //    job finishes first.
+        let unwindScheduler = PrimerMediaScheduler(maxCritical: 1, maxVisible: 1, maxPrefetch: 2)
+        let unwindStarted = P33Gate()
+        let unwindCancelCaught = P33Gate()
+        let unwindRelease = P33Gate()
+        let unwindAttempts = P33LockedBox<Int>(0)
+        let bgStartedWhileUnwinding = P33LockedBox<Bool>(false)
+        let unwindHandle = PrimerMediaJobHandle(initialPriority: .prefetch)
+
+        let unwindingJob = Task {
+            try await unwindScheduler.run(key: "unwind_target", priority: .prefetch, jobHandle: unwindHandle) {
+                let attempt = unwindAttempts.mutate { n -> Int in
+                    n += 1
+                    return n
+                }
+                if attempt == 1 {
+                    await unwindStarted.open()
+                    do {
+                        try await Task.sleep(nanoseconds: 10_000_000_000)
+                    } catch is CancellationError {
+                        await unwindCancelCaught.open()
+                        // Hold unwinding open until the test verifies queued P2 stays paused.
+                        await unwindRelease.wait()
+                        throw CancellationError()
+                    }
+                }
+                return "recovered_at_p0"
+            }
+        }
+        await unwindStarted.wait()
+
+        // Preempt `unwindingJob` with a short P0 job, then queue an unrelated P2 job.
+        let preemptorStarted = P33Gate()
+        let preemptorGate = P33Gate()
+        let preemptor = Task {
+            try await unwindScheduler.run(key: "preemptor", priority: .critical) {
+                await preemptorStarted.open()
+                await preemptorGate.wait()
+            }
+        }
+        await preemptorStarted.wait()
+        await unwindCancelCaught.wait()
+
+        let unrelatedBg = Task {
+            try await unwindScheduler.run(key: "bg_unrelated", priority: .prefetch) {
+                bgStartedWhileUnwinding.set(true)
+            }
+        }
+        let unwindQueueDeadline = Date().addingTimeInterval(3)
+        while await unwindScheduler.stats().pendingP2 < 1, Date() < unwindQueueDeadline {
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+
+        // Promote the unwinding job to P0, then finish `preemptor` BEFORE unwinding completes!
+        unwindHandle.promote(to: .critical)
+        await unwindScheduler.promoteJobs([
+            PrimerMediaScheduler.JobPromotion(handleId: unwindHandle.id, key: "unwind_target", priority: .critical)
+        ])
+        await preemptorGate.open()
+        try await preemptor.value
+
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertFalse(
+            bgStartedWhileUnwinding.get(),
+            "Unrelated queued P2 work must remain paused while a promoted P0 retry is still unwinding"
+        )
+
+        await unwindRelease.open()
+        let recovered = try await unwindingJob.value
+        XCTAssertEqual(recovered, "recovered_at_p0")
+        try await unrelatedBg.value
+        XCTAssertTrue(bgStartedWhileUnwinding.get())
     }
 
     // MARK: - 2. PrimerProductDiskCache Complete Warm Ownership Check

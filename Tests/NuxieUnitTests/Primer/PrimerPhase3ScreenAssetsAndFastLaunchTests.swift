@@ -1824,14 +1824,14 @@ final class PrimerPhase3ScreenAssetsAndFastLaunchTests: XCTestCase {
 
         let scheduler = PrimerMediaScheduler(maxCritical: 4, maxVisible: 4, maxPrefetch: 4)
         let unrelatedStarted = P34Gate()
-        let unrelatedPreempted = P34Gate()
+        let unrelatedPreempted = P34LockedBox<Bool>(false)
         let unrelatedP2Task = Task {
             try await scheduler.run(key: "unrelated_bg_sha", priority: .prefetch) {
                 await unrelatedStarted.open()
                 do {
                     try await Task.sleep(nanoseconds: 10_000_000_000)
                 } catch is CancellationError {
-                    await unrelatedPreempted.open()
+                    unrelatedPreempted.set(true)
                     throw CancellationError()
                 }
                 return "unrelated_done"
@@ -1885,7 +1885,11 @@ final class PrimerPhase3ScreenAssetsAndFastLaunchTests: XCTestCase {
 
         // Unrelated P2 must be preempted immediately, while promoted `.ttf` MUST stay alive
         // with requestCount == 1 and cancelCount == 0 despite sibling `.glb` starting at P0!
-        await unrelatedPreempted.wait()
+        let preemptDeadline = Date().addingTimeInterval(3.0)
+        while !unrelatedPreempted.get(), Date() < preemptDeadline {
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+        XCTAssertTrue(unrelatedPreempted.get(), "Unrelated active P2 transfer must be preempted when Screen 2 promotes")
         let fontBoosted = await controller.waitForPriority(
             "assets/b_sheet_font.ttf",
             atLeast: URLSessionTask.highPriority
