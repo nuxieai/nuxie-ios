@@ -23,11 +23,19 @@ import UIKit
 /// `Info.plist` usage description key(s) so missing keys degrade cleanly to
 /// `.unknown` instead of advertising an unavailable prompt or triggering TCC `SIGABRT`.
 public struct NuxSystemPermissionsProvider: NuxPermissionsProvider, Sendable {
-    public init() {}
+    private let infoPlistLookup: @Sendable (String) -> Any?
+
+    public init() {
+        self.init(infoPlistLookup: { Bundle.main.object(forInfoDictionaryKey: $0) })
+    }
+
+    package init(infoPlistLookup: @escaping @Sendable (String) -> Any?) {
+        self.infoPlistLookup = infoPlistLookup
+    }
 
     public func cameraStatus() async -> NuxPermissionStatus {
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        guard Self.hasInfoPlistKey("NSCameraUsageDescription") else { return .unknown }
+        guard hasInfoPlistKey("NSCameraUsageDescription") else { return .unknown }
         return Self.mapAVStatus(AVCaptureDevice.authorizationStatus(for: .video))
         #else
         return .unknown
@@ -36,7 +44,7 @@ public struct NuxSystemPermissionsProvider: NuxPermissionsProvider, Sendable {
 
     public func requestCameraPermission() async -> NuxPermissionStatus {
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        guard Self.hasInfoPlistKey("NSCameraUsageDescription") else { return .unknown }
+        guard hasInfoPlistKey("NSCameraUsageDescription") else { return .unknown }
         let granted = await AVCaptureDevice.requestAccess(for: .video)
         return granted ? .granted : .denied
         #else
@@ -46,7 +54,7 @@ public struct NuxSystemPermissionsProvider: NuxPermissionsProvider, Sendable {
 
     public func microphoneStatus() async -> NuxPermissionStatus {
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        guard Self.hasInfoPlistKey("NSMicrophoneUsageDescription") else { return .unknown }
+        guard hasInfoPlistKey("NSMicrophoneUsageDescription") else { return .unknown }
         return Self.mapAVStatus(AVCaptureDevice.authorizationStatus(for: .audio))
         #else
         return .unknown
@@ -55,7 +63,7 @@ public struct NuxSystemPermissionsProvider: NuxPermissionsProvider, Sendable {
 
     public func requestMicrophonePermission() async -> NuxPermissionStatus {
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        guard Self.hasInfoPlistKey("NSMicrophoneUsageDescription") else { return .unknown }
+        guard hasInfoPlistKey("NSMicrophoneUsageDescription") else { return .unknown }
         let granted = await AVCaptureDevice.requestAccess(for: .audio)
         return granted ? .granted : .denied
         #else
@@ -65,7 +73,7 @@ public struct NuxSystemPermissionsProvider: NuxPermissionsProvider, Sendable {
 
     public func photosStatus() async -> NuxLimitedPermissionStatus {
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        guard Self.hasInfoPlistKey("NSPhotoLibraryUsageDescription") else { return .unknown }
+        guard hasInfoPlistKey("NSPhotoLibraryUsageDescription") else { return .unknown }
         return Self.mapPhotoStatus(PHPhotoLibrary.authorizationStatus(for: .readWrite))
         #else
         return .unknown
@@ -74,7 +82,7 @@ public struct NuxSystemPermissionsProvider: NuxPermissionsProvider, Sendable {
 
     public func requestPhotosPermission() async -> NuxLimitedPermissionStatus {
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        guard Self.hasInfoPlistKey("NSPhotoLibraryUsageDescription") else { return .unknown }
+        guard hasInfoPlistKey("NSPhotoLibraryUsageDescription") else { return .unknown }
         let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         return Self.mapPhotoStatus(status)
         #else
@@ -84,7 +92,7 @@ public struct NuxSystemPermissionsProvider: NuxPermissionsProvider, Sendable {
 
     public func photosAddOnlyStatus() async -> NuxPermissionStatus {
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        guard Self.hasInfoPlistKey("NSPhotoLibraryAddUsageDescription") else { return .unknown }
+        guard hasInfoPlistKey("NSPhotoLibraryAddUsageDescription") else { return .unknown }
         return Self.mapPhotoAddOnlyStatus(PHPhotoLibrary.authorizationStatus(for: .addOnly))
         #else
         return .unknown
@@ -93,7 +101,7 @@ public struct NuxSystemPermissionsProvider: NuxPermissionsProvider, Sendable {
 
     public func requestPhotosAddOnlyPermission() async -> NuxPermissionStatus {
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        guard Self.hasInfoPlistKey("NSPhotoLibraryAddUsageDescription") else { return .unknown }
+        guard hasInfoPlistKey("NSPhotoLibraryAddUsageDescription") else { return .unknown }
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         return Self.mapPhotoAddOnlyStatus(status)
         #else
@@ -103,7 +111,7 @@ public struct NuxSystemPermissionsProvider: NuxPermissionsProvider, Sendable {
 
     public func locationStatus() async -> NuxLocationPermissionStatus {
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        guard Self.hasInfoPlistKey("NSLocationWhenInUseUsageDescription") else { return .unknown }
+        guard hasInfoPlistKey("NSLocationWhenInUseUsageDescription") else { return .unknown }
         return await MainActor.run {
             let manager = CLLocationManager()
             return Self.mapLocationStatus(manager.authorizationStatus, accuracy: manager.accuracyAuthorization)
@@ -115,7 +123,7 @@ public struct NuxSystemPermissionsProvider: NuxPermissionsProvider, Sendable {
 
     public func requestLocationPermission(accuracy: NuxLocationAccuracy?) async -> NuxLocationPermissionStatus {
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        guard Self.hasInfoPlistKey("NSLocationWhenInUseUsageDescription") else { return .unknown }
+        guard hasInfoPlistKey("NSLocationWhenInUseUsageDescription") else { return .unknown }
         return await LocationPermissionRequester.request(always: false)
         #else
         return .unknown
@@ -124,8 +132,8 @@ public struct NuxSystemPermissionsProvider: NuxPermissionsProvider, Sendable {
 
     public func requestBackgroundLocationPermission() async -> NuxLocationPermissionStatus {
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        guard Self.hasInfoPlistKey("NSLocationWhenInUseUsageDescription"),
-              Self.hasInfoPlistKey("NSLocationAlwaysAndWhenInUseUsageDescription") else {
+        guard hasInfoPlistKey("NSLocationWhenInUseUsageDescription"),
+              hasInfoPlistKey("NSLocationAlwaysAndWhenInUseUsageDescription") else {
             return .unknown
         }
         return await LocationPermissionRequester.request(always: true)
@@ -136,7 +144,7 @@ public struct NuxSystemPermissionsProvider: NuxPermissionsProvider, Sendable {
 
     public func contactsStatus() async -> NuxLimitedPermissionStatus {
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        guard Self.hasInfoPlistKey("NSContactsUsageDescription") else { return .unknown }
+        guard hasInfoPlistKey("NSContactsUsageDescription") else { return .unknown }
         return Self.mapContactsStatus(CNContactStore.authorizationStatus(for: .contacts))
         #else
         return .unknown
@@ -145,7 +153,7 @@ public struct NuxSystemPermissionsProvider: NuxPermissionsProvider, Sendable {
 
     public func requestContactsPermission() async -> NuxLimitedPermissionStatus {
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        guard Self.hasInfoPlistKey("NSContactsUsageDescription") else { return .unknown }
+        guard hasInfoPlistKey("NSContactsUsageDescription") else { return .unknown }
         let store = CNContactStore()
         _ = try? await store.requestAccess(for: .contacts)
         return Self.mapContactsStatus(CNContactStore.authorizationStatus(for: .contacts))
@@ -157,7 +165,7 @@ public struct NuxSystemPermissionsProvider: NuxPermissionsProvider, Sendable {
     public func calendarStatus(access: NuxCalendarAccess?) async -> NuxPermissionStatus {
         #if os(iOS) && !targetEnvironment(macCatalyst)
         let writeOnly = access == .writeOnly
-        guard Self.hasCalendarUsageKey(writeOnly: writeOnly) else { return .unknown }
+        guard hasCalendarUsageKey(writeOnly: writeOnly) else { return .unknown }
         return Self.mapEventKitStatus(EKEventStore.authorizationStatus(for: .event), writeOnlyAccepted: writeOnly)
         #else
         return .unknown
@@ -167,7 +175,7 @@ public struct NuxSystemPermissionsProvider: NuxPermissionsProvider, Sendable {
     public func requestCalendarPermission(access: NuxCalendarAccess?) async -> NuxPermissionStatus {
         #if os(iOS) && !targetEnvironment(macCatalyst)
         let writeOnly = access == .writeOnly
-        guard Self.hasCalendarUsageKey(writeOnly: writeOnly) else { return .unknown }
+        guard hasCalendarUsageKey(writeOnly: writeOnly) else { return .unknown }
         let store = EKEventStore()
         if #available(iOS 17.0, *) {
             if writeOnly {
@@ -186,7 +194,7 @@ public struct NuxSystemPermissionsProvider: NuxPermissionsProvider, Sendable {
 
     public func remindersStatus() async -> NuxPermissionStatus {
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        guard Self.hasRemindersUsageKey() else { return .unknown }
+        guard hasRemindersUsageKey() else { return .unknown }
         return Self.mapEventKitStatus(EKEventStore.authorizationStatus(for: .reminder), writeOnlyAccepted: false)
         #else
         return .unknown
@@ -195,7 +203,7 @@ public struct NuxSystemPermissionsProvider: NuxPermissionsProvider, Sendable {
 
     public func requestRemindersPermission() async -> NuxPermissionStatus {
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        guard Self.hasRemindersUsageKey() else { return .unknown }
+        guard hasRemindersUsageKey() else { return .unknown }
         let store = EKEventStore()
         if #available(iOS 17.0, *) {
             _ = try? await store.requestFullAccessToReminders()
@@ -210,7 +218,7 @@ public struct NuxSystemPermissionsProvider: NuxPermissionsProvider, Sendable {
 
     public func bluetoothStatus() async -> NuxPermissionStatus {
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        guard Self.hasInfoPlistKey("NSBluetoothAlwaysUsageDescription") else { return .unknown }
+        guard hasInfoPlistKey("NSBluetoothAlwaysUsageDescription") else { return .unknown }
         return Self.mapBluetoothStatus(CBManager.authorization)
         #else
         return .unknown
@@ -219,7 +227,7 @@ public struct NuxSystemPermissionsProvider: NuxPermissionsProvider, Sendable {
 
     public func requestBluetoothPermission() async -> NuxPermissionStatus {
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        guard Self.hasInfoPlistKey("NSBluetoothAlwaysUsageDescription") else { return .unknown }
+        guard hasInfoPlistKey("NSBluetoothAlwaysUsageDescription") else { return .unknown }
         let current = CBManager.authorization
         if current != .notDetermined {
             return Self.mapBluetoothStatus(current)
@@ -232,7 +240,7 @@ public struct NuxSystemPermissionsProvider: NuxPermissionsProvider, Sendable {
 
     public func motionStatus() async -> NuxPermissionStatus {
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        guard Self.hasInfoPlistKey("NSMotionUsageDescription"),
+        guard hasInfoPlistKey("NSMotionUsageDescription"),
               CMMotionActivityManager.isActivityAvailable() else {
             return .unknown
         }
@@ -244,7 +252,7 @@ public struct NuxSystemPermissionsProvider: NuxPermissionsProvider, Sendable {
 
     public func requestMotionPermission() async -> NuxPermissionStatus {
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        guard Self.hasInfoPlistKey("NSMotionUsageDescription"),
+        guard hasInfoPlistKey("NSMotionUsageDescription"),
               CMMotionActivityManager.isActivityAvailable() else {
             return .unknown
         }
@@ -268,10 +276,17 @@ public struct NuxSystemPermissionsProvider: NuxPermissionsProvider, Sendable {
 
     public func localNetworkStatus() async -> NuxPermissionStatus {
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        guard Self.hasInfoPlistKey("NSLocalNetworkUsageDescription") else { return .unknown }
+        guard hasInfoPlistKey("NSLocalNetworkUsageDescription"),
+              declaredBonjourServiceType() != nil else {
+            return .unknown
+        }
         // Apple provides no non-prompting synchronous status getter for Local Network;
-        // report `.prompt` when the app declares `NSLocalNetworkUsageDescription`.
-        return .prompt
+        // return the last reliably observed authorization outcome when available,
+        // otherwise `.unknown` so callers never loop on an unpromptable dialog.
+        if let cached = LocalNetworkPermissionRequester.cachedStatus() {
+            return cached
+        }
+        return .unknown
         #else
         return .unknown
         #endif
@@ -279,10 +294,10 @@ public struct NuxSystemPermissionsProvider: NuxPermissionsProvider, Sendable {
 
     public func requestLocalNetworkPermission() async -> NuxPermissionStatus {
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        guard Self.hasInfoPlistKey("NSLocalNetworkUsageDescription") else { return .unknown }
-        let services = Bundle.main.object(forInfoDictionaryKey: "NSBonjourServices") as? [String]
-        let bonjourType = services?.first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
-            ?? "_nux._tcp"
+        guard hasInfoPlistKey("NSLocalNetworkUsageDescription"),
+              let bonjourType = declaredBonjourServiceType() else {
+            return .unknown
+        }
         return await LocalNetworkPermissionRequester.request(bonjourType: bonjourType)
         #else
         return .unknown
@@ -291,7 +306,7 @@ public struct NuxSystemPermissionsProvider: NuxPermissionsProvider, Sendable {
 
     public func speechRecognitionStatus() async -> NuxPermissionStatus {
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        guard Self.hasInfoPlistKey("NSSpeechRecognitionUsageDescription") else { return .unknown }
+        guard hasInfoPlistKey("NSSpeechRecognitionUsageDescription") else { return .unknown }
         return Self.mapSpeechStatus(SFSpeechRecognizer.authorizationStatus())
         #else
         return .unknown
@@ -300,7 +315,7 @@ public struct NuxSystemPermissionsProvider: NuxPermissionsProvider, Sendable {
 
     public func requestSpeechRecognitionPermission() async -> NuxPermissionStatus {
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        guard Self.hasInfoPlistKey("NSSpeechRecognitionUsageDescription") else { return .unknown }
+        guard hasInfoPlistKey("NSSpeechRecognitionUsageDescription") else { return .unknown }
         return await withCheckedContinuation { continuation in
             SFSpeechRecognizer.requestAuthorization { status in
                 continuation.resume(returning: Self.mapSpeechStatus(status))
@@ -312,11 +327,23 @@ public struct NuxSystemPermissionsProvider: NuxPermissionsProvider, Sendable {
     }
 
     #if os(iOS) && !targetEnvironment(macCatalyst)
-    private static func hasInfoPlistKey(_ key: String) -> Bool {
-        Bundle.main.object(forInfoDictionaryKey: key) != nil
+    private func hasInfoPlistKey(_ key: String) -> Bool {
+        guard let value = infoPlistLookup(key) as? String else {
+            return false
+        }
+        return !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    private static func hasCalendarUsageKey(writeOnly: Bool) -> Bool {
+    private func declaredBonjourServiceType() -> String? {
+        guard let services = infoPlistLookup("NSBonjourServices") as? [String] else {
+            return nil
+        }
+        return services
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty && $0.hasPrefix("_") }
+    }
+
+    private func hasCalendarUsageKey(writeOnly: Bool) -> Bool {
         if #available(iOS 17.0, *) {
             return writeOnly
                 ? (hasInfoPlistKey("NSCalendarsWriteOnlyAccessUsageDescription") || hasInfoPlistKey("NSCalendarsUsageDescription"))
@@ -326,7 +353,7 @@ public struct NuxSystemPermissionsProvider: NuxPermissionsProvider, Sendable {
         }
     }
 
-    private static func hasRemindersUsageKey() -> Bool {
+    private func hasRemindersUsageKey() -> Bool {
         if #available(iOS 17.0, *) {
             return hasInfoPlistKey("NSRemindersFullAccessUsageDescription") || hasInfoPlistKey("NSRemindersUsageDescription")
         } else {
@@ -458,7 +485,9 @@ private final class LocationPermissionRequester: NSObject, CLLocationManagerDele
     private var retainedSelf: LocationPermissionRequester?
     private var resignToken: (any NSObjectProtocol)?
     private var activeToken: (any NSObjectProtocol)?
+    private var watchdogTask: Task<Void, Never>?
     private var sawPromptResign = false
+    private var finished = false
 
     private init(always: Bool, initialStatus: CLAuthorizationStatus) {
         self.requestedAlways = always
@@ -476,45 +505,90 @@ private final class LocationPermissionRequester: NSObject, CLLocationManagerDele
         if always && status != .notDetermined && status != .authorizedWhenInUse {
             return NuxSystemPermissionsProvider.mapLocationStatus(status, accuracy: current.accuracyAuthorization)
         }
+        let requester = LocationPermissionRequester(always: always, initialStatus: status)
+        return await withTaskCancellationHandler {
+            await requester.run()
+        } onCancel: {
+            Task { @MainActor in
+                requester.cancel()
+            }
+        }
+    }
+
+    private func run() async -> NuxLocationPermissionStatus {
+        if finished {
+            return NuxSystemPermissionsProvider.mapLocationStatus(
+                manager.authorizationStatus,
+                accuracy: manager.accuracyAuthorization
+            )
+        }
         return await withCheckedContinuation { continuation in
-            let requester = LocationPermissionRequester(always: always, initialStatus: status)
-            requester.continuation = continuation
-            requester.retainedSelf = requester
-            if always && status == .authorizedWhenInUse {
+            if finished {
+                let mapped = NuxSystemPermissionsProvider.mapLocationStatus(
+                    manager.authorizationStatus,
+                    accuracy: manager.accuracyAuthorization
+                )
+                continuation.resume(returning: mapped)
+                return
+            }
+            self.continuation = continuation
+            self.retainedSelf = self
+            if requestedAlways && initialStatus == .authorizedWhenInUse {
                 // When upgrading WhenInUse -> Always, tapping "Keep Only While Using"
                 // does not fire `locationManagerDidChangeAuthorization`; observe the
-                // system alert resign/reactivate cycle to resolve cleanly.
+                // system alert resign/reactivate cycle to resolve cleanly. If Core
+                // Location ignores the upgrade (e.g. Allow Once or repeat upgrade),
+                // no alert resign occurs, so a short watchdog resolves cleanly.
                 let center = NotificationCenter.default
-                requester.resignToken = center.addObserver(
+                self.resignToken = center.addObserver(
                     forName: UIApplication.willResignActiveNotification,
                     object: nil,
                     queue: .main
-                ) { [weak requester] _ in
+                ) { [weak self] _ in
                     Task { @MainActor in
-                        requester?.sawPromptResign = true
+                        self?.sawPromptResign = true
+                        self?.watchdogTask?.cancel()
+                        self?.watchdogTask = nil
                     }
                 }
-                requester.activeToken = center.addObserver(
+                self.activeToken = center.addObserver(
                     forName: UIApplication.didBecomeActiveNotification,
                     object: nil,
                     queue: .main
-                ) { [weak requester] _ in
+                ) { [weak self] _ in
                     Task { @MainActor in
-                        guard let requester, requester.sawPromptResign else { return }
+                        guard let self, self.sawPromptResign else { return }
                         let mapped = NuxSystemPermissionsProvider.mapLocationStatus(
-                            requester.manager.authorizationStatus,
-                            accuracy: requester.manager.accuracyAuthorization
+                            self.manager.authorizationStatus,
+                            accuracy: self.manager.accuracyAuthorization
                         )
-                        requester.finish(with: mapped)
+                        self.finish(with: mapped)
                     }
                 }
+                self.watchdogTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    guard let self, !self.finished, !self.sawPromptResign else { return }
+                    let mapped = NuxSystemPermissionsProvider.mapLocationStatus(
+                        self.manager.authorizationStatus,
+                        accuracy: self.manager.accuracyAuthorization
+                    )
+                    self.finish(with: mapped)
+                }
             }
-            if always {
-                requester.manager.requestAlwaysAuthorization()
+            if requestedAlways {
+                self.manager.requestAlwaysAuthorization()
             } else {
-                requester.manager.requestWhenInUseAuthorization()
+                self.manager.requestWhenInUseAuthorization()
             }
         }
+    }
+
+    private func cancel() {
+        let mapped = NuxSystemPermissionsProvider.mapLocationStatus(
+            manager.authorizationStatus,
+            accuracy: manager.accuracyAuthorization
+        )
+        finish(with: mapped)
     }
 
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
@@ -534,8 +608,10 @@ private final class LocationPermissionRequester: NSObject, CLLocationManagerDele
     }
 
     private func finish(with status: NuxLocationPermissionStatus) {
-        guard let continuation else { return }
-        self.continuation = nil
+        guard !finished else { return }
+        finished = true
+        watchdogTask?.cancel()
+        watchdogTask = nil
         let center = NotificationCenter.default
         if let resignToken {
             center.removeObserver(resignToken)
@@ -546,8 +622,10 @@ private final class LocationPermissionRequester: NSObject, CLLocationManagerDele
             self.activeToken = nil
         }
         manager.delegate = nil
+        let cont = continuation
+        continuation = nil
         retainedSelf = nil
-        continuation.resume(returning: status)
+        cont?.resume(returning: status)
     }
 }
 
@@ -585,21 +663,53 @@ private final class BluetoothPermissionRequester: NSObject, CBCentralManagerDele
 }
 
 private final class LocalNetworkPermissionRequester: @unchecked Sendable {
+    private static let defaultsKey = "ai.nuxie.nux.local_network_status"
     private let lock = NSLock()
     private var browser: NWBrowser?
     private var continuation: CheckedContinuation<NuxPermissionStatus, Never>?
+    private var resignToken: (any NSObjectProtocol)?
+    private var activeToken: (any NSObjectProtocol)?
+    private var promptInFlight = false
+    private var deferredPolicyDenied = false
     private var finished = false
+    private let bonjourType: String
+
+    private init(bonjourType: String) {
+        self.bonjourType = bonjourType
+    }
+
+    static func cachedStatus() -> NuxPermissionStatus? {
+        switch UserDefaults.standard.string(forKey: defaultsKey) {
+        case "granted":
+            return .granted
+        case "denied":
+            return .denied
+        default:
+            return nil
+        }
+    }
+
+    private static func recordObservedStatus(_ status: NuxPermissionStatus) {
+        switch status.state {
+        case .granted:
+            UserDefaults.standard.set("granted", forKey: defaultsKey)
+        case .denied:
+            UserDefaults.standard.set("denied", forKey: defaultsKey)
+        case .unknown, .prompt:
+            break
+        }
+    }
 
     static func request(bonjourType: String) async -> NuxPermissionStatus {
-        let requester = LocalNetworkPermissionRequester()
+        let requester = LocalNetworkPermissionRequester(bonjourType: bonjourType)
         return await withTaskCancellationHandler {
-            await requester.run(bonjourType: bonjourType)
+            await requester.run()
         } onCancel: {
             requester.finish(with: .unknown)
         }
     }
 
-    private func run(bonjourType: String) async -> NuxPermissionStatus {
+    private func run() async -> NuxPermissionStatus {
         await withCheckedContinuation { continuation in
             lock.lock()
             if finished {
@@ -608,36 +718,102 @@ private final class LocalNetworkPermissionRequester: @unchecked Sendable {
                 return
             }
             self.continuation = continuation
-            let parameters = NWParameters()
-            parameters.includePeerToPeer = true
-            let browser = NWBrowser(for: .bonjour(type: bonjourType, domain: nil), using: parameters)
-            self.browser = browser
+            let center = NotificationCenter.default
+            self.resignToken = center.addObserver(
+                forName: UIApplication.willResignActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.handlePromptResign()
+            }
+            self.activeToken = center.addObserver(
+                forName: UIApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.handlePromptReactivate()
+            }
             lock.unlock()
 
-            let queue = DispatchQueue(label: "ai.nuxie.nux.local-network-permission")
-            browser.stateUpdateHandler = { [weak self] state in
-                switch state {
-                case .ready:
-                    self?.finish(with: .granted)
-                case .waiting(let error):
-                    if case .dns(let dnsErr) = error, dnsErr == kDNSServiceErr_PolicyDenied {
-                        self?.finish(with: .denied)
+            startProbe(allowReprobeOnPolicyDenied: true)
+        }
+    }
+
+    private func handlePromptResign() {
+        lock.lock()
+        promptInFlight = true
+        lock.unlock()
+    }
+
+    private func handlePromptReactivate() {
+        lock.lock()
+        guard !finished, promptInFlight else {
+            lock.unlock()
+            return
+        }
+        promptInFlight = false
+        let shouldReprobe = deferredPolicyDenied
+        deferredPolicyDenied = false
+        lock.unlock()
+
+        if shouldReprobe {
+            // Per Apple TN3179, an initial policyDenied while the system alert is up
+            // can precede the user tapping Allow; re-probe once after reactivation.
+            startProbe(allowReprobeOnPolicyDenied: false)
+        }
+    }
+
+    private func startProbe(allowReprobeOnPolicyDenied: Bool) {
+        lock.lock()
+        guard !finished else {
+            lock.unlock()
+            return
+        }
+        let previousBrowser = browser
+        let parameters = NWParameters()
+        parameters.includePeerToPeer = true
+        let nextBrowser = NWBrowser(for: .bonjour(type: bonjourType, domain: nil), using: parameters)
+        self.browser = nextBrowser
+        lock.unlock()
+
+        previousBrowser?.stateUpdateHandler = nil
+        previousBrowser?.cancel()
+
+        let queue = DispatchQueue(label: "ai.nuxie.nux.local-network-permission")
+        nextBrowser.stateUpdateHandler = { [weak self] state in
+            guard let self else { return }
+            switch state {
+            case .ready:
+                self.finish(with: .granted)
+            case .waiting(let error), .failed(let error):
+                if case .dns(let dnsErr) = error, dnsErr == kDNSServiceErr_PolicyDenied {
+                    self.lock.lock()
+                    let waitForReactivate = allowReprobeOnPolicyDenied && self.promptInFlight
+                    if waitForReactivate {
+                        self.deferredPolicyDenied = true
                     }
-                case .failed(let error):
-                    if case .dns(let dnsErr) = error, dnsErr == kDNSServiceErr_PolicyDenied {
-                        self?.finish(with: .denied)
-                    } else {
-                        self?.finish(with: .unknown)
+                    self.lock.unlock()
+                    if !waitForReactivate {
+                        self.finish(with: .denied)
                     }
-                case .cancelled:
-                    self?.finish(with: .unknown)
-                default:
-                    break
+                } else if case .failed = state {
+                    self.finish(with: .unknown)
                 }
+            case .cancelled:
+                break
+            default:
+                break
             }
-            browser.start(queue: queue)
-            queue.asyncAfter(deadline: .now() + 2.0) { [weak self] in
-                self?.finish(with: .granted)
+        }
+        nextBrowser.start(queue: queue)
+        queue.asyncAfter(deadline: .now() + 3.0) { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let stillPrompting = self.promptInFlight
+            self.lock.unlock()
+            // Never report `.granted` on an inconclusive timeout.
+            if !stillPrompting {
+                self.finish(with: .unknown)
             }
         }
     }
@@ -651,12 +827,20 @@ private final class LocalNetworkPermissionRequester: @unchecked Sendable {
         finished = true
         let activeBrowser = browser
         browser = nil
+        let resign = resignToken
+        resignToken = nil
+        let active = activeToken
+        activeToken = nil
         let cont = continuation
         continuation = nil
         lock.unlock()
 
+        let center = NotificationCenter.default
+        if let resign { center.removeObserver(resign) }
+        if let active { center.removeObserver(active) }
         activeBrowser?.stateUpdateHandler = nil
         activeBrowser?.cancel()
+        Self.recordObservedStatus(status)
         cont?.resume(returning: status)
     }
 }

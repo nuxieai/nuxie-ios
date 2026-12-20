@@ -78,6 +78,20 @@ public final class NuxViewController: UIViewController {
         self.appliedResources = [:]
         self.pendingResources = configuration.resources
         super.init(nibName: nil, bundle: nil)
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        if let defaultStore = configuration.store as? NuxStoreKitAdapter,
+           !defaultStore.hasCustomWindowSceneProvider {
+            let boundStore = NuxStoreKitAdapter { [weak self] in
+                self?.viewIfLoaded?.window?.windowScene
+            }
+            self.router.update(
+                sendHandlers: configuration.sendHandlers,
+                sourceHandlers: configuration.sourceHandlers,
+                app: configuration.app,
+                store: boundStore
+            )
+        }
+        #endif
     }
 
     public init(loadedBundle: NuxLoadedBundle, configuration: NuxConfiguration = NuxConfiguration()) {
@@ -94,6 +108,20 @@ public final class NuxViewController: UIViewController {
         self.appliedResources = [:]
         self.pendingResources = configuration.resources
         super.init(nibName: nil, bundle: nil)
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        if let defaultStore = configuration.store as? NuxStoreKitAdapter,
+           !defaultStore.hasCustomWindowSceneProvider {
+            let boundStore = NuxStoreKitAdapter { [weak self] in
+                self?.viewIfLoaded?.window?.windowScene
+            }
+            self.router.update(
+                sendHandlers: configuration.sendHandlers,
+                sourceHandlers: configuration.sourceHandlers,
+                app: configuration.app,
+                store: boundStore
+            )
+        }
+        #endif
     }
 
     @available(*, unavailable)
@@ -158,7 +186,16 @@ public final class NuxViewController: UIViewController {
         app: (any NuxAppAdapter)?,
         store: (any NuxStoreDelegate)?
     ) {
-        router.update(sendHandlers: sendHandlers, sourceHandlers: sourceHandlers, app: app, store: store)
+        var resolvedStore = store
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        if let defaultStore = store as? NuxStoreKitAdapter,
+           !defaultStore.hasCustomWindowSceneProvider {
+            resolvedStore = NuxStoreKitAdapter { [weak self] in
+                self?.viewIfLoaded?.window?.windowScene
+            }
+        }
+        #endif
+        router.update(sendHandlers: sendHandlers, sourceHandlers: sourceHandlers, app: app, store: resolvedStore)
     }
 
     /// Updates the color scheme policy on the active surface (retained even if called
@@ -377,7 +414,10 @@ public final class NuxViewController: UIViewController {
             { @Sendable bytes in checkpointWriter.write(bytes) }
         }
         router.setPermissionIncludesCanPrompt(
-            NuxBundleManifest.planIncludesPermissionCanPrompt(planBytes: loadedBundle.planBytes)
+            NuxBundleManifest.planIncludesPermissionCanPrompt(
+                planBytes: loadedBundle.planBytes,
+                manifest: loadedBundle.manifest
+            )
         )
         let callHandler = router.makeMachineCallHandler(allowsHostExterns: loadedBundle.allowsHostExterns)
         let byteSource = loadedBundle.makeMachineByteSource()
@@ -849,7 +889,10 @@ public enum NuxPresenter {
                 { @Sendable bytes in checkpointWriter.write(bytes) }
             }
             router.setPermissionIncludesCanPrompt(
-            NuxBundleManifest.planIncludesPermissionCanPrompt(planBytes: loadedBundle.planBytes)
+            NuxBundleManifest.planIncludesPermissionCanPrompt(
+                planBytes: loadedBundle.planBytes,
+                manifest: loadedBundle.manifest
+            )
         )
         let callHandler = router.makeMachineCallHandler(allowsHostExterns: loadedBundle.allowsHostExterns)
             let byteSource = loadedBundle.makeMachineByteSource()

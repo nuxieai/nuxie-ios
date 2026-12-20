@@ -245,10 +245,6 @@ public protocol NuxAppAdapter: Sendable {
 
 public extension NuxAppAdapter {
     func openAppSettings(section: NuxAppSettingsSection?) async -> Bool { false }
-    func notificationStatus() async -> NuxPermissionStatus { .unknown }
-    func requestNotificationPermission(provisional: Bool) async -> NuxPermissionStatus { .unknown }
-    func trackingStatus() async -> NuxPermissionStatus { .unknown }
-    func requestTrackingPermission() async -> NuxPermissionStatus { .unknown }
     func cameraStatus() async -> NuxPermissionStatus { .unknown }
     func requestCameraPermission() async -> NuxPermissionStatus { .unknown }
     func microphoneStatus() async -> NuxPermissionStatus { .unknown }
@@ -300,6 +296,7 @@ public struct NuxDefaultAppAdapter: NuxAppAdapter, Sendable {
     private let trackingStatusOverride: (@Sendable () async -> NuxPermissionStatus)?
     private let requestTrackingPermissionOverride: (@Sendable () async -> NuxPermissionStatus)?
     private let permissionsProvider: (any NuxPermissionsProvider)?
+    private let infoPlistLookup: @Sendable (String) -> Any?
 
     public init(
         openLink: (@Sendable (URL) async -> Bool)? = nil,
@@ -310,6 +307,28 @@ public struct NuxDefaultAppAdapter: NuxAppAdapter, Sendable {
         requestTrackingPermission: (@Sendable () async -> NuxPermissionStatus)? = nil,
         permissions: (any NuxPermissionsProvider)? = nil
     ) {
+        self.init(
+            openLink: openLink,
+            openAppSettings: openAppSettings,
+            notificationStatus: notificationStatus,
+            requestNotificationPermission: requestNotificationPermission,
+            trackingStatus: trackingStatus,
+            requestTrackingPermission: requestTrackingPermission,
+            permissions: permissions,
+            infoPlistLookup: { Bundle.main.object(forInfoDictionaryKey: $0) }
+        )
+    }
+
+    package init(
+        openLink: (@Sendable (URL) async -> Bool)? = nil,
+        openAppSettings: (@Sendable (NuxAppSettingsSection?) async -> Bool)? = nil,
+        notificationStatus: (@Sendable () async -> NuxPermissionStatus)? = nil,
+        requestNotificationPermission: (@Sendable (Bool) async -> NuxPermissionStatus)? = nil,
+        trackingStatus: (@Sendable () async -> NuxPermissionStatus)? = nil,
+        requestTrackingPermission: (@Sendable () async -> NuxPermissionStatus)? = nil,
+        permissions: (any NuxPermissionsProvider)? = nil,
+        infoPlistLookup: @escaping @Sendable (String) -> Any?
+    ) {
         self.openLinkOverride = openLink
         self.openAppSettingsOverride = openAppSettings
         self.notificationStatusOverride = notificationStatus
@@ -317,6 +336,7 @@ public struct NuxDefaultAppAdapter: NuxAppAdapter, Sendable {
         self.trackingStatusOverride = trackingStatus
         self.requestTrackingPermissionOverride = requestTrackingPermission
         self.permissionsProvider = permissions
+        self.infoPlistLookup = infoPlistLookup
     }
 
     /// Validates a link URL string for `nux/app`'s `open_link(url:)` extern.
@@ -425,6 +445,9 @@ public struct NuxDefaultAppAdapter: NuxAppAdapter, Sendable {
             return await trackingStatusOverride()
         }
         #if os(iOS) && !targetEnvironment(macCatalyst) && canImport(AppTrackingTransparency)
+        guard hasInfoPlistString("NSUserTrackingUsageDescription") else {
+            return .unknown
+        }
         return Self.mapTrackingStatus(ATTrackingManager.trackingAuthorizationStatus)
         #else
         return .unknown
@@ -437,8 +460,8 @@ public struct NuxDefaultAppAdapter: NuxAppAdapter, Sendable {
         }
         #if os(iOS) && !targetEnvironment(macCatalyst) && canImport(AppTrackingTransparency)
         // Guard against TCC abort when the host app does not declare NSUserTrackingUsageDescription.
-        guard Bundle.main.object(forInfoDictionaryKey: "NSUserTrackingUsageDescription") != nil else {
-            return Self.mapTrackingStatus(ATTrackingManager.trackingAuthorizationStatus)
+        guard hasInfoPlistString("NSUserTrackingUsageDescription") else {
+            return .unknown
         }
         let status = await ATTrackingManager.requestTrackingAuthorization()
         return Self.mapTrackingStatus(status)
@@ -582,6 +605,13 @@ public struct NuxDefaultAppAdapter: NuxAppAdapter, Sendable {
     }
 
     #if os(iOS) && !targetEnvironment(macCatalyst)
+    private func hasInfoPlistString(_ key: String) -> Bool {
+        guard let value = infoPlistLookup(key) as? String else {
+            return false
+        }
+        return !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     @MainActor
     private static func openURLOnMainActor(_ url: URL) async -> Bool {
         await UIApplication.shared.open(url)
@@ -589,18 +619,24 @@ public struct NuxDefaultAppAdapter: NuxAppAdapter, Sendable {
 
     @MainActor
     private static func openSettingsAndAwaitReturn(_ url: URL) async -> Bool {
+        let activeScene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first(where: { $0.activationState == .foregroundActive && $0.windows.contains(where: \.isKeyWindow) })
+            ?? UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .first(where: { $0.activationState == .foregroundActive })
+
         let observerBox = SettingsReturnObserver()
-        let waitTask = Task<Void, Never> { @MainActor in
-            await observerBox.waitUntilReactivated()
-        }
+        // Arm lifecycle observers synchronously BEFORE opening Settings so a fast
+        // scene deactivation is never missed.
+        observerBox.arm(scene: activeScene)
         let opened = await UIApplication.shared.open(url)
         guard opened else {
             observerBox.cancel()
-            waitTask.cancel()
             return false
         }
         await withTaskCancellationHandler {
-            await waitTask.value
+            await observerBox.waitUntilReactivated()
         } onCancel: {
             Task { @MainActor in
                 observerBox.cancel()
@@ -631,9 +667,40 @@ public struct NuxDefaultAppAdapter: NuxAppAdapter, Sendable {
 private final class SettingsReturnObserver {
     private var resignToken: (any NSObjectProtocol)?
     private var activeToken: (any NSObjectProtocol)?
-    private var sawBackgroundOrResign = false
+    private var sawDeactivation = false
     private var continuation: CheckedContinuation<Void, Never>?
     private var finished = false
+
+    func arm(scene: UIWindowScene?) {
+        guard !finished, resignToken == nil, activeToken == nil else { return }
+        let center = NotificationCenter.default
+        let deactivateName: Notification.Name = scene != nil
+            ? UIScene.willDeactivateNotification
+            : UIApplication.willResignActiveNotification
+        let activateName: Notification.Name = scene != nil
+            ? UIScene.didActivateNotification
+            : UIApplication.didBecomeActiveNotification
+
+        resignToken = center.addObserver(
+            forName: deactivateName,
+            object: scene,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.sawDeactivation = true
+            }
+        }
+        activeToken = center.addObserver(
+            forName: activateName,
+            object: scene,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.sawDeactivation else { return }
+                self.complete()
+            }
+        }
+    }
 
     func waitUntilReactivated() async {
         guard !finished else { return }
@@ -643,26 +710,6 @@ private final class SettingsReturnObserver {
                 return
             }
             self.continuation = continuation
-            let center = NotificationCenter.default
-            resignToken = center.addObserver(
-                forName: UIApplication.willResignActiveNotification,
-                object: nil,
-                queue: .main
-            ) { [weak self] _ in
-                Task { @MainActor in
-                    self?.sawBackgroundOrResign = true
-                }
-            }
-            activeToken = center.addObserver(
-                forName: UIApplication.didBecomeActiveNotification,
-                object: nil,
-                queue: .main
-            ) { [weak self] _ in
-                Task { @MainActor in
-                    guard let self, self.sawBackgroundOrResign else { return }
-                    self.complete()
-                }
-            }
         }
     }
 

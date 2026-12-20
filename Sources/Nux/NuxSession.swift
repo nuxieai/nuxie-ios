@@ -93,7 +93,10 @@ public final class NuxSession {
             sourceHandlers: configuration.sourceHandlers,
             app: configuration.app,
             store: configuration.store,
-            permissionIncludesCanPrompt: NuxBundleManifest.planIncludesPermissionCanPrompt(planBytes: bundle.planBytes)
+            permissionIncludesCanPrompt: NuxBundleManifest.planIncludesPermissionCanPrompt(
+                planBytes: bundle.planBytes,
+                manifest: bundle.manifest
+            )
         )
         #if os(iOS) && !targetEnvironment(macCatalyst) && NUX_MACHINE_ENABLED && canImport(NuxMachine) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
         do {
