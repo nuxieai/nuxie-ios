@@ -163,42 +163,59 @@ public final class NuxDefaultSystemAdapter: NuxSystemAdapter, @unchecked Sendabl
 
     public func share(text: String?, url: URL?, title: String?) async -> NuxShareResult {
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        var items: [Any] = []
-        if let text, !text.isEmpty { items.append(text) }
-        if let url { items.append(url) }
-        if items.isEmpty, let title, !title.isEmpty { items.append(title) }
-        guard !items.isEmpty else {
+        let hasPayload = (text?.isEmpty == false) || (url != nil) || (title?.isEmpty == false)
+        guard hasPayload else {
             return NuxShareResult(status: .unavailable, activity: nil)
         }
-        return await withCheckedContinuation { continuation in
-            Task { @MainActor in
-                guard let presenter = self.resolveTopPresenter() else {
-                    continuation.resume(returning: NuxShareResult(status: .unavailable, activity: nil))
-                    return
-                }
-                let activityVC = UIActivityViewController(activityItems: items, applicationActivities: nil)
-                if let popover = activityVC.popoverPresentationController {
-                    popover.sourceView = presenter.view
-                    popover.sourceRect = CGRect(
-                        x: presenter.view.bounds.midX,
-                        y: presenter.view.bounds.midY,
-                        width: 1,
-                        height: 1
+        let cancelBox = NuxPresentationCancelBox()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                Task { @MainActor [weak self] in
+                    guard let self, let presenter = self.resolveTopPresenter() else {
+                        continuation.resume(returning: NuxShareResult(status: .unavailable, activity: nil))
+                        return
+                    }
+                    var items: [Any] = []
+                    if let text, !text.isEmpty { items.append(text) }
+                    if let url { items.append(url) }
+                    if items.isEmpty, let title, !title.isEmpty { items.append(title) }
+                    let activityVC = UIActivityViewController(activityItems: items, applicationActivities: nil)
+                    if let popover = activityVC.popoverPresentationController {
+                        popover.sourceView = presenter.view
+                        popover.sourceRect = CGRect(
+                            x: presenter.view.bounds.midX,
+                            y: presenter.view.bounds.midY,
+                            width: 1,
+                            height: 1
+                        )
+                        popover.permittedArrowDirections = []
+                    }
+                    let coordinator = NuxShareCoordinator(
+                        controller: activityVC,
+                        continuation: continuation
                     )
-                    popover.permittedArrowDirections = []
-                }
-                var resumed = false
-                activityVC.completionWithItemsHandler = { activityType, completed, _, _ in
-                    guard !resumed else { return }
-                    resumed = true
-                    if completed {
-                        continuation.resume(returning: NuxShareResult(status: .shared, activity: activityType?.rawValue))
-                    } else {
-                        continuation.resume(returning: NuxShareResult(status: .canceled, activity: nil))
+                    activityVC.completionWithItemsHandler = { activityType, completed, _, _ in
+                        Task { @MainActor in
+                            if completed {
+                                coordinator.finish(NuxShareResult(status: .shared, activity: activityType?.rawValue))
+                            } else {
+                                coordinator.finish(NuxShareResult(status: .canceled, activity: nil))
+                            }
+                        }
+                    }
+                    if cancelBox.attach({ coordinator.cancel() }) {
+                        coordinator.cancel()
+                        return
+                    }
+                    presenter.present(activityVC, animated: true) {
+                        if activityVC.presentingViewController == nil {
+                            coordinator.finish(NuxShareResult(status: .unavailable, activity: nil))
+                        }
                     }
                 }
-                presenter.present(activityVC, animated: true)
             }
+        } onCancel: {
+            cancelBox.cancel()
         }
         #else
         return NuxShareResult(status: .unavailable, activity: nil)
@@ -207,28 +224,44 @@ public final class NuxDefaultSystemAdapter: NuxSystemAdapter, @unchecked Sendabl
 
     public func pickMedia(kind: NuxMediaPickKind, limit: Int) async -> NuxMediaPickResult {
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        return await withCheckedContinuation { continuation in
-            Task { @MainActor in
-                guard let presenter = self.resolveTopPresenter() else {
-                    continuation.resume(returning: NuxMediaPickResult(status: .unavailable, items: []))
-                    return
+        let cancelBox = NuxPresentationCancelBox()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                Task { @MainActor [weak self] in
+                    guard let self, let presenter = self.resolveTopPresenter() else {
+                        continuation.resume(returning: NuxMediaPickResult(status: .unavailable, items: []))
+                        return
+                    }
+                    var config = PHPickerConfiguration()
+                    config.selectionLimit = max(1, limit)
+                    switch kind {
+                    case .images:
+                        config.filter = .images
+                    case .videos:
+                        config.filter = .videos
+                    case .any:
+                        config.filter = nil
+                    }
+                    let picker = PHPickerViewController(configuration: config)
+                    let coordinator = NuxPhotoPickerCoordinator(
+                        picker: picker,
+                        continuation: continuation
+                    )
+                    picker.delegate = coordinator
+                    picker.presentationController?.delegate = coordinator
+                    if cancelBox.attach({ coordinator.cancel() }) {
+                        coordinator.cancel()
+                        return
+                    }
+                    presenter.present(picker, animated: true) {
+                        if picker.presentingViewController == nil {
+                            coordinator.finish(NuxMediaPickResult(status: .unavailable, items: []))
+                        }
+                    }
                 }
-                var config = PHPickerConfiguration()
-                config.selectionLimit = max(1, limit)
-                switch kind {
-                case .images:
-                    config.filter = .images
-                case .videos:
-                    config.filter = .videos
-                case .any:
-                    config.filter = nil
-                }
-                let picker = PHPickerViewController(configuration: config)
-                let coordinator = NuxPhotoPickerCoordinator(continuation: continuation)
-                picker.delegate = coordinator
-                picker.presentationController?.delegate = coordinator
-                presenter.present(picker, animated: true)
             }
+        } onCancel: {
+            cancelBox.cancel()
         }
         #else
         return NuxMediaPickResult(status: .unavailable, items: [])
@@ -237,18 +270,34 @@ public final class NuxDefaultSystemAdapter: NuxSystemAdapter, @unchecked Sendabl
 
     public func pickContact() async -> NuxContactPickResult {
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        return await withCheckedContinuation { continuation in
-            Task { @MainActor in
-                guard let presenter = self.resolveTopPresenter() else {
-                    continuation.resume(returning: NuxContactPickResult(status: .unavailable))
-                    return
+        let cancelBox = NuxPresentationCancelBox()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                Task { @MainActor [weak self] in
+                    guard let self, let presenter = self.resolveTopPresenter() else {
+                        continuation.resume(returning: NuxContactPickResult(status: .unavailable))
+                        return
+                    }
+                    let picker = CNContactPickerViewController()
+                    let coordinator = NuxContactPickerCoordinator(
+                        picker: picker,
+                        continuation: continuation
+                    )
+                    picker.delegate = coordinator
+                    picker.presentationController?.delegate = coordinator
+                    if cancelBox.attach({ coordinator.cancel() }) {
+                        coordinator.cancel()
+                        return
+                    }
+                    presenter.present(picker, animated: true) {
+                        if picker.presentingViewController == nil {
+                            coordinator.finish(NuxContactPickResult(status: .unavailable))
+                        }
+                    }
                 }
-                let picker = CNContactPickerViewController()
-                let coordinator = NuxContactPickerCoordinator(continuation: continuation)
-                picker.delegate = coordinator
-                picker.presentationController?.delegate = coordinator
-                presenter.present(picker, animated: true)
             }
+        } onCancel: {
+            cancelBox.cancel()
         }
         #else
         return NuxContactPickResult(status: .unavailable)
@@ -257,20 +306,37 @@ public final class NuxDefaultSystemAdapter: NuxSystemAdapter, @unchecked Sendabl
 
     #if os(iOS) && !targetEnvironment(macCatalyst)
     @MainActor
-    private func resolveTopPresenter() -> UIViewController? {
-        let root: UIViewController?
-        if let scene = windowSceneProvider?() {
-            root = (scene.windows.first(where: \.isKeyWindow) ?? scene.windows.first)?.rootViewController
-        } else {
-            root = UIApplication.shared.connectedScenes
-                .compactMap { $0 as? UIWindowScene }
-                .compactMap { $0.windows.first(where: \.isKeyWindow) ?? $0.windows.first }
-                .first?
-                .rootViewController
+    private func resolveWindowScene() -> UIWindowScene? {
+        if let windowSceneProvider {
+            guard let provided = windowSceneProvider(),
+                  provided.activationState == .foregroundActive else {
+                return nil
+            }
+            return provided
         }
-        var current = root
-        while let next = current?.presentedViewController {
+        let foregroundScenes = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .filter { $0.activationState == .foregroundActive }
+        if let keyScene = foregroundScenes.first(where: { $0.windows.contains(where: \.isKeyWindow) }) {
+            return keyScene
+        }
+        return foregroundScenes.first
+    }
+
+    @MainActor
+    private func resolveTopPresenter() -> UIViewController? {
+        guard let scene = resolveWindowScene(),
+              let window = scene.windows.first(where: \.isKeyWindow) ?? scene.windows.first,
+              var current = window.rootViewController else {
+            return nil
+        }
+        while let next = current.presentedViewController, !next.isBeingDismissed {
             current = next
+        }
+        guard current.view.window != nil,
+              !current.isBeingDismissed,
+              current.presentedViewController == nil else {
+            return nil
         }
         return current
     }
@@ -278,15 +344,88 @@ public final class NuxDefaultSystemAdapter: NuxSystemAdapter, @unchecked Sendabl
 }
 
 #if os(iOS) && !targetEnvironment(macCatalyst)
+private final class NuxPresentationCancelBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    private var onCancelAction: (@MainActor @Sendable () -> Void)?
+
+    func attach(_ action: @escaping @MainActor @Sendable () -> Void) -> Bool {
+        lock.lock()
+        let alreadyCancelled = cancelled
+        if !alreadyCancelled {
+            onCancelAction = action
+        }
+        lock.unlock()
+        return alreadyCancelled
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let action = onCancelAction
+        onCancelAction = nil
+        lock.unlock()
+        if let action {
+            Task { @MainActor in
+                action()
+            }
+        }
+    }
+}
+
+@MainActor
+private final class NuxShareCoordinator {
+    private weak var controller: UIViewController?
+    private var continuation: CheckedContinuation<NuxShareResult, Never>?
+    private var selfRetain: NuxShareCoordinator?
+
+    init(
+        controller: UIViewController,
+        continuation: CheckedContinuation<NuxShareResult, Never>
+    ) {
+        self.controller = controller
+        self.continuation = continuation
+        self.selfRetain = self
+    }
+
+    func cancel() {
+        if let vc = controller, vc.presentingViewController != nil {
+            vc.dismiss(animated: false)
+        }
+        finish(NuxShareResult(status: .canceled, activity: nil))
+    }
+
+    func finish(_ result: NuxShareResult) {
+        guard let continuation else { return }
+        self.continuation = nil
+        self.controller = nil
+        self.selfRetain = nil
+        continuation.resume(returning: result)
+    }
+}
+
 @MainActor
 private final class NuxPhotoPickerCoordinator: NSObject, PHPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
+    private weak var picker: PHPickerViewController?
     private var continuation: CheckedContinuation<NuxMediaPickResult, Never>?
     private var selfRetain: NuxPhotoPickerCoordinator?
+    private var isLoadingResults = false
 
-    init(continuation: CheckedContinuation<NuxMediaPickResult, Never>) {
+    init(
+        picker: PHPickerViewController,
+        continuation: CheckedContinuation<NuxMediaPickResult, Never>
+    ) {
+        self.picker = picker
         self.continuation = continuation
         super.init()
         self.selfRetain = self
+    }
+
+    func cancel() {
+        if let picker, picker.presentingViewController != nil {
+            picker.dismiss(animated: false)
+        }
+        finish(NuxMediaPickResult(status: .canceled, items: []))
     }
 
     func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
@@ -295,46 +434,48 @@ private final class NuxPhotoPickerCoordinator: NSObject, PHPickerViewControllerD
             finish(NuxMediaPickResult(status: .canceled, items: []))
             return
         }
+        isLoadingResults = true
         let providers = results.map(\.itemProvider)
-        Task {
+        Task { @MainActor in
             var items: [NuxPickedMediaItem] = []
             for provider in providers {
-                if let item = await Self.loadPickedItem(from: provider) {
+                if let item = await Self.loadPickedItemOnMainActor(from: provider) {
                     items.append(item)
                 }
             }
-            await MainActor.run {
-                if items.isEmpty {
-                    self.finish(NuxMediaPickResult(status: .canceled, items: []))
-                } else {
-                    self.finish(NuxMediaPickResult(status: .selected, items: items))
-                }
+            if items.isEmpty {
+                self.finish(NuxMediaPickResult(status: .unavailable, items: []))
+            } else {
+                self.finish(NuxMediaPickResult(status: .selected, items: items))
             }
         }
     }
 
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-        finish(NuxMediaPickResult(status: .canceled, items: []))
+        if !isLoadingResults {
+            finish(NuxMediaPickResult(status: .canceled, items: []))
+        }
     }
 
-    private func finish(_ result: NuxMediaPickResult) {
+    func finish(_ result: NuxMediaPickResult) {
         guard let continuation else { return }
         self.continuation = nil
+        self.picker = nil
         self.selfRetain = nil
         continuation.resume(returning: result)
     }
 
-    private nonisolated static func loadPickedItem(from provider: NSItemProvider) async -> NuxPickedMediaItem? {
+    private static func loadPickedItemOnMainActor(from provider: NSItemProvider) async -> NuxPickedMediaItem? {
         if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
-            return await loadFileItem(provider: provider, typeIdentifier: UTType.movie.identifier, kind: .video)
+            return await loadFileItemOnMainActor(provider: provider, typeIdentifier: UTType.movie.identifier, kind: .video)
         }
         if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-            return await loadFileItem(provider: provider, typeIdentifier: UTType.image.identifier, kind: .image)
+            return await loadFileItemOnMainActor(provider: provider, typeIdentifier: UTType.image.identifier, kind: .image)
         }
         return nil
     }
 
-    private nonisolated static func loadFileItem(
+    private static func loadFileItemOnMainActor(
         provider: NSItemProvider,
         typeIdentifier: String,
         kind: NuxPickedMediaKind
@@ -372,13 +513,25 @@ private final class NuxPhotoPickerCoordinator: NSObject, PHPickerViewControllerD
 
 @MainActor
 private final class NuxContactPickerCoordinator: NSObject, CNContactPickerDelegate, UIAdaptivePresentationControllerDelegate {
+    private weak var picker: CNContactPickerViewController?
     private var continuation: CheckedContinuation<NuxContactPickResult, Never>?
     private var selfRetain: NuxContactPickerCoordinator?
 
-    init(continuation: CheckedContinuation<NuxContactPickResult, Never>) {
+    init(
+        picker: CNContactPickerViewController,
+        continuation: CheckedContinuation<NuxContactPickResult, Never>
+    ) {
+        self.picker = picker
         self.continuation = continuation
         super.init()
         self.selfRetain = self
+    }
+
+    func cancel() {
+        if let picker, picker.presentingViewController != nil {
+            picker.dismiss(animated: false)
+        }
+        finish(NuxContactPickResult(status: .canceled))
     }
 
     nonisolated func contactPicker(_ picker: CNContactPickerViewController, didSelect contact: CNContact) {
@@ -407,9 +560,10 @@ private final class NuxContactPickerCoordinator: NSObject, CNContactPickerDelega
         finish(NuxContactPickResult(status: .canceled))
     }
 
-    private func finish(_ result: NuxContactPickResult) {
+    func finish(_ result: NuxContactPickResult) {
         guard let continuation else { return }
         self.continuation = nil
+        self.picker = nil
         self.selfRetain = nil
         continuation.resume(returning: result)
     }

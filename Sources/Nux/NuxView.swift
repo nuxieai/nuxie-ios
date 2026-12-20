@@ -75,6 +75,9 @@ public struct NuxView: View {
         loader: NuxLoader = NuxLoader(),
         store: (any NuxStoreDelegate)? = NuxStoreKitAdapter(),
         app: (any NuxAppAdapter)? = NuxDefaultAppAdapter(),
+        health: (any NuxHealthAdapter)? = NuxUnavailableHealthAdapter(),
+        auth: (any NuxAuthAdapter)? = NuxDefaultAuthAdapter(),
+        system: (any NuxSystemAdapter)? = NuxDefaultSystemAdapter(),
         hapticsEnabled: Bool = true,
         hapticAdapter: (any NuxHapticAdapter)? = nil
     ) {
@@ -89,6 +92,9 @@ public struct NuxView: View {
             loader: loader,
             app: app,
             store: store,
+            health: health,
+            auth: auth,
+            system: system,
             hapticsEnabled: hapticsEnabled,
             hapticAdapter: hapticAdapter
         )
@@ -104,6 +110,9 @@ public struct NuxView: View {
         persistenceURL: URL? = nil,
         store: (any NuxStoreDelegate)? = NuxStoreKitAdapter(),
         app: (any NuxAppAdapter)? = NuxDefaultAppAdapter(),
+        health: (any NuxHealthAdapter)? = NuxUnavailableHealthAdapter(),
+        auth: (any NuxAuthAdapter)? = NuxDefaultAuthAdapter(),
+        system: (any NuxSystemAdapter)? = NuxDefaultSystemAdapter(),
         hapticsEnabled: Bool = true,
         hapticAdapter: (any NuxHapticAdapter)? = nil
     ) {
@@ -117,6 +126,9 @@ public struct NuxView: View {
             persistenceURL: persistenceURL,
             app: app,
             store: store,
+            health: health,
+            auth: auth,
+            system: system,
             hapticsEnabled: hapticsEnabled,
             hapticAdapter: hapticAdapter
         )

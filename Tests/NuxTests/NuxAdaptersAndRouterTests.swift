@@ -697,13 +697,25 @@ final class NuxAdaptersAndRouterTests: XCTestCase {
         XCTAssertEqual(avail, .unavailable)
 
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        // Every canonical NuxHealthDataType (all 30) maps to at least one HealthKit sample type.
+        // Every canonical NuxHealthDataType (all 30) maps to at least one readable HealthKit type;
+        // `.exerciseTime` is read-only in HealthKit and must NOT be passed to `toShare`.
         XCTAssertEqual(NuxHealthDataType.allCases.count, 30)
         for dataType in NuxHealthDataType.allCases {
             XCTAssertFalse(
-                NuxHealthKitAdapter.shareSampleTypes(for: dataType).isEmpty,
-                "Missing HealthKit mapping for \(dataType.rawValue)"
+                NuxHealthKitAdapter.readObjectTypes(for: dataType).isEmpty,
+                "Missing HealthKit read mapping for \(dataType.rawValue)"
             )
+            if dataType == .exerciseTime {
+                XCTAssertTrue(
+                    NuxHealthKitAdapter.shareSampleTypes(for: dataType).isEmpty,
+                    ".exerciseTime must be excluded from HealthKit write/share requests"
+                )
+            } else {
+                XCTAssertFalse(
+                    NuxHealthKitAdapter.shareSampleTypes(for: dataType).isEmpty,
+                    "Missing HealthKit write mapping for \(dataType.rawValue)"
+                )
+            }
         }
         #endif
 
@@ -711,6 +723,51 @@ final class NuxAdaptersAndRouterTests: XCTestCase {
         let screenTimeWrapper = NuxScreenTimePermissionsProvider(wrapping: MockPermissionsProvider())
         let photos = await screenTimeWrapper.requestPhotosPermission()
         XCTAssertEqual(photos, .limited)
+
+        // Base64URL WebAuthn challenge decoding accepts unpadded Base64URL and rejects garbage.
+        XCTAssertEqual(
+            NuxDefaultAuthAdapter.decodeWebAuthnChallenge("AQID_-8"),
+            Data([0x01, 0x02, 0x03, 0xFF, 0xEF])
+        )
+        XCTAssertNil(NuxDefaultAuthAdapter.decodeWebAuthnChallenge("not!valid*base64"))
+        XCTAssertNil(NuxDefaultAuthAdapter.decodeWebAuthnChallenge(""))
+        XCTAssertNil(NuxDefaultAuthAdapter.decodeWebAuthnChallenge(nil))
+
+        // Face ID usage description lookup helper rejects missing/blank values.
+        let noFaceIDKey = NuxDefaultAuthAdapter(infoPlistLookup: { _ in nil })
+        XCTAssertFalse(noFaceIDKey.hasFaceIDUsageDescription())
+        let withFaceIDKey = NuxDefaultAuthAdapter(infoPlistLookup: { $0 == "NSFaceIDUsageDescription" ? "Unlock" : nil })
+        XCTAssertTrue(withFaceIDKey.hasFaceIDUsageDescription())
+
+        // Huge finite media selection limit must clamp cleanly without trapping.
+        let limitRouter = NuxExternRouter(system: MockSystemAdapter())
+        let clampedMedia = await limitRouter.route(
+            NuxExternCall(
+                library: "nux/system",
+                name: "pickMedia",
+                awaited: false,
+                arguments: ["kind": .string("images"), "limit": .number(1e20)]
+            ),
+            allowsHostExterns: true
+        )
+        if case .fields(let fields) = clampedMedia {
+            XCTAssertEqual(fields.first, .string("selected"))
+        } else {
+            XCTFail("Expected clamped pickMedia result, got \(clampedMedia)")
+        }
+
+        // Four-arg router update must preserve existing health/auth/system adapters.
+        let preservedRouter = NuxExternRouter(
+            health: MockHealthAdapter(),
+            auth: MockAuthAdapter(),
+            system: MockSystemAdapter()
+        )
+        preservedRouter.update(sendHandlers: [:], sourceHandlers: [:], app: nil, store: nil)
+        let preservedHealth = await preservedRouter.route(
+            NuxExternCall(library: "nux/health", name: "healthAvailability", awaited: true),
+            allowsHostExterns: true
+        )
+        XCTAssertEqual(preservedHealth, .fields([.string("available"), .string("healthkit")]))
     }
 }
 

@@ -52,6 +52,8 @@ public struct NuxScreenTimePermissionsProvider: NuxPermissionsProvider, Sendable
         switch status {
         case .approved:
             return NuxPermissionStatus(state: .granted, canPrompt: false)
+        case .approvedWithDataAccess:
+            return NuxPermissionStatus(state: .granted, canPrompt: false)
         case .denied:
             return NuxPermissionStatus(state: .denied, canPrompt: false)
         case .notDetermined:

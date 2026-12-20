@@ -49,10 +49,24 @@ package final class NuxExternRouter: @unchecked Sendable {
         sendHandlers: [NuxExternKey: NuxExternHandler],
         sourceHandlers: [NuxExternKey: NuxExternHandler],
         app: (any NuxAppAdapter)?,
+        store: (any NuxStoreDelegate)?
+    ) {
+        lock.lock()
+        self.sendHandlers = sendHandlers
+        self.sourceHandlers = sourceHandlers
+        self.appAdapter = app
+        self.storeDelegate = store
+        lock.unlock()
+    }
+
+    package func update(
+        sendHandlers: [NuxExternKey: NuxExternHandler],
+        sourceHandlers: [NuxExternKey: NuxExternHandler],
+        app: (any NuxAppAdapter)?,
         store: (any NuxStoreDelegate)?,
-        health: (any NuxHealthAdapter)? = nil,
-        auth: (any NuxAuthAdapter)? = nil,
-        system: (any NuxSystemAdapter)? = nil
+        health: (any NuxHealthAdapter)?,
+        auth: (any NuxAuthAdapter)?,
+        system: (any NuxSystemAdapter)?
     ) {
         lock.lock()
         self.sendHandlers = sendHandlers
@@ -515,7 +529,8 @@ package final class NuxExternRouter: @unchecked Sendable {
             }
             let limit: Int
             if case .number(let n)? = call.arguments["limit"], n.isFinite {
-                limit = max(1, Int(n.rounded()))
+                let clamped = min(max(n.rounded(), 1.0), 100.0)
+                limit = Int(clamped)
             } else {
                 limit = 1
             }

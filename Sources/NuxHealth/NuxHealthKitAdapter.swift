@@ -46,14 +46,14 @@ public struct NuxHealthKitAdapter: NuxHealthAdapter, Sendable {
         guard HKHealthStore.isHealthDataAvailable() else {
             return .unavailable
         }
-        if !read.isEmpty && !hasUsageDescription("NSHealthShareUsageDescription") {
-            return .unavailable
-        }
-        if !write.isEmpty && !hasUsageDescription("NSHealthUpdateUsageDescription") {
-            return .unavailable
-        }
         let readTypes = Set(read.flatMap(Self.readObjectTypes(for:)))
         let writeTypes = Set(write.flatMap(Self.shareSampleTypes(for:)))
+        if !readTypes.isEmpty && !hasUsageDescription("NSHealthShareUsageDescription") {
+            return .unavailable
+        }
+        if !writeTypes.isEmpty && !hasUsageDescription("NSHealthUpdateUsageDescription") {
+            return .unavailable
+        }
         guard !readTypes.isEmpty || !writeTypes.isEmpty else {
             return NuxHealthAccessResult(status: .completed, readGranted: nil, writeGranted: [])
         }
@@ -72,8 +72,15 @@ public struct NuxHealthKitAdapter: NuxHealthAdapter, Sendable {
                 readGranted: nil,
                 writeGranted: grantedWrites
             )
+        } catch let hkError as HKError {
+            switch hkError.code {
+            case .errorAuthorizationDenied, .errorAuthorizationNotDetermined:
+                return NuxHealthAccessResult(status: .canceled, readGranted: nil, writeGranted: [])
+            default:
+                return .unavailable
+            }
         } catch {
-            return NuxHealthAccessResult(status: .canceled, readGranted: nil, writeGranted: [])
+            return .unavailable
         }
         #else
         return .unavailable
@@ -96,7 +103,9 @@ public struct NuxHealthKitAdapter: NuxHealthAdapter, Sendable {
         case .workouts:
             return [HKObjectType.workoutType()]
         case .exerciseTime:
-            return quantity(.appleExerciseTime)
+            // `.appleExerciseTime` is read-only in HealthKit; requesting share/write
+            // authorization raises an uncatchable NSInvalidArgumentException.
+            return []
         case .vo2Max:
             return quantity(.vo2Max)
         case .heartRate:
@@ -147,7 +156,12 @@ public struct NuxHealthKitAdapter: NuxHealthAdapter, Sendable {
     }
 
     package static func readObjectTypes(for dataType: NuxHealthDataType) -> [HKObjectType] {
-        shareSampleTypes(for: dataType)
+        switch dataType {
+        case .exerciseTime:
+            return quantity(.appleExerciseTime)
+        default:
+            return shareSampleTypes(for: dataType)
+        }
     }
 
     private static func quantity(_ id: HKQuantityTypeIdentifier) -> [HKSampleType] {
