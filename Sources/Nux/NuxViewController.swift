@@ -238,16 +238,48 @@ public final class NuxViewController: UIViewController {
         router.updateHandlers(sendHandlers: sendHandlers, sourceHandlers: sourceHandlers)
     }
 
-    /// Replaces custom extern handlers and optional standalone adapters in-place
+    /// Replaces custom extern handlers and `nux/app` / `nux/store` adapters in-place
+    /// without restarting the live surface, preserving existing `health`, `auth`, and
+    /// `system` adapters.
+    public func updateAdapters(
+        sendHandlers: [NuxExternKey: NuxExternHandler],
+        sourceHandlers: [NuxExternKey: NuxExternHandler],
+        app: (any NuxAppAdapter)?,
+        store: (any NuxStoreDelegate)?
+    ) {
+        var resolvedApp = app
+        var resolvedStore = store
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        let sceneProvider: @MainActor @Sendable () -> UIWindowScene? = { [weak self] in
+            self?.viewIfLoaded?.window?.windowScene
+        }
+        if let defaultApp = app as? NuxDefaultAppAdapter,
+           !defaultApp.hasCustomWindowSceneProvider {
+            resolvedApp = defaultApp.binding(windowSceneProvider: sceneProvider)
+        }
+        if let defaultStore = store as? NuxStoreKitAdapter,
+           !defaultStore.hasCustomWindowSceneProvider {
+            resolvedStore = NuxStoreKitAdapter(windowSceneProvider: sceneProvider)
+        }
+        #endif
+        router.update(
+            sendHandlers: sendHandlers,
+            sourceHandlers: sourceHandlers,
+            app: resolvedApp,
+            store: resolvedStore
+        )
+    }
+
+    /// Replaces custom extern handlers and all standalone adapters in-place
     /// without restarting the live surface.
     public func updateAdapters(
         sendHandlers: [NuxExternKey: NuxExternHandler],
         sourceHandlers: [NuxExternKey: NuxExternHandler],
         app: (any NuxAppAdapter)?,
         store: (any NuxStoreDelegate)?,
-        health: (any NuxHealthAdapter)? = nil,
-        auth: (any NuxAuthAdapter)? = nil,
-        system: (any NuxSystemAdapter)? = nil
+        health: (any NuxHealthAdapter)?,
+        auth: (any NuxAuthAdapter)?,
+        system: (any NuxSystemAdapter)?
     ) {
         var resolvedApp = app
         var resolvedStore = store

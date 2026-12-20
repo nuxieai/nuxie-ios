@@ -149,6 +149,7 @@ public final class NuxDefaultAuthAdapter: NuxAuthAdapter, @unchecked Sendable {
     package let hasCustomWindowSceneProvider: Bool
     #endif
     private let passkeyRelyingPartyIdentifier: String?
+    private let infoPlistLookup: @Sendable (String) -> String?
 
     #if os(iOS) && !targetEnvironment(macCatalyst)
     public init(
@@ -158,6 +159,20 @@ public final class NuxDefaultAuthAdapter: NuxAuthAdapter, @unchecked Sendable {
         self.windowSceneProvider = windowSceneProvider
         self.hasCustomWindowSceneProvider = windowSceneProvider != nil
         self.passkeyRelyingPartyIdentifier = passkeyRelyingPartyIdentifier
+        self.infoPlistLookup = { key in
+            Bundle.main.object(forInfoDictionaryKey: key) as? String
+        }
+    }
+
+    package init(
+        windowSceneProvider: (@MainActor @Sendable () -> UIWindowScene?)? = nil,
+        passkeyRelyingPartyIdentifier: String? = nil,
+        infoPlistLookup: @escaping @Sendable (String) -> String?
+    ) {
+        self.windowSceneProvider = windowSceneProvider
+        self.hasCustomWindowSceneProvider = windowSceneProvider != nil
+        self.passkeyRelyingPartyIdentifier = passkeyRelyingPartyIdentifier
+        self.infoPlistLookup = infoPlistLookup
     }
 
     package func binding(
@@ -165,14 +180,31 @@ public final class NuxDefaultAuthAdapter: NuxAuthAdapter, @unchecked Sendable {
     ) -> NuxDefaultAuthAdapter {
         NuxDefaultAuthAdapter(
             windowSceneProvider: windowSceneProvider,
-            passkeyRelyingPartyIdentifier: passkeyRelyingPartyIdentifier
+            passkeyRelyingPartyIdentifier: passkeyRelyingPartyIdentifier,
+            infoPlistLookup: infoPlistLookup
         )
     }
     #else
     public init(passkeyRelyingPartyIdentifier: String? = nil) {
         self.passkeyRelyingPartyIdentifier = passkeyRelyingPartyIdentifier
+        self.infoPlistLookup = { key in
+            Bundle.main.object(forInfoDictionaryKey: key) as? String
+        }
+    }
+
+    package init(
+        passkeyRelyingPartyIdentifier: String? = nil,
+        infoPlistLookup: @escaping @Sendable (String) -> String?
+    ) {
+        self.passkeyRelyingPartyIdentifier = passkeyRelyingPartyIdentifier
+        self.infoPlistLookup = infoPlistLookup
     }
     #endif
+
+    package func hasFaceIDUsageDescription() -> Bool {
+        guard let raw = infoPlistLookup("NSFaceIDUsageDescription") else { return false }
+        return !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     package static func validatedAuthURL(from raw: String) -> URL? {
         guard let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
@@ -185,11 +217,43 @@ public final class NuxDefaultAuthAdapter: NuxAuthAdapter, @unchecked Sendable {
         return url
     }
 
+    /// Decodes a Base64URL (padded or unpadded) or standard Base64 WebAuthn challenge.
+    /// Returns `nil` when the input is nil, empty, or not valid Base64/Base64URL.
+    package static func decodeWebAuthnChallenge(_ raw: String?) -> Data? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        var normalized = trimmed
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let remainder = normalized.count % 4
+        if remainder == 1 {
+            return nil
+        }
+        if remainder > 0 {
+            normalized.append(String(repeating: "=", count: 4 - remainder))
+        }
+        guard let decoded = Data(base64Encoded: normalized), !decoded.isEmpty else {
+            return nil
+        }
+        return decoded
+    }
+
+    package static func base64URLEncode(_ data: Data) -> String {
+        data.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
     public func biometricCapability() async -> NuxBiometricCapability {
         #if canImport(LocalAuthentication)
         let context = LAContext()
         var error: NSError?
         let available = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
+        if context.biometryType == .faceID && !hasFaceIDUsageDescription() {
+            return .unavailable
+        }
         let kind: NuxBiometricKind
         switch context.biometryType {
         case .faceID:
@@ -213,6 +277,9 @@ public final class NuxDefaultAuthAdapter: NuxAuthAdapter, @unchecked Sendable {
         }
         var preflightError: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &preflightError) else {
+            return .unavailable
+        }
+        if context.biometryType == .faceID && !hasFaceIDUsageDescription() {
             return .unavailable
         }
         let localizedReason = reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -250,19 +317,30 @@ public final class NuxDefaultAuthAdapter: NuxAuthAdapter, @unchecked Sendable {
 
     public func signInWithApple(scopes: [NuxAuthScope]) async -> NuxAuthCredential {
         #if os(iOS) && !targetEnvironment(macCatalyst) && canImport(AuthenticationServices)
-        return await MainActor.run {
-            let provider = ASAuthorizationAppleIDProvider()
-            let request = provider.createRequest()
-            var requestedScopes: [ASAuthorization.Scope] = []
-            if scopes.contains(.email) { requestedScopes.append(.email) }
-            if scopes.contains(.fullName) { requestedScopes.append(.fullName) }
-            if !requestedScopes.isEmpty {
-                request.requestedScopes = requestedScopes
+        return await withCheckedContinuation { continuation in
+            Task { @MainActor [weak self] in
+                guard let self, let initialAnchor = self.resolvePresentationAnchor() else {
+                    continuation.resume(returning: NuxAuthCredential(status: .unavailable, provider: .apple))
+                    return
+                }
+                let provider = ASAuthorizationAppleIDProvider()
+                let request = provider.createRequest()
+                var requestedScopes: [ASAuthorization.Scope] = []
+                if scopes.contains(.email) { requestedScopes.append(.email) }
+                if scopes.contains(.fullName) { requestedScopes.append(.fullName) }
+                if !requestedScopes.isEmpty {
+                    request.requestedScopes = requestedScopes
+                }
+                let coordinator = NuxAppleAuthCoordinator(
+                    provider: .apple,
+                    anchorProvider: { [weak self] in
+                        self?.resolvePresentationAnchor() ?? initialAnchor
+                    },
+                    continuation: continuation
+                )
+                coordinator.start(request: request)
             }
-            return request
-        }.performAppleAuthorization(anchorProvider: { [weak self] in
-            self?.resolvePresentationAnchor() ?? ASPresentationAnchor()
-        })
+        }
         #else
         return NuxAuthCredential(status: .unavailable, provider: .apple)
         #endif
@@ -279,12 +357,29 @@ public final class NuxDefaultAuthAdapter: NuxAuthAdapter, @unchecked Sendable {
               !rpID.isEmpty else {
             return NuxAuthCredential(status: .unavailable, provider: .passkey)
         }
-        let challengeData = (challenge.flatMap { Data(base64Encoded: $0) ?? $0.data(using: .utf8) }) ?? Data()
-        return await performPasskeyAssertion(
-            relyingPartyIdentifier: rpID,
-            challenge: challengeData,
-            anchorProvider: { [weak self] in self?.resolvePresentationAnchor() ?? ASPresentationAnchor() }
-        )
+        guard let challengeData = Self.decodeWebAuthnChallenge(challenge) else {
+            return NuxAuthCredential(status: .failed, provider: .passkey)
+        }
+        return await withCheckedContinuation { continuation in
+            Task { @MainActor [weak self] in
+                guard let self, let initialAnchor = self.resolvePresentationAnchor() else {
+                    continuation.resume(returning: NuxAuthCredential(status: .unavailable, provider: .passkey))
+                    return
+                }
+                let provider = ASAuthorizationPlatformPublicKeyCredentialProvider(
+                    relyingPartyIdentifier: rpID
+                )
+                let request = provider.createCredentialAssertionRequest(challenge: challengeData)
+                let coordinator = NuxAppleAuthCoordinator(
+                    provider: .passkey,
+                    anchorProvider: { [weak self] in
+                        self?.resolvePresentationAnchor() ?? initialAnchor
+                    },
+                    continuation: continuation
+                )
+                coordinator.start(request: request)
+            }
+        }
         #else
         return NuxAuthCredential(status: .unavailable, provider: .passkey)
         #endif
@@ -300,25 +395,40 @@ public final class NuxDefaultAuthAdapter: NuxAuthAdapter, @unchecked Sendable {
             return NuxWebAuthResult(status: .failed, callbackURL: nil)
         }
         #if os(iOS) && !targetEnvironment(macCatalyst) && canImport(AuthenticationServices)
-        return await withCheckedContinuation { continuation in
-            Task { @MainActor in
-                let coordinator = NuxWebAuthCoordinator(
-                    anchorProvider: { [weak self] in self?.resolvePresentationAnchor() ?? ASPresentationAnchor() },
-                    continuation: continuation
-                )
-                let session = ASWebAuthenticationSession(
-                    url: url,
-                    callbackURLScheme: trimmedScheme
-                ) { callbackURL, error in
-                    coordinator.finish(callbackURL: callbackURL, error: error)
-                }
-                session.presentationContextProvider = coordinator
-                session.prefersEphemeralWebBrowserSession = ephemeral
-                coordinator.retainSession(session)
-                if !session.start() {
-                    coordinator.finish(callbackURL: nil, error: nil)
+        let cancelBox = NuxWebAuthCancelBox()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                Task { @MainActor [weak self] in
+                    guard let self, let initialAnchor = self.resolvePresentationAnchor() else {
+                        continuation.resume(returning: NuxWebAuthResult(status: .failed, callbackURL: nil))
+                        return
+                    }
+                    let coordinator = NuxWebAuthCoordinator(
+                        anchorProvider: { [weak self] in
+                            self?.resolvePresentationAnchor() ?? initialAnchor
+                        },
+                        continuation: continuation
+                    )
+                    let session = ASWebAuthenticationSession(
+                        url: url,
+                        callbackURLScheme: trimmedScheme
+                    ) { callbackURL, error in
+                        coordinator.finish(callbackURL: callbackURL, error: error)
+                    }
+                    session.presentationContextProvider = coordinator
+                    session.prefersEphemeralWebBrowserSession = ephemeral
+                    coordinator.retainSession(session)
+                    if cancelBox.attach(coordinator) {
+                        coordinator.cancel()
+                        return
+                    }
+                    if !session.start() {
+                        coordinator.finish(callbackURL: nil, error: nil)
+                    }
                 }
             }
+        } onCancel: {
+            cancelBox.cancel()
         }
         #else
         return NuxWebAuthResult(status: .failed, callbackURL: nil)
@@ -327,25 +437,29 @@ public final class NuxDefaultAuthAdapter: NuxAuthAdapter, @unchecked Sendable {
 
     #if os(iOS) && !targetEnvironment(macCatalyst)
     @MainActor
-    private func resolvePresentationAnchor() -> ASPresentationAnchor {
-        if let scene = windowSceneProvider?() {
-            if let keyWindow = scene.windows.first(where: \.isKeyWindow) {
-                return keyWindow
+    private func resolveWindowScene() -> UIWindowScene? {
+        if let windowSceneProvider {
+            guard let provided = windowSceneProvider(),
+                  provided.activationState == .foregroundActive else {
+                return nil
             }
-            if let first = scene.windows.first {
-                return first
-            }
+            return provided
         }
-        for scene in UIApplication.shared.connectedScenes {
-            guard let windowScene = scene as? UIWindowScene else { continue }
-            if let keyWindow = windowScene.windows.first(where: \.isKeyWindow) {
-                return keyWindow
-            }
-            if let first = windowScene.windows.first {
-                return first
-            }
+        let foregroundScenes = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .filter { $0.activationState == .foregroundActive }
+        if let keyScene = foregroundScenes.first(where: { $0.windows.contains(where: \.isKeyWindow) }) {
+            return keyScene
         }
-        return ASPresentationAnchor()
+        return foregroundScenes.first
+    }
+
+    @MainActor
+    private func resolvePresentationAnchor() -> ASPresentationAnchor? {
+        guard let scene = resolveWindowScene() else {
+            return nil
+        }
+        return scene.windows.first(where: \.isKeyWindow) ?? scene.windows.first
     }
     #endif
 }
@@ -353,7 +467,7 @@ public final class NuxDefaultAuthAdapter: NuxAuthAdapter, @unchecked Sendable {
 #if os(iOS) && !targetEnvironment(macCatalyst) && canImport(AuthenticationServices)
 @MainActor
 private final class NuxAppleAuthCoordinator: NSObject, ASAuthorizationControllerDelegate, ASAuthorizationControllerPresentationContextProviding {
-    private let anchorProvider: @MainActor () -> ASPresentationAnchor
+    private let anchorProvider: @MainActor @Sendable () -> ASPresentationAnchor
     private var continuation: CheckedContinuation<NuxAuthCredential, Never>?
     private var controller: ASAuthorizationController?
     private let provider: NuxAuthProvider
@@ -361,7 +475,7 @@ private final class NuxAppleAuthCoordinator: NSObject, ASAuthorizationController
 
     init(
         provider: NuxAuthProvider,
-        anchorProvider: @escaping @MainActor () -> ASPresentationAnchor,
+        anchorProvider: @escaping @MainActor @Sendable () -> ASPresentationAnchor,
         continuation: CheckedContinuation<NuxAuthCredential, Never>
     ) {
         self.provider = provider
@@ -401,13 +515,27 @@ private final class NuxAppleAuthCoordinator: NSObject, ASAuthorizationController
             )
         } else if #available(iOS 16.0, *),
                   let passkey = authorization.credential as? ASAuthorizationPlatformPublicKeyCredentialAssertion {
-            result = NuxAuthCredential(
-                status: .completed,
-                provider: .passkey,
-                token: passkey.rawAuthenticatorData.base64EncodedString(),
-                email: nil,
-                displayName: nil
-            )
+            var payload: [String: String] = [
+                "credential_id": NuxDefaultAuthAdapter.base64URLEncode(passkey.credentialID),
+                "authenticator_data": NuxDefaultAuthAdapter.base64URLEncode(passkey.rawAuthenticatorData),
+                "client_data_json": NuxDefaultAuthAdapter.base64URLEncode(passkey.rawClientDataJSON),
+                "signature": NuxDefaultAuthAdapter.base64URLEncode(passkey.signature),
+            ]
+            if !passkey.userID.isEmpty {
+                payload["user_id"] = NuxDefaultAuthAdapter.base64URLEncode(passkey.userID)
+            }
+            if let encoded = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
+               let json = String(data: encoded, encoding: .utf8) {
+                result = NuxAuthCredential(
+                    status: .completed,
+                    provider: .passkey,
+                    token: json,
+                    email: nil,
+                    displayName: nil
+                )
+            } else {
+                result = NuxAuthCredential(status: .failed, provider: .passkey)
+            }
         } else {
             result = NuxAuthCredential(status: .failed, provider: provider)
         }
@@ -432,54 +560,44 @@ private final class NuxAppleAuthCoordinator: NSObject, ASAuthorizationController
     }
 }
 
-private extension ASAuthorizationAppleIDRequest {
-    func performAppleAuthorization(
-        anchorProvider: @escaping @MainActor () -> ASPresentationAnchor
-    ) async -> NuxAuthCredential {
-        await withCheckedContinuation { continuation in
-            Task { @MainActor in
-                let coordinator = NuxAppleAuthCoordinator(
-                    provider: .apple,
-                    anchorProvider: anchorProvider,
-                    continuation: continuation
-                )
-                coordinator.start(request: self)
-            }
-        }
-    }
-}
+private final class NuxWebAuthCancelBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    private var coordinator: NuxWebAuthCoordinator?
 
-@available(iOS 16.0, *)
-private func performPasskeyAssertion(
-    relyingPartyIdentifier: String,
-    challenge: Data,
-    anchorProvider: @escaping @MainActor () -> ASPresentationAnchor
-) async -> NuxAuthCredential {
-    await withCheckedContinuation { continuation in
-        Task { @MainActor in
-            let provider = ASAuthorizationPlatformPublicKeyCredentialProvider(
-                relyingPartyIdentifier: relyingPartyIdentifier
-            )
-            let request = provider.createCredentialAssertionRequest(challenge: challenge)
-            let coordinator = NuxAppleAuthCoordinator(
-                provider: .passkey,
-                anchorProvider: anchorProvider,
-                continuation: continuation
-            )
-            coordinator.start(request: request)
+    func attach(_ coordinator: NuxWebAuthCoordinator) -> Bool {
+        lock.lock()
+        let alreadyCancelled = cancelled
+        if !alreadyCancelled {
+            self.coordinator = coordinator
+        }
+        lock.unlock()
+        return alreadyCancelled
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let active = coordinator
+        coordinator = nil
+        lock.unlock()
+        if let active {
+            Task { @MainActor in
+                active.cancel()
+            }
         }
     }
 }
 
 @MainActor
 private final class NuxWebAuthCoordinator: NSObject, ASWebAuthenticationPresentationContextProviding {
-    private let anchorProvider: @MainActor () -> ASPresentationAnchor
+    private let anchorProvider: @MainActor @Sendable () -> ASPresentationAnchor
     private var continuation: CheckedContinuation<NuxWebAuthResult, Never>?
     private var session: ASWebAuthenticationSession?
     private var selfRetain: NuxWebAuthCoordinator?
 
     init(
-        anchorProvider: @escaping @MainActor () -> ASPresentationAnchor,
+        anchorProvider: @escaping @MainActor @Sendable () -> ASPresentationAnchor,
         continuation: CheckedContinuation<NuxWebAuthResult, Never>
     ) {
         self.anchorProvider = anchorProvider
@@ -496,21 +614,30 @@ private final class NuxWebAuthCoordinator: NSObject, ASWebAuthenticationPresenta
         anchorProvider()
     }
 
+    func cancel() {
+        session?.cancel()
+        complete(NuxWebAuthResult(status: .canceled, callbackURL: nil))
+    }
+
     nonisolated func finish(callbackURL: URL?, error: Error?) {
         Task { @MainActor in
-            guard let continuation = self.continuation else { return }
-            self.continuation = nil
-            self.session = nil
-            self.selfRetain = nil
             if let callbackURL {
-                continuation.resume(returning: NuxWebAuthResult(status: .completed, callbackURL: callbackURL.absoluteString))
+                self.complete(NuxWebAuthResult(status: .completed, callbackURL: callbackURL.absoluteString))
             } else if let webError = error as? ASWebAuthenticationSessionError,
                       webError.code == .canceledLogin {
-                continuation.resume(returning: NuxWebAuthResult(status: .canceled, callbackURL: nil))
+                self.complete(NuxWebAuthResult(status: .canceled, callbackURL: nil))
             } else {
-                continuation.resume(returning: NuxWebAuthResult(status: .failed, callbackURL: nil))
+                self.complete(NuxWebAuthResult(status: .failed, callbackURL: nil))
             }
         }
+    }
+
+    private func complete(_ result: NuxWebAuthResult) {
+        guard let continuation = self.continuation else { return }
+        self.continuation = nil
+        self.session = nil
+        self.selfRetain = nil
+        continuation.resume(returning: result)
     }
 }
 #endif
