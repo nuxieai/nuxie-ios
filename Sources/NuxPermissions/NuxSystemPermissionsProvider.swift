@@ -166,7 +166,15 @@ public struct NuxSystemPermissionsProvider: NuxPermissionsProvider, Sendable {
         #if os(iOS) && !targetEnvironment(macCatalyst)
         let writeOnly = access == .writeOnly
         guard hasCalendarUsageKey(writeOnly: writeOnly) else { return .unknown }
-        return Self.mapEventKitStatus(EKEventStore.authorizationStatus(for: .event), writeOnlyAccepted: writeOnly)
+        let raw = EKEventStore.authorizationStatus(for: .event)
+        if #available(iOS 17.0, *), raw == .fullAccess {
+            CalendarFullUpgradeState.shared.clearDeclined()
+        }
+        return Self.mapEventKitStatus(
+            raw,
+            writeOnlyAccepted: writeOnly,
+            fullUpgradeDeclined: CalendarFullUpgradeState.shared.isDeclined
+        )
         #else
         return .unknown
         #endif
@@ -176,6 +184,7 @@ public struct NuxSystemPermissionsProvider: NuxPermissionsProvider, Sendable {
         #if os(iOS) && !targetEnvironment(macCatalyst)
         let writeOnly = access == .writeOnly
         guard hasCalendarUsageKey(writeOnly: writeOnly) else { return .unknown }
+        let before = EKEventStore.authorizationStatus(for: .event)
         let store = EKEventStore()
         if #available(iOS 17.0, *) {
             if writeOnly {
@@ -186,7 +195,20 @@ public struct NuxSystemPermissionsProvider: NuxPermissionsProvider, Sendable {
         } else {
             _ = try? await store.requestAccess(to: .event)
         }
-        return Self.mapEventKitStatus(EKEventStore.authorizationStatus(for: .event), writeOnlyAccepted: writeOnly)
+        let after = EKEventStore.authorizationStatus(for: .event)
+        if #available(iOS 17.0, *) {
+            if after == .fullAccess {
+                CalendarFullUpgradeState.shared.clearDeclined()
+            } else if !writeOnly && before == .writeOnly && after == .writeOnly {
+                // User declined the one-time iOS 17+ writeOnly -> fullAccess upgrade prompt.
+                CalendarFullUpgradeState.shared.markDeclined()
+            }
+        }
+        return Self.mapEventKitStatus(
+            after,
+            writeOnlyAccepted: writeOnly,
+            fullUpgradeDeclined: CalendarFullUpgradeState.shared.isDeclined
+        )
         #else
         return .unknown
         #endif
@@ -275,21 +297,11 @@ public struct NuxSystemPermissionsProvider: NuxPermissionsProvider, Sendable {
     }
 
     public func localNetworkStatus() async -> NuxPermissionStatus {
-        #if os(iOS) && !targetEnvironment(macCatalyst)
-        guard hasInfoPlistKey("NSLocalNetworkUsageDescription"),
-              declaredBonjourServiceType() != nil else {
-            return .unknown
-        }
-        // Apple provides no non-prompting synchronous status getter for Local Network;
-        // return the last reliably observed authorization outcome when available,
-        // otherwise `.unknown` so callers never loop on an unpromptable dialog.
-        if let cached = LocalNetworkPermissionRequester.cachedStatus() {
-            return cached
-        }
+        // Apple provides no non-prompting status query API for Local Network privacy,
+        // and persisting past outcomes would grow stale when changed in Settings or
+        // require a UserDefaults privacy manifest reason. Always report `.unknown`
+        // until an explicit probe runs.
         return .unknown
-        #else
-        return .unknown
-        #endif
     }
 
     public func requestLocalNetworkPermission() async -> NuxPermissionStatus {
@@ -429,7 +441,8 @@ public struct NuxSystemPermissionsProvider: NuxPermissionsProvider, Sendable {
 
     private static func mapEventKitStatus(
         _ status: EKAuthorizationStatus,
-        writeOnlyAccepted: Bool
+        writeOnlyAccepted: Bool,
+        fullUpgradeDeclined: Bool = false
     ) -> NuxPermissionStatus {
         switch status {
         case .notDetermined: return .prompt
@@ -439,7 +452,7 @@ public struct NuxSystemPermissionsProvider: NuxPermissionsProvider, Sendable {
             if #available(iOS 17.0, *) {
                 if status == .fullAccess { return .granted }
                 if status == .writeOnly {
-                    return writeOnlyAccepted ? .granted : .denied(canPrompt: true)
+                    return writeOnlyAccepted ? .granted : .denied(canPrompt: !fullUpgradeDeclined)
                 }
             }
             return .unknown
@@ -629,46 +642,106 @@ private final class LocationPermissionRequester: NSObject, CLLocationManagerDele
     }
 }
 
+private final class CalendarFullUpgradeState: @unchecked Sendable {
+    static let shared = CalendarFullUpgradeState()
+    private let lock = NSLock()
+    private var declined = false
+
+    var isDeclined: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return declined
+    }
+
+    func markDeclined() {
+        lock.lock()
+        declined = true
+        lock.unlock()
+    }
+
+    func clearDeclined() {
+        lock.lock()
+        declined = false
+        lock.unlock()
+    }
+}
+
 @MainActor
 private final class BluetoothPermissionRequester: NSObject, CBCentralManagerDelegate {
     private var manager: CBCentralManager?
     private var continuation: CheckedContinuation<NuxPermissionStatus, Never>?
     private var retainedSelf: BluetoothPermissionRequester?
+    private var finished = false
 
     static func request() async -> NuxPermissionStatus {
-        await withCheckedContinuation { continuation in
-            let requester = BluetoothPermissionRequester()
-            requester.continuation = continuation
-            requester.retainedSelf = requester
-            requester.manager = CBCentralManager(delegate: requester, queue: .main)
+        let requester = BluetoothPermissionRequester()
+        return await withTaskCancellationHandler {
+            await requester.run()
+        } onCancel: {
+            Task { @MainActor in
+                requester.finish(with: .unknown)
+            }
+        }
+    }
+
+    private func run() async -> NuxPermissionStatus {
+        if finished {
+            return .unknown
+        }
+        return await withCheckedContinuation { continuation in
+            if finished {
+                continuation.resume(returning: .unknown)
+                return
+            }
+            self.continuation = continuation
+            self.retainedSelf = self
+            self.manager = CBCentralManager(delegate: self, queue: .main)
         }
     }
 
     nonisolated func centralManagerDidUpdateState(_ central: CBCentralManager) {
         let auth = CBManager.authorization
+        let state = central.state
         Task { @MainActor in
-            guard auth != .notDetermined else { return }
-            self.finish(with: NuxSystemPermissionsProvider.mapBluetoothStatus(auth))
+            if auth != .notDetermined {
+                self.finish(with: NuxSystemPermissionsProvider.mapBluetoothStatus(auth))
+                return
+            }
+            // Settle cleanly on terminal manager states where CoreBluetooth will not
+            // present an authorization prompt (e.g. simulator or unsupported hardware).
+            switch state {
+            case .unauthorized:
+                self.finish(with: .denied)
+            case .unsupported, .poweredOn, .poweredOff:
+                self.finish(with: .unknown)
+            case .unknown, .resetting:
+                break
+            @unknown default:
+                self.finish(with: .unknown)
+            }
         }
     }
 
     private func finish(with status: NuxPermissionStatus) {
-        guard let continuation else { return }
-        self.continuation = nil
+        guard !finished else { return }
+        finished = true
+        let cont = continuation
+        continuation = nil
         manager?.delegate = nil
         manager = nil
         retainedSelf = nil
-        continuation.resume(returning: status)
+        cont?.resume(returning: status)
     }
 }
 
 private final class LocalNetworkPermissionRequester: @unchecked Sendable {
-    private static let defaultsKey = "ai.nuxie.nux.local_network_status"
     private let lock = NSLock()
+    private let queue = DispatchQueue(label: "ai.nuxie.nux.local-network-permission")
     private var browser: NWBrowser?
     private var continuation: CheckedContinuation<NuxPermissionStatus, Never>?
     private var resignToken: (any NSObjectProtocol)?
     private var activeToken: (any NSObjectProtocol)?
+    private var probeGeneration: Int = 0
     private var promptInFlight = false
     private var deferredPolicyDenied = false
     private var finished = false
@@ -676,28 +749,6 @@ private final class LocalNetworkPermissionRequester: @unchecked Sendable {
 
     private init(bonjourType: String) {
         self.bonjourType = bonjourType
-    }
-
-    static func cachedStatus() -> NuxPermissionStatus? {
-        switch UserDefaults.standard.string(forKey: defaultsKey) {
-        case "granted":
-            return .granted
-        case "denied":
-            return .denied
-        default:
-            return nil
-        }
-    }
-
-    private static func recordObservedStatus(_ status: NuxPermissionStatus) {
-        switch status.state {
-        case .granted:
-            UserDefaults.standard.set("granted", forKey: defaultsKey)
-        case .denied:
-            UserDefaults.standard.set("denied", forKey: defaultsKey)
-        case .unknown, .prompt:
-            break
-        }
     }
 
     static func request(bonjourType: String) async -> NuxPermissionStatus {
@@ -754,12 +805,30 @@ private final class LocalNetworkPermissionRequester: @unchecked Sendable {
         promptInFlight = false
         let shouldReprobe = deferredPolicyDenied
         deferredPolicyDenied = false
+        let currentGen = probeGeneration
         lock.unlock()
 
         if shouldReprobe {
             // Per Apple TN3179, an initial policyDenied while the system alert is up
             // can precede the user tapping Allow; re-probe once after reactivation.
             startProbe(allowReprobeOnPolicyDenied: false)
+        } else {
+            // Re-arm a fresh generation-scoped timeout after the system alert dismisses
+            // so the request never hangs if the browser stays in a waiting state.
+            scheduleTimeout(for: currentGen, delay: 3.0)
+        }
+    }
+
+    private func scheduleTimeout(for generation: Int, delay: TimeInterval) {
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let active = !self.finished && self.probeGeneration == generation && !self.promptInFlight
+            self.lock.unlock()
+            if active {
+                // Never report `.granted` on an inconclusive timeout.
+                self.finish(with: .unknown)
+            }
         }
     }
 
@@ -769,6 +838,8 @@ private final class LocalNetworkPermissionRequester: @unchecked Sendable {
             lock.unlock()
             return
         }
+        probeGeneration += 1
+        let gen = probeGeneration
         let previousBrowser = browser
         let parameters = NWParameters()
         parameters.includePeerToPeer = true
@@ -779,21 +850,44 @@ private final class LocalNetworkPermissionRequester: @unchecked Sendable {
         previousBrowser?.stateUpdateHandler = nil
         previousBrowser?.cancel()
 
-        let queue = DispatchQueue(label: "ai.nuxie.nux.local-network-permission")
         nextBrowser.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
+            self.lock.lock()
+            let current = !self.finished && self.probeGeneration == gen
+            self.lock.unlock()
+            guard current else { return }
+
             switch state {
             case .ready:
                 self.finish(with: .granted)
             case .waiting(let error), .failed(let error):
                 if case .dns(let dnsErr) = error, dnsErr == kDNSServiceErr_PolicyDenied {
-                    self.lock.lock()
-                    let waitForReactivate = allowReprobeOnPolicyDenied && self.promptInFlight
-                    if waitForReactivate {
+                    if allowReprobeOnPolicyDenied {
+                        // Per Apple TN3179, an initial policyDenied can arrive before
+                        // willResignActiveNotification or before the user responds;
+                        // always defer/re-probe once instead of immediately settling denied.
+                        self.lock.lock()
                         self.deferredPolicyDenied = true
-                    }
-                    self.lock.unlock()
-                    if !waitForReactivate {
+                        let prompting = self.promptInFlight
+                        self.lock.unlock()
+                        if !prompting {
+                            self.queue.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                                guard let self else { return }
+                                self.lock.lock()
+                                let shouldRun = !self.finished
+                                    && self.probeGeneration == gen
+                                    && self.deferredPolicyDenied
+                                    && !self.promptInFlight
+                                if shouldRun {
+                                    self.deferredPolicyDenied = false
+                                }
+                                self.lock.unlock()
+                                if shouldRun {
+                                    self.startProbe(allowReprobeOnPolicyDenied: false)
+                                }
+                            }
+                        }
+                    } else {
                         self.finish(with: .denied)
                     }
                 } else if case .failed = state {
@@ -806,16 +900,7 @@ private final class LocalNetworkPermissionRequester: @unchecked Sendable {
             }
         }
         nextBrowser.start(queue: queue)
-        queue.asyncAfter(deadline: .now() + 3.0) { [weak self] in
-            guard let self else { return }
-            self.lock.lock()
-            let stillPrompting = self.promptInFlight
-            self.lock.unlock()
-            // Never report `.granted` on an inconclusive timeout.
-            if !stillPrompting {
-                self.finish(with: .unknown)
-            }
-        }
+        scheduleTimeout(for: gen, delay: 3.0)
     }
 
     private func finish(with status: NuxPermissionStatus) {
@@ -840,7 +925,6 @@ private final class LocalNetworkPermissionRequester: @unchecked Sendable {
         if let active { center.removeObserver(active) }
         activeBrowser?.stateUpdateHandler = nil
         activeBrowser?.cancel()
-        Self.recordObservedStatus(status)
         cont?.resume(returning: status)
     }
 }

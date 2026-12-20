@@ -517,6 +517,24 @@ final class NuxAdaptersAndRouterTests: XCTestCase {
         XCTAssertEqual(localNetRequested, .unknown)
         XCTAssertEqual(trackingStatus, .unknown)
         XCTAssertEqual(trackingRequested, .unknown)
+
+        // Verify legacy PRMP 33 plans (even with a capabilities object) and pre-Phase-2A PRMP 35 plans
+        // stay on the 1-field PermissionStatus shape, while Phase-2A PRMP 35 plans enable can_prompt.
+        var prmp33Bytes = Data([0x50, 0x52, 0x4D, 0x50, 33, 0])
+        prmp33Bytes.append(Data("state".utf8))
+        XCTAssertFalse(
+            NuxBundleManifest.planIncludesPermissionCanPrompt(planBytes: prmp33Bytes, manifest: manifest)
+        )
+        var prmp35LegacyBytes = Data([0x50, 0x52, 0x4D, 0x50, 35, 0])
+        prmp35LegacyBytes.append(Data("state".utf8))
+        XCTAssertFalse(
+            NuxBundleManifest.planIncludesPermissionCanPrompt(planBytes: prmp35LegacyBytes, manifest: manifest)
+        )
+        var prmp35ExpandedBytes = Data([0x50, 0x52, 0x4D, 0x50, 35, 0])
+        prmp35ExpandedBytes.append(Data("can_prompt".utf8))
+        XCTAssertTrue(
+            NuxBundleManifest.planIncludesPermissionCanPrompt(planBytes: prmp35ExpandedBytes, manifest: manifest)
+        )
     }
 }
 

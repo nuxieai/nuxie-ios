@@ -297,6 +297,9 @@ public struct NuxDefaultAppAdapter: NuxAppAdapter, Sendable {
     private let requestTrackingPermissionOverride: (@Sendable () async -> NuxPermissionStatus)?
     private let permissionsProvider: (any NuxPermissionsProvider)?
     private let infoPlistLookup: @Sendable (String) -> Any?
+    #if os(iOS) && !targetEnvironment(macCatalyst)
+    private let windowSceneProvider: (@MainActor @Sendable () -> UIWindowScene?)?
+    #endif
 
     public init(
         openLink: (@Sendable (URL) async -> Bool)? = nil,
@@ -337,7 +340,52 @@ public struct NuxDefaultAppAdapter: NuxAppAdapter, Sendable {
         self.requestTrackingPermissionOverride = requestTrackingPermission
         self.permissionsProvider = permissions
         self.infoPlistLookup = infoPlistLookup
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        self.windowSceneProvider = nil
+        #endif
     }
+
+    #if os(iOS) && !targetEnvironment(macCatalyst)
+    package var hasCustomWindowSceneProvider: Bool {
+        windowSceneProvider != nil
+    }
+
+    package func binding(windowSceneProvider: @escaping @MainActor @Sendable () -> UIWindowScene?) -> NuxDefaultAppAdapter {
+        NuxDefaultAppAdapter(
+            openLink: openLinkOverride,
+            openAppSettings: openAppSettingsOverride,
+            notificationStatus: notificationStatusOverride,
+            requestNotificationPermission: requestNotificationPermissionOverride,
+            trackingStatus: trackingStatusOverride,
+            requestTrackingPermission: requestTrackingPermissionOverride,
+            permissions: permissionsProvider,
+            infoPlistLookup: infoPlistLookup,
+            windowSceneProvider: windowSceneProvider
+        )
+    }
+
+    private init(
+        openLink: (@Sendable (URL) async -> Bool)?,
+        openAppSettings: (@Sendable (NuxAppSettingsSection?) async -> Bool)?,
+        notificationStatus: (@Sendable () async -> NuxPermissionStatus)?,
+        requestNotificationPermission: (@Sendable (Bool) async -> NuxPermissionStatus)?,
+        trackingStatus: (@Sendable () async -> NuxPermissionStatus)?,
+        requestTrackingPermission: (@Sendable () async -> NuxPermissionStatus)?,
+        permissions: (any NuxPermissionsProvider)?,
+        infoPlistLookup: @escaping @Sendable (String) -> Any?,
+        windowSceneProvider: (@MainActor @Sendable () -> UIWindowScene?)?
+    ) {
+        self.openLinkOverride = openLink
+        self.openAppSettingsOverride = openAppSettings
+        self.notificationStatusOverride = notificationStatus
+        self.requestNotificationPermissionOverride = requestNotificationPermission
+        self.trackingStatusOverride = trackingStatus
+        self.requestTrackingPermissionOverride = requestTrackingPermission
+        self.permissionsProvider = permissions
+        self.infoPlistLookup = infoPlistLookup
+        self.windowSceneProvider = windowSceneProvider
+    }
+    #endif
 
     /// Validates a link URL string for `nux/app`'s `open_link(url:)` extern.
     /// Allows `http`/`https` URLs with a non-empty host and safe custom deep-link
@@ -395,7 +443,7 @@ public struct NuxDefaultAppAdapter: NuxAppAdapter, Sendable {
             targetString = UIApplication.openSettingsURLString
         }
         guard let url = URL(string: targetString) else { return false }
-        return await Self.openSettingsAndAwaitReturn(url)
+        return await openSettingsAndAwaitReturn(url)
         #else
         return false
         #endif
@@ -618,18 +666,12 @@ public struct NuxDefaultAppAdapter: NuxAppAdapter, Sendable {
     }
 
     @MainActor
-    private static func openSettingsAndAwaitReturn(_ url: URL) async -> Bool {
-        let activeScene = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .first(where: { $0.activationState == .foregroundActive && $0.windows.contains(where: \.isKeyWindow) })
-            ?? UIApplication.shared.connectedScenes
-                .compactMap { $0 as? UIWindowScene }
-                .first(where: { $0.activationState == .foregroundActive })
-
+    private func openSettingsAndAwaitReturn(_ url: URL) async -> Bool {
+        let originatingScene = windowSceneProvider?()
         let observerBox = SettingsReturnObserver()
         // Arm lifecycle observers synchronously BEFORE opening Settings so a fast
         // scene deactivation is never missed.
-        observerBox.arm(scene: activeScene)
+        observerBox.arm(scene: originatingScene)
         let opened = await UIApplication.shared.open(url)
         guard opened else {
             observerBox.cancel()
@@ -667,6 +709,7 @@ public struct NuxDefaultAppAdapter: NuxAppAdapter, Sendable {
 private final class SettingsReturnObserver {
     private var resignToken: (any NSObjectProtocol)?
     private var activeToken: (any NSObjectProtocol)?
+    private var deactivationWatchdog: Task<Void, Never>?
     private var sawDeactivation = false
     private var continuation: CheckedContinuation<Void, Never>?
     private var finished = false
@@ -688,6 +731,8 @@ private final class SettingsReturnObserver {
         ) { [weak self] _ in
             Task { @MainActor in
                 self?.sawDeactivation = true
+                self?.deactivationWatchdog?.cancel()
+                self?.deactivationWatchdog = nil
             }
         }
         activeToken = center.addObserver(
@@ -704,6 +749,16 @@ private final class SettingsReturnObserver {
 
     func waitUntilReactivated() async {
         guard !finished else { return }
+        // If Settings opened without deactivating the observed scene (for example,
+        // side-by-side Split View or a no-op open), settle after a short grace window
+        // so the awaited Primer mutation never hangs indefinitely.
+        if !sawDeactivation && deactivationWatchdog == nil {
+            deactivationWatchdog = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                guard let self, !self.finished, !self.sawDeactivation else { return }
+                self.complete()
+            }
+        }
         await withCheckedContinuation { continuation in
             if finished {
                 continuation.resume()
@@ -720,6 +775,8 @@ private final class SettingsReturnObserver {
     private func complete() {
         guard !finished else { return }
         finished = true
+        deactivationWatchdog?.cancel()
+        deactivationWatchdog = nil
         let center = NotificationCenter.default
         if let resignToken {
             center.removeObserver(resignToken)
