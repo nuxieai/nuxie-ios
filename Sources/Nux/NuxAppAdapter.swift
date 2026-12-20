@@ -7,7 +7,7 @@ import AppTrackingTransparency
 #endif
 #endif
 
-/// Authorization status reported for `nux/app` `PermissionStatus.state`.
+/// Authorization state reported for `nux/app` `PermissionStatus.state`.
 public enum NuxPermissionState: String, Equatable, Hashable, Sendable {
     case unknown
     case prompt
@@ -15,45 +15,304 @@ public enum NuxPermissionState: String, Equatable, Hashable, Sendable {
     case denied
 }
 
-/// Host adapter answering `nux/app` client externs (`open_link` and OS permission
-/// status / prompts) with zero Nuxie Cloud dependency.
+/// Result matching `nux/app` `PermissionStatus` (`state`, `can_prompt`).
+public struct NuxPermissionStatus: Equatable, Hashable, Sendable {
+    public let state: NuxPermissionState
+    public let canPrompt: Bool
+
+    public init(state: NuxPermissionState, canPrompt: Bool = false) {
+        self.state = state
+        self.canPrompt = canPrompt
+    }
+
+    public static let unknown = NuxPermissionStatus(state: .unknown, canPrompt: false)
+    public static let prompt = NuxPermissionStatus(state: .prompt, canPrompt: true)
+    public static let granted = NuxPermissionStatus(state: .granted, canPrompt: false)
+    public static let denied = NuxPermissionStatus(state: .denied, canPrompt: false)
+
+    public static func denied(canPrompt: Bool) -> NuxPermissionStatus {
+        NuxPermissionStatus(state: .denied, canPrompt: canPrompt)
+    }
+
+    package var orderedPrimerFields: [NuxValue] {
+        [.string(state.rawValue), .bool(canPrompt)]
+    }
+}
+
+/// Authorization state reported for `nux/app` `LimitedPermissionStatus.state`
+/// (`photos`, `contacts`).
+public enum NuxLimitedPermissionState: String, Equatable, Hashable, Sendable {
+    case unknown
+    case prompt
+    case granted
+    case limited
+    case denied
+}
+
+/// Result matching `nux/app` `LimitedPermissionStatus` (`state`, `can_prompt`).
+public struct NuxLimitedPermissionStatus: Equatable, Hashable, Sendable {
+    public let state: NuxLimitedPermissionState
+    public let canPrompt: Bool
+
+    public init(state: NuxLimitedPermissionState, canPrompt: Bool = false) {
+        self.state = state
+        self.canPrompt = canPrompt
+    }
+
+    public static let unknown = NuxLimitedPermissionStatus(state: .unknown, canPrompt: false)
+    public static let prompt = NuxLimitedPermissionStatus(state: .prompt, canPrompt: true)
+    public static let granted = NuxLimitedPermissionStatus(state: .granted, canPrompt: false)
+    public static let limited = NuxLimitedPermissionStatus(state: .limited, canPrompt: true)
+    public static let denied = NuxLimitedPermissionStatus(state: .denied, canPrompt: false)
+
+    package var orderedPrimerFields: [NuxValue] {
+        [.string(state.rawValue), .bool(canPrompt)]
+    }
+}
+
+/// Authorization state reported for `nux/app` `LocationPermissionStatus.state`.
+public enum NuxLocationPermissionState: String, Equatable, Hashable, Sendable {
+    case unknown
+    case prompt
+    case whenInUse = "when_in_use"
+    case always
+    case once
+    case denied
+}
+
+/// Location precision reported for `nux/app` `LocationPermissionStatus.accuracy`.
+public enum NuxLocationAccuracy: String, Equatable, Hashable, Sendable {
+    case unknown
+    case precise
+    case approximate
+}
+
+/// Result matching `nux/app` `LocationPermissionStatus` (`state`, `accuracy`, `can_prompt`).
+public struct NuxLocationPermissionStatus: Equatable, Hashable, Sendable {
+    public let state: NuxLocationPermissionState
+    public let accuracy: NuxLocationAccuracy
+    public let canPrompt: Bool
+
+    public init(
+        state: NuxLocationPermissionState,
+        accuracy: NuxLocationAccuracy = .unknown,
+        canPrompt: Bool = false
+    ) {
+        self.state = state
+        self.accuracy = accuracy
+        self.canPrompt = canPrompt
+    }
+
+    public static let unknown = NuxLocationPermissionStatus(state: .unknown, accuracy: .unknown, canPrompt: false)
+    public static let prompt = NuxLocationPermissionStatus(state: .prompt, accuracy: .unknown, canPrompt: true)
+    public static let denied = NuxLocationPermissionStatus(state: .denied, accuracy: .unknown, canPrompt: false)
+
+    package var orderedPrimerFields: [NuxValue] {
+        [.string(state.rawValue), .string(accuracy.rawValue), .bool(canPrompt)]
+    }
+}
+
+/// Requested Calendar access scope for `calendarStatus` / `requestCalendarPermission`.
+public enum NuxCalendarAccess: String, Equatable, Hashable, Sendable {
+    case full
+    case writeOnly = "write_only"
+}
+
+/// Optional target page for `openAppSettings(section:)`.
+public enum NuxAppSettingsSection: String, Equatable, Hashable, Sendable {
+    case app
+    case notifications
+    case location
+    case alarms
+    case battery
+    case usage
+    case overlay
+}
+
+/// Optional pluggable provider for Info.plist-gated iOS permission frameworks
+/// (`AVFoundation`, `Photos`, `CoreLocation`, `Contacts`, `EventKit`, `CoreBluetooth`,
+/// `CoreMotion`, `Speech`). Shipped in the separate `NuxPermissions` SPM product so
+/// core `Nux` never links usage-description-gated frameworks unless the app opts in.
+public protocol NuxPermissionsProvider: Sendable {
+    func cameraStatus() async -> NuxPermissionStatus
+    func requestCameraPermission() async -> NuxPermissionStatus
+    func microphoneStatus() async -> NuxPermissionStatus
+    func requestMicrophonePermission() async -> NuxPermissionStatus
+    func photosStatus() async -> NuxLimitedPermissionStatus
+    func requestPhotosPermission() async -> NuxLimitedPermissionStatus
+    func photosAddOnlyStatus() async -> NuxPermissionStatus
+    func requestPhotosAddOnlyPermission() async -> NuxPermissionStatus
+    func locationStatus() async -> NuxLocationPermissionStatus
+    func requestLocationPermission(accuracy: NuxLocationAccuracy?) async -> NuxLocationPermissionStatus
+    func requestBackgroundLocationPermission() async -> NuxLocationPermissionStatus
+    func contactsStatus() async -> NuxLimitedPermissionStatus
+    func requestContactsPermission() async -> NuxLimitedPermissionStatus
+    func calendarStatus(access: NuxCalendarAccess?) async -> NuxPermissionStatus
+    func requestCalendarPermission(access: NuxCalendarAccess?) async -> NuxPermissionStatus
+    func remindersStatus() async -> NuxPermissionStatus
+    func requestRemindersPermission() async -> NuxPermissionStatus
+    func bluetoothStatus() async -> NuxPermissionStatus
+    func requestBluetoothPermission() async -> NuxPermissionStatus
+    func motionStatus() async -> NuxPermissionStatus
+    func requestMotionPermission() async -> NuxPermissionStatus
+    func localNetworkStatus() async -> NuxPermissionStatus
+    func requestLocalNetworkPermission() async -> NuxPermissionStatus
+    func speechRecognitionStatus() async -> NuxPermissionStatus
+    func requestSpeechRecognitionPermission() async -> NuxPermissionStatus
+    func screenTimeStatus() async -> NuxPermissionStatus
+    func requestScreenTimePermission() async -> NuxPermissionStatus
+}
+
+public extension NuxPermissionsProvider {
+    func cameraStatus() async -> NuxPermissionStatus { .unknown }
+    func requestCameraPermission() async -> NuxPermissionStatus { .unknown }
+    func microphoneStatus() async -> NuxPermissionStatus { .unknown }
+    func requestMicrophonePermission() async -> NuxPermissionStatus { .unknown }
+    func photosStatus() async -> NuxLimitedPermissionStatus { .unknown }
+    func requestPhotosPermission() async -> NuxLimitedPermissionStatus { .unknown }
+    func photosAddOnlyStatus() async -> NuxPermissionStatus { .unknown }
+    func requestPhotosAddOnlyPermission() async -> NuxPermissionStatus { .unknown }
+    func locationStatus() async -> NuxLocationPermissionStatus { .unknown }
+    func requestLocationPermission(accuracy: NuxLocationAccuracy?) async -> NuxLocationPermissionStatus { .unknown }
+    func requestBackgroundLocationPermission() async -> NuxLocationPermissionStatus { .unknown }
+    func contactsStatus() async -> NuxLimitedPermissionStatus { .unknown }
+    func requestContactsPermission() async -> NuxLimitedPermissionStatus { .unknown }
+    func calendarStatus(access: NuxCalendarAccess?) async -> NuxPermissionStatus { .unknown }
+    func requestCalendarPermission(access: NuxCalendarAccess?) async -> NuxPermissionStatus { .unknown }
+    func remindersStatus() async -> NuxPermissionStatus { .unknown }
+    func requestRemindersPermission() async -> NuxPermissionStatus { .unknown }
+    func bluetoothStatus() async -> NuxPermissionStatus { .unknown }
+    func requestBluetoothPermission() async -> NuxPermissionStatus { .unknown }
+    func motionStatus() async -> NuxPermissionStatus { .unknown }
+    func requestMotionPermission() async -> NuxPermissionStatus { .unknown }
+    func localNetworkStatus() async -> NuxPermissionStatus { .unknown }
+    func requestLocalNetworkPermission() async -> NuxPermissionStatus { .unknown }
+    func speechRecognitionStatus() async -> NuxPermissionStatus { .unknown }
+    func requestSpeechRecognitionPermission() async -> NuxPermissionStatus { .unknown }
+    func screenTimeStatus() async -> NuxPermissionStatus { .unknown }
+    func requestScreenTimePermission() async -> NuxPermissionStatus { .unknown }
+}
+
+/// Host adapter answering `nux/app` client externs (`open_link`, `openAppSettings`,
+/// and OS permission status / prompts) with zero Nuxie Cloud dependency.
 public protocol NuxAppAdapter: Sendable {
     func openLink(_ url: URL) async -> Bool
-    func notificationStatus() async -> NuxPermissionState
-    func requestNotificationPermission() async -> NuxPermissionState
-    func trackingStatus() async -> NuxPermissionState
-    func requestTrackingPermission() async -> NuxPermissionState
+    func openAppSettings(section: NuxAppSettingsSection?) async -> Bool
+    func notificationStatus() async -> NuxPermissionStatus
+    func requestNotificationPermission(provisional: Bool) async -> NuxPermissionStatus
+    func trackingStatus() async -> NuxPermissionStatus
+    func requestTrackingPermission() async -> NuxPermissionStatus
+    func cameraStatus() async -> NuxPermissionStatus
+    func requestCameraPermission() async -> NuxPermissionStatus
+    func microphoneStatus() async -> NuxPermissionStatus
+    func requestMicrophonePermission() async -> NuxPermissionStatus
+    func photosStatus() async -> NuxLimitedPermissionStatus
+    func requestPhotosPermission() async -> NuxLimitedPermissionStatus
+    func photosAddOnlyStatus() async -> NuxPermissionStatus
+    func requestPhotosAddOnlyPermission() async -> NuxPermissionStatus
+    func locationStatus() async -> NuxLocationPermissionStatus
+    func requestLocationPermission(accuracy: NuxLocationAccuracy?) async -> NuxLocationPermissionStatus
+    func requestBackgroundLocationPermission() async -> NuxLocationPermissionStatus
+    func contactsStatus() async -> NuxLimitedPermissionStatus
+    func requestContactsPermission() async -> NuxLimitedPermissionStatus
+    func calendarStatus(access: NuxCalendarAccess?) async -> NuxPermissionStatus
+    func requestCalendarPermission(access: NuxCalendarAccess?) async -> NuxPermissionStatus
+    func remindersStatus() async -> NuxPermissionStatus
+    func requestRemindersPermission() async -> NuxPermissionStatus
+    func bluetoothStatus() async -> NuxPermissionStatus
+    func requestBluetoothPermission() async -> NuxPermissionStatus
+    func motionStatus() async -> NuxPermissionStatus
+    func requestMotionPermission() async -> NuxPermissionStatus
+    func localNetworkStatus() async -> NuxPermissionStatus
+    func requestLocalNetworkPermission() async -> NuxPermissionStatus
+    func speechRecognitionStatus() async -> NuxPermissionStatus
+    func requestSpeechRecognitionPermission() async -> NuxPermissionStatus
+    func screenTimeStatus() async -> NuxPermissionStatus
+    func requestScreenTimePermission() async -> NuxPermissionStatus
+    func exactAlarmStatus() async -> NuxPermissionStatus
+    func requestExactAlarmPermission() async -> NuxPermissionStatus
+    func batteryOptimizationStatus() async -> NuxPermissionStatus
+    func requestIgnoreBatteryOptimizations() async -> NuxPermissionStatus
+    func usageAccessStatus() async -> NuxPermissionStatus
+    func requestUsageAccessPermission() async -> NuxPermissionStatus
+    func overlayStatus() async -> NuxPermissionStatus
+    func requestOverlayPermission() async -> NuxPermissionStatus
 }
 
 public extension NuxAppAdapter {
-    func notificationStatus() async -> NuxPermissionState { .unknown }
-    func requestNotificationPermission() async -> NuxPermissionState { .unknown }
-    func trackingStatus() async -> NuxPermissionState { .unknown }
-    func requestTrackingPermission() async -> NuxPermissionState { .unknown }
+    func openAppSettings(section: NuxAppSettingsSection?) async -> Bool { false }
+    func notificationStatus() async -> NuxPermissionStatus { .unknown }
+    func requestNotificationPermission(provisional: Bool) async -> NuxPermissionStatus { .unknown }
+    func trackingStatus() async -> NuxPermissionStatus { .unknown }
+    func requestTrackingPermission() async -> NuxPermissionStatus { .unknown }
+    func cameraStatus() async -> NuxPermissionStatus { .unknown }
+    func requestCameraPermission() async -> NuxPermissionStatus { .unknown }
+    func microphoneStatus() async -> NuxPermissionStatus { .unknown }
+    func requestMicrophonePermission() async -> NuxPermissionStatus { .unknown }
+    func photosStatus() async -> NuxLimitedPermissionStatus { .unknown }
+    func requestPhotosPermission() async -> NuxLimitedPermissionStatus { .unknown }
+    func photosAddOnlyStatus() async -> NuxPermissionStatus { .unknown }
+    func requestPhotosAddOnlyPermission() async -> NuxPermissionStatus { .unknown }
+    func locationStatus() async -> NuxLocationPermissionStatus { .unknown }
+    func requestLocationPermission(accuracy: NuxLocationAccuracy?) async -> NuxLocationPermissionStatus { .unknown }
+    func requestBackgroundLocationPermission() async -> NuxLocationPermissionStatus { .unknown }
+    func contactsStatus() async -> NuxLimitedPermissionStatus { .unknown }
+    func requestContactsPermission() async -> NuxLimitedPermissionStatus { .unknown }
+    func calendarStatus(access: NuxCalendarAccess?) async -> NuxPermissionStatus { .unknown }
+    func requestCalendarPermission(access: NuxCalendarAccess?) async -> NuxPermissionStatus { .unknown }
+    func remindersStatus() async -> NuxPermissionStatus { .unknown }
+    func requestRemindersPermission() async -> NuxPermissionStatus { .unknown }
+    func bluetoothStatus() async -> NuxPermissionStatus { .unknown }
+    func requestBluetoothPermission() async -> NuxPermissionStatus { .unknown }
+    func motionStatus() async -> NuxPermissionStatus { .unknown }
+    func requestMotionPermission() async -> NuxPermissionStatus { .unknown }
+    func localNetworkStatus() async -> NuxPermissionStatus { .unknown }
+    func requestLocalNetworkPermission() async -> NuxPermissionStatus { .unknown }
+    func speechRecognitionStatus() async -> NuxPermissionStatus { .unknown }
+    func requestSpeechRecognitionPermission() async -> NuxPermissionStatus { .unknown }
+    func screenTimeStatus() async -> NuxPermissionStatus { .unknown }
+    func requestScreenTimePermission() async -> NuxPermissionStatus { .unknown }
+    func exactAlarmStatus() async -> NuxPermissionStatus { .granted }
+    func requestExactAlarmPermission() async -> NuxPermissionStatus { .granted }
+    func batteryOptimizationStatus() async -> NuxPermissionStatus { .unknown }
+    func requestIgnoreBatteryOptimizations() async -> NuxPermissionStatus { .unknown }
+    func usageAccessStatus() async -> NuxPermissionStatus { .unknown }
+    func requestUsageAccessPermission() async -> NuxPermissionStatus { .unknown }
+    func overlayStatus() async -> NuxPermissionStatus { .unknown }
+    func requestOverlayPermission() async -> NuxPermissionStatus { .unknown }
 }
 
 /// Default standalone `nux/app` adapter backed by `UIApplication.shared.open`,
 /// `UNUserNotificationCenter`, and (on iOS when configured in `Info.plist`)
-/// `ATTrackingManager`. Any individual hook may be overridden via closures.
+/// `ATTrackingManager`. Additional Info.plist-gated permissions (Camera, Mic,
+/// Photos, Location, Contacts, Calendar, Reminders, Bluetooth, Motion, Speech)
+/// can be enabled by passing `NuxSystemPermissionsProvider()` from the optional
+/// `NuxPermissions` product.
 public struct NuxDefaultAppAdapter: NuxAppAdapter, Sendable {
     private let openLinkOverride: (@Sendable (URL) async -> Bool)?
-    private let notificationStatusOverride: (@Sendable () async -> NuxPermissionState)?
-    private let requestNotificationPermissionOverride: (@Sendable () async -> NuxPermissionState)?
-    private let trackingStatusOverride: (@Sendable () async -> NuxPermissionState)?
-    private let requestTrackingPermissionOverride: (@Sendable () async -> NuxPermissionState)?
+    private let openAppSettingsOverride: (@Sendable (NuxAppSettingsSection?) async -> Bool)?
+    private let notificationStatusOverride: (@Sendable () async -> NuxPermissionStatus)?
+    private let requestNotificationPermissionOverride: (@Sendable (Bool) async -> NuxPermissionStatus)?
+    private let trackingStatusOverride: (@Sendable () async -> NuxPermissionStatus)?
+    private let requestTrackingPermissionOverride: (@Sendable () async -> NuxPermissionStatus)?
+    private let permissionsProvider: (any NuxPermissionsProvider)?
 
     public init(
         openLink: (@Sendable (URL) async -> Bool)? = nil,
-        notificationStatus: (@Sendable () async -> NuxPermissionState)? = nil,
-        requestNotificationPermission: (@Sendable () async -> NuxPermissionState)? = nil,
-        trackingStatus: (@Sendable () async -> NuxPermissionState)? = nil,
-        requestTrackingPermission: (@Sendable () async -> NuxPermissionState)? = nil
+        openAppSettings: (@Sendable (NuxAppSettingsSection?) async -> Bool)? = nil,
+        notificationStatus: (@Sendable () async -> NuxPermissionStatus)? = nil,
+        requestNotificationPermission: (@Sendable (Bool) async -> NuxPermissionStatus)? = nil,
+        trackingStatus: (@Sendable () async -> NuxPermissionStatus)? = nil,
+        requestTrackingPermission: (@Sendable () async -> NuxPermissionStatus)? = nil,
+        permissions: (any NuxPermissionsProvider)? = nil
     ) {
         self.openLinkOverride = openLink
+        self.openAppSettingsOverride = openAppSettings
         self.notificationStatusOverride = notificationStatus
         self.requestNotificationPermissionOverride = requestNotificationPermission
         self.trackingStatusOverride = trackingStatus
         self.requestTrackingPermissionOverride = requestTrackingPermission
+        self.permissionsProvider = permissions
     }
 
     /// Validates a link URL string for `nux/app`'s `open_link(url:)` extern.
@@ -100,6 +359,24 @@ public struct NuxDefaultAppAdapter: NuxAppAdapter, Sendable {
         #endif
     }
 
+    public func openAppSettings(section: NuxAppSettingsSection?) async -> Bool {
+        if let openAppSettingsOverride {
+            return await openAppSettingsOverride(section)
+        }
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        let targetString: String
+        if section == .notifications, #available(iOS 16.0, *) {
+            targetString = UIApplication.openNotificationSettingsURLString
+        } else {
+            targetString = UIApplication.openSettingsURLString
+        }
+        guard let url = URL(string: targetString) else { return false }
+        return await Self.openURLOnMainActor(url)
+        #else
+        return false
+        #endif
+    }
+
     private static var supportsUserNotificationCenter: Bool {
         guard let bundleIdentifier = Bundle.main.bundleIdentifier, !bundleIdentifier.isEmpty else {
             return false
@@ -108,7 +385,7 @@ public struct NuxDefaultAppAdapter: NuxAppAdapter, Sendable {
         return pathExtension == "app" || pathExtension == "appex"
     }
 
-    public func notificationStatus() async -> NuxPermissionState {
+    public func notificationStatus() async -> NuxPermissionStatus {
         if let notificationStatusOverride {
             return await notificationStatusOverride()
         }
@@ -119,15 +396,19 @@ public struct NuxDefaultAppAdapter: NuxAppAdapter, Sendable {
         return Self.mapNotificationStatus(settings.authorizationStatus)
     }
 
-    public func requestNotificationPermission() async -> NuxPermissionState {
+    public func requestNotificationPermission(provisional: Bool = false) async -> NuxPermissionStatus {
         if let requestNotificationPermissionOverride {
-            return await requestNotificationPermissionOverride()
+            return await requestNotificationPermissionOverride(provisional)
         }
         guard Self.supportsUserNotificationCenter else {
             return .unknown
         }
+        var options: UNAuthorizationOptions = [.alert, .badge, .sound]
+        if provisional {
+            options.insert(.provisional)
+        }
         do {
-            _ = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound])
+            _ = try await UNUserNotificationCenter.current().requestAuthorization(options: options)
         } catch {
             // Re-read current status so callers still receive an accurate state.
         }
@@ -135,7 +416,7 @@ public struct NuxDefaultAppAdapter: NuxAppAdapter, Sendable {
         return Self.mapNotificationStatus(settings.authorizationStatus)
     }
 
-    public func trackingStatus() async -> NuxPermissionState {
+    public func trackingStatus() async -> NuxPermissionStatus {
         if let trackingStatusOverride {
             return await trackingStatusOverride()
         }
@@ -146,7 +427,7 @@ public struct NuxDefaultAppAdapter: NuxAppAdapter, Sendable {
         #endif
     }
 
-    public func requestTrackingPermission() async -> NuxPermissionState {
+    public func requestTrackingPermission() async -> NuxPermissionStatus {
         if let requestTrackingPermissionOverride {
             return await requestTrackingPermissionOverride()
         }
@@ -162,7 +443,124 @@ public struct NuxDefaultAppAdapter: NuxAppAdapter, Sendable {
         #endif
     }
 
-    private static func mapNotificationStatus(_ status: UNAuthorizationStatus) -> NuxPermissionState {
+    public func cameraStatus() async -> NuxPermissionStatus {
+        await permissionsProvider?.cameraStatus() ?? .unknown
+    }
+
+    public func requestCameraPermission() async -> NuxPermissionStatus {
+        await permissionsProvider?.requestCameraPermission() ?? .unknown
+    }
+
+    public func microphoneStatus() async -> NuxPermissionStatus {
+        await permissionsProvider?.microphoneStatus() ?? .unknown
+    }
+
+    public func requestMicrophonePermission() async -> NuxPermissionStatus {
+        await permissionsProvider?.requestMicrophonePermission() ?? .unknown
+    }
+
+    public func photosStatus() async -> NuxLimitedPermissionStatus {
+        await permissionsProvider?.photosStatus() ?? .unknown
+    }
+
+    public func requestPhotosPermission() async -> NuxLimitedPermissionStatus {
+        await permissionsProvider?.requestPhotosPermission() ?? .unknown
+    }
+
+    public func photosAddOnlyStatus() async -> NuxPermissionStatus {
+        await permissionsProvider?.photosAddOnlyStatus() ?? .unknown
+    }
+
+    public func requestPhotosAddOnlyPermission() async -> NuxPermissionStatus {
+        await permissionsProvider?.requestPhotosAddOnlyPermission() ?? .unknown
+    }
+
+    public func locationStatus() async -> NuxLocationPermissionStatus {
+        await permissionsProvider?.locationStatus() ?? .unknown
+    }
+
+    public func requestLocationPermission(accuracy: NuxLocationAccuracy?) async -> NuxLocationPermissionStatus {
+        await permissionsProvider?.requestLocationPermission(accuracy: accuracy) ?? .unknown
+    }
+
+    public func requestBackgroundLocationPermission() async -> NuxLocationPermissionStatus {
+        await permissionsProvider?.requestBackgroundLocationPermission() ?? .unknown
+    }
+
+    public func contactsStatus() async -> NuxLimitedPermissionStatus {
+        await permissionsProvider?.contactsStatus() ?? .unknown
+    }
+
+    public func requestContactsPermission() async -> NuxLimitedPermissionStatus {
+        await permissionsProvider?.requestContactsPermission() ?? .unknown
+    }
+
+    public func calendarStatus(access: NuxCalendarAccess?) async -> NuxPermissionStatus {
+        await permissionsProvider?.calendarStatus(access: access) ?? .unknown
+    }
+
+    public func requestCalendarPermission(access: NuxCalendarAccess?) async -> NuxPermissionStatus {
+        await permissionsProvider?.requestCalendarPermission(access: access) ?? .unknown
+    }
+
+    public func remindersStatus() async -> NuxPermissionStatus {
+        await permissionsProvider?.remindersStatus() ?? .unknown
+    }
+
+    public func requestRemindersPermission() async -> NuxPermissionStatus {
+        await permissionsProvider?.requestRemindersPermission() ?? .unknown
+    }
+
+    public func bluetoothStatus() async -> NuxPermissionStatus {
+        await permissionsProvider?.bluetoothStatus() ?? .unknown
+    }
+
+    public func requestBluetoothPermission() async -> NuxPermissionStatus {
+        await permissionsProvider?.requestBluetoothPermission() ?? .unknown
+    }
+
+    public func motionStatus() async -> NuxPermissionStatus {
+        await permissionsProvider?.motionStatus() ?? .unknown
+    }
+
+    public func requestMotionPermission() async -> NuxPermissionStatus {
+        await permissionsProvider?.requestMotionPermission() ?? .unknown
+    }
+
+    public func localNetworkStatus() async -> NuxPermissionStatus {
+        await permissionsProvider?.localNetworkStatus() ?? .unknown
+    }
+
+    public func requestLocalNetworkPermission() async -> NuxPermissionStatus {
+        await permissionsProvider?.requestLocalNetworkPermission() ?? .unknown
+    }
+
+    public func speechRecognitionStatus() async -> NuxPermissionStatus {
+        await permissionsProvider?.speechRecognitionStatus() ?? .unknown
+    }
+
+    public func requestSpeechRecognitionPermission() async -> NuxPermissionStatus {
+        await permissionsProvider?.requestSpeechRecognitionPermission() ?? .unknown
+    }
+
+    public func screenTimeStatus() async -> NuxPermissionStatus {
+        await permissionsProvider?.screenTimeStatus() ?? .unknown
+    }
+
+    public func requestScreenTimePermission() async -> NuxPermissionStatus {
+        await permissionsProvider?.requestScreenTimePermission() ?? .unknown
+    }
+
+    public func exactAlarmStatus() async -> NuxPermissionStatus { .granted }
+    public func requestExactAlarmPermission() async -> NuxPermissionStatus { .granted }
+    public func batteryOptimizationStatus() async -> NuxPermissionStatus { .unknown }
+    public func requestIgnoreBatteryOptimizations() async -> NuxPermissionStatus { .unknown }
+    public func usageAccessStatus() async -> NuxPermissionStatus { .unknown }
+    public func requestUsageAccessPermission() async -> NuxPermissionStatus { .unknown }
+    public func overlayStatus() async -> NuxPermissionStatus { .unknown }
+    public func requestOverlayPermission() async -> NuxPermissionStatus { .unknown }
+
+    private static func mapNotificationStatus(_ status: UNAuthorizationStatus) -> NuxPermissionStatus {
         switch status {
         case .notDetermined:
             return .prompt
@@ -186,7 +584,7 @@ public struct NuxDefaultAppAdapter: NuxAppAdapter, Sendable {
     }
 
     #if canImport(AppTrackingTransparency)
-    private static func mapTrackingStatus(_ status: ATTrackingManager.AuthorizationStatus) -> NuxPermissionState {
+    private static func mapTrackingStatus(_ status: ATTrackingManager.AuthorizationStatus) -> NuxPermissionStatus {
         switch status {
         case .notDetermined:
             return .prompt

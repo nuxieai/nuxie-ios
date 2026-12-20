@@ -1,5 +1,8 @@
 import Foundation
 import StoreKit
+#if os(iOS) && !targetEnvironment(macCatalyst)
+import UIKit
+#endif
 
 /// Introductory offer kind matching `nux/store`'s `Product.offer` enum.
 public enum NuxStoreOfferKind: String, Equatable, Hashable, Sendable {
@@ -90,6 +93,19 @@ public enum NuxStorePurchaseStatus: String, Equatable, Hashable, Sendable {
     case pending
 }
 
+/// Outcome of `nux/store`'s `requestReview` call (`ReviewOutcome.status`).
+public enum NuxStoreReviewOutcome: String, Equatable, Hashable, Sendable {
+    case completed
+    case notShown = "not_shown"
+}
+
+/// Outcome of `nux/store`'s `manageSubscriptions` or `redeemOfferCode` call (`StoreSheetOutcome.status`).
+public enum NuxStoreSheetOutcome: String, Equatable, Hashable, Sendable {
+    case completed
+    case canceled
+    case unavailable
+}
+
 /// Store error classification mapped to Primer's structured `Failure.code`.
 public enum NuxStoreError: Error, Equatable, Sendable {
     case offline
@@ -97,19 +113,29 @@ public enum NuxStoreError: Error, Equatable, Sendable {
     case other(String)
 }
 
-/// Minimal 3-method delegate answering `nux/store` calls (`product`, `purchase`, `restore`)
-/// without requiring any Nuxie Cloud connection.
+/// Minimal delegate answering `nux/store` calls (`product`, `purchase`, `restore`,
+/// `requestReview`, `manageSubscriptions`, `redeemOfferCode`) without requiring
+/// any Nuxie Cloud connection.
 public protocol NuxStoreDelegate: Sendable {
     func product(id: String) async throws -> NuxStoreProduct?
     func purchase(productId: String) async -> NuxStorePurchaseStatus
     func restore() async -> NuxStorePurchaseStatus
     func has(id: String) async throws -> Bool
+    func requestReview() async -> NuxStoreReviewOutcome
+    func manageSubscriptions(productId: String?) async -> NuxStoreSheetOutcome
+    func redeemOfferCode() async -> NuxStoreSheetOutcome
 }
 
 public extension NuxStoreDelegate {
     func has(id: String) async throws -> Bool {
         try await product(id: id)?.owned ?? false
     }
+
+    func requestReview() async -> NuxStoreReviewOutcome { .notShown }
+
+    func manageSubscriptions(productId: String?) async -> NuxStoreSheetOutcome { .unavailable }
+
+    func redeemOfferCode() async -> NuxStoreSheetOutcome { .unavailable }
 }
 
 /// Standalone StoreKit 2 adapter for `nux/store` with zero Nuxie Cloud dependency.
@@ -207,6 +233,80 @@ public struct NuxStoreKitAdapter: NuxStoreDelegate, Sendable {
             return .failed
         }
     }
+
+    public func requestReview() async -> NuxStoreReviewOutcome {
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        return await MainActor.run {
+            guard let scene = Self.activeWindowScene() else {
+                return .notShown
+            }
+            if #available(iOS 16.0, *) {
+                AppStore.requestReview(in: scene)
+            } else {
+                SKStoreReviewController.requestReview(in: scene)
+            }
+            return .completed
+        }
+        #else
+        return .notShown
+        #endif
+    }
+
+    public func manageSubscriptions(productId: String?) async -> NuxStoreSheetOutcome {
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        return await Self.presentManageSubscriptionsOnMainActor()
+        #else
+        return .unavailable
+        #endif
+    }
+
+    public func redeemOfferCode() async -> NuxStoreSheetOutcome {
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        return await Self.presentRedeemOfferCodeOnMainActor()
+        #else
+        return .unavailable
+        #endif
+    }
+
+    #if os(iOS) && !targetEnvironment(macCatalyst)
+    @MainActor
+    private static func activeWindowScene() -> UIWindowScene? {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }
+            ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+    }
+
+    @MainActor
+    private static func presentManageSubscriptionsOnMainActor() async -> NuxStoreSheetOutcome {
+        guard let scene = activeWindowScene() else {
+            return .unavailable
+        }
+        do {
+            try await AppStore.showManageSubscriptions(in: scene)
+            return .completed
+        } catch StoreKitError.userCancelled {
+            return .canceled
+        } catch {
+            return .unavailable
+        }
+    }
+
+    @MainActor
+    private static func presentRedeemOfferCodeOnMainActor() async -> NuxStoreSheetOutcome {
+        guard #available(iOS 16.0, *), let scene = activeWindowScene() else {
+            return .unavailable
+        }
+        do {
+            try await AppStore.presentOfferCodeRedeemSheet(in: scene)
+            return .completed
+        } catch StoreKitError.userCancelled {
+            return .canceled
+        } catch {
+            return .unavailable
+        }
+    }
+    #endif
 
     private static func isOwned(productID: String) async -> Bool {
         for await verification in Transaction.currentEntitlements {

@@ -138,18 +138,117 @@ package final class NuxExternRouter: @unchecked Sendable {
                 reason: "open-link-failed",
                 message: "The link could not be opened."
             )
+        case "openAppSettings":
+            let section: NuxAppSettingsSection?
+            if case .string(let raw)? = call.arguments["section"] {
+                section = NuxAppSettingsSection(rawValue: raw)
+            } else {
+                section = nil
+            }
+            let opened = await app.openAppSettings(section: section)
+            return .fields([.bool(opened)])
         case "notificationStatus":
-            let state = await app.notificationStatus()
-            return .fields([.string(state.rawValue)])
+            return .fields(await app.notificationStatus().orderedPrimerFields)
         case "requestNotificationPermission":
-            let state = await app.requestNotificationPermission()
-            return .fields([.string(state.rawValue)])
+            let provisional: Bool
+            if case .bool(let flag)? = call.arguments["provisional"] {
+                provisional = flag
+            } else {
+                provisional = false
+            }
+            return .fields(await app.requestNotificationPermission(provisional: provisional).orderedPrimerFields)
         case "trackingStatus":
-            let state = await app.trackingStatus()
-            return .fields([.string(state.rawValue)])
+            return .fields(await app.trackingStatus().orderedPrimerFields)
         case "requestTrackingPermission":
-            let state = await app.requestTrackingPermission()
-            return .fields([.string(state.rawValue)])
+            return .fields(await app.requestTrackingPermission().orderedPrimerFields)
+        case "cameraStatus":
+            return .fields(await app.cameraStatus().orderedPrimerFields)
+        case "requestCameraPermission":
+            return .fields(await app.requestCameraPermission().orderedPrimerFields)
+        case "microphoneStatus":
+            return .fields(await app.microphoneStatus().orderedPrimerFields)
+        case "requestMicrophonePermission":
+            return .fields(await app.requestMicrophonePermission().orderedPrimerFields)
+        case "photosStatus":
+            return .fields(await app.photosStatus().orderedPrimerFields)
+        case "requestPhotosPermission":
+            return .fields(await app.requestPhotosPermission().orderedPrimerFields)
+        case "photosAddOnlyStatus":
+            return .fields(await app.photosAddOnlyStatus().orderedPrimerFields)
+        case "requestPhotosAddOnlyPermission":
+            return .fields(await app.requestPhotosAddOnlyPermission().orderedPrimerFields)
+        case "locationStatus":
+            return .fields(await app.locationStatus().orderedPrimerFields)
+        case "requestLocationPermission":
+            let accuracy: NuxLocationAccuracy?
+            if case .string(let raw)? = call.arguments["accuracy"] {
+                accuracy = NuxLocationAccuracy(rawValue: raw)
+            } else {
+                accuracy = nil
+            }
+            return .fields(await app.requestLocationPermission(accuracy: accuracy).orderedPrimerFields)
+        case "requestBackgroundLocationPermission":
+            return .fields(await app.requestBackgroundLocationPermission().orderedPrimerFields)
+        case "contactsStatus":
+            return .fields(await app.contactsStatus().orderedPrimerFields)
+        case "requestContactsPermission":
+            return .fields(await app.requestContactsPermission().orderedPrimerFields)
+        case "calendarStatus":
+            let access: NuxCalendarAccess?
+            if case .string(let raw)? = call.arguments["access"] {
+                access = NuxCalendarAccess(rawValue: raw)
+            } else {
+                access = nil
+            }
+            return .fields(await app.calendarStatus(access: access).orderedPrimerFields)
+        case "requestCalendarPermission":
+            let access: NuxCalendarAccess?
+            if case .string(let raw)? = call.arguments["access"] {
+                access = NuxCalendarAccess(rawValue: raw)
+            } else {
+                access = nil
+            }
+            return .fields(await app.requestCalendarPermission(access: access).orderedPrimerFields)
+        case "remindersStatus":
+            return .fields(await app.remindersStatus().orderedPrimerFields)
+        case "requestRemindersPermission":
+            return .fields(await app.requestRemindersPermission().orderedPrimerFields)
+        case "bluetoothStatus":
+            return .fields(await app.bluetoothStatus().orderedPrimerFields)
+        case "requestBluetoothPermission":
+            return .fields(await app.requestBluetoothPermission().orderedPrimerFields)
+        case "motionStatus":
+            return .fields(await app.motionStatus().orderedPrimerFields)
+        case "requestMotionPermission":
+            return .fields(await app.requestMotionPermission().orderedPrimerFields)
+        case "localNetworkStatus":
+            return .fields(await app.localNetworkStatus().orderedPrimerFields)
+        case "requestLocalNetworkPermission":
+            return .fields(await app.requestLocalNetworkPermission().orderedPrimerFields)
+        case "speechRecognitionStatus":
+            return .fields(await app.speechRecognitionStatus().orderedPrimerFields)
+        case "requestSpeechRecognitionPermission":
+            return .fields(await app.requestSpeechRecognitionPermission().orderedPrimerFields)
+        case "screenTimeStatus":
+            return .fields(await app.screenTimeStatus().orderedPrimerFields)
+        case "requestScreenTimePermission":
+            return .fields(await app.requestScreenTimePermission().orderedPrimerFields)
+        case "exactAlarmStatus":
+            return .fields(await app.exactAlarmStatus().orderedPrimerFields)
+        case "requestExactAlarmPermission":
+            return .fields(await app.requestExactAlarmPermission().orderedPrimerFields)
+        case "batteryOptimizationStatus":
+            return .fields(await app.batteryOptimizationStatus().orderedPrimerFields)
+        case "requestIgnoreBatteryOptimizations":
+            return .fields(await app.requestIgnoreBatteryOptimizations().orderedPrimerFields)
+        case "usageAccessStatus":
+            return .fields(await app.usageAccessStatus().orderedPrimerFields)
+        case "requestUsageAccessPermission":
+            return .fields(await app.requestUsageAccessPermission().orderedPrimerFields)
+        case "overlayStatus":
+            return .fields(await app.overlayStatus().orderedPrimerFields)
+        case "requestOverlayPermission":
+            return .fields(await app.requestOverlayPermission().orderedPrimerFields)
         default:
             return nil
         }
@@ -206,6 +305,21 @@ package final class NuxExternRouter: @unchecked Sendable {
         case "restore":
             let status = await store.restore()
             return .fields([.string(status.rawValue)])
+        case "requestReview":
+            let outcome = await store.requestReview()
+            return .fields([.string(outcome.rawValue)])
+        case "manageSubscriptions":
+            let productId: String?
+            if case .string(let id)? = call.arguments["product_id"], !id.isEmpty {
+                productId = id
+            } else {
+                productId = nil
+            }
+            let outcome = await store.manageSubscriptions(productId: productId)
+            return .fields([.string(outcome.rawValue)])
+        case "redeemOfferCode":
+            let outcome = await store.redeemOfferCode()
+            return .fields([.string(outcome.rawValue)])
         default:
             return nil
         }

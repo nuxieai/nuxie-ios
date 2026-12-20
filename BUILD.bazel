@@ -56,6 +56,17 @@ swift_library(
 )
 alias(name = "NuxMac", actual = ":Nux")
 
+swift_library(
+    name = "NuxPermissions",
+    module_name = "NuxPermissions",
+    package_name = "Nuxie",
+    srcs = glob(["Sources/NuxPermissions/**/*.swift"]),
+    copts = _SWIFT,
+    features = ["swift.enable_testing"],
+    deps = [":Nux"],
+    testonly = sdk_machine_host_testonly(),
+)
+
 # Public SwiftInfo/CcInfo providers let wrappers statically link the SDK into
 # their existing bridge framework without adding an unembedded dynamic Nuxie.
 swift_library(
@@ -222,7 +233,7 @@ sdk_test_library(
     srcs = glob(["Tests/NuxTests/**/*.swift"]),
     defines = ["SWIFT_PACKAGE"] + sdk_nux_machine_defines(),
     strict_concurrency = True,
-    deps = [":Nux"],
+    deps = [":Nux", ":NuxPermissions"],
 )
 ios_unit_test(
     name = "NuxTests",
@@ -239,7 +250,7 @@ sdk_test_library(
     srcs = glob(["Tests/NuxTests/**/*.swift"]),
     defines = ["SWIFT_PACKAGE"],
     strict_concurrency = True,
-    deps = [":Nux"],
+    deps = [":Nux", ":NuxPermissions"],
 )
 macos_unit_test(
     name = "NuxMacTests",

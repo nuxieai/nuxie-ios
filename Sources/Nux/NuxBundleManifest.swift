@@ -111,6 +111,7 @@ public struct NuxManifestCapabilities: Equatable, Sendable {
     public let hasNativeShaders: Bool
     public let hasScripts: Bool
     public let libraries: [String]
+    public let requiredCapabilities: [String]
     public let requiredClientResources: [NuxManifestClientResource]
 
     public init(
@@ -120,6 +121,7 @@ public struct NuxManifestCapabilities: Equatable, Sendable {
         hasNativeShaders: Bool = false,
         hasScripts: Bool = false,
         libraries: [String] = [],
+        requiredCapabilities: [String] = [],
         requiredClientResources: [NuxManifestClientResource] = []
     ) {
         self.clientExterns = clientExterns
@@ -128,6 +130,7 @@ public struct NuxManifestCapabilities: Equatable, Sendable {
         self.hasNativeShaders = hasNativeShaders
         self.hasScripts = hasScripts
         self.libraries = libraries
+        self.requiredCapabilities = requiredCapabilities
         self.requiredClientResources = requiredClientResources
     }
 }
@@ -312,6 +315,7 @@ public struct NuxBundleManifest: Equatable, Sendable {
                 hasNativeShaders: caps.hasNativeShaders ?? false,
                 hasScripts: caps.hasScripts ?? false,
                 libraries: caps.libraries ?? [],
+                requiredCapabilities: caps.requiredCapabilities ?? [],
                 requiredClientResources: (caps.requiredClientResources ?? []).map {
                     NuxManifestClientResource(name: $0.name, type: $0.type)
                 }
@@ -697,6 +701,7 @@ private struct RawCapabilities: Decodable {
     let hasNativeShaders: Bool?
     let hasScripts: Bool?
     let libraries: [String]?
+    let requiredCapabilities: [String]?
     let requiredClientResources: [RawClientResource]?
 }
 
