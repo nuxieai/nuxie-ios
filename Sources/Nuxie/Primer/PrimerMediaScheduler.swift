@@ -102,7 +102,12 @@ package actor PrimerMediaScheduler {
     private struct ActivePrefetch {
         let key: String
         let handleId: UUID?
+        /// Permit tier currently accounted in `activeCritical`/`activeVisible`/`activePrefetch`.
         var tier: PrimerMediaPriority
+        /// Highest promoted priority (may exceed `tier` when the destination tier
+        /// is at capacity so the active transfer stays immune from preemption
+        /// without exceeding configured concurrency caps).
+        var effectivePriority: PrimerMediaPriority
         let cancel: @Sendable () -> Void
     }
 
@@ -328,6 +333,7 @@ package actor PrimerMediaScheduler {
                 key: key,
                 handleId: jobHandle?.id,
                 tier: .prefetch,
+                effectivePriority: .prefetch,
                 cancel: { child.cancel() }
             )
 
@@ -470,21 +476,29 @@ package actor PrimerMediaScheduler {
                   priority < entry.tier else {
                 continue
             }
-            decrementActive(entry.tier)
-            incrementActive(priority)
-            entry.tier = priority
-            activeForegroundJobs[id] = entry
-            promoted = true
+            // Only transfer the permit when destination tier has capacity so
+            // promoting a running P1 job never exceeds `maxCritical` or admits
+            // extra concurrent work beyond configured limits.
+            if hasCapacity(for: priority) {
+                decrementActive(entry.tier)
+                incrementActive(priority)
+                entry.tier = priority
+                activeForegroundJobs[id] = entry
+                promoted = true
+            }
         }
         for id in Array(activePrefetchEntries.keys) {
             guard var entry = activePrefetchEntries[id],
                   matchesActivePrefetch(entry),
-                  priority < entry.tier else {
+                  priority < entry.effectivePriority else {
                 continue
             }
-            decrementActive(entry.tier)
-            incrementActive(priority)
-            entry.tier = priority
+            entry.effectivePriority = priority
+            if priority < entry.tier, hasCapacity(for: priority) {
+                decrementActive(entry.tier)
+                incrementActive(priority)
+                entry.tier = priority
+            }
             activePrefetchEntries[id] = entry
             promoted = true
         }
@@ -557,12 +571,24 @@ package actor PrimerMediaScheduler {
         }
     }
 
+    private var hasPromotedActivePrefetch: Bool {
+        activePrefetchEntries.values.contains { $0.effectivePriority < .prefetch }
+    }
+
+    private func hasCapacity(for tier: PrimerMediaPriority) -> Bool {
+        switch tier {
+        case .critical: return activeCritical < maxCritical
+        case .visible: return activeVisible < maxVisible
+        case .prefetch: return activePrefetch < maxPrefetch
+        }
+    }
+
     private func isDemandedByForeground(_ key: String) -> Bool {
         foregroundDemands.values.contains(key)
             || syncDemands.contains(key: key)
             || startingPrefetches.values.contains(where: { $0.key == key && $0.desiredTier < .prefetch })
             || activeForegroundJobs.values.contains(where: { $0.key == key })
-            || activePrefetchEntries.values.contains(where: { $0.key == key && $0.tier < .prefetch })
+            || activePrefetchEntries.values.contains(where: { $0.key == key && $0.effectivePriority < .prefetch })
             || pendingCritical.contains(where: { $0.key == key })
             || pendingVisible.contains(where: { $0.key == key })
     }
@@ -586,7 +612,7 @@ package actor PrimerMediaScheduler {
         var kept: [UUID: ActivePrefetch] = [:]
         var toCancel: [(UUID, ActivePrefetch)] = []
         for (id, entry) in activePrefetchEntries {
-            if entry.tier < .prefetch || excludingKeys.contains(entry.key) || isDemandedByForeground(entry.key) {
+            if entry.effectivePriority < .prefetch || excludingKeys.contains(entry.key) || isDemandedByForeground(entry.key) {
                 kept[id] = entry
             } else {
                 toCancel.append((id, entry))
@@ -653,6 +679,7 @@ package actor PrimerMediaScheduler {
         case .prefetch:
             return activeCritical == 0
                 && activeVisible == 0
+                && !hasPromotedActivePrefetch
                 && pendingCritical.isEmpty
                 && pendingVisible.isEmpty
                 && activePrefetch < maxPrefetch
@@ -728,6 +755,7 @@ package actor PrimerMediaScheduler {
         }
         while activeCritical == 0,
               activeVisible == 0,
+              !hasPromotedActivePrefetch,
               pendingCritical.isEmpty,
               pendingVisible.isEmpty,
               activePrefetch < maxPrefetch,

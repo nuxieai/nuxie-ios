@@ -802,7 +802,64 @@ final class PrimerPhase3ZeroShimmerPlaceholdersPriorityTests: XCTestCase {
         XCTAssertEqual(capDrained.activeP1, 0)
         XCTAssertEqual(capDrained.pendingP0, 0)
 
-        // 3. Per-job `promoteJobs` must NEVER elevate independent catalog P2 jobs
+        // 3. Promoting a running P1 job while maxCritical is ALREADY saturated
+        //    must preserve maxCritical (never exceeding 1 active P0 or admitting
+        //    an extra queued P1 beyond configured limits).
+        let satScheduler = PrimerMediaScheduler(maxCritical: 1, maxVisible: 1, maxPrefetch: 1)
+        let satP0Started = P33Gate()
+        let satP0Gate = P33Gate()
+        let satP1Started = P33Gate()
+        let satP1Gate = P33Gate()
+        let satQueuedP1Ran = P33LockedBox<Bool>(false)
+        let satP1Handle = PrimerMediaJobHandle(initialPriority: .visible)
+
+        let satP0 = Task {
+            try await satScheduler.run(key: "sat_p0", priority: .critical) {
+                await satP0Started.open()
+                await satP0Gate.wait()
+            }
+        }
+        let satP1 = Task {
+            try await satScheduler.run(key: "sat_p1", priority: .visible, jobHandle: satP1Handle) {
+                await satP1Started.open()
+                await satP1Gate.wait()
+            }
+        }
+        await satP0Started.wait()
+        await satP1Started.wait()
+
+        let satQueuedP1 = Task {
+            try await satScheduler.run(key: "sat_p1_queued", priority: .visible) {
+                satQueuedP1Ran.set(true)
+            }
+        }
+        let satQueueDeadline = Date().addingTimeInterval(3)
+        while await satScheduler.stats().pendingP1 < 1, Date() < satQueueDeadline {
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+
+        satP1Handle.promote(to: .critical)
+        await satScheduler.promoteJobs([
+            PrimerMediaScheduler.JobPromotion(handleId: satP1Handle.id, key: "sat_p1", priority: .critical)
+        ])
+        let satStats = await satScheduler.stats()
+        XCTAssertEqual(satStats.activeP0, 1, "Promoting running P1 while maxCritical == 1 is saturated must not exceed maxCritical")
+        XCTAssertEqual(satStats.activeP1, 1, "Running P1 must retain its P1 permit while P0 is at capacity")
+        XCTAssertEqual(satStats.pendingP1, 1, "Queued P1 must not be admitted beyond configured concurrency caps")
+        XCTAssertFalse(satQueuedP1Ran.get())
+
+        await satP0Gate.open()
+        await satP1Gate.open()
+        try await satP0.value
+        try await satP1.value
+        try await satQueuedP1.value
+        XCTAssertTrue(satQueuedP1Ran.get())
+        let satDrained = await satScheduler.stats()
+        XCTAssertEqual(satDrained.activeP0, 0)
+        XCTAssertEqual(satDrained.activeP1, 0)
+        XCTAssertEqual(satDrained.pendingP1, 0)
+
+        // 4. Per-job `promoteJobs` must NEVER elevate independent catalog P2 jobs
         //    sharing the same SHA-256: only edge jobs consume P0 permits, catalog
         //    jobs remain exempt only while foreground demand lasts, and a new
         //    critical plan preempts them immediately after edge cancellation.
@@ -815,10 +872,13 @@ final class PrimerPhase3ZeroShimmerPlaceholdersPriorityTests: XCTestCase {
         let h2 = PrimerMediaJobHandle(initialPriority: .prefetch)
 
         func makeCatalogJob(_ key: String) -> Task<Void, Error> {
-            Task {
-                var attempt = 0
+            let attempts = P33LockedBox<Int>(0)
+            return Task {
                 try await isoScheduler.run(key: key, priority: .prefetch) {
-                    attempt += 1
+                    let attempt = attempts.mutate { n -> Int in
+                        n += 1
+                        return n
+                    }
                     if attempt == 1 {
                         await catalogStarted.increment()
                         do {
@@ -878,7 +938,8 @@ final class PrimerPhase3ZeroShimmerPlaceholdersPriorityTests: XCTestCase {
         while await isoScheduler.stats().activeP0 > 0, Date() < afterEdgeCancelDeadline {
             try await Task.sleep(nanoseconds: 2_000_000)
         }
-        XCTAssertEqual(await isoScheduler.stats().activeP0, 0, "Cancelling edge jobs must release all P0 permits")
+        let afterEdgeCancel = await isoScheduler.stats()
+        XCTAssertEqual(afterEdgeCancel.activeP0, 0, "Cancelling edge jobs must release all P0 permits")
 
         // A new critical plan must start IMMEDIATELY and preempt both background catalog P2 jobs!
         let criticalPlanStarted = P33Gate()
@@ -891,6 +952,10 @@ final class PrimerPhase3ZeroShimmerPlaceholdersPriorityTests: XCTestCase {
         }
         await criticalPlanStarted.wait()
         await catalogPreempted.wait()
+        let preemptDrainDeadline = Date().addingTimeInterval(3)
+        while await isoScheduler.stats().activeP2 > 0, Date() < preemptDrainDeadline {
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
         let duringNewPlan = await isoScheduler.stats()
         XCTAssertEqual(duringNewPlan.activeP0, 1)
         XCTAssertEqual(duringNewPlan.activeP2, 0, "Background catalog jobs must not remain elevated after edge closes")
