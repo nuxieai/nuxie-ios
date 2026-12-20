@@ -496,17 +496,27 @@ final class NuxAdaptersAndRouterTests: XCTestCase {
         let manifest = try NuxBundleManifest.parse(from: Data(json.utf8))
         XCTAssertEqual(manifest.capabilities?.requiredCapabilities, ["nux/app.camera", "nux/store.purchase"])
 
-        // Verify optional NuxSystemPermissionsProvider compiles and degrades cleanly on macOS / hostless test processes.
-        let provider = NuxSystemPermissionsProvider()
+        // Verify optional NuxSystemPermissionsProvider and ATT degrade safely to `.unknown`
+        // (with `canPrompt == false`) whenever Info.plist usage descriptions are absent.
+        let provider = NuxSystemPermissionsProvider(infoPlistLookup: { _ in nil })
         let camStatus = await provider.cameraStatus()
+        let camRequested = await provider.requestCameraPermission()
         let photoStatus = await provider.photosStatus()
-        #if os(macOS)
+        let photoRequested = await provider.requestPhotosPermission()
+        let localNetStatus = await provider.localNetworkStatus()
+        let localNetRequested = await provider.requestLocalNetworkPermission()
+        let defaultAdapter = NuxDefaultAppAdapter(infoPlistLookup: { _ in nil })
+        let trackingStatus = await defaultAdapter.trackingStatus()
+        let trackingRequested = await defaultAdapter.requestTrackingPermission()
+
         XCTAssertEqual(camStatus, .unknown)
+        XCTAssertEqual(camRequested, .unknown)
         XCTAssertEqual(photoStatus, .unknown)
-        #else
-        XCTAssertNotNil(camStatus)
-        XCTAssertNotNil(photoStatus)
-        #endif
+        XCTAssertEqual(photoRequested, .unknown)
+        XCTAssertEqual(localNetStatus, .unknown)
+        XCTAssertEqual(localNetRequested, .unknown)
+        XCTAssertEqual(trackingStatus, .unknown)
+        XCTAssertEqual(trackingRequested, .unknown)
     }
 }
 

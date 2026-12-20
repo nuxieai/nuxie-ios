@@ -142,7 +142,19 @@ public extension NuxStoreDelegate {
 /// Fetches `Product` metadata directly from Apple StoreKit, inspects local verified
 /// `Transaction.currentEntitlements`, and executes native `purchase()` / `AppStore.sync()`.
 public struct NuxStoreKitAdapter: NuxStoreDelegate, Sendable {
+    #if os(iOS) && !targetEnvironment(macCatalyst)
+    private let windowSceneProvider: (@MainActor @Sendable () -> UIWindowScene?)?
+
+    public init(windowSceneProvider: (@MainActor @Sendable () -> UIWindowScene?)? = nil) {
+        self.windowSceneProvider = windowSceneProvider
+    }
+
+    package var hasCustomWindowSceneProvider: Bool {
+        windowSceneProvider != nil
+    }
+    #else
     public init() {}
+    #endif
 
     public func product(id: String) async throws -> NuxStoreProduct? {
         let products: [Product]
@@ -237,7 +249,7 @@ public struct NuxStoreKitAdapter: NuxStoreDelegate, Sendable {
     public func requestReview() async -> NuxStoreReviewOutcome {
         #if os(iOS) && !targetEnvironment(macCatalyst)
         return await MainActor.run {
-            guard let scene = Self.activeWindowScene() else {
+            guard let scene = self.resolveWindowScene() else {
                 return .notShown
             }
             if #available(iOS 16.0, *) {
@@ -254,7 +266,7 @@ public struct NuxStoreKitAdapter: NuxStoreDelegate, Sendable {
 
     public func manageSubscriptions(productId: String?) async -> NuxStoreSheetOutcome {
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        return await Self.presentManageSubscriptionsOnMainActor()
+        return await self.presentManageSubscriptionsOnMainActor()
         #else
         return .unavailable
         #endif
@@ -262,7 +274,7 @@ public struct NuxStoreKitAdapter: NuxStoreDelegate, Sendable {
 
     public func redeemOfferCode() async -> NuxStoreSheetOutcome {
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        return await Self.presentRedeemOfferCodeOnMainActor()
+        return await self.presentRedeemOfferCodeOnMainActor()
         #else
         return .unavailable
         #endif
@@ -270,15 +282,22 @@ public struct NuxStoreKitAdapter: NuxStoreDelegate, Sendable {
 
     #if os(iOS) && !targetEnvironment(macCatalyst)
     @MainActor
-    private static func activeWindowScene() -> UIWindowScene? {
-        UIApplication.shared.connectedScenes
+    private func resolveWindowScene() -> UIWindowScene? {
+        if let provided = windowSceneProvider?(), provided.activationState == .foregroundActive {
+            return provided
+        }
+        let foregroundScenes = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
-            .first { $0.activationState == .foregroundActive }
+            .filter { $0.activationState == .foregroundActive }
+        if let keyScene = foregroundScenes.first(where: { $0.windows.contains(where: \.isKeyWindow) }) {
+            return keyScene
+        }
+        return foregroundScenes.first
     }
 
     @MainActor
-    private static func presentManageSubscriptionsOnMainActor() async -> NuxStoreSheetOutcome {
-        guard let scene = activeWindowScene() else {
+    private func presentManageSubscriptionsOnMainActor() async -> NuxStoreSheetOutcome {
+        guard let scene = resolveWindowScene() else {
             return .unavailable
         }
         do {
@@ -292,8 +311,8 @@ public struct NuxStoreKitAdapter: NuxStoreDelegate, Sendable {
     }
 
     @MainActor
-    private static func presentRedeemOfferCodeOnMainActor() async -> NuxStoreSheetOutcome {
-        guard #available(iOS 16.0, *), let scene = activeWindowScene() else {
+    private func presentRedeemOfferCodeOnMainActor() async -> NuxStoreSheetOutcome {
+        guard #available(iOS 16.0, *), let scene = resolveWindowScene() else {
             return .unavailable
         }
         do {
