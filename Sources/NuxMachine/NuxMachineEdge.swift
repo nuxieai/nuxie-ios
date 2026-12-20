@@ -4788,7 +4788,7 @@ package actor NuxMachineEdge {
             } catch {
                 answer = .failure(error)
             }
-            await self?.assetArrived(request, token: token, priority: priorityBox.priority, answer)
+            await self?.assetArrived(request, token: token, answer)
         }
     }
 
@@ -4800,7 +4800,6 @@ package actor NuxMachineEdge {
     private func assetArrived(
         _ request: AssetRequest,
         token: UInt64,
-        priority: NuxMachineAssetPriority,
         _ answer: Result<AssetPayload, any Error>
     ) {
         guard fetchingToken[request] == token else { return }

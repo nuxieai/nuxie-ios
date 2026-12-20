@@ -632,6 +632,61 @@ final class PrimerPhase3ZeroShimmerPlaceholdersPriorityTests: XCTestCase {
             XCTAssertEqual(dataTask.priority, URLSessionTask.highPriority)
             dataTask.cancel()
         }
+        // 3. In-transit P1 -> P0 promotion via `jobHandle` must pump `pendingVisible`
+        //    so a sibling queued P1 waiter is never stranded when activeVisible drops to 0.
+        let p1PumpScheduler = PrimerMediaScheduler(maxCritical: 2, maxVisible: 1, maxPrefetch: 1)
+        let v0Started = P33Gate()
+        let v0Gate = P33Gate()
+        let v1Started = P33Gate()
+        let v1Gate = P33Gate()
+        let v2Started = P33Gate()
+        let v1Handle = PrimerMediaJobHandle(initialPriority: .visible)
+
+        let v0 = Task {
+            try await p1PumpScheduler.run(key: "v0", priority: .visible) {
+                await v0Started.open()
+                await v0Gate.wait()
+            }
+        }
+        await v0Started.wait()
+
+        let v1 = Task {
+            try await p1PumpScheduler.run(key: "v1", priority: .visible, jobHandle: v1Handle) {
+                await v1Started.open()
+                await v1Gate.wait()
+            }
+        }
+        let v2 = Task {
+            try await p1PumpScheduler.run(key: "v2", priority: .visible) {
+                await v2Started.open()
+            }
+        }
+        let p1QueueDeadline = Date().addingTimeInterval(3)
+        while await p1PumpScheduler.stats().pendingP1 < 2, Date() < p1QueueDeadline {
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+
+        // Promote `v1` via `jobHandle` right as `v0` finishes (without calling
+        // `scheduler.promote` so the reclassification happens inside `run()`'s
+        // in-transit check): `v1` moves to P0 and `pump()` must immediately wake `v2`!
+        v1Handle.promote(to: .critical)
+        await v0Gate.open()
+        try await v0.value
+        await v1Started.wait()
+        await v2Started.wait()
+        try await v2.value
+
+        let whileV1StillHeld = await p1PumpScheduler.stats()
+        XCTAssertEqual(whileV1StillHeld.activeP0, 1, "v1 must occupy activeP0 after in-transit P1->P0 reclassification")
+        XCTAssertEqual(whileV1StillHeld.activeP1, 0, "v2 must have already run and released activeP1 while v1 stays held")
+        XCTAssertEqual(whileV1StillHeld.pendingP1, 0, "v2 must not be stranded in pendingVisible")
+
+        await v1Gate.open()
+        try await v1.value
+        let p1PumpDrained = await p1PumpScheduler.stats()
+        XCTAssertEqual(p1PumpDrained.activeP0, 0)
+        XCTAssertEqual(p1PumpDrained.activeP1, 0)
+        XCTAssertEqual(p1PumpDrained.pendingP1, 0)
     }
 
     // MARK: - 2. PrimerProductDiskCache Complete Warm Ownership Check
