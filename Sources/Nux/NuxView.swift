@@ -199,7 +199,10 @@ public struct NuxView: View {
                 sendHandlers: configuration.sendHandlers,
                 sourceHandlers: configuration.sourceHandlers,
                 app: configuration.app,
-                store: configuration.store
+                store: configuration.store,
+                health: configuration.health,
+                auth: configuration.auth,
+                system: configuration.system
             )
             uiViewController.updateColorScheme(configuration.colorScheme)
             uiViewController.updateOutcomeHandler(configuration.onOutcome)

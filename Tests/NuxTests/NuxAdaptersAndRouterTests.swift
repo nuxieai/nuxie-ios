@@ -2,6 +2,8 @@ import Foundation
 import XCTest
 @testable import Nux
 import NuxPermissions
+import NuxHealth
+import NuxScreenTime
 
 final class NuxAdaptersAndRouterTests: XCTestCase {
 
@@ -534,6 +536,254 @@ final class NuxAdaptersAndRouterTests: XCTestCase {
         prmp35ExpandedBytes.append(Data("can_prompt".utf8))
         XCTAssertTrue(
             NuxBundleManifest.planIncludesPermissionCanPrompt(planBytes: prmp35ExpandedBytes, manifest: manifest)
+        )
+    }
+
+    // MARK: - Phase 3C: Health, Auth, System & ScreenTime Adapters
+
+    func testExternRouterRoutesPhase3HealthAuthAndSystemCalls() async {
+        let router = NuxExternRouter(
+            health: MockHealthAdapter(),
+            auth: MockAuthAdapter(),
+            system: MockSystemAdapter()
+        )
+
+        let avail = await router.route(
+            NuxExternCall(library: "nux/health", name: "healthAvailability", awaited: true),
+            allowsHostExterns: true
+        )
+        XCTAssertEqual(avail, .fields([.string("available"), .string("healthkit")]))
+
+        let healthAccess = await router.route(
+            NuxExternCall(
+                library: "nux/health",
+                name: "requestHealthAccess",
+                awaited: false,
+                arguments: [
+                    "read": .list([.string("steps"), .string("sleep")]),
+                    "write": .list([.string("workouts")]),
+                ]
+            ),
+            allowsHostExterns: true
+        )
+        XCTAssertEqual(
+            healthAccess,
+            .fields([.string("completed"), .null, .list([.string("workouts")])])
+        )
+
+        let bioCap = await router.route(
+            NuxExternCall(library: "nux/auth", name: "biometricCapability", awaited: true),
+            allowsHostExterns: true
+        )
+        XCTAssertEqual(bioCap, .fields([.string("face_id"), .bool(true)]))
+
+        let apple = await router.route(
+            NuxExternCall(
+                library: "nux/auth",
+                name: "signInWithApple",
+                awaited: false,
+                arguments: ["scopes": .list([.string("email"), .string("full_name")])]
+            ),
+            allowsHostExterns: true
+        )
+        XCTAssertEqual(
+            apple,
+            .fields([
+                .string("completed"),
+                .string("apple"),
+                .string("tok_apple"),
+                .string("alex@example.com"),
+                .string("Alex Rivera"),
+            ])
+        )
+
+        let webAuth = await router.route(
+            NuxExternCall(
+                library: "nux/auth",
+                name: "authenticateWeb",
+                awaited: false,
+                arguments: [
+                    "url": .string("https://auth.example.com/authorize"),
+                    "callback_scheme": .string("myapp"),
+                    "ephemeral": .bool(true),
+                ]
+            ),
+            allowsHostExterns: true
+        )
+        XCTAssertEqual(webAuth, .fields([.string("completed"), .string("myapp://callback?code=ok")]))
+
+        let badWebAuth = await router.route(
+            NuxExternCall(
+                library: "nux/auth",
+                name: "authenticateWeb",
+                awaited: false,
+                arguments: [
+                    "url": .string("javascript:alert(1)"),
+                    "callback_scheme": .string("myapp"),
+                ]
+            ),
+            allowsHostExterns: true
+        )
+        XCTAssertEqual(badWebAuth, .fields([.string("failed"), .null]))
+
+        let bio = await router.route(
+            NuxExternCall(
+                library: "nux/auth",
+                name: "authenticateBiometric",
+                awaited: false,
+                arguments: ["reason": .string("Unlock vault"), "allow_passcode": .bool(true)]
+            ),
+            allowsHostExterns: true
+        )
+        XCTAssertEqual(bio, .fields([.string("authenticated")]))
+
+        let share = await router.route(
+            NuxExternCall(
+                library: "nux/system",
+                name: "share",
+                awaited: false,
+                arguments: ["text": .string("Hello"), "url": .string("https://nuxie.io")]
+            ),
+            allowsHostExterns: true
+        )
+        XCTAssertEqual(share, .fields([.string("shared"), .string("com.apple.UIKit.activity.Message")]))
+
+        let media = await router.route(
+            NuxExternCall(
+                library: "nux/system",
+                name: "pickMedia",
+                awaited: false,
+                arguments: ["kind": .string("images"), "limit": .number(2)]
+            ),
+            allowsHostExterns: true
+        )
+        XCTAssertEqual(
+            media,
+            .fields([
+                .string("selected"),
+                .list([
+                    .record([
+                        "uri": .string("file:///tmp/photo.jpg"),
+                        "kind": .string("image"),
+                        "width": .number(1200),
+                        "height": .number(1600),
+                    ])
+                ]),
+            ])
+        )
+
+        let contact = await router.route(
+            NuxExternCall(library: "nux/system", name: "pickContact", awaited: false),
+            allowsHostExterns: true
+        )
+        XCTAssertEqual(
+            contact,
+            .fields([
+                .string("selected"),
+                .string("Alex Rivera"),
+                .string("alex@example.com"),
+                .string("+15550148920"),
+            ])
+        )
+    }
+
+    func testHealthKitAdapterAndScreenTimeProviderSafelyGuardMissingKeysAndForwardPermissions() async {
+        let missingKeys = NuxHealthKitAdapter(infoPlistLookup: { _ in nil })
+        let res = await missingKeys.requestHealthAccess(read: [.steps], write: [.workouts])
+        XCTAssertEqual(res, .unavailable)
+
+        let unavailableDefault = NuxUnavailableHealthAdapter()
+        let avail = await unavailableDefault.healthAvailability()
+        XCTAssertEqual(avail, .unavailable)
+
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        // Every canonical NuxHealthDataType (all 30) maps to at least one HealthKit sample type.
+        XCTAssertEqual(NuxHealthDataType.allCases.count, 30)
+        for dataType in NuxHealthDataType.allCases {
+            XCTAssertFalse(
+                NuxHealthKitAdapter.shareSampleTypes(for: dataType).isEmpty,
+                "Missing HealthKit mapping for \(dataType.rawValue)"
+            )
+        }
+        #endif
+
+        // NuxScreenTimePermissionsProvider forwards non-ScreenTime calls to its wrapped provider.
+        let screenTimeWrapper = NuxScreenTimePermissionsProvider(wrapping: MockPermissionsProvider())
+        let photos = await screenTimeWrapper.requestPhotosPermission()
+        XCTAssertEqual(photos, .limited)
+    }
+}
+
+private struct MockHealthAdapter: NuxHealthAdapter {
+    func healthAvailability() async -> NuxHealthAvailability {
+        NuxHealthAvailability(state: .available, platformProvider: .healthkit)
+    }
+
+    func requestHealthAccess(
+        read: [NuxHealthDataType],
+        write: [NuxHealthDataType]
+    ) async -> NuxHealthAccessResult {
+        NuxHealthAccessResult(status: .completed, readGranted: nil, writeGranted: write)
+    }
+}
+
+private struct MockAuthAdapter: NuxAuthAdapter {
+    func biometricCapability() async -> NuxBiometricCapability {
+        NuxBiometricCapability(kind: .faceID, available: true)
+    }
+
+    func signInWithApple(scopes: [NuxAuthScope]) async -> NuxAuthCredential {
+        NuxAuthCredential(
+            status: .completed,
+            provider: .apple,
+            token: "tok_apple",
+            email: scopes.contains(.email) ? "alex@example.com" : nil,
+            displayName: scopes.contains(.fullName) ? "Alex Rivera" : nil
+        )
+    }
+
+    func signInWithGoogle(autoSelect: Bool) async -> NuxAuthCredential {
+        NuxAuthCredential(status: .completed, provider: .google, token: "tok_google")
+    }
+
+    func authenticatePasskey(challenge: String?) async -> NuxAuthCredential {
+        NuxAuthCredential(status: .completed, provider: .passkey, token: "tok_passkey")
+    }
+
+    func authenticateWeb(url: URL, callbackScheme: String, ephemeral: Bool) async -> NuxWebAuthResult {
+        NuxWebAuthResult(status: .completed, callbackURL: "\(callbackScheme)://callback?code=ok")
+    }
+
+    func authenticateBiometric(reason: String, allowPasscode: Bool) async -> NuxBiometricStatus {
+        .authenticated
+    }
+}
+
+private struct MockSystemAdapter: NuxSystemAdapter {
+    func share(text: String?, url: URL?, title: String?) async -> NuxShareResult {
+        NuxShareResult(status: .shared, activity: "com.apple.UIKit.activity.Message")
+    }
+
+    func pickMedia(kind: NuxMediaPickKind, limit: Int) async -> NuxMediaPickResult {
+        NuxMediaPickResult(
+            status: .selected,
+            items: [
+                NuxPickedMediaItem(
+                    uri: "file:///tmp/photo.jpg",
+                    kind: .image,
+                    width: 1200,
+                    height: 1600
+                )
+            ]
+        )
+    }
+
+    func pickContact() async -> NuxContactPickResult {
+        NuxContactPickResult(
+            status: .selected,
+            displayName: "Alex Rivera",
+            email: "alex@example.com",
+            phone: "+15550148920"
         )
     }
 }

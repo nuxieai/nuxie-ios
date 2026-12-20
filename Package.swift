@@ -192,6 +192,14 @@ let package = Package(
             targets: ["NuxPermissions"]
         ),
         .library(
+            name: "NuxHealth",
+            targets: ["NuxHealth"]
+        ),
+        .library(
+            name: "NuxScreenTime",
+            targets: ["NuxScreenTime"]
+        ),
+        .library(
             name: "Nuxie",
             targets: ["Nuxie"]
         ),
@@ -247,6 +255,22 @@ let package = Package(
             ]
         ),
         .target(
+            name: "NuxHealth",
+            dependencies: ["Nux"],
+            path: "Sources/NuxHealth",
+            swiftSettings: [
+                .enableExperimentalFeature("StrictConcurrency"),
+            ]
+        ),
+        .target(
+            name: "NuxScreenTime",
+            dependencies: ["Nux"],
+            path: "Sources/NuxScreenTime",
+            swiftSettings: [
+                .enableExperimentalFeature("StrictConcurrency"),
+            ]
+        ),
+        .target(
             name: "Nuxie",
             dependencies: [
                 "NuxEngine",
@@ -292,7 +316,7 @@ let package = Package(
         ),
         .testTarget(
             name: "NuxTests",
-            dependencies: ["Nux", "NuxPermissions"],
+            dependencies: ["Nux", "NuxPermissions", "NuxHealth", "NuxScreenTime"],
             path: "Tests/NuxTests",
             swiftSettings: machineSwiftDefines
         ),

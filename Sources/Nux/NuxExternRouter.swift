@@ -14,6 +14,9 @@ package final class NuxExternRouter: @unchecked Sendable {
     private var sourceHandlers: [NuxExternKey: NuxExternHandler]
     private var appAdapter: (any NuxAppAdapter)?
     private var storeDelegate: (any NuxStoreDelegate)?
+    private var healthAdapter: (any NuxHealthAdapter)?
+    private var authAdapter: (any NuxAuthAdapter)?
+    private var systemAdapter: (any NuxSystemAdapter)?
     private var permissionIncludesCanPrompt: Bool
 
     package init(
@@ -21,12 +24,18 @@ package final class NuxExternRouter: @unchecked Sendable {
         sourceHandlers: [NuxExternKey: NuxExternHandler] = [:],
         app: (any NuxAppAdapter)? = nil,
         store: (any NuxStoreDelegate)? = nil,
+        health: (any NuxHealthAdapter)? = nil,
+        auth: (any NuxAuthAdapter)? = nil,
+        system: (any NuxSystemAdapter)? = nil,
         permissionIncludesCanPrompt: Bool = true
     ) {
         self.sendHandlers = sendHandlers
         self.sourceHandlers = sourceHandlers
         self.appAdapter = app
         self.storeDelegate = store
+        self.healthAdapter = health
+        self.authAdapter = auth
+        self.systemAdapter = system
         self.permissionIncludesCanPrompt = permissionIncludesCanPrompt
     }
 
@@ -40,13 +49,19 @@ package final class NuxExternRouter: @unchecked Sendable {
         sendHandlers: [NuxExternKey: NuxExternHandler],
         sourceHandlers: [NuxExternKey: NuxExternHandler],
         app: (any NuxAppAdapter)?,
-        store: (any NuxStoreDelegate)?
+        store: (any NuxStoreDelegate)?,
+        health: (any NuxHealthAdapter)? = nil,
+        auth: (any NuxAuthAdapter)? = nil,
+        system: (any NuxSystemAdapter)? = nil
     ) {
         lock.lock()
         self.sendHandlers = sendHandlers
         self.sourceHandlers = sourceHandlers
         self.appAdapter = app
         self.storeDelegate = store
+        self.healthAdapter = health
+        self.authAdapter = auth
+        self.systemAdapter = system
         lock.unlock()
     }
 
@@ -65,11 +80,23 @@ package final class NuxExternRouter: @unchecked Sendable {
         source: [NuxExternKey: NuxExternHandler],
         app: (any NuxAppAdapter)?,
         store: (any NuxStoreDelegate)?,
+        health: (any NuxHealthAdapter)?,
+        auth: (any NuxAuthAdapter)?,
+        system: (any NuxSystemAdapter)?,
         permissionIncludesCanPrompt: Bool
     ) {
         lock.lock()
         defer { lock.unlock() }
-        return (sendHandlers, sourceHandlers, appAdapter, storeDelegate, permissionIncludesCanPrompt)
+        return (
+            sendHandlers,
+            sourceHandlers,
+            appAdapter,
+            storeDelegate,
+            healthAdapter,
+            authAdapter,
+            systemAdapter,
+            permissionIncludesCanPrompt
+        )
     }
 
     /// Routes a single client extern call and returns its structured `NuxExternResult`.
@@ -113,6 +140,24 @@ package final class NuxExternRouter: @unchecked Sendable {
 
         if call.library == "nux/store", let store = current.store {
             if let handled = await Self.routeStoreCall(call, store: store) {
+                return handled
+            }
+        }
+
+        if call.library == "nux/health", let health = current.health {
+            if let handled = await Self.routeHealthCall(call, health: health) {
+                return handled
+            }
+        }
+
+        if call.library == "nux/auth", let auth = current.auth {
+            if let handled = await Self.routeAuthCall(call, auth: auth) {
+                return handled
+            }
+        }
+
+        if call.library == "nux/system", let system = current.system {
+            if let handled = await Self.routeSystemCall(call, system: system) {
                 return handled
             }
         }
@@ -342,6 +387,141 @@ package final class NuxExternRouter: @unchecked Sendable {
         case "redeemOfferCode":
             let outcome = await store.redeemOfferCode()
             return .fields([.string(outcome.rawValue)])
+        default:
+            return nil
+        }
+    }
+
+    private static func routeHealthCall(
+        _ call: NuxExternCall,
+        health: any NuxHealthAdapter
+    ) async -> NuxExternResult? {
+        switch call.name {
+        case "healthAvailability":
+            return .fields(await health.healthAvailability().orderedPrimerFields)
+        case "requestHealthAccess":
+            let read = extractHealthTypes(from: call.arguments["read"])
+            let write = extractHealthTypes(from: call.arguments["write"])
+            let result = await health.requestHealthAccess(read: read, write: write)
+            return .fields(result.orderedPrimerFields)
+        default:
+            return nil
+        }
+    }
+
+    private static func extractHealthTypes(from value: NuxValue?) -> [NuxHealthDataType] {
+        guard case .list(let items)? = value else { return [] }
+        return items.compactMap { item in
+            guard case .string(let raw) = item else { return nil }
+            return NuxHealthDataType(rawValue: raw)
+        }
+    }
+
+    private static func routeAuthCall(
+        _ call: NuxExternCall,
+        auth: any NuxAuthAdapter
+    ) async -> NuxExternResult? {
+        switch call.name {
+        case "biometricCapability":
+            return .fields(await auth.biometricCapability().orderedPrimerFields)
+        case "signInWithApple":
+            let scopes: [NuxAuthScope]
+            if case .list(let items)? = call.arguments["scopes"] {
+                scopes = items.compactMap { item in
+                    guard case .string(let raw) = item else { return nil }
+                    return NuxAuthScope(rawValue: raw)
+                }
+            } else {
+                scopes = []
+            }
+            return .fields(await auth.signInWithApple(scopes: scopes).orderedPrimerFields)
+        case "signInWithGoogle":
+            let autoSelect: Bool
+            if case .bool(let flag)? = call.arguments["auto_select"] {
+                autoSelect = flag
+            } else {
+                autoSelect = false
+            }
+            return .fields(await auth.signInWithGoogle(autoSelect: autoSelect).orderedPrimerFields)
+        case "authenticatePasskey":
+            let challenge: String?
+            if case .string(let value)? = call.arguments["challenge"], !value.isEmpty {
+                challenge = value
+            } else {
+                challenge = nil
+            }
+            return .fields(await auth.authenticatePasskey(challenge: challenge).orderedPrimerFields)
+        case "authenticateWeb":
+            guard case .string(let rawURL)? = call.arguments["url"],
+                  let url = NuxDefaultAuthAdapter.validatedAuthURL(from: rawURL),
+                  case .string(let scheme)? = call.arguments["callback_scheme"],
+                  !scheme.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return .fields(NuxWebAuthResult(status: .failed, callbackURL: nil).orderedPrimerFields)
+            }
+            let ephemeral: Bool
+            if case .bool(let flag)? = call.arguments["ephemeral"] {
+                ephemeral = flag
+            } else {
+                ephemeral = false
+            }
+            return .fields(await auth.authenticateWeb(
+                url: url,
+                callbackScheme: scheme,
+                ephemeral: ephemeral
+            ).orderedPrimerFields)
+        case "authenticateBiometric":
+            let reason: String
+            if case .string(let text)? = call.arguments["reason"] {
+                reason = text
+            } else {
+                reason = ""
+            }
+            let allowPasscode: Bool
+            if case .bool(let flag)? = call.arguments["allow_passcode"] {
+                allowPasscode = flag
+            } else {
+                allowPasscode = true
+            }
+            let status = await auth.authenticateBiometric(reason: reason, allowPasscode: allowPasscode)
+            return .fields([.string(status.rawValue)])
+        default:
+            return nil
+        }
+    }
+
+    private static func routeSystemCall(
+        _ call: NuxExternCall,
+        system: any NuxSystemAdapter
+    ) async -> NuxExternResult? {
+        switch call.name {
+        case "share":
+            let text: String?
+            if case .string(let value)? = call.arguments["text"] { text = value } else { text = nil }
+            let url: URL?
+            if case .string(let raw)? = call.arguments["url"] {
+                url = NuxDefaultAppAdapter.validatedLinkURL(from: raw)
+            } else {
+                url = nil
+            }
+            let title: String?
+            if case .string(let value)? = call.arguments["title"] { title = value } else { title = nil }
+            return .fields(await system.share(text: text, url: url, title: title).orderedPrimerFields)
+        case "pickMedia":
+            let kind: NuxMediaPickKind
+            if case .string(let raw)? = call.arguments["kind"], let parsed = NuxMediaPickKind(rawValue: raw) {
+                kind = parsed
+            } else {
+                kind = .images
+            }
+            let limit: Int
+            if case .number(let n)? = call.arguments["limit"], n.isFinite {
+                limit = max(1, Int(n.rounded()))
+            } else {
+                limit = 1
+            }
+            return .fields(await system.pickMedia(kind: kind, limit: limit).orderedPrimerFields)
+        case "pickContact":
+            return .fields(await system.pickContact().orderedPrimerFields)
         default:
             return nil
         }

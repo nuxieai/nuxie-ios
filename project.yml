@@ -182,6 +182,84 @@ targets:
       CODE_SIGN_STYLE: Automatic
       CODE_SIGN_IDENTITY: ""
 
+  NuxHealth:
+    type: library.static
+    platform: iOS
+    sources:
+      - path: Sources/NuxHealth
+        name: NuxHealth
+    dependencies:
+      - target: Nux
+        link: false
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.nuxie.nux.health
+      PRODUCT_NAME: NuxHealth
+      PRODUCT_MODULE_NAME: NuxHealth
+      SWIFT_PACKAGE_NAME: Nuxie
+      SWIFT_STRICT_CONCURRENCY: complete
+      SWIFT_VERSION: 5.9
+      SUPPORTS_MACCATALYST: NO
+      CODE_SIGN_STYLE: Automatic
+      CODE_SIGN_IDENTITY: ""
+
+  NuxHealthMac:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Sources/NuxHealth
+        name: NuxHealth
+    dependencies:
+      - target: NuxMac
+        link: false
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.nuxie.nux.health.macos
+      PRODUCT_NAME: NuxHealth
+      PRODUCT_MODULE_NAME: NuxHealth
+      SWIFT_PACKAGE_NAME: Nuxie
+      SWIFT_STRICT_CONCURRENCY: complete
+      SWIFT_VERSION: 5.9
+      CODE_SIGN_STYLE: Automatic
+      CODE_SIGN_IDENTITY: ""
+
+  NuxScreenTime:
+    type: library.static
+    platform: iOS
+    sources:
+      - path: Sources/NuxScreenTime
+        name: NuxScreenTime
+    dependencies:
+      - target: Nux
+        link: false
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.nuxie.nux.screentime
+      PRODUCT_NAME: NuxScreenTime
+      PRODUCT_MODULE_NAME: NuxScreenTime
+      SWIFT_PACKAGE_NAME: Nuxie
+      SWIFT_STRICT_CONCURRENCY: complete
+      SWIFT_VERSION: 5.9
+      SUPPORTS_MACCATALYST: NO
+      CODE_SIGN_STYLE: Automatic
+      CODE_SIGN_IDENTITY: ""
+
+  NuxScreenTimeMac:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Sources/NuxScreenTime
+        name: NuxScreenTime
+    dependencies:
+      - target: NuxMac
+        link: false
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.nuxie.nux.screentime.macos
+      PRODUCT_NAME: NuxScreenTime
+      PRODUCT_MODULE_NAME: NuxScreenTime
+      SWIFT_PACKAGE_NAME: Nuxie
+      SWIFT_STRICT_CONCURRENCY: complete
+      SWIFT_VERSION: 5.9
+      CODE_SIGN_STYLE: Automatic
+      CODE_SIGN_IDENTITY: ""
+
   NuxieSDK:
     type: framework
     platform: iOS
@@ -378,6 +456,8 @@ targets:
     dependencies:
       - target: Nux
       - target: NuxPermissions
+      - target: NuxHealth
+      - target: NuxScreenTime
       - target: NuxEngine
       - framework: ${NUX_RUNTIME_XCFRAMEWORK_PATH}
         embed: false
@@ -406,6 +486,8 @@ targets:
     dependencies:
       - target: NuxMac
       - target: NuxPermissionsMac
+      - target: NuxHealthMac
+      - target: NuxScreenTimeMac
       - target: NuxEngineMac
       - framework: ${NUX_RUNTIME_XCFRAMEWORK_PATH}
         embed: false

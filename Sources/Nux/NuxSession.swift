@@ -98,6 +98,9 @@ public final class NuxSession {
             sourceHandlers: configuration.sourceHandlers,
             app: configuration.app,
             store: configuration.store,
+            health: configuration.health,
+            auth: configuration.auth,
+            system: configuration.system,
             permissionIncludesCanPrompt: NuxBundleManifest.planIncludesPermissionCanPrompt(
                 planBytes: bundle.planBytes,
                 manifest: bundle.manifest
