@@ -2034,6 +2034,189 @@ final class PrimerPhase3ScreenAssetsAndFastLaunchTests: XCTestCase {
         await files.close()
     }
 
+    func testBatchPromotionNeverPreemptsSiblingsAndRetireFetchScopesPendingPromotions() async throws {
+        let root = try Self.loadVectorsRoot()
+        let (planBytes, _) = try Self.loadPlanData(named: "clientReady", from: root)
+
+        // 1. Repeatedly promote a 3-asset batch (2 active P2 + 1 queued P2 under
+        //    maxPrefetch == 2) atomically via `promoteBatch`: ZERO sibling HTTP
+        //    cancellations or restarts across all 20 trials.
+        for trial in 0..<20 {
+            let aBytes = Data("batch-a-\(trial)-payload-bytes".utf8)
+            let bBytes = Data("batch-b-\(trial)-payload-bytes".utf8)
+            let cBytes = Data("batch-c-\(trial)-payload-bytes".utf8)
+            let paths = ["assets/a.bin", "assets/b.bin", "assets/c.bin"]
+
+            let entry = try Self.signedExperience(
+                experienceId: "exp_univ_8814_batch_\(trial)",
+                planBytes: planBytes,
+                assets: [
+                    ("assets/a.bin", "image", "assets/a.bin", "image/png", aBytes),
+                    ("assets/b.bin", "image", "assets/b.bin", "image/png", bBytes),
+                    ("assets/c.bin", "image", "assets/c.bin", "image/png", cBytes),
+                ]
+            )
+            let publication = try XCTUnwrap(
+                PrimerPublication(syncEntry: entry, defaultEnvironment: "test", trustedKeys: Self.testDevTrustRoots)
+            )
+            let hostName = "univ8814-batch-\(trial)-\(UUID().uuidString.lowercased()).test"
+            let controller = P34ChunkedAssetController(
+                payloads: ["assets/a.bin": aBytes, "assets/b.bin": bBytes, "assets/c.bin": cBytes],
+                pausedPaths: Set(paths)
+            )
+            P34ChunkedAssetURLProtocol.register(controller, forHost: hostName)
+            defer { P34ChunkedAssetURLProtocol.unregister(host: hostName) }
+
+            let sessionConfig = URLSessionConfiguration.ephemeral
+            sessionConfig.protocolClasses = [P34ChunkedAssetURLProtocol.self]
+            let urlSession = URLSession(configuration: sessionConfig)
+            defer { urlSession.invalidateAndCancel() }
+
+            let filesDir = tempDir.appendingPathComponent("univ8814-batch-\(trial)", isDirectory: true)
+            let files = PrimerFiles(directory: filesDir, session: urlSession)
+            let scheduler = PrimerMediaScheduler(maxCritical: 4, maxVisible: 4, maxPrefetch: 2)
+            let byteSource = PrimerByteSource(
+                publication: publication,
+                base: try XCTUnwrap(URL(string: "https://\(hostName)/")),
+                files: files,
+                scheduler: scheduler,
+                asking: { _ in }
+            )
+
+            let idA = UUID()
+            let idB = UUID()
+            let idC = UUID()
+            let tA = Task {
+                try await NuxMachineAssetFetchContext.$fetchID.withValue(idA) {
+                    try await byteSource.bytes(for: "assets/a.bin", priority: .prefetch)
+                }
+            }
+            let tB = Task {
+                try await NuxMachineAssetFetchContext.$fetchID.withValue(idB) {
+                    try await byteSource.bytes(for: "assets/b.bin", priority: .prefetch)
+                }
+            }
+            let tC = Task {
+                try await NuxMachineAssetFetchContext.$fetchID.withValue(idC) {
+                    try await byteSource.bytes(for: "assets/c.bin", priority: .prefetch)
+                }
+            }
+
+            await controller.waitForFirstChunkCount(2)
+            let preDeadline = Date().addingTimeInterval(3.0)
+            while Date() < preDeadline {
+                let s = await scheduler.stats()
+                if s.activeP2 == 2 && s.pendingP2 == 1 { break }
+                try await Task.sleep(nanoseconds: 2_000_000)
+            }
+
+            let promotedIDs = byteSource.promoteBatch([
+                NuxMachineAssetPromotion(path: "assets/a.bin", fetchID: idA, priority: .critical),
+                NuxMachineAssetPromotion(path: "assets/b.bin", fetchID: idB, priority: .critical),
+                NuxMachineAssetPromotion(path: "assets/c.bin", fetchID: idC, priority: .visible),
+            ])
+            XCTAssertEqual(promotedIDs, Set([idA, idB, idC]))
+            await controller.waitForFirstChunkCount(3)
+
+            for path in paths {
+                controller.release(path)
+            }
+            let rA = try await tA.value
+            let rB = try await tB.value
+            let rC = try await tC.value
+            XCTAssertEqual(rA, aBytes)
+            XCTAssertEqual(rB, bBytes)
+            XCTAssertEqual(rC, cBytes)
+            byteSource.retireFetch(fetchID: idA)
+            byteSource.retireFetch(fetchID: idB)
+            byteSource.retireFetch(fetchID: idC)
+
+            for path in paths {
+                XCTAssertEqual(controller.requestCount(for: path), 1, "trial \(trial) \(path) must have 1 HTTP request")
+                XCTAssertEqual(controller.cancelCount(for: path), 0, "trial \(trial) \(path) must never be preempted by sibling")
+            }
+            await files.close()
+        }
+
+        // 2. A late promotion targeting an already-completed fetchID (retired via
+        //    `retireFetch(fetchID:)`) must NEVER leak foreground priority into a
+        //    subsequent unrelated `.prefetch` for the same path.
+        let blockerBytes = Data("retire-blocker-bytes".utf8)
+        let targetBytes = Data("retire-target-bytes".utf8)
+        let retireEntry = try Self.signedExperience(
+            experienceId: "exp_univ_8814_retire",
+            planBytes: planBytes,
+            assets: [
+                ("assets/blocker.bin", "image", "assets/blocker.bin", "image/png", blockerBytes),
+                ("assets/target.bin", "image", "assets/target.bin", "image/png", targetBytes),
+            ]
+        )
+        let retirePublication = try XCTUnwrap(
+            PrimerPublication(syncEntry: retireEntry, defaultEnvironment: "test", trustedKeys: Self.testDevTrustRoots)
+        )
+        let retireHost = "univ8814-retire-\(UUID().uuidString.lowercased()).test"
+        let retireController = P34ChunkedAssetController(
+            payloads: ["assets/blocker.bin": blockerBytes, "assets/target.bin": targetBytes],
+            pausedPaths: ["assets/blocker.bin"]
+        )
+        P34ChunkedAssetURLProtocol.register(retireController, forHost: retireHost)
+        defer { P34ChunkedAssetURLProtocol.unregister(host: retireHost) }
+
+        let retireConfig = URLSessionConfiguration.ephemeral
+        retireConfig.protocolClasses = [P34ChunkedAssetURLProtocol.self]
+        let retireSession = URLSession(configuration: retireConfig)
+        defer { retireSession.invalidateAndCancel() }
+
+        let retireFiles = PrimerFiles(
+            directory: tempDir.appendingPathComponent("univ8814-retire-files", isDirectory: true),
+            session: retireSession
+        )
+        let retireScheduler = PrimerMediaScheduler(maxCritical: 1, maxVisible: 1, maxPrefetch: 1)
+        let retireByteSource = PrimerByteSource(
+            publication: retirePublication,
+            base: try XCTUnwrap(URL(string: "https://\(retireHost)/")),
+            files: retireFiles,
+            scheduler: retireScheduler,
+            asking: { _ in }
+        )
+
+        // Simulate a late promotion for an already-ended fetchID followed by retirement.
+        let staleFetchID = UUID()
+        _ = retireByteSource.promoteBatch([
+            NuxMachineAssetPromotion(path: "assets/target.bin", fetchID: staleFetchID, priority: .critical)
+        ])
+        retireByteSource.retireFetch(fetchID: staleFetchID)
+
+        // Hold P0 with `blocker.bin` and start a brand-new `.prefetch` for `target.bin`
+        // with a fresh fetchID: it MUST queue in pendingP2 (never inherit `.critical`)!
+        let blockerTask = Task {
+            try await retireByteSource.bytes(for: "assets/blocker.bin", priority: .critical)
+        }
+        await retireController.waitForFirstChunk("assets/blocker.bin")
+
+        let freshFetchID = UUID()
+        let freshPrefetch = Task {
+            try await NuxMachineAssetFetchContext.$fetchID.withValue(freshFetchID) {
+                try await retireByteSource.bytes(for: "assets/target.bin", priority: .prefetch)
+            }
+        }
+        let waitPendingP2 = Date().addingTimeInterval(3.0)
+        while await retireScheduler.stats().pendingP2 < 1, Date() < waitPendingP2 {
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+        let whileBlocked = await retireScheduler.stats()
+        XCTAssertEqual(whileBlocked.pendingP2, 1, "Fresh .prefetch after retired stale promotion must stay in pendingP2")
+        XCTAssertEqual(whileBlocked.pendingP0, 0, "Stale retired fetchID promotion must not leak into pendingP0")
+        XCTAssertEqual(retireController.requestCount(for: "assets/target.bin"), 0)
+
+        retireController.release("assets/blocker.bin")
+        _ = try await blockerTask.value
+        let freshResult = try await freshPrefetch.value
+        XCTAssertEqual(freshResult, targetBytes)
+        retireByteSource.retireFetch(fetchID: freshFetchID)
+        await retireFiles.close()
+    }
+
     // MARK: - Helpers
 
     private func captureSemanticTap(

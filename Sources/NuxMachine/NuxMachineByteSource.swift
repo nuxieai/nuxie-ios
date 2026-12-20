@@ -1,6 +1,27 @@
 #if os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
 import Foundation
 
+/// Task-local context binding a single `NuxMachineEdge` asset fetch task to a
+/// unique generation ID so cooperative in-place promotions never leak across
+/// distinct fetches for the same path.
+package enum NuxMachineAssetFetchContext {
+    @TaskLocal package static var fetchID: UUID?
+}
+
+/// One in-flight fetch promotion target passed to
+/// [`NuxMachineByteSource.promoteBatch(_:)`].
+package struct NuxMachineAssetPromotion: Sendable {
+    package let path: String
+    package let fetchID: UUID
+    package let priority: NuxMachineAssetPriority
+
+    package init(path: String, fetchID: UUID, priority: NuxMachineAssetPriority) {
+        self.path = path
+        self.fetchID = fetchID
+        self.priority = priority
+    }
+}
+
 /// Acquisition priority requested by `NuxMachineEdge` for an uncached asset.
 package enum NuxMachineAssetPriority: Int, Comparable, Sendable {
     /// Structural blocking assets (`P0`): fonts, scripts, shaders, `.glb` models,
@@ -92,6 +113,19 @@ package protocol NuxMachineByteSource: Sendable {
     /// transfer alive). Returns `false` by default for sources without in-place
     /// promotion, instructing the caller to restart at `priority`.
     func promote(for path: String, to priority: NuxMachineAssetPriority) -> Bool
+
+    /// Cooperatively promotes a batch of already in-flight fetches atomically so
+    /// every promoted asset in an arriving screen is protected from foreground
+    /// preemption before any scheduler preemption pass runs, and each promotion
+    /// is scoped to its specific `fetchID`.
+    ///
+    /// Returns the set of `fetchID`s handled in place; any omitted fetch falls
+    /// back to caller-side restart.
+    func promoteBatch(_ promotions: [NuxMachineAssetPromotion]) -> Set<UUID>
+
+    /// Retires any unconsumed pending promotion state associated with `fetchID`
+    /// once the fetch completes, cancels, or is superseded.
+    func retireFetch(fetchID: UUID)
 }
 
 package extension NuxMachineByteSource {
@@ -140,6 +174,16 @@ package extension NuxMachineByteSource {
     func promote(for path: String, to priority: NuxMachineAssetPriority) -> Bool {
         false
     }
+
+    func promoteBatch(_ promotions: [NuxMachineAssetPromotion]) -> Set<UUID> {
+        var promoted = Set<UUID>()
+        for item in promotions where promote(for: item.path, to: item.priority) {
+            promoted.insert(item.fetchID)
+        }
+        return promoted
+    }
+
+    func retireFetch(fetchID: UUID) {}
 }
 
 /// Why a byte source gave no bytes.
