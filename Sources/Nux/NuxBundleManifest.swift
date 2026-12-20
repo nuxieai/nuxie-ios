@@ -107,6 +107,7 @@ public struct NuxManifestClientResource: Equatable, Sendable {
 public struct NuxManifestCapabilities: Equatable, Sendable {
     public let clientExterns: [NuxManifestExtern]
     public let entryEvents: [NuxManifestEntryEvent]
+    public let hasHaptics: Bool
     public let hasModel3d: Bool
     public let hasNativeShaders: Bool
     public let hasScripts: Bool
@@ -117,6 +118,7 @@ public struct NuxManifestCapabilities: Equatable, Sendable {
     public init(
         clientExterns: [NuxManifestExtern] = [],
         entryEvents: [NuxManifestEntryEvent] = [],
+        hasHaptics: Bool = false,
         hasModel3d: Bool = false,
         hasNativeShaders: Bool = false,
         hasScripts: Bool = false,
@@ -126,6 +128,7 @@ public struct NuxManifestCapabilities: Equatable, Sendable {
     ) {
         self.clientExterns = clientExterns
         self.entryEvents = entryEvents
+        self.hasHaptics = hasHaptics
         self.hasModel3d = hasModel3d
         self.hasNativeShaders = hasNativeShaders
         self.hasScripts = hasScripts
@@ -138,7 +141,8 @@ public struct NuxManifestCapabilities: Equatable, Sendable {
 /// Strictly parsed and validated `nux.bundle.v2` manifest.
 public struct NuxBundleManifest: Equatable, Sendable {
     public static let supportedSchema = "nux.bundle.v2"
-    public static let supportedPlanFormat = 33
+    public static let minSupportedPlanFormat = 33
+    public static let supportedPlanFormat = 35
     public static let supportedEngineApi = 4
     public static let maxManifestBytes = 1024 * 1024
     public static let maxFileBytes: UInt64 = 32 * 1024 * 1024
@@ -311,6 +315,7 @@ public struct NuxBundleManifest: Equatable, Sendable {
                 entryEvents: (caps.entryEvents ?? []).map {
                     NuxManifestEntryEvent(name: $0.name, params: $0.params)
                 },
+                hasHaptics: caps.hasHaptics ?? false,
                 hasModel3d: caps.hasModel3d ?? false,
                 hasNativeShaders: caps.hasNativeShaders ?? false,
                 hasScripts: caps.hasScripts ?? false,
@@ -337,7 +342,7 @@ public struct NuxBundleManifest: Equatable, Sendable {
         )
     }
 
-    /// Enforces runtime floor (`planFormat == 33`, `engineApi <= 4`) and signed policy
+    /// Enforces runtime floor (`planFormat` in `33...35`, `engineApi <= 4`) and signed policy
     /// checks (`bundleId`, `minimumVersion`, `expiresAt`).
     public func validatePolicy(
         expectedBundleId: String? = nil,
@@ -349,7 +354,8 @@ public struct NuxBundleManifest: Equatable, Sendable {
         guard clockSkewTolerance.isFinite, clockSkewTolerance >= 0 else {
             throw NuxError.invalidTrustPolicy("clockSkewTolerance must be finite and non-negative")
         }
-        if let requiredPlanFormat = minRuntime?.planFormat, requiredPlanFormat != Self.supportedPlanFormat {
+        if let requiredPlanFormat = minRuntime?.planFormat,
+           !(Self.minSupportedPlanFormat...Self.supportedPlanFormat).contains(requiredPlanFormat) {
             throw NuxError.unsupportedPlanFormat(
                 required: requiredPlanFormat,
                 supported: Self.supportedPlanFormat
@@ -385,7 +391,7 @@ public struct NuxBundleManifest: Equatable, Sendable {
         }
     }
 
-    /// Validates that `planBytes` begins with the `PRMP` magic and `PLAN_FORMAT_VERSION = 33`.
+    /// Validates that `planBytes` begins with the `PRMP` magic and a supported plan format (`33...35`).
     package static func validatePlanBinaryHeader(_ planBytes: Data) throws {
         guard planBytes.count >= planPrefixLength else {
             throw NuxError.invalidManifest("plan.bin is truncated (must be at least \(planPrefixLength) bytes)")
@@ -398,7 +404,7 @@ public struct NuxBundleManifest: Equatable, Sendable {
             throw NuxError.invalidManifest("plan.bin missing PRMP binary header magic")
         }
         let formatVersion = Int(UInt16(header[4]) | (UInt16(header[5]) << 8))
-        guard formatVersion == supportedPlanFormat else {
+        guard (minSupportedPlanFormat...supportedPlanFormat).contains(formatVersion) else {
             throw NuxError.unsupportedPlanFormat(required: formatVersion, supported: supportedPlanFormat)
         }
     }
@@ -718,6 +724,7 @@ private struct RawCapabilities: Decodable {
 
     let clientExterns: [RawExtern]?
     let entryEvents: [RawEntryEvent]?
+    let hasHaptics: Bool?
     let hasModel3d: Bool?
     let hasNativeShaders: Bool?
     let hasScripts: Bool?

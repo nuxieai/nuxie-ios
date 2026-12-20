@@ -1,4 +1,5 @@
 import Foundation
+import Nux
 
 /// What runs the Nux Experiences an admitted profile lists, when the app
 /// sets one ([`NuxieConfiguration.nuxExperiences`]). `Nuxie` hands it the
@@ -198,6 +199,10 @@ package struct PrimerExperienceServices: Sendable {
     /// so `PrimerHost` can list cached experiences and `starts` on Frame 0 without
     /// waiting for async coordinator actor hops.
     package let initialSnapshot: SyncStateSnapshot?
+    /// Whether haptic actuation is enabled for presented experiences.
+    package let hapticsEnabled: Bool
+    /// Optional host-provided haptic adapter overriding default platform actuation.
+    package let hapticAdapter: (any NuxHapticAdapter)?
 
     package init(directory: URL, files: PrimerFiles, store: any PrimerStoreService, install: UUID,
                  tracks: any PrimerTrackService, transport: any PrimerTransport = PrimerNoServer(),
@@ -207,7 +212,9 @@ package struct PrimerExperienceServices: Sendable {
                  openLink: (@Sendable (URL) async -> Bool)? = nil,
                  webSurface: (any PrimerWebSurfaceService)? = nil,
                  startupMetrics: PrimerStartupMetrics? = nil,
-                 initialSnapshot: SyncStateSnapshot? = nil) {
+                 initialSnapshot: SyncStateSnapshot? = nil,
+                 hapticsEnabled: Bool = true,
+                 hapticAdapter: (any NuxHapticAdapter)? = nil) {
         self.directory = directory
         self.files = files
         self.store = store
@@ -221,6 +228,8 @@ package struct PrimerExperienceServices: Sendable {
         self.webSurface = webSurface
         self.startupMetrics = startupMetrics
         self.initialSnapshot = initialSnapshot
+        self.hapticsEnabled = hapticsEnabled
+        self.hapticAdapter = hapticAdapter
     }
 }
 

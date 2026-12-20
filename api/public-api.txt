@@ -27,6 +27,8 @@ s:5Nuxie0A12FeatureStateV9isMeteredSbvg	Accessor	Get()
 s:5Nuxie0A12FeatureStateV9isMeteredSbvp	Var	isMetered
 s:5Nuxie0A13ConfigurationC	TypeDecl	NuxieConfiguration
 s:5Nuxie0A13ConfigurationC11environmentAA11EnvironmentOvp	Var	environment
+s:5Nuxie0A13ConfigurationC13hapticAdapter3Nux0e6HapticD0_pSgvp	Var	hapticAdapter
+s:5Nuxie0A13ConfigurationC14hapticsEnabledSbvp	Var	hapticsEnabled
 s:5Nuxie0A13ConfigurationC16purchaseDelegateAA0a8PurchaseD0_pSgvp	Var	purchaseDelegate
 s:5Nuxie0A13ConfigurationC16testStoreEnabledSbvp	Var	testStoreEnabled
 s:5Nuxie0A13ConfigurationC18experiencesEnabledSbvp	Var	experiencesEnabled
@@ -248,6 +250,7 @@ s:5Nuxie14AppActionValueO3intyACSicACmF	Var	int
 s:5Nuxie14AppActionValueO4boolyACSbcACmF	Var	bool
 s:5Nuxie14AppActionValueO6doubleyACSdcACmF	Var	double
 s:5Nuxie14AppActionValueO6stringyACSScACmF	Var	string
+s:5Nuxie14NuxHapticPulsea	TypeAlias	NuxHapticPulse
 s:5Nuxie14PurchaseResultO	TypeDecl	PurchaseResult
 s:5Nuxie14PurchaseResultO2eeoiySbAC_ACtFZ	Function	==(_:_:)
 s:5Nuxie14PurchaseResultO6failedyACs5Error_pcACmF	Var	failed
@@ -264,6 +267,7 @@ s:5Nuxie14WebFunnelErrorV4code7message10statusCode9manageURL10retryAfter11isRetr
 s:5Nuxie14WebFunnelErrorV4codeSSvp	Var	code
 s:5Nuxie14WebFunnelErrorV7messageSSvp	Var	message
 s:5Nuxie14WebFunnelErrorV9manageURL10Foundation0F0VSgvp	Var	manageURL
+s:5Nuxie15NuxHapticPreseta	TypeAlias	NuxHapticPreset
 s:5Nuxie15WebClaimContextV	TypeDecl	WebClaimContext
 s:5Nuxie15WebClaimContextV11attributionSDyS2SGvp	Var	attribution
 s:5Nuxie15WebClaimContextV11quizAnswersSDySSAA14AppActionValueOGvp	Var	quizAnswers
@@ -272,6 +276,7 @@ s:5Nuxie15WebClaimContextV12experienceIdSSSgvp	Var	experienceId
 s:5Nuxie15WebClaimContextV12returnScreenSSSgvp	Var	returnScreen
 s:5Nuxie15WebClaimContextV6valuesSDySSAA14AppActionValueOGvp	Var	values
 s:5Nuxie15WebClaimContextV9productIdSSSgvp	Var	productId
+s:5Nuxie16NuxHapticAdaptera	TypeAlias	NuxHapticAdapter
 s:5Nuxie16StoreProductTypeO	TypeDecl	StoreProductType
 s:5Nuxie16StoreProductTypeO10consumableyA2CmF	Var	consumable
 s:5Nuxie16StoreProductTypeO11nonRenewingyA2CmF	Var	nonRenewing

@@ -74,7 +74,9 @@ public struct NuxView: View {
         persistenceURL: URL? = nil,
         loader: NuxLoader = NuxLoader(),
         store: (any NuxStoreDelegate)? = NuxStoreKitAdapter(),
-        app: (any NuxAppAdapter)? = NuxDefaultAppAdapter()
+        app: (any NuxAppAdapter)? = NuxDefaultAppAdapter(),
+        hapticsEnabled: Bool = true,
+        hapticAdapter: (any NuxHapticAdapter)? = nil
     ) {
         self.source = .descriptor(bundle)
         self.configuration = NuxConfiguration(
@@ -86,7 +88,9 @@ public struct NuxView: View {
             persistenceURL: persistenceURL,
             loader: loader,
             app: app,
-            store: store
+            store: store,
+            hapticsEnabled: hapticsEnabled,
+            hapticAdapter: hapticAdapter
         )
     }
 
@@ -99,7 +103,9 @@ public struct NuxView: View {
         colorScheme: NuxColorSchemeMode = .system,
         persistenceURL: URL? = nil,
         store: (any NuxStoreDelegate)? = NuxStoreKitAdapter(),
-        app: (any NuxAppAdapter)? = NuxDefaultAppAdapter()
+        app: (any NuxAppAdapter)? = NuxDefaultAppAdapter(),
+        hapticsEnabled: Bool = true,
+        hapticAdapter: (any NuxHapticAdapter)? = nil
     ) {
         self.source = .loaded(loadedBundle)
         self.configuration = NuxConfiguration(
@@ -110,7 +116,9 @@ public struct NuxView: View {
             colorScheme: colorScheme,
             persistenceURL: persistenceURL,
             app: app,
-            store: store
+            store: store,
+            hapticsEnabled: hapticsEnabled,
+            hapticAdapter: hapticAdapter
         )
     }
 

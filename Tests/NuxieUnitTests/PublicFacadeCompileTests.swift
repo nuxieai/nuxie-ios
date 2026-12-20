@@ -11,6 +11,11 @@ final class PublicFacadeCompileTests: XCTestCase {
         configuration.logLevel = .warning
         configuration.experiencesEnabled = true
         configuration.experiencesEnabled = false
+        configuration.hapticsEnabled = true
+        configuration.hapticsEnabled = false
+        configuration.hapticAdapter = nil
+        _ = NuxHapticPreset.selection
+        _ = NuxHapticPulse(delayMs: 0, durationMs: 20, intensity: 0.7)
 
         let sdk = NuxieSDK.shared
         _ = sdk.version

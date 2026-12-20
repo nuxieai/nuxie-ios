@@ -1751,6 +1751,13 @@ package final class NuxMachineSession: @unchecked Sendable {
             return .handOver
         case NuxMachineStatus.rowOpenWebSurface:
             return try readOpenWebSurfaceRow(index)
+        case NuxMachineStatus.rowHaptic:
+            var rawPreset = NuxMachineC.NuxMachineStr(ptr: nil, len: 0)
+            try NuxMachineError.check(nux_machine_effect_haptic_preset(handle, index, &rawPreset))
+            let preset = NuxMachineStrings.copy(rawPreset) ?? ""
+            var intensity: Float = 0
+            try NuxMachineError.check(nux_machine_effect_haptic_intensity(handle, index, &intensity))
+            return .haptic(preset: preset, intensity: intensity)
         default:
             return .unknown(kind: kind)
         }
@@ -1825,6 +1832,8 @@ package enum NuxMachineRow: Equatable, Sendable {
     /// Navigation crossed onto a hosted `surface="web"` route: the machine holds
     /// the native stack in waiting mode and asks the host to open the web surface.
     case openWebSurface(NuxMachineOpenWebSurface)
+    /// Ephemeral client haptic actuation (`NUX_MACHINE_ROW_HAPTIC`).
+    case haptic(preset: String, intensity: Float)
     /// A row kind this module does not know: the header grew.
     case unknown(kind: UInt32)
 }
@@ -2563,6 +2572,8 @@ package struct NuxMachineEnvironment: Equatable, Sendable {
     package var locale: String
     /// The host platform identifier (`"ios"`).
     package var platform: String
+    /// Whether this device hardware supports haptic playback (`device.supportsHaptics`).
+    package var supportsHaptics: Bool = false
 
     /// An iPhone's sizes at the default text size setting, the machine's own
     /// when it is told none.
@@ -2599,7 +2610,8 @@ package struct NuxMachineEnvironment: Equatable, Sendable {
         styleSizes: [Double] = defaultStyleSizes,
         styleWeights: [Double] = defaultStyleWeights,
         locale: String = defaultLocale,
-        platform: String = defaultPlatform
+        platform: String = defaultPlatform,
+        supportsHaptics: Bool = false
     ) {
         let count = NuxMachineTextStyle.allCases.count
         precondition(styleSizes.count == count && styleWeights.count == count,
@@ -2610,6 +2622,7 @@ package struct NuxMachineEnvironment: Equatable, Sendable {
         self.styleWeights = styleWeights
         self.locale = Self.normalizeLocaleTag(locale)
         self.platform = platform
+        self.supportsHaptics = supportsHaptics
     }
 
     /// Lends `locale` and `platform` as live UTF-8 slices for the duration of
@@ -2627,6 +2640,7 @@ package struct NuxMachineEnvironment: Equatable, Sendable {
             carried.reduce_motion = reduceMotion
             carried.locale = views[0]
             carried.platform = views[1]
+            carried.supports_haptics = supportsHaptics
             return try body(&carried)
         }
     }
@@ -2657,14 +2671,24 @@ package struct NuxMachineScreenPlace: Equatable, Sendable {
     package var left: Double
     package var width: Double
     package var height: Double
+    package var keyboardInsetHeight: Double
 
-    package init(top: Double, right: Double, bottom: Double, left: Double, width: Double, height: Double) {
+    package init(
+        top: Double,
+        right: Double,
+        bottom: Double,
+        left: Double,
+        width: Double,
+        height: Double,
+        keyboardInsetHeight: Double = 0
+    ) {
         self.top = top
         self.right = right
         self.bottom = bottom
         self.left = left
         self.width = width
         self.height = height
+        self.keyboardInsetHeight = keyboardInsetHeight
     }
 
     /// The place as the header lays it out: the one place the struct is
@@ -2677,7 +2701,8 @@ package struct NuxMachineScreenPlace: Equatable, Sendable {
             inset_bottom: bottom,
             inset_left: left,
             width: width,
-            height: height)
+            height: height,
+            keyboard_inset_height: keyboardInsetHeight)
     }
 }
 
@@ -3421,6 +3446,7 @@ private enum NuxMachineStatus {
     static let rowHandOver = UInt32(NUX_MACHINE_ROW_HAND_OVER)
     static let rowSave = UInt32(NUX_MACHINE_ROW_SAVE)
     static let rowOpenWebSurface = UInt32(NUX_MACHINE_ROW_OPEN_WEB_SURFACE)
+    static let rowHaptic = UInt32(NUX_MACHINE_ROW_HAPTIC)
     static let entrySurfaceClient = UInt32(NUX_MACHINE_ENTRY_SURFACE_CLIENT)
     static let entrySurfaceServer = UInt32(NUX_MACHINE_ENTRY_SURFACE_SERVER)
     static let entrySurfaceWeb = UInt32(NUX_MACHINE_ENTRY_SURFACE_WEB)

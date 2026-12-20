@@ -456,6 +456,8 @@ package enum NuxMachineEdgeEntry: Equatable, Sendable {
     case webSurfaceResume(route: String, params: [String], mode: NuxMachineWebReturnMode)
     /// The host cancelled a waiting hosted web surface handoff.
     case webSurfaceCancel
+    /// The machine emitted an ephemeral client haptic (`NUX_MACHINE_ROW_HAPTIC`).
+    case haptic(preset: String, intensity: Float)
 }
 
 /// What a host says of the world (`nux_machine.h`, THE WORLD), besides
@@ -846,6 +848,9 @@ package actor NuxMachineEdge {
         /// Active `<scene3d>` `(ownerId, path)` voices started by this page so
         /// popping or dismissing the page stops its voices cleanly.
         var activeAudioKeys: Set<Scene3dAudioVoiceKey> = []
+        /// Monotonic per-player identifier namespacing engine haptic owner IDs
+        /// so concurrent screen players never collide in the shared actuator.
+        var hapticPlayerId: UInt64 = 0
         /// Deferred picture paths whose real bytes have already been registered
         /// on `player` (either at open time or via live `registerImage` upgrade).
         var upgradedPictures: Set<String> = []
@@ -1025,6 +1030,12 @@ package actor NuxMachineEdge {
     /// Lazily created on first audio clip or command unless injected so non-audio
     /// experiences incur zero audio-engine or temp-directory overhead.
     private var scene3dAudio: Scene3dAudioPlayer?
+    /// Native haptic actuator consuming both `Row.haptic` (under `.sessionAction`)
+    /// and `"nux.haptic"` host commands (under composite `.engine(playerId, ownerId)`).
+    /// Lazily created on first haptic command unless injected.
+    private var hapticActuator: (any NuxMachineHapticActuator)?
+    /// Monotonic per-player identifier allocated whenever a screen player opens.
+    private var nextHapticPlayerId: UInt64 = 1
     /// The bytes the source gave, by asset request.
     private var supplied: [AssetRequest: Data] = [:]
     /// Direct local file URLs supplied for disk-backed video assets (zero-copy).
@@ -1279,6 +1290,7 @@ package actor NuxMachineEdge {
         writers: NuxieNativeSceneWriterFunctions = .engine,
         videoDecoderPool: ExperienceVideoDecoderPool? = nil,
         scene3dAudio: Scene3dAudioPlayer? = nil,
+        hapticActuator: (any NuxMachineHapticActuator)? = nil,
         trustsNativeShaders: Bool = false,
         allowPlaceholderImages: Bool = false,
         onScreen1MediaComplete: (@Sendable () -> Void)? = nil,
@@ -1301,6 +1313,7 @@ package actor NuxMachineEdge {
             writers: writers,
             videoDecoderPool: videoDecoderPool,
             scene3dAudio: scene3dAudio,
+            hapticActuator: hapticActuator,
             trustsNativeShaders: trustsNativeShaders,
             allowPlaceholderImages: allowPlaceholderImages,
             onScreen1MediaComplete: onScreen1MediaComplete,
@@ -1328,6 +1341,7 @@ package actor NuxMachineEdge {
         writers: NuxieNativeSceneWriterFunctions = .engine,
         videoDecoderPool: ExperienceVideoDecoderPool? = nil,
         scene3dAudio: Scene3dAudioPlayer? = nil,
+        hapticActuator: (any NuxMachineHapticActuator)? = nil,
         trustsNativeShaders: Bool = false,
         allowPlaceholderImages: Bool = false,
         onScreen1MediaComplete: (@Sendable () -> Void)? = nil,
@@ -1355,6 +1369,7 @@ package actor NuxMachineEdge {
         self.writers = writers
         self.videoDecoderPool = videoDecoderPool
         self.scene3dAudio = scene3dAudio
+        self.hapticActuator = hapticActuator
         self.deliverPress = deliverPress
         self.deliverSlide = deliverSlide ?? { try session.sceneSlide($0, on: $1, now: $2) }
         self.stepDriver = stepDriver
@@ -2883,8 +2898,15 @@ package actor NuxMachineEdge {
     /// delivered. Each presentation's player is freed here, from the top,
     /// before the session, which is freed with the edge. Asks of the byte
     /// source still in flight are cancelled, and their answers not kept.
-    package func close() async throws {
+    ///
+    /// When `reason == .finished`, all page-scoped engine haptic handles are
+    /// stopped while `SessionActionOwner` is preserved and retained until any
+    /// committed action pattern finishes naturally. For `.dismissed`, `.fault`,
+    /// or `.cancelled`, every haptic handle (including `SessionActionOwner`) is
+    /// cancelled immediately.
+    package func close(reason: NuxMachineCloseReason = .cancelled) async throws {
         try await inTurn { _ in
+            guard !closedScreen else { return }
             closedScreen = true
             mailbox = []
             deferredRecoveryTextEdits.removeAll()
@@ -2898,6 +2920,15 @@ package actor NuxMachineEdge {
             scene3dAudio?.dispose()
             let closing = screens.reversed()
             screens = []
+            if let actuator = hapticActuator {
+                hapticActuator = nil
+                switch reason {
+                case .finished:
+                    actuator.finishPreservingSessionAction()
+                case .dismissed, .fault, .cancelled:
+                    actuator.dispose()
+                }
+            }
             for screen in closing {
                 await screen.videoPlayback?.close()
                 guard let player = screen.player else { continue }
@@ -3254,8 +3285,10 @@ package actor NuxMachineEdge {
             return
         }
         guard let opened = await openPlayer(for: presented, scope: scope, catalog: catalog, &delivery) else { return }
+        let playerId = allocateHapticPlayerId()
         screens.append(Screen(presented: presented, player: opened.player, canvas: opened.canvas,
                               faces: opened.faces, undrawn: true, videoPlayback: opened.videoPlayback,
+                              hapticPlayerId: playerId,
                               upgradedPictures: opened.upgradedPictures, assetScope: scope))
         log.append(.opened(presented.shown))
         maybeReportScreen1MediaComplete()
@@ -3390,6 +3423,7 @@ package actor NuxMachineEdge {
             screens[index].canvas = opened.canvas
             screens[index].faces = opened.faces
             screens[index].videoPlayback = opened.videoPlayback
+            screens[index].hapticPlayerId = allocateHapticPlayerId()
             screens[index].upgradedPictures = opened.upgradedPictures
             log.append(.opened(presented.shown))
         }
@@ -3408,6 +3442,9 @@ package actor NuxMachineEdge {
             log.append(.gone(gone.presented.shown))
             if !gone.activeAudioKeys.isEmpty {
                 scene3dAudio?.stop(keys: gone.activeAudioKeys)
+            }
+            if gone.hapticPlayerId != 0 {
+                hapticActuator?.stop(playerInstanceId: gone.hapticPlayerId)
             }
             await gone.videoPlayback?.close()
             guard let player = gone.player else { continue }
@@ -3930,6 +3967,7 @@ package actor NuxMachineEdge {
             screens[index].undrawn = false
         }
         handleScene3dAudioCommands(step.hostCommands, on: shown)
+        handleHapticCommands(step.hostCommands, on: shown)
         let rows: [NuxMachineRow]
         do {
             rows = try session.rows()
@@ -4991,6 +5029,9 @@ package actor NuxMachineEdge {
             case .openWebSurface(let surface):
                 log.append(.openWebSurface(surface))
                 delivery.told(.openWebSurface(surface))
+            case .haptic(let preset, let intensity):
+                log.append(.haptic(preset: preset, intensity: intensity))
+                ensureHapticActuator().playPreset(preset, intensity: intensity, ownerKey: .sessionAction)
             case .unknown:
                 fail(NuxMachineEdgeFault(code: "edge.unhandled-row", detail: "\(row)"), &delivery)
                 return
@@ -5377,6 +5418,7 @@ package actor NuxMachineEdge {
         deferredRecoveryPointerExits.removeAll()
         stopFetching()
         scene3dAudio?.stopAll()
+        hapticActuator?.stopAll()
         for task in serverTasks.values { task.cancel() }
         serverTasks.removeAll()
         delivery.faulted(fault)
@@ -5510,6 +5552,51 @@ package actor NuxMachineEdge {
                 }
             }
             ensureScene3dAudio().handle(command)
+        }
+    }
+
+    private func allocateHapticPlayerId() -> UInt64 {
+        let id = nextHapticPlayerId
+        nextHapticPlayerId &+= 1
+        if nextHapticPlayerId == 0 { nextHapticPlayerId = 1 }
+        return id
+    }
+
+    private func ensureHapticActuator() -> any NuxMachineHapticActuator {
+        if let existing = hapticActuator {
+            return existing
+        }
+        let created = NuxDefaultHapticEngine()
+        hapticActuator = created
+        return created
+    }
+
+    private func handleHapticCommands(
+        _ commands: [NuxieNativeHostCommand],
+        on shown: NuxMachineShown
+    ) {
+        guard !commands.isEmpty else { return }
+        guard let index = screens.firstIndex(where: { $0.presented.shown == shown }) else { return }
+        if screens[index].hapticPlayerId == 0 {
+            screens[index].hapticPlayerId = allocateHapticPlayerId()
+        }
+        let playerId = screens[index].hapticPlayerId
+        for raw in commands {
+            guard let command = NuxHapticCommand.parse(raw) else { continue }
+            let actuator = ensureHapticActuator()
+            switch command {
+            case .prepare:
+                actuator.prepare()
+            case .preset(let ownerId, let preset, let intensity):
+                let key = NuxHapticOwnerKey.engine(playerInstanceId: playerId, engineOwnerId: ownerId)
+                actuator.playPreset(preset, intensity: intensity, ownerKey: key)
+            case .pulses(let ownerId, let pulses):
+                let key = NuxHapticOwnerKey.engine(playerInstanceId: playerId, engineOwnerId: ownerId)
+                actuator.playPulses(pulses, ownerKey: key)
+            case .stop(let ownerId):
+                let key = NuxHapticOwnerKey.engine(playerInstanceId: playerId, engineOwnerId: ownerId)
+                actuator.stop(ownerKey: key)
+            }
         }
     }
 

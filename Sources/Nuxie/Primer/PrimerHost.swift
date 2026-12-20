@@ -1,6 +1,7 @@
 #if NUX_MACHINE_ENABLED && canImport(NuxMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
 import Foundation
 import Network
+import Nux
 import NuxMachine
 import os
 import UIKit
@@ -1231,6 +1232,8 @@ package final class PrimerHost: PrimerExperienceRunner {
             try await sleepProvider.sleep(for: duration)
         }
         let openLink = services.openLink
+        let hapticsEnabled = services.hapticsEnabled
+        let hapticAdapter = services.hapticAdapter
         let trustsNativeShaders = record.experience.publication.hasVerifiedEd25519Signature
         let mediaCompleteCallback: (@Sendable () -> Void)? = services.startupMetrics.map { metrics in
             { @Sendable [weak self, weak record] in
@@ -1314,6 +1317,10 @@ package final class PrimerHost: PrimerExperienceRunner {
                         canStart: canStartCheck,
                         engineStepDeadline: NuxMachineEdge.defaultEngineStepDeadline,
                         sleep: edgeSleep,
+                        hapticActuator: NuxHapticActuatorFactory.make(
+                            hapticsEnabled: hapticsEnabled,
+                            adapter: hapticAdapter
+                        ),
                         // Native Metal shaders are trusted only when the publication's
                         // manifest bytes passed strict Ed25519 verification against
                         // pinned trust roots before JSON parsing (`shaderBytes(for:)`

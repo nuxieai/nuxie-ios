@@ -583,11 +583,12 @@ final class PrimerDevice {
         guard let edge, let presenter, presenter === self.presenter else { return }
         // From now nothing goes through the presenter: what is asked for
         // before the entry below still runs on the edge.
+        let closeReason = presenter.closeReason ?? .cancelled
         self.presenter = nil
         handingBack = PrimerDeviceLane.$entered.withValue(false) {
             Task { [weak self] in
                 try? await self?.lane { device in
-                    try? await edge.close()
+                    try? await edge.close(reason: closeReason)
                     guard device.edge === edge else { return }
                     device.edge = nil
                     // The copy let go is gone with its edge: what the gate

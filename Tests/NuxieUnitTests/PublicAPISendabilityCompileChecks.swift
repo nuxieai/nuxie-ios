@@ -35,5 +35,7 @@ final class PublicAPISendabilityCompileChecks: XCTestCase {
         assertSendable(WebSession.self)
         assertSendable(WebSessionStatus.self)
         assertSendable(WebFunnelError.self)
+        assertSendable(NuxHapticPreset.self)
+        assertSendable(NuxHapticPulse.self)
     }
 }

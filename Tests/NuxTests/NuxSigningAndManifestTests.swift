@@ -224,11 +224,21 @@ final class NuxSigningAndManifestTests: XCTestCase {
     func testManifestPlanFormatShaderMetadataAndHeaderChecks() throws {
         let planBytes = NuxTestFixtures.makePlanBytes()
 
-        // Non-33 planFormat fails policy.
-        let badFormat = try NuxTestFixtures.makeManifestBytes(planFormat: 32, planBytes: planBytes)
-        let badFormatManifest = try NuxBundleManifest.parse(from: badFormat)
-        XCTAssertThrowsError(try badFormatManifest.validatePolicy()) { error in
-            XCTAssertEqual(error as? NuxError, .unsupportedPlanFormat(required: 32, supported: 33))
+        // Out-of-range planFormat (< 33 or > 35) fails policy, while 33, 34, and 35 are accepted.
+        let badFormatLow = try NuxTestFixtures.makeManifestBytes(planFormat: 32, planBytes: planBytes)
+        let badFormatLowManifest = try NuxBundleManifest.parse(from: badFormatLow)
+        XCTAssertThrowsError(try badFormatLowManifest.validatePolicy()) { error in
+            XCTAssertEqual(error as? NuxError, .unsupportedPlanFormat(required: 32, supported: 35))
+        }
+        let badFormatHigh = try NuxTestFixtures.makeManifestBytes(planFormat: 36, planBytes: planBytes)
+        let badFormatHighManifest = try NuxBundleManifest.parse(from: badFormatHigh)
+        XCTAssertThrowsError(try badFormatHighManifest.validatePolicy()) { error in
+            XCTAssertEqual(error as? NuxError, .unsupportedPlanFormat(required: 36, supported: 35))
+        }
+        for validFormat in [33, 34, 35] {
+            let okManifestBytes = try NuxTestFixtures.makeManifestBytes(planFormat: validFormat, planBytes: planBytes)
+            let okManifest = try NuxBundleManifest.parse(from: okManifestBytes)
+            try okManifest.validatePolicy()
         }
 
         // Shader missing shaderSpec or wrong contentType fails manifest parse.
@@ -251,9 +261,12 @@ final class NuxSigningAndManifestTests: XCTestCase {
         )
         XCTAssertThrowsError(try NuxBundleManifest.parse(from: wrongMime))
 
-        // Plan binary header validation checks PRMP magic and format 33.
-        try NuxBundleManifest.validatePlanBinaryHeader(planBytes)
+        // Plan binary header validation checks PRMP magic and format in 33...35.
+        try NuxBundleManifest.validatePlanBinaryHeader(NuxTestFixtures.makePlanBytes(formatVersion: 33))
+        try NuxBundleManifest.validatePlanBinaryHeader(NuxTestFixtures.makePlanBytes(formatVersion: 34))
+        try NuxBundleManifest.validatePlanBinaryHeader(NuxTestFixtures.makePlanBytes(formatVersion: 35))
         XCTAssertThrowsError(try NuxBundleManifest.validatePlanBinaryHeader(NuxTestFixtures.makePlanBytes(formatVersion: 32)))
+        XCTAssertThrowsError(try NuxBundleManifest.validatePlanBinaryHeader(NuxTestFixtures.makePlanBytes(formatVersion: 36)))
         XCTAssertThrowsError(try NuxBundleManifest.validatePlanBinaryHeader(Data("NOPE\u{21}\u{00}".utf8)))
     }
 

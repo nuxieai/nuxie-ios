@@ -17,6 +17,7 @@ targets:
       - framework: ${NUX_RUNTIME_XCFRAMEWORK_PATH}
         embed: false
         link: false
+      - sdk: CoreHaptics.framework
     settings:
       "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphoneos*]": $(inherited) NUX_MACHINE_ENABLED
       "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*][arch=arm64]": $(inherited) NUX_MACHINE_ENABLED

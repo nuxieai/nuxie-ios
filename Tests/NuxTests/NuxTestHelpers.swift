@@ -10,8 +10,8 @@ enum NuxTestFixtures {
     )
     static let goldenPublicKeyNuxpub = "nuxpub1:9X56T9A886168w/88s/T/W85k3z3/jE5/387/z83/30="
 
-    /// Builds a minimal valid `plan.bin` carrying `PRMP` magic and `PLAN_FORMAT_VERSION = 33`.
-    static func makePlanBytes(payload: String = "standalone-plan-v33", formatVersion: UInt16 = 33) -> Data {
+    /// Builds a minimal valid `plan.bin` carrying `PRMP` magic and `PLAN_FORMAT_VERSION` (default 35).
+    static func makePlanBytes(payload: String = "standalone-plan-v35", formatVersion: UInt16 = 35) -> Data {
         var data = Data([0x50, 0x52, 0x4D, 0x50]) // "PRMP"
         data.append(UInt8(formatVersion & 0xFF))
         data.append(UInt8((formatVersion >> 8) & 0xFF))
@@ -69,7 +69,7 @@ enum NuxTestFixtures {
         version: UInt64? = 1,
         mode: String? = "standalone",
         expiresAt: String? = nil,
-        planFormat: Int? = 33,
+        planFormat: Int? = 35,
         engineApi: Int? = 4,
         planBytes: Data,
         assets: [AssetFixture] = []

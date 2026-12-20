@@ -452,6 +452,8 @@ public final class NuxViewController: UIViewController {
         let callHandler = router.makeMachineCallHandler(allowsHostExterns: loadedBundle.allowsHostExterns)
         let byteSource = loadedBundle.makeMachineByteSource()
         let trustsNativeShaders = loadedBundle.trustsNativeShaders
+        let hapticsEnabled = configuration.hapticsEnabled
+        let hapticAdapter = configuration.hapticAdapter
 
         self.presenter = presenter
 
@@ -462,6 +464,10 @@ public final class NuxViewController: UIViewController {
                 bytes: byteSource,
                 keepDisk: keepDisk,
                 callHandler: callHandler,
+                hapticActuator: NuxHapticActuatorFactory.make(
+                    hapticsEnabled: hapticsEnabled,
+                    adapter: hapticAdapter
+                ),
                 trustsNativeShaders: trustsNativeShaders,
                 onReport: onReport
             )
@@ -477,14 +483,21 @@ public final class NuxViewController: UIViewController {
     private func handleEdgeReport(_ report: NuxMachineEdgeReport) {
         switch report {
         case .delivered(let shown, let rows):
+            let deliveryEnding: NuxMachineEnding? = rows.compactMap { row in
+                if case .end(let ending) = row { return ending }
+                return nil
+            }.first
             var sawDismiss = false
             var sawEnd = false
             for row in rows {
                 switch row {
                 case .dismiss(let reason):
-                    sawDismiss = true
-                    receivedDismissRow = true
-                    lastDismissReason = reason
+                    let isSynthesizedExitDismiss = (reason == nil && deliveryEnding == .exited)
+                    if !isSynthesizedExitDismiss {
+                        sawDismiss = true
+                        receivedDismissRow = true
+                        lastDismissReason = reason
+                    }
                 case .end:
                     sawEnd = true
                 case .wakeAt, .assets, .openWebSurface:
@@ -844,14 +857,21 @@ public enum NuxPresenter {
                 guard let self else { return }
                 switch report {
                 case .delivered(let shown, let rows):
+                    let deliveryEnding: NuxMachineEnding? = rows.compactMap { row in
+                        if case .end(let ending) = row { return ending }
+                        return nil
+                    }.first
                     var sawDismiss = false
                     var sawEnd = false
                     for row in rows {
                         switch row {
                         case .dismiss(let reason):
-                            sawDismiss = true
-                            self.receivedDismissRow = true
-                            self.lastDismissReason = reason
+                            let isSynthesizedExitDismiss = (reason == nil && deliveryEnding == .exited)
+                            if !isSynthesizedExitDismiss {
+                                sawDismiss = true
+                                self.receivedDismissRow = true
+                                self.lastDismissReason = reason
+                            }
                         case .end:
                             sawEnd = true
                         case .wakeAt, .assets, .openWebSurface:
@@ -942,6 +962,8 @@ public enum NuxPresenter {
         let callHandler = router.makeMachineCallHandler(allowsHostExterns: loadedBundle.allowsHostExterns)
             let byteSource = loadedBundle.makeMachineByteSource()
             let trustsNativeShaders = loadedBundle.trustsNativeShaders
+            let hapticsEnabled = configuration.hapticsEnabled
+            let hapticAdapter = configuration.hapticAdapter
 
             self.presenter = presenter
 
@@ -952,6 +974,10 @@ public enum NuxPresenter {
                     bytes: byteSource,
                     keepDisk: keepDisk,
                     callHandler: callHandler,
+                    hapticActuator: NuxHapticActuatorFactory.make(
+                        hapticsEnabled: hapticsEnabled,
+                        adapter: hapticAdapter
+                    ),
                     trustsNativeShaders: trustsNativeShaders,
                     onReport: onReport
                 )

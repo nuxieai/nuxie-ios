@@ -1,4 +1,5 @@
 import Foundation
+import Nux
 
 /// Service environment for the Nuxie SDK.
 public enum Environment: String, Sendable {
@@ -116,6 +117,12 @@ public final class NuxieConfiguration {
     /// without a linked `NuxMachine` library, no experience runner starts even when enabled.
     public var experiencesEnabled: Bool = true
 
+    /// Enables native haptic actuation for presented Nux Experiences (default: `true`).
+    public var hapticsEnabled: Bool = true
+
+    /// Optional custom haptic adapter overriding or observing default platform haptics.
+    public var hapticAdapter: (any NuxHapticAdapter)?
+
     /// Package-internal Nux Experience runner override for SDK tests.
     package var nuxExperiences: (any PrimerExperienceRunner)?
 
@@ -137,6 +144,8 @@ struct NuxieSetupConfiguration: Sendable {
     let purchaseHandlingMode: NuxieConfiguration.PurchaseHandlingMode
     let purchaseDelegate: NuxiePurchaseDelegate?
     let experiencesEnabled: Bool
+    let hapticsEnabled: Bool
+    let hapticAdapter: (any NuxHapticAdapter)?
     let nuxExperiences: (any PrimerExperienceRunner)?
     let internalConfiguration: NuxieInternalConfiguration
 
@@ -156,6 +165,8 @@ struct NuxieSetupConfiguration: Sendable {
         self.purchaseHandlingMode = builder.purchaseHandlingMode
         self.purchaseDelegate = builder.purchaseDelegate
         self.experiencesEnabled = builder.experiencesEnabled
+        self.hapticsEnabled = builder.hapticsEnabled
+        self.hapticAdapter = builder.hapticAdapter
         self.nuxExperiences = builder.nuxExperiences
     }
 }

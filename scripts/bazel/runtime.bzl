@@ -15,7 +15,7 @@ apple_static_xcframework_import(
     name = "runtime",
     xcframework_imports = glob(["Nux.xcframework/**"]),
     sdk_frameworks = [
-        "CoreGraphics", "CoreText", "CoreVideo", "CryptoKit", "Foundation",
+        "CoreGraphics", "CoreHaptics", "CoreText", "CoreVideo", "CryptoKit", "Foundation",
         "ImageIO", "Metal", "QuartzCore", "Security",
     ],
 )
