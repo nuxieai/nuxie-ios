@@ -71,7 +71,10 @@ public final class NuxViewController: UIViewController {
             sendHandlers: configuration.sendHandlers,
             sourceHandlers: configuration.sourceHandlers,
             app: configuration.app,
-            store: configuration.store
+            store: configuration.store,
+            health: configuration.health,
+            auth: configuration.auth,
+            system: configuration.system
         )
         self.outcomeHandler = configuration.onOutcome
         self.currentColorScheme = configuration.colorScheme
@@ -84,6 +87,8 @@ public final class NuxViewController: UIViewController {
         }
         var boundApp = configuration.app
         var boundStore = configuration.store
+        var boundAuth = configuration.auth
+        var boundSystem = configuration.system
         var didBind = false
         if let defaultApp = configuration.app as? NuxDefaultAppAdapter,
            !defaultApp.hasCustomWindowSceneProvider {
@@ -95,12 +100,25 @@ public final class NuxViewController: UIViewController {
             boundStore = NuxStoreKitAdapter(windowSceneProvider: sceneProvider)
             didBind = true
         }
+        if let defaultAuth = configuration.auth as? NuxDefaultAuthAdapter,
+           !defaultAuth.hasCustomWindowSceneProvider {
+            boundAuth = defaultAuth.binding(windowSceneProvider: sceneProvider)
+            didBind = true
+        }
+        if let defaultSystem = configuration.system as? NuxDefaultSystemAdapter,
+           !defaultSystem.hasCustomWindowSceneProvider {
+            boundSystem = defaultSystem.binding(windowSceneProvider: sceneProvider)
+            didBind = true
+        }
         if didBind {
             self.router.update(
                 sendHandlers: configuration.sendHandlers,
                 sourceHandlers: configuration.sourceHandlers,
                 app: boundApp,
-                store: boundStore
+                store: boundStore,
+                health: configuration.health,
+                auth: boundAuth,
+                system: boundSystem
             )
         }
         #endif
@@ -113,7 +131,10 @@ public final class NuxViewController: UIViewController {
             sendHandlers: configuration.sendHandlers,
             sourceHandlers: configuration.sourceHandlers,
             app: configuration.app,
-            store: configuration.store
+            store: configuration.store,
+            health: configuration.health,
+            auth: configuration.auth,
+            system: configuration.system
         )
         self.outcomeHandler = configuration.onOutcome
         self.currentColorScheme = configuration.colorScheme
@@ -126,6 +147,8 @@ public final class NuxViewController: UIViewController {
         }
         var boundApp = configuration.app
         var boundStore = configuration.store
+        var boundAuth = configuration.auth
+        var boundSystem = configuration.system
         var didBind = false
         if let defaultApp = configuration.app as? NuxDefaultAppAdapter,
            !defaultApp.hasCustomWindowSceneProvider {
@@ -137,12 +160,25 @@ public final class NuxViewController: UIViewController {
             boundStore = NuxStoreKitAdapter(windowSceneProvider: sceneProvider)
             didBind = true
         }
+        if let defaultAuth = configuration.auth as? NuxDefaultAuthAdapter,
+           !defaultAuth.hasCustomWindowSceneProvider {
+            boundAuth = defaultAuth.binding(windowSceneProvider: sceneProvider)
+            didBind = true
+        }
+        if let defaultSystem = configuration.system as? NuxDefaultSystemAdapter,
+           !defaultSystem.hasCustomWindowSceneProvider {
+            boundSystem = defaultSystem.binding(windowSceneProvider: sceneProvider)
+            didBind = true
+        }
         if didBind {
             self.router.update(
                 sendHandlers: configuration.sendHandlers,
                 sourceHandlers: configuration.sourceHandlers,
                 app: boundApp,
-                store: boundStore
+                store: boundStore,
+                health: configuration.health,
+                auth: boundAuth,
+                system: boundSystem
             )
         }
         #endif
@@ -208,10 +244,15 @@ public final class NuxViewController: UIViewController {
         sendHandlers: [NuxExternKey: NuxExternHandler],
         sourceHandlers: [NuxExternKey: NuxExternHandler],
         app: (any NuxAppAdapter)?,
-        store: (any NuxStoreDelegate)?
+        store: (any NuxStoreDelegate)?,
+        health: (any NuxHealthAdapter)? = nil,
+        auth: (any NuxAuthAdapter)? = nil,
+        system: (any NuxSystemAdapter)? = nil
     ) {
         var resolvedApp = app
         var resolvedStore = store
+        var resolvedAuth = auth
+        var resolvedSystem = system
         #if os(iOS) && !targetEnvironment(macCatalyst)
         let sceneProvider: @MainActor @Sendable () -> UIWindowScene? = { [weak self] in
             self?.viewIfLoaded?.window?.windowScene
@@ -224,8 +265,24 @@ public final class NuxViewController: UIViewController {
            !defaultStore.hasCustomWindowSceneProvider {
             resolvedStore = NuxStoreKitAdapter(windowSceneProvider: sceneProvider)
         }
+        if let defaultAuth = auth as? NuxDefaultAuthAdapter,
+           !defaultAuth.hasCustomWindowSceneProvider {
+            resolvedAuth = defaultAuth.binding(windowSceneProvider: sceneProvider)
+        }
+        if let defaultSystem = system as? NuxDefaultSystemAdapter,
+           !defaultSystem.hasCustomWindowSceneProvider {
+            resolvedSystem = defaultSystem.binding(windowSceneProvider: sceneProvider)
+        }
         #endif
-        router.update(sendHandlers: sendHandlers, sourceHandlers: sourceHandlers, app: resolvedApp, store: resolvedStore)
+        router.update(
+            sendHandlers: sendHandlers,
+            sourceHandlers: sourceHandlers,
+            app: resolvedApp,
+            store: resolvedStore,
+            health: health,
+            auth: resolvedAuth,
+            system: resolvedSystem
+        )
     }
 
     /// Updates the color scheme policy on the active surface (retained even if called
@@ -671,6 +728,8 @@ public enum NuxPresenter {
             self.pendingResources = configuration.resources
             var resolvedApp = configuration.app
             var resolvedStore = configuration.store
+            var resolvedAuth = configuration.auth
+            var resolvedSystem = configuration.system
             #if os(iOS) && !targetEnvironment(macCatalyst)
             let sceneProvider: @MainActor @Sendable () -> UIWindowScene? = { [weak host] in
                 host?.viewIfLoaded?.window?.windowScene
@@ -683,12 +742,23 @@ public enum NuxPresenter {
                !defaultStore.hasCustomWindowSceneProvider {
                 resolvedStore = NuxStoreKitAdapter(windowSceneProvider: sceneProvider)
             }
+            if let defaultAuth = configuration.auth as? NuxDefaultAuthAdapter,
+               !defaultAuth.hasCustomWindowSceneProvider {
+                resolvedAuth = defaultAuth.binding(windowSceneProvider: sceneProvider)
+            }
+            if let defaultSystem = configuration.system as? NuxDefaultSystemAdapter,
+               !defaultSystem.hasCustomWindowSceneProvider {
+                resolvedSystem = defaultSystem.binding(windowSceneProvider: sceneProvider)
+            }
             #endif
             self.router = NuxExternRouter(
                 sendHandlers: configuration.sendHandlers,
                 sourceHandlers: configuration.sourceHandlers,
                 app: resolvedApp,
-                store: resolvedStore
+                store: resolvedStore,
+                health: configuration.health,
+                auth: resolvedAuth,
+                system: resolvedSystem
             )
         }
 

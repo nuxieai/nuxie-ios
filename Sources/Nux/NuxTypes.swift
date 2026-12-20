@@ -129,6 +129,12 @@ public struct NuxConfiguration: Sendable {
     public var app: (any NuxAppAdapter)?
     /// Standalone adapter servicing `nux/store` externs.
     public var store: (any NuxStoreDelegate)?
+    /// Standalone adapter servicing `nux/health` externs (opt in via `NuxHealth` `NuxHealthKitAdapter`).
+    public var health: (any NuxHealthAdapter)?
+    /// Standalone adapter servicing `nux/auth` externs.
+    public var auth: (any NuxAuthAdapter)?
+    /// Standalone adapter servicing `nux/system` externs (`share`, `pickMedia`, `pickContact`).
+    public var system: (any NuxSystemAdapter)?
     /// Enables haptic actuation for this standalone experience (default: `true`).
     public var hapticsEnabled: Bool
     /// Optional custom haptic adapter overriding or observing default platform haptics.
@@ -150,6 +156,9 @@ public struct NuxConfiguration: Sendable {
         loader: NuxLoader = NuxLoader(),
         app: (any NuxAppAdapter)? = NuxDefaultAppAdapter(),
         store: (any NuxStoreDelegate)? = NuxStoreKitAdapter(),
+        health: (any NuxHealthAdapter)? = NuxUnavailableHealthAdapter(),
+        auth: (any NuxAuthAdapter)? = NuxDefaultAuthAdapter(),
+        system: (any NuxSystemAdapter)? = NuxDefaultSystemAdapter(),
         hapticsEnabled: Bool = true,
         hapticAdapter: (any NuxHapticAdapter)? = nil,
         sendHandlers: [NuxExternKey: NuxExternHandler] = [:],
@@ -165,6 +174,9 @@ public struct NuxConfiguration: Sendable {
         self.loader = loader
         self.app = app
         self.store = store
+        self.health = health
+        self.auth = auth
+        self.system = system
         self.hapticsEnabled = hapticsEnabled
         self.hapticAdapter = hapticAdapter
         self.sendHandlers = sendHandlers
