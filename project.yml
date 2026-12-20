@@ -107,6 +107,7 @@ targets:
       - sdk: Metal.framework
       - sdk: CoreGraphics.framework
       - sdk: CoreVideo.framework
+      - sdk: CoreHaptics.framework
       - sdk: Security.framework
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: com.nuxie.nux
@@ -176,6 +177,7 @@ targets:
       - sdk: CoreVideo.framework
       - sdk: CoreMedia.framework
       - sdk: AVFoundation.framework
+      - sdk: CoreHaptics.framework
       - sdk: Security.framework
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: com.nuxie.sdk

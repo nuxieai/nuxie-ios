@@ -170,6 +170,10 @@ package struct NuxMachineSheetState: Equatable, Sendable {
         /// The host blocked the presenter from opening a native page, or let
         /// it open them again ([`NuxMachineSheetPresenter.blocked`]).
         case blocked(Bool)
+        /// The host explicitly requested dismissal of the presented experience
+        /// (`NuxMachineSheetPresenter.dismissPresented()`), so a resulting
+        /// terminal `end` closes with `.dismissed` rather than `.finished`.
+        case explicitDismissRequested
     }
 
     package enum Effect: Equatable, Sendable {
@@ -188,9 +192,9 @@ package struct NuxMachineSheetState: Equatable, Sendable {
         case swipe(NuxMachineShown, NuxMachineSwipeGesture)
         /// Set the wake timer for this moment, or cancel it.
         case schedule(Int64?)
-        /// The record is final: stop the loop and close the edge; log the
-        /// fault if one ended it.
-        case stop(NuxMachineEdgeFault?)
+        /// The record is final: stop the loop and close the edge with `reason`;
+        /// log the fault if one ended it.
+        case stop(NuxMachineEdgeFault?, reason: NuxMachineCloseReason)
         /// Let go of everything the presenter owns. Comes once, after the
         /// record's `stop`, when no segment is left for UIKit to finish.
         case release
@@ -224,6 +228,14 @@ package struct NuxMachineSheetState: Equatable, Sendable {
     /// sync presents no first segment while it does, and keeps what the
     /// record shows for when it does not.
     package private(set) var blocked = false
+    /// Whether the machine emitted an authored `dismiss` row without a
+    /// subsequent fresh presentation showing, preserved across wakes so
+    /// terminal `end` closes with `.dismissed` rather than `.finished`.
+    private var receivedDismiss = false
+    /// Whether the user swiped down the root sheet or the host explicitly
+    /// invoked `dismissPresented()`, so a resulting `end(.finished)` closes
+    /// with `.dismissed` and immediately cancels `SessionActionOwner` haptics.
+    private var explicitDismiss = false
 
     /// Whether the record is open and shows a native page, up or not.
     package var wantsPage: Bool {
@@ -296,21 +308,50 @@ package struct NuxMachineSheetState: Equatable, Sendable {
             switch record {
             case .notStarted:
                 record = .declined
-                return [.stop(nil)]
+                return [.stop(nil, reason: .cancelled)]
             case .open(wakeAt: nil) where wanted.isEmpty && segments.isEmpty:
                 record = .declined
-                return [.stop(nil)]
+                return [.stop(nil, reason: .cancelled)]
             case .open, .ended, .faulted, .declined:
                 return []
             }
         case .report(.delivered(let shown, let rows)):
             guard case .open = record else { return [] }
+            let wasWantedEmpty = wanted.isEmpty
             wanted = shown
             closing.removeAll { gone in !shown.contains { $0.shown == gone } }
+            let deliveryEnding: NuxMachineEnding? = rows.compactMap { row in
+                if case .end(let ending) = row { return ending }
+                return nil
+            }.first
+            var sawDismissInDelivery = false
+            var sawEndInDelivery = false
             var effects: [Effect] = []
             for row in rows {
                 guard case .open = record else { break }
+                switch row {
+                case .dismiss(let reason):
+                    // `nux-machine` synthesizes `Effect::Dismiss { reason: None }`
+                    // immediately before `Effect::End { reason: Ending::Exited }`
+                    // whenever `exit` runs while a screen is still open. Treat
+                    // that synthesized cleanup separately from authored `dismiss`
+                    // so normal `exit` closes with `.finished` (preserving action
+                    // haptics like `"buzz"`).
+                    let isSynthesizedExitDismiss = (reason == nil && deliveryEnding == .exited)
+                    if !isSynthesizedExitDismiss {
+                        sawDismissInDelivery = true
+                        receivedDismiss = true
+                    }
+                case .end:
+                    sawEndInDelivery = true
+                default:
+                    break
+                }
                 effects += perform(row)
+            }
+            if wasWantedEmpty && !shown.isEmpty && !sawDismissInDelivery && !sawEndInDelivery {
+                receivedDismiss = false
+                explicitDismiss = false
             }
             return effects
         case .presentFailed(let id, let fault):
@@ -339,6 +380,9 @@ package struct NuxMachineSheetState: Equatable, Sendable {
                 return []
             }
             let sheet = segments[index].bottom.shown
+            if index == 0 {
+                explicitDismiss = true
+            }
             segments.removeSubrange(index...)
             // A swipe that took a sheet the edge still shows is the
             // person's swipe, for the sheet's own entry.
@@ -368,6 +412,9 @@ package struct NuxMachineSheetState: Equatable, Sendable {
             return held(page, .back)
         case .swipeDelivered(let shown):
             closing.removeAll { $0 == shown }
+            if case .open = record, wanted.contains(where: { $0.shown == shown }) {
+                explicitDismiss = false
+            }
             return []
         case .wakeTaken(let moment):
             guard record == .open(wakeAt: moment) else { return [] }
@@ -380,6 +427,10 @@ package struct NuxMachineSheetState: Equatable, Sendable {
             return [.refresh]
         case .blocked(let blocked):
             self.blocked = blocked
+            return []
+        case .explicitDismissRequested:
+            guard case .open = record else { return [] }
+            explicitDismiss = true
             return []
         case .exitTapped:
             // The close shows only while a page waits for its files. Its
@@ -494,7 +545,8 @@ package struct NuxMachineSheetState: Equatable, Sendable {
         case .end:
             record = .ended
             wanted = []
-            return [.schedule(nil), .stop(nil)]
+            let closeReason: NuxMachineCloseReason = (explicitDismiss || receivedDismiss) ? .dismissed : .finished
+            return [.schedule(nil), .stop(nil, reason: closeReason)]
         case .assets(let now):
             assets = now
             return [.assets(now)]
@@ -512,7 +564,7 @@ package struct NuxMachineSheetState: Equatable, Sendable {
         case .notStarted, .open:
             record = .faulted(fault)
             wanted = []
-            return [.schedule(nil), .stop(fault)]
+            return [.schedule(nil), .stop(fault, reason: .fault)]
         }
     }
 }

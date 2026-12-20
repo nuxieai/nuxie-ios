@@ -99,7 +99,7 @@ final class NuxMachineSheetStateTests: XCTestCase {
         XCTAssertEqual(state.dueWake(at: evening), evening)
         XCTAssertEqual(state.handle(.wakeTaken(evening)), [.schedule(nil)])
         XCTAssertEqual(state.record, .open(wakeAt: nil))
-        XCTAssertEqual(state.handle(.report(.fault(noView))), [.schedule(nil), .stop(noView), .release])
+        XCTAssertEqual(state.handle(.report(.fault(noView))), [.schedule(nil), .stop(noView, reason: .fault), .release])
         XCTAssertEqual(state.record, .faulted(noView))
         XCTAssertEqual(state.segments, [])
         XCTAssertNil(state.dueWake(at: .max))
@@ -109,7 +109,7 @@ final class NuxMachineSheetStateTests: XCTestCase {
     func testAFaultWhileTheSheetIsUpDismissesIt() {
         var state = sheetUp()
         let step = NuxMachineEdgeFault(code: "engine.step", detail: "closed")
-        XCTAssertEqual(state.handle(.report(.fault(step))), [.schedule(nil), .stop(step), .dismiss(paywall.shown)])
+        XCTAssertEqual(state.handle(.report(.fault(step))), [.schedule(nil), .stop(step, reason: .fault), .dismiss(paywall.shown)])
         XCTAssertEqual(state.segments, [State.Segment(pages: [paywall], phase: .leaving)])
         XCTAssertEqual(state.handle(.dismissed(paywall.shown)), [.release])
         XCTAssertEqual(state.segments, [])
@@ -121,7 +121,7 @@ final class NuxMachineSheetStateTests: XCTestCase {
     func testAFaultWithASheetOverACoverDismissesBothOnce() {
         var state = sheetOverCover()
         let step = NuxMachineEdgeFault(code: "engine.step", detail: "closed")
-        XCTAssertEqual(state.handle(.report(.fault(step))), [.schedule(nil), .stop(step), .dismiss(cover.shown)])
+        XCTAssertEqual(state.handle(.report(.fault(step))), [.schedule(nil), .stop(step, reason: .fault), .dismiss(cover.shown)])
         XCTAssertEqual(state.segments.map(\.phase), [.leaving, .leaving])
         XCTAssertEqual(state.handle(.dismissed(cover.shown)), [.release])
         XCTAssertEqual(state.segments, [])
@@ -197,7 +197,7 @@ final class NuxMachineSheetStateTests: XCTestCase {
         var state = sheetWaiting()
         let deadline = NuxMachineEdgeFault(code: "first_frame.deadline", detail: "the record ended in a fault")
         XCTAssertEqual(state.handle(.report(.fault(deadline))),
-                       [.schedule(nil), .stop(deadline), .dismiss(paywall.shown)])
+                       [.schedule(nil), .stop(deadline, reason: .fault), .dismiss(paywall.shown)])
         XCTAssertEqual(state.handle(.dismissed(paywall.shown)), [.release])
         XCTAssertEqual(state.record, .faulted(deadline))
     }
@@ -243,7 +243,7 @@ final class NuxMachineSheetStateTests: XCTestCase {
         XCTAssertEqual(state.handle(.swipeEnded(paywall.shown, completed: true)), [.swipe(paywall.shown, .down)])
         XCTAssertEqual(state.segments, [])
         XCTAssertEqual(state.handle(shows([], [.dismiss(reason: "paywall_closed")])), [])
-        XCTAssertEqual(state.handle(shows([], [.end(.finished)])), [.schedule(nil), .stop(nil), .release])
+        XCTAssertEqual(state.handle(shows([], [.end(.finished)])), [.schedule(nil), .stop(nil, reason: .dismissed), .release])
         XCTAssertEqual(state.segments, [])
         XCTAssertEqual(state.record, .ended)
     }
@@ -364,7 +364,7 @@ final class NuxMachineSheetStateTests: XCTestCase {
         var state = sheetUp()
         _ = state.handle(.swipeBegan(paywall.shown))
         XCTAssertEqual(state.handle(.swipeEnded(paywall.shown, completed: true)), [.swipe(paywall.shown, .down)])
-        XCTAssertEqual(state.handle(shows([], [.end(.finished)])), [.schedule(nil), .stop(nil), .release])
+        XCTAssertEqual(state.handle(shows([], [.end(.finished)])), [.schedule(nil), .stop(nil, reason: .dismissed), .release])
         XCTAssertEqual(state.handle(.swipeDelivered(paywall.shown)), [])
         assertReleasedForGood(state)
     }
@@ -390,7 +390,7 @@ final class NuxMachineSheetStateTests: XCTestCase {
         XCTAssertEqual(state.handle(shows([paywall], [.wakeAt(evening)])),
                        [.schedule(evening), .present([paywall], over: nil)])
         let noHost = NuxMachineEdgeFault(code: "edge.no-host", detail: "the host is off screen")
-        XCTAssertEqual(state.handle(.presentFailed(paywall.shown, noHost)), [.schedule(nil), .stop(noHost), .release])
+        XCTAssertEqual(state.handle(.presentFailed(paywall.shown, noHost)), [.schedule(nil), .stop(noHost, reason: .fault), .release])
         XCTAssertEqual(state.record, .faulted(noHost))
         XCTAssertEqual(state.segments, [])
 
@@ -411,7 +411,7 @@ final class NuxMachineSheetStateTests: XCTestCase {
         XCTAssertEqual(state.handle(shows([offer])), [.present([offer], over: nil)])
         XCTAssertEqual(state.handle(.presented(offer.shown)), [])
         XCTAssertEqual(state.handle(shows([], [.dismiss(reason: "closed"), .end(.exited)])),
-                       [.schedule(nil), .stop(nil), .dismiss(offer.shown)])
+                       [.schedule(nil), .stop(nil, reason: .dismissed), .dismiss(offer.shown)])
         XCTAssertEqual(state.handle(.dismissed(offer.shown)), [.release])
         XCTAssertEqual(state.record, .ended)
     }
@@ -742,7 +742,7 @@ final class NuxMachineSheetStateTests: XCTestCase {
 
         var faulted = sheetUp()
         _ = faulted.handle(shows([offer], [.dismiss(reason: "swapped")]))
-        XCTAssertEqual(faulted.handle(.report(.fault(noView))), [.schedule(nil), .stop(noView)])
+        XCTAssertEqual(faulted.handle(.report(.fault(noView))), [.schedule(nil), .stop(noView, reason: .fault)])
         XCTAssertEqual(faulted.handle(.dismissed(paywall.shown)), [.release])
         XCTAssertEqual(faulted.segments, [])
     }
@@ -758,7 +758,7 @@ final class NuxMachineSheetStateTests: XCTestCase {
         XCTAssertEqual(state.record, .open(wakeAt: evening))
         XCTAssertEqual(state.handle(shows([], [.wakeAt(nil)])), [.schedule(nil)])
         XCTAssertNil(state.dueWake(at: .max))
-        XCTAssertEqual(state.handle(shows([], [.end(.exited)])), [.schedule(nil), .stop(nil), .release])
+        XCTAssertEqual(state.handle(shows([], [.end(.exited)])), [.schedule(nil), .stop(nil, reason: .dismissed), .release])
         XCTAssertEqual(state.record, .ended)
         XCTAssertEqual(state.handle(.report(.fault(noView))), [], "an ended record stays ended")
         XCTAssertEqual(state.record, .ended)
@@ -769,7 +769,7 @@ final class NuxMachineSheetStateTests: XCTestCase {
     func testAnEndDuringACancelledSwipeStillDismisses() {
         var state = sheetUp()
         _ = state.handle(.swipeBegan(paywall.shown))
-        XCTAssertEqual(state.handle(shows([], [.end(.finished)])), [.schedule(nil), .stop(nil)])
+        XCTAssertEqual(state.handle(shows([], [.end(.finished)])), [.schedule(nil), .stop(nil, reason: .finished)])
         XCTAssertEqual(state.handle(.swipeEnded(paywall.shown, completed: false)), [.dismiss(paywall.shown)])
         XCTAssertEqual(state.segments, [State.Segment(pages: [paywall], phase: .leaving)])
         XCTAssertEqual(state.handle(.dismissed(paywall.shown)), [.release])
@@ -807,7 +807,7 @@ final class NuxMachineSheetStateTests: XCTestCase {
     /// the presenter lets go only once UIKit has finished the dismissal.
     func testAnEndReleasesOnceTheDismissalIsOver() {
         var state = sheetUp()
-        XCTAssertEqual(state.handle(shows([], [.end(.finished)])), [.schedule(nil), .stop(nil), .dismiss(paywall.shown)])
+        XCTAssertEqual(state.handle(shows([], [.end(.finished)])), [.schedule(nil), .stop(nil, reason: .finished), .dismiss(paywall.shown)])
         XCTAssertFalse(state.released, "the sheet is still leaving")
         XCTAssertEqual(state.handle(.dismissed(paywall.shown)), [.release])
         assertReleasedForGood(state)
@@ -820,7 +820,7 @@ final class NuxMachineSheetStateTests: XCTestCase {
         _ = state.handle(.swipeBegan(paywall.shown))
         XCTAssertEqual(state.handle(.swipeEnded(paywall.shown, completed: true)), [.swipe(paywall.shown, .down)])
         XCTAssertFalse(state.released, "the record is still open")
-        XCTAssertEqual(state.handle(shows([], [.end(.finished)])), [.schedule(nil), .stop(nil), .release])
+        XCTAssertEqual(state.handle(shows([], [.end(.finished)])), [.schedule(nil), .stop(nil, reason: .dismissed), .release])
         assertReleasedForGood(state)
     }
 
@@ -829,7 +829,7 @@ final class NuxMachineSheetStateTests: XCTestCase {
     func testAnEndDuringASwipeThatTakesTheSheetReleasesAfterIt() {
         var state = sheetUp()
         _ = state.handle(.swipeBegan(paywall.shown))
-        XCTAssertEqual(state.handle(shows([], [.end(.finished)])), [.schedule(nil), .stop(nil)])
+        XCTAssertEqual(state.handle(shows([], [.end(.finished)])), [.schedule(nil), .stop(nil, reason: .finished)])
         XCTAssertFalse(state.released, "UIKit is still running the swipe")
         XCTAssertEqual(state.handle(.swipeEnded(paywall.shown, completed: true)), [.release])
         assertReleasedForGood(state)
@@ -841,7 +841,7 @@ final class NuxMachineSheetStateTests: XCTestCase {
         var state = State()
         _ = state.handle(.started)
         _ = state.handle(shows([paywall]))
-        XCTAssertEqual(state.handle(.report(.fault(noView))), [.schedule(nil), .stop(noView)])
+        XCTAssertEqual(state.handle(.report(.fault(noView))), [.schedule(nil), .stop(noView, reason: .fault)])
         XCTAssertFalse(state.released)
         XCTAssertEqual(state.handle(.presented(paywall.shown)), [.dismiss(paywall.shown)])
         XCTAssertFalse(state.released)
@@ -856,7 +856,7 @@ final class NuxMachineSheetStateTests: XCTestCase {
         let step = NuxMachineEdgeFault(code: "engine.step", detail: "closed")
         var taken = sheetUp()
         _ = taken.handle(.swipeBegan(paywall.shown))
-        XCTAssertEqual(taken.handle(.report(.fault(step))), [.schedule(nil), .stop(step)])
+        XCTAssertEqual(taken.handle(.report(.fault(step))), [.schedule(nil), .stop(step, reason: .fault)])
         XCTAssertEqual(taken.handle(.swipeEnded(paywall.shown, completed: true)), [.release])
         assertReleasedForGood(taken)
 
@@ -874,19 +874,19 @@ final class NuxMachineSheetStateTests: XCTestCase {
     /// presenter lets go with the fault.
     func testAFaultWithNoSheetReleasesWithTheFault() {
         var waiting = waitingForEvening()
-        XCTAssertEqual(waiting.handle(.report(.fault(noView))), [.schedule(nil), .stop(noView), .release])
+        XCTAssertEqual(waiting.handle(.report(.fault(noView))), [.schedule(nil), .stop(noView, reason: .fault), .release])
         assertReleasedForGood(waiting)
 
         var failed = State()
         _ = failed.handle(.started)
         _ = failed.handle(shows([paywall]))
         let noHost = NuxMachineEdgeFault(code: "edge.no-host", detail: "the host is off screen")
-        XCTAssertEqual(failed.handle(.presentFailed(paywall.shown, noHost)), [.schedule(nil), .stop(noHost), .release])
+        XCTAssertEqual(failed.handle(.presentFailed(paywall.shown, noHost)), [.schedule(nil), .stop(noHost, reason: .fault), .release])
         assertReleasedForGood(failed)
 
         var neverOpened = State()
         let open = NuxMachineEdgeFault(code: "edge.open", detail: "the plan did not compile")
-        XCTAssertEqual(neverOpened.handle(.hostFault(open)), [.schedule(nil), .stop(open), .release])
+        XCTAssertEqual(neverOpened.handle(.hostFault(open)), [.schedule(nil), .stop(open, reason: .fault), .release])
         assertReleasedForGood(neverOpened)
     }
 
@@ -919,7 +919,7 @@ final class NuxMachineSheetStateTests: XCTestCase {
     /// asked for.
     func testAStartThatDidNotHappenReleasesWithNoSegmentsAndNoFault() {
         var first = State()
-        XCTAssertEqual(first.handle(.report(.notStarted(reason: "once"))), [.stop(nil), .release])
+        XCTAssertEqual(first.handle(.report(.notStarted(reason: "once"))), [.stop(nil, reason: .cancelled), .release])
         XCTAssertEqual(first.record, .declined)
         XCTAssertEqual(first.segments, [])
         XCTAssertEqual(first.wanted, [])
@@ -927,7 +927,7 @@ final class NuxMachineSheetStateTests: XCTestCase {
 
         var afterStart = State()
         _ = afterStart.handle(.started)
-        XCTAssertEqual(afterStart.handle(.report(.notStarted(reason: "unstarted"))), [.stop(nil), .release])
+        XCTAssertEqual(afterStart.handle(.report(.notStarted(reason: "unstarted"))), [.stop(nil, reason: .cancelled), .release])
         XCTAssertEqual(afterStart.record, .declined)
         XCTAssertEqual(afterStart.segments, [])
         assertReleasedForGood(afterStart)

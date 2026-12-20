@@ -8,8 +8,8 @@ let packageRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
 let localRuntimeURL = packageRoot.appendingPathComponent(localRuntimePath)
 let localTestsOnlyRuntimeURL = packageRoot.appendingPathComponent(localTestsOnlyRuntimePath)
 let releasedRuntimeBaseURL = "https://github.com/nuxieai/nux/releases/download"
-let releasedRuntimeURL = releasedRuntimeBaseURL + "/nux-apple-v0.14.0/Nux.xcframework.zip"
-let releasedRuntimeChecksum = "47f1441c01659e71f7c80aca0305b68b7bf049b5445712dd9853dc091ef2ef3e"
+let releasedRuntimeURL = releasedRuntimeBaseURL + "/nux-apple-v0.15.0/Nux.xcframework.zip"
+let releasedRuntimeChecksum = "e465a3e0a10b9e6c8bc77507a0bbc351a874e47b6fb9f257622330e2b85df2af"
 let unstagedRuntimeMessage = "No Nux xcframework is staged at .artifacts/Nux.xcframework. Stage one with `make stage-runtime-xcframework NUX_RUNTIME_XCFRAMEWORK=<path to a built Nux.xcframework>`. NUX_RUNTIME_USE_LOCAL=0 selects the pinned release runtime instead."
 
 // The Nux machine's runtime C ABI (NuxMachineC) is unified inside
@@ -150,7 +150,10 @@ let machineTargets: [Target] = [
         exclude: ["BUILD.bazel"],
         swiftSettings: [
             .enableExperimentalFeature("StrictConcurrency"),
-        ] + machineSwiftDefines
+        ] + machineSwiftDefines,
+        linkerSettings: [
+            .linkedFramework("CoreHaptics", .when(platforms: [.iOS])),
+        ]
     ),
 ] + (machineTestsOnly ? [
     .binaryTarget(name: "NuxMachineBinary", path: localMachinePath),
@@ -165,7 +168,10 @@ let machineTargets: [Target] = [
         exclude: ["BUILD.bazel"],
         swiftSettings: [
             .enableExperimentalFeature("StrictConcurrency"),
-        ] + machineSwiftDefines
+        ] + machineSwiftDefines,
+        linkerSettings: [
+            .linkedFramework("CoreHaptics", .when(platforms: [.iOS])),
+        ]
     ),
 ] : [])
 
@@ -224,6 +230,7 @@ let package = Package(
                 .linkedFramework("Metal", .when(platforms: [.iOS])),
                 .linkedFramework("CoreGraphics", .when(platforms: [.iOS])),
                 .linkedFramework("CoreVideo", .when(platforms: [.iOS])),
+                .linkedFramework("CoreHaptics", .when(platforms: [.iOS])),
                 .linkedFramework("Security", .when(platforms: [.iOS])),
             ]
         ),
@@ -251,6 +258,7 @@ let package = Package(
                 .linkedFramework("Metal", .when(platforms: [.iOS])),
                 .linkedFramework("CoreGraphics", .when(platforms: [.iOS])),
                 .linkedFramework("CoreVideo", .when(platforms: [.iOS])),
+                .linkedFramework("CoreHaptics", .when(platforms: [.iOS])),
                 .linkedFramework("Security", .when(platforms: [.iOS])),
             ]
         ),

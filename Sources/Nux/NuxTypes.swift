@@ -129,6 +129,10 @@ public struct NuxConfiguration: Sendable {
     public var app: (any NuxAppAdapter)?
     /// Standalone adapter servicing `nux/store` externs.
     public var store: (any NuxStoreDelegate)?
+    /// Enables haptic actuation for this standalone experience (default: `true`).
+    public var hapticsEnabled: Bool
+    /// Optional custom haptic adapter overriding or observing default platform haptics.
+    public var hapticAdapter: (any NuxHapticAdapter)?
     /// Custom handlers for client `send` externs keyed by `(library, name)`.
     public var sendHandlers: [NuxExternKey: NuxExternHandler]
     /// Custom handlers for client `source` externs keyed by `(library, name)`.
@@ -146,6 +150,8 @@ public struct NuxConfiguration: Sendable {
         loader: NuxLoader = NuxLoader(),
         app: (any NuxAppAdapter)? = NuxDefaultAppAdapter(),
         store: (any NuxStoreDelegate)? = NuxStoreKitAdapter(),
+        hapticsEnabled: Bool = true,
+        hapticAdapter: (any NuxHapticAdapter)? = nil,
         sendHandlers: [NuxExternKey: NuxExternHandler] = [:],
         sourceHandlers: [NuxExternKey: NuxExternHandler] = [:],
         onOutcome: (@MainActor @Sendable (NuxOutcome) -> Void)? = nil
@@ -159,6 +165,8 @@ public struct NuxConfiguration: Sendable {
         self.loader = loader
         self.app = app
         self.store = store
+        self.hapticsEnabled = hapticsEnabled
+        self.hapticAdapter = hapticAdapter
         self.sendHandlers = sendHandlers
         self.sourceHandlers = sourceHandlers
         self.onOutcome = onOutcome

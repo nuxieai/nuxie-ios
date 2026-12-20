@@ -2,6 +2,7 @@ import Foundation
 import os
 #if os(iOS) && !targetEnvironment(macCatalyst) && NUX_MACHINE_ENABLED && canImport(NuxMachine) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
 import NuxMachine
+import UIKit
 #endif
 
 private let nuxSessionLogger = Logger(subsystem: "io.nuxie.nux", category: "NuxSession")
@@ -35,7 +36,7 @@ public final class NuxSession {
         case idle
         case starting
         case running(NuxMachineEdge)
-        case closing(NuxMachineEdge)
+        case closing(NuxMachineEdge, Task<Void, Never>)
         case closed
     }
 
@@ -50,6 +51,10 @@ public final class NuxSession {
     private nonisolated(unsafe) var wakeTask: Task<Void, Never>?
     private var lastDeliveredNow: Int64 = 0
     private var manualClockActive = false
+    /// Test seam overriding hardware haptic capability before `start`/`resume`.
+    package var supportsHapticsOverride: Bool?
+    /// Test seam injecting a custom `NuxMachineHapticActuator` into the session's edge.
+    package var hapticActuatorOverride: (any NuxMachineHapticActuator)?
 
     private var activeEdge: NuxMachineEdge? {
         if case .running(let edge) = lifecycle {
@@ -200,10 +205,18 @@ public final class NuxSession {
                 }
             }
 
-            // 3. Supply required runtime world state (clock, actual online, clear) before start/resume.
+            // 3. Supply required runtime world state (clock, actual online, clear)
+            // and initial client environment (including `device.supportsHaptics`)
+            // explicitly before `resume` and `start` so starting actions observe
+            // accurate device capabilities on frame 0.
             _ = try? machineSession.clock(PrimerClock(timeZone: .current), now: nowMs)
             _ = try? machineSession.online(initialOnline, now: nowMs)
             _ = try? machineSession.clear(true, now: nowMs)
+            let initialEnv = Self.buildInitialEnvironment(
+                colorScheme: configuration.colorScheme,
+                supportsHaptics: supportsHapticsOverride ?? NuxDefaultHapticEngine.hardwareSupportsHaptics
+            )
+            _ = try? machineSession.environment(initialEnv, now: nowMs)
 
             // 4. Merge configuration.resources with any pre-start setResource() updates (pre-start wins).
             var mergedInitial = configuration.resources
@@ -223,12 +236,17 @@ public final class NuxSession {
                 { @Sendable bytes in checkpointWriter.write(bytes) }
             }
 
+            let hapticActuator = hapticActuatorOverride ?? NuxHapticActuatorFactory.make(
+                hapticsEnabled: configuration.hapticsEnabled,
+                adapter: configuration.hapticAdapter
+            )
             let createdEdge = NuxMachineEdge(
                 session: machineSession,
                 store: NuxStandaloneFallbackStore(),
                 bytes: bundle.makeMachineByteSource(),
                 keepDisk: keepDisk,
                 callHandler: router.makeMachineCallHandler(allowsHostExterns: bundle.allowsHostExterns),
+                hapticActuator: hapticActuator,
                 trustsNativeShaders: bundle.trustsNativeShaders,
                 onReport: { [weak self] report in
                     Task { @MainActor [weak self] in
@@ -270,12 +288,12 @@ public final class NuxSession {
             try Task.checkCancellation()
             scheduleMailboxDrain()
         } catch is CancellationError {
-            await close()
+            await closeInternal(reason: .cancelled)
             throw CancellationError()
         } catch {
             let mapped = (error as? NuxError) ?? .machineFault(code: "session.start", detail: error.localizedDescription)
             emitOutcomeOnce(.failed(mapped))
-            await close()
+            await closeInternal(reason: .fault)
             throw error
         }
         #else
@@ -380,8 +398,10 @@ public final class NuxSession {
                 await edge.closed(shown, now: nowMs)
             }
         }
-        #endif
+        await closeInternal(reason: .dismissed)
+        #else
         await close()
+        #endif
         // Ensure no late pre-dismissal checkpoint survived even if close raced.
         if let checkpointWriter {
             checkpointWriter.retireAndRemove()
@@ -394,9 +414,18 @@ public final class NuxSession {
     /// Closes the standalone session and releases its runtime resources while
     /// preserving any persisted checkpoint on disk for subsequent relaunches.
     public func close() async {
+        #if os(iOS) && !targetEnvironment(macCatalyst) && NUX_MACHINE_ENABLED && canImport(NuxMachine) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
+        await closeInternal(reason: .cancelled)
+        #else
         isOpen = false
         nextWakeAt = nil
-        #if os(iOS) && !targetEnvironment(macCatalyst) && NUX_MACHINE_ENABLED && canImport(NuxMachine) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
+        #endif
+    }
+
+    #if os(iOS) && !targetEnvironment(macCatalyst) && NUX_MACHINE_ENABLED && canImport(NuxMachine) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
+    private func closeInternal(reason: NuxMachineCloseReason) async {
+        isOpen = false
+        nextWakeAt = nil
         worldMonitor?.stop()
         worldMonitor = nil
         wakeTask?.cancel()
@@ -408,19 +437,48 @@ public final class NuxSession {
 
         switch lifecycle {
         case .running(let edge):
-            lifecycle = .closing(edge)
-            try? await edge.close()
-            lifecycle = .closed
-        case .closing(let edge):
-            try? await edge.close()
-            lifecycle = .closed
+            let closeTask = Task { @MainActor [weak self] in
+                try? await edge.close(reason: reason)
+                if let self, case .closing(let closing, _) = self.lifecycle, closing === edge {
+                    self.lifecycle = .closed
+                }
+            }
+            lifecycle = .closing(edge, closeTask)
+            await closeTask.value
+        case .closing(_, let closeTask):
+            await closeTask.value
         case .idle, .starting:
             lifecycle = .closed
         case .closed:
             break
         }
-        #endif
     }
+
+    private static func buildInitialEnvironment(
+        colorScheme: NuxColorSchemeMode,
+        supportsHaptics: Bool
+    ) -> NuxMachineEnvironment {
+        let traits = UITraitCollection.current
+        let isDark: Bool
+        switch colorScheme {
+        case .dark:
+            isDark = true
+        case .light:
+            isDark = false
+        case .system:
+            isDark = traits.userInterfaceStyle == .dark
+        }
+        var env = NuxMachineSheetPresenter.environment(
+            dark: isDark,
+            in: traits,
+            reduceMotion: UIAccessibility.isReduceMotionEnabled,
+            reduceTransparency: UIAccessibility.isReduceTransparencyEnabled,
+            supportsHaptics: supportsHaptics
+        )
+        env.platformControls = false
+        return env
+    }
+    #endif
 
     // MARK: - Shared Helpers (Used by NuxSession, NuxViewController, & Tests)
 
@@ -628,14 +686,21 @@ public final class NuxSession {
     private func handleEdgeReport(_ report: NuxMachineEdgeReport) {
         switch report {
         case .delivered(let shown, let rows):
+            let deliveryEnding: NuxMachineEnding? = rows.compactMap { row in
+                if case .end(let ending) = row { return ending }
+                return nil
+            }.first
             var sawDismissInDelivery = false
             var sawEndInDelivery = false
             for row in rows {
                 switch row {
                 case .dismiss(let reason):
-                    sawDismissInDelivery = true
-                    receivedDismissRow = true
-                    machineDismissReason = reason
+                    let isSynthesizedExitDismiss = (reason == nil && deliveryEnding == .exited)
+                    if !isSynthesizedExitDismiss {
+                        sawDismissInDelivery = true
+                        receivedDismissRow = true
+                        machineDismissReason = reason
+                    }
                 case .end:
                     sawEndInDelivery = true
                     let terminal: NuxOutcome
@@ -687,13 +752,22 @@ public final class NuxSession {
         worldMonitor?.stop()
         worldMonitor = nil
         if case .running(let edge) = lifecycle {
-            lifecycle = .closing(edge)
-            Task { @MainActor [weak self] in
-                try? await edge.close()
-                if let self, case .closing(let closing) = self.lifecycle, closing === edge {
+            let closeReason: NuxMachineCloseReason
+            switch terminal {
+            case .exited:
+                closeReason = .finished
+            case .dismissed:
+                closeReason = .dismissed
+            case .failed:
+                closeReason = .fault
+            }
+            let closeTask = Task { @MainActor [weak self] in
+                try? await edge.close(reason: closeReason)
+                if let self, case .closing(let closing, _) = self.lifecycle, closing === edge {
                     self.lifecycle = .closed
                 }
             }
+            lifecycle = .closing(edge, closeTask)
         }
         emitOutcomeOnce(terminal)
     }

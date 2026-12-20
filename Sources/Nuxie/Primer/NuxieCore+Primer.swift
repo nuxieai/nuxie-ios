@@ -34,7 +34,9 @@ extension NuxieCore {
             productCache: productCache,
             webSurface: webSurface,
             startupMetrics: startupMetrics,
-            initialSnapshot: initialSnapshot
+            initialSnapshot: initialSnapshot,
+            hapticsEnabled: configuration.hapticsEnabled,
+            hapticAdapter: configuration.hapticAdapter
         )
     }
 }

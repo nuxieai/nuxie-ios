@@ -406,8 +406,8 @@ def runtime_dependencies(directory: Path, sdk_platform: str, architectures: list
     return {"module": "NuxC", "library": native_archive.relative_to(directory).as_posix(),
             "headers": headers.relative_to(directory).as_posix(),
             "moduleMap": modulemap.relative_to(directory).as_posix(),
-            "sdkFrameworks": ["CoreGraphics", "CoreText", "CoreVideo", "CryptoKit", "Foundation",
-                              "ImageIO", "Metal", "QuartzCore", "Security"]}
+            "sdkFrameworks": ["CoreGraphics", "CoreHaptics", "CoreText", "CoreVideo", "CryptoKit",
+                              "Foundation", "ImageIO", "Metal", "QuartzCore", "Security"]}
 
 
 def check_owned_output(output: Path) -> None:

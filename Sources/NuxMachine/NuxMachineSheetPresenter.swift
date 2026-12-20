@@ -390,6 +390,27 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
     /// The phone's Reduce Transparency setting as the presenter reads it.
     package var phoneReducesTransparency: () -> Bool = { UIAccessibility.isReduceTransparencyEnabled }
 
+    /// Optional stand-in for hardware haptic capability (tests); `nil` reads
+    /// `CHHapticEngine.capabilitiesForHardware().supportsHaptics`.
+    package var supportsHapticsOverride: Bool? {
+        didSet {
+            guard oldValue != supportsHapticsOverride else { return }
+            loop?.requestFrame()
+        }
+    }
+
+    /// Whether the session is told the device supports haptics now.
+    package var hapticsSupported: Bool {
+        supportsHapticsOverride ?? phoneSupportsHaptics()
+    }
+
+    /// Hardware haptic capability reader, replaceable in tests.
+    package var phoneSupportsHaptics: () -> Bool = { NuxDefaultHapticEngine.hardwareSupportsHaptics }
+
+    /// Close reason recorded when this presenter stopped its edge, so concurrent
+    /// host cleanup (`PrimerDevice.recordOver`) preserves `.finished` semantics.
+    package private(set) var closeReason: NuxMachineCloseReason?
+
     /// The environment the session was last told, for checks. None before
     /// the start.
     package private(set) var environment: NuxMachineEnvironment?
@@ -677,6 +698,7 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
     /// the Experience accepts dismissal. Waits for the delivery turn to finish.
     package func dismissPresented() async {
         guard !ended, let loop, let root = state.wanted.first?.shown else { return }
+        send(.explicitDismissRequested)
         let edge = loop.edge
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             loop.delivery.post({ now -> NuxMachineSwipeDid in
@@ -810,7 +832,7 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
                 away()
             }
         }
-        perform(.stop(nil))
+        perform(.stop(nil, reason: .cancelled))
         perform(.release)
         if ExperienceAddresses.onScreen === self { ExperienceAddresses.onScreen = nil }
         logger.info("machine.end")
@@ -914,7 +936,10 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
             swipe(gesture, on: shown)
         case .schedule(let moment):
             schedule(moment)
-        case .stop(let fault):
+        case .stop(let fault, let reason):
+            if closeReason == nil {
+                closeReason = reason
+            }
             if let fault {
                 logger.error("machine.fault \(fault.code, privacy: .public): \(fault.detail, privacy: .public)")
             }
@@ -924,7 +949,7 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
             // The close is no delivery ([`NuxMachineDelivery`]): it takes
             // no moment, the record has ended or faulted so nothing is due
             // to it, and it reports nothing and applies no rows.
-            loop.lane.post { try? await edge.close() }
+            loop.lane.post { try? await edge.close(reason: reason) }
         case .assets(let now):
             for controller in controllers.values { controller.assets = now }
             if case .failed(let failures) = now {
@@ -1528,7 +1553,8 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
             dark: colorScheme == .dark,
             in: textTraits,
             reduceMotion: motionReduced,
-            reduceTransparency: transparencyReduced
+            reduceTransparency: transparencyReduced,
+            supportsHaptics: hapticsSupported
         )
         guard current != environment else { return }
         environment = current
@@ -1593,7 +1619,8 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
         reduceMotion: Bool,
         reduceTransparency: Bool = false,
         locale: String = NuxMachineEnvironment.defaultLocale,
-        platform: String = NuxMachineEnvironment.defaultPlatform
+        platform: String = NuxMachineEnvironment.defaultPlatform,
+        supportsHaptics: Bool = NuxDefaultHapticEngine.hardwareSupportsHaptics
     ) -> NuxMachineEnvironment {
         let fonts = NuxMachineTextStyle.allCases.map { style in
             UIFont.preferredFont(forTextStyle: style.uiKit, compatibleWith: traits)
@@ -1604,7 +1631,8 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
             styleSizes: fonts.map { Double($0.pointSize) },
             styleWeights: fonts.map { cssWeight(of: $0) },
             locale: locale,
-            platform: platform
+            platform: platform,
+            supportsHaptics: supportsHaptics
         )
         environment.platformControls = true
         environment.reduceMotion = reduceMotion
