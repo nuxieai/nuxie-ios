@@ -407,17 +407,20 @@ public struct NuxBundleManifest: Equatable, Sendable {
     /// `PermissionStatus(state, can_prompt)` shape rather than the legacy
     /// 1-field `PermissionStatus(state)` shape.
     ///
-    /// Checks both the bundle manifest's `capabilities.requiredCapabilities`
-    /// and the presence of the `"can_prompt"` field name in `plan.bin`'s string
-    /// table so older PRMP 33 and pre-Phase-2A PRMP 35 bundles stay compatible.
+    /// Requires both PRMP format `>= 35` and the `"can_prompt"` field name in
+    /// `plan.bin`'s string table so legacy PRMP 33 manifests (which still carry
+    /// a `capabilities` object) and pre-Phase-2A PRMP 35 plans stay on the
+    /// 1-field shape.
     package static func planIncludesPermissionCanPrompt(
         planBytes: Data,
         manifest: NuxBundleManifest? = nil
     ) -> Bool {
-        if manifest?.capabilities?.requiredCapabilities != nil {
-            return true
-        }
+        _ = manifest
         guard planBytes.count >= planPrefixLength else { return true }
+        let b4 = UInt16(planBytes[planBytes.startIndex + 4])
+        let b5 = UInt16(planBytes[planBytes.startIndex + 5])
+        let formatVersion = Int(b4 | (b5 << 8))
+        guard formatVersion >= 35 else { return false }
         return planBytes.range(of: Data("can_prompt".utf8)) != nil
     }
 

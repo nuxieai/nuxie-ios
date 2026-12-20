@@ -79,15 +79,27 @@ public final class NuxViewController: UIViewController {
         self.pendingResources = configuration.resources
         super.init(nibName: nil, bundle: nil)
         #if os(iOS) && !targetEnvironment(macCatalyst)
+        let sceneProvider: @MainActor @Sendable () -> UIWindowScene? = { [weak self] in
+            self?.viewIfLoaded?.window?.windowScene
+        }
+        var boundApp = configuration.app
+        var boundStore = configuration.store
+        var didBind = false
+        if let defaultApp = configuration.app as? NuxDefaultAppAdapter,
+           !defaultApp.hasCustomWindowSceneProvider {
+            boundApp = defaultApp.binding(windowSceneProvider: sceneProvider)
+            didBind = true
+        }
         if let defaultStore = configuration.store as? NuxStoreKitAdapter,
            !defaultStore.hasCustomWindowSceneProvider {
-            let boundStore = NuxStoreKitAdapter { [weak self] in
-                self?.viewIfLoaded?.window?.windowScene
-            }
+            boundStore = NuxStoreKitAdapter(windowSceneProvider: sceneProvider)
+            didBind = true
+        }
+        if didBind {
             self.router.update(
                 sendHandlers: configuration.sendHandlers,
                 sourceHandlers: configuration.sourceHandlers,
-                app: configuration.app,
+                app: boundApp,
                 store: boundStore
             )
         }
@@ -109,15 +121,27 @@ public final class NuxViewController: UIViewController {
         self.pendingResources = configuration.resources
         super.init(nibName: nil, bundle: nil)
         #if os(iOS) && !targetEnvironment(macCatalyst)
+        let sceneProvider: @MainActor @Sendable () -> UIWindowScene? = { [weak self] in
+            self?.viewIfLoaded?.window?.windowScene
+        }
+        var boundApp = configuration.app
+        var boundStore = configuration.store
+        var didBind = false
+        if let defaultApp = configuration.app as? NuxDefaultAppAdapter,
+           !defaultApp.hasCustomWindowSceneProvider {
+            boundApp = defaultApp.binding(windowSceneProvider: sceneProvider)
+            didBind = true
+        }
         if let defaultStore = configuration.store as? NuxStoreKitAdapter,
            !defaultStore.hasCustomWindowSceneProvider {
-            let boundStore = NuxStoreKitAdapter { [weak self] in
-                self?.viewIfLoaded?.window?.windowScene
-            }
+            boundStore = NuxStoreKitAdapter(windowSceneProvider: sceneProvider)
+            didBind = true
+        }
+        if didBind {
             self.router.update(
                 sendHandlers: configuration.sendHandlers,
                 sourceHandlers: configuration.sourceHandlers,
-                app: configuration.app,
+                app: boundApp,
                 store: boundStore
             )
         }
@@ -186,16 +210,22 @@ public final class NuxViewController: UIViewController {
         app: (any NuxAppAdapter)?,
         store: (any NuxStoreDelegate)?
     ) {
+        var resolvedApp = app
         var resolvedStore = store
         #if os(iOS) && !targetEnvironment(macCatalyst)
+        let sceneProvider: @MainActor @Sendable () -> UIWindowScene? = { [weak self] in
+            self?.viewIfLoaded?.window?.windowScene
+        }
+        if let defaultApp = app as? NuxDefaultAppAdapter,
+           !defaultApp.hasCustomWindowSceneProvider {
+            resolvedApp = defaultApp.binding(windowSceneProvider: sceneProvider)
+        }
         if let defaultStore = store as? NuxStoreKitAdapter,
            !defaultStore.hasCustomWindowSceneProvider {
-            resolvedStore = NuxStoreKitAdapter { [weak self] in
-                self?.viewIfLoaded?.window?.windowScene
-            }
+            resolvedStore = NuxStoreKitAdapter(windowSceneProvider: sceneProvider)
         }
         #endif
-        router.update(sendHandlers: sendHandlers, sourceHandlers: sourceHandlers, app: app, store: resolvedStore)
+        router.update(sendHandlers: sendHandlers, sourceHandlers: sourceHandlers, app: resolvedApp, store: resolvedStore)
     }
 
     /// Updates the color scheme policy on the active surface (retained even if called
@@ -626,11 +656,26 @@ public enum NuxPresenter {
             self.host = host
             self.configuration = configuration
             self.pendingResources = configuration.resources
+            var resolvedApp = configuration.app
+            var resolvedStore = configuration.store
+            #if os(iOS) && !targetEnvironment(macCatalyst)
+            let sceneProvider: @MainActor @Sendable () -> UIWindowScene? = { [weak host] in
+                host?.viewIfLoaded?.window?.windowScene
+            }
+            if let defaultApp = configuration.app as? NuxDefaultAppAdapter,
+               !defaultApp.hasCustomWindowSceneProvider {
+                resolvedApp = defaultApp.binding(windowSceneProvider: sceneProvider)
+            }
+            if let defaultStore = configuration.store as? NuxStoreKitAdapter,
+               !defaultStore.hasCustomWindowSceneProvider {
+                resolvedStore = NuxStoreKitAdapter(windowSceneProvider: sceneProvider)
+            }
+            #endif
             self.router = NuxExternRouter(
                 sendHandlers: configuration.sendHandlers,
                 sourceHandlers: configuration.sourceHandlers,
-                app: configuration.app,
-                store: configuration.store
+                app: resolvedApp,
+                store: resolvedStore
             )
         }
 

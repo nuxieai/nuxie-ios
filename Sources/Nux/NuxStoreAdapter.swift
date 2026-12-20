@@ -283,7 +283,11 @@ public struct NuxStoreKitAdapter: NuxStoreDelegate, Sendable {
     #if os(iOS) && !targetEnvironment(macCatalyst)
     @MainActor
     private func resolveWindowScene() -> UIWindowScene? {
-        if let provided = windowSceneProvider?(), provided.activationState == .foregroundActive {
+        if let windowSceneProvider {
+            guard let provided = windowSceneProvider(),
+                  provided.activationState == .foregroundActive else {
+                return nil
+            }
             return provided
         }
         let foregroundScenes = UIApplication.shared.connectedScenes
