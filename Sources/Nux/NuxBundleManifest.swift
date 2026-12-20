@@ -403,6 +403,17 @@ public struct NuxBundleManifest: Equatable, Sendable {
         }
     }
 
+    /// Returns `true` when `planBytes` was compiled with a PRMP format version
+    /// (`>= 35`) whose `PermissionStatus` shape includes `can_prompt: boolean`.
+    /// Older pinned bundles (`PRMP 33`) declare 1-field `PermissionStatus(state)`.
+    package static func planIncludesPermissionCanPrompt(planBytes: Data) -> Bool {
+        guard planBytes.count >= planPrefixLength else { return true }
+        let b4 = UInt16(planBytes[planBytes.startIndex + 4])
+        let b5 = UInt16(planBytes[planBytes.startIndex + 5])
+        let formatVersion = Int(b4 | (b5 << 8))
+        return formatVersion >= 35
+    }
+
     /// Validates a normalized relative path (rejects empty, leading/trailing `/`, `..`, `.`, `\`, NUL, `//`).
     package static func validateRelativePath(_ path: String, label: String) throws {
         guard !path.isEmpty,

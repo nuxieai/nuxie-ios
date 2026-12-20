@@ -142,6 +142,45 @@ targets:
       CODE_SIGN_STYLE: Automatic
       CODE_SIGN_IDENTITY: ""
 
+  NuxPermissions:
+    type: library.static
+    platform: iOS
+    sources:
+      - path: Sources/NuxPermissions
+        name: NuxPermissions
+    dependencies:
+      - target: Nux
+        link: false
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.nuxie.nux.permissions
+      PRODUCT_NAME: NuxPermissions
+      PRODUCT_MODULE_NAME: NuxPermissions
+      SWIFT_PACKAGE_NAME: Nuxie
+      SWIFT_STRICT_CONCURRENCY: complete
+      SWIFT_VERSION: 5.9
+      SUPPORTS_MACCATALYST: NO
+      CODE_SIGN_STYLE: Automatic
+      CODE_SIGN_IDENTITY: ""
+
+  NuxPermissionsMac:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Sources/NuxPermissions
+        name: NuxPermissions
+    dependencies:
+      - target: NuxMac
+        link: false
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.nuxie.nux.permissions.macos
+      PRODUCT_NAME: NuxPermissions
+      PRODUCT_MODULE_NAME: NuxPermissions
+      SWIFT_PACKAGE_NAME: Nuxie
+      SWIFT_STRICT_CONCURRENCY: complete
+      SWIFT_VERSION: 5.9
+      CODE_SIGN_STYLE: Automatic
+      CODE_SIGN_IDENTITY: ""
+
   NuxieSDK:
     type: framework
     platform: iOS
@@ -336,6 +375,7 @@ targets:
       - path: Tests/NuxTests
     dependencies:
       - target: Nux
+      - target: NuxPermissions
       - target: NuxEngine
       - framework: ${NUX_RUNTIME_XCFRAMEWORK_PATH}
         embed: false
@@ -363,6 +403,7 @@ targets:
       - path: Tests/NuxTests
     dependencies:
       - target: NuxMac
+      - target: NuxPermissionsMac
       - target: NuxEngineMac
       - framework: ${NUX_RUNTIME_XCFRAMEWORK_PATH}
         embed: false

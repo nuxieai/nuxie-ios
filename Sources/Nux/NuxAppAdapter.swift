@@ -62,8 +62,12 @@ public struct NuxLimitedPermissionStatus: Equatable, Hashable, Sendable {
     public static let unknown = NuxLimitedPermissionStatus(state: .unknown, canPrompt: false)
     public static let prompt = NuxLimitedPermissionStatus(state: .prompt, canPrompt: true)
     public static let granted = NuxLimitedPermissionStatus(state: .granted, canPrompt: false)
-    public static let limited = NuxLimitedPermissionStatus(state: .limited, canPrompt: true)
+    public static let limited = NuxLimitedPermissionStatus(state: .limited, canPrompt: false)
     public static let denied = NuxLimitedPermissionStatus(state: .denied, canPrompt: false)
+
+    public static func limited(canPrompt: Bool) -> NuxLimitedPermissionStatus {
+        NuxLimitedPermissionStatus(state: .limited, canPrompt: canPrompt)
+    }
 
     package var orderedPrimerFields: [NuxValue] {
         [.string(state.rawValue), .bool(canPrompt)]
@@ -371,7 +375,7 @@ public struct NuxDefaultAppAdapter: NuxAppAdapter, Sendable {
             targetString = UIApplication.openSettingsURLString
         }
         guard let url = URL(string: targetString) else { return false }
-        return await Self.openURLOnMainActor(url)
+        return await Self.openSettingsAndAwaitReturn(url)
         #else
         return false
         #endif
@@ -583,6 +587,28 @@ public struct NuxDefaultAppAdapter: NuxAppAdapter, Sendable {
         await UIApplication.shared.open(url)
     }
 
+    @MainActor
+    private static func openSettingsAndAwaitReturn(_ url: URL) async -> Bool {
+        let observerBox = SettingsReturnObserver()
+        let waitTask = Task<Void, Never> { @MainActor in
+            await observerBox.waitUntilReactivated()
+        }
+        let opened = await UIApplication.shared.open(url)
+        guard opened else {
+            observerBox.cancel()
+            waitTask.cancel()
+            return false
+        }
+        await withTaskCancellationHandler {
+            await waitTask.value
+        } onCancel: {
+            Task { @MainActor in
+                observerBox.cancel()
+            }
+        }
+        return true
+    }
+
     #if canImport(AppTrackingTransparency)
     private static func mapTrackingStatus(_ status: ATTrackingManager.AuthorizationStatus) -> NuxPermissionStatus {
         switch status {
@@ -599,3 +625,67 @@ public struct NuxDefaultAppAdapter: NuxAppAdapter, Sendable {
     #endif
     #endif
 }
+
+#if os(iOS) && !targetEnvironment(macCatalyst)
+@MainActor
+private final class SettingsReturnObserver {
+    private var resignToken: (any NSObjectProtocol)?
+    private var activeToken: (any NSObjectProtocol)?
+    private var sawBackgroundOrResign = false
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var finished = false
+
+    func waitUntilReactivated() async {
+        guard !finished else { return }
+        await withCheckedContinuation { continuation in
+            if finished {
+                continuation.resume()
+                return
+            }
+            self.continuation = continuation
+            let center = NotificationCenter.default
+            resignToken = center.addObserver(
+                forName: UIApplication.willResignActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    self?.sawBackgroundOrResign = true
+                }
+            }
+            activeToken = center.addObserver(
+                forName: UIApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.sawBackgroundOrResign else { return }
+                    self.complete()
+                }
+            }
+        }
+    }
+
+    func cancel() {
+        complete()
+    }
+
+    private func complete() {
+        guard !finished else { return }
+        finished = true
+        let center = NotificationCenter.default
+        if let resignToken {
+            center.removeObserver(resignToken)
+            self.resignToken = nil
+        }
+        if let activeToken {
+            center.removeObserver(activeToken)
+            self.activeToken = nil
+        }
+        if let continuation {
+            self.continuation = nil
+            continuation.resume()
+        }
+    }
+}
+#endif

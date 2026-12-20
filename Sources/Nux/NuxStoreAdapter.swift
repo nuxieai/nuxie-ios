@@ -274,7 +274,6 @@ public struct NuxStoreKitAdapter: NuxStoreDelegate, Sendable {
         UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive }
-            ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
     }
 
     @MainActor
