@@ -1,6 +1,7 @@
 import Foundation
 import XCTest
 @testable import Nux
+import NuxPermissions
 
 final class NuxAdaptersAndRouterTests: XCTestCase {
 
@@ -52,7 +53,7 @@ final class NuxAdaptersAndRouterTests: XCTestCase {
                 return true
             },
             notificationStatus: { .prompt },
-            requestNotificationPermission: { .granted },
+            requestNotificationPermission: { _ in .granted },
             trackingStatus: { .denied },
             requestTrackingPermission: { .denied }
         )
@@ -62,7 +63,7 @@ final class NuxAdaptersAndRouterTests: XCTestCase {
         XCTAssertTrue(opened)
         XCTAssertEqual(openedBox.get(), target)
         let notifBefore = await adapter.notificationStatus()
-        let notifAfter = await adapter.requestNotificationPermission()
+        let notifAfter = await adapter.requestNotificationPermission(provisional: false)
         let attBefore = await adapter.trackingStatus()
         let attAfter = await adapter.requestTrackingPermission()
         XCTAssertEqual(notifBefore, .prompt)
@@ -76,7 +77,7 @@ final class NuxAdaptersAndRouterTests: XCTestCase {
         if pathExt != "app" && pathExt != "appex" {
             let unoverridden = NuxDefaultAppAdapter()
             let defaultNotifStatus = await unoverridden.notificationStatus()
-            let defaultNotifRequest = await unoverridden.requestNotificationPermission()
+            let defaultNotifRequest = await unoverridden.requestNotificationPermission(provisional: true)
             XCTAssertEqual(defaultNotifStatus, .unknown)
             XCTAssertEqual(defaultNotifRequest, .unknown)
         }
@@ -137,15 +138,25 @@ final class NuxAdaptersAndRouterTests: XCTestCase {
 
     func testExternRouterPriorityCustomOverridesBuiltInAndLibraryScoping() async {
         let openedURLs = LockedBox<[URL]>([])
+        let settingsSectionBox = LockedBox<NuxAppSettingsSection?>(nil)
+        let provisionalBox = LockedBox<Bool?>(nil)
         let app = NuxDefaultAppAdapter(
             openLink: { url in
                 openedURLs.mutate { $0.append(url) }
                 return true
             },
+            openAppSettings: { section in
+                settingsSectionBox.set(section)
+                return true
+            },
             notificationStatus: { .prompt },
-            requestNotificationPermission: { .granted },
+            requestNotificationPermission: { provisional in
+                provisionalBox.set(provisional)
+                return .granted
+            },
             trackingStatus: { .denied },
-            requestTrackingPermission: { .denied }
+            requestTrackingPermission: { .denied },
+            permissions: MockPermissionsProvider()
         )
         let store = MockStoreDelegate(
             products: [
@@ -194,24 +205,83 @@ final class NuxAdaptersAndRouterTests: XCTestCase {
         XCTAssertEqual(customOpen, .ok(.bool(false)))
         XCTAssertTrue(openedURLs.get().isEmpty)
 
-        // 2. Non-overridden nux/app calls still route to NuxAppAdapter.
+        // 2. Non-overridden nux/app calls still route to NuxAppAdapter with exact ordered fields.
         let notif = await router.route(
             NuxExternCall(library: "nux/app", name: "notificationStatus", awaited: true),
             allowsHostExterns: true
         )
-        XCTAssertEqual(notif, .fields([.string("prompt")]))
+        XCTAssertEqual(notif, .fields([.string("prompt"), .bool(true)]))
 
         let reqNotif = await router.route(
-            NuxExternCall(library: "nux/app", name: "requestNotificationPermission", awaited: true),
+            NuxExternCall(
+                library: "nux/app",
+                name: "requestNotificationPermission",
+                awaited: true,
+                arguments: ["provisional": .bool(true)]
+            ),
             allowsHostExterns: true
         )
-        XCTAssertEqual(reqNotif, .fields([.string("granted")]))
+        XCTAssertEqual(reqNotif, .fields([.string("granted"), .bool(false)]))
+        XCTAssertEqual(provisionalBox.get(), true)
 
         let att = await router.route(
             NuxExternCall(library: "nux/app", name: "trackingStatus", awaited: true),
             allowsHostExterns: true
         )
-        XCTAssertEqual(att, .fields([.string("denied")]))
+        XCTAssertEqual(att, .fields([.string("denied"), .bool(false)]))
+
+        let openSettings = await router.route(
+            NuxExternCall(
+                library: "nux/app",
+                name: "openAppSettings",
+                awaited: true,
+                arguments: ["section": .string("notifications")]
+            ),
+            allowsHostExterns: true
+        )
+        XCTAssertEqual(openSettings, .fields([.bool(true)]))
+        XCTAssertEqual(settingsSectionBox.get(), .notifications)
+
+        let photosReply = await router.route(
+            NuxExternCall(library: "nux/app", name: "requestPhotosPermission", awaited: true),
+            allowsHostExterns: true
+        )
+        XCTAssertEqual(photosReply, .fields([.string("limited"), .bool(true)]))
+
+        let locReply = await router.route(
+            NuxExternCall(
+                library: "nux/app",
+                name: "requestLocationPermission",
+                awaited: true,
+                arguments: ["accuracy": .string("approximate")]
+            ),
+            allowsHostExterns: true
+        )
+        XCTAssertEqual(locReply, .fields([.string("when_in_use"), .string("approximate"), .bool(false)]))
+
+        let alarmReply = await router.route(
+            NuxExternCall(library: "nux/app", name: "exactAlarmStatus", awaited: true),
+            allowsHostExterns: true
+        )
+        XCTAssertEqual(alarmReply, .fields([.string("granted"), .bool(false)]))
+
+        let reviewReply = await router.route(
+            NuxExternCall(library: "nux/store", name: "requestReview", awaited: true),
+            allowsHostExterns: true
+        )
+        XCTAssertEqual(reviewReply, .fields([.string("completed")]))
+
+        let manageSubsReply = await router.route(
+            NuxExternCall(library: "nux/store", name: "manageSubscriptions", awaited: true),
+            allowsHostExterns: true
+        )
+        XCTAssertEqual(manageSubsReply, .fields([.string("completed")]))
+
+        let redeemReply = await router.route(
+            NuxExternCall(library: "nux/store", name: "redeemOfferCode", awaited: true),
+            allowsHostExterns: true
+        )
+        XCTAssertEqual(redeemReply, .fields([.string("canceled")]))
 
         // 3. Strict library scoping on custom handlers.
         let acmeTier = await router.route(
@@ -407,6 +477,51 @@ final class NuxAdaptersAndRouterTests: XCTestCase {
         XCTAssertFalse(writer.write(payload2))
         XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
     }
+    func testManifestParsesRequiredCapabilitiesAndPermissionsProviderDegradesSafely() async throws {
+        let json = """
+        {
+          "schema": "nux.bundle.v2",
+          "program": {
+            "key": "blobs/plan.bin",
+            "sha256": "\(String(repeating: "a", count: 64))",
+            "sizeBytes": 128
+          },
+          "assets": [],
+          "capabilities": {
+            "libraries": ["nux/app", "nux/store"],
+            "requiredCapabilities": ["nux/app.camera", "nux/store.purchase"]
+          }
+        }
+        """
+        let manifest = try NuxBundleManifest.parse(from: Data(json.utf8))
+        XCTAssertEqual(manifest.capabilities?.requiredCapabilities, ["nux/app.camera", "nux/store.purchase"])
+
+        // Verify optional NuxSystemPermissionsProvider compiles and degrades cleanly on macOS / hostless test processes.
+        let provider = NuxSystemPermissionsProvider()
+        let camStatus = await provider.cameraStatus()
+        let photoStatus = await provider.photosStatus()
+        #if os(macOS)
+        XCTAssertEqual(camStatus, .unknown)
+        XCTAssertEqual(photoStatus, .unknown)
+        #else
+        XCTAssertNotNil(camStatus)
+        XCTAssertNotNil(photoStatus)
+        #endif
+    }
+}
+
+private struct MockPermissionsProvider: NuxPermissionsProvider {
+    func requestPhotosPermission() async -> NuxLimitedPermissionStatus {
+        .limited
+    }
+
+    func requestLocationPermission(accuracy: NuxLocationAccuracy?) async -> NuxLocationPermissionStatus {
+        NuxLocationPermissionStatus(
+            state: .whenInUse,
+            accuracy: accuracy ?? .precise,
+            canPrompt: false
+        )
+    }
 }
 
 private struct MockStoreDelegate: NuxStoreDelegate {
@@ -414,6 +529,9 @@ private struct MockStoreDelegate: NuxStoreDelegate {
     var productError: Error? = nil
     var purchaseResult: NuxStorePurchaseStatus = .completed
     var restoreResult: NuxStorePurchaseStatus = .completed
+    var reviewResult: NuxStoreReviewOutcome = .completed
+    var manageSubscriptionsResult: NuxStoreSheetOutcome = .completed
+    var redeemOfferCodeResult: NuxStoreSheetOutcome = .canceled
 
     func product(id: String) async throws -> NuxStoreProduct? {
         if let productError { throw productError }
@@ -426,6 +544,18 @@ private struct MockStoreDelegate: NuxStoreDelegate {
 
     func restore() async -> NuxStorePurchaseStatus {
         restoreResult
+    }
+
+    func requestReview() async -> NuxStoreReviewOutcome {
+        reviewResult
+    }
+
+    func manageSubscriptions(productId: String?) async -> NuxStoreSheetOutcome {
+        manageSubscriptionsResult
+    }
+
+    func redeemOfferCode() async -> NuxStoreSheetOutcome {
+        redeemOfferCodeResult
     }
 }
 

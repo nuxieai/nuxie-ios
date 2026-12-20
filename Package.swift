@@ -182,6 +182,10 @@ let package = Package(
             targets: ["Nux"]
         ),
         .library(
+            name: "NuxPermissions",
+            targets: ["NuxPermissions"]
+        ),
+        .library(
             name: "Nuxie",
             targets: ["Nuxie"]
         ),
@@ -225,6 +229,14 @@ let package = Package(
                 .linkedFramework("CoreGraphics", .when(platforms: [.iOS])),
                 .linkedFramework("CoreVideo", .when(platforms: [.iOS])),
                 .linkedFramework("Security", .when(platforms: [.iOS])),
+            ]
+        ),
+        .target(
+            name: "NuxPermissions",
+            dependencies: ["Nux"],
+            path: "Sources/NuxPermissions",
+            swiftSettings: [
+                .enableExperimentalFeature("StrictConcurrency"),
             ]
         ),
         .target(
@@ -272,7 +284,7 @@ let package = Package(
         ),
         .testTarget(
             name: "NuxTests",
-            dependencies: ["Nux"],
+            dependencies: ["Nux", "NuxPermissions"],
             path: "Tests/NuxTests",
             swiftSettings: machineSwiftDefines
         ),
