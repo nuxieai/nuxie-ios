@@ -376,6 +376,9 @@ public final class NuxViewController: UIViewController {
         let keepDisk: (@Sendable (Data) -> Bool)? = writer.map { checkpointWriter in
             { @Sendable bytes in checkpointWriter.write(bytes) }
         }
+        router.setPermissionIncludesCanPrompt(
+            NuxBundleManifest.planIncludesPermissionCanPrompt(planBytes: loadedBundle.planBytes)
+        )
         let callHandler = router.makeMachineCallHandler(allowsHostExterns: loadedBundle.allowsHostExterns)
         let byteSource = loadedBundle.makeMachineByteSource()
         let trustsNativeShaders = loadedBundle.trustsNativeShaders
@@ -845,7 +848,10 @@ public enum NuxPresenter {
             let keepDisk: (@Sendable (Data) -> Bool)? = writer.map { checkpointWriter in
                 { @Sendable bytes in checkpointWriter.write(bytes) }
             }
-            let callHandler = router.makeMachineCallHandler(allowsHostExterns: loadedBundle.allowsHostExterns)
+            router.setPermissionIncludesCanPrompt(
+            NuxBundleManifest.planIncludesPermissionCanPrompt(planBytes: loadedBundle.planBytes)
+        )
+        let callHandler = router.makeMachineCallHandler(allowsHostExterns: loadedBundle.allowsHostExterns)
             let byteSource = loadedBundle.makeMachineByteSource()
             let trustsNativeShaders = loadedBundle.trustsNativeShaders
 

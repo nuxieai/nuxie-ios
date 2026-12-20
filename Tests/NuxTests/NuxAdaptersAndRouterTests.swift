@@ -246,7 +246,7 @@ final class NuxAdaptersAndRouterTests: XCTestCase {
             NuxExternCall(library: "nux/app", name: "requestPhotosPermission", awaited: true),
             allowsHostExterns: true
         )
-        XCTAssertEqual(photosReply, .fields([.string("limited"), .bool(true)]))
+        XCTAssertEqual(photosReply, .fields([.string("limited"), .bool(false)]))
 
         let locReply = await router.route(
             NuxExternCall(

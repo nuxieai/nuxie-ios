@@ -14,17 +14,26 @@ package final class NuxExternRouter: @unchecked Sendable {
     private var sourceHandlers: [NuxExternKey: NuxExternHandler]
     private var appAdapter: (any NuxAppAdapter)?
     private var storeDelegate: (any NuxStoreDelegate)?
+    private var permissionIncludesCanPrompt: Bool
 
     package init(
         sendHandlers: [NuxExternKey: NuxExternHandler] = [:],
         sourceHandlers: [NuxExternKey: NuxExternHandler] = [:],
         app: (any NuxAppAdapter)? = nil,
-        store: (any NuxStoreDelegate)? = nil
+        store: (any NuxStoreDelegate)? = nil,
+        permissionIncludesCanPrompt: Bool = true
     ) {
         self.sendHandlers = sendHandlers
         self.sourceHandlers = sourceHandlers
         self.appAdapter = app
         self.storeDelegate = store
+        self.permissionIncludesCanPrompt = permissionIncludesCanPrompt
+    }
+
+    package func setPermissionIncludesCanPrompt(_ value: Bool) {
+        lock.lock()
+        self.permissionIncludesCanPrompt = value
+        lock.unlock()
     }
 
     package func update(
@@ -55,11 +64,12 @@ package final class NuxExternRouter: @unchecked Sendable {
         send: [NuxExternKey: NuxExternHandler],
         source: [NuxExternKey: NuxExternHandler],
         app: (any NuxAppAdapter)?,
-        store: (any NuxStoreDelegate)?
+        store: (any NuxStoreDelegate)?,
+        permissionIncludesCanPrompt: Bool
     ) {
         lock.lock()
         defer { lock.unlock() }
-        return (sendHandlers, sourceHandlers, appAdapter, storeDelegate)
+        return (sendHandlers, sourceHandlers, appAdapter, storeDelegate, permissionIncludesCanPrompt)
     }
 
     /// Routes a single client extern call and returns its structured `NuxExternResult`.
@@ -92,7 +102,11 @@ package final class NuxExternRouter: @unchecked Sendable {
 
         // 2. Built-in standalone adapters: `nux/app` and `nux/store`.
         if call.library == "nux/app", let app = current.app {
-            if let handled = await Self.routeAppCall(call, app: app) {
+            if let handled = await Self.routeAppCall(
+                call,
+                app: app,
+                permissionIncludesCanPrompt: current.permissionIncludesCanPrompt
+            ) {
                 return handled
             }
         }
@@ -111,7 +125,11 @@ package final class NuxExternRouter: @unchecked Sendable {
         )
     }
 
-    private static func routeAppCall(_ call: NuxExternCall, app: any NuxAppAdapter) async -> NuxExternResult? {
+    private static func routeAppCall(
+        _ call: NuxExternCall,
+        app: any NuxAppAdapter,
+        permissionIncludesCanPrompt: Bool
+    ) async -> NuxExternResult? {
         switch call.name {
         case "open_link":
             let rawURL: String?
@@ -148,7 +166,8 @@ package final class NuxExternRouter: @unchecked Sendable {
             let opened = await app.openAppSettings(section: section)
             return .fields([.bool(opened)])
         case "notificationStatus":
-            return .fields(await app.notificationStatus().orderedPrimerFields)
+            let status = await app.notificationStatus()
+            return permissionIncludesCanPrompt ? .fields(status.orderedPrimerFields) : .fields([.string(status.state.rawValue)])
         case "requestNotificationPermission":
             let provisional: Bool
             if case .bool(let flag)? = call.arguments["provisional"] {
@@ -156,11 +175,14 @@ package final class NuxExternRouter: @unchecked Sendable {
             } else {
                 provisional = false
             }
-            return .fields(await app.requestNotificationPermission(provisional: provisional).orderedPrimerFields)
+            let status = await app.requestNotificationPermission(provisional: provisional)
+            return permissionIncludesCanPrompt ? .fields(status.orderedPrimerFields) : .fields([.string(status.state.rawValue)])
         case "trackingStatus":
-            return .fields(await app.trackingStatus().orderedPrimerFields)
+            let status = await app.trackingStatus()
+            return permissionIncludesCanPrompt ? .fields(status.orderedPrimerFields) : .fields([.string(status.state.rawValue)])
         case "requestTrackingPermission":
-            return .fields(await app.requestTrackingPermission().orderedPrimerFields)
+            let status = await app.requestTrackingPermission()
+            return permissionIncludesCanPrompt ? .fields(status.orderedPrimerFields) : .fields([.string(status.state.rawValue)])
         case "cameraStatus":
             return .fields(await app.cameraStatus().orderedPrimerFields)
         case "requestCameraPermission":
