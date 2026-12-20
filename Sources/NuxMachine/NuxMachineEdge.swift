@@ -1971,20 +1971,25 @@ package actor NuxMachineEdge {
 
         guard !orderedRequests.isEmpty else { return }
 
+        // Register batch foreground protections FIRST before publishing promoted
+        // priorities into shared `FetchPriorityBox`es, so a not-yet-started task
+        // cannot read a promoted priority and preempt a sibling before the whole
+        // batch is protected.
         var batch: [NuxMachineAssetPromotion] = []
         batch.reserveCapacity(orderedRequests.count)
         for request in orderedRequests {
-            guard let targetPriority = targetPriorityByRequest[request] else { continue }
-            fetchingPriorityBox[request]?.promote(to: targetPriority)
-            if let fetchID = fetchingID[request] {
-                batch.append(NuxMachineAssetPromotion(path: request.path, fetchID: fetchID, priority: targetPriority))
+            guard let targetPriority = targetPriorityByRequest[request],
+                  let fetchID = fetchingID[request] else {
+                continue
             }
+            batch.append(NuxMachineAssetPromotion(path: request.path, fetchID: fetchID, priority: targetPriority))
         }
 
         let promotedIDs = batch.isEmpty ? Set<UUID>() : bytes.promoteBatch(batch)
         for request in orderedRequests {
             guard let targetPriority = targetPriorityByRequest[request] else { continue }
             if let fetchID = fetchingID[request], promotedIDs.contains(fetchID) {
+                fetchingPriorityBox[request]?.promote(to: targetPriority)
                 fetchingPriority[request] = targetPriority
             } else {
                 ask(request, priority: targetPriority)
@@ -4799,16 +4804,17 @@ package actor NuxMachineEdge {
             if existingPriority <= priority {
                 return
             }
-            fetchingPriorityBox[request]?.promote(to: priority)
             if let fetchID = fetchingID[request] {
                 let promoted = bytes.promoteBatch([
                     NuxMachineAssetPromotion(path: request.path, fetchID: fetchID, priority: priority)
                 ])
                 if promoted.contains(fetchID) {
+                    fetchingPriorityBox[request]?.promote(to: priority)
                     fetchingPriority[request] = priority
                     return
                 }
             } else if bytes.promote(for: request.path, to: priority) {
+                fetchingPriorityBox[request]?.promote(to: priority)
                 fetchingPriority[request] = priority
                 return
             }

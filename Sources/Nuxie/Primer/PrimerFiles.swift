@@ -231,7 +231,8 @@ package actor PrimerFiles {
         sizeBytes: Int,
         base: URL,
         repairIfCorrupt: Bool = true,
-        priorityHandle: BoundedHTTPDownloadPriorityHandle? = nil
+        priorityHandle: BoundedHTTPDownloadPriorityHandle? = nil,
+        waiterID: UUID? = nil
     ) async throws -> URL {
         try Task.checkCancellation()
         let destination = place(sha256)
@@ -272,7 +273,7 @@ package actor PrimerFiles {
         }
         if closed { throw CancellationError() }
         try Task.checkCancellation()
-        let ask = UUID()
+        let ask = waiterID ?? UUID()
         let fetchId: UUID
         if let running = fetching[sha256] {
             if let priorityHandle {
@@ -368,9 +369,15 @@ package actor PrimerFiles {
     }
 
     /// Promotes the underlying HTTP transfer priority for an in-flight fetch of
-    /// `sha256` without cancelling or restarting the transfer.
-    package func promoteTransferPriority(sha256: String, to taskPriority: Float) {
-        fetching[sha256]?.priorityHandle.promote(to: taskPriority)
+    /// `sha256` without cancelling or restarting the transfer, scoped to
+    /// `waiterID` when provided so a delayed promotion from a retired fetch can
+    /// never elevate a subsequent unrelated transfer for the same SHA-256.
+    package func promoteTransferPriority(sha256: String, waiterID: UUID? = nil, to taskPriority: Float) {
+        guard let running = fetching[sha256] else { return }
+        if let waiterID, running.waiters[waiterID] == nil {
+            return
+        }
+        running.priorityHandle.promote(to: taskPriority)
     }
 
     /// Fetch the file at `source`, check it, and write it to `destination`.
@@ -526,14 +533,16 @@ package actor PrimerFiles {
         sizeBytes: Int,
         base: URL,
         fileExtension: String,
-        priorityHandle: BoundedHTTPDownloadPriorityHandle? = nil
+        priorityHandle: BoundedHTTPDownloadPriorityHandle? = nil,
+        waiterID: UUID? = nil
     ) async throws -> URL {
         let stored = try await ensure(
             key: key,
             sha256: sha256,
             sizeBytes: sizeBytes,
             base: base,
-            priorityHandle: priorityHandle
+            priorityHandle: priorityHandle,
+            waiterID: waiterID
         )
         let ext = Self.sanitizedVideoExtension(fileExtension)
         let videoDir = directory.appendingPathComponent("video", isDirectory: true)

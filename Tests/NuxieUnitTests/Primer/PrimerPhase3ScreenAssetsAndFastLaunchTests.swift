@@ -2157,7 +2157,7 @@ final class PrimerPhase3ScreenAssetsAndFastLaunchTests: XCTestCase {
         let retireHost = "univ8814-retire-\(UUID().uuidString.lowercased()).test"
         let retireController = P34ChunkedAssetController(
             payloads: ["assets/blocker.bin": blockerBytes, "assets/target.bin": targetBytes],
-            pausedPaths: ["assets/blocker.bin"]
+            pausedPaths: ["assets/blocker.bin", "assets/target.bin"]
         )
         P34ChunkedAssetURLProtocol.register(retireController, forHost: retireHost)
         defer { P34ChunkedAssetURLProtocol.unregister(host: retireHost) }
@@ -2211,6 +2211,23 @@ final class PrimerPhase3ScreenAssetsAndFastLaunchTests: XCTestCase {
 
         retireController.release("assets/blocker.bin")
         _ = try await blockerTask.value
+        await retireController.waitForFirstChunk("assets/target.bin")
+        XCTAssertEqual(retireController.currentTaskPriority(for: "assets/target.bin"), URLSessionTask.lowPriority)
+
+        // A delayed PrimerFiles HTTP priority boost from a retired waiterID MUST
+        // be rejected and leave the replacement P2 transfer at lowPriority!
+        await retireFiles.promoteTransferPriority(
+            sha256: Self.sha256Hex(targetBytes),
+            waiterID: UUID(),
+            to: URLSessionTask.highPriority
+        )
+        XCTAssertEqual(
+            retireController.currentTaskPriority(for: "assets/target.bin"),
+            URLSessionTask.lowPriority,
+            "Stale waiterID HTTP boost must not elevate an unrelated replacement transfer"
+        )
+
+        retireController.release("assets/target.bin")
         let freshResult = try await freshPrefetch.value
         XCTAssertEqual(freshResult, targetBytes)
         retireByteSource.retireFetch(fetchID: freshFetchID)

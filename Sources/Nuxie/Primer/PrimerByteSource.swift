@@ -104,11 +104,17 @@ package struct PrimerByteSource: NuxMachineByteSource {
                 }
             }
         }
-        let filePromotions = items.map { ($0.sha256, Self.taskPriority(for: $0.priority)) }
-        let files = files
-        Task {
-            for (sha256, taskPriority) in filePromotions {
-                await files.promoteTransferPriority(sha256: sha256, to: taskPriority)
+        let filePromotions = prepared.filePromotions
+        if !filePromotions.isEmpty {
+            let files = files
+            Task {
+                for promotion in filePromotions {
+                    await files.promoteTransferPriority(
+                        sha256: promotion.sha256,
+                        waiterID: promotion.waiterID,
+                        to: promotion.taskPriority
+                    )
+                }
             }
         }
     }
@@ -148,23 +154,25 @@ package struct PrimerByteSource: NuxMachineByteSource {
             let file: URL
             if let scheduler {
                 file = try await scheduler.run(key: asset.sha256, priority: mediaPriority, jobHandle: call.jobHandle) {
-                    let attemptHandle = call.makeAttemptPriorityHandle()
+                    let attempt = call.makeAttempt()
                     return try await files.ensure(
                         key: asset.key,
                         sha256: asset.sha256,
                         sizeBytes: asset.sizeBytes,
                         base: base,
-                        priorityHandle: attemptHandle
+                        priorityHandle: attempt.priorityHandle,
+                        waiterID: attempt.waiterID
                     )
                 }
             } else {
-                let attemptHandle = call.makeAttemptPriorityHandle()
+                let attempt = call.makeAttempt()
                 file = try await files.ensure(
                     key: asset.key,
                     sha256: asset.sha256,
                     sizeBytes: asset.sizeBytes,
                     base: base,
-                    priorityHandle: attemptHandle
+                    priorityHandle: attempt.priorityHandle,
+                    waiterID: attempt.waiterID
                 )
             }
             let bytes = try Data(contentsOf: file)
@@ -213,25 +221,27 @@ package struct PrimerByteSource: NuxMachineByteSource {
             let file: URL
             if let scheduler {
                 file = try await scheduler.run(key: asset.sha256, priority: mediaPriority, jobHandle: call.jobHandle) {
-                    let attemptHandle = call.makeAttemptPriorityHandle()
+                    let attempt = call.makeAttempt()
                     return try await files.ensureVideoFile(
                         key: asset.key,
                         sha256: asset.sha256,
                         sizeBytes: asset.sizeBytes,
                         base: base,
                         fileExtension: fileExt,
-                        priorityHandle: attemptHandle
+                        priorityHandle: attempt.priorityHandle,
+                        waiterID: attempt.waiterID
                     )
                 }
             } else {
-                let attemptHandle = call.makeAttemptPriorityHandle()
+                let attempt = call.makeAttempt()
                 file = try await files.ensureVideoFile(
                     key: asset.key,
                     sha256: asset.sha256,
                     sizeBytes: asset.sizeBytes,
                     base: base,
                     fileExtension: fileExt,
-                    priorityHandle: attemptHandle
+                    priorityHandle: attempt.priorityHandle,
+                    waiterID: attempt.waiterID
                 )
             }
             await asking(false)
@@ -282,25 +292,27 @@ package struct PrimerByteSource: NuxMachineByteSource {
             let file: URL
             if let scheduler {
                 file = try await scheduler.run(key: asset.sha256, priority: mediaPriority, jobHandle: call.jobHandle) {
-                    let attemptHandle = call.makeAttemptPriorityHandle()
+                    let attempt = call.makeAttempt()
                     return try await files.ensure(
                         key: asset.key,
                         sha256: asset.sha256,
                         sizeBytes: asset.sizeBytes,
                         base: base,
                         repairIfCorrupt: false,
-                        priorityHandle: attemptHandle
+                        priorityHandle: attempt.priorityHandle,
+                        waiterID: attempt.waiterID
                     )
                 }
             } else {
-                let attemptHandle = call.makeAttemptPriorityHandle()
+                let attempt = call.makeAttempt()
                 file = try await files.ensure(
                     key: asset.key,
                     sha256: asset.sha256,
                     sizeBytes: asset.sizeBytes,
                     base: base,
                     repairIfCorrupt: false,
-                    priorityHandle: attemptHandle
+                    priorityHandle: attempt.priorityHandle,
+                    waiterID: attempt.waiterID
                 )
             }
             let (bytes, digest): (Data, BoundedFileDigest)
@@ -388,6 +400,12 @@ package struct PrimerByteSource: NuxMachineByteSource {
     }
 
     private final class InFlightPromotions: @unchecked Sendable {
+        struct FilePromotion: Sendable {
+            let sha256: String
+            let waiterID: UUID
+            let taskPriority: Float
+        }
+
         final class CallState: @unchecked Sendable {
             let id: UUID
             let fetchID: UUID?
@@ -397,6 +415,7 @@ package struct PrimerByteSource: NuxMachineByteSource {
             private let attemptLock = NSLock()
             private var currentTaskPriority: Float
             private var activeAttemptHandle: BoundedHTTPDownloadPriorityHandle?
+            private var activeWaiterID: UUID?
             var syncDemandToken: UUID?
 
             init(
@@ -417,25 +436,29 @@ package struct PrimerByteSource: NuxMachineByteSource {
                 self.syncDemandToken = syncDemandToken
             }
 
-            /// Allocates a fresh per-attempt priority handle seeded with this
-            /// call's latest promoted priority so a draining cancelled retry can
-            /// never clobber the active retry's attached `URLSessionTask`.
-            func makeAttemptPriorityHandle() -> BoundedHTTPDownloadPriorityHandle {
+            /// Allocates a fresh per-attempt priority handle and waiter ID seeded
+            /// with this call's latest promoted priority so a draining cancelled
+            /// retry can never clobber the active retry's attached `URLSessionTask`
+            /// and async HTTP boosts remain strictly scoped to this waiter.
+            func makeAttempt() -> (priorityHandle: BoundedHTTPDownloadPriorityHandle, waiterID: UUID) {
                 attemptLock.withLock {
                     let handle = BoundedHTTPDownloadPriorityHandle(initialPriority: currentTaskPriority)
+                    let waiterID = UUID()
                     activeAttemptHandle = handle
-                    return handle
+                    activeWaiterID = waiterID
+                    return (handle, waiterID)
                 }
             }
 
-            func promoteTaskPriority(to priority: Float) {
-                let activeHandle: BoundedHTTPDownloadPriorityHandle? = attemptLock.withLock {
+            func promoteTaskPriority(to priority: Float) -> UUID? {
+                let snapshot: (handle: BoundedHTTPDownloadPriorityHandle?, waiterID: UUID?) = attemptLock.withLock {
                     if priority > currentTaskPriority {
                         currentTaskPriority = priority
                     }
-                    return activeAttemptHandle
+                    return (activeAttemptHandle, activeWaiterID)
                 }
-                activeHandle?.promote(to: priority)
+                snapshot.handle?.promote(to: priority)
+                return snapshot.waiterID
             }
         }
 
@@ -531,7 +554,7 @@ package struct PrimerByteSource: NuxMachineByteSource {
 
         func promoteBatch(
             _ items: [(path: String, sha256: String, fetchID: UUID?, priority: PrimerMediaPriority)]
-        ) -> (jobPromotions: [PrimerMediaScheduler.JobPromotion], bridgeTokens: [UUID]) {
+        ) -> (jobPromotions: [PrimerMediaScheduler.JobPromotion], bridgeTokens: [UUID], filePromotions: [FilePromotion]) {
             var callsToBoost: [(call: CallState, priority: PrimerMediaPriority)] = []
             var jobPromotions: [PrimerMediaScheduler.JobPromotion] = []
             var bridgeTokens: [UUID] = []
@@ -583,11 +606,18 @@ package struct PrimerByteSource: NuxMachineByteSource {
                 }
             }
 
+            var filePromotions: [FilePromotion] = []
+            filePromotions.reserveCapacity(callsToBoost.count)
             for entry in callsToBoost {
+                let taskPriority = PrimerByteSource.taskPriority(for: entry.priority)
                 entry.call.jobHandle.promote(to: entry.priority)
-                entry.call.promoteTaskPriority(to: PrimerByteSource.taskPriority(for: entry.priority))
+                if let waiterID = entry.call.promoteTaskPriority(to: taskPriority) {
+                    filePromotions.append(
+                        FilePromotion(sha256: entry.call.sha256, waiterID: waiterID, taskPriority: taskPriority)
+                    )
+                }
             }
-            return (jobPromotions, bridgeTokens)
+            return (jobPromotions, bridgeTokens, filePromotions)
         }
     }
 
