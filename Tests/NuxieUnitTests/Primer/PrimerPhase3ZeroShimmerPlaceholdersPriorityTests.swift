@@ -639,7 +639,7 @@ final class PrimerPhase3ZeroShimmerPlaceholdersPriorityTests: XCTestCase {
         let v0Gate = P33Gate()
         let v1Started = P33Gate()
         let v1Gate = P33Gate()
-        let v2Started = P33Gate()
+        let v2Started = P33LockedBox<Bool>(false)
         let v1Handle = PrimerMediaJobHandle(initialPriority: .visible)
 
         let v0 = Task {
@@ -650,19 +650,24 @@ final class PrimerPhase3ZeroShimmerPlaceholdersPriorityTests: XCTestCase {
         }
         await v0Started.wait()
 
+        // Ensure deterministic FIFO order `[v1, v2]` in `pendingVisible`.
         let v1 = Task {
             try await p1PumpScheduler.run(key: "v1", priority: .visible, jobHandle: v1Handle) {
                 await v1Started.open()
                 await v1Gate.wait()
             }
         }
+        let v1QueueDeadline = Date().addingTimeInterval(3)
+        while await p1PumpScheduler.stats().pendingP1 < 1, Date() < v1QueueDeadline {
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
         let v2 = Task {
             try await p1PumpScheduler.run(key: "v2", priority: .visible) {
-                await v2Started.open()
+                v2Started.set(true)
             }
         }
-        let p1QueueDeadline = Date().addingTimeInterval(3)
-        while await p1PumpScheduler.stats().pendingP1 < 2, Date() < p1QueueDeadline {
+        let v2QueueDeadline = Date().addingTimeInterval(3)
+        while await p1PumpScheduler.stats().pendingP1 < 2, Date() < v2QueueDeadline {
             try await Task.sleep(nanoseconds: 2_000_000)
         }
 
@@ -673,7 +678,12 @@ final class PrimerPhase3ZeroShimmerPlaceholdersPriorityTests: XCTestCase {
         await v0Gate.open()
         try await v0.value
         await v1Started.wait()
-        await v2Started.wait()
+
+        let v2DispatchDeadline = Date().addingTimeInterval(3)
+        while !v2Started.get(), Date() < v2DispatchDeadline {
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+        XCTAssertTrue(v2Started.get(), "In-transit P1->P0 reclassification must pump pendingVisible immediately")
         try await v2.value
 
         let whileV1StillHeld = await p1PumpScheduler.stats()
@@ -687,6 +697,209 @@ final class PrimerPhase3ZeroShimmerPlaceholdersPriorityTests: XCTestCase {
         XCTAssertEqual(p1PumpDrained.activeP0, 0)
         XCTAssertEqual(p1PumpDrained.activeP1, 0)
         XCTAssertEqual(p1PumpDrained.pendingP1, 0)
+    }
+
+    func testMediaSchedulerActiveVisiblePromotionInTransitCapacityAndCatalogIsolation() async throws {
+        // 1. Active P1 job promoted to P0 immediately frees its P1 permit for queued P1 work.
+        let activeVisScheduler = PrimerMediaScheduler(maxCritical: 2, maxVisible: 1, maxPrefetch: 1)
+        let activeV1Started = P33Gate()
+        let activeV1Gate = P33Gate()
+        let activeV2Ran = P33LockedBox<Bool>(false)
+        let activeV1Handle = PrimerMediaJobHandle(initialPriority: .visible)
+
+        let activeV1 = Task {
+            try await activeVisScheduler.run(key: "img_a", priority: .visible, jobHandle: activeV1Handle) {
+                await activeV1Started.open()
+                await activeV1Gate.wait()
+            }
+        }
+        await activeV1Started.wait()
+        let activeV2 = Task {
+            try await activeVisScheduler.run(key: "img_b", priority: .visible) {
+                activeV2Ran.set(true)
+            }
+        }
+        let waitActiveV2Queue = Date().addingTimeInterval(3)
+        while await activeVisScheduler.stats().pendingP1 < 1, Date() < waitActiveV2Queue {
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+
+        activeV1Handle.promote(to: .critical)
+        await activeVisScheduler.promoteJobs([
+            PrimerMediaScheduler.JobPromotion(handleId: activeV1Handle.id, key: "img_a", priority: .critical)
+        ])
+        let waitActiveV2Dispatch = Date().addingTimeInterval(3)
+        while !activeV2Ran.get(), Date() < waitActiveV2Dispatch {
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+        XCTAssertTrue(activeV2Ran.get(), "Promoting running P1 job to P0 must free P1 slot immediately")
+        try await activeV2.value
+        let afterActiveV1Promo = await activeVisScheduler.stats()
+        XCTAssertEqual(afterActiveV1Promo.activeP0, 1)
+        XCTAssertEqual(afterActiveV1Promo.activeP1, 0)
+
+        await activeV1Gate.open()
+        try await activeV1.value
+        let activeVisDrained = await activeVisScheduler.stats()
+        XCTAssertEqual(activeVisDrained.activeP0, 0)
+        XCTAssertEqual(activeVisDrained.activeP1, 0)
+
+        // 2. In-transit P1 -> P0 promotion must strictly enforce maxCritical capacity
+        //    (never starting a 2nd P0 operation when maxCritical == 1 is saturated).
+        let capScheduler = PrimerMediaScheduler(maxCritical: 1, maxVisible: 1, maxPrefetch: 1)
+        let c0Started = P33Gate()
+        let c0Gate = P33Gate()
+        let capV0Started = P33Gate()
+        let capV0Gate = P33Gate()
+        let capV1Started = P33LockedBox<Bool>(false)
+        let capV1Handle = PrimerMediaJobHandle(initialPriority: .visible)
+
+        let c0 = Task {
+            try await capScheduler.run(key: "c0", priority: .critical) {
+                await c0Started.open()
+                await c0Gate.wait()
+            }
+        }
+        let capV0 = Task {
+            try await capScheduler.run(key: "cap_v0", priority: .visible) {
+                await capV0Started.open()
+                await capV0Gate.wait()
+            }
+        }
+        await c0Started.wait()
+        await capV0Started.wait()
+
+        let capV1 = Task {
+            try await capScheduler.run(key: "cap_v1", priority: .visible, jobHandle: capV1Handle) {
+                capV1Started.set(true)
+            }
+        }
+        let capQueueDeadline = Date().addingTimeInterval(3)
+        while await capScheduler.stats().pendingP1 < 1, Date() < capQueueDeadline {
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+
+        capV1Handle.promote(to: .critical)
+        await capV0Gate.open()
+        try await capV0.value
+
+        let capPendingDeadline = Date().addingTimeInterval(3)
+        while await capScheduler.stats().pendingP0 < 1, Date() < capPendingDeadline {
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+        let capStats = await capScheduler.stats()
+        XCTAssertEqual(capStats.activeP0, 1, "In-transit P1->P0 promotion must not exceed maxCritical == 1")
+        XCTAssertEqual(capStats.pendingP0, 1, "Saturated P0 destination must queue the in-transit promoted waiter")
+        XCTAssertEqual(capStats.activeP1, 0)
+        XCTAssertFalse(capV1Started.get(), "capV1 must not execute while c0 holds the sole P0 slot")
+
+        await c0Gate.open()
+        try await c0.value
+        try await capV1.value
+        XCTAssertTrue(capV1Started.get())
+        let capDrained = await capScheduler.stats()
+        XCTAssertEqual(capDrained.activeP0, 0)
+        XCTAssertEqual(capDrained.activeP1, 0)
+        XCTAssertEqual(capDrained.pendingP0, 0)
+
+        // 3. Per-job `promoteJobs` must NEVER elevate independent catalog P2 jobs
+        //    sharing the same SHA-256: only edge jobs consume P0 permits, catalog
+        //    jobs remain exempt only while foreground demand lasts, and a new
+        //    critical plan preempts them immediately after edge cancellation.
+        let isoScheduler = PrimerMediaScheduler(maxCritical: 2, maxVisible: 2, maxPrefetch: 2)
+        let catalogStarted = P33CounterGate(target: 2)
+        let catalogPreempted = P33CounterGate(target: 2)
+        let edgeStarted = P33CounterGate(target: 2)
+        let edgeGate = P33Gate()
+        let h1 = PrimerMediaJobHandle(initialPriority: .prefetch)
+        let h2 = PrimerMediaJobHandle(initialPriority: .prefetch)
+
+        func makeCatalogJob(_ key: String) -> Task<Void, Error> {
+            Task {
+                var attempt = 0
+                try await isoScheduler.run(key: key, priority: .prefetch) {
+                    attempt += 1
+                    if attempt == 1 {
+                        await catalogStarted.increment()
+                        do {
+                            try await Task.sleep(nanoseconds: 10_000_000_000)
+                        } catch is CancellationError {
+                            await catalogPreempted.increment()
+                            throw CancellationError()
+                        }
+                    }
+                }
+            }
+        }
+
+        let catalog1 = makeCatalogJob("shared_sha_1")
+        let catalog2 = makeCatalogJob("shared_sha_2")
+        await catalogStarted.wait()
+
+        let edge1 = Task {
+            try await isoScheduler.run(key: "shared_sha_1", priority: .prefetch, jobHandle: h1) {
+                await edgeStarted.increment()
+                await edgeGate.wait()
+                try Task.checkCancellation()
+            }
+        }
+        let edge2 = Task {
+            try await isoScheduler.run(key: "shared_sha_2", priority: .prefetch, jobHandle: h2) {
+                await edgeStarted.increment()
+                await edgeGate.wait()
+                try Task.checkCancellation()
+            }
+        }
+        let isoQueueDeadline = Date().addingTimeInterval(3)
+        while await isoScheduler.stats().pendingP2 < 2, Date() < isoQueueDeadline {
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+
+        h1.promote(to: .critical)
+        h2.promote(to: .critical)
+        await isoScheduler.promoteJobs([
+            PrimerMediaScheduler.JobPromotion(handleId: h1.id, key: "shared_sha_1", priority: .critical),
+            PrimerMediaScheduler.JobPromotion(handleId: h2.id, key: "shared_sha_2", priority: .critical),
+        ])
+        await edgeStarted.wait()
+
+        let duringEdgeForeground = await isoScheduler.stats()
+        XCTAssertEqual(duringEdgeForeground.activeP0, 2, "Only the 2 edge jobs may occupy P0 (not 4 with catalog jobs)")
+        XCTAssertEqual(duringEdgeForeground.activeP2, 2, "Catalog P2 jobs stay protected while edge foreground demand is active")
+
+        // Cancel the edge jobs -> P0 permits drop to 0, catalog jobs stay at P2 (NOT elevated).
+        edge1.cancel()
+        edge2.cancel()
+        await edgeGate.open()
+        _ = try? await edge1.value
+        _ = try? await edge2.value
+
+        let afterEdgeCancelDeadline = Date().addingTimeInterval(3)
+        while await isoScheduler.stats().activeP0 > 0, Date() < afterEdgeCancelDeadline {
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+        XCTAssertEqual(await isoScheduler.stats().activeP0, 0, "Cancelling edge jobs must release all P0 permits")
+
+        // A new critical plan must start IMMEDIATELY and preempt both background catalog P2 jobs!
+        let criticalPlanStarted = P33Gate()
+        let criticalPlanGate = P33Gate()
+        let criticalPlan = Task {
+            try await isoScheduler.run(key: "new_critical_plan", priority: .critical) {
+                await criticalPlanStarted.open()
+                await criticalPlanGate.wait()
+            }
+        }
+        await criticalPlanStarted.wait()
+        await catalogPreempted.wait()
+        let duringNewPlan = await isoScheduler.stats()
+        XCTAssertEqual(duringNewPlan.activeP0, 1)
+        XCTAssertEqual(duringNewPlan.activeP2, 0, "Background catalog jobs must not remain elevated after edge closes")
+
+        await criticalPlanGate.open()
+        try await criticalPlan.value
+        await isoScheduler.cancelAll()
+        _ = try? await catalog1.value
+        _ = try? await catalog2.value
     }
 
     // MARK: - 2. PrimerProductDiskCache Complete Warm Ownership Check

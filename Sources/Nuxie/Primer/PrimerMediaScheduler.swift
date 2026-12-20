@@ -23,6 +23,7 @@ package enum PrimerMediaPriority: Int, Comparable, Sendable {
 /// priority synchronously across actor boundaries without sticky key-level
 /// state or races between job launch and `promote(key:to:)`.
 package final class PrimerMediaJobHandle: @unchecked Sendable {
+    package let id = UUID()
     private let lock = NSLock()
     private var currentPriority: PrimerMediaPriority
     private var finished = false
@@ -58,6 +59,19 @@ package actor PrimerMediaScheduler {
     package static let defaultMaxVisible = 4
     package static let defaultMaxPrefetch = 2
 
+    /// Targeted per-job promotion item for [`promoteJobs(_:)`].
+    package struct JobPromotion: Sendable {
+        package let handleId: UUID
+        package let key: String
+        package let priority: PrimerMediaPriority
+
+        package init(handleId: UUID, key: String, priority: PrimerMediaPriority) {
+            self.handleId = handleId
+            self.key = key
+            self.priority = priority
+        }
+    }
+
     private struct Acquisition: Sendable {
         let tier: PrimerMediaPriority
         let handoffId: UUID?
@@ -66,23 +80,35 @@ package actor PrimerMediaScheduler {
     private struct Waiter {
         let id: UUID
         let key: String
+        let handleId: UUID?
         var priority: PrimerMediaPriority
         let continuation: CheckedContinuation<Acquisition, Error>
     }
 
     private struct StartingPrefetch {
         let key: String
+        let handleId: UUID?
+        /// Always accounted under `.prefetch` until `run()` resumes and enforces
+        /// destination tier concurrency limits.
+        var desiredTier: PrimerMediaPriority
+    }
+
+    private struct ActiveForegroundJob {
+        let key: String
+        let handleId: UUID?
         var tier: PrimerMediaPriority
     }
 
     private struct ActivePrefetch {
         let key: String
+        let handleId: UUID?
         var tier: PrimerMediaPriority
         let cancel: @Sendable () -> Void
     }
 
     private struct PreemptedPrefetch {
         let key: String
+        let handleId: UUID?
         var retryPriority: PrimerMediaPriority
     }
 
@@ -132,6 +158,10 @@ package actor PrimerMediaScheduler {
     /// yet resumed on this actor, preserving in-transit `promote(key:to:)` and
     /// `cancelAll()` tier transitions even for callers without a `jobHandle`.
     private var startingPrefetches: [UUID: StartingPrefetch] = [:]
+    /// Active foreground (`P0`/`P1`) jobs tracked so promoting a running `P1`
+    /// job to `P0` frees its `P1` permit immediately and releases its final
+    /// accounted tier cleanly on completion or `cancelAll()`.
+    private var activeForegroundJobs: [UUID: ActiveForegroundJob] = [:]
     /// Active `P2` prefetch child tasks (including entries promoted in place to
     /// `P0`/`P1`); unrelated `.prefetch` jobs are cancelled immediately when
     /// foreground `P0` or `P1` media arrives so they yield HTTP connections,
@@ -214,12 +244,13 @@ package actor PrimerMediaScheduler {
         var currentPriority = effectiveInitial
         while true {
             let acquired = try await acquire(key: key, priority: currentPriority, jobHandle: jobHandle)
-            var accountedTier = acquired.tier
+            let accountedTier = acquired.tier
+            var inTransitDesiredTier = accountedTier
             if let handoffId = acquired.handoffId {
                 if let handoff = startingPrefetches.removeValue(forKey: handoffId) {
-                    accountedTier = handoff.tier
-                } else if let cancelledTier = cancelledActiveTiers.removeValue(forKey: handoffId) {
-                    accountedTier = cancelledTier
+                    inTransitDesiredTier = min(inTransitDesiredTier, handoff.desiredTier)
+                } else {
+                    _ = cancelledActiveTiers.removeValue(forKey: handoffId)
                 }
             }
 
@@ -228,24 +259,50 @@ package actor PrimerMediaScheduler {
                 throw CancellationError()
             }
 
-            let desiredTier = min(accountedTier, jobHandle?.priority ?? accountedTier)
+            let desiredTier = min(inTransitDesiredTier, jobHandle?.priority ?? inTransitDesiredTier)
+            var executionTier = accountedTier
             if desiredTier < accountedTier {
-                decrementActive(accountedTier)
-                incrementActive(desiredTier)
-                accountedTier = desiredTier
-                if accountedTier < .prefetch {
-                    preemptActivePrefetches(excludingKey: key)
+                // Operation has not started yet; strictly enforce destination
+                // concurrency limits before reclassifying, otherwise release
+                // the original permit and queue at the promoted tier.
+                if canStartImmediately(desiredTier) {
+                    decrementActive(accountedTier)
+                    incrementActive(desiredTier)
+                    executionTier = desiredTier
+                    if executionTier < .prefetch {
+                        preemptActivePrefetches(excludingKeys: [key])
+                    }
+                    pump()
+                } else {
+                    release(accountedTier)
+                    currentPriority = desiredTier
+                    if currentPriority < .prefetch, demandId == nil {
+                        let promotedId = UUID()
+                        demandId = promotedId
+                        foregroundDemands[promotedId] = key
+                    }
+                    continue
                 }
-                pump()
             }
 
-            if accountedTier != .prefetch {
+            if executionTier != .prefetch {
                 if demandId == nil {
                     let promotedId = UUID()
                     demandId = promotedId
                     foregroundDemands[promotedId] = key
                 }
-                defer { release(accountedTier) }
+                let fgJobId = UUID()
+                activeForegroundJobs[fgJobId] = ActiveForegroundJob(
+                    key: key,
+                    handleId: jobHandle?.id,
+                    tier: executionTier
+                )
+                defer {
+                    let finalTier = activeForegroundJobs.removeValue(forKey: fgJobId)?.tier
+                        ?? cancelledActiveTiers.removeValue(forKey: fgJobId)
+                        ?? executionTier
+                    release(finalTier)
+                }
                 return try await operation()
             }
 
@@ -267,7 +324,12 @@ package actor PrimerMediaScheduler {
             let child = Task.detached(priority: .utility) {
                 try await operation()
             }
-            activePrefetchEntries[jobId] = ActivePrefetch(key: key, tier: .prefetch, cancel: { child.cancel() })
+            activePrefetchEntries[jobId] = ActivePrefetch(
+                key: key,
+                handleId: jobHandle?.id,
+                tier: .prefetch,
+                cancel: { child.cancel() }
+            )
 
             let result: Result<T, Error>
             do {
@@ -304,17 +366,76 @@ package actor PrimerMediaScheduler {
         }
     }
 
+    /// Promotes specific job handles atomically as a single batch: protects all
+    /// promoted keys in the batch before preempting unrelated active `P2` jobs
+    /// and never elevates independent background catalog jobs that happen to
+    /// share the same SHA-256 key.
+    package func promoteJobs(_ promotions: [JobPromotion]) {
+        guard !cancelled, !promotions.isEmpty else { return }
+        var batchForegroundKeys = Set<String>()
+        var anyPromoted = false
+        var anyForegroundPromotion = false
+        for item in promotions {
+            if item.priority < .prefetch {
+                batchForegroundKeys.insert(item.key)
+            }
+            if promoteMatching(
+                targetPriority: item.priority,
+                matchesWaiter: { $0.handleId == item.handleId },
+                matchesStarting: { $0.handleId == item.handleId },
+                matchesActiveForeground: { $0.handleId == item.handleId },
+                matchesActivePrefetch: { $0.handleId == item.handleId },
+                matchesPreempted: { $0.handleId == item.handleId }
+            ) {
+                anyPromoted = true
+                if item.priority < .prefetch {
+                    anyForegroundPromotion = true
+                }
+            }
+        }
+        if anyPromoted {
+            if anyForegroundPromotion {
+                preemptActivePrefetches(excludingKeys: batchForegroundKeys)
+            }
+            pump()
+        }
+    }
+
     /// Promotes any queued, starting, active, or unwinding work for `key` sitting
-    /// in a lower priority tier up to `priority`, reclassifying active `P2`
-    /// transfers in place without cancelling them, preempting unrelated active
-    /// `P2` jobs if needed, and pumping higher-priority queues.
+    /// in a lower priority tier up to `priority`, reclassifying active jobs in
+    /// place without cancelling them, preempting unrelated active `P2` jobs if
+    /// needed, and pumping higher-priority queues.
     package func promote(key: String, to priority: PrimerMediaPriority) {
         guard !cancelled else { return }
+        let promoted = promoteMatching(
+            targetPriority: priority,
+            matchesWaiter: { $0.key == key },
+            matchesStarting: { $0.key == key },
+            matchesActiveForeground: { $0.key == key },
+            matchesActivePrefetch: { $0.key == key },
+            matchesPreempted: { $0.key == key }
+        )
+        if promoted {
+            if priority < .prefetch {
+                preemptActivePrefetches(excludingKeys: [key])
+            }
+            pump()
+        }
+    }
+
+    private func promoteMatching(
+        targetPriority priority: PrimerMediaPriority,
+        matchesWaiter: (Waiter) -> Bool,
+        matchesStarting: (StartingPrefetch) -> Bool,
+        matchesActiveForeground: (ActiveForegroundJob) -> Bool,
+        matchesActivePrefetch: (ActivePrefetch) -> Bool,
+        matchesPreempted: (PreemptedPrefetch) -> Bool
+    ) -> Bool {
         var promoted = false
         if priority < .prefetch {
-            let matching = pendingPrefetch.filter { $0.key == key }
+            let matching = pendingPrefetch.filter(matchesWaiter)
             if !matching.isEmpty {
-                pendingPrefetch.removeAll { $0.key == key }
+                pendingPrefetch.removeAll(where: matchesWaiter)
                 for var waiter in matching {
                     waiter.priority = priority
                     appendPending(waiter)
@@ -323,9 +444,9 @@ package actor PrimerMediaScheduler {
             }
         }
         if priority < .visible {
-            let matching = pendingVisible.filter { $0.key == key }
+            let matching = pendingVisible.filter(matchesWaiter)
             if !matching.isEmpty {
-                pendingVisible.removeAll { $0.key == key }
+                pendingVisible.removeAll(where: matchesWaiter)
                 for var waiter in matching {
                     waiter.priority = priority
                     appendPending(waiter)
@@ -335,19 +456,29 @@ package actor PrimerMediaScheduler {
         }
         for id in Array(startingPrefetches.keys) {
             guard var entry = startingPrefetches[id],
-                  entry.key == key,
+                  matchesStarting(entry),
+                  priority < entry.desiredTier else {
+                continue
+            }
+            entry.desiredTier = priority
+            startingPrefetches[id] = entry
+            promoted = true
+        }
+        for id in Array(activeForegroundJobs.keys) {
+            guard var entry = activeForegroundJobs[id],
+                  matchesActiveForeground(entry),
                   priority < entry.tier else {
                 continue
             }
             decrementActive(entry.tier)
             incrementActive(priority)
             entry.tier = priority
-            startingPrefetches[id] = entry
+            activeForegroundJobs[id] = entry
             promoted = true
         }
         for id in Array(activePrefetchEntries.keys) {
             guard var entry = activePrefetchEntries[id],
-                  entry.key == key,
+                  matchesActivePrefetch(entry),
                   priority < entry.tier else {
                 continue
             }
@@ -359,7 +490,7 @@ package actor PrimerMediaScheduler {
         }
         for id in Array(preemptedPrefetches.keys) {
             guard var entry = preemptedPrefetches[id],
-                  entry.key == key,
+                  matchesPreempted(entry),
                   priority < entry.retryPriority else {
                 continue
             }
@@ -367,12 +498,7 @@ package actor PrimerMediaScheduler {
             preemptedPrefetches[id] = entry
             promoted = true
         }
-        if promoted {
-            if priority < .prefetch {
-                preemptActivePrefetches(excludingKey: key)
-            }
-            pump()
-        }
+        return promoted
     }
 
     /// Cancels all queued waiters and active prefetches and rejects future
@@ -383,10 +509,14 @@ package actor PrimerMediaScheduler {
         pendingCritical.removeAll()
         pendingVisible.removeAll()
         pendingPrefetch.removeAll()
-        for (id, entry) in startingPrefetches {
-            cancelledActiveTiers[id] = entry.tier
+        for id in startingPrefetches.keys {
+            cancelledActiveTiers[id] = .prefetch
         }
         startingPrefetches.removeAll()
+        for (id, entry) in activeForegroundJobs {
+            cancelledActiveTiers[id] = entry.tier
+        }
+        activeForegroundJobs.removeAll()
         let cancellers = activePrefetchEntries.values.map(\.cancel)
         for (id, entry) in activePrefetchEntries {
             cancelledActiveTiers[id] = entry.tier
@@ -430,7 +560,8 @@ package actor PrimerMediaScheduler {
     private func isDemandedByForeground(_ key: String) -> Bool {
         foregroundDemands.values.contains(key)
             || syncDemands.contains(key: key)
-            || startingPrefetches.values.contains(where: { $0.key == key && $0.tier < .prefetch })
+            || startingPrefetches.values.contains(where: { $0.key == key && $0.desiredTier < .prefetch })
+            || activeForegroundJobs.values.contains(where: { $0.key == key })
             || activePrefetchEntries.values.contains(where: { $0.key == key && $0.tier < .prefetch })
             || pendingCritical.contains(where: { $0.key == key })
             || pendingVisible.contains(where: { $0.key == key })
@@ -450,12 +581,12 @@ package actor PrimerMediaScheduler {
         return PrefetchCompletion(wasPreempted: false, releaseTier: .prefetch, retryPriority: .prefetch)
     }
 
-    private func preemptActivePrefetches(excludingKey: String? = nil) {
+    private func preemptActivePrefetches(excludingKeys: Set<String> = []) {
         guard !activePrefetchEntries.isEmpty else { return }
         var kept: [UUID: ActivePrefetch] = [:]
         var toCancel: [(UUID, ActivePrefetch)] = []
         for (id, entry) in activePrefetchEntries {
-            if entry.tier < .prefetch || entry.key == excludingKey || isDemandedByForeground(entry.key) {
+            if entry.tier < .prefetch || excludingKeys.contains(entry.key) || isDemandedByForeground(entry.key) {
                 kept[id] = entry
             } else {
                 toCancel.append((id, entry))
@@ -463,7 +594,7 @@ package actor PrimerMediaScheduler {
         }
         activePrefetchEntries = kept
         for (id, entry) in toCancel {
-            preemptedPrefetches[id] = PreemptedPrefetch(key: entry.key, retryPriority: .prefetch)
+            preemptedPrefetches[id] = PreemptedPrefetch(key: entry.key, handleId: entry.handleId, retryPriority: .prefetch)
             entry.cancel()
         }
     }
@@ -477,7 +608,7 @@ package actor PrimerMediaScheduler {
         guard !cancelled else { throw CancellationError() }
         let initialPriority = min(priority, jobHandle?.priority ?? priority)
         if initialPriority < .prefetch {
-            preemptActivePrefetches(excludingKey: key)
+            preemptActivePrefetches(excludingKeys: [key])
         }
         if canStartImmediately(initialPriority) {
             incrementActive(initialPriority)
@@ -492,14 +623,20 @@ package actor PrimerMediaScheduler {
                 }
                 let effectivePriority = min(initialPriority, jobHandle?.priority ?? initialPriority)
                 if effectivePriority < .prefetch {
-                    preemptActivePrefetches(excludingKey: key)
+                    preemptActivePrefetches(excludingKeys: [key])
                 }
                 if canStartImmediately(effectivePriority) {
                     incrementActive(effectivePriority)
                     continuation.resume(returning: Acquisition(tier: effectivePriority, handoffId: nil))
                     return
                 }
-                let waiter = Waiter(id: id, key: key, priority: effectivePriority, continuation: continuation)
+                let waiter = Waiter(
+                    id: id,
+                    key: key,
+                    handleId: jobHandle?.id,
+                    priority: effectivePriority,
+                    continuation: continuation
+                )
                 appendPending(waiter)
             }
         } onCancel: {
@@ -598,7 +735,11 @@ package actor PrimerMediaScheduler {
         {
             let next = pendingPrefetch.removeFirst()
             activePrefetch += 1
-            startingPrefetches[next.id] = StartingPrefetch(key: next.key, tier: .prefetch)
+            startingPrefetches[next.id] = StartingPrefetch(
+                key: next.key,
+                handleId: next.handleId,
+                desiredTier: .prefetch
+            )
             next.continuation.resume(returning: Acquisition(tier: .prefetch, handoffId: next.id))
         }
     }

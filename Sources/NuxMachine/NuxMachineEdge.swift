@@ -1063,6 +1063,9 @@ package actor NuxMachineEdge {
     private var fetchingPriority: [AssetRequest: NuxMachineAssetPriority] = [:]
     /// Live priority box shared with each in-flight fetch task.
     private var fetchingPriorityBox: [AssetRequest: FetchPriorityBox] = [:]
+    /// Per-fetch unique generation ID propagated via `NuxMachineAssetFetchContext`
+    /// so cooperative promotions are strictly scoped to one fetch lifecycle.
+    private var fetchingID: [AssetRequest: UUID] = [:]
     /// Monotonic token per asset request fencing cancelled lower-priority fetch
     /// completions from overwriting promoted requests or recording stale errors.
     private var fetchingToken: [AssetRequest: UInt64] = [:]
@@ -1925,24 +1928,66 @@ package actor NuxMachineEdge {
         }
     }
 
-    /// Cooperatively promotes already in-flight lower-priority fetches (such as
-    /// `.prefetch` transfers) needed by `scope` BEFORE any brand-new foreground
-    /// fetches are scheduled, preventing sibling foreground tasks from
-    /// preempting active `P2` downloads that are transitioning to `P0`/`P1`.
-    private func promoteInFlightAssets(for scope: ScreenAssetScope) {
-        for request in scope.required where supplied[request] == nil && failed[request] == nil && fetching[request] != nil {
-            ask(request, priority: .critical)
-        }
-        for picture in scope.deferredPictures {
-            let request = AssetRequest(path: picture.path, kind: .file)
-            if supplied[request] == nil && failed[request] == nil && fetching[request] != nil {
-                ask(request, priority: .visible)
+    /// Cooperatively promotes all already in-flight lower-priority fetches
+    /// across `scopes` atomically as a single batch BEFORE any brand-new
+    /// foreground fetches are scheduled, so every sibling in the arriving batch
+    /// is foreground-protected before any scheduler preemption pass runs.
+    private func promoteInFlightAssets(for scopes: [ScreenAssetScope]) {
+        var targetPriorityByRequest: [AssetRequest: NuxMachineAssetPriority] = [:]
+        var orderedRequests: [AssetRequest] = []
+
+        func consider(_ request: AssetRequest, priority: NuxMachineAssetPriority) {
+            guard let existingPriority = fetchingPriority[request],
+                  existingPriority > priority else {
+                return
+            }
+            if let currentTarget = targetPriorityByRequest[request] {
+                if priority < currentTarget {
+                    targetPriorityByRequest[request] = priority
+                }
+            } else {
+                targetPriorityByRequest[request] = priority
+                orderedRequests.append(request)
             }
         }
-        for path in scope.videoPaths {
-            let request = AssetRequest(path: path, kind: .video)
-            if supplied[request] == nil && suppliedVideoURLs[request] == nil && failed[request] == nil && fetching[request] != nil {
-                ask(request, priority: .visible)
+
+        for scope in scopes {
+            for request in scope.required where supplied[request] == nil && failed[request] == nil && fetching[request] != nil {
+                consider(request, priority: .critical)
+            }
+            for picture in scope.deferredPictures {
+                let request = AssetRequest(path: picture.path, kind: .file)
+                if supplied[request] == nil && failed[request] == nil && fetching[request] != nil {
+                    consider(request, priority: .visible)
+                }
+            }
+            for path in scope.videoPaths {
+                let request = AssetRequest(path: path, kind: .video)
+                if supplied[request] == nil && suppliedVideoURLs[request] == nil && failed[request] == nil && fetching[request] != nil {
+                    consider(request, priority: .visible)
+                }
+            }
+        }
+
+        guard !orderedRequests.isEmpty else { return }
+
+        var batch: [NuxMachineAssetPromotion] = []
+        batch.reserveCapacity(orderedRequests.count)
+        for request in orderedRequests {
+            guard let targetPriority = targetPriorityByRequest[request] else { continue }
+            fetchingPriorityBox[request]?.promote(to: targetPriority)
+            if let fetchID = fetchingID[request] {
+                batch.append(NuxMachineAssetPromotion(path: request.path, fetchID: fetchID, priority: targetPriority))
+            }
+        }
+
+        let promotedIDs = batch.isEmpty ? Set<UUID>() : bytes.promoteBatch(batch)
+        for request in orderedRequests {
+            guard let targetPriority = targetPriorityByRequest[request] else { continue }
+            if let fetchID = fetchingID[request], promotedIDs.contains(fetchID) {
+                fetchingPriority[request] = targetPriority
+            } else {
+                ask(request, priority: targetPriority)
             }
         }
     }
@@ -3030,9 +3075,7 @@ package actor NuxMachineEdge {
             for entry in arrivingWithScopes {
                 populateCachedAssetsSync(for: entry.scope, remainingSyncBytes: &remainingSyncBytes)
             }
-            for entry in arrivingWithScopes {
-                promoteInFlightAssets(for: entry.scope)
-            }
+            promoteInFlightAssets(for: arrivingWithScopes.map(\.scope))
             for entry in arrivingWithScopes {
                 scheduleUncachedAssets(for: entry.scope)
                 await open(entry.presented, scope: entry.scope, catalog: catalog, &delivery)
@@ -4735,6 +4778,9 @@ package actor NuxMachineEdge {
         fetching[request] = nil
         fetchingPriority[request] = nil
         fetchingPriorityBox[request] = nil
+        if let fetchID = fetchingID.removeValue(forKey: request) {
+            bytes.retireFetch(fetchID: fetchID)
+        }
         nextFetchToken &+= 1
         fetchingToken[request] = nextFetchToken
     }
@@ -4744,7 +4790,7 @@ package actor NuxMachineEdge {
     /// goes on. Its answer arrives later ([`assetArrived`]). If an existing
     /// in-flight fetch is running at a strictly lower priority (e.g. `.prefetch`
     /// while a screen now demands `.critical` or `.visible`), cooperatively
-    /// promotes it in place via [`NuxMachineByteSource.promote(for:to:)`] so
+    /// promotes it in place via [`NuxMachineByteSource.promoteBatch(_:)`] so
     /// active downloads continue seamlessly from their current byte offset;
     /// falls back to cancelling and restarting only for byte sources without
     /// in-place promotion support.
@@ -4754,7 +4800,15 @@ package actor NuxMachineEdge {
                 return
             }
             fetchingPriorityBox[request]?.promote(to: priority)
-            if bytes.promote(for: request.path, to: priority) {
+            if let fetchID = fetchingID[request] {
+                let promoted = bytes.promoteBatch([
+                    NuxMachineAssetPromotion(path: request.path, fetchID: fetchID, priority: priority)
+                ])
+                if promoted.contains(fetchID) {
+                    fetchingPriority[request] = priority
+                    return
+                }
+            } else if bytes.promote(for: request.path, to: priority) {
                 fetchingPriority[request] = priority
                 return
             }
@@ -4762,33 +4816,37 @@ package actor NuxMachineEdge {
         }
         nextFetchToken &+= 1
         let token = nextFetchToken
+        let fetchID = UUID()
         let priorityBox = FetchPriorityBox(priority)
         fetchingToken[request] = token
         fetchingPriority[request] = priority
         fetchingPriorityBox[request] = priorityBox
+        fetchingID[request] = fetchID
         let source = bytes
         // The task holds the edge weakly: an edge let go of takes no answer.
         // It is recorded before this method returns, and its answer needs
         // the actor, so the answer cannot arrive before it is recorded.
         fetching[request] = Task { [weak self] in
-            let answer: Result<AssetPayload, any Error>
-            do {
-                switch request.kind {
-                case .file:
-                    answer = .success(.data(try await source.bytes(for: request.path, priority: priorityBox.priority)))
-                case .shader:
-                    answer = .success(.data(try await source.shaderBytes(for: request.path, priority: priorityBox.priority)))
-                case .video:
-                    if let url = try await source.fileURL(for: request.path, priority: priorityBox.priority) {
-                        answer = .success(.fileURL(url))
-                    } else {
+            await NuxMachineAssetFetchContext.$fetchID.withValue(fetchID) {
+                let answer: Result<AssetPayload, any Error>
+                do {
+                    switch request.kind {
+                    case .file:
                         answer = .success(.data(try await source.bytes(for: request.path, priority: priorityBox.priority)))
+                    case .shader:
+                        answer = .success(.data(try await source.shaderBytes(for: request.path, priority: priorityBox.priority)))
+                    case .video:
+                        if let url = try await source.fileURL(for: request.path, priority: priorityBox.priority) {
+                            answer = .success(.fileURL(url))
+                        } else {
+                            answer = .success(.data(try await source.bytes(for: request.path, priority: priorityBox.priority)))
+                        }
                     }
+                } catch {
+                    answer = .failure(error)
                 }
-            } catch {
-                answer = .failure(error)
+                await self?.assetArrived(request, token: token, answer)
             }
-            await self?.assetArrived(request, token: token, answer)
         }
     }
 
@@ -4806,6 +4864,9 @@ package actor NuxMachineEdge {
         fetching[request] = nil
         fetchingPriority[request] = nil
         fetchingPriorityBox[request] = nil
+        if let fetchID = fetchingID.removeValue(forKey: request) {
+            bytes.retireFetch(fetchID: fetchID)
+        }
         guard fault == nil, !closedScreen else { return }
         let activeScreenNeedsAsset = isActiveScreenAsset(request)
         let activeDeferred = isActiveDeferredPicture(request)
@@ -4860,9 +4921,11 @@ package actor NuxMachineEdge {
     /// keeps no answer.
     private func stopFetching() {
         for work in fetching.values { work.cancel() }
+        for fetchID in fetchingID.values { bytes.retireFetch(fetchID: fetchID) }
         fetching = [:]
         fetchingPriority = [:]
         fetchingPriorityBox = [:]
+        fetchingID = [:]
         fetchingToken = [:]
         openingScopes = []
         assetNews = false
