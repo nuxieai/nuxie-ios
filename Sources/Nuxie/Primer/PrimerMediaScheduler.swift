@@ -236,6 +236,7 @@ package actor PrimerMediaScheduler {
                 if accountedTier < .prefetch {
                     preemptActivePrefetches(excludingKey: key)
                 }
+                pump()
             }
 
             if accountedTier != .prefetch {
