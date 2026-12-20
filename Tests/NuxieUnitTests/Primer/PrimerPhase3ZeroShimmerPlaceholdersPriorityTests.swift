@@ -683,13 +683,19 @@ final class PrimerPhase3ZeroShimmerPlaceholdersPriorityTests: XCTestCase {
         while !v2Started.get(), Date() < v2DispatchDeadline {
             try await Task.sleep(nanoseconds: 2_000_000)
         }
-        XCTAssertTrue(v2Started.get(), "In-transit P1->P0 reclassification must pump pendingVisible immediately")
+        let v2DispatchedWhileV1Held = v2Started.get()
+        XCTAssertTrue(v2DispatchedWhileV1Held, "In-transit P1->P0 reclassification must pump pendingVisible immediately")
+        if !v2DispatchedWhileV1Held {
+            await v1Gate.open()
+        }
         try await v2.value
 
-        let whileV1StillHeld = await p1PumpScheduler.stats()
-        XCTAssertEqual(whileV1StillHeld.activeP0, 1, "v1 must occupy activeP0 after in-transit P1->P0 reclassification")
-        XCTAssertEqual(whileV1StillHeld.activeP1, 0, "v2 must have already run and released activeP1 while v1 stays held")
-        XCTAssertEqual(whileV1StillHeld.pendingP1, 0, "v2 must not be stranded in pendingVisible")
+        if v2DispatchedWhileV1Held {
+            let whileV1StillHeld = await p1PumpScheduler.stats()
+            XCTAssertEqual(whileV1StillHeld.activeP0, 1, "v1 must occupy activeP0 after in-transit P1->P0 reclassification")
+            XCTAssertEqual(whileV1StillHeld.activeP1, 0, "v2 must have already run and released activeP1 while v1 stays held")
+            XCTAssertEqual(whileV1StillHeld.pendingP1, 0, "v2 must not be stranded in pendingVisible")
+        }
 
         await v1Gate.open()
         try await v1.value
@@ -732,11 +738,17 @@ final class PrimerPhase3ZeroShimmerPlaceholdersPriorityTests: XCTestCase {
         while !activeV2Ran.get(), Date() < waitActiveV2Dispatch {
             try await Task.sleep(nanoseconds: 2_000_000)
         }
-        XCTAssertTrue(activeV2Ran.get(), "Promoting running P1 job to P0 must free P1 slot immediately")
+        let activeV2Dispatched = activeV2Ran.get()
+        XCTAssertTrue(activeV2Dispatched, "Promoting running P1 job to P0 must free P1 slot immediately")
+        if !activeV2Dispatched {
+            await activeV1Gate.open()
+        }
         try await activeV2.value
-        let afterActiveV1Promo = await activeVisScheduler.stats()
-        XCTAssertEqual(afterActiveV1Promo.activeP0, 1)
-        XCTAssertEqual(afterActiveV1Promo.activeP1, 0)
+        if activeV2Dispatched {
+            let afterActiveV1Promo = await activeVisScheduler.stats()
+            XCTAssertEqual(afterActiveV1Promo.activeP0, 1)
+            XCTAssertEqual(afterActiveV1Promo.activeP1, 0)
+        }
 
         await activeV1Gate.open()
         try await activeV1.value
@@ -745,13 +757,15 @@ final class PrimerPhase3ZeroShimmerPlaceholdersPriorityTests: XCTestCase {
         XCTAssertEqual(activeVisDrained.activeP1, 0)
 
         // 2. In-transit P1 -> P0 promotion must strictly enforce maxCritical capacity
-        //    (never starting a 2nd P0 operation when maxCritical == 1 is saturated).
+        //    AND enqueue `capV1` in pendingCritical BEFORE pumping `pendingVisible`,
+        //    so a sibling queued P1 (`capV2`) never jumps ahead of promoted P0 `capV1`.
         let capScheduler = PrimerMediaScheduler(maxCritical: 1, maxVisible: 1, maxPrefetch: 1)
         let c0Started = P33Gate()
         let c0Gate = P33Gate()
         let capV0Started = P33Gate()
         let capV0Gate = P33Gate()
         let capV1Started = P33LockedBox<Bool>(false)
+        let capV2Started = P33LockedBox<Bool>(false)
         let capV1Handle = PrimerMediaJobHandle(initialPriority: .visible)
 
         let c0 = Task {
@@ -774,8 +788,17 @@ final class PrimerPhase3ZeroShimmerPlaceholdersPriorityTests: XCTestCase {
                 capV1Started.set(true)
             }
         }
-        let capQueueDeadline = Date().addingTimeInterval(3)
-        while await capScheduler.stats().pendingP1 < 1, Date() < capQueueDeadline {
+        let capV1QueueDeadline = Date().addingTimeInterval(3)
+        while await capScheduler.stats().pendingP1 < 1, Date() < capV1QueueDeadline {
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+        let capV2 = Task {
+            try await capScheduler.run(key: "cap_v2", priority: .visible) {
+                capV2Started.set(true)
+            }
+        }
+        let capV2QueueDeadline = Date().addingTimeInterval(3)
+        while await capScheduler.stats().pendingP1 < 2, Date() < capV2QueueDeadline {
             try await Task.sleep(nanoseconds: 2_000_000)
         }
 
@@ -790,21 +813,26 @@ final class PrimerPhase3ZeroShimmerPlaceholdersPriorityTests: XCTestCase {
         let capStats = await capScheduler.stats()
         XCTAssertEqual(capStats.activeP0, 1, "In-transit P1->P0 promotion must not exceed maxCritical == 1")
         XCTAssertEqual(capStats.pendingP0, 1, "Saturated P0 destination must queue the in-transit promoted waiter")
-        XCTAssertEqual(capStats.activeP1, 0)
+        XCTAssertEqual(capStats.activeP1, 0, "Queued P1 sibling must not start ahead of promoted pending P0")
+        XCTAssertEqual(capStats.pendingP1, 1, "Queued P1 sibling must remain queued while pendingCritical is non-empty")
         XCTAssertFalse(capV1Started.get(), "capV1 must not execute while c0 holds the sole P0 slot")
+        XCTAssertFalse(capV2Started.get(), "capV2 must not jump ahead of promoted pending P0 capV1")
 
         await c0Gate.open()
         try await c0.value
         try await capV1.value
+        try await capV2.value
         XCTAssertTrue(capV1Started.get())
+        XCTAssertTrue(capV2Started.get())
         let capDrained = await capScheduler.stats()
         XCTAssertEqual(capDrained.activeP0, 0)
         XCTAssertEqual(capDrained.activeP1, 0)
         XCTAssertEqual(capDrained.pendingP0, 0)
+        XCTAssertEqual(capDrained.pendingP1, 0)
 
         // 3. Promoting a running P1 job while maxCritical is ALREADY saturated
-        //    must preserve maxCritical (never exceeding 1 active P0 or admitting
-        //    an extra queued P1 beyond configured limits).
+        //    must preserve maxCritical AND retain the desired tier so once P0
+        //    frees up, the running P1 immediately shifts to P0 and unblocks queued P1.
         let satScheduler = PrimerMediaScheduler(maxCritical: 1, maxVisible: 1, maxPrefetch: 1)
         let satP0Started = P33Gate()
         let satP0Gate = P33Gate()
@@ -848,16 +876,80 @@ final class PrimerPhase3ZeroShimmerPlaceholdersPriorityTests: XCTestCase {
         XCTAssertEqual(satStats.pendingP1, 1, "Queued P1 must not be admitted beyond configured concurrency caps")
         XCTAssertFalse(satQueuedP1Ran.get())
 
+        // Release P0 while `satP1` is STILL running -> `satP1` must immediately
+        // shift into the freed P0 slot and unblock `satQueuedP1` in P1!
         await satP0Gate.open()
-        await satP1Gate.open()
         try await satP0.value
-        try await satP1.value
+        let satReconcileDeadline = Date().addingTimeInterval(3)
+        while !satQueuedP1Ran.get(), Date() < satReconcileDeadline {
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+        let satQueuedDispatched = satQueuedP1Ran.get()
+        XCTAssertTrue(satQueuedDispatched, "Once P0 capacity frees up, deferred active P1->P0 promotion must reconcile and unblock pendingVisible")
+        if !satQueuedDispatched {
+            await satP1Gate.open()
+        }
         try await satQueuedP1.value
-        XCTAssertTrue(satQueuedP1Ran.get())
+        if satQueuedDispatched {
+            let whileSatP1StillHeld = await satScheduler.stats()
+            XCTAssertEqual(whileSatP1StillHeld.activeP0, 1, "satP1 must now occupy activeP0")
+            XCTAssertEqual(whileSatP1StillHeld.activeP1, 0, "satQueuedP1 must have run and released activeP1 while satP1 stays held")
+        }
+
+        await satP1Gate.open()
+        try await satP1.value
         let satDrained = await satScheduler.stats()
         XCTAssertEqual(satDrained.activeP0, 0)
         XCTAssertEqual(satDrained.activeP1, 0)
         XCTAssertEqual(satDrained.pendingP1, 0)
+
+        // 3b. Back-to-back promote(key:to:.visible) + promote(key:to:.critical)
+        //     without mutating a jobHandle must track the visible handoff and
+        //     execute the job at P0 rather than losing the second promotion.
+        let handoffScheduler = PrimerMediaScheduler(maxCritical: 1, maxVisible: 1, maxPrefetch: 1)
+        let hBlockerStarted = P33Gate()
+        let hBlockerGate = P33Gate()
+        let hJobStarted = P33Gate()
+        let hJobGate = P33Gate()
+
+        let hBlocker = Task {
+            try await handoffScheduler.run(key: "h_blocker", priority: .prefetch) {
+                await hBlockerStarted.open()
+                await hBlockerGate.wait()
+            }
+        }
+        await hBlockerStarted.wait()
+
+        let hJob = Task {
+            try await handoffScheduler.run(key: "h_target", priority: .prefetch) {
+                await hJobStarted.open()
+                await hJobGate.wait()
+            }
+        }
+        let hQueueDeadline = Date().addingTimeInterval(3)
+        while await handoffScheduler.stats().pendingP2 < 1, Date() < hQueueDeadline {
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+
+        // First promote moves `h_target` from pendingPrefetch -> pendingVisible ->
+        // immediately handed off into `startingHandoffs` (`.visible`). Second
+        // promote immediately upgrades it to `.critical` across the visible handoff!
+        await handoffScheduler.promote(key: "h_target", to: .visible)
+        await handoffScheduler.promote(key: "h_target", to: .critical)
+        await hJobStarted.wait()
+        let handoffStats = await handoffScheduler.stats()
+        XCTAssertEqual(handoffStats.activeP0, 1, "Visible-handoff promotion to P0 must account the job in activeP0")
+        XCTAssertEqual(handoffStats.activeP1, 0)
+
+        await hJobGate.open()
+        try await hJob.value
+        await hBlockerGate.open()
+        await handoffScheduler.cancelAll()
+        _ = try? await hBlocker.value
+        let handoffDrained = await handoffScheduler.stats()
+        XCTAssertEqual(handoffDrained.activeP0, 0)
+        XCTAssertEqual(handoffDrained.activeP1, 0)
+        XCTAssertEqual(handoffDrained.activeP2, 0)
 
         // 4. Per-job `promoteJobs` must NEVER elevate independent catalog P2 jobs
         //    sharing the same SHA-256: only edge jobs consume P0 permits, catalog
