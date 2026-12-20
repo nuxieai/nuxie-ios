@@ -1,23 +1,28 @@
 # Changelog
 
-## 0.12.1
+## 0.13.0
 
-Updates the embedded runtime to [nux-apple-v0.14.0](https://github.com/nuxieai/nux/releases/tag/nux-apple-v0.14.0).
+Updates the embedded runtime to [nux-apple-v0.16.0](https://github.com/nuxieai/nux/releases/tag/nux-apple-v0.16.0) and unifies `Nux` and `NuxMachine` into the single `Nux.xcframework` native runtime artifact.
 
-**Breaking standalone bundle format change (`PRMP` v30 → v33):** `NuxBundleManifest.supportedPlanFormat` is updated from `30` to `33` to match `nux-apple-v0.14.0`. Standalone `.nux` bundles built for `0.12.0` (`planFormat: 30`) will be rejected by manifest and binary-header validation. Consumers using standalone bundles must rebuild with a PRMP v33-compatible `nux` compiler (`0.14.0+`), re-sign signed bundles, and increment the bundle `version` when anti-rollback protection is enabled (since `NuxAntiRollbackStore` rejects modified manifests at the same version).
+**Breaking standalone bundle format change (`PRMP` v30 → v35):** `NuxBundleManifest.minSupportedPlanFormat` and `NuxBundleManifest.supportedPlanFormat` now enforce a strict `PRMP` v35 floor to match `nux-apple-v0.16.0`. Standalone `.nux` bundles built for `0.12.0` (`planFormat: 30`) or intermediate pre-v35 formats are rejected by manifest and binary-header validation. Consumers using standalone bundles must rebuild with a PRMP v35-compatible `nux` compiler (`0.16.0+`), re-sign signed bundles, and increment the bundle `version` when anti-rollback protection is enabled (since `NuxAntiRollbackStore` rejects modified manifests at the same version).
 
-Nux Apple 0.14.0
+- **Core Haptics & UIKit haptic playback (Phase 1 & 2):** Adds Core Haptics (`CHHapticEngine`) and UIKit feedback generator haptic playback with host-configurable opt-out/override support (`NuxHapticAdapter`, `NuxHapticPreset`, `NuxHapticPulse`), Luau scripting haptics, Exit & Follow haptic tracks, and reusable `haptic <name>` tokens.
+- **Exhaustive permissions, StoreKit sheets, and capability manifests:** Adds the optional `NuxPermissions` library product (`NuxSystemPermissionsProvider`), exhaustive system permission adapters, StoreKit sheets (`NuxStoreKitAdapter` / `NuxStoreDelegate`), and `requiredCapabilities` manifest declarations.
+- **Health, Auth, System, and Screen Time adapters (Phase 3C):** Adds `NuxHealthAdapter` and optional `NuxHealth` (`NuxHealthKitAdapter`), `NuxAuthAdapter`, `NuxSystemAdapter`, and the optional `NuxFamilyControls` Screen Time provider (`NuxFamilyControlsPermissionsProvider`).
+- **Runtime, media scheduling, and wrapper bridge improvements:** Unifies `Nux` + `NuxMachine` onto a shared process-wide Metal renderer with chunked streaming downloads, inline SHA-256 verification, priority media scheduling with in-place download promotion, shared compiled plan per-screen asset scoping, compiler-derived fast-launch gating, generic Web Surface Sessions, `NuxStandaloneBridgeCore`/`NuxBridgeWire` for wrapper SDKs, and `reduceMotion`/`reduceTransparency` accessibility wiring.
 
-Source: `611beb370e111ac9f621fcf730e29c3c3b309b46`
+Nux Apple 0.16.0
+
+Source: `3cbc514bf1d5955d051bb631bfe73e5c288f2b6b`
 
 Slim-runtime size comparison against immutable `apple-runtime-v0.4.0` (`e2c8ecff2cd80f47b07909888a5fb3699593348d`; SIZE_REPORT SHA-256 `992a2a852993ab5e550bdd218184fae9dd1d3cdb129e96d0a8d19ecc092198af`):
 
 | Artifact | Metric | Before (bytes) | After (bytes) | Delta (bytes) |
 | --- | --- | ---: | ---: | ---: |
-| full-apple | compressedBytes | 82078954 | 21300838 | -60778116 |
-| full-apple | expandedBytes | 252039298 | 49790062 | -202249236 |
-| ios-only | compressedBytes | 49176625 | 12941289 | -36235336 |
-| ios-only | expandedBytes | 150926259 | 30384103 | -120542156 |
+| full-apple | compressedBytes | 82078954 | 21196484 | -60882470 |
+| full-apple | expandedBytes | 252039298 | 48197994 | -203841304 |
+| ios-only | compressedBytes | 49176625 | 12878461 | -36298164 |
+| ios-only | expandedBytes | 150926259 | 29424823 | -121501436 |
 
 ## 0.12.0
 
