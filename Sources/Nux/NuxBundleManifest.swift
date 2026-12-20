@@ -141,7 +141,7 @@ public struct NuxManifestCapabilities: Equatable, Sendable {
 /// Strictly parsed and validated `nux.bundle.v2` manifest.
 public struct NuxBundleManifest: Equatable, Sendable {
     public static let supportedSchema = "nux.bundle.v2"
-    public static let minSupportedPlanFormat = 33
+    public static let minSupportedPlanFormat = 35
     public static let supportedPlanFormat = 35
     public static let supportedEngineApi = 4
     public static let maxManifestBytes = 1024 * 1024
@@ -342,7 +342,7 @@ public struct NuxBundleManifest: Equatable, Sendable {
         )
     }
 
-    /// Enforces runtime floor (`planFormat` in `33...35`, `engineApi <= 4`) and signed policy
+    /// Enforces runtime floor (`planFormat == 35`, `engineApi <= 4`) and signed policy
     /// checks (`bundleId`, `minimumVersion`, `expiresAt`).
     public func validatePolicy(
         expectedBundleId: String? = nil,
@@ -391,7 +391,7 @@ public struct NuxBundleManifest: Equatable, Sendable {
         }
     }
 
-    /// Validates that `planBytes` begins with the `PRMP` magic and a supported plan format (`33...35`).
+    /// Validates that `planBytes` begins with the `PRMP` magic and `PLAN_FORMAT_VERSION = 35`.
     package static func validatePlanBinaryHeader(_ planBytes: Data) throws {
         guard planBytes.count >= planPrefixLength else {
             throw NuxError.invalidManifest("plan.bin is truncated (must be at least \(planPrefixLength) bytes)")

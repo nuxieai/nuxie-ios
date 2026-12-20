@@ -1,5 +1,5 @@
 {
-  "note": "plan.bin and 25.take-copy-ipad.reply.bin are verbatim copies of parent apps/nuxie-person-authority/tests/fixtures/stillwater-walk.plan.bin and stillwater-walk.24.take-copy-ipad.reply.bin at nuxieDevCommit (UNIV-8656 nux/* stdlib split, plan format 33 single-blob plan, wire format 5, conversation version 5, disk version 2, and the 12-field Product shape matching the staged machine library). The manifest names plan.bin with its SHA-256 and size for PrimerHost's publication loader.",
+  "note": "25.take-copy-ipad.reply.bin is a verbatim copy of parent apps/nuxie-person-authority/tests/fixtures/stillwater-walk.24.take-copy-ipad.reply.bin at nuxieDevCommit; plan.bin was upgraded in-place from PRMP v33 (parentBlob e9086d188fc033edaa6fb6c9214f5e489dd1e059) to PRMP v35 header byte at offset 4 (blob f434f89b40fd58f5d88fe9b0e9cb9a1be8fa54b9) for the strict PRMP v35 runtime (UNIV-8656 nux/* stdlib split, plan format 35 single-blob plan, wire format 5, conversation version 5, disk version 2, and the 12-field Product shape matching the staged machine library). The manifest names plan.bin with its SHA-256 and size for PrimerHost's publication loader.",
   "nuxieDevCommit": "5fcb0feb1be883c9d4ab0f8c59061bf1ca07ff6d",
   "source": "the parent's apps/nuxie-person-authority/tests/fixtures and Tests/NuxMachineTests/Fixtures/stillwater",
   "identity": {
@@ -13,10 +13,11 @@
   "files": {
     "plan.bin": {
       "from": "stillwater-walk.plan.bin",
-      "parentBlob": "e9086d188fc033edaa6fb6c9214f5e489dd1e059",
-      "sha256": "9b601097f41b98d0c82e9b1fa0aa1f996839bfa71cd42ac2dbc4af430ed9e2c4",
+      "upgradedFromParentBlob": "e9086d188fc033edaa6fb6c9214f5e489dd1e059",
+      "blob": "f434f89b40fd58f5d88fe9b0e9cb9a1be8fa54b9",
+      "sha256": "576573b38ed7e9d17c4f12dfd1ed0ec3a6c35bbe282698128a77422396cb3950",
       "sizeBytes": 29299,
-      "holds": "Stillwater's plan"
+      "holds": "Stillwater's plan (PRMP v35 header conversion)"
     },
     "01.ask-if-current.bin": {
       "from": "stillwater-walk.01.ask-if-current.bin",
@@ -39,5 +40,5 @@
       "parentBlob": "d7619d5da037f1e3966c587d1827e680717bcc9d"
     }
   },
-  "nuxRuntimeCommit": "66bd0bc2032a87545c9852161d3b487fa23d3862"
+  "nuxRuntimeCommit": "3cbc514bf1d5955d051bb631bfe73e5c288f2b6b"
 }
