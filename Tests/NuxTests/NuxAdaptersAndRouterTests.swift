@@ -3,7 +3,7 @@ import XCTest
 @testable import Nux
 import NuxPermissions
 import NuxHealth
-import NuxScreenTime
+import NuxFamilyControls
 
 final class NuxAdaptersAndRouterTests: XCTestCase {
 
@@ -719,9 +719,9 @@ final class NuxAdaptersAndRouterTests: XCTestCase {
         }
         #endif
 
-        // NuxScreenTimePermissionsProvider forwards non-ScreenTime calls to its wrapped provider.
-        let screenTimeWrapper = NuxScreenTimePermissionsProvider(wrapping: MockPermissionsProvider())
-        let photos = await screenTimeWrapper.requestPhotosPermission()
+        // NuxFamilyControlsPermissionsProvider forwards non-ScreenTime calls to its wrapped provider.
+        let familyControlsWrapper = NuxFamilyControlsPermissionsProvider(wrapping: MockPermissionsProvider())
+        let photos = await familyControlsWrapper.requestPhotosPermission()
         XCTAssertEqual(photos, .limited)
 
         // Base64URL WebAuthn challenge decoding accepts unpadded Base64URL and rejects garbage.

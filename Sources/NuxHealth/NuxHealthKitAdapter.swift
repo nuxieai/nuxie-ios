@@ -74,7 +74,7 @@ public struct NuxHealthKitAdapter: NuxHealthAdapter, Sendable {
             )
         } catch let hkError as HKError {
             switch hkError.code {
-            case .errorAuthorizationDenied, .errorAuthorizationNotDetermined:
+            case .errorAuthorizationDenied, .errorAuthorizationNotDetermined, .errorUserCanceled:
                 return NuxHealthAccessResult(status: .canceled, readGranted: nil, writeGranted: [])
             default:
                 return .unavailable

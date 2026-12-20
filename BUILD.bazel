@@ -79,10 +79,10 @@ swift_library(
 )
 
 swift_library(
-    name = "NuxScreenTime",
-    module_name = "NuxScreenTime",
+    name = "NuxFamilyControls",
+    module_name = "NuxFamilyControls",
     package_name = "Nuxie",
-    srcs = glob(["Sources/NuxScreenTime/**/*.swift"]),
+    srcs = glob(["Sources/NuxFamilyControls/**/*.swift"]),
     copts = _SWIFT,
     features = ["swift.enable_testing"],
     deps = [":Nux"],
@@ -255,7 +255,7 @@ sdk_test_library(
     srcs = glob(["Tests/NuxTests/**/*.swift"]),
     defines = ["SWIFT_PACKAGE"] + sdk_nux_machine_defines(),
     strict_concurrency = True,
-    deps = [":Nux", ":NuxPermissions", ":NuxHealth", ":NuxScreenTime"],
+    deps = [":Nux", ":NuxPermissions", ":NuxHealth", ":NuxFamilyControls"],
 )
 ios_unit_test(
     name = "NuxTests",
@@ -272,7 +272,7 @@ sdk_test_library(
     srcs = glob(["Tests/NuxTests/**/*.swift"]),
     defines = ["SWIFT_PACKAGE"],
     strict_concurrency = True,
-    deps = [":Nux", ":NuxPermissions", ":NuxHealth", ":NuxScreenTime"],
+    deps = [":Nux", ":NuxPermissions", ":NuxHealth", ":NuxFamilyControls"],
 )
 macos_unit_test(
     name = "NuxMacTests",
