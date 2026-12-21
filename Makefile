@@ -194,7 +194,15 @@ generate: check-staged-runtime-xcframework check-xcodegen check-privacy-manifest
 		RUNTIME_XCFRAMEWORK="$(RUNTIME_ARTIFACTS_DIR)/Nux-tests-only-engine.xcframework"; \
 		python3 scripts/strip-machine-from-runtime.py "$(STAGED_RUNTIME_XCFRAMEWORK)" "$$RUNTIME_XCFRAMEWORK"; \
 	fi; \
-	CURRENT_HASH=$$( (echo "machine_sdk=$$MACHINE_SDK machine=$$MACHINE runtime=$$RUNTIME_XCFRAMEWORK sim_h=$$SIM_HEADERS sim_l=$$SIM_LIB dev_h=$$DEV_HEADERS dev_l=$$DEV_LIB x86=$$SIM_X86_64_COND"; cat project.yml project-machine-sdk.yml project-machine.yml; find Sources Tests Examples -type f -print | sort) | shasum -a 256 | awk '{print $$1}' ); \
+	SYSBARS_HEADER_ROOT="$(STAGED_RUNTIME_XCFRAMEWORK)"; \
+	if [ "$$MACHINE" = "YES" ]; then \
+		SYSBARS_HEADER_ROOT="$(STAGED_MACHINE_XCFRAMEWORK)"; \
+	fi; \
+	SYSBARS_COND=""; \
+	if grep -Rqs "nux_machine_scene_system_bars" "$$SYSBARS_HEADER_ROOT" --include="nux_machine.h" 2>/dev/null; then \
+		SYSBARS_COND="NUX_MACHINE_SCENE_SYSTEM_BARS"; \
+	fi; \
+	CURRENT_HASH=$$( (echo "machine_sdk=$$MACHINE_SDK machine=$$MACHINE runtime=$$RUNTIME_XCFRAMEWORK sim_h=$$SIM_HEADERS sim_l=$$SIM_LIB dev_h=$$DEV_HEADERS dev_l=$$DEV_LIB x86=$$SIM_X86_64_COND sysbars=$$SYSBARS_COND"; cat project.yml project-machine-sdk.yml project-machine.yml; find Sources Tests Examples -type f -print | sort) | shasum -a 256 | awk '{print $$1}' ); \
 	STORED_HASH=$$(cat "$(XCODEGEN_INPUTS)" 2>/dev/null || true); \
 	if [ -d "$(XCODEPROJ)" ] && [ "$$CURRENT_HASH" = "$$STORED_HASH" ]; then \
 		echo "Xcode project is up to date."; \
@@ -209,6 +217,7 @@ generate: check-staged-runtime-xcframework check-xcodegen check-privacy-manifest
 		NUX_MACHINE_DEV_LIB=$$DEV_LIB \
 		NUX_MACHINE_SIM_X86_64_CONDITION=$$SIM_X86_64_COND \
 		NUX_MACHINE_SIM_X86_64_LDFLAG=$$SIM_X86_64_LDFLAG \
+		NUX_MACHINE_SYSTEM_BARS_CONDITION=$$SYSBARS_COND \
 		xcodegen generate; \
 		echo "$$CURRENT_HASH" > "$(XCODEGEN_INPUTS)"; \
 		touch "$(XCODEGEN_STAMP)"; \
@@ -240,6 +249,7 @@ stage-runtime-xcframework:
 	if [ -f "$(STAGED_MACHINE_XCFRAMEWORK)/Info.plist" ] && [ "$$(python3 scripts/resolve-machine-slices.py --purpose "$(STAGED_MACHINE_XCFRAMEWORK)")" = "tests-only" ]; then \
 		python3 scripts/strip-machine-from-runtime.py "$(STAGED_RUNTIME_XCFRAMEWORK)" "$(RUNTIME_ARTIFACTS_DIR)/Nux-tests-only-engine.xcframework"; \
 	fi; \
+	rm -f .build/manifest.db; \
 	echo "Staged $(STAGED_RUNTIME_XCFRAMEWORK)"
 
 # The Nux machine's library is the product one (no compiler) or the tests-only
@@ -291,7 +301,8 @@ fetch-runtime-xcframework:
 	rm -rf "$(RUNTIME_ARTIFACTS_DIR)/Nux-tests-only-engine.xcframework"; \
 	if [ -f "$(STAGED_MACHINE_XCFRAMEWORK)/Info.plist" ] && [ "$$(python3 scripts/resolve-machine-slices.py --purpose "$(STAGED_MACHINE_XCFRAMEWORK)")" = "tests-only" ]; then \
 		python3 scripts/strip-machine-from-runtime.py "$(STAGED_RUNTIME_XCFRAMEWORK)" "$(RUNTIME_ARTIFACTS_DIR)/Nux-tests-only-engine.xcframework"; \
-	fi
+	fi; \
+	rm -f .build/manifest.db
 
 # Final release qualification must prove that a cached migration archive cannot
 # influence selection. The fetch remains atomic: the existing stage is replaced
@@ -306,7 +317,8 @@ fetch-runtime-xcframework-clean:
 	rm -rf "$(RUNTIME_ARTIFACTS_DIR)/Nux-tests-only-engine.xcframework"; \
 	if [ -f "$(STAGED_MACHINE_XCFRAMEWORK)/Info.plist" ] && [ "$$(python3 scripts/resolve-machine-slices.py --purpose "$(STAGED_MACHINE_XCFRAMEWORK)")" = "tests-only" ]; then \
 		python3 scripts/strip-machine-from-runtime.py "$(STAGED_RUNTIME_XCFRAMEWORK)" "$(RUNTIME_ARTIFACTS_DIR)/Nux-tests-only-engine.xcframework"; \
-	fi
+	fi; \
+	rm -f .build/manifest.db
 
 verify-runtime-artifact:
 	@scripts/verify-runtime-artifact.sh \
