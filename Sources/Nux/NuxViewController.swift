@@ -64,6 +64,18 @@ public final class NuxViewController: UIViewController {
     }
     #endif
 
+    public override var childForStatusBarStyle: UIViewController? {
+        children.last
+    }
+
+    public override var childForStatusBarHidden: UIViewController? {
+        children.last
+    }
+
+    public override var childForHomeIndicatorAutoHidden: UIViewController? {
+        children.last
+    }
+
     public init(bundle: NuxBundle, configuration: NuxConfiguration = NuxConfiguration()) {
         self.source = .bundle(bundle)
         self.configuration = configuration

@@ -228,7 +228,14 @@ package final class NuxMachineScreenViewController: UIViewController {
         case recovery
     }
 
-    private var shell = Shell.none
+    private var shell = Shell.none {
+        didSet {
+            if (oldValue == .none) != (shell == .none) {
+                setNeedsStatusBarAppearanceUpdate()
+                setNeedsUpdateOfHomeIndicatorAutoHidden()
+            }
+        }
+    }
     private var firstVisibleFrameReported = false
     private var firstDrawablePresented = false
     private var firstDrawablePresentedUptimeNanos: UInt64?
@@ -415,12 +422,12 @@ package final class NuxMachineScreenViewController: UIViewController {
     }
 
     override package var preferredStatusBarStyle: UIStatusBarStyle {
-        guard let bars = systemBars else { return .default }
+        guard shell == .none, let bars = systemBars else { return .default }
         return bars.statusLightInk ? .lightContent : .darkContent
     }
 
     override package var prefersStatusBarHidden: Bool {
-        guard let bars = systemBars else { return false }
+        guard shell == .none, let bars = systemBars else { return false }
         return !bars.statusVisible
     }
 
@@ -429,7 +436,8 @@ package final class NuxMachineScreenViewController: UIViewController {
     }
 
     override package var prefersHomeIndicatorAutoHidden: Bool {
-        systemBars?.homeAutoHide ?? false
+        guard shell == .none else { return false }
+        return systemBars?.homeAutoHide ?? false
     }
 
     /// The screen reader's escape (the two-finger Z) on this page: the

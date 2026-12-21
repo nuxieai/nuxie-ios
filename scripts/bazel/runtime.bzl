@@ -77,8 +77,13 @@ def _runtime_repository_impl(ctx):
     elif local == "1":
         ctx.symlink(raw_runtime, "Nux.xcframework")
 
+    runtime_has_system_bars = _bundle_has_scene_system_bars(ctx, raw_runtime)
     ctx.file("BUILD.bazel", _BUILD)
-    ctx.file("source-root.bzl", "SDK_SOURCE_ROOT = " + repr(str(repo_root)) + "\n")
+    ctx.file(
+        "source-root.bzl",
+        "SDK_SOURCE_ROOT = " + repr(str(repo_root)) + "\n" +
+        "RUNTIME_HAS_SCENE_SYSTEM_BARS = " + repr(runtime_has_system_bars) + "\n",
+    )
 
 _MACHINE_BUILD = """\
 load("@rules_apple//apple:apple.bzl", "apple_static_xcframework_import")
@@ -107,6 +112,25 @@ _COMPILER_HEADER_PATHS = [
     "ios-arm64_x86_64-simulator/Headers/nux_machine_compile.h",
     "ios-x86_64-simulator/Headers/nux_machine_compile.h",
 ]
+
+_MACHINE_HEADER_PATHS = [
+    "ios-arm64/Headers/NuxMachineC/nux_machine.h",
+    "ios-arm64-simulator/Headers/NuxMachineC/nux_machine.h",
+    "ios-arm64_x86_64-simulator/Headers/NuxMachineC/nux_machine.h",
+    "ios-x86_64-simulator/Headers/NuxMachineC/nux_machine.h",
+    "ios-arm64/Headers/nux_machine.h",
+    "ios-arm64-simulator/Headers/nux_machine.h",
+    "ios-arm64_x86_64-simulator/Headers/nux_machine.h",
+    "ios-x86_64-simulator/Headers/nux_machine.h",
+]
+
+def _bundle_has_scene_system_bars(ctx, bundle):
+    """Return True if any slice's nux_machine.h declares nux_machine_scene_system_bars."""
+    for rel in _MACHINE_HEADER_PATHS:
+        header = bundle.get_child(rel)
+        if header.exists and "nux_machine_scene_system_bars" in ctx.read(header):
+            return True
+    return False
 
 def _bundle_carries_compiler(ctx, bundle):
     """Return True if any slice in bundle carries nux_machine_compile.h."""
@@ -152,6 +176,7 @@ def _machine_repository_impl(ctx):
     purpose = None
     available = False
     simulator_archs = []
+    has_system_bars = False
     if local == "1":
         if not staged.exists:
             fail(_UNSTAGED_MACHINE_MESSAGE)
@@ -170,17 +195,20 @@ def _machine_repository_impl(ctx):
             fail("NUX_MACHINE_USE_LOCAL=1 requires a tests-only NuxMachine.xcframework (with nux_machine_compile.h); the production NuxMachine runtime ABI is unified inside Nux.xcframework — stage a unified Nux.xcframework instead.")
         available = purpose == "tests-only"
         simulator_archs = _detect_machine_simulator_archs(ctx, staged)
+        has_system_bars = _bundle_has_scene_system_bars(ctx, staged)
         if purpose == "tests-only":
             ctx.symlink(staged, "NuxMachine.xcframework")
             ctx.file("BUILD.bazel", _MACHINE_BUILD.format(testonly = "True"))
         else:
             purpose = None
+            has_system_bars = False
             ctx.file("BUILD.bazel", "")
     else:
         ctx.file("BUILD.bazel", "")
     ctx.file("staged.bzl", "MACHINE_STAGED = " + repr(available) + "\n" +
              "MACHINE_PURPOSE = " + repr(purpose) + "\n" +
-             "MACHINE_SIMULATOR_ARCHS = " + repr(simulator_archs) + "\n")
+             "MACHINE_SIMULATOR_ARCHS = " + repr(simulator_archs) + "\n" +
+             "MACHINE_HAS_SCENE_SYSTEM_BARS = " + repr(has_system_bars) + "\n")
 
 _machine_repository = repository_rule(
     implementation = _machine_repository_impl,

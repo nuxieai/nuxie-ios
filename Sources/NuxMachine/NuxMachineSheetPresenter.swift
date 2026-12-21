@@ -796,9 +796,12 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
         let inlineSegments = inlineIDs.compactMap { segments[$0] }
         let detachInline = {
             for segment in inlineSegments {
+                let parent = segment.parent
                 segment.willMove(toParent: nil)
                 segment.viewIfLoaded?.removeFromSuperview()
                 segment.removeFromParent()
+                parent?.setNeedsStatusBarAppearanceUpdate()
+                parent?.setNeedsUpdateOfHomeIndicatorAutoHidden()
             }
         }
         pagesGoing = lowest.count
@@ -1067,6 +1070,8 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
                 segment.view.bottomAnchor.constraint(equalTo: container.view.bottomAnchor),
             ])
             segment.didMove(toParent: container)
+            container.setNeedsStatusBarAppearanceUpdate()
+            container.setNeedsUpdateOfHomeIndicatorAutoHidden()
             send(.presented(id))
             loop.requestFrame()
             return
@@ -1160,9 +1165,12 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
                 for segID in (idsToDetach.isEmpty ? [id] : idsToDetach).reversed() {
                     self.inlineSegmentIDs.remove(segID)
                     if let segment = self.segments[segID] {
+                        let parent = segment.parent
                         segment.willMove(toParent: nil)
                         segment.viewIfLoaded?.removeFromSuperview()
                         segment.removeFromParent()
+                        parent?.setNeedsStatusBarAppearanceUpdate()
+                        parent?.setNeedsUpdateOfHomeIndicatorAutoHidden()
                     }
                 }
                 self.send(.dismissed(id))
