@@ -1,16 +1,27 @@
+#if os(iOS) && !targetEnvironment(macCatalyst)
 import Foundation
-import XCTest
-#if NUX_MACHINE_ENABLED && canImport(NuxMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
-@testable import NuxMachine
 import UIKit
+import XCTest
+@testable import NuxMachine
+import NuxMachineTestSupport
 
 @MainActor
 final class NuxMachineSystemBarsTests: XCTestCase {
-    private struct EmptyStore: NuxMachineStore {
-        func perform(_ call: NuxMachineCall) -> Task<NuxMachineReply, any Error> {
-            Task { throw NuxMachineStoreFault.unknownExtern(call.externName) }
-        }
-    }
+    private static let minimalSource = """
+        event client started()
+
+        component App
+          state due = false
+          on started
+            arm
+          action arm
+            due = true
+          task later  when due
+            after(next 18:00, fire)
+          action fire
+            due = false
+
+        """
 
     private struct EmptyByteSource: NuxMachineByteSource {
         func bytes(for path: String) async throws -> Data {
@@ -19,19 +30,17 @@ final class NuxMachineSystemBarsTests: XCTestCase {
     }
 
     private func makeQuietLoop() throws -> NuxMachineScreenLoop {
-        let repoRoot = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent() // Primer
-            .deletingLastPathComponent() // NuxieUnitTests
-            .deletingLastPathComponent() // Tests
-            .deletingLastPathComponent() // repo root
-        let candidate = repoRoot.appendingPathComponent("Tests/NuxMachineTests/Fixtures/bytes/views-slice-1/plan.bin")
-        guard FileManager.default.fileExists(atPath: candidate.path) else {
-            throw XCTSkip("views-slice-1/plan.bin fixture not found at \(candidate.path)")
-        }
-        let session = try NuxMachineSession(plan: Data(contentsOf: candidate))
-        let edge = NuxMachineEdge(
-            session: session,
-            store: EmptyStore(),
+        let plan = NuxMachinePlanSource(
+            files: [NuxMachineSourceFile(path: "main.pr", text: Self.minimalSource)],
+            assets: [],
+            root: "main",
+            app: "app",
+            experience: "system-bars-test",
+            version: 1
+        )
+        let edge = try NuxMachineEdge(
+            plan: plan,
+            store: NuxMachineStandInStore(),
             bytes: EmptyByteSource(),
             onReport: { _ in }
         )
