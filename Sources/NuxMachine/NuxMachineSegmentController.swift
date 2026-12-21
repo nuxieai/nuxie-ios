@@ -145,6 +145,7 @@ package final class NuxMachineSegmentController: UINavigationController {
         setNavigationBarHidden(true, animated: false)
         delegate = watcher
         modalPresentationStyle = isSheet ? .pageSheet : .fullScreen
+        modalPresentationCapturesStatusBarAppearance = !isSheet
         holdSwipe()
         pageLoadingChanged()
         if isSheet, let sheet = sheetPresentationController {
@@ -187,6 +188,18 @@ package final class NuxMachineSegmentController: UINavigationController {
         applyDetents()
     }
 
+    override package var childForStatusBarStyle: UIViewController? {
+        isSheet ? nil : topViewController
+    }
+
+    override package var childForStatusBarHidden: UIViewController? {
+        isSheet ? nil : topViewController
+    }
+
+    override package var childForHomeIndicatorAutoHidden: UIViewController? {
+        topViewController
+    }
+
     /// Set the pages to `pages`, bottom first, in one change of UIKit's,
     /// animated while the segment is on screen: a push when the new top
     /// page is new, a pop when it is a kept one. `completion` is told when
@@ -199,6 +212,10 @@ package final class NuxMachineSegmentController: UINavigationController {
         let animated = viewIfLoaded?.window != nil
         setViewControllers(pages, animated: animated)
         pageLoadingChanged()
+        if !isSheet {
+            setNeedsStatusBarAppearanceUpdate()
+        }
+        setNeedsUpdateOfHomeIndicatorAutoHidden()
         guard animated, let coordinator = transitionCoordinator else { return completion() }
         coordinator.animate(alongsideTransition: nil) { _ in
             MainActor.assumeIsolated { completion() }
@@ -244,6 +261,10 @@ package final class NuxMachineSegmentController: UINavigationController {
         if completed, pages.last === leaving {
             pages.removeLast()
             pageLoadingChanged()
+            if !isSheet {
+                setNeedsStatusBarAppearanceUpdate()
+            }
+            setNeedsUpdateOfHomeIndicatorAutoHidden()
         }
         onPopEnded?(leaving.shown, completed)
     }
