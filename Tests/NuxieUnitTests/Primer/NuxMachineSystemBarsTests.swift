@@ -129,5 +129,38 @@ final class NuxMachineSystemBarsTests: XCTestCase {
         XCTAssertNil(sheetSegment.childForStatusBarHidden)
         XCTAssertTrue(sheetSegment.childForHomeIndicatorAutoHidden === sheetPage)
     }
+
+    func testLoadingAndRecoveryShellOverridesAuthoredSystemBarsUntilRevealed() throws {
+        let loop = try makeQuietLoop()
+        let darkHidden = NuxMachinePresented(
+            shown: NuxMachineShown(journey: 1, instance: 10),
+            route: "dark-paywall",
+            presentation: .cover,
+            systemBars: NuxMachineSystemBars(
+                statusLightInk: true,
+                statusVisible: false,
+                homeLightInk: true,
+                homeAutoHide: true
+            )
+        )
+        let page = NuxMachineScreenViewController(
+            presenting: darkHidden,
+            loop: loop,
+            assets: .waiting(["hero.png"])
+        )
+        page.loadViewIfNeeded()
+
+        // While the full-screen `.systemBackground` loading shell covers the scene,
+        // use system defaults so status-bar text stays legible on light/dark backgrounds.
+        XCTAssertEqual(page.preferredStatusBarStyle, UIStatusBarStyle.default)
+        XCTAssertFalse(page.prefersStatusBarHidden)
+        XCTAssertFalse(page.prefersHomeIndicatorAutoHidden)
+
+        // Same when asset loading fails and shows the recovery screen.
+        page.assets = NuxMachineAssets.failed([NuxMachineAssetFailure(path: "hero.png", reason: .offline)])
+        XCTAssertEqual(page.preferredStatusBarStyle, UIStatusBarStyle.default)
+        XCTAssertFalse(page.prefersStatusBarHidden)
+        XCTAssertFalse(page.prefersHomeIndicatorAutoHidden)
+    }
 }
 #endif
