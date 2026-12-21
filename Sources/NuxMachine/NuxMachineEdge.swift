@@ -27,6 +27,32 @@ package struct NuxMachineShown: Hashable, Sendable {
     }
 }
 
+/// Resolved system status bar and home indicator appearance for a presented
+/// screen, matching `NuxMachineSystemBars` in `nux_machine.h`.
+package struct NuxMachineSystemBars: Equatable, Sendable {
+    /// `true` => white/light ink (`.lightContent`); `false` => dark ink (`.darkContent`).
+    package let statusLightInk: Bool
+    /// `true` => status bar shown; `false` => status bar hidden.
+    package let statusVisible: Bool
+    /// `true` => white/light pill ink; `false` => dark ink (unused on iOS where
+    /// UIKit adapts Home Indicator contrast dynamically).
+    package let homeLightInk: Bool
+    /// `true` => `prefersHomeIndicatorAutoHidden = true`.
+    package let homeAutoHide: Bool
+
+    package init(
+        statusLightInk: Bool,
+        statusVisible: Bool = true,
+        homeLightInk: Bool = false,
+        homeAutoHide: Bool = false
+    ) {
+        self.statusLightInk = statusLightInk
+        self.statusVisible = statusVisible
+        self.homeLightInk = homeLightInk
+        self.homeAutoHide = homeAutoHide
+    }
+}
+
 /// One presentation of what is shown: its identity, its route, how the
 /// route is presented, the native page it is drawn in, the heights a sheet
 /// may rest at, what a swipe down on a sheet does now, and what a swipe
@@ -54,10 +80,14 @@ package struct NuxMachinePresented: Equatable, Sendable {
     /// presentation itself for a page's own bottom entry, which the platform
     /// presents, and the page beneath for a row drawn inside it.
     package let page: NuxMachineShown
+    /// Resolved status bar and home indicator appearance for this presentation
+    /// (`nux_machine_scene_system_bars`), or `nil` when unavailable.
+    package let systemBars: NuxMachineSystemBars?
 
     package init(shown: NuxMachineShown, route: String, presentation: NuxMachinePresentation,
                  detents: [NuxMachineDetent] = [], swipeDown: NuxMachineSwipeWould? = nil,
-                 swipeBack: NuxMachineSwipeWould? = nil, page: NuxMachineShown? = nil) {
+                 swipeBack: NuxMachineSwipeWould? = nil, page: NuxMachineShown? = nil,
+                 systemBars: NuxMachineSystemBars? = nil) {
         self.shown = shown
         self.route = route
         self.presentation = presentation
@@ -65,6 +95,7 @@ package struct NuxMachinePresented: Equatable, Sendable {
         self.swipeDown = swipeDown
         self.swipeBack = swipeBack
         self.page = page ?? shown
+        self.systemBars = systemBars
     }
 
     /// Whether the presentation is a native page's own bottom entry.
@@ -3077,11 +3108,20 @@ package actor NuxMachineEdge {
     /// the frame that steps it ([`followRows`]), since only a step can play
     /// a row's arrival or leaving.
     private func sync(_ delivery: inout Delivery) async {
-        let wanted = showing().filter(\.isPage)
+        let allWanted = showing()
+        let wanted = allWanted.filter(\.isPage)
         let keep = held(of: wanted)
-        // What a swipe down would do is read again with what is shown: a
-        // kept presentation takes the session's answer as it is now.
-        for index in 0..<keep { screens[index].presented = wanted[index] }
+        // What a swipe down or system-bar appearance would do is read again
+        // with what is shown: each kept page and already-followed in-page row
+        // takes the session's answer as it is now without changing which rows
+        // are mounted (`followRows` owns row arrival and leaving).
+        let currentByShown = Dictionary(uniqueKeysWithValues: allWanted.map { ($0.shown, $0) })
+        for index in 0..<keep {
+            screens[index].presented = wanted[index]
+            if !screens[index].rows.isEmpty {
+                screens[index].rows = screens[index].rows.map { currentByShown[$0.shown] ?? $0 }
+            }
+        }
         let closedAny = screens.count > keep
         await closeScreens(keeping: keep, &delivery)
         guard fault == nil else {

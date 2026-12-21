@@ -109,6 +109,11 @@ package final class NuxMachineScreenViewController: UIViewController {
     /// ([`NuxMachineSegmentController.popMayBegin()`]).
     package private(set) var swipeBack: NuxMachineSwipeWould?
 
+    /// Effective status bar and home indicator appearance for the topmost row
+    /// rendered on this page (`status-bar=` / `home-bar=`), updated on every
+    /// machine report.
+    package private(set) var systemBars: NuxMachineSystemBars?
+
     /// Whether this page waits for its files: while the edge says they are
     /// not all in ([`assets`]), coming or failed. It follows the files, not
     /// what the page drew, so a page under another in its segment, which
@@ -366,6 +371,7 @@ package final class NuxMachineScreenViewController: UIViewController {
         self.assets = assets
         self.recoveryDelay = recoveryDelay
         self.swipeBack = presented.swipeBack
+        self.systemBars = presented.systemBars
         self.islands = NuxMachineIslandsView()
         self.delivery = loop.delivery
         super.init(nibName: nil, bundle: nil)
@@ -375,10 +381,55 @@ package final class NuxMachineScreenViewController: UIViewController {
     }
 
     /// Take what the session shows of this presentation now: what a swipe
-    /// back from the edge does. The presenter calls it with every report.
+    /// back from the edge does. System bar appearance is applied separately
+    /// by the presenter (`applySystemBars(_:animated:)`) using the topmost
+    /// active row on this native page.
     package func follow(_ now: NuxMachinePresented) {
-        guard now.shown == shown, swipeBack != now.swipeBack else { return }
-        swipeBack = now.swipeBack
+        guard now.shown == shown else { return }
+        if swipeBack != now.swipeBack {
+            swipeBack = now.swipeBack
+        }
+    }
+
+    /// Applies resolved status bar and home indicator preferences, notifying
+    /// UIKit only when a status bar or home indicator preference actually changed.
+    package func applySystemBars(_ next: NuxMachineSystemBars?, animated: Bool) {
+        guard systemBars != next else { return }
+        let old = systemBars
+        systemBars = next
+        let statusChanged = old?.statusLightInk != next?.statusLightInk
+            || old?.statusVisible != next?.statusVisible
+        let homeChanged = old?.homeAutoHide != next?.homeAutoHide
+        if statusChanged {
+            if animated, viewIfLoaded?.window != nil {
+                UIView.animate(withDuration: 0.2) {
+                    self.setNeedsStatusBarAppearanceUpdate()
+                }
+            } else {
+                setNeedsStatusBarAppearanceUpdate()
+            }
+        }
+        if homeChanged {
+            setNeedsUpdateOfHomeIndicatorAutoHidden()
+        }
+    }
+
+    override package var preferredStatusBarStyle: UIStatusBarStyle {
+        guard let bars = systemBars else { return .default }
+        return bars.statusLightInk ? .lightContent : .darkContent
+    }
+
+    override package var prefersStatusBarHidden: Bool {
+        guard let bars = systemBars else { return false }
+        return !bars.statusVisible
+    }
+
+    override package var preferredStatusBarUpdateAnimation: UIStatusBarAnimation {
+        .fade
+    }
+
+    override package var prefersHomeIndicatorAutoHidden: Bool {
+        systemBars?.homeAutoHide ?? false
     }
 
     /// The screen reader's escape (the two-finger Z) on this page: the

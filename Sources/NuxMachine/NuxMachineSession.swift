@@ -1,4 +1,5 @@
 #if os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
+import Darwin
 import Foundation
 import NuxEngine
 @_implementationOnly import NuxMachineC
@@ -968,7 +969,8 @@ package final class NuxMachineSession: @unchecked Sendable {
                 detents: bottom ? try detents(at: index) : [],
                 swipeDown: bottom && how == .sheet ? try swipeWould(at: index, .down) : nil,
                 swipeBack: bottom && how == .push && index > 0 ? try swipeWould(at: index, .back) : nil,
-                page: page)
+                page: page,
+                systemBars: sceneSystemBars(for: shown))
         }
     }
 
@@ -1067,6 +1069,43 @@ package final class NuxMachineSession: @unchecked Sendable {
         var argb: UInt32 = 0
         let status = nux_machine_scene_canvas(handle, presented.shown.journey, presented.shown.instance, &argb)
         return status == NuxMachineStatus.ok ? argb : 0
+    }
+
+    /// Matches `uint32_t nux_machine_scene_system_bars(const NuxMachineSession *,
+    /// uint64_t journey, uint64_t instance, NuxMachineSystemBars *out_bars)` where
+    /// `NuxMachineSystemBars` is 4 `bool` fields (`status_light_ink`, `status_visible`,
+    /// `home_light_ink`, `home_auto_hide`) in C99/Rust `#[repr(C)]` layout.
+    private typealias SceneSystemBarsFn = @convention(c) (
+        OpaquePointer?,
+        UInt64,
+        UInt64,
+        UnsafeMutablePointer<UInt8>?
+    ) -> UInt32
+
+    private static let sceneSystemBarsSymbol: SceneSystemBarsFn? = {
+        let rtldDefault = UnsafeMutableRawPointer(bitPattern: -2)
+        guard let sym = dlsym(rtldDefault, "nux_machine_scene_system_bars") else {
+            return nil
+        }
+        return unsafeBitCast(sym, to: SceneSystemBarsFn.self)
+    }()
+
+    /// Resolves effective status bar and home indicator appearance for `shown`
+    /// via `nux_machine_scene_system_bars` when exported by the linked runtime
+    /// binary; returns `nil` on pre-v36 binaries so UIKit falls back cleanly.
+    package func sceneSystemBars(for shown: NuxMachineShown) -> NuxMachineSystemBars? {
+        guard let fn = Self.sceneSystemBarsSymbol else { return nil }
+        var bytes: (UInt8, UInt8, UInt8, UInt8) = (0, 1, 0, 0)
+        let status = withUnsafeMutableBytes(of: &bytes) { raw -> UInt32 in
+            fn(handle, shown.journey, shown.instance, raw.baseAddress?.assumingMemoryBound(to: UInt8.self))
+        }
+        guard status == NuxMachineStatus.ok else { return nil }
+        return NuxMachineSystemBars(
+            statusLightInk: bytes.0 != 0,
+            statusVisible: bytes.1 != 0,
+            homeLightInk: bytes.2 != 0,
+            homeAutoHide: bytes.3 != 0
+        )
     }
 
     /// The records' assets, in the order the records hold them (an asset's

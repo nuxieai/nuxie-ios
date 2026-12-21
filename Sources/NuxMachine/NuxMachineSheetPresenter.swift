@@ -891,10 +891,15 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
         segments = segments.filter { kept.contains($0.key) }
         // Each segment holds what a swipe down on its sheet does now, and
         // each page what a swipe back on it does, for UIKit to read when a
-        // gesture begins.
+        // gesture begins. Topmost row per native page owns its system bars.
+        var topSystemBarsByPage: [NuxMachineShown: NuxMachineSystemBars?] = [:]
         for presented in state.wanted {
             controllers[presented.shown]?.follow(presented)
+            topSystemBarsByPage[presented.page] = presented.systemBars
             for segment in segments.values { segment.follow(presented) }
+        }
+        for (page, bars) in topSystemBarsByPage {
+            controllers[page]?.applySystemBars(bars, animated: true)
         }
         toldPlaces.keep(held)
         loop?.screens = held.compactMap { controllers[$0] }
