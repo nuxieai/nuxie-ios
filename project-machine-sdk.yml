@@ -19,9 +19,9 @@ targets:
         link: false
       - sdk: CoreHaptics.framework
     settings:
-      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphoneos*]": $(inherited) NUX_MACHINE_ENABLED
-      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*][arch=arm64]": $(inherited) NUX_MACHINE_ENABLED
-      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*][arch=x86_64]": $(inherited) ${NUX_MACHINE_SIM_X86_64_CONDITION}
+      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphoneos*]": $(inherited) NUX_MACHINE_ENABLED ${NUX_MACHINE_SYSTEM_BARS_CONDITION}
+      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*][arch=arm64]": $(inherited) NUX_MACHINE_ENABLED ${NUX_MACHINE_SYSTEM_BARS_CONDITION}
+      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*][arch=x86_64]": $(inherited) ${NUX_MACHINE_SIM_X86_64_CONDITION} ${NUX_MACHINE_SYSTEM_BARS_CONDITION}
       PRODUCT_NAME: NuxMachine
       PRODUCT_MODULE_NAME: NuxMachine
       SWIFT_PACKAGE_NAME: Nuxie
@@ -36,18 +36,18 @@ targets:
       - target: NuxMachine
         link: false
     settings:
-      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphoneos*]": $(inherited) NUX_MACHINE_ENABLED
-      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*][arch=arm64]": $(inherited) NUX_MACHINE_ENABLED
-      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*][arch=x86_64]": $(inherited) ${NUX_MACHINE_SIM_X86_64_CONDITION}
+      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphoneos*]": $(inherited) NUX_MACHINE_ENABLED ${NUX_MACHINE_SYSTEM_BARS_CONDITION}
+      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*][arch=arm64]": $(inherited) NUX_MACHINE_ENABLED ${NUX_MACHINE_SYSTEM_BARS_CONDITION}
+      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*][arch=x86_64]": $(inherited) ${NUX_MACHINE_SIM_X86_64_CONDITION} ${NUX_MACHINE_SYSTEM_BARS_CONDITION}
 
   NuxieSDK:
     dependencies:
       - target: NuxMachine
         link: true
     settings:
-      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphoneos*]": $(inherited) NUX_MACHINE_ENABLED
-      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*][arch=arm64]": $(inherited) NUX_MACHINE_ENABLED
-      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*][arch=x86_64]": $(inherited) ${NUX_MACHINE_SIM_X86_64_CONDITION}
+      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphoneos*]": $(inherited) NUX_MACHINE_ENABLED ${NUX_MACHINE_SYSTEM_BARS_CONDITION}
+      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*][arch=arm64]": $(inherited) NUX_MACHINE_ENABLED ${NUX_MACHINE_SYSTEM_BARS_CONDITION}
+      "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator*][arch=x86_64]": $(inherited) ${NUX_MACHINE_SIM_X86_64_CONDITION} ${NUX_MACHINE_SYSTEM_BARS_CONDITION}
       "OTHER_LDFLAGS[sdk=iphonesimulator*][arch=arm64]": $(inherited) $(NUX_MACHINE_FORCE_LOAD)
       "OTHER_LDFLAGS[sdk=iphonesimulator*][arch=x86_64]": $(inherited) ${NUX_MACHINE_SIM_X86_64_LDFLAG}
       "OTHER_LDFLAGS[sdk=iphoneos*]": $(inherited) $(NUX_MACHINE_FORCE_LOAD)
