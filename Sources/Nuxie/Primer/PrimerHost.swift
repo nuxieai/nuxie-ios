@@ -304,6 +304,9 @@ package final class PrimerHost: PrimerExperienceRunner {
     /// Active `deviceSync` install UUID observed by the host, used to retire old sessions
     /// and discard old-install refusals when `resetInstall` replaces the install UUID.
     private var activeDeviceInstallId: UUID?
+    /// Experience ID queued by a remote W25 `show_experience` command while waiting for
+    /// its publication catalog entry and plan binary to open.
+    private var pendingPreviewExperienceId: String?
     private struct VerifiedCatalogCacheKey: Equatable {
         let published: SyncPublished
         let defaultEnvironment: String
@@ -663,6 +666,47 @@ package final class PrimerHost: PrimerExperienceRunner {
         }
     }
 
+    package func presentPreviewExperience(_ experienceId: String) async {
+        let trimmed = experienceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        pendingPreviewExperienceId = trimmed
+        // Dismiss any currently showing Experience so the remotely pushed Experience
+        // takes the screen immediately.
+        if let currentlyShowing = records.first(where: {
+            !$0.closing && $0.presenter?.screenClaim.showing == true
+        }) {
+            if let presenter = currentlyShowing.presenter {
+                await presenter.dismissPresented()
+            }
+            if !currentlyShowing.closing, currentlyShowing.presenter?.status.record.isFinal != true {
+                close(currentlyShowing)
+            }
+            settle()
+        }
+        tryQueuePendingPreviewExperience()
+    }
+
+    private func tryQueuePendingPreviewExperience() {
+        guard let targetId = pendingPreviewExperienceId,
+              case .listed(_, _, let person) = wanted,
+              person == here,
+              let experience = openListings.first(where: { $0.id == targetId }),
+              let opened = experience.opened else {
+            return
+        }
+        if let running = records.first(where: { !$0.closing && $0.id == experience.id }) {
+            close(running)
+        }
+        pendingPreviewExperienceId = nil
+        let startEvent = opened.starts.sorted().first ?? "$preview_show"
+        records.append(PrimerRecord(
+            experience: experience,
+            person: person,
+            phase: .queued(.event(startEvent, values: []))
+        ))
+        settle()
+    }
+
     package func handleWebSurfaceReturn(_ webReturn: PrimerWebSurfaceReturn) async {
         let candidates = records.filter {
             !$0.closing
@@ -748,6 +792,7 @@ package final class PrimerHost: PrimerExperienceRunner {
         hereDistinctId = nil
         hereAllowedDistinctIds = []
         activeDeviceInstallId = nil
+        pendingPreviewExperienceId = nil
         lastAppliedStateSequence = 0
         appliedInlineEpoch = 0
         verifiedCatalogCache = nil
@@ -883,6 +928,9 @@ package final class PrimerHost: PrimerExperienceRunner {
             }
         }
         offers = waiting
+        if pendingPreviewExperienceId != nil {
+            tryQueuePendingPreviewExperience()
+        }
         openDevices(services)
         // starting to started: its session answered the start, or the
         // start returned without one.

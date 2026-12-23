@@ -21,23 +21,38 @@ struct PurchaseStorageScope: Codable, Equatable, Hashable, Sendable {
     let appIdentifierHash: String
     let environment: String
     let storeEnvironment: PurchaseStoreEnvironment
+    /// Optional local storage isolation namespace distinguishing Staging channels (`pk_draft_*`)
+    /// and ephemeral `PreviewSession`s (`ps:*`) on disk without altering the server-pinned
+    /// `appAccountToken` derivation (`fixtures/purchases/app-account-token.json`).
+    let storageNamespace: String?
 
     init(
         appIdentifier: String,
         apiKey: String,
-        testStoreEnabled: Bool
+        testStoreEnabled: Bool,
+        storageNamespace: String? = nil
     ) {
         let digest = SHA256.hash(data: Data(appIdentifier.utf8))
         appIdentifierHash = digest.map { String(format: "%02x", $0) }.joined()
         environment = Self.environment(forPublishableKey: apiKey)
         storeEnvironment = testStoreEnabled ? .testStore : .appStore
+        if let storageNamespace, !storageNamespace.isEmpty {
+            self.storageNamespace = storageNamespace
+        } else if apiKey.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("pk_draft_") {
+            let keyHash = SHA256.hash(data: Data(apiKey.utf8))
+                .prefix(8)
+                .map { String(format: "%02x", $0) }
+                .joined()
+            self.storageNamespace = "staging-\(keyHash)"
+        } else {
+            self.storageNamespace = nil
+        }
     }
 
-    /// `production` for a live key, `development` for a test key. Nuxie issues
-    /// only `pk_live_` and `pk_test_` keys, and a test key is the safe reading
-    /// of anything else: it can never claim a Production transaction.
+    /// `production` for a live key (`pk_live_*`), `development` for Staging (`pk_draft_*`)
+    /// and legacy test (`pk_test_*`) keys so non-live keys never claim a Production transaction.
     static func environment(forPublishableKey apiKey: String) -> String {
-        apiKey.hasPrefix("pk_live_") ? "production" : "development"
+        apiKey.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("pk_live_") ? "production" : "development"
     }
 
     /// Whether this namespace belongs to a live key.
@@ -46,21 +61,27 @@ struct PurchaseStorageScope: Codable, Equatable, Hashable, Sendable {
     init(
         appIdentifierHash: String,
         environment: String,
-        storeEnvironment: PurchaseStoreEnvironment
+        storeEnvironment: PurchaseStoreEnvironment,
+        storageNamespace: String? = nil
     ) {
         self.appIdentifierHash = appIdentifierHash
         self.environment = environment
         self.storeEnvironment = storeEnvironment
+        self.storageNamespace = storageNamespace
     }
 
     static let testFixture = Self(
         appIdentifierHash: "test-fixture",
         environment: "test",
-        storeEnvironment: .appStore
+        storeEnvironment: .appStore,
+        storageNamespace: nil
     )
 
     var storageComponents: [String] {
-        [appIdentifierHash, environment, storeEnvironment.rawValue]
+        if let storageNamespace, !storageNamespace.isEmpty {
+            return [appIdentifierHash, environment, storeEnvironment.rawValue, storageNamespace]
+        }
+        return [appIdentifierHash, environment, storeEnvironment.rawValue]
     }
 
     /// Stable, opaque StoreKit account token for one Nuxie customer in this

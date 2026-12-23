@@ -1029,11 +1029,19 @@ package struct SyncResponse: Codable, Equatable, Sendable {
     package let home: String?
     package let assetBaseUrl: String?
     package let blobs: [String: SyncInlineBlob]?
+    package let pushSeq: Int?
+    package let lastPushedExperienceId: String?
+    package let initialExperienceId: String?
+    package let previewCommand: PreviewCommand?
 
     private enum CodingKeys: String, CodingKey {
         case taken, now, id, heard, revision, records, answers, published, facts, home
         case assetBaseUrl = "asset_base_url"
         case blobs
+        case pushSeq = "push_seq"
+        case lastPushedExperienceId = "last_pushed_experience_id"
+        case initialExperienceId = "initial_experience_id"
+        case previewCommand = "preview_command"
     }
 
     private struct LossyInlineBlob: Decodable {
@@ -1055,7 +1063,11 @@ package struct SyncResponse: Codable, Equatable, Sendable {
         facts: SyncFacts? = nil,
         home: String? = nil,
         assetBaseUrl: String? = nil,
-        blobs: [String: SyncInlineBlob]? = nil
+        blobs: [String: SyncInlineBlob]? = nil,
+        pushSeq: Int? = nil,
+        lastPushedExperienceId: String? = nil,
+        initialExperienceId: String? = nil,
+        previewCommand: PreviewCommand? = nil
     ) {
         self.taken = taken
         self.now = now
@@ -1069,6 +1081,10 @@ package struct SyncResponse: Codable, Equatable, Sendable {
         self.home = home
         self.assetBaseUrl = assetBaseUrl
         self.blobs = blobs
+        self.pushSeq = pushSeq
+        self.lastPushedExperienceId = lastPushedExperienceId
+        self.initialExperienceId = initialExperienceId
+        self.previewCommand = previewCommand
     }
 
     package init(from decoder: Decoder) throws {
@@ -1084,6 +1100,10 @@ package struct SyncResponse: Codable, Equatable, Sendable {
         self.facts = try container.decodeIfPresent(SyncFacts.self, forKey: .facts)
         self.home = try container.decodeIfPresent(String.self, forKey: .home)
         self.assetBaseUrl = try container.decodeIfPresent(String.self, forKey: .assetBaseUrl)
+        self.pushSeq = try container.decodeIfPresent(Int.self, forKey: .pushSeq)
+        self.lastPushedExperienceId = try container.decodeIfPresent(String.self, forKey: .lastPushedExperienceId)
+        self.initialExperienceId = try container.decodeIfPresent(String.self, forKey: .initialExperienceId)
+        self.previewCommand = try container.decodeIfPresent(PreviewCommand.self, forKey: .previewCommand)
         if container.contains(.blobs) {
             if let isNil = try? container.decodeNil(forKey: .blobs), isNil {
                 self.blobs = nil
@@ -1106,6 +1126,41 @@ package struct SyncResponse: Codable, Equatable, Sendable {
         } else {
             self.blobs = nil
         }
+    }
+
+    package var previewCommandMetadata: PreviewCommandMetadata? {
+        guard pushSeq != nil || lastPushedExperienceId != nil || initialExperienceId != nil || previewCommand != nil else {
+            return nil
+        }
+        return PreviewCommandMetadata(
+            pushSeq: pushSeq ?? previewCommand?.pushSeq ?? 0,
+            lastPushedExperienceId: lastPushedExperienceId,
+            initialExperienceId: initialExperienceId,
+            previewCommand: previewCommand
+        )
+    }
+
+    package func mergingPreviewHeaders(_ headerMeta: PreviewCommandMetadata?) -> SyncResponse {
+        guard let headerMeta else { return self }
+        guard previewCommandMetadata == nil else { return self }
+        return SyncResponse(
+            taken: taken,
+            now: now,
+            id: id,
+            heard: heard,
+            revision: revision,
+            records: records,
+            answers: answers,
+            published: published,
+            facts: facts,
+            home: home,
+            assetBaseUrl: assetBaseUrl,
+            blobs: blobs,
+            pushSeq: headerMeta.pushSeq,
+            lastPushedExperienceId: headerMeta.lastPushedExperienceId,
+            initialExperienceId: headerMeta.initialExperienceId,
+            previewCommand: headerMeta.previewCommand
+        )
     }
 
     package var homeURL: URL? {
@@ -1323,9 +1378,55 @@ package struct SyncCallResponse: Equatable, Sendable {
 
 package struct SyncWaitResponse: Codable, Equatable, Sendable {
     package let changed: Bool
+    package let pushSeq: Int?
+    package let lastPushedExperienceId: String?
+    package let initialExperienceId: String?
+    package let previewCommand: PreviewCommand?
 
-    package init(changed: Bool) {
+    package init(
+        changed: Bool,
+        pushSeq: Int? = nil,
+        lastPushedExperienceId: String? = nil,
+        initialExperienceId: String? = nil,
+        previewCommand: PreviewCommand? = nil
+    ) {
         self.changed = changed
+        self.pushSeq = pushSeq
+        self.lastPushedExperienceId = lastPushedExperienceId
+        self.initialExperienceId = initialExperienceId
+        self.previewCommand = previewCommand
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case changed
+        case pushSeq = "push_seq"
+        case lastPushedExperienceId = "last_pushed_experience_id"
+        case initialExperienceId = "initial_experience_id"
+        case previewCommand = "preview_command"
+    }
+
+    package var previewCommandMetadata: PreviewCommandMetadata? {
+        guard pushSeq != nil || lastPushedExperienceId != nil || initialExperienceId != nil || previewCommand != nil else {
+            return nil
+        }
+        return PreviewCommandMetadata(
+            pushSeq: pushSeq ?? previewCommand?.pushSeq ?? 0,
+            lastPushedExperienceId: lastPushedExperienceId,
+            initialExperienceId: initialExperienceId,
+            previewCommand: previewCommand
+        )
+    }
+
+    package func mergingPreviewHeaders(_ headerMeta: PreviewCommandMetadata?) -> SyncWaitResponse {
+        guard let headerMeta else { return self }
+        guard previewCommandMetadata == nil else { return self }
+        return SyncWaitResponse(
+            changed: changed,
+            pushSeq: headerMeta.pushSeq,
+            lastPushedExperienceId: headerMeta.lastPushedExperienceId,
+            initialExperienceId: headerMeta.initialExperienceId,
+            previewCommand: headerMeta.previewCommand
+        )
     }
 }
 
@@ -1379,10 +1480,23 @@ package struct SyncEventsBatchRequest: Codable, Equatable, Sendable {
 package struct SyncEventsBatchResponse: Codable, Equatable, Sendable {
     package let accepted: Int
     package let now: Date
+    package let simulated: Bool?
 
-    package init(accepted: Int, now: Date) {
+    package init(accepted: Int, now: Date, simulated: Bool? = nil) {
         self.accepted = accepted
         self.now = now
+        self.simulated = simulated
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case accepted, now, simulated
+    }
+
+    package init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.accepted = try container.decode(Int.self, forKey: .accepted)
+        self.now = try container.decodeIfPresent(Date.self, forKey: .now) ?? Date()
+        self.simulated = try container.decodeIfPresent(Bool.self, forKey: .simulated)
     }
 }
 

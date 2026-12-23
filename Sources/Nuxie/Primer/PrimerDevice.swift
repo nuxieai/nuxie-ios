@@ -1938,6 +1938,8 @@ final class PrimerDevice {
                 refusal.refuse("unauthorized")
             case .gone:
                 refusal.refuse("gone")
+            case .previewSessionEnded(let reason, _):
+                refusal.refuse("preview_session_ended:\(reason.rawValue)")
             default:
                 break
             }
@@ -1954,6 +1956,15 @@ final class PrimerDevice {
         case .gone:
             refusal.refuse("gone")
             return .refused("gone")
+        case .previewSessionEnded(let reason, _):
+            refusal.refuse("preview_session_ended:\(reason.rawValue)")
+            return .refused("preview_session_ended:\(reason.rawValue)")
+        case .previewOverrideDisabled(let message):
+            return .faulted("preview_override_disabled: \(message)")
+        case .previewSessionRequired(let message):
+            return .faulted("preview_session_required: \(message)")
+        case .draftBuildRequired(let message):
+            return .later("draft_build_required: \(message)")
         case .badRequest(let message):
             return .faulted("bad_request: \(message)")
         case .payloadTooLarge(let message):

@@ -21,6 +21,18 @@ struct NuxieCoreOverrides {
     var startupMetrics: PrimerStartupMetrics?
     var prewarmGfx: (@Sendable () async -> Bool)?
     var debugBuild: Bool?
+    var confirmSimulatedPurchase: (@Sendable (StoreProduct) async -> SimulatedPurchaseChoice)?
+}
+
+/// Isolated runtime wiring supplied to `NuxieCore` when running inside a `PreviewSession` (`ps:*`).
+struct PreviewCoreRuntime: Sendable {
+    let sessionInfo: PreviewSessionInfo
+    let storageRoot: URL
+    let transport: PreviewTransportController
+    let isEnded: Bool
+    let confirmSimulatedPurchase: (@Sendable (StoreProduct) async -> SimulatedPurchaseChoice)?
+    let onCommandMetadata: @Sendable (PreviewCommandMetadata) async -> Void
+    let onSessionEnded: @Sendable (PreviewSessionEndedReason) async -> Void
 }
 
 enum NuxieBuild {
@@ -51,6 +63,8 @@ final class NuxieCore: @unchecked Sendable {
     let features: FeatureService
     let webFunnel: WebFunnelService
     let productService: ProductService
+    let previewPurchaseStore: PreviewSimulatedPurchaseStore?
+    let previewRuntime: PreviewCoreRuntime?
     let transactionObserver: TransactionObserver
     let transactionService: TransactionService
     let systemEvents: SystemEventSink
@@ -77,6 +91,8 @@ final class NuxieCore: @unchecked Sendable {
         configuration: NuxieSetupConfiguration,
         featureInfo: FeatureInfo,
         overrides: NuxieCoreOverrides = .init(),
+        previewTransport: PreviewTransportController? = nil,
+        previewRuntime: PreviewCoreRuntime? = nil,
         onWebClaimRedeemed: @escaping @Sendable (WebClaimRedemptionResult, UInt64) async -> Void = { _, _ in },
         onWebClaimFailed: @escaping @Sendable (WebFunnelError, UInt64) async -> Void = { _, _ in }
     ) throws {
@@ -94,6 +110,7 @@ final class NuxieCore: @unchecked Sendable {
         self.instanceId = instanceId
         self.configuration = configuration
         self.featureInfo = featureInfo
+        self.previewRuntime = previewRuntime
         self.runtimeSettings = NuxSettings(
             purchaseDelegate: configuration.purchaseDelegate,
             purchaseHandlingMode: configuration.purchaseHandlingMode
@@ -106,11 +123,30 @@ final class NuxieCore: @unchecked Sendable {
         self.contextBuilder = NuxieContextBuilder()
 
         let internalConfig = configuration.internalConfiguration
-        let dbURL = PrimerInstall.syncDatabaseURL(
-            storagePath: internalConfig.customStoragePath,
-            apiKey: configuration.apiKey,
-            endpoint: configuration.apiEndpoint
-        )
+        let effectiveTransport = previewRuntime?.transport ?? previewTransport
+        let dbURL: URL
+        let primerDirectory: URL
+        let purchaseStorageRoot: URL?
+        let purchaseStorageNamespace: String?
+        if let previewRuntime {
+            dbURL = previewRuntime.storageRoot.appendingPathComponent("sync.db", isDirectory: false)
+            primerDirectory = previewRuntime.storageRoot.appendingPathComponent("nux", isDirectory: true)
+            purchaseStorageRoot = previewRuntime.storageRoot
+            purchaseStorageNamespace = "preview-\(previewRuntime.sessionInfo.namespace)"
+        } else {
+            dbURL = PrimerInstall.syncDatabaseURL(
+                storagePath: internalConfig.customStoragePath,
+                apiKey: configuration.apiKey,
+                endpoint: configuration.apiEndpoint
+            )
+            primerDirectory = PrimerInstall.directory(
+                storagePath: internalConfig.customStoragePath,
+                apiKey: configuration.apiKey,
+                endpoint: configuration.apiEndpoint
+            )
+            purchaseStorageRoot = internalConfig.customStoragePath
+            purchaseStorageNamespace = nil
+        }
         let defaultPublicationEnvironment = configuration.apiKey.hasPrefix("pk_test_") ? "test" : "live"
         let syncStore = try SyncStore(
             databaseURL: dbURL,
@@ -130,11 +166,6 @@ final class NuxieCore: @unchecked Sendable {
         self.initialSnapshot = initialSnapshot
         startupMetrics.recordCacheHydrated(isWarmCache: syncStore.hasWarmHydratedCache)
 
-        let primerDirectory = PrimerInstall.directory(
-            storagePath: internalConfig.customStoragePath,
-            apiKey: configuration.apiKey,
-            endpoint: configuration.apiEndpoint
-        )
         let primerFiles = PrimerFiles(
             directory: primerDirectory,
             session: internalConfig.urlSession ?? .shared
@@ -152,14 +183,16 @@ final class NuxieCore: @unchecked Sendable {
         let api: any NuxieSyncApiProtocol = overrides.api ?? NuxieSyncApi(
             apiKey: configuration.apiKey,
             baseURL: configuration.apiEndpoint,
-            urlSession: internalConfig.urlSession
+            urlSession: internalConfig.urlSession,
+            previewTransport: effectiveTransport
         )
         self.api = api
 
         let webFunnelApi: any WebFunnelApiProtocol = overrides.webFunnelApi ?? WebFunnelApi(
             apiKey: configuration.apiKey,
             baseURL: configuration.webApiEndpoint,
-            urlSession: internalConfig.urlSession
+            urlSession: internalConfig.urlSession,
+            previewTransport: effectiveTransport
         )
         self.webFunnelApi = webFunnelApi
 
@@ -259,7 +292,10 @@ final class NuxieCore: @unchecked Sendable {
             bootstrapProvider: bootstrapProvider,
             inlineBlobHandler: inlineBlobHandler,
             inlineProtectionEpochProvider: inlineProtectionEpochProvider,
-            startupMetrics: startupMetrics
+            startupMetrics: startupMetrics,
+            isPreviewSession: previewRuntime != nil,
+            onPreviewCommandMetadata: previewRuntime?.onCommandMetadata,
+            onPreviewSessionEnded: previewRuntime?.onSessionEnded
         )
         self.syncCoordinator = syncCoordinator
 
@@ -273,18 +309,19 @@ final class NuxieCore: @unchecked Sendable {
         let purchaseScope = PurchaseStorageScope(
             appIdentifier: appIdentifier,
             apiKey: configuration.apiKey,
-            testStoreEnabled: configuration.testStoreEnabled
+            testStoreEnabled: configuration.testStoreEnabled,
+            storageNamespace: purchaseStorageNamespace
         )
         let pendingStore = overrides.pendingPurchaseStore ?? PendingPurchaseStore(
-            customStoragePath: internalConfig.customStoragePath,
+            customStoragePath: purchaseStorageRoot,
             scope: purchaseScope
         )
         let evidenceStore = overrides.transactionEvidenceStore ?? TransactionEvidenceStore(
-            customStoragePath: internalConfig.customStoragePath,
+            customStoragePath: purchaseStorageRoot,
             scope: purchaseScope
         )
         let ownershipStore = overrides.purchaseAccountOwnershipStore ?? PurchaseAccountOwnershipStore(
-            customStoragePath: internalConfig.customStoragePath,
+            customStoragePath: purchaseStorageRoot,
             scope: purchaseScope
         )
 
@@ -304,6 +341,7 @@ final class NuxieCore: @unchecked Sendable {
             recoverySources: overrides.transactionRecoverySources ?? LiveStoreTransactionRecoverySources(),
             dateProvider: dateProvider,
             testStoreEnabled: configuration.testStoreEnabled,
+            previewSessionActive: previewRuntime != nil,
             onReconcilingChanged: { reconciling in
                 if let features = featureServiceBox.get() {
                     await features.setReconcilingPurchases(reconciling)
@@ -346,6 +384,17 @@ final class NuxieCore: @unchecked Sendable {
         )
         self.webFunnel = webFunnel
 
+        let previewPurchaseStore: PreviewSimulatedPurchaseStore?
+        if let previewRuntime {
+            previewPurchaseStore = PreviewSimulatedPurchaseStore(
+                simulator: syncCoordinator,
+                confirmPurchase: previewRuntime.confirmSimulatedPurchase ?? overrides.confirmSimulatedPurchase
+            )
+        } else {
+            previewPurchaseStore = nil
+        }
+        self.previewPurchaseStore = previewPurchaseStore
+
         let testStore: (any NuxieTestStorePurchasing)?
         if let overrideStore = overrides.testStore {
             testStore = overrideStore
@@ -362,6 +411,7 @@ final class NuxieCore: @unchecked Sendable {
             settings: runtimeSettings,
             eventSink: systemEvents,
             nativePurchaseAdapter: overrides.nativePurchaseAdapter ?? NativeStoreKitPurchaseAdapter(),
+            previewPurchaseStore: previewPurchaseStore,
             testStore: testStore,
             scope: purchaseScope,
             pendingPurchaseStore: pendingStore,
@@ -387,7 +437,7 @@ final class NuxieCore: @unchecked Sendable {
             }
         }
 
-        let suppressBackground = internalConfig.suppressBackgroundWork
+        let suppressBackground = internalConfig.suppressBackgroundWork || (previewRuntime?.isEnded == true)
         let lifecycleContinuation = continuation!
         self.lifecycleObserver = NuxieLifecycleObserver(
             appLifecycleTracker: lifecycleTracker,
@@ -424,7 +474,22 @@ final class NuxieCore: @unchecked Sendable {
         )
 
         // Frame-0 synchronous FeatureInfo hydration when cached facts exist on disk!
-        hydrateFeatureInfoSynchronously(from: initialSnapshot, identityGeneration: identity.snapshot().personGeneration)
+        if previewRuntime?.isEnded != true {
+            hydrateFeatureInfoSynchronously(from: initialSnapshot, identityGeneration: identity.snapshot().personGeneration)
+        } else {
+            let info = featureInfo
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    info.reset(identityGeneration: identity.snapshot().personGeneration, notifyDelegate: false)
+                }
+            } else {
+                DispatchQueue.main.sync {
+                    MainActor.assumeIsolated {
+                        info.reset(identityGeneration: identity.snapshot().personGeneration, notifyDelegate: false)
+                    }
+                }
+            }
+        }
     }
 
     /// Enqueues a facade mutation (`identify`, `trigger`, `reset`) in strict FIFO call order.
@@ -455,16 +520,18 @@ final class NuxieCore: @unchecked Sendable {
 
     /// Starts live feature observation, StoreKit recovery, foreground sync presence, and Nux runner.
     func start() {
-        let suppressBackground = configuration.internalConfiguration.suppressBackgroundWork
+        let suppressBackground = configuration.internalConfiguration.suppressBackgroundWork || (previewRuntime?.isEnded == true)
         let initialSnapshot = self.initialSnapshot
         let runner = nuxExperiences
         var tasks: [Task<Void, Never>] = []
 
-        // Start FeatureService live observation + deadline timer.
-        tasks.append(Task { [weak self] in
-            guard let self, !Task.isCancelled else { return }
-            await self.features.start(initialSnapshot: initialSnapshot)
-        })
+        // Start FeatureService live observation + deadline timer (skipped when fail-closed ended).
+        if previewRuntime?.isEnded != true {
+            tasks.append(Task { [weak self] in
+                guard let self, !Task.isCancelled else { return }
+                await self.features.start(initialSnapshot: initialSnapshot)
+            })
+        }
 
         // Start StoreKit observer + recovery.
         tasks.append(Task { [weak self] in

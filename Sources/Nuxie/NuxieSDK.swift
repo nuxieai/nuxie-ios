@@ -9,12 +9,25 @@ public final class NuxieSDK: @unchecked Sendable {
 
     public var version: String { SDKVersion.current }
 
-    // MARK: - Reactive Feature Store & Delegate
+    // MARK: - Reactive Stores & Delegate
 
     /// Observable feature access store for SwiftUI (`@NuxieFeature`, `NuxieFeatureGate`, `@ObservedObject`).
     public let features = FeatureInfo()
 
-    /// Delegate receiving feature access changes and app action requests on MainActor.
+    /// Observable `PreviewSession` state store for SwiftUI (`NuxiePreviewPillView`, `PreviewSessionEndedOverlay`, `.nuxiePreviewOverlay()`).
+    public let preview = PreviewInfo()
+
+    /// Active runtime execution mode (`.production`, `.staging`, `.previewSession`, or `.legacyTest`).
+    public var runtimeMode: NuxieRuntimeMode {
+        lock.withLock {
+            if persistedPreview != nil {
+                return .previewSession
+            }
+            return baseConfiguration?.channelMode ?? .production
+        }
+    }
+
+    /// Delegate receiving feature access changes, preview session callbacks, and app action requests on MainActor.
     public weak var delegate: NuxieDelegate? {
         get { delegateLock.withLock { _delegate } }
         set { delegateLock.withLock { _delegate = newValue } }
@@ -25,8 +38,15 @@ public final class NuxieSDK: @unchecked Sendable {
     private let lock = NSLock()
     private let identityAdmissionLock = NSLock()
     private let delegateLock = NSLock()
+    private let previewTransitionGate = PreviewTransitionGate()
+    private let previewOverlayPresenter = PreviewOverlayPresenter()
     private weak var _delegate: NuxieDelegate?
     private var core: NuxieCore?
+    private var baseConfiguration: NuxieSetupConfiguration?
+    private var baseOverrides: NuxieCoreOverrides = .init()
+    private var previewStore: PreviewSessionStore?
+    private var persistedPreview: PersistedPreviewSession?
+    private var previewTransport = PreviewTransportController()
     private var isSettingUp: Bool = false
     private var isShuttingDown: Bool = false
 
@@ -49,6 +69,10 @@ public final class NuxieSDK: @unchecked Sendable {
         features.onFeatureChange = { [weak self] featureId, oldValue, newValue in
             guard let self else { return }
             self.delegate?.featureAccessDidChange(featureId, from: oldValue, to: newValue)
+        }
+        preview.onStateChange = { [weak self] nextState in
+            guard let self else { return }
+            self.delegate?.nuxie(self, previewSessionStateDidChange: nextState)
         }
     }
 
@@ -128,38 +152,38 @@ public final class NuxieSDK: @unchecked Sendable {
                 }
             }
 
-            let coreInstanceId = UUID()
-            let newCore = try NuxieCore(
-                instanceId: coreInstanceId,
-                configuration: snapshot,
-                featureInfo: features,
-                overrides: overrides,
-                onWebClaimRedeemed: { [weak self] result, expectedPersonGeneration in
-                    guard let sdk = self else { return }
-                    await MainActor.run {
-                        let isSameCoreAndPerson = sdk.lock.withLock {
-                            guard let active = sdk.core, active.instanceId == coreInstanceId else {
-                                return false
-                            }
-                            return active.identity.snapshot().personGeneration == expectedPersonGeneration
-                        }
-                        guard isSameCoreAndPerson else { return }
-                        sdk.delegate?.nuxie(sdk, didRedeemWebClaim: result)
-                    }
-                },
-                onWebClaimFailed: { [weak self] error, expectedPersonGeneration in
-                    guard let sdk = self else { return }
-                    await MainActor.run {
-                        let isSameCoreAndPerson = sdk.lock.withLock {
-                            guard let active = sdk.core, active.instanceId == coreInstanceId else {
-                                return false
-                            }
-                            return active.identity.snapshot().personGeneration == expectedPersonGeneration
-                        }
-                        guard isSameCoreAndPerson else { return }
-                        sdk.delegate?.nuxie(sdk, didFailWebClaim: error)
-                    }
+            let store = PreviewSessionStore(
+                customStoragePath: snapshot.internalConfiguration.customStoragePath,
+                apiKey: snapshot.apiKey,
+                endpoint: snapshot.apiEndpoint
+            )
+            let restoredPreview = store.load()
+            let transport = PreviewTransportController()
+            let previewRuntime: PreviewCoreRuntime?
+            if let restoredPreview {
+                if let endedReason = restoredPreview.endedReason {
+                    transport.markEnded(reason: endedReason)
+                } else {
+                    transport.activate(
+                        sessionToken: restoredPreview.sessionToken,
+                        lastHandledPushSeq: restoredPreview.lastHandledPushSeq
+                    )
                 }
+                previewRuntime = makePreviewCoreRuntime(
+                    persisted: restoredPreview,
+                    store: store,
+                    transport: transport,
+                    overrides: overrides
+                )
+            } else {
+                previewRuntime = nil
+            }
+
+            let newCore = try makeCore(
+                configuration: snapshot,
+                overrides: overrides,
+                previewTransport: transport,
+                previewRuntime: previewRuntime
             )
 
             // Enqueue startup runner bootstrap on the FIFO lane before publishing `core`
@@ -168,10 +192,35 @@ public final class NuxieSDK: @unchecked Sendable {
 
             lock.withLock {
                 core = newCore
+                baseConfiguration = snapshot
+                baseOverrides = overrides
+                previewStore = store
+                persistedPreview = restoredPreview
+                previewTransport = transport
                 isSettingUp = false
             }
 
-            LogInfo("Nuxie SDK \(SDKVersion.current) initialized")
+            let initialPreviewState = restoredPreview?.previewState ?? .inactive
+            let initialPushSeq = restoredPreview?.lastHandledPushSeq ?? 0
+            let showOverlay = snapshot.showPreviewOverlay
+            let syncPreviewUI: @MainActor () -> Void = { [weak self] in
+                guard let self else { return }
+                self.preview.update(
+                    state: initialPreviewState,
+                    lastHandledPushSeq: initialPushSeq,
+                    notify: restoredPreview != nil
+                )
+                self.syncPreviewOverlayOnMainActor(state: initialPreviewState, enabled: showOverlay)
+            }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { syncPreviewUI() }
+            } else {
+                DispatchQueue.main.sync {
+                    MainActor.assumeIsolated { syncPreviewUI() }
+                }
+            }
+
+            LogInfo("Nuxie SDK \(SDKVersion.current) initialized (mode: \(runtimeMode.rawValue))")
         } catch {
             lock.withLock {
                 isSettingUp = false
@@ -185,6 +234,11 @@ public final class NuxieSDK: @unchecked Sendable {
         let activeCore: NuxieCore? = lock.withLock {
             guard let current = core else { return nil }
             core = nil
+            baseConfiguration = nil
+            baseOverrides = .init()
+            previewStore = nil
+            persistedPreview = nil
+            previewTransport.clear()
             isShuttingDown = true
             return current
         }
@@ -196,8 +250,12 @@ public final class NuxieSDK: @unchecked Sendable {
         }
         await activeCore.shutdown()
         let info = features
+        let previewInfo = preview
+        let overlay = previewOverlayPresenter
         await MainActor.run {
             info.reset(identityGeneration: 0, notifyDelegate: false)
+            previewInfo.reset(notify: false)
+            overlay.teardown()
         }
     }
 
@@ -394,6 +452,444 @@ public final class NuxieSDK: @unchecked Sendable {
         return taker.navigate(to: address)
     }
 
+    // MARK: - Preview Sessions (W25 / W28)
+
+    /// Returns `true` when `url` carries a Nuxie `PreviewSession` bootstrap token
+    /// (`<scheme>://nuxie-preview?token=...` or `https://.../preview?token=...`).
+    public func canHandlePreviewURL(_ url: URL) -> Bool {
+        PreviewURLParser.extractBootstrapToken(from: url) != nil
+    }
+
+    /// Inspects an incoming Universal Link or custom URL scheme and redeems any embedded
+    /// `PreviewSession` bootstrap token via `POST /v1/preview/redeem`.
+    ///
+    /// Returns `nil` when `url` does not carry a preview token so callers can fall through to
+    /// web claim or app navigation handlers.
+    @discardableResult
+    public func handlePreviewURL(
+        _ url: URL,
+        deviceName: String? = nil
+    ) async throws -> PreviewSessionInfo? {
+        guard let token = PreviewURLParser.extractBootstrapToken(from: url) else {
+            return nil
+        }
+        return try await startPreviewSession(token: token, deviceName: deviceName)
+    }
+
+    /// Redeems a single-use `PreviewSession` bootstrap token (or full preview URL pasted into a
+    /// developer menu) via `POST /v1/preview/redeem`, persists the session in isolated storage,
+    /// switches the SDK runtime into isolated `ps:*` preview mode, and presents any initial or
+    /// pushed Experience immediately.
+    @discardableResult
+    public func startPreviewSession(
+        token bootstrapToken: String,
+        deviceName: String? = nil
+    ) async throws -> PreviewSessionInfo {
+        guard let validToken = PreviewURLParser.validateBootstrapToken(bootstrapToken) else {
+            throw PreviewSessionError.invalidBootstrapToken
+        }
+        return try await previewTransitionGate.run {
+            let setupContext: (
+                config: NuxieSetupConfiguration,
+                overrides: NuxieCoreOverrides,
+                store: PreviewSessionStore,
+                currentCore: NuxieCore,
+                transport: PreviewTransportController
+            ) = try self.lock.withLock {
+                guard let config = self.baseConfiguration,
+                      let store = self.previewStore,
+                      let currentCore = self.core else {
+                    throw PreviewSessionError.notConfigured
+                }
+                return (config, self.baseOverrides, store, currentCore, self.previewTransport)
+            }
+
+            let resolvedDeviceName: String?
+            if let deviceName {
+                resolvedDeviceName = PreviewDeviceName.sanitize(deviceName)
+            } else {
+                resolvedDeviceName = await MainActor.run {
+                    PreviewDeviceName.currentPlatformDeviceName()
+                }
+            }
+
+            let redeemRequest = PreviewRedeemRequest(
+                key: setupContext.config.apiKey,
+                bootstrapToken: validToken,
+                installId: UUID.v7(),
+                deviceName: resolvedDeviceName
+            )
+
+            let redeemed: PreviewRedeemResponse
+            do {
+                redeemed = try await setupContext.currentCore.api.redeemPreviewSession(redeemRequest)
+            } catch {
+                throw Self.mapPreviewError(error)
+            }
+
+            let newPersisted = PersistedPreviewSession(
+                sessionToken: redeemed.sessionToken,
+                info: redeemed.sessionInfo,
+                lastHandledPushSeq: 0,
+                hasPresentedInitialExperience: false,
+                endedReason: nil
+            )
+            setupContext.store.save(newPersisted)
+            setupContext.transport.activate(
+                sessionToken: redeemed.sessionToken,
+                lastHandledPushSeq: 0
+            )
+
+            // Tear down current core (Production/Staging or prior preview) without touching
+            // Production/Staging files on disk, then spin up an isolated PreviewSession core.
+            let previousCore = self.lock.withLock { self.core }
+            if let previousCore {
+                await previousCore.shutdown()
+            }
+
+            let previewRuntime = self.makePreviewCoreRuntime(
+                persisted: newPersisted,
+                store: setupContext.store,
+                transport: setupContext.transport,
+                overrides: setupContext.overrides
+            )
+            let newPreviewCore = try self.makeCore(
+                configuration: setupContext.config,
+                overrides: setupContext.overrides,
+                previewTransport: setupContext.transport,
+                previewRuntime: previewRuntime
+            )
+            await MainActor.run {
+                self.features.reset(
+                    identityGeneration: newPreviewCore.identity.snapshot().personGeneration,
+                    notifyDelegate: false
+                )
+            }
+            newPreviewCore.start()
+
+            self.lock.withLock {
+                self.core = newPreviewCore
+                self.persistedPreview = newPersisted
+            }
+
+            await MainActor.run {
+                self.preview.update(
+                    state: .active(redeemed.sessionInfo),
+                    lastPresentedExperienceId: nil,
+                    lastHandledPushSeq: 0,
+                    notify: true
+                )
+                self.syncPreviewOverlayOnMainActor(
+                    state: .active(redeemed.sessionInfo),
+                    enabled: setupContext.config.showPreviewOverlay
+                )
+            }
+
+            await self.handlePreviewCommandMetadata(
+                redeemed.commandMetadata,
+                expectedSessionId: redeemed.sessionId
+            )
+            return redeemed.sessionInfo
+        }
+    }
+
+    /// Resets server-side and local preview state (`POST /v1/preview/reset`), bumping
+    /// `state_generation` (`g1 -> g2`), wiping the previous generation's isolated local caches,
+    /// and starting a clean preview install.
+    @discardableResult
+    public func resetPreviewSession(resetClock: Bool = true) async throws -> PreviewSessionInfo {
+        try await previewTransitionGate.run {
+            let context: (
+                config: NuxieSetupConfiguration,
+                overrides: NuxieCoreOverrides,
+                store: PreviewSessionStore,
+                currentCore: NuxieCore,
+                currentPersisted: PersistedPreviewSession,
+                transport: PreviewTransportController
+            ) = try self.lock.withLock {
+                guard let config = self.baseConfiguration,
+                      let store = self.previewStore,
+                      let currentCore = self.core else {
+                    throw PreviewSessionError.notConfigured
+                }
+                guard let currentPersisted = self.persistedPreview else {
+                    throw PreviewSessionError.sessionRequired(
+                        message: "An active PreviewSession is required to reset preview state."
+                    )
+                }
+                if let endedReason = currentPersisted.endedReason {
+                    throw PreviewSessionError.sessionEnded(endedReason)
+                }
+                return (config, self.baseOverrides, store, currentCore, currentPersisted, self.previewTransport)
+            }
+
+            await MainActor.run { self.preview.setResetting(true) }
+            defer {
+                Task { @MainActor [weak self] in
+                    self?.preview.setResetting(false)
+                }
+            }
+
+            let response: PreviewResetResponse
+            do {
+                response = try await context.currentCore.api.resetPreviewSession(
+                    PreviewResetRequest(resetClock: resetClock)
+                )
+            } catch let apiErr as NuxieSyncApiError {
+                if case .previewSessionEnded(let reason, _) = apiErr {
+                    await self.handlePreviewSessionEnded(
+                        reason: reason,
+                        expectedSessionId: context.currentPersisted.info.sessionId
+                    )
+                }
+                throw Self.mapPreviewError(apiErr)
+            } catch {
+                throw Self.mapPreviewError(error)
+            }
+
+            let oldGeneration = context.currentPersisted.info.stateGeneration
+            let updatedInfo = PreviewSessionInfo(
+                sessionId: response.sessionId,
+                draftId: context.currentPersisted.info.draftId,
+                draftName: context.currentPersisted.info.draftName,
+                draftSlug: context.currentPersisted.info.draftSlug,
+                targetReleaseId: context.currentPersisted.info.targetReleaseId,
+                pinMode: context.currentPersisted.info.pinMode,
+                buildId: response.buildId ?? context.currentPersisted.info.buildId,
+                stateGeneration: response.stateGeneration,
+                clockOffsetSecs: response.clockOffsetSecs,
+                expiresAt: response.expiresAt ?? context.currentPersisted.info.expiresAt,
+                initialExperienceId: context.currentPersisted.info.initialExperienceId,
+                lastPushedExperienceId: response.lastPushedExperienceId ?? context.currentPersisted.info.lastPushedExperienceId,
+                pushSeq: max(context.currentPersisted.info.pushSeq, response.pushSeq),
+                deviceName: context.currentPersisted.info.deviceName
+            )
+            var updatedPersisted = context.currentPersisted
+            updatedPersisted.info = updatedInfo
+            context.store.save(updatedPersisted)
+
+            await context.currentCore.shutdown()
+            if oldGeneration != response.stateGeneration {
+                context.store.removeStorage(
+                    sessionId: response.sessionId,
+                    stateGeneration: oldGeneration
+                )
+            }
+
+            let persistedForCore = updatedPersisted
+            let previewRuntime = self.makePreviewCoreRuntime(
+                persisted: persistedForCore,
+                store: context.store,
+                transport: context.transport,
+                overrides: context.overrides
+            )
+            let freshPreviewCore = try self.makeCore(
+                configuration: context.config,
+                overrides: context.overrides,
+                previewTransport: context.transport,
+                previewRuntime: previewRuntime
+            )
+            await MainActor.run {
+                self.features.reset(
+                    identityGeneration: freshPreviewCore.identity.snapshot().personGeneration,
+                    notifyDelegate: false
+                )
+            }
+            freshPreviewCore.start()
+
+            self.lock.withLock {
+                self.core = freshPreviewCore
+                self.persistedPreview = persistedForCore
+            }
+
+            let pushSeqAfterReset = persistedForCore.lastHandledPushSeq
+            await MainActor.run {
+                self.preview.update(
+                    state: .active(updatedInfo),
+                    lastHandledPushSeq: pushSeqAfterReset,
+                    notify: true
+                )
+                self.syncPreviewOverlayOnMainActor(
+                    state: .active(updatedInfo),
+                    enabled: context.config.showPreviewOverlay
+                )
+            }
+
+            await self.handlePreviewCommandMetadata(
+                response.commandMetadata,
+                expectedSessionId: response.sessionId
+            )
+            return updatedInfo
+        }
+    }
+
+    /// Explicitly exits an active or fail-closed `.ended` `PreviewSession`, deletes isolated preview
+    /// storage and credentials, and restores the untouched Production or Staging channel runtime.
+    public func exitPreviewSession() async {
+        await previewTransitionGate.runUnthrowing {
+            let context: (
+                config: NuxieSetupConfiguration,
+                overrides: NuxieCoreOverrides,
+                store: PreviewSessionStore,
+                currentCore: NuxieCore?,
+                hadPreview: Bool,
+                transport: PreviewTransportController
+            )? = self.lock.withLock {
+                guard let config = self.baseConfiguration,
+                      let store = self.previewStore else {
+                    return nil
+                }
+                return (
+                    config,
+                    self.baseOverrides,
+                    store,
+                    self.core,
+                    self.persistedPreview != nil,
+                    self.previewTransport
+                )
+            }
+
+            guard let context else { return }
+            guard context.hadPreview else {
+                await MainActor.run {
+                    self.preview.reset(notify: false)
+                    self.previewOverlayPresenter.teardown()
+                }
+                return
+            }
+
+            if let currentCore = context.currentCore {
+                await currentCore.shutdown()
+            }
+
+            context.transport.clear()
+            context.store.clearAllPreviewState()
+
+            do {
+                let restoredCore = try self.makeCore(
+                    configuration: context.config,
+                    overrides: context.overrides,
+                    previewTransport: context.transport,
+                    previewRuntime: nil
+                )
+                restoredCore.start()
+                self.lock.withLock {
+                    self.core = restoredCore
+                    self.persistedPreview = nil
+                }
+            } catch {
+                LogError("NuxieSDK failed to restore base channel core after exiting preview: \(error)")
+                self.lock.withLock {
+                    self.core = nil
+                    self.persistedPreview = nil
+                }
+            }
+
+            await MainActor.run {
+                self.preview.update(state: .inactive, lastPresentedExperienceId: nil, lastHandledPushSeq: 0, notify: true)
+                self.previewOverlayPresenter.teardown()
+            }
+        }
+    }
+
+    /// Polls `GET /v1/preview/heartbeat` for the active `PreviewSession`, dispatching any new W25
+    /// `show_experience` command monotonically and transitioning fail-closed on `410`.
+    @discardableResult
+    public func checkPreviewHeartbeat() async throws -> PreviewSessionInfo {
+        let context: (
+            activeCore: NuxieCore,
+            currentPersisted: PersistedPreviewSession,
+            store: PreviewSessionStore
+        ) = try lock.withLock {
+            guard let activeCore = core, let store = previewStore else {
+                throw PreviewSessionError.notConfigured
+            }
+            guard let currentPersisted = persistedPreview else {
+                throw PreviewSessionError.sessionRequired(
+                    message: "An active PreviewSession is required for preview heartbeat."
+                )
+            }
+            if let endedReason = currentPersisted.endedReason {
+                throw PreviewSessionError.sessionEnded(endedReason)
+            }
+            return (activeCore, currentPersisted, store)
+        }
+
+        let response: PreviewHeartbeatResponse
+        do {
+            response = try await context.activeCore.syncCoordinator.checkPreviewHeartbeat()
+        } catch {
+            throw Self.mapPreviewError(error)
+        }
+
+        let updatedInfo: PreviewSessionInfo = lock.withLock {
+            guard var current = persistedPreview,
+                  current.info.sessionId == context.currentPersisted.info.sessionId,
+                  current.endedReason == nil else {
+                return context.currentPersisted.info
+            }
+            let merged = PreviewSessionInfo(
+                sessionId: response.sessionId,
+                draftId: response.draftId ?? current.info.draftId,
+                draftName: current.info.draftName,
+                draftSlug: current.info.draftSlug,
+                targetReleaseId: response.targetReleaseId ?? current.info.targetReleaseId,
+                pinMode: response.pinMode,
+                buildId: current.info.buildId,
+                stateGeneration: response.stateGeneration,
+                clockOffsetSecs: response.clockOffsetSecs,
+                expiresAt: response.expiresAt,
+                initialExperienceId: response.initialExperienceId ?? current.info.initialExperienceId,
+                lastPushedExperienceId: response.lastPushedExperienceId ?? current.info.lastPushedExperienceId,
+                pushSeq: max(current.info.pushSeq, response.pushSeq),
+                deviceName: response.deviceName ?? current.info.deviceName
+            )
+            current.info = merged
+            persistedPreview = current
+            context.store.save(current)
+            return merged
+        }
+        await MainActor.run {
+            if self.preview.state.isActive {
+                self.preview.update(state: .active(updatedInfo), notify: false)
+            }
+        }
+        return updatedInfo
+    }
+
+    /// Executes a simulated Draft/Preview catalog purchase via `POST /v1/preview/simulate-purchase`
+    /// without touching real StoreKit. Requires an active `PreviewSession`.
+    @discardableResult
+    public func simulatePreviewPurchase(
+        productId: String,
+        transactionId: String? = nil
+    ) async throws -> SimulatedPurchaseResult {
+        let activeCore: NuxieCore = try lock.withLock {
+            guard let activeCore = core else {
+                throw PreviewSessionError.notConfigured
+            }
+            guard let currentPersisted = persistedPreview else {
+                throw PreviewSessionError.sessionRequired(
+                    message: "Simulated purchases require an active PreviewSession."
+                )
+            }
+            if let endedReason = currentPersisted.endedReason {
+                throw PreviewSessionError.sessionEnded(endedReason)
+            }
+            return activeCore
+        }
+        await activeCore.runFacadeOperation {}
+        do {
+            let response = try await activeCore.syncCoordinator.submitSimulatedPreviewPurchase(
+                productId: productId,
+                transactionId: transactionId
+            )
+            return response.publicResult
+        } catch {
+            throw Self.mapPreviewError(error)
+        }
+    }
+
     // MARK: - Web Funnels & Web Surface Sessions
 
     /// Returns `true` when `url` carries a Web2App or Web Surface Session return claim token
@@ -552,6 +1048,9 @@ public final class NuxieSDK: @unchecked Sendable {
         requiredBalance: Int = 1,
         refresh: Bool = false
     ) async throws -> FeatureAccess {
+        if let endedReason = activeEndedPreviewReason() {
+            throw PreviewSessionError.sessionEnded(endedReason)
+        }
         guard let activeCore = lock.withLock({ core }) else {
             throw NuxieError.notConfigured
         }
@@ -572,6 +1071,9 @@ public final class NuxieSDK: @unchecked Sendable {
         amount: Int = 1,
         operation: String = UUID().uuidString.lowercased()
     ) async throws -> SpendResult {
+        if let endedReason = activeEndedPreviewReason() {
+            throw PreviewSessionError.sessionEnded(endedReason)
+        }
         guard let activeCore = lock.withLock({ core }) else {
             throw NuxieError.notConfigured
         }
@@ -586,6 +1088,9 @@ public final class NuxieSDK: @unchecked Sendable {
     /// Forces a fresh sync and returns all evaluated feature access snapshots.
     @discardableResult
     public func refreshFeatures() async throws -> [String: FeatureAccess] {
+        if let endedReason = activeEndedPreviewReason() {
+            throw PreviewSessionError.sessionEnded(endedReason)
+        }
         guard let activeCore = lock.withLock({ core }) else {
             throw NuxieError.notConfigured
         }
@@ -597,6 +1102,9 @@ public final class NuxieSDK: @unchecked Sendable {
 
     /// Restores purchases via Test Store, configured `NuxiePurchaseDelegate`, or native StoreKit 2.
     public func restorePurchases() async -> RestoreResult {
+        if let endedReason = activeEndedPreviewReason() {
+            return .failed(PreviewSessionError.sessionEnded(endedReason))
+        }
         guard let activeCore = lock.withLock({ core }) else {
             return .failed(NuxieError.notConfigured)
         }
@@ -640,12 +1148,277 @@ public final class NuxieSDK: @unchecked Sendable {
 
     // MARK: - Private
 
+    private func makeCore(
+        configuration: NuxieSetupConfiguration,
+        overrides: NuxieCoreOverrides,
+        previewTransport: PreviewTransportController,
+        previewRuntime: PreviewCoreRuntime?
+    ) throws -> NuxieCore {
+        let coreInstanceId = UUID()
+        return try NuxieCore(
+            instanceId: coreInstanceId,
+            configuration: configuration,
+            featureInfo: features,
+            overrides: overrides,
+            previewTransport: previewTransport,
+            previewRuntime: previewRuntime,
+            onWebClaimRedeemed: { [weak self] result, expectedPersonGeneration in
+                guard let sdk = self else { return }
+                await MainActor.run {
+                    let isSameCoreAndPerson = sdk.lock.withLock {
+                        guard let active = sdk.core, active.instanceId == coreInstanceId else {
+                            return false
+                        }
+                        return active.identity.snapshot().personGeneration == expectedPersonGeneration
+                    }
+                    guard isSameCoreAndPerson else { return }
+                    sdk.delegate?.nuxie(sdk, didRedeemWebClaim: result)
+                }
+            },
+            onWebClaimFailed: { [weak self] error, expectedPersonGeneration in
+                guard let sdk = self else { return }
+                await MainActor.run {
+                    let isSameCoreAndPerson = sdk.lock.withLock {
+                        guard let active = sdk.core, active.instanceId == coreInstanceId else {
+                            return false
+                        }
+                        return active.identity.snapshot().personGeneration == expectedPersonGeneration
+                    }
+                    guard isSameCoreAndPerson else { return }
+                    sdk.delegate?.nuxie(sdk, didFailWebClaim: error)
+                }
+            }
+        )
+    }
+
+    private func makePreviewCoreRuntime(
+        persisted: PersistedPreviewSession,
+        store: PreviewSessionStore,
+        transport: PreviewTransportController,
+        overrides: NuxieCoreOverrides
+    ) -> PreviewCoreRuntime {
+        let sessionId = persisted.info.sessionId
+        let storageRoot = store.storageRoot(
+            sessionId: sessionId,
+            stateGeneration: persisted.info.stateGeneration
+        )
+        return PreviewCoreRuntime(
+            sessionInfo: persisted.info,
+            storageRoot: storageRoot,
+            transport: transport,
+            isEnded: persisted.endedReason != nil,
+            confirmSimulatedPurchase: overrides.confirmSimulatedPurchase,
+            onCommandMetadata: { [weak self] metadata in
+                await self?.handlePreviewCommandMetadata(metadata, expectedSessionId: sessionId)
+            },
+            onSessionEnded: { [weak self] reason in
+                await self?.handlePreviewSessionEnded(reason: reason, expectedSessionId: sessionId)
+            }
+        )
+    }
+
+    private func handlePreviewCommandMetadata(
+        _ metadata: PreviewCommandMetadata,
+        expectedSessionId: String
+    ) async {
+        let action: (experienceId: String, pushSeq: Int, updatedInfo: PreviewSessionInfo, runner: (any PrimerExperienceRunner)?)? = lock.withLock {
+            guard var current = persistedPreview,
+                  current.info.sessionId == expectedSessionId,
+                  current.endedReason == nil,
+                  let store = previewStore else {
+                return nil
+            }
+
+            if let command = metadata.showExperienceCommand {
+                guard command.pushSeq > current.lastHandledPushSeq else {
+                    return nil
+                }
+                current.lastHandledPushSeq = command.pushSeq
+                current.hasPresentedInitialExperience = true
+                let updatedInfo = PreviewSessionInfo(
+                    sessionId: current.info.sessionId,
+                    draftId: current.info.draftId,
+                    draftName: current.info.draftName,
+                    draftSlug: current.info.draftSlug,
+                    targetReleaseId: current.info.targetReleaseId,
+                    pinMode: current.info.pinMode,
+                    buildId: current.info.buildId,
+                    stateGeneration: current.info.stateGeneration,
+                    clockOffsetSecs: current.info.clockOffsetSecs,
+                    expiresAt: current.info.expiresAt,
+                    initialExperienceId: metadata.initialExperienceId ?? current.info.initialExperienceId,
+                    lastPushedExperienceId: command.experienceId,
+                    pushSeq: command.pushSeq,
+                    deviceName: current.info.deviceName
+                )
+                current.info = updatedInfo
+                persistedPreview = current
+                previewTransport.updateLastHandledPushSeq(command.pushSeq)
+                store.save(current)
+                return (command.experienceId, command.pushSeq, updatedInfo, core?.nuxExperiences)
+            }
+
+            if !current.hasPresentedInitialExperience,
+               metadata.pushSeq == 0,
+               let initialExp = metadata.initialExperienceId,
+               !initialExp.isEmpty {
+                current.hasPresentedInitialExperience = true
+                persistedPreview = current
+                store.save(current)
+                return (initialExp, 0, current.info, core?.nuxExperiences)
+            }
+
+            return nil
+        }
+
+        guard let action else { return }
+
+        await MainActor.run {
+            self.preview.update(
+                state: .active(action.updatedInfo),
+                lastPresentedExperienceId: action.experienceId,
+                lastHandledPushSeq: max(self.preview.lastHandledPushSeq, action.pushSeq),
+                notify: false
+            )
+            self.preview.recordPresentedExperience(action.experienceId, pushSeq: action.pushSeq)
+            self.delegate?.nuxie(
+                self,
+                didReceivePreviewShowExperience: action.experienceId,
+                pushSeq: action.pushSeq
+            )
+        }
+        if let runner = action.runner {
+            await runner.presentPreviewExperience(action.experienceId)
+        }
+    }
+
+    private func handlePreviewSessionEnded(
+        reason: PreviewSessionEndedReason,
+        expectedSessionId: String
+    ) async {
+        // Synchronously flip transport to fail-closed `.blockedEnded` and persist `.ended`
+        // BEFORE awaiting anything so zero outbound requests can ever leak to Production.
+        let transition: (info: PreviewSessionInfo, showOverlay: Bool, activeCore: NuxieCore?)? = lock.withLock {
+            guard var current = persistedPreview,
+                  current.info.sessionId == expectedSessionId else {
+                return nil
+            }
+            previewTransport.markEnded(reason: reason)
+            if current.endedReason == reason {
+                return nil
+            }
+            current.endedReason = reason
+            persistedPreview = current
+            previewStore?.save(current)
+            return (current.info, baseConfiguration?.showPreviewOverlay ?? true, core)
+        }
+
+        guard let transition else { return }
+
+        if let activeCore = transition.activeCore {
+            await activeCore.syncCoordinator.stopForeground()
+            if let runner = activeCore.nuxExperiences {
+                await runner.dismiss()
+            }
+        }
+
+        let endedState = PreviewSessionState.ended(session: transition.info, reason: reason)
+        await MainActor.run {
+            self.features.reset(identityGeneration: 0, notifyDelegate: false)
+            self.preview.update(state: endedState, notify: true)
+            self.syncPreviewOverlayOnMainActor(state: endedState, enabled: transition.showOverlay)
+            self.delegate?.nuxie(self, previewSessionDidEnd: reason)
+        }
+    }
+
+    @MainActor
+    private func syncPreviewOverlayOnMainActor(state: PreviewSessionState, enabled: Bool) {
+        previewOverlayPresenter.sync(
+            state: state,
+            previewInfo: preview,
+            enabled: enabled,
+            onReset: { [weak self] in
+                Task {
+                    _ = try? await self?.resetPreviewSession()
+                }
+            },
+            onReconnect: { [weak self] tokenOrURL in
+                guard let self else { throw PreviewSessionError.notConfigured }
+                _ = try await self.startPreviewSession(token: tokenOrURL)
+            },
+            onExit: { [weak self] in
+                await self?.exitPreviewSession()
+            }
+        )
+    }
+
+    private static func mapPreviewError(_ error: Error) -> PreviewSessionError {
+        if let previewErr = error as? PreviewSessionError {
+            return previewErr
+        }
+        if let apiErr = error as? NuxieSyncApiError {
+            switch apiErr {
+            case .previewOverrideDisabled(let message):
+                return .overrideDisabled(message: message)
+            case .draftBuildRequired(let message):
+                return .draftBuildRequired(message: message)
+            case .previewSessionRequired(let message):
+                return .sessionRequired(message: message)
+            case .previewSessionEnded(let reason, _):
+                return .sessionEnded(reason)
+            default:
+                return .networkError(apiErr.localizedDescription)
+            }
+        }
+        return .networkError(error.localizedDescription)
+    }
+
+    private func activeEndedPreviewReason() -> PreviewSessionEndedReason? {
+        lock.withLock { persistedPreview?.endedReason }
+    }
+
     private func requireCore(logging method: String) -> NuxieCore? {
         guard let activeCore = lock.withLock({ core }) else {
             LogWarning("\(method) called before NuxieSDK.shared.setup(with:)")
             return nil
         }
         return activeCore
+    }
+}
+
+private actor PreviewTransitionGate {
+    private var busy = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func run<T: Sendable>(_ operation: @Sendable () async throws -> T) async throws -> T {
+        await acquire()
+        defer { release() }
+        return try await operation()
+    }
+
+    func runUnthrowing(_ operation: @Sendable () async -> Void) async {
+        await acquire()
+        defer { release() }
+        await operation()
+    }
+
+    private func acquire() async {
+        if !busy {
+            busy = true
+            return
+        }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+
+    private func release() {
+        if !waiters.isEmpty {
+            let next = waiters.removeFirst()
+            next.resume()
+        } else {
+            busy = false
+        }
     }
 }
 

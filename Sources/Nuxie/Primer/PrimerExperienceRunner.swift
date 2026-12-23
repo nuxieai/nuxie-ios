@@ -74,6 +74,9 @@ package protocol PrimerExperienceRunner: AnyObject, Sendable {
     var handlesSyncStateDirectly: Bool { get }
     /// Dismisses any currently presented Nux Experience.
     @MainActor func dismiss() async
+    /// Immediately presents the Experience identified by `experienceId` in response to a
+    /// remote W25 `show_experience` PreviewSession command.
+    @MainActor func presentPreviewExperience(_ experienceId: String) async
     /// Delivers a completed or cancelled App-to-Web surface session return onto any waiting
     /// native Experience record matching `webReturn`.
     @MainActor func handleWebSurfaceReturn(_ webReturn: PrimerWebSurfaceReturn) async
@@ -87,6 +90,7 @@ extension PrimerExperienceRunner {
     package func profileAsks(for person: UInt64) async -> PrimerProfileAsks? { nil }
     package func profileAnswered(_ answers: [PrimerProfileAnswer], to asks: PrimerProfileAsks) async {}
     @MainActor package func dismiss() async {}
+    @MainActor package func presentPreviewExperience(_ experienceId: String) async {}
     @MainActor package func handleWebSurfaceReturn(_ webReturn: PrimerWebSurfaceReturn) async {}
 }
 

@@ -1245,6 +1245,34 @@ actor WebFunnelService {
                 statusCode: 410,
                 isRetryable: false
             )
+        case .previewSessionEnded(let reason, let message):
+            return WebFunnelError(
+                code: "preview_session_ended",
+                message: message.isEmpty ? reason.displayMessage : message,
+                statusCode: 410,
+                isRetryable: false
+            )
+        case .previewOverrideDisabled(let message):
+            return WebFunnelError(
+                code: "preview_override_disabled",
+                message: message,
+                statusCode: 403,
+                isRetryable: false
+            )
+        case .previewSessionRequired(let message):
+            return WebFunnelError(
+                code: "preview_session_required",
+                message: message,
+                statusCode: 403,
+                isRetryable: false
+            )
+        case .draftBuildRequired(let message):
+            return WebFunnelError(
+                code: "draft_build_required",
+                message: message,
+                statusCode: 409,
+                isRetryable: false
+            )
         case .unauthorized(let message):
             return WebFunnelError(
                 code: "unauthorized",

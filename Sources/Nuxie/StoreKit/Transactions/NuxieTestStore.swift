@@ -12,7 +12,7 @@ protocol TestStoreGranting: Sendable {
 }
 
 extension SyncCoordinator: TestStoreGranting {
-    func currentInstallId() async -> UUID? {
+    package func currentInstallId() async -> UUID? {
         await installState().installId
     }
 

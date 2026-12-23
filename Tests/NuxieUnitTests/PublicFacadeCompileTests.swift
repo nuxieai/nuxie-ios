@@ -14,17 +14,26 @@ final class PublicFacadeCompileTests: XCTestCase {
         configuration.hapticsEnabled = true
         configuration.hapticsEnabled = false
         configuration.hapticAdapter = nil
+        configuration.showPreviewOverlay = true
+        _ = configuration.channelMode
         _ = NuxHapticPreset.selection
         _ = NuxHapticPulse(delayMs: 0, durationMs: 20, intensity: 0.7)
 
         let sdk = NuxieSDK.shared
         _ = sdk.version
         _ = sdk.isSetup
+        _ = sdk.runtimeMode
+        _ = sdk.preview
         _ = ExperienceRef.self
         _ = AppAction.self
         _ = FeatureAccess.self
         _ = SpendResult.self
         _ = FeatureInfo.self
+        _ = PreviewInfo.self
+        _ = PreviewSessionInfo.self
+        _ = PreviewSessionState.self
+        _ = PreviewSessionEndedReason.self
+        _ = SimulatedPurchaseResult.self
         _ = NuxieFeatureState.self
     }
 

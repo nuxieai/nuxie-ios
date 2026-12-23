@@ -8,19 +8,38 @@ import StoreKit
 struct NuxieStoreService: PrimerStoreService {
     let products: ProductService
     let transactions: TransactionService
+    let previewPurchaseStore: PreviewSimulatedPurchaseStore?
+    let identity: IdentityService?
     private let resolver = StoreProductResolver()
 
     init(
         products: ProductService,
-        transactions: TransactionService
+        transactions: TransactionService,
+        previewPurchaseStore: PreviewSimulatedPurchaseStore? = nil,
+        identity: IdentityService? = nil
     ) {
         self.products = products
         self.transactions = transactions
+        self.previewPurchaseStore = previewPurchaseStore
+        self.identity = identity
     }
 
     /// The product `id`, with its StoreKit introductory offer and the
     /// eligibility decision checkout takes ([`StoreProductResolver`]).
     func product(id: String) async throws -> PrimerStoreProduct? {
+        if let previewPurchaseStore {
+            let distinctId = identity?.getDistinctId() ?? ""
+            let owned = await previewPurchaseStore.hasSimulatedPurchase(productId: id, distinctId: distinctId)
+            return PrimerStoreProduct(
+                id: id,
+                title: id,
+                price: "$0.00",
+                period: "",
+                perMonth: nil,
+                owned: owned,
+                offer: nil
+            )
+        }
         let fetched: (any AppStoreProduct)?
         let resolved: StoreProduct?
         do {
@@ -58,7 +77,11 @@ struct NuxieStoreService: PrimerStoreService {
 
     /// Whether the person currently holds a verified transaction for `id`.
     func has(id: String) async throws -> Bool {
-        await Self.owned(id)
+        if let previewPurchaseStore {
+            let distinctId = identity?.getDistinctId() ?? ""
+            return await previewPurchaseStore.hasSimulatedPurchase(productId: id, distinctId: distinctId)
+        }
+        return await Self.owned(id)
     }
 
     /// Checkout for the product `id`, offered by `publication`'s version: a
@@ -68,6 +91,30 @@ struct NuxieStoreService: PrimerStoreService {
     /// longer here as it begins.
     func purchase(id: String, for person: UInt64, from publication: PrimerPublication) async -> PrimerPurchaseStatus {
         do {
+            if previewPurchaseStore != nil {
+                var simulatedProduct = StoreProduct(
+                    productId: id,
+                    storeProductId: id,
+                    placementId: nil,
+                    name: id,
+                    price: "$0.00",
+                    period: nil,
+                    productType: .autoRenewable
+                )
+                simulatedProduct.purchaseContext = PurchaseCommercialContext(
+                    offer: .nux(PrimerPurchaseOffer(
+                        experienceId: publication.experienceId,
+                        experienceVersionId: publication.experienceVersionId,
+                        appPlatformId: publication.appPlatformId,
+                        environment: publication.environment
+                    )),
+                    storeProductId: id,
+                    displayPrice: "$0.00",
+                    price: 0
+                )
+                try await transactions.purchase(simulatedProduct, for: person)
+                return .completed
+            }
             guard let found = try await products.fetchProducts(for: [id]).first(where: { $0.id == id }) else {
                 LogWarning("Nux: purchase of \(id): the store has no such product")
                 return .failed

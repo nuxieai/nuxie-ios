@@ -75,6 +75,9 @@ package actor SyncCoordinator {
     private let store: SyncStore
     private let config: SyncCoordinatorConfiguration
     private let startupMetrics: PrimerStartupMetrics?
+    private let isPreviewSession: Bool
+    private let onPreviewCommandMetadata: (@Sendable (PreviewCommandMetadata) async -> Void)?
+    private let onPreviewSessionEnded: (@Sendable (PreviewSessionEndedReason) async -> Void)?
 
     /// Default environment for `PrimerPublication` manifests that omit `environment`.
     package nonisolated var defaultPublicationEnvironment: String {
@@ -91,6 +94,7 @@ package actor SyncCoordinator {
     private var activeResetCount: Int = 0
     private var locallyTombstoned: Bool = false
     private var pendingTombstoneInstallId: UUID?
+    private var previewSessionEndedReason: PreviewSessionEndedReason?
 
     // Held-copy, bootstrap, and inline blob handlers owned by the host / core
     private var defaultScopedHaveProvider: ScopedHaveProvider?
@@ -142,7 +146,10 @@ package actor SyncCoordinator {
         bootstrapProvider: BootstrapProvider? = nil,
         inlineBlobHandler: InlineBlobHandler? = nil,
         inlineProtectionEpochProvider: InlineProtectionEpochProvider? = nil,
-        startupMetrics: PrimerStartupMetrics? = nil
+        startupMetrics: PrimerStartupMetrics? = nil,
+        isPreviewSession: Bool = false,
+        onPreviewCommandMetadata: (@Sendable (PreviewCommandMetadata) async -> Void)? = nil,
+        onPreviewSessionEnded: (@Sendable (PreviewSessionEndedReason) async -> Void)? = nil
     ) {
         self.api = api
         self.store = store
@@ -151,6 +158,9 @@ package actor SyncCoordinator {
         self.inlineBlobHandler = inlineBlobHandler
         self.inlineProtectionEpochProvider = inlineProtectionEpochProvider
         self.startupMetrics = startupMetrics
+        self.isPreviewSession = isPreviewSession
+        self.onPreviewCommandMetadata = onPreviewCommandMetadata
+        self.onPreviewSessionEnded = onPreviewSessionEnded
         if let scopedHaveProvider {
             self.defaultScopedHaveProvider = scopedHaveProvider
         } else if let haveProvider {
@@ -918,6 +928,9 @@ package actor SyncCoordinator {
             }
 
             let publishedSnapshot = publish(updated)
+            if let metadata = response.previewCommandMetadata {
+                await onPreviewCommandMetadata?(metadata)
+            }
 
             if isEmptyBootstrapOnly {
                 return .done(publishedSnapshot)
@@ -986,6 +999,10 @@ package actor SyncCoordinator {
                 await handleGoneLocked(installId: batch.install.installId)
                 throw error
 
+            case .previewSessionEnded(let reason, _):
+                await handlePreviewSessionEndedLocked(reason: reason)
+                throw error
+
             case .serviceUnavailable, .timeout, .transportError:
                 if !isEmptyBootstrapOnly {
                     scheduleOriginOutagePublishedFallbackIfNeeded(
@@ -1019,7 +1036,7 @@ package actor SyncCoordinator {
         batch: PreparedSyncBatch,
         generation: UInt64
     ) {
-        guard !isShutDown, !locallyTombstoned, activeResetCount == 0 else { return }
+        guard !isShutDown, !locallyTombstoned, previewSessionEndedReason == nil, activeResetCount == 0 else { return }
         guard batch.state.published?.hasUsableCatalog != true else { return }
         guard originOutageFallbackTask == nil else { return }
         let taskId = UUID()
@@ -1070,6 +1087,8 @@ package actor SyncCoordinator {
                     {
                         isFatal = true
                     } else if let apiErr = error as? NuxieSyncApiError, case .gone = apiErr {
+                        isFatal = true
+                    } else if let apiErr = error as? NuxieSyncApiError, case .previewSessionEnded = apiErr {
                         isFatal = true
                     } else {
                         isFatal = false
@@ -1139,6 +1158,14 @@ package actor SyncCoordinator {
                 }
             } catch is CancellationError {
                 throw CancellationError()
+            } catch let error as NuxieSyncApiError {
+                if case .previewSessionEnded(let reason, _) = error {
+                    await handlePreviewSessionEndedLocked(reason: reason)
+                    throw error
+                }
+                // `GET /v1/published` is not install-scoped; never tombstone on its errors.
+                // Fall through to the install-scoped empty bootstrap `/v1/sync`.
+                try checkGeneration(generation)
             } catch {
                 // `GET /v1/published` is not install-scoped; never tombstone on its errors.
                 // Fall through to the install-scoped empty bootstrap `/v1/sync`.
@@ -1216,6 +1243,10 @@ package actor SyncCoordinator {
 
                 case .gone:
                     await handleGoneLocked(installId: install.installId)
+                    throw error
+
+                case .previewSessionEnded(let reason, _):
+                    await handlePreviewSessionEndedLocked(reason: reason)
                     throw error
 
                 default:
@@ -1500,11 +1531,83 @@ package actor SyncCoordinator {
                     await handleGoneLocked(installId: install.installId)
                     throw error
 
+                case .previewSessionEnded(let reason, _):
+                    await handlePreviewSessionEndedLocked(reason: reason)
+                    throw error
+
                 default:
                     throw error
                 }
             }
         }
+    }
+
+    /// Executes `POST /v1/preview/simulate-purchase` inside an active `PreviewSession` (`ps:*`),
+    /// automatically handling `409 sync first`, committing returned `facts` directly into preview
+    /// `SyncStore`, and failing closed on `410 preview_session_ended`.
+    package func submitSimulatedPreviewPurchase(
+        productId: String,
+        transactionId: String? = nil,
+        expectedInstallId: UUID? = nil,
+        expectedDistinctId: String? = nil
+    ) async throws -> PreviewSimulatePurchaseResponse {
+        try await ensureOperationAllowed()
+        let generation = installGeneration
+        let currentInstall = await store.installState()
+        if let expectedInstallId, currentInstall.installId != expectedInstallId {
+            throw SyncCoordinatorError.installResetInFlight
+        }
+        if let expectedDistinctId, currentInstall.currentDistinctId != expectedDistinctId {
+            throw SyncCoordinatorError.identityChangedInFlight
+        }
+        let pinnedDistinctId = expectedDistinctId ?? currentInstall.currentDistinctId
+        return try await runSerialized(entryGeneration: generation) { coordinator in
+            try await coordinator.ensureOperationAllowed()
+            return try await coordinator.runStatefulActionLocked(
+                generation: generation,
+                pinnedDistinctId: pinnedDistinctId,
+                expectedInstallId: expectedInstallId,
+                expectedDistinctIds: expectedDistinctId.map { [$0] }
+            ) { install, state in
+                let request = PreviewSimulatePurchaseRequest(
+                    install: install.installId,
+                    productId: productId,
+                    transactionId: transactionId,
+                    facts: state.requestFactsRevision
+                )
+                let response = try await coordinator.api.simulatePreviewPurchase(request, baseURL: state.home)
+                try coordinator.checkGeneration(generation)
+                let (updated, didUpdate) = try await coordinator.store.applyFacts(
+                    response.facts,
+                    serverNow: response.now,
+                    installId: install.installId
+                )
+                if didUpdate {
+                    coordinator.publish(updated)
+                }
+                return response
+            }
+        }
+    }
+
+    /// Executes `GET /v1/preview/heartbeat`, forwarding authoritative W25 push command metadata
+    /// and failing closed on `410 preview_session_ended`.
+    package func checkPreviewHeartbeat() async throws -> PreviewHeartbeatResponse {
+        try await ensureOperationAllowed()
+        do {
+            let response = try await api.previewHeartbeat()
+            await onPreviewCommandMetadata?(response.commandMetadata)
+            return response
+        } catch let error as NuxieSyncApiError {
+            if case .previewSessionEnded(let reason, _) = error {
+                await handlePreviewSessionEndedLocked(reason: reason)
+            }
+            throw error
+        }
+    }
+
+    private func deliverPreviewCommandMetadata(_ metadata: PreviewCommandMetadata) async {
+        await onPreviewCommandMetadata?(metadata)
     }
 
     package func fetchPublished(onlyIfEmpty: Bool = false) async throws -> SyncPublished? {
@@ -1525,8 +1628,16 @@ package actor SyncCoordinator {
             // delays the other. `SyncStore.applyPublishedIfEmpty` fences admission
             // atomically against `installId` and `hasUsableCatalog`, while
             // `storeCommitVersion` prevents out-of-order `publish` rollbacks.
-            let result = try await recordSyncRoundTrip(cacheable: true) {
-                try await api.fetchPublished(ifNoneMatch: ifNoneMatch)
+            let result: SyncPublishedFetchResult
+            do {
+                result = try await recordSyncRoundTrip(cacheable: true) {
+                    try await api.fetchPublished(ifNoneMatch: ifNoneMatch)
+                }
+            } catch let error as NuxieSyncApiError {
+                if case .previewSessionEnded(let reason, _) = error {
+                    await handlePreviewSessionEndedLocked(reason: reason)
+                }
+                throw error
             }
             try Task.checkCancellation()
             try checkGeneration(generation)
@@ -1569,8 +1680,16 @@ package actor SyncCoordinator {
             }
             let state = await coordinator.store.snapshot()
             let ifNoneMatch = state.publishedETag ?? state.publishedTag
-            let result = try await coordinator.recordSyncRoundTrip(cacheable: true) {
-                try await coordinator.api.fetchPublished(ifNoneMatch: ifNoneMatch)
+            let result: SyncPublishedFetchResult
+            do {
+                result = try await coordinator.recordSyncRoundTrip(cacheable: true) {
+                    try await coordinator.api.fetchPublished(ifNoneMatch: ifNoneMatch)
+                }
+            } catch let error as NuxieSyncApiError {
+                if case .previewSessionEnded(let reason, _) = error {
+                    await coordinator.handlePreviewSessionEndedLocked(reason: reason)
+                }
+                throw error
             }
             try coordinator.checkGeneration(generation)
             switch result {
@@ -1634,7 +1753,7 @@ package actor SyncCoordinator {
     // MARK: - Foreground Presence (`GET /v1/wait` + 30s `still_open` Heartbeat)
 
     package func startForeground() {
-        guard !isShutDown, !isForeground, !locallyTombstoned, activeResetCount == 0 else { return }
+        guard !isShutDown, !isForeground, !locallyTombstoned, previewSessionEndedReason == nil, activeResetCount == 0 else { return }
         isForeground = true
         foregroundGeneration &+= 1
         let fgGen = foregroundGeneration
@@ -1704,7 +1823,7 @@ package actor SyncCoordinator {
         guard !Task.isCancelled && isForeground && foregroundGen == foregroundGeneration && installGen == installGeneration else {
             return .stop
         }
-        guard !locallyTombstoned && activeResetCount == 0 else { return .stop }
+        guard !locallyTombstoned && previewSessionEndedReason == nil && activeResetCount == 0 else { return .stop }
         let install = await store.installState()
         guard !install.isTombstoned else { return .stop }
         if let delay = remainingRetryDelay() {
@@ -1736,6 +1855,9 @@ package actor SyncCoordinator {
             _ = try? await runSerialized(entryGeneration: generation) { coordinator in
                 await coordinator.handleGoneLocked(installId: installId)
             }
+            return (false, nil)
+        case .previewSessionEnded(let reason, _):
+            await handlePreviewSessionEndedLocked(reason: reason)
             return (false, nil)
         case .moved(_, let home, _):
             _ = try? await runSerialized(entryGeneration: generation) { coordinator in
@@ -1806,6 +1928,7 @@ package actor SyncCoordinator {
                     if error == .tombstoned || error == .installResetInFlight { return }
                 } catch let error as NuxieSyncApiError {
                     if case .gone = error { return }
+                    if case .previewSessionEnded = error { return }
                     let retryDelay = max(backoff, error.retryAfter ?? 0)
                     backoff = min(maxBackoff, backoff * 2)
                     if !(await sleepCancellable(seconds: retryDelay)) { return }
@@ -1818,6 +1941,9 @@ package actor SyncCoordinator {
                 do {
                     let result = try await api.wait(install: installId, revision: revision, baseURL: pollHome)
                     backoff = initialBackoff
+                    if let metadata = result.previewCommandMetadata, let coordinator = getCoordinator() {
+                        await coordinator.deliverPreviewCommandMetadata(metadata)
+                    }
                     if result.changed {
                         if let coordinator = getCoordinator() {
                             await coordinator.markBootstrapInventoryNeeded()
@@ -1836,6 +1962,7 @@ package actor SyncCoordinator {
                         pollHome: pollHome
                     )
                     if case .gone = error { return }
+                    if case .previewSessionEnded = error { return }
                     if handled.needsSync {
                         needsOpenSync = true
                         backoff = initialBackoff
@@ -1870,6 +1997,9 @@ package actor SyncCoordinator {
                 continue
             }
             do {
+                if coordinator.isPreviewSession {
+                    _ = try await coordinator.checkPreviewHeartbeat()
+                }
                 _ = try await coordinator.sync(open: true)
                 nextDelay = interval
             } catch is CancellationError {
@@ -1879,6 +2009,7 @@ package actor SyncCoordinator {
                 nextDelay = interval
             } catch let error as NuxieSyncApiError {
                 if case .gone = error { return }
+                if case .previewSessionEnded = error { return }
                 nextDelay = max(interval, error.retryAfter ?? 0)
             } catch {
                 nextDelay = interval
@@ -1890,13 +2021,26 @@ package actor SyncCoordinator {
         guard isForeground && foregroundGen == foregroundGeneration && installGen == installGeneration else {
             return false
         }
-        guard !locallyTombstoned && activeResetCount == 0 else {
+        guard !locallyTombstoned && previewSessionEndedReason == nil && activeResetCount == 0 else {
             return false
         }
         return !(await store.isTombstoned())
     }
 
     // MARK: - 410 Gone & Install Reset
+
+    private func handlePreviewSessionEndedLocked(reason: PreviewSessionEndedReason) async {
+        let alreadyEnded = previewSessionEndedReason != nil
+        previewSessionEndedReason = reason
+        syncRetryNotBefore = nil
+        originOutageFallbackTask?.cancel()
+        originOutageFallbackTask = nil
+        originOutageFallbackTaskId = nil
+        stopForeground()
+        if !alreadyEnded {
+            await onPreviewSessionEnded?(reason)
+        }
+    }
 
     private func handleGoneLocked(installId: UUID) async {
         locallyTombstoned = true
@@ -1961,6 +2105,12 @@ package actor SyncCoordinator {
     private func ensureOperationAllowed() async throws {
         if activeResetCount > 0 {
             throw SyncCoordinatorError.installResetInFlight
+        }
+        if let endedReason = previewSessionEndedReason {
+            throw NuxieSyncApiError.previewSessionEnded(
+                reason: endedReason,
+                message: endedReason.displayMessage
+            )
         }
         if locallyTombstoned {
             await reconcilePendingTombstoneIfNeeded()
@@ -2112,6 +2262,7 @@ package actor SyncCoordinator {
             return true
         } catch let error as NuxieSyncApiError {
             if case .gone = error { throw error }
+            if case .previewSessionEnded = error { throw error }
             let fallbackNow = await store.isSingleLaneFallbackActive()
             if eventsEndpointUnsupported || fallbackNow { throw error }
             LogDebug("Pre-sync Edge drain failed transiently (\(error)); proceeding with /v1/sync")
@@ -2202,5 +2353,11 @@ private final class ContinuationOnceBox<T: Sendable>: @unchecked Sendable {
             return nil
         }
         target?.resume(with: result)
+    }
+}
+
+extension SyncCoordinator: PreviewPurchaseSimulating {
+    package func syncAfterSimulatedRestore() async throws {
+        _ = try await sync(open: nil, forceFullSync: true)
     }
 }
