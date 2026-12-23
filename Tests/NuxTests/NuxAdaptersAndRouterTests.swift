@@ -537,6 +537,11 @@ final class NuxAdaptersAndRouterTests: XCTestCase {
         XCTAssertTrue(
             NuxBundleManifest.planIncludesPermissionCanPrompt(planBytes: prmp35ExpandedBytes, manifest: manifest)
         )
+        var prmp36ExpandedBytes = Data([0x50, 0x52, 0x4D, 0x50, 36, 0])
+        prmp36ExpandedBytes.append(Data("can_prompt".utf8))
+        XCTAssertTrue(
+            NuxBundleManifest.planIncludesPermissionCanPrompt(planBytes: prmp36ExpandedBytes, manifest: manifest)
+        )
     }
 
     // MARK: - Phase 3C: Health, Auth, System & ScreenTime Adapters

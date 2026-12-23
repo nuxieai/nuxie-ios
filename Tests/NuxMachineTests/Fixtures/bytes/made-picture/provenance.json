@@ -1,5 +1,5 @@
 {
-  "note": "A published Experience whose start component shows one made picture from .nuxie/media/<sha256>.png. plan.bin were built by `nux build` from Fixtures/made-picture at nuxieDevCommit (plan format 35 (single-blob plan), matching the staged machine library at nuxie-dev be8b57dc5622f92390a5e5a4d4a4c6990b8fe504 and runtime 3190855225a846f9087d52111a666eb8009ea08a). The picture bytes are placed under nux/assets/sha256/<sha256> and manifest.json lists that server publication key, matching apps/nuxie-experience-authority/src/repo/nux.rs. The identity fields are what a server adds when it publishes the build.",
+  "note": "A published Experience whose start component shows one made picture from .nuxie/media/<sha256>.png. plan.bin were built by `nux build` from Fixtures/made-picture at nuxieDevCommit (plan format 36 (single-blob plan), matching the staged machine library at nuxie-dev be8b57dc5622f92390a5e5a4d4a4c6990b8fe504 and runtime 3190855225a846f9087d52111a666eb8009ea08a). The picture bytes are placed under nux/assets/sha256/<sha256> and manifest.json lists that server publication key, matching apps/nuxie-experience-authority/src/repo/nux.rs. The identity fields are what a server adds when it publishes the build.",
   "nuxieDevCommit": "5fcb0feb1be883c9d4ab0f8c59061bf1ca07ff6d",
   "source": "this suite's Fixtures/made-picture",
   "command": "nux build Tests/NuxMachineTests/Fixtures/made-picture <output> --experience made-picture, with nux built from the parent at nuxieDevCommit, then the asset moved from sha256/<h> to nux/assets/sha256/<h> and its manifest key set to match",
@@ -13,17 +13,17 @@
   },
   "files": {
     "manifest.json": {
-      "sha256": "fd489ec6823bf4b9f64b0f80dd8c3c654ce3ab7799da4e8c8b312003485af64e",
+      "sha256": "8ccbb1bd0af60ffe3f20541ca54c47afcb52a0e985576e142c84eafeee2a3846",
       "sizeBytes": 486
     },
     "plan.bin": {
-      "sha256": "6a799d80cf93331798d1ee5e89a2489f60aa481581bbb79b85389f56d7a0df4a",
-      "sizeBytes": 2226
+      "sha256": "11fa9e4e3cd27fe0d6b38080f3f0c517ed84ff4ac03827c8a651c5772327d7de",
+      "sizeBytes": 2237
     },
     "nux/assets/sha256/bbd19cd88f82bd05a2d5b1f9f0e414f0ae0099eed91b335e25446cadffbb0a1f": {
       "sha256": "bbd19cd88f82bd05a2d5b1f9f0e414f0ae0099eed91b335e25446cadffbb0a1f",
       "sizeBytes": 197
     }
   },
-  "nuxRuntimeCommit": "3cbc514bf1d5955d051bb631bfe73e5c288f2b6b"
+  "nuxRuntimeCommit": "a9f419961e97c3181dd49ce5e6e725c03d7400d9"
 }

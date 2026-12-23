@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 _Static_assert(
-    NUX_CAPI_ABI_VERSION == 4 || NUX_CAPI_ABI_VERSION == 5,
+    NUX_CAPI_ABI_VERSION == 5,
     "unexpected portable ABI version"
 );
 _Static_assert(sizeof(NuxStatus) == sizeof(uint32_t), "status must be fixed-width");

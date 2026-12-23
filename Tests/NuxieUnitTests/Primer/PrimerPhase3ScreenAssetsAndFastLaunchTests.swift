@@ -159,7 +159,7 @@ final class PrimerPhase3ScreenAssetsAndFastLaunchTests: XCTestCase {
         let root = try Self.loadVectorsRoot()
         XCTAssertEqual(root["suite"] as? String, "sdk/fast-launch")
         XCTAssertEqual(root["issue"] as? String, "UNIV-8801")
-        XCTAssertEqual(root["planFormatVersion"] as? Int, 35)
+        XCTAssertEqual(root["planFormatVersion"] as? Int, 36)
 
         for key in ["clientReady", "serverGatedCounted", "assignedExperiment", "mixedEntries", "perScreenAssets"] {
             _ = try Self.loadPlanData(named: key, from: root)

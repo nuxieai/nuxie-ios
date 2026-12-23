@@ -1514,7 +1514,7 @@ public final class NuxLoader: Sendable {
             )
         }
 
-        // Load or fetch plan.bin, always verifying in-memory size + SHA-256 + PRMP format 35 header.
+        // Load or fetch plan.bin, always verifying in-memory size + SHA-256 + PRMP format 36 header.
         let planBlobURL = Self.blobURL(in: blobsDir, sha256: verified.manifest.program.sha256)
         let planBytes: Data
         if let cachedPlan = Self.tryReadVerifiedBlob(
