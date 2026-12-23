@@ -224,15 +224,15 @@ final class NuxSigningAndManifestTests: XCTestCase {
     func testManifestPlanFormatShaderMetadataAndHeaderChecks() throws {
         let planBytes = NuxTestFixtures.makePlanBytes()
 
-        // Strict PRMP v35 floor: any planFormat != 35 fails policy (including retired 33 and 34).
-        for rejectedFormat in [32, 33, 34, 36] {
+        // Strict PRMP v36 floor: any planFormat != 36 fails policy (including retired 33, 34, and 35).
+        for rejectedFormat in [32, 33, 34, 35, 37] {
             let badFormat = try NuxTestFixtures.makeManifestBytes(planFormat: rejectedFormat, planBytes: planBytes)
             let badFormatManifest = try NuxBundleManifest.parse(from: badFormat)
             XCTAssertThrowsError(try badFormatManifest.validatePolicy()) { error in
-                XCTAssertEqual(error as? NuxError, .unsupportedPlanFormat(required: rejectedFormat, supported: 35))
+                XCTAssertEqual(error as? NuxError, .unsupportedPlanFormat(required: rejectedFormat, supported: 36))
             }
         }
-        let okManifestBytes = try NuxTestFixtures.makeManifestBytes(planFormat: 35, planBytes: planBytes)
+        let okManifestBytes = try NuxTestFixtures.makeManifestBytes(planFormat: 36, planBytes: planBytes)
         let okManifest = try NuxBundleManifest.parse(from: okManifestBytes)
         try okManifest.validatePolicy()
 
@@ -256,16 +256,16 @@ final class NuxSigningAndManifestTests: XCTestCase {
         )
         XCTAssertThrowsError(try NuxBundleManifest.parse(from: wrongMime))
 
-        // Plan binary header validation checks PRMP magic and strict format 35.
-        try NuxBundleManifest.validatePlanBinaryHeader(NuxTestFixtures.makePlanBytes(formatVersion: 35))
-        for rejectedFormat: UInt16 in [32, 33, 34, 36] {
+        // Plan binary header validation checks PRMP magic and strict format 36.
+        try NuxBundleManifest.validatePlanBinaryHeader(NuxTestFixtures.makePlanBytes(formatVersion: 36))
+        for rejectedFormat: UInt16 in [32, 33, 34, 35, 37] {
             XCTAssertThrowsError(
                 try NuxBundleManifest.validatePlanBinaryHeader(NuxTestFixtures.makePlanBytes(formatVersion: rejectedFormat))
             ) { error in
-                XCTAssertEqual(error as? NuxError, .unsupportedPlanFormat(required: Int(rejectedFormat), supported: 35))
+                XCTAssertEqual(error as? NuxError, .unsupportedPlanFormat(required: Int(rejectedFormat), supported: 36))
             }
         }
-        XCTAssertThrowsError(try NuxBundleManifest.validatePlanBinaryHeader(Data("NOPE\u{23}\u{00}".utf8)))
+        XCTAssertThrowsError(try NuxBundleManifest.validatePlanBinaryHeader(Data("NOPE\u{24}\u{00}".utf8)))
     }
 
     // MARK: - NuxValue Deterministic JSON Encoding

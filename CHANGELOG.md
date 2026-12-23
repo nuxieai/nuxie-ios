@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.14.0
+
+Updates the embedded runtime to [nux-apple-v0.17.0](https://github.com/nuxieai/nux/releases/tag/nux-apple-v0.17.0) (C-API ABI v5, zero legacy `.riv` runtime code).
+
+**Breaking standalone bundle format change (`PRMP` v35 → v36):** `NuxBundleManifest.minSupportedPlanFormat` and `NuxBundleManifest.supportedPlanFormat` now enforce a strict `PRMP` v36 floor to match `nux-apple-v0.17.0`. Standalone `.nux` bundles built for `0.13.0` (`planFormat: 35`) or earlier formats are rejected by manifest and binary-header validation. Consumers using standalone bundles must rebuild with a PRMP v36-compatible `nux` compiler (`0.17.0+`), re-sign signed bundles, and increment the bundle `version` when anti-rollback protection is enabled (since `NuxAntiRollbackStore` rejects modified manifests at the same version).
+
+- **C-API ABI v5 & zero `.riv` runtime:** Adopts `nux-apple-v0.17.0`, removing legacy `.riv` runtime paths and reducing embedded `Nux.xcframework` size by ~4.4 MB compressed (`full-apple`: 21.2 MB → 16.8 MB; `ios-only`: 12.9 MB → 10.2 MB; `aarch64-apple-ios` slice: 8.9 MB → 6.7 MB; linked `swift-ios-arm64`: 6.1 MB → 4.6 MB).
+- **Root status-bar & home-bar appearance (`PRMP` v36):** Wires Primer root `status-bar`, `home-bar`, color scheme, and backdrop metadata into UIKit view controllers.
+- **Draft preview & staging keys:** Adds `pk_draft` staging key support, W25 `PreviewSession` redemption, `show_experience` push delivery, and fail-closed `410` handling.
+
+Nux Apple 0.17.0
+
+Source: `a9f419961e97c3181dd49ce5e6e725c03d7400d9`
+
+Slim-runtime size comparison against immutable `apple-runtime-v0.4.0` (`e2c8ecff2cd80f47b07909888a5fb3699593348d`; SIZE_REPORT SHA-256 `992a2a852993ab5e550bdd218184fae9dd1d3cdb129e96d0a8d19ecc092198af`):
+
+| Artifact | Metric | Before (bytes) | After (bytes) | Delta (bytes) |
+| --- | --- | ---: | ---: | ---: |
+| full-apple | compressedBytes | 82078954 | 16784099 | -65294855 |
+| full-apple | expandedBytes | 252039298 | 36537374 | -215501924 |
+| ios-only | compressedBytes | 49176625 | 10165313 | -39011312 |
+| ios-only | expandedBytes | 150926259 | 22401768 | -128524491 |
+
 ## 0.13.0
 
 Updates the embedded runtime to [nux-apple-v0.16.0](https://github.com/nuxieai/nux/releases/tag/nux-apple-v0.16.0) and unifies `Nux` and `NuxMachine` into the single `Nux.xcframework` native runtime artifact.
