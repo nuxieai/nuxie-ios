@@ -79,46 +79,6 @@ package enum NuxieNativePlayerSelection: Equatable, Sendable {
     case linearAnimation(String)
 }
 
-/// Chooses only the product-neutral native import capability. The caller
-/// supplies the authored module name; the runtime never assigns SDK meaning
-/// to command names or payloads.
-package enum NuxieNativeImportMode: Equatable, Sendable {
-    case portable
-    case videoInspection
-    case trustedHostCommands(moduleName: String)
-    case configured(
-        moduleName: String,
-        expectedAssets: [NuxieNativeFileAssetDescriptor],
-        externalAssets: [Int: Data],
-        videoEnabled: Bool = false
-    )
-}
-
-package enum NuxieNativeFileAssetKind: UInt32, Equatable, Sendable {
-    case image = 0
-    case font = 1
-    case audio = 2
-    case blob = 3
-    case script = 4
-    case shader = 5
-    case video = 6
-    case model3d = 7
-}
-
-/// Product-neutral identity copied from the inert import's authored asset
-/// catalog. Supplying the same catalog to configured import closes the gap
-/// between inspection and installation of platform callbacks.
-package struct NuxieNativeFileAssetDescriptor: Equatable, Sendable {
-    package let ordinal: Int
-    package let kind: NuxieNativeFileAssetKind
-    package let authoredID: UInt32?
-    package let name: String
-    package let fileExtension: String
-    package let isEmbedded: Bool
-    package let hasContentsRecord: Bool
-    package let requiredProviderFlags: UInt32
-}
-
 package enum NuxieNativePlayerKind: UInt32, Equatable, Sendable {
     case staticArtboard = 0
     case stateMachine = 1
@@ -136,81 +96,6 @@ package struct NuxieNativeArtboardInfo: Equatable, Sendable {
     package let name: String
     package let stateMachines: [String]
     package let animations: [String]
-}
-
-package enum NuxieNativeViewModelPropertyKind: UInt32, Equatable, Sendable {
-    case unsupported = 0
-    case string = 1
-    case number = 2
-    case bool = 3
-    case color = 4
-    case enumeration = 5
-    case trigger = 6
-    case listIndex = 7
-    case list = 8
-    case viewModel = 9
-    case image = 10
-    case font = 11
-    case blob = 12
-    case artboard = 13
-}
-
-package struct NuxieNativeViewModelCatalog: Equatable, Sendable {
-    package struct Schema: Equatable, Sendable {
-        package let index: Int
-        package let name: String
-        package let propertyRange: Range<Int>
-        package let authoredInstanceRange: Range<Int>
-        package let defaultAuthoredInstance: Int?
-        package let isGlobal: Bool
-    }
-
-    package struct Property: Equatable, Sendable {
-        package let schemaIndex: Int
-        package let index: Int
-        package let name: String
-        package let kind: NuxieNativeViewModelPropertyKind
-        package let referencedSchemaIndex: Int?
-        package let enumLabels: [String]
-    }
-
-    package struct AuthoredInstance: Equatable, Sendable {
-        package let schemaIndex: Int
-        package let index: Int
-        package let name: String?
-    }
-
-    package let schemas: [Schema]
-    package let properties: [Property]
-    package let authoredInstances: [AuthoredInstance]
-}
-
-/// One file-authored global and the authored instance a host binds for it.
-package struct NuxieNativeAuthoredGlobalSelection: Hashable, Sendable {
-    package let schemaIndex: Int
-    /// The schema-local authored instance, or nil for the schema default: its
-    /// first authored instance, or generated property defaults when it has none.
-    package let authoredInstanceIndex: Int?
-
-    package init(schemaIndex: Int, authoredInstanceIndex: Int?) {
-        self.schemaIndex = schemaIndex
-        self.authoredInstanceIndex = authoredInstanceIndex
-    }
-}
-
-extension NuxieNativeViewModelCatalog {
-    /// The global schema named `name` and its first authored instance named
-    /// `instanceName`. Falls back to the schema default when no instance has
-    /// that name; nil when the file declares no such global.
-    package func authoredGlobalSelection(named name: String,
-        instanceNamed instanceName: String) -> NuxieNativeAuthoredGlobalSelection? {
-        guard let schema = schemas.first(where: { $0.name == name && $0.isGlobal }) else { return nil }
-        let instance = authoredInstances.first {
-            $0.schemaIndex == schema.index && $0.name == instanceName
-        }
-        return NuxieNativeAuthoredGlobalSelection(schemaIndex: schema.index,
-            authoredInstanceIndex: instance?.index)
-    }
 }
 
 package enum NuxieNativePlayerInput: Equatable, Sendable {
@@ -305,29 +190,6 @@ package struct NuxieNativeHostField: Equatable, Sendable {
 package struct NuxieNativeHostCommand: Equatable, Sendable {
     package let name: String
     package let value: NuxieNativeHostValue
-}
-
-package enum NuxieNativeViewModelValue: Equatable, Sendable {
-    case unsupported
-    case bytes(Data)
-    case number(Float)
-    case bool(Bool)
-    case integer(UInt64)
-    case referencedInstance(UInt64)
-    case list([UInt64])
-}
-
-package struct NuxieNativeViewModelChange: Equatable, Sendable {
-    package enum Origin: UInt32, Equatable, Sendable {
-        case caller = 0
-        case runtime = 1
-    }
-
-    package let origin: Origin
-    package let correlationID: UInt64
-    package let ownerInstanceID: UInt64
-    package let propertyIndex: Int
-    package let value: NuxieNativeViewModelValue
 }
 
 package struct NuxieNativeTextLayout: Equatable, Sendable {
@@ -633,7 +495,6 @@ package struct NuxieNativePlayerStepResult: Equatable, Sendable {
     /// taken (`NuxPlayerStepInfo.press_count`, `nux_player_step_result_press`).
     package let presses: [NuxieNativePress]
     package let hostCommands: [NuxieNativeHostCommand]
-    package let viewModelChanges: [NuxieNativeViewModelChange]
     package let textGeometry: NuxieNativeTextGeometryCapture
     /// The pointer ids a CSS scroll took in this step, each once, in the
     /// order the engine listed them: each such press is no longer a tap. A
@@ -655,7 +516,6 @@ package struct NuxieNativePlayerStepResult: Equatable, Sendable {
         events: [NuxieNativeEvent],
         presses: [NuxieNativePress] = [],
         hostCommands: [NuxieNativeHostCommand],
-        viewModelChanges: [NuxieNativeViewModelChange],
         textGeometry: NuxieNativeTextGeometryCapture = .notRequested,
         focusResults: [Bool] = [],
         focusState: NuxieNativeFocusState? = nil,
@@ -670,7 +530,6 @@ package struct NuxieNativePlayerStepResult: Equatable, Sendable {
         self.events = events
         self.presses = presses
         self.hostCommands = hostCommands
-        self.viewModelChanges = viewModelChanges
         self.textGeometry = textGeometry
         self.focusResults = focusResults
         self.focusState = focusState
@@ -693,138 +552,10 @@ package struct NuxieNativePlayerStepResult: Equatable, Sendable {
             && lhs.events == rhs.events
             && lhs.presses == rhs.presses
             && lhs.hostCommands == rhs.hostCommands
-            && lhs.viewModelChanges == rhs.viewModelChanges
             && lhs.textGeometry == rhs.textGeometry
             && lhs.takenPointers == rhs.takenPointers
             && lhs.swipes == rhs.swipes
             && lhs.presentationDrags == rhs.presentationDrags
-    }
-}
-
-package struct NuxieNativeViewModelSnapshot: Equatable, Sendable {
-    package struct Instance: Equatable, Sendable {
-        package let id: UInt64
-        package let schemaIndex: Int
-        package let valueRange: Range<Int>
-    }
-
-    package struct Value: Equatable, Sendable {
-        package let ownerInstanceID: UInt64
-        package let propertyIndex: Int
-        package let name: String
-        package let value: NuxieNativeViewModelValue
-    }
-
-    package let rootInstanceID: UInt64
-    package let instances: [Instance]
-    package let values: [Value]
-}
-
-extension NuxieNativeViewModelSnapshot {
-    /// Screen-owned graph excludes the shared Experience global.
-    package var rowOwnedInstanceIDs: Set<UInt64> {
-        var shared = Set<UInt64>()
-        for field in values where field.ownerInstanceID == rootInstanceID && field.name == "experience" {
-            if case .referencedInstance(let id) = field.value, let graph = rooted(at: id) {
-                shared.formUnion(graph.instances.map(\.id))
-            }
-        }
-        return Set(instances.map(\.id)).subtracting(shared)
-    }
-
-    /// Copies a reachable subgraph with its own root and rebuilt value ranges.
-    package func rooted(at root: UInt64) -> Self? {
-        let byID = Dictionary(uniqueKeysWithValues: instances.map { ($0.id, $0) })
-        guard byID[root] != nil else { return nil }
-        var found = Set<UInt64>()
-        var pending = [root]
-        var rowInstances: [Instance] = []
-        var rowValues: [Value] = []
-        while let id = pending.popLast() {
-            guard found.insert(id).inserted, let instance = byID[id] else { continue }
-            let start = rowValues.count
-            let fields = values[instance.valueRange]
-            rowValues += fields
-            rowInstances.append(.init(id: id, schemaIndex: instance.schemaIndex, valueRange: start..<rowValues.count))
-            for field in fields {
-                switch field.value {
-                case .referencedInstance(let child): pending.append(child)
-                case .list(let children): pending += children
-                default: break
-                }
-            }
-        }
-        return .init(rootInstanceID: root, instances: rowInstances, values: rowValues)
-    }
-}
-
-package struct NuxieNativeViewModelMutationResult: Equatable, Sendable {
-    package let appliedCount: Int
-    package let correlationID: UInt64
-    package let changes: [NuxieNativeViewModelChange]
-}
-
-/// Runtime-owned identity for one retained ViewModel handle. The opaque C
-/// pointer never crosses the actor seam.
-package struct NuxieNativeViewModelReference: RawRepresentable, Hashable, Sendable {
-    package let rawValue: UInt64
-
-    package init?(rawValue: UInt64) {
-        guard rawValue != 0 else { return nil }
-        self.rawValue = rawValue
-    }
-}
-
-/// Product-neutral atomic ViewModel operations supported by ABI v3.
-package enum NuxieNativeViewModelMutation: Equatable, Sendable {
-    case setString(instance: NuxieNativeViewModelReference, path: String, value: Data)
-    case setNumber(instance: NuxieNativeViewModelReference, path: String, value: Float)
-    case setBool(instance: NuxieNativeViewModelReference, path: String, value: Bool)
-    case setColor(instance: NuxieNativeViewModelReference, path: String, value: UInt32)
-    case setEnumeration(instance: NuxieNativeViewModelReference, path: String, value: UInt64)
-    case fireTrigger(instance: NuxieNativeViewModelReference, path: String)
-    case setListIndex(instance: NuxieNativeViewModelReference, path: String, value: UInt64)
-    case setImage(instance: NuxieNativeViewModelReference, path: String, value: UInt64)
-    case setViewModel(
-        instance: NuxieNativeViewModelReference,
-        path: String,
-        value: NuxieNativeViewModelReference
-    )
-    case listInsert(
-        instance: NuxieNativeViewModelReference,
-        path: String,
-        index: Int,
-        value: NuxieNativeViewModelReference
-    )
-    case listRemove(instance: NuxieNativeViewModelReference, path: String, index: Int)
-    case listSwap(
-        instance: NuxieNativeViewModelReference,
-        path: String,
-        first: Int,
-        second: Int
-    )
-    case listMove(instance: NuxieNativeViewModelReference, path: String, from: Int, to: Int)
-    case listSet(
-        instance: NuxieNativeViewModelReference,
-        path: String,
-        index: Int,
-        value: NuxieNativeViewModelReference
-    )
-    case listClear(instance: NuxieNativeViewModelReference, path: String)
-}
-
-extension NuxieNativeViewModelMutation {
-    fileprivate var rowWriteIdentities: [UInt64] {
-        switch self {
-        case .setString(let owner, _, _), .setNumber(let owner, _, _), .setBool(let owner, _, _),
-             .setColor(let owner, _, _), .setEnumeration(let owner, _, _), .fireTrigger(let owner, _),
-             .setListIndex(let owner, _, _), .setImage(let owner, _, _), .listRemove(let owner, _, _),
-             .listSwap(let owner, _, _, _), .listMove(let owner, _, _, _), .listClear(let owner, _):
-            return [owner.rawValue]
-        case .setViewModel(let owner, _, let child), .listInsert(let owner, _, _, let child),
-             .listSet(let owner, _, _, let child):
-            return [owner.rawValue, child.rawValue]
-        }
     }
 }
 
@@ -1181,335 +912,8 @@ package struct NuxieNativeRendererOutcome: Equatable, Sendable {
     package let drawCalls: UInt64
 }
 
-package struct NuxieNativePreparedFileMetrics: Equatable, Sendable {
-    package let fileImportCount: Int
-    package let openedSessionCount: Int
-}
-
-/// Immutable source bytes and copied metadata that can vend fresh mutable
-/// runtime sessions. Each session imports its own file after constructing its
-/// Metal renderer so the entire native object graph belongs to one exact
-/// renderer factory domain.
-package actor NuxieNativePreparedFile {
-    private let executor: NuxPinnedThreadExecutor
-    private let bytes: Data
-    private let importMode: NuxieNativeImportMode
-    private let valuePolicy: NuxieNativeValuePolicy
-    private let preparedArtboards: [NuxieNativeArtboardInfo]
-    private let preparedCatalog: NuxieNativeViewModelCatalog
-    private var fileImportCount = 1
-    private var openedSessionCount = 0
-
-    private init(
-        executor: NuxPinnedThreadExecutor,
-        bytes: Data,
-        importMode: NuxieNativeImportMode,
-        valuePolicy: NuxieNativeValuePolicy,
-        preparedArtboards: [NuxieNativeArtboardInfo],
-        preparedCatalog: NuxieNativeViewModelCatalog
-    ) {
-        self.executor = executor
-        self.bytes = bytes
-        self.importMode = importMode
-        self.valuePolicy = valuePolicy
-        self.preparedArtboards = preparedArtboards
-        self.preparedCatalog = preparedCatalog
-    }
-
-    package static func prepare(
-        bytes: Data,
-        importMode: NuxieNativeImportMode = .portable,
-        valuePolicy: NuxieNativeValuePolicy = .empty
-    ) async throws -> NuxieNativePreparedFile {
-        let executor = NuxPinnedThreadExecutor()
-        do {
-            let metadata = try await executor.call {
-                let renderer = try NuxieNativeRendererHandle(
-                    executor: executor,
-                    pixelWidth: 1,
-                    pixelHeight: 1
-                )
-                let file: NuxieNativeFileHandle
-                do {
-                    file = try NuxieNativeFileHandle(
-                        executor: executor,
-                        renderer: renderer,
-                        bytes: bytes,
-                        importMode: importMode,
-                        valuePolicy: valuePolicy
-                    )
-                } catch {
-                    try? renderer.close()
-                    throw error
-                }
-                do {
-                    let artboards = try file.artboards()
-                    let catalog = try file.viewModelCatalog()
-                    try file.close()
-                    try renderer.close()
-                    return (artboards, catalog)
-                } catch {
-                    try? file.close()
-                    try? renderer.close()
-                    throw error
-                }
-            }
-            return NuxieNativePreparedFile(
-                executor: executor,
-                bytes: bytes,
-                importMode: importMode,
-                valuePolicy: valuePolicy,
-                preparedArtboards: metadata.0,
-                preparedCatalog: metadata.1
-            )
-        } catch {
-            try? await executor.shutdown()
-            throw error
-        }
-    }
-
-    package func openSession(
-        artboardName: String,
-        player: NuxieNativePlayerSelection,
-        pixelWidth: UInt32,
-        pixelHeight: UInt32,
-        bindDefaultViewModel: Bool = false,
-        clearingDefaultList: String? = nil
-    ) async throws -> NuxieNativeRuntime {
-        let executor = self.executor
-        let bytes = self.bytes
-        let importMode = self.importMode
-        let valuePolicy = self.valuePolicy
-        fileImportCount += 1
-        let state = try await executor.call {
-            try NuxieNativeRuntimeState(
-                executor: executor,
-                bytes: bytes,
-                artboard: .named(artboardName),
-                selection: player,
-                pixelWidth: pixelWidth,
-                pixelHeight: pixelHeight,
-                bindDefaultViewModel: bindDefaultViewModel,
-                importMode: importMode,
-                valuePolicy: valuePolicy,
-                clearingDefaultList: clearingDefaultList
-            )
-        }
-        openedSessionCount += 1
-        return NuxieNativeRuntime(
-            executor: executor,
-            state: state,
-            preparedFile: self
-        )
-    }
-
-    package nonisolated func hasSameBytes(as other: NuxieNativePreparedFile) -> Bool {
-        bytes == other.bytes && valuePolicy == other.valuePolicy
-    }
-
-    package func viewModelCatalog() -> NuxieNativeViewModelCatalog { preparedCatalog }
-
-    package func makeSessionGroup() async throws -> NuxieNativeSessionGroup {
-        let executor = executor
-        let bytes = bytes
-        let importMode = importMode
-        let valuePolicy = valuePolicy
-        let context = try await executor.call {
-            try NuxieNativeFileContext(executor: executor, bytes: bytes,
-                importMode: importMode, valuePolicy: valuePolicy, pixelWidth: 1, pixelHeight: 1)
-        }
-        fileImportCount += 1
-        return NuxieNativeSessionGroup(preparedFile: self, executor: executor, context: context)
-    }
-
-    fileprivate func recordOpenedSession() { openedSessionCount += 1 }
-
-    package func metrics() -> NuxieNativePreparedFileMetrics {
-        NuxieNativePreparedFileMetrics(
-            fileImportCount: fileImportCount,
-            openedSessionCount: openedSessionCount
-        )
-    }
-
-    package func artboards() async throws -> [NuxieNativeArtboardInfo] {
-        preparedArtboards
-    }
-}
-
-/// A group of sessions sharing one imported file and its renderer domain.
-/// All mutable native handles remain confined to the prepared file's lane.
-package actor NuxieNativeSessionGroup {
-    private let preparedFile: NuxieNativePreparedFile
-    private let executor: NuxPinnedThreadExecutor
-    private let context: NuxieNativeFileContext
-
-    fileprivate init(preparedFile: NuxieNativePreparedFile,
-        executor: NuxPinnedThreadExecutor, context: NuxieNativeFileContext) {
-        self.preparedFile = preparedFile
-        self.executor = executor
-        self.context = context
-    }
-
-    /// Deterministic FIFO interleavings for shared-session regression tests.
-    package func enqueueForTesting(_ operation: @escaping @Sendable () -> Void) {
-        executor.enqueue(operation)
-    }
-
-    package var queuedJobCountForTesting: Int { executor.queuedJobCountForTesting }
-
-    package func retire() async throws {
-        let context = context
-        try await executor.call {
-            let models = Array(context.sharedViewModels.values)
-            context.sharedViewModels.removeAll()
-            context.globalViewModels.removeAll()
-            var firstError: Error?
-            for model in models {
-                do { try model.close() } catch { firstError = firstError ?? error }
-            }
-            if let firstError { throw firstError }
-        }
-    }
-
-    package func viewModelCatalog() async throws -> NuxieNativeViewModelCatalog {
-        let context = context
-        return try await executor.call { try context.file.viewModelCatalog() }
-    }
-
-    package func makeViewModel(schemaIndex: Int, authoredInstanceIndex: Int?) async throws
-        -> NuxieNativeViewModelReference {
-        let context = context
-        return try await executor.call {
-            let model = try context.file.makeViewModel(schemaIndex: schemaIndex,
-                authoredInstanceIndex: authoredInstanceIndex)
-            let reference = try model.reference()
-            context.sharedViewModels[reference.rawValue] = model
-            return reference
-        }
-    }
-
-    /// Retain the existing child only if it still occupies the snapshot's slot.
-    package func acquireListItem(owner: NuxieNativeViewModelReference, path: String,
-        index: Int, expectedIdentity: UInt64) async throws -> NuxieNativeViewModelReference {
-        guard index >= 0 else {
-            throw NuxieNativeRuntimeError.invalidNativeValue("list index must be nonnegative")
-        }
-        let context = context
-        let executor = executor
-        return try await executor.call {
-            let owner = try context.resolve(owner)
-            var pointer: OpaquePointer?
-            try requireOK(withStringView(path) {
-                nux_view_model_instance_list_item_acquire(try owner.owned.require(), $0, index, &pointer)
-            }, operation: "acquire existing list child")
-            guard let pointer else { throw NuxieNativeRuntimeError.missingHandle("list child") }
-            let child = NuxieNativeViewModelHandle(executor: executor, handle: pointer)
-            do {
-                let reference = try child.reference()
-                guard reference.rawValue == expectedIdentity else {
-                    throw NuxieNativeRuntimeError.invalidNativeValue("list child changed since snapshot")
-                }
-                if context.sharedViewModels[reference.rawValue] != nil {
-                    try child.close()
-                } else {
-                    context.sharedViewModels[reference.rawValue] = child
-                }
-                return reference
-            } catch {
-                try? child.close()
-                throw error
-            }
-        }
-    }
-
-    package func snapshot(_ reference: NuxieNativeViewModelReference) async throws
-        -> NuxieNativeViewModelSnapshot {
-        let context = context
-        return try await executor.call { try context.resolve(reference).snapshot() }
-    }
-
-    package func mutate(_ mutations: [NuxieNativeViewModelMutation], correlationID: UInt64 = 0) async throws
-        -> NuxieNativeViewModelMutationResult {
-        let context = context
-        return try await executor.call {
-            try NuxieNativeViewModelHandle.mutate(mutations, correlationID: correlationID,
-                resolve: context.resolve)
-        }
-    }
-
-    package func openSession(artboardName: String, player: NuxieNativePlayerSelection,
-        pixelWidth: UInt32, pixelHeight: UInt32, bindDefaultViewModel: Bool,
-        clearingDefaultList: String? = nil) async throws -> NuxieNativeRuntime {
-        let context = context
-        let state = try await executor.call {
-            try NuxieNativeRuntimeState(context: context, artboardName: artboardName,
-                selection: player, pixelWidth: pixelWidth, pixelHeight: pixelHeight,
-                bindDefaultViewModel: bindDefaultViewModel, clearingDefaultList: clearingDefaultList)
-        }
-        await preparedFile.recordOpenedSession()
-        return NuxieNativeRuntime(executor: executor, state: state, preparedFile: preparedFile)
-    }
-}
-
-private final class NuxieNativeFileContext: @unchecked Sendable {
-    let file: NuxieNativeFileHandle
-    let renderer: NuxieNativeRendererHandle
-    let executor: NuxPinnedThreadExecutor
-    var sharedViewModels: [UInt64: NuxieNativeViewModelHandle] = [:]
-    var globalViewModels: [String: NuxieNativeViewModelReference] = [:]
-    private var pixelWidth: UInt32
-    private var pixelHeight: UInt32
-
-    init(executor: NuxPinnedThreadExecutor, bytes: Data,
-        importMode: NuxieNativeImportMode, valuePolicy: NuxieNativeValuePolicy, pixelWidth: UInt32, pixelHeight: UInt32) throws {
-        self.executor = executor
-        self.pixelWidth = pixelWidth
-        self.pixelHeight = pixelHeight
-        renderer = try NuxieNativeRendererHandle(executor: executor,
-            pixelWidth: pixelWidth, pixelHeight: pixelHeight)
-        do {
-            file = try NuxieNativeFileHandle(executor: executor, renderer: renderer,
-                bytes: bytes, importMode: importMode, valuePolicy: valuePolicy)
-        } catch {
-            try? renderer.close()
-            throw error
-        }
-    }
-
-    func resize(pixelWidth: UInt32, pixelHeight: UInt32) throws -> NuxieNativeRendererOutcome {
-        let outcome = try renderer.resize(pixelWidth: pixelWidth, pixelHeight: pixelHeight)
-        self.pixelWidth = pixelWidth
-        self.pixelHeight = pixelHeight
-        return outcome
-    }
-
-    func prepareRenderer(pixelWidth: UInt32, pixelHeight: UInt32) throws {
-        if self.pixelWidth != pixelWidth || self.pixelHeight != pixelHeight {
-            _ = try resize(pixelWidth: pixelWidth, pixelHeight: pixelHeight)
-        }
-    }
-
-    func resolve(_ reference: NuxieNativeViewModelReference) throws -> NuxieNativeViewModelHandle {
-        guard let model = sharedViewModels[reference.rawValue] else {
-            throw NuxieNativeRuntimeError.missingHandle("shared view model")
-        }
-        return model
-    }
-
-    deinit {
-        let models = Array(sharedViewModels.values)
-        let file = file
-        let renderer = renderer
-        executor.enqueue {
-            for model in models { try? model.close() }
-            try? file.close()
-            try? renderer.close()
-        }
-    }
-}
-
 /// Process-wide Metal renderer and pinned OS thread shared across empty-surface
-/// screens and asset inspections.
+/// screens.
 ///
 /// Reusing one `NuxPinnedThreadExecutor` and one `NuxieNativeRendererHandle`
 /// eliminates per-screen OS thread creation and Metal metallib/pipeline rebuilds
@@ -2117,95 +1521,6 @@ package final class NuxieNativeSharedRenderer: @unchecked Sendable {
 }
 
 package actor NuxieNativeRuntime {
-    private var refusedRowOwners: Set<UInt64> = []
-    private var removedRowSnapshots: [UInt64: NuxieNativeViewModelSnapshot] = [:]
-    private var recordsRowWrites = false
-    package private(set) var rowWriteLog: [UInt64] = []
-
-    package func recordRowWrites() { recordsRowWrites = true; rowWriteLog.removeAll() }
-
-    /// Rebuilds owned topology with new identities; never attaches a removed child.
-    /// Triggers and opaque authored assets retain schema defaults. Returns each
-    /// rebuilt instance, `root` included, by its identity in `snapshot`.
-    package func seedRow(_ root: NuxieNativeViewModelReference, from snapshot: NuxieNativeViewModelSnapshot) async throws -> [UInt64: NuxieNativeViewModelReference] {
-        let catalog = try await viewModelCatalog()
-        let owned = snapshot.rowOwnedInstanceIDs
-        var replacements = [snapshot.rootInstanceID: root]
-        var allocated: [NuxieNativeViewModelReference] = []
-        do {
-            for instance in snapshot.instances where owned.contains(instance.id) && instance.id != snapshot.rootInstanceID {
-                let fresh = try await makeViewModel(schemaIndex: instance.schemaIndex)
-                allocated.append(fresh)
-                replacements[instance.id] = fresh
-            }
-            var writes: [NuxieNativeViewModelMutation] = []
-            for field in snapshot.values {
-                guard let owner = replacements[field.ownerInstanceID],
-                      let schema = snapshot.instances.first(where: { $0.id == field.ownerInstanceID })?.schemaIndex,
-                      let property = catalog.properties.first(where: { $0.schemaIndex == schema && $0.name == field.name }) else { continue }
-                let path = field.name
-                switch field.value {
-                case .bytes(let value) where property.kind == .string: writes.append(.setString(instance: owner, path: path, value: value))
-                case .number(let value): writes.append(.setNumber(instance: owner, path: path, value: value))
-                case .bool(let value): writes.append(.setBool(instance: owner, path: path, value: value))
-                case .integer(let value):
-                    switch property.kind {
-                    case .color: writes.append(.setColor(instance: owner, path: path, value: UInt32(truncatingIfNeeded: value)))
-                    case .enumeration: writes.append(.setEnumeration(instance: owner, path: path, value: value))
-                    case .listIndex: writes.append(.setListIndex(instance: owner, path: path, value: value))
-                    case .image: writes.append(.setImage(instance: owner, path: path, value: value))
-                    default: break
-                    }
-                case .referencedInstance(let id):
-                    if let child = replacements[id] { writes.append(.setViewModel(instance: owner, path: path, value: child)) }
-                case .list(let ids):
-                    writes.append(.listClear(instance: owner, path: path))
-                    for (index, id) in ids.enumerated() {
-                        guard let child = replacements[id] else { throw NuxieNativeRuntimeError.invalidNativeValue("Missing retained row child") }
-                        writes.append(.listInsert(instance: owner, path: path, index: index, value: child))
-                    }
-                default: break
-                }
-            }
-            _ = try await mutateViewModel(writes)
-            return replacements
-        } catch {
-            try? await releaseViewModels(allocated)
-            throw error
-        }
-    }
-
-    package func freezeRemovedRow(_ snapshot: NuxieNativeViewModelSnapshot) {
-        for id in snapshot.rowOwnedInstanceIDs {
-            refusedRowOwners.insert(id)
-            removedRowSnapshots[id] = snapshot.rooted(at: id)
-        }
-    }
-
-    package func endRemovedRowGeneration(_ snapshot: NuxieNativeViewModelSnapshot) {
-        for id in snapshot.rowOwnedInstanceIDs { removedRowSnapshots.removeValue(forKey: id) }
-    }
-
-    package var removedRowSnapshotIDs: Set<UInt64> { Set(removedRowSnapshots.keys) }
-
-    package var retainedViewModelCount: Int {
-        get async throws {
-            let state = try requireState()
-            return try await runOnExecutor { state.retainedViewModelCount }
-        }
-    }
-
-    package func retainsViewModel(_ reference: NuxieNativeViewModelReference) async throws -> Bool {
-        let state = try requireState()
-        return try await runOnExecutor { state.retainsViewModel(reference) }
-    }
-
-    private func checkRowWrite(_ identities: [UInt64]) throws {
-        let allowed = identities.allSatisfy { !refusedRowOwners.contains($0) }
-        guard allowed else { throw NuxieNativeRuntimeError.invalidNativeValue("R6b: removed page row") }
-        if recordsRowWrites { rowWriteLog += identities }
-    }
-
     private final class SyncStateRef: @unchecked Sendable {
         private let lock = NSLock()
         private var state: NuxieNativeRuntimeState?
@@ -2224,14 +1539,13 @@ package actor NuxieNativeRuntime {
     }
 
     private let executor: NuxPinnedThreadExecutor
-    private let preparedFile: NuxieNativePreparedFile?
     private let sharedRenderer: NuxieNativeSharedRenderer?
     private let sharedLane: NuxieNativeSharedRenderer.Lane?
     private var state: NuxieNativeRuntimeState?
     private let syncStateRef: SyncStateRef
 
     private var ownsExecutor: Bool {
-        preparedFile == nil && sharedRenderer == nil
+        sharedRenderer == nil
     }
 
     /// Whether this runtime shares an executor lane that has been quarantined
@@ -2251,63 +1565,14 @@ package actor NuxieNativeRuntime {
     fileprivate init(
         executor: NuxPinnedThreadExecutor,
         state: NuxieNativeRuntimeState,
-        preparedFile: NuxieNativePreparedFile? = nil,
         sharedRenderer: NuxieNativeSharedRenderer? = nil,
         sharedLane: NuxieNativeSharedRenderer.Lane? = nil
     ) {
         self.executor = executor
         self.state = state
         self.syncStateRef = SyncStateRef(state)
-        self.preparedFile = preparedFile
         self.sharedRenderer = sharedRenderer
         self.sharedLane = sharedLane
-    }
-
-    /// Copies the authored asset catalog through the script-inert import path.
-    /// Product code can authenticate and bind its assets before opening the
-    /// configured runtime that installs script and Apple platform hooks.
-    ///
-    /// Routes through `sharedRenderer` (defaulting to `NuxieNativeSharedRenderer.shared`)
-    /// so inspection never spawns a throwaway OS thread or Metal renderer.
-    package static func inspectAssets(
-        bytes: Data,
-        videoEnabled: Bool = true,
-        sharedRenderer: NuxieNativeSharedRenderer = .shared
-    ) async throws -> [NuxieNativeFileAssetDescriptor] {
-        try await sharedRenderer.runOnActiveLane { lane in
-            let renderer = try sharedRenderer.ensureRendererOnExecutor(
-                in: lane,
-                initialPixelWidth: 1,
-                initialPixelHeight: 1
-            )
-            let file = try NuxieNativeFileHandle(
-                executor: lane.executor,
-                renderer: renderer,
-                bytes: bytes,
-                importMode: videoEnabled ? .videoInspection : .portable
-            )
-            do {
-                let assets = try file.assets()
-                try file.close()
-                return assets
-            } catch {
-                try? file.close()
-                throw error
-            }
-        }
-    }
-
-    package static func open(
-        bytes: Data,
-        artboardName: String,
-        player: NuxieNativePlayerSelection,
-        pixelWidth: UInt32,
-        pixelHeight: UInt32,
-        bindDefaultViewModel: Bool = false,
-        importMode: NuxieNativeImportMode = .portable
-    ) async throws -> NuxieNativeRuntime {
-        try await open(bytes: bytes, artboard: .named(artboardName), player: player, pixelWidth: pixelWidth,
-                       pixelHeight: pixelHeight, bindDefaultViewModel: bindDefaultViewModel, importMode: importMode)
     }
 
     /// Asset registered on an empty command-built surface before opening its artboard.
@@ -2386,50 +1651,6 @@ package actor NuxieNativeRuntime {
         }
     }
 
-    /// The file's artboard at `artboardIndex` (its position among the file's
-    /// artboards), opened as [`open(bytes:artboardName:)`] opens one by name.
-    package static func open(
-        bytes: Data,
-        artboardIndex: Int,
-        player: NuxieNativePlayerSelection,
-        pixelWidth: UInt32,
-        pixelHeight: UInt32,
-        importMode: NuxieNativeImportMode = .portable
-    ) async throws -> NuxieNativeRuntime {
-        try await open(bytes: bytes, artboard: .index(artboardIndex), player: player, pixelWidth: pixelWidth,
-                       pixelHeight: pixelHeight, bindDefaultViewModel: false, importMode: importMode)
-    }
-
-    private static func open(
-        bytes: Data,
-        artboard: NuxieNativeArtboardChoice,
-        player: NuxieNativePlayerSelection,
-        pixelWidth: UInt32,
-        pixelHeight: UInt32,
-        bindDefaultViewModel: Bool,
-        importMode: NuxieNativeImportMode
-    ) async throws -> NuxieNativeRuntime {
-        let executor = NuxPinnedThreadExecutor()
-        do {
-            let state = try await executor.call {
-                try NuxieNativeRuntimeState(
-                    executor: executor,
-                    bytes: bytes,
-                    artboard: artboard,
-                    selection: player,
-                    pixelWidth: pixelWidth,
-                    pixelHeight: pixelHeight,
-                    bindDefaultViewModel: bindDefaultViewModel,
-                    importMode: importMode
-                )
-            }
-            return NuxieNativeRuntime(executor: executor, state: state)
-        } catch {
-            try? await executor.shutdown()
-            throw error
-        }
-    }
-
     deinit {
         guard let state else { return }
         executor.enqueue { try? state.close() }
@@ -2438,12 +1659,6 @@ package actor NuxieNativeRuntime {
     package func artboards() async throws -> [NuxieNativeArtboardInfo] {
         let state = try requireState()
         return try await runOnExecutor { try state.file.artboards() }
-    }
-
-    /// Copies the live file's registered asset descriptors.
-    package func fileAssets() async throws -> [NuxieNativeFileAssetDescriptor] {
-        let state = try requireState()
-        return try await runOnExecutor { try state.file.assets() }
     }
 
     /// Registers or replaces a named image asset on this runtime's live file.
@@ -2460,11 +1675,6 @@ package actor NuxieNativeRuntime {
         try await runOnExecutor {
             try state.file.registerImage(name: name, bytes: bytes, width: width, height: height)
         }
-    }
-
-    package func viewModelCatalog() async throws -> NuxieNativeViewModelCatalog {
-        let state = try requireState()
-        return try await runOnExecutor { try state.file.viewModelCatalog() }
     }
 
     package func playerInfo() async throws -> NuxieNativePlayerInfo {
@@ -2534,9 +1744,7 @@ package actor NuxieNativeRuntime {
         try await runOnExecutor { try state.player.setKeyedRowCollapsed(list: list, key: key, collapsed: collapsed) }
     }
 
-    package func setRowCollapsed(list: String, index: Int, collapsed: Bool,
-                                 rowReference: NuxieNativeViewModelReference? = nil) async throws {
-        if let rowReference { try checkRowWrite([rowReference.rawValue]) }
+    package func setRowCollapsed(list: String, index: Int, collapsed: Bool) async throws {
         guard let row = UInt32(exactly: index) else {
             throw NuxieNativeRuntimeError.invalidNativeValue("row index is outside uint32")
         }
@@ -2552,22 +1760,6 @@ package actor NuxieNativeRuntime {
     package func setReduceTransparency(_ reduceTransparency: Bool) async throws {
         let state = try requireState()
         try await runOnExecutor { try state.player.setReduceTransparency(reduceTransparency) }
-    }
-
-    /// Discover the schema from the Screen's mapped artboard, never a guessed type name.
-    package func defaultSchema(artboardName: String) async throws -> Int {
-        let state = try requireState()
-        return try await runOnExecutor {
-            let artboard = try state.file.makeArtboard(named: artboardName)
-            defer { try? artboard.close() }
-            let model = try artboard.makeDefaultViewModel()
-            defer { try? model.close() }
-            let snapshot = try model.snapshot()
-            guard let schema = snapshot.instances.first(where: { $0.id == snapshot.rootInstanceID })?.schemaIndex else {
-                throw NuxieNativeRuntimeError.missingHandle("artboard default schema")
-            }
-            return schema
-        }
     }
 
     package func step(
@@ -2590,27 +1782,6 @@ package actor NuxieNativeRuntime {
                 correlationID: correlationID,
                 textRunNames: textRunNames
             )
-        }
-    }
-
-    /// Freeze event-source values before another session can run on this file's lane.
-    package func stepWithSnapshot(
-        inputs: [NuxieNativePlayerInput] = [],
-        pointers: [NuxieNativePointerEvent] = [],
-        focusInputs: [NuxieNativeFocusInput] = [],
-        textEdits: [NuxieNativeTextEdit] = [],
-        elapsedSeconds: Float,
-        correlationID: UInt64 = 0,
-        textRunNames: [String] = []
-    ) async throws -> (result: NuxieNativePlayerStepResult, snapshot: NuxieNativeViewModelSnapshot?) {
-        let state = try requireState()
-        return try await runOnExecutor {
-            let result = try state.step(inputs: inputs, pointers: pointers, focusInputs: focusInputs,
-                textEdits: textEdits, elapsedSeconds: elapsedSeconds, correlationID: correlationID,
-                textRunNames: textRunNames)
-            // Snapshot failure must not discard effects already committed by the step.
-            let snapshot = try? state.viewModel?.snapshot()
-            return (result, snapshot)
         }
     }
 
@@ -2718,120 +1889,10 @@ package actor NuxieNativeRuntime {
         return try await runOnExecutor { try state.steppedPlayer.sceneText(object) }
     }
 
-    package func snapshot() async throws -> NuxieNativeViewModelSnapshot {
-        let state = try requireState()
-        guard let viewModel = state.viewModel else {
-            throw NuxieNativeRuntimeError.missingHandle("view model")
-        }
-        return try await runOnExecutor { try viewModel.snapshot() }
-    }
-
-    package func snapshot(_ reference: NuxieNativeViewModelReference) async throws -> NuxieNativeViewModelSnapshot {
-        if let retained = removedRowSnapshots[reference.rawValue] { return retained }
-        let state = try requireState()
-        return try await runOnExecutor { try state.snapshot(reference) }
-    }
-
-    package func rootViewModelReference() async throws -> NuxieNativeViewModelReference {
-        let state = try requireState()
-        return try await runOnExecutor { try state.rootViewModelReference() }
-    }
-
-    /// Bind a file-authored global. Platform presentation values belong to one session;
-    /// authored shared values retain the default file scope.
-    package func bindGlobalViewModel(named name: String, sharingAcrossSessions: Bool = true) async throws -> NuxieNativeViewModelReference? {
-        let state = try requireState()
-        return try await runOnExecutor { try state.bindGlobalViewModel(named: name, sharingAcrossSessions: sharingAcrossSessions) }
-    }
-
-    /// Bind a file-authored global to its authored instance named `instanceName`, or to the
-    /// schema default when no instance has that name. Each choice keeps one instance for this
-    /// session, so switching back restores the same values without creating another.
-    /// Returns nil when the file declares no such global.
-    package func bindGlobalViewModel(named name: String,
-        authoredInstanceNamed instanceName: String) async throws -> NuxieNativeViewModelReference? {
-        let state = try requireState()
-        return try await runOnExecutor {
-            try state.bindGlobalViewModel(named: name, authoredInstanceNamed: instanceName)
-        }
-    }
-
-    package func makeViewModel(
-        schemaIndex: Int,
-        authoredInstanceIndex: Int? = nil
-    ) async throws -> NuxieNativeViewModelReference {
-        let state = try requireState()
-        return try await runOnExecutor {
-            try state.makeViewModel(
-                schemaIndex: schemaIndex,
-                authoredInstanceIndex: authoredInstanceIndex
-            )
-        }
-    }
-
-    /// Retain a native list child without recreating its authored state.
-    package func acquireListItem(owner: NuxieNativeViewModelReference, path: String,
-        index: Int, expectedIdentity: UInt64) async throws -> NuxieNativeViewModelReference {
-        let state = try requireState()
-        let executor = self.executor
-        return try await runOnExecutor {
-            try state.acquireListItem(owner: owner, path: path, index: index,
-                expectedIdentity: expectedIdentity, executor: executor)
-        }
-    }
-
-    /// Releases retained detached instances that a higher-level atomic plan
-    /// abandoned before attaching them to the runtime graph.
-    package func releaseViewModels(
-        _ references: [NuxieNativeViewModelReference]
-    ) async throws {
-        let state = try requireState()
-        try await runOnExecutor { try state.releaseViewModels(references) }
-    }
-
-    package func mutateViewModel(
-        _ mutations: [NuxieNativeViewModelMutation],
-        correlationID: UInt64 = 0
-    ) async throws -> NuxieNativeViewModelMutationResult {
-        try checkRowWrite(mutations.flatMap(\.rowWriteIdentities))
-        let state = try requireState()
-        return try await runOnExecutor {
-            try state.mutateViewModel(mutations, correlationID: correlationID)
-        }
-    }
-
     /// Execution-only access to a non-rendering value in the captured field occurrence.
     package func readFieldString(captureID: UUID, nodeID: UInt32, name: String) async throws -> Data {
         let state = try requireState()
         return try await runOnExecutor { try state.readFieldString(captureID: captureID, nodeID: nodeID, name: name) }
-    }
-
-    package func fieldViewModelInstance(captureID: UUID, nodeID: UInt32, name: String) async throws -> UInt64? {
-        let state = try requireState()
-        let executor = self.executor
-        return try await runOnExecutor {
-            try state.fieldViewModelInstance(captureID: captureID, nodeID: nodeID, name: name, executor: executor)
-        }
-    }
-
-    package func fieldOwnerSnapshot(_ identity: UInt64) async throws -> NuxieNativeViewModelSnapshot {
-        if let retained = removedRowSnapshots[identity] { return retained }
-        let state = try requireState()
-        return try await runOnExecutor { try state.fieldOwner(identity).snapshot() }
-    }
-
-    package func mutateFieldOwner(_ identity: UInt64, mutations: [NuxieNativeViewModelMutation]) async throws -> NuxieNativeViewModelMutationResult {
-        try checkRowWrite([identity] + mutations.flatMap(\.rowWriteIdentities))
-        let state = try requireState()
-        return try await runOnExecutor {
-            let handle = try state.fieldOwner(identity)
-            return try NuxieNativeViewModelHandle.mutate(mutations, correlationID: 0) { reference in
-                guard reference.rawValue == identity else {
-                    throw NuxieNativeRuntimeError.invalidNativeValue("Input mutation targets a different owner")
-                }
-                return handle
-            }
-        }
     }
 
     package func readFieldGeometry(captureID: UUID, nodeID: UInt32, name: String) async throws
@@ -2844,26 +1905,9 @@ package actor NuxieNativeRuntime {
     }
 
     package func setFieldContentOffset(captureID: UUID, nodeID: UInt32, name: String, x: Float, y: Float) async throws {
-        if let owner = try await fieldViewModelInstance(captureID: captureID, nodeID: nodeID, name: name) {
-            try checkRowWrite([owner])
-        }
         let state = try requireState()
         try await runOnExecutor {
             try state.setFieldContentOffset(captureID: captureID, nodeID: nodeID, name: name, x: x, y: y)
-        }
-    }
-
-    package func setNumber(
-        _ value: Float,
-        path: String,
-        correlationID: UInt64 = 0
-    ) async throws -> NuxieNativeViewModelMutationResult {
-        let state = try requireState()
-        guard let viewModel = state.viewModel else {
-            throw NuxieNativeRuntimeError.missingHandle("view model")
-        }
-        return try await runOnExecutor {
-            try viewModel.setNumber(value, path: path, correlationID: correlationID)
         }
     }
 
@@ -3123,7 +2167,6 @@ package actor NuxieNativeRuntime {
     }
 
     package func close() async throws {
-        removedRowSnapshots.removeAll()
         syncStateRef.clear()
         guard let state else { return }
         self.state = nil
@@ -3236,11 +2279,6 @@ private enum NuxieNativeArtboardChoice: Sendable {
 }
 
 private final class NuxieNativeRuntimeState: @unchecked Sendable {
-    private struct FieldOwnerKey: Hashable {
-        let nodeID: UInt32
-        let name: String
-    }
-    private var fieldOwners: [FieldOwnerKey: NuxieNativeViewModelHandle] = [:]
     let file: NuxieNativeFileHandle
     let artboard: NuxieNativeArtboardHandle
     let players: [NuxieNativePlayerHandle]
@@ -3251,98 +2289,17 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
     /// text reads go to it.
     var steppedPlayer: NuxieNativePlayerHandle { players[steppedPlayerIndex] }
     private var steppedPlayerIndex = 0
-    let viewModel: NuxieNativeViewModelHandle?
     let renderer: NuxieNativeRendererHandle
-    private let sharedContext: NuxieNativeFileContext?
     private let sharedRenderer: NuxieNativeSharedRenderer?
     private let sharedLane: NuxieNativeSharedRenderer.Lane?
     private var pixelWidth: UInt32
     private var pixelHeight: UInt32
-    private var retainedViewModels: [UInt64: NuxieNativeViewModelHandle] = [:]
-    private var globalViewModels: [String: NuxieNativeViewModelReference] = [:]
-    /// One retained instance per authored global choice, kept until the session closes.
-    private var authoredGlobalViewModels: [NuxieNativeAuthoredGlobalSelection: NuxieNativeViewModelReference] = [:]
     private let focusPlayerIndex: Int?
     private var auxiliaryPlayersNeedInitialStep = true
     private var semanticCapture: (id: UUID, handle: NuxieNativeOwnedHandle,
         fields: [String: NuxieNativeSemanticNode], tree: NuxieNativeSemanticTree,
         nativeInputIDs: [String: [UInt32]])?
     private var isClosed = false
-
-    init(
-        executor: NuxPinnedThreadExecutor,
-        bytes: Data,
-        artboard artboardChoice: NuxieNativeArtboardChoice,
-        selection: NuxieNativePlayerSelection,
-        pixelWidth: UInt32,
-        pixelHeight: UInt32,
-        bindDefaultViewModel: Bool,
-        importMode: NuxieNativeImportMode,
-        valuePolicy: NuxieNativeValuePolicy = .empty,
-        clearingDefaultList: String? = nil
-    ) throws {
-        sharedContext = nil
-        sharedRenderer = nil
-        sharedLane = nil
-        self.pixelWidth = pixelWidth
-        self.pixelHeight = pixelHeight
-        let renderer = try NuxieNativeRendererHandle(
-            executor: executor,
-            pixelWidth: pixelWidth,
-            pixelHeight: pixelHeight
-        )
-        let file: NuxieNativeFileHandle
-        do {
-            file = try NuxieNativeFileHandle(
-                executor: executor,
-                renderer: renderer,
-                bytes: bytes,
-                importMode: importMode,
-                valuePolicy: valuePolicy
-            )
-        } catch {
-            try? renderer.close()
-            throw error
-        }
-        let artboard: NuxieNativeArtboardHandle
-        do {
-            switch artboardChoice {
-            case .named(let name): artboard = try file.makeArtboard(named: name)
-            case .index(let index): artboard = try file.makeArtboard(at: index)
-            }
-        } catch {
-            try? file.close()
-            try? renderer.close()
-            throw error
-        }
-        var viewModel: NuxieNativeViewModelHandle?
-        do {
-            if bindDefaultViewModel {
-                let defaultViewModel = try artboard.makeDefaultViewModel()
-                viewModel = defaultViewModel
-                // Apply the caller's initial-list policy before binding or creating players.
-                if let path = clearingDefaultList {
-                    let reference = try defaultViewModel.reference()
-                    _ = try NuxieNativeViewModelHandle.mutate([.listClear(instance: reference, path: path)],
-                        correlationID: 0, resolve: { _ in defaultViewModel })
-                }
-                try artboard.bind(viewModel: defaultViewModel)
-            }
-            let players = try Self.makePlayers(artboard: artboard, selection: selection)
-            self.file = file
-            self.artboard = artboard
-            self.players = players
-            self.focusPlayerIndex = try players.firstIndex { try $0.info().kind == .stateMachine }
-            self.viewModel = viewModel
-            self.renderer = renderer
-        } catch {
-            try? viewModel?.close()
-            try? artboard.close()
-            try? file.close()
-            try? renderer.close()
-            throw error
-        }
-    }
 
     init(
         executor: NuxPinnedThreadExecutor,
@@ -3354,7 +2311,6 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
         pixelWidth: UInt32,
         pixelHeight: UInt32
     ) throws {
-        sharedContext = nil
         sharedRenderer = nil
         sharedLane = nil
         self.pixelWidth = pixelWidth
@@ -3394,7 +2350,6 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
             self.artboard = artboard
             self.players = players
             self.focusPlayerIndex = try players.firstIndex { try $0.info().kind == .stateMachine }
-            self.viewModel = nil
             self.renderer = renderer
         } catch {
             try? artboard.close()
@@ -3415,7 +2370,6 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
         pixelWidth: UInt32,
         pixelHeight: UInt32
     ) throws {
-        self.sharedContext = nil
         self.sharedRenderer = sharedRenderer
         self.sharedLane = sharedLane
         self.pixelWidth = pixelWidth
@@ -3449,7 +2403,6 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
             self.artboard = artboard
             self.players = players
             self.focusPlayerIndex = try players.firstIndex { try $0.info().kind == .stateMachine }
-            self.viewModel = nil
             self.renderer = renderer
         } catch {
             try? artboard.close()
@@ -3458,45 +2411,9 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
         }
     }
 
-    init(context: NuxieNativeFileContext, artboardName: String,
-        selection: NuxieNativePlayerSelection, pixelWidth: UInt32, pixelHeight: UInt32,
-        bindDefaultViewModel: Bool, clearingDefaultList: String? = nil) throws {
-        self.sharedContext = context
-        self.sharedRenderer = nil
-        self.sharedLane = nil
-        self.file = context.file
-        self.renderer = context.renderer
-        self.pixelWidth = pixelWidth
-        self.pixelHeight = pixelHeight
-        let artboard = try context.file.makeArtboard(named: artboardName)
-        var root: NuxieNativeViewModelHandle?
-        do {
-            if bindDefaultViewModel {
-                let model = try artboard.makeDefaultViewModel()
-                root = model
-                if let path = clearingDefaultList {
-                    let reference = try model.reference()
-                    _ = try NuxieNativeViewModelHandle.mutate([.listClear(instance: reference, path: path)],
-                        correlationID: 0, resolve: { _ in model })
-                }
-                try artboard.bind(viewModel: model)
-            }
-            let players = try Self.makePlayers(artboard: artboard, selection: selection)
-            self.players = players
-            self.focusPlayerIndex = try players.firstIndex { try $0.info().kind == .stateMachine }
-            self.artboard = artboard
-            self.viewModel = root
-        } catch {
-            try? root?.close()
-            try? artboard.close()
-            throw error
-        }
-    }
-
     func resize(pixelWidth: UInt32, pixelHeight: UInt32) throws -> NuxieNativeRendererOutcome {
         self.pixelWidth = pixelWidth
         self.pixelHeight = pixelHeight
-        if let sharedContext { return try sharedContext.resize(pixelWidth: pixelWidth, pixelHeight: pixelHeight) }
         if let sharedRenderer, let sharedLane {
             return try sharedRenderer.resizeOnExecutor(
                 in: sharedLane,
@@ -3509,9 +2426,7 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
     }
 
     func prepareRenderer() throws {
-        if let sharedContext {
-            try sharedContext.prepareRenderer(pixelWidth: pixelWidth, pixelHeight: pixelHeight)
-        } else if let sharedRenderer, let sharedLane {
+        if let sharedRenderer, let sharedLane {
             try sharedRenderer.prepareRendererOnExecutor(
                 in: sharedLane,
                 for: renderer,
@@ -3530,30 +2445,16 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
     func close() throws {
         guard !isClosed else { return }
         var firstError: Error?
-        for viewModel in retainedViewModels.values {
-            do { try viewModel.close() } catch { firstError = firstError ?? error }
-        }
-        retainedViewModels.removeAll()
-        authoredGlobalViewModels.removeAll()
-        for owner in fieldOwners.values {
-            do { try owner.close() } catch { firstError = firstError ?? error }
-        }
-        fieldOwners.removeAll()
-        // The renderer owns the factory domain used at import. Every bound
+        // The renderer owns the factory domain used at creation. Every bound
         // descendant, including the file itself, must be gone before it.
         var operations: [() throws -> Void] = [{ try self.retireSemanticCapture() }]
         operations.append(contentsOf: players.reversed().map { player in
             { try player.close() }
         })
-        operations.append(contentsOf: [
-            { try self.viewModel?.close() },
-            { try self.artboard.close() },
-        ])
-        if sharedContext == nil {
-            operations.append({ try self.file.close() })
-            if sharedRenderer == nil {
-                operations.append({ try self.renderer.close() })
-            }
+        operations.append({ try self.artboard.close() })
+        operations.append({ try self.file.close() })
+        if sharedRenderer == nil {
+            operations.append({ try self.renderer.close() })
         }
         for operation in operations {
             do { try operation() } catch { firstError = firstError ?? error }
@@ -3583,7 +2484,6 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
         var events: [NuxieNativeEvent] = []
         var presses: [NuxieNativePress] = []
         var hostCommands: [NuxieNativeHostCommand] = []
-        var viewModelChanges: [NuxieNativeViewModelChange] = []
         var textGeometry = NuxieNativeTextGeometryCapture.notRequested
         let stepsAuxiliary = auxiliaryPlayersNeedInitialStep || !inputs.isEmpty || !pointers.isEmpty
             || !focusInputs.isEmpty || !textEdits.isEmpty
@@ -3637,7 +2537,6 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
             events.append(contentsOf: result.events)
             presses.append(contentsOf: result.presses)
             hostCommands.append(contentsOf: result.hostCommands)
-            viewModelChanges.append(contentsOf: result.viewModelChanges)
         }
         auxiliaryPlayersNeedInitialStep = false
         steppedPlayerIndex = finalPlayerIndex
@@ -3653,7 +2552,6 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
             events: events,
             presses: presses,
             hostCommands: hostCommands,
-            viewModelChanges: viewModelChanges,
             textGeometry: textGeometry,
             focusResults: focusResults,
             focusState: focusState,
@@ -3788,9 +2686,6 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
                 inputs[name] = occurrences
             }
             let inputIDs = inputs.mapValues { $0.map(\.nodeID) }
-            for key in Array(fieldOwners.keys) where !(inputIDs[key.name]?.contains(key.nodeID) ?? false) {
-                try fieldOwners.removeValue(forKey: key)?.close()
-            }
             var fields: [String: NuxieNativeSemanticNode] = [:]
             for run in textRuns {
                 var id: UInt32 = 0
@@ -3849,38 +2744,6 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
         let previous = semanticCapture
         semanticCapture = nil
         try previous?.handle.close()
-    }
-
-    func fieldOwner(_ identity: UInt64) throws -> NuxieNativeViewModelHandle {
-        for handle in fieldOwners.values where try handle.reference().rawValue == identity {
-            return handle
-        }
-        throw NuxieNativeRuntimeError.missingHandle("presented input owner")
-    }
-
-    func fieldViewModelInstance(captureID: UUID, nodeID: UInt32, name: String,
-        executor: NuxPinnedThreadExecutor) throws -> UInt64? {
-        guard let capture = semanticCapture, capture.id == captureID else {
-            throw nativeFailure(status: NUX_STATUS_HANDLE_MISMATCH.rawValue, operation: "resolve field owner")
-        }
-        let player = try self.player.require()
-        let snapshot = try capture.handle.require()
-        return try withStringView(name) { key in
-            let ownerKey = FieldOwnerKey(nodeID: nodeID, name: name)
-            var pointer: OpaquePointer?
-            let status = nux_player_field_view_model_instance(player, snapshot, nodeID, key, &pointer)
-            if status == NUX_STATUS_NOT_FOUND.rawValue {
-                try fieldOwners.removeValue(forKey: ownerKey)?.close()
-                return nil
-            }
-            try requireOK(status, operation: "resolve field owner")
-            guard let pointer else { throw NuxieNativeRuntimeError.missingHandle("input owner") }
-            let handle = NuxieNativeViewModelHandle(executor: executor, handle: pointer)
-            let identity = try handle.reference().rawValue
-            let previous = fieldOwners.updateValue(handle, forKey: ownerKey)
-            try previous?.close()
-            return identity
-        }
     }
 
     func readFieldString(captureID: UUID, nodeID: UInt32, name: String) throws -> Data {
@@ -4016,181 +2879,6 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
             throw error
         }
     }
-
-    func rootViewModelReference() throws -> NuxieNativeViewModelReference {
-        guard let viewModel else {
-            throw NuxieNativeRuntimeError.missingHandle("view model")
-        }
-        return try viewModel.reference()
-    }
-
-    func bindGlobalViewModel(named name: String, sharingAcrossSessions: Bool = true) throws -> NuxieNativeViewModelReference? {
-        let catalog = try file.viewModelCatalog()
-        guard let schema = catalog.schemas.first(where: { $0.name == name && $0.isGlobal }) else { return nil }
-        let reference: NuxieNativeViewModelReference
-        let model: NuxieNativeViewModelHandle
-        if sharingAcrossSessions, let sharedContext, let existing = sharedContext.globalViewModels[name] {
-            reference = existing
-            model = try sharedContext.resolve(existing)
-        } else if let existing = globalViewModels[name], let retained = retainedViewModels[existing.rawValue] {
-            reference = existing
-            model = retained
-        } else {
-            model = try file.makeViewModel(schemaIndex: schema.index,
-                authoredInstanceIndex: nil)
-            reference = try model.reference()
-            if sharingAcrossSessions, let sharedContext {
-                sharedContext.sharedViewModels[reference.rawValue] = model
-                sharedContext.globalViewModels[name] = reference
-            } else {
-                retainedViewModels[reference.rawValue] = model
-                globalViewModels[name] = reference
-            }
-        }
-        try setGlobalOnStateMachinePlayers(named: name, model: model)
-        return reference
-    }
-
-    func bindGlobalViewModel(named name: String,
-        authoredInstanceNamed instanceName: String) throws -> NuxieNativeViewModelReference? {
-        guard let selection = try file.viewModelCatalog().authoredGlobalSelection(named: name,
-            instanceNamed: instanceName) else { return nil }
-        let reference: NuxieNativeViewModelReference
-        let model: NuxieNativeViewModelHandle
-        if let existing = authoredGlobalViewModels[selection],
-           let retained = retainedViewModels[existing.rawValue] {
-            reference = existing
-            model = retained
-        } else {
-            model = try file.makeViewModel(schemaIndex: selection.schemaIndex,
-                authoredInstanceIndex: selection.authoredInstanceIndex)
-            do {
-                reference = try model.reference()
-            } catch {
-                try? model.close()
-                throw error
-            }
-            retainedViewModels[reference.rawValue] = model
-            authoredGlobalViewModels[selection] = reference
-        }
-        try setGlobalOnStateMachinePlayers(named: name, model: model)
-        return reference
-    }
-
-    private func setGlobalOnStateMachinePlayers(named name: String,
-        model: NuxieNativeViewModelHandle) throws {
-        for player in players where try player.info().kind == .stateMachine {
-            try requireOK(withStringView(name) {
-                nux_player_set_global_view_model(try player.require(), $0, try model.owned.require())
-            }, operation: "bind named global")
-        }
-    }
-
-    func makeViewModel(
-        schemaIndex: Int,
-        authoredInstanceIndex: Int?
-    ) throws -> NuxieNativeViewModelReference {
-        let handle = try file.makeViewModel(
-            schemaIndex: schemaIndex,
-            authoredInstanceIndex: authoredInstanceIndex
-        )
-        let reference = try handle.reference()
-        guard retainedViewModels[reference.rawValue] == nil else {
-            try? handle.close()
-            throw NuxieNativeRuntimeError.invalidNativeValue(
-                "duplicate view model identity \(reference.rawValue)"
-            )
-        }
-        retainedViewModels[reference.rawValue] = handle
-        return reference
-    }
-
-    func snapshot(_ reference: NuxieNativeViewModelReference) throws -> NuxieNativeViewModelSnapshot {
-        if let viewModel, reference == (try viewModel.reference()) { return try viewModel.snapshot() }
-        guard let handle = retainedViewModels[reference.rawValue] ?? sharedContext?.sharedViewModels[reference.rawValue] else {
-            throw NuxieNativeRuntimeError.missingHandle("view model")
-        }
-        return try handle.snapshot()
-    }
-
-    func acquireListItem(owner: NuxieNativeViewModelReference, path: String,
-        index: Int, expectedIdentity: UInt64, executor: NuxPinnedThreadExecutor) throws
-        -> NuxieNativeViewModelReference {
-        let root = try self.rootViewModelReference()
-        guard index >= 0, let handle = owner == root ? self.viewModel
-            : (self.retainedViewModels[owner.rawValue] ?? self.sharedContext?.sharedViewModels[owner.rawValue]) else {
-            throw NuxieNativeRuntimeError.missingHandle("list owner")
-        }
-        var pointer: OpaquePointer?
-        try requireOK(withStringView(path) {
-            nux_view_model_instance_list_item_acquire(try handle.owned.require(), $0, index, &pointer)
-        }, operation: "acquire product list child")
-        guard let pointer else { throw NuxieNativeRuntimeError.missingHandle("list child") }
-        let child = NuxieNativeViewModelHandle(executor: executor, handle: pointer)
-        do {
-            let reference = try child.reference()
-            guard reference.rawValue == expectedIdentity else {
-                throw NuxieNativeRuntimeError.invalidNativeValue("list child changed since snapshot")
-            }
-            if self.retainedViewModels[reference.rawValue] != nil {
-                try child.close()
-            } else {
-                self.retainedViewModels[reference.rawValue] = child
-            }
-            return reference
-        } catch {
-            try? child.close()
-            throw error
-        }
-    }
-
-    var retainedViewModelCount: Int { retainedViewModels.count }
-
-    func retainsViewModel(_ reference: NuxieNativeViewModelReference) -> Bool {
-        retainedViewModels[reference.rawValue] != nil
-    }
-
-    func releaseViewModels(
-        _ references: [NuxieNativeViewModelReference]
-    ) throws {
-        var firstError: Error?
-        for reference in references {
-            guard let handle = retainedViewModels[reference.rawValue] else { continue }
-            do {
-                try handle.close()
-                retainedViewModels.removeValue(forKey: reference.rawValue)
-            } catch {
-                firstError = firstError ?? error
-            }
-        }
-        if let firstError { throw firstError }
-    }
-
-    func mutateViewModel(
-        _ mutations: [NuxieNativeViewModelMutation],
-        correlationID: UInt64
-    ) throws -> NuxieNativeViewModelMutationResult {
-        let rootReference = try viewModel?.reference()
-        func resolve(_ reference: NuxieNativeViewModelReference) throws
-            -> NuxieNativeViewModelHandle
-        {
-            if let rootReference, reference == rootReference, let viewModel {
-                return viewModel
-            }
-            guard let handle = retainedViewModels[reference.rawValue]
-                    ?? sharedContext?.sharedViewModels[reference.rawValue] else {
-                throw NuxieNativeRuntimeError.missingHandle(
-                    "view model \(reference.rawValue)"
-                )
-            }
-            return handle
-        }
-        return try NuxieNativeViewModelHandle.mutate(
-            mutations,
-            correlationID: correlationID,
-            resolve: resolve
-        )
-    }
 }
 
 private extension NuxieNativePointerHit {
@@ -4252,362 +2940,9 @@ private final class NuxieNativeCapiResultHandle {
     }
 }
 
-private func makeHostCommandImportConfig() -> NuxHostCommandImportConfig {
-    var config = NuxHostCommandImportConfig()
-    config.struct_size = UInt32(MemoryLayout<NuxHostCommandImportConfig>.size)
-    config.max_script_memory_bytes = 64 * 1_024 * 1_024
-    config.max_script_interrupts_per_callback = 50_000
-    config.max_commands_per_step = 256
-    config.max_value_depth = 32
-    config.max_value_nodes = 4_096
-    config.max_identifier_bytes = 4_096
-    config.max_string_bytes = 1_024 * 1_024
-    config.max_value_bytes = 4 * 1_024 * 1_024
-    config.max_command_bytes_per_step = 4 * 1_024 * 1_024
-    return config
-}
-
-/// All callbacks are synchronous during configured import. This context keeps
-/// authenticated external bytes and decoded pixel owners alive across each
-/// native retain/copy/release cycle without installing a foreign callback in
-/// the live player.
-private final class NuxieNativeAppleAssetImportContext {
-    let externalAssets: [Int: NSData]
-    var decodedImages: [NSMutableData] = []
-
-    init(externalAssets: [Int: Data]) {
-        self.externalAssets = externalAssets.mapValues { $0 as NSData }
-    }
-}
-
-private func retainNativeAssetBytes(_ owner: UnsafeMutableRawPointer?) {
-    guard let owner else { return }
-    _ = Unmanaged<NSData>.fromOpaque(owner).retain()
-}
-
-private func releaseNativeAssetBytes(_ owner: UnsafeMutableRawPointer?) {
-    guard let owner else { return }
-    Unmanaged<NSData>.fromOpaque(owner).release()
-}
-
-private func retainedNativeAssetBytes(_ data: NSData) -> NuxRetainedBytes {
-    var retained = NuxRetainedBytes()
-    retained.struct_size = UInt32(MemoryLayout<NuxRetainedBytes>.size)
-    retained.data = data.length == 0
-        ? nil
-        : data.bytes.assumingMemoryBound(to: UInt8.self)
-    retained.len = data.length
-    retained.owner = Unmanaged.passUnretained(data).toOpaque()
-    retained.retain = retainNativeAssetBytes
-    retained.release = releaseNativeAssetBytes
-    return retained
-}
-
-private func lookupNativeExternalAsset(
-    _ rawContext: UnsafeMutableRawPointer?,
-    _ request: UnsafePointer<NuxExternalAssetRequest>?,
-    _ outBytes: UnsafeMutablePointer<NuxRetainedBytes>?
-) -> UInt32 {
-    guard let rawContext, let request, let outBytes else {
-        return UInt32(NUX_ASSET_CALLBACK_STATUS_FAILED)
-    }
-    let context = Unmanaged<NuxieNativeAppleAssetImportContext>
-        .fromOpaque(rawContext).takeUnretainedValue()
-    guard let data = context.externalAssets[request.pointee.asset_index] else {
-        return UInt32(NUX_ASSET_CALLBACK_STATUS_NOT_FOUND)
-    }
-    outBytes.pointee = retainedNativeAssetBytes(data)
-    return UInt32(NUX_ASSET_CALLBACK_STATUS_OK)
-}
-
-private func decodeNativeImage(
-    _ rawContext: UnsafeMutableRawPointer?,
-    _ request: UnsafePointer<NuxImageDecodeRequest>?,
-    _ outImage: UnsafeMutablePointer<NuxDecodedImage>?
-) -> UInt32 {
-    guard let rawContext, let request, let outImage,
-          let encodedBytes = request.pointee.encoded.data else {
-        return UInt32(NUX_ASSET_CALLBACK_STATUS_FAILED)
-    }
-    let encoded = Data(bytes: encodedBytes, count: request.pointee.encoded.len)
-    guard let bitmap = NuxieNativeDecodedImage.decode(
-        encoded,
-        maximumDimension: request.pointee.maximum_dimension,
-        maximumDecodedBytes: request.pointee.maximum_decoded_bytes
-    ) else {
-        return UInt32(NUX_ASSET_CALLBACK_STATUS_FAILED)
-    }
-    let context = Unmanaged<NuxieNativeAppleAssetImportContext>
-        .fromOpaque(rawContext).takeUnretainedValue()
-    context.decodedImages.append(bitmap.pixels)
-    var decoded = NuxDecodedImage()
-    decoded.struct_size = UInt32(MemoryLayout<NuxDecodedImage>.size)
-    decoded.width = bitmap.width
-    decoded.height = bitmap.height
-    decoded.row_bytes = bitmap.rowBytes
-    decoded.pixel_format = UInt32(NUX_PIXEL_FORMAT_RGBA8_PREMULTIPLIED_SRGB)
-    decoded.pixels = retainedNativeAssetBytes(bitmap.pixels)
-    outImage.pointee = decoded
-    return UInt32(NUX_ASSET_CALLBACK_STATUS_OK)
-}
-
-private enum NuxieNativeAppleAssetImporter {
-    static func importFile(
-        renderer: OpaquePointer,
-        bytes: Data,
-        moduleName: String,
-        expectedAssets: [NuxieNativeFileAssetDescriptor],
-        externalAssets: [Int: Data],
-        videoEnabled: Bool,
-        outFile: inout OpaquePointer?,
-        outResult: inout OpaquePointer?
-    ) throws -> UInt32 {
-        guard expectedAssets.enumerated().allSatisfy({ index, asset in
-            asset.ordinal == index
-        }), externalAssets.keys.allSatisfy({ expectedAssets.indices.contains($0) }) else {
-            throw NuxieNativeRuntimeError.invalidNativeValue(
-                "configured assets must use a complete ordered catalog"
-            )
-        }
-        let borrowed = NuxieNativeBorrowedStorage()
-        let nativeAssets = expectedAssets.map { asset -> NuxExpectedFileAssetDescriptor in
-            var native = NuxExpectedFileAssetDescriptor()
-            native.struct_size = UInt32(MemoryLayout<NuxExpectedFileAssetDescriptor>.size)
-            native.ordinal = asset.ordinal
-            native.kind = asset.kind.rawValue
-            native.has_authored_id = asset.authoredID == nil ? 0 : 1
-            native.authored_id = asset.authoredID ?? 0
-            native.name = borrowed.stringView(asset.name)
-            native.file_extension = borrowed.stringView(asset.fileExtension)
-            native.is_embedded = asset.isEmbedded ? 1 : 0
-            native.has_contents_record = asset.hasContentsRecord ? 1 : 0
-            native.required_provider_flags = asset.requiredProviderFlags
-            return native
-        }
-        let callbackContext = NuxieNativeAppleAssetImportContext(
-            externalAssets: externalAssets
-        )
-        var hooks = NuxAssetHooks()
-        hooks.struct_size = UInt32(MemoryLayout<NuxAssetHooks>.size)
-        hooks.context = Unmanaged.passUnretained(callbackContext).toOpaque()
-        hooks.lookup_external_asset = lookupNativeExternalAsset
-        hooks.decode_image = decodeNativeImage
-        hooks.maximum_external_asset_bytes = 32 * 1_024 * 1_024
-        hooks.maximum_total_external_asset_bytes = 128 * 1_024 * 1_024
-        hooks.maximum_image_dimension = 8_192
-        hooks.maximum_decoded_image_bytes = 256 * 1_024 * 1_024
-        hooks.maximum_total_decoded_image_bytes = 512 * 1_024 * 1_024
-        var host = makeHostCommandImportConfig()
-        var config = NuxFileImportConfig()
-        config.struct_size = UInt32(MemoryLayout<NuxFileImportConfig>.size)
-        return withStringView(moduleName) { moduleView in
-            host.module_name = moduleView
-            return nativeAssets.withUnsafeBufferPointer { assetsPointer in
-                withUnsafePointer(to: &host) { hostPointer in
-                    withUnsafePointer(to: &hooks) { hooksPointer in
-                        config.host_commands = hostPointer
-                        config.asset_hooks = hooksPointer
-                        config.expected_assets = assetsPointer.baseAddress
-                        config.expected_asset_count = assetsPointer.count
-                        var video = NuxVideoPlaybackCapabilities()
-                        video.struct_size = UInt32(MemoryLayout<NuxVideoPlaybackCapabilities>.size)
-                        video.playback_available = 1
-                        return withUnsafePointer(to: &video) { videoPointer in
-                            if videoEnabled { config.video_playback = videoPointer }
-                            return bytes.withUnsafeBytes { rawBytes in
-                            nux_product_file_import_configured(
-                                renderer,
-                                rawBytes.bindMemory(to: UInt8.self).baseAddress,
-                                rawBytes.count,
-                                &config,
-                                &outFile,
-                                &outResult
-                            )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Owns all strings and nested arrays for one synchronous install call.
-private final class NuxieNativeInstallStorage {
-    private var releases: [() -> Void] = []
-    deinit { for release in releases.reversed() { release() } }
-
-    func array<T>(_ values: [T]) -> UnsafePointer<T>? {
-        guard !values.isEmpty else { return nil }
-        let pointer = UnsafeMutablePointer<T>.allocate(capacity: values.count)
-        pointer.initialize(from: values, count: values.count)
-        releases.append { pointer.deinitialize(count: values.count); pointer.deallocate() }
-        return UnsafePointer(pointer)
-    }
-
-    func string(_ value: String) -> NuxStringView {
-        let bytes = value.utf8.map { CChar(bitPattern: $0) }
-        return NuxStringView(data: array(bytes), len: bytes.count)
-    }
-}
-
-func withNuxieNativeValueMarkers<T>(_ entries: [NuxieNativeValueMarker],
-    _ body: (UnsafePointer<NuxValueMarker>?, Int) throws -> T) rethrows -> T {
-    let storage = NuxieNativeInstallStorage()
-    defer { withExtendedLifetime(storage) {} }
-    let values = entries.map { NuxValueMarker(model: storage.string($0.model),
-        value: storage.string($0.value), marker: storage.string($0.marker)) }
-    return try body(storage.array(values), values.count)
-}
-
-func withNuxieNativeValueRules<T>(_ entries: [NuxieNativeValueRule],
-    _ body: (UnsafePointer<NuxValueRule>?, Int) throws -> T) rethrows -> T {
-    let storage = NuxieNativeInstallStorage()
-    defer { withExtendedLifetime(storage) {} }
-    let values = entries.map { entry in
-        NuxValueRule(model: storage.string(entry.model), property: storage.string(entry.property),
-            kind: entry.kind, mode: entry.mode, number_bound: entry.numberBound,
-            text: storage.string(entry.text), values: storage.array(entry.values.map(storage.string)),
-            value_count: entry.values.count, picked_property: storage.string(entry.pickedProperty),
-            bound_flags: entry.boundFlags, minimum: entry.minimum, maximum: entry.maximum,
-            code: storage.string(entry.code), message: storage.string(entry.message))
-    }
-    return try body(storage.array(values), values.count)
-}
-
-func withNuxieNativeRuleGroups<T>(_ entries: [NuxieNativeRuleGroup],
-    _ body: (UnsafePointer<NuxRuleGroup>?, Int) throws -> T) rethrows -> T {
-    let storage = NuxieNativeInstallStorage()
-    defer { withExtendedLifetime(storage) {} }
-    let values = entries.map { entry in
-        let members = entry.members.map { member in
-            NuxRuleGroupMember(property: storage.string(member.property),
-                errors_path: storage.string(member.errorsPath), item_model: storage.string(member.itemModel),
-                code_property: storage.string(member.codeProperty), message_property: storage.string(member.messageProperty))
-        }
-        return NuxRuleGroup(model: storage.string(entry.model), valid: storage.string(entry.valid),
-            members: storage.array(members), member_count: members.count)
-    }
-    return try body(storage.array(values), values.count)
-}
-
 private final class NuxieNativeFileHandle: @unchecked Sendable {
     private let executor: NuxPinnedThreadExecutor
     private let owned: NuxieNativeOwnedHandle
-
-    func installValueMarkers(_ entries: [NuxieNativeValueMarker]) throws {
-        try withNuxieNativeValueMarkers(entries) { entries, count in
-            try requireOK(nux_file_set_value_markers(try owned.require(), entries, count), operation: "install value markers")
-        }
-    }
-
-    func installValueRules(_ entries: [NuxieNativeValueRule]) throws {
-        try withNuxieNativeValueRules(entries) { entries, count in
-            var result: OpaquePointer?
-            let status = nux_file_set_value_rules_with_result(try owned.require(), entries, count, &result)
-            if result != nil {
-                try NuxieNativeCapiResultHandle.consume(callStatus: status, result: &result)
-            } else {
-                try requireOK(status, operation: "install value rules")
-            }
-        }
-    }
-
-    func installRuleGroups(_ entries: [NuxieNativeRuleGroup]) throws {
-        try withNuxieNativeRuleGroups(entries) { entries, count in
-            try requireOK(nux_file_set_rule_groups(try owned.require(), entries, count), operation: "install rule groups")
-        }
-    }
-
-    init(
-        executor: NuxPinnedThreadExecutor,
-        renderer: NuxieNativeRendererHandle,
-        bytes: Data,
-        importMode: NuxieNativeImportMode,
-        valuePolicy: NuxieNativeValuePolicy = .empty
-    ) throws {
-        let renderer = try renderer.require()
-        var file: OpaquePointer?
-        var result: OpaquePointer?
-        let status: UInt32
-        switch importMode {
-        case .portable, .videoInspection:
-            var config = NuxFileImportConfig()
-            config.struct_size = UInt32(MemoryLayout<NuxFileImportConfig>.size)
-            var video = NuxVideoPlaybackCapabilities()
-            video.struct_size = UInt32(MemoryLayout<NuxVideoPlaybackCapabilities>.size)
-            video.playback_available = 1
-            status = withUnsafePointer(to: &video) { videoPointer in
-                if importMode == .videoInspection { config.video_playback = videoPointer }
-                return bytes.withUnsafeBytes { storage in
-                nux_file_import_metal(
-                    renderer,
-                    storage.bindMemory(to: UInt8.self).baseAddress,
-                    storage.count,
-                    &config,
-                    &file,
-                    &result
-                )
-            }
-            }
-        case .trustedHostCommands(let moduleName):
-            var host = makeHostCommandImportConfig()
-            var config = NuxFileImportConfig()
-            config.struct_size = UInt32(MemoryLayout<NuxFileImportConfig>.size)
-            status = withStringView(moduleName) { moduleNameView in
-                host.module_name = moduleNameView
-                return withUnsafePointer(to: &host) { hostPointer in
-                    config.host_commands = hostPointer
-                    return bytes.withUnsafeBytes { storage in
-                        nux_file_import_metal(
-                            renderer,
-                            storage.bindMemory(to: UInt8.self).baseAddress,
-                            storage.count,
-                            &config,
-                            &file,
-                            &result
-                        )
-                    }
-                }
-            }
-        case .configured(let moduleName, let expectedAssets, let externalAssets, let videoEnabled):
-            status = try NuxieNativeAppleAssetImporter.importFile(
-                renderer: renderer,
-                bytes: bytes,
-                moduleName: moduleName,
-                expectedAssets: expectedAssets,
-                externalAssets: externalAssets,
-                videoEnabled: videoEnabled,
-                outFile: &file,
-                outResult: &result
-            )
-        }
-        try NuxieNativeCapiResultHandle.consume(callStatus: status, result: &result)
-        guard let file else { throw NuxieNativeRuntimeError.missingHandle("file") }
-        self.executor = executor
-        self.owned = NuxieNativeOwnedHandle(
-            file,
-            name: "file",
-            executor: executor,
-            free: nux_file_free
-        )
-        do {
-            let markers = try valuePolicy.markers(in: viewModelCatalog())
-            if !markers.isEmpty {
-                try installValueMarkers(markers)
-            }
-            if !valuePolicy.rules.isEmpty {
-                try installValueRules(valuePolicy.rules)
-            }
-            let groups = valuePolicy.groupsForInstallation(markers: markers)
-            if !groups.isEmpty {
-                try installRuleGroups(groups)
-            }
-        } catch {
-            try? owned.close()
-            throw error
-        }
-    }
 
     init(
         executor: NuxPinnedThreadExecutor,
@@ -4743,38 +3078,6 @@ private final class NuxieNativeFileHandle: @unchecked Sendable {
         }
     }
 
-    func assets() throws -> [NuxieNativeFileAssetDescriptor] {
-        let file = try owned.require()
-        var count = 0
-        try requireOK(nux_file_asset_count(file, &count), operation: "count file assets")
-        return try (0..<count).map { index in
-            var view = NuxFileAssetDescriptorView()
-            view.struct_size = UInt32(MemoryLayout<NuxFileAssetDescriptorView>.size)
-            try requireOK(
-                nux_file_asset_descriptor(file, index, &view),
-                operation: "read file asset descriptor"
-            )
-            guard let kind = NuxieNativeFileAssetKind(rawValue: view.kind) else {
-                throw NuxieNativeRuntimeError.invalidNativeValue(
-                    "unknown file asset kind \(view.kind)"
-                )
-            }
-            return NuxieNativeFileAssetDescriptor(
-                ordinal: view.ordinal,
-                kind: kind,
-                authoredID: view.has_authored_id == 0 ? nil : view.authored_id,
-                name: try copyString(view.name, label: "file asset name"),
-                fileExtension: try copyString(
-                    view.file_extension,
-                    label: "file asset extension"
-                ),
-                isEmbedded: view.is_embedded != 0,
-                hasContentsRecord: view.has_contents_record != 0,
-                requiredProviderFlags: view.required_provider_flags
-            )
-        }
-    }
-
     func artboards() throws -> [NuxieNativeArtboardInfo] {
         let file = try owned.require()
         var count = 0
@@ -4818,20 +3121,6 @@ private final class NuxieNativeFileHandle: @unchecked Sendable {
         }
     }
 
-    func viewModelCatalog() throws -> NuxieNativeViewModelCatalog {
-        var catalog: OpaquePointer?
-        try requireOK(
-            nux_file_view_model_catalog(try owned.require(), &catalog),
-            operation: "create view model catalog"
-        )
-        guard let catalog else {
-            throw NuxieNativeRuntimeError.missingHandle("view model catalog")
-        }
-        let ownedCatalog = NuxieNativeViewModelCatalogHandle(catalog)
-        defer { try? ownedCatalog.close() }
-        return try ownedCatalog.copy()
-    }
-
     func makeArtboard(at index: Int) throws -> NuxieNativeArtboardHandle {
         guard index >= 0 else { throw NuxieNativeRuntimeError.invalidNativeValue("artboard index must be nonnegative") }
         var artboard: OpaquePointer?
@@ -4856,152 +3145,7 @@ private final class NuxieNativeFileHandle: @unchecked Sendable {
         return NuxieNativeArtboardHandle(executor: executor, handle: artboard)
     }
 
-    func makeViewModel(
-        schemaIndex: Int,
-        authoredInstanceIndex: Int?
-    ) throws -> NuxieNativeViewModelHandle {
-        guard schemaIndex >= 0,
-              authoredInstanceIndex.map({ $0 >= 0 }) ?? true else {
-            throw NuxieNativeRuntimeError.invalidNativeValue(
-                "view model indices must be nonnegative"
-            )
-        }
-        var viewModel: OpaquePointer?
-        let status: UInt32
-        if let authoredInstanceIndex {
-            status = nux_view_model_instance_new_authored(
-                try owned.require(),
-                schemaIndex,
-                authoredInstanceIndex,
-                &viewModel
-            )
-        } else {
-            status = nux_view_model_instance_new_schema_default(
-                try owned.require(),
-                schemaIndex,
-                &viewModel
-            )
-        }
-        try requireOK(status, operation: "create view model")
-        guard let viewModel else {
-            throw NuxieNativeRuntimeError.missingHandle("view model")
-        }
-        return NuxieNativeViewModelHandle(executor: executor, handle: viewModel)
-    }
-
     func close() throws { try owned.close() }
-}
-
-private final class NuxieNativeViewModelCatalogHandle {
-    private var catalog: OpaquePointer?
-
-    init(_ catalog: OpaquePointer) {
-        self.catalog = catalog
-    }
-
-    deinit {
-        if let catalog { _ = nux_view_model_catalog_free(catalog) }
-    }
-
-    func copy() throws -> NuxieNativeViewModelCatalog {
-        guard let catalog else {
-            throw NuxieNativeRuntimeError.missingHandle("view model catalog")
-        }
-        var info = NuxViewModelCatalogInfo()
-        info.struct_size = UInt32(MemoryLayout<NuxViewModelCatalogInfo>.size)
-        try requireOK(
-            nux_view_model_catalog_info(catalog, &info),
-            operation: "read view model catalog info"
-        )
-        let schemas = try (0..<info.schema_count).map { index in
-            var view = NuxViewModelSchemaView()
-            view.struct_size = UInt32(MemoryLayout<NuxViewModelSchemaView>.size)
-            try requireOK(
-                nux_view_model_catalog_schema(catalog, index, &view),
-                operation: "read view model schema"
-            )
-            return NuxieNativeViewModelCatalog.Schema(
-                index: view.schema_index,
-                name: try copyString(view.name, label: "view model schema name"),
-                propertyRange: view.first_property..<(try checkedEnd(
-                    start: view.first_property,
-                    count: view.property_count
-                )),
-                authoredInstanceRange: view.first_authored_instance..<(try checkedEnd(
-                    start: view.first_authored_instance,
-                    count: view.authored_instance_count
-                )),
-                defaultAuthoredInstance: view.default_authored_instance < 0
-                    ? nil
-                    : view.default_authored_instance,
-                isGlobal: view.is_global != 0
-            )
-        }
-        let properties = try (0..<info.property_count).map { index in
-            var view = NuxViewModelPropertyView()
-            view.struct_size = UInt32(MemoryLayout<NuxViewModelPropertyView>.size)
-            try requireOK(
-                nux_view_model_catalog_property(catalog, index, &view),
-                operation: "read view model property"
-            )
-            guard let kind = NuxieNativeViewModelPropertyKind(rawValue: view.kind) else {
-                throw NuxieNativeRuntimeError.invalidNativeValue(
-                    "unknown view model property kind \(view.kind)"
-                )
-            }
-            let labelEnd = try checkedEnd(
-                start: view.first_enum_label,
-                count: view.enum_label_count
-            )
-            let labels = try (view.first_enum_label..<labelEnd).map { labelIndex in
-                var label = NuxStringView()
-                try requireOK(
-                    nux_view_model_catalog_enum_label(catalog, labelIndex, &label),
-                    operation: "read view model enum label"
-                )
-                return try copyString(label, label: "view model enum label")
-            }
-            return NuxieNativeViewModelCatalog.Property(
-                schemaIndex: view.schema_index,
-                index: view.property_index,
-                name: try copyString(view.name, label: "view model property name"),
-                kind: kind,
-                referencedSchemaIndex: view.referenced_schema_index < 0
-                    ? nil
-                    : view.referenced_schema_index,
-                enumLabels: labels
-            )
-        }
-        let authoredInstances = try (0..<info.authored_instance_count).map { index in
-            var view = NuxViewModelAuthoredInstanceView()
-            view.struct_size = UInt32(MemoryLayout<NuxViewModelAuthoredInstanceView>.size)
-            try requireOK(
-                nux_view_model_catalog_authored_instance(catalog, index, &view),
-                operation: "read authored view model instance"
-            )
-            return NuxieNativeViewModelCatalog.AuthoredInstance(
-                schemaIndex: view.schema_index,
-                index: view.instance_index,
-                name: view.name.data == nil && view.name.len == 0
-                    ? nil
-                    : try copyString(view.name, label: "authored view model instance name")
-            )
-        }
-        return NuxieNativeViewModelCatalog(
-            schemas: schemas,
-            properties: properties,
-            authoredInstances: authoredInstances
-        )
-    }
-
-    func close() throws {
-        guard let catalog else { return }
-        let status = nux_view_model_catalog_free(catalog)
-        if status == NUX_STATUS_OK.rawValue || status == NUX_STATUS_RUNTIME_ERROR.rawValue {
-            self.catalog = nil
-        }
-        try requireOK(status, operation: "free view model catalog")
-    }
 }
 
 private final class NuxieNativeArtboardHandle: @unchecked Sendable {
@@ -5044,24 +3188,6 @@ private final class NuxieNativeArtboardHandle: @unchecked Sendable {
         try NuxieNativeCapiResultHandle.consume(callStatus: status, result: &result)
         guard let player else { throw NuxieNativeRuntimeError.missingHandle("player") }
         return NuxieNativePlayerHandle(executor: executor, handle: player)
-    }
-
-    func makeDefaultViewModel() throws -> NuxieNativeViewModelHandle {
-        var viewModel: OpaquePointer?
-        let status = nux_view_model_instance_new_default(try owned.require(), &viewModel)
-        try requireOK(status, operation: "create default view model")
-        guard let viewModel else { throw NuxieNativeRuntimeError.missingHandle("view model") }
-        return NuxieNativeViewModelHandle(executor: executor, handle: viewModel)
-    }
-
-    func bind(viewModel: NuxieNativeViewModelHandle) throws {
-        try requireOK(
-            nux_artboard_instance_bind_view_model(
-                try owned.require(),
-                try viewModel.owned.require()
-            ),
-            operation: "bind view model"
-        )
     }
 
     func close() throws { try owned.close() }
@@ -5675,14 +3801,6 @@ private final class NuxieNativePlayerStepResultHandle {
                 value: try copyHostValue(result: result, index: view.root_value_index, depth: 0)
             )
         }
-        let viewModelChanges = try (0..<info.view_model_change_count).map { index in
-            try copyViewModelChange(
-                result: result,
-                index: index,
-                read: nux_player_step_result_view_model_change,
-                readListItem: nux_player_step_result_view_model_change_list_item
-            )
-        }
         let focusResults = try (0..<info.focus_input_result_count).map { index in
             var value: UInt32 = 0
             try requireOK(nux_player_step_result_focus_input(result, index, &value), operation: "read focus input result")
@@ -5821,7 +3939,6 @@ private final class NuxieNativePlayerStepResultHandle {
             events: events,
             presses: presses,
             hostCommands: hostCommands,
-            viewModelChanges: viewModelChanges,
             textGeometry: copyTextGeometry(player: player, names: textRunNames),
             focusResults: focusResults,
             takenPointers: takenPointers,
@@ -5883,309 +4000,6 @@ private final class NuxieNativePlayerStepResultHandle {
         }
         try requireOK(status, operation: "free player step result")
     }
-}
-
-private final class NuxieNativeViewModelHandle: @unchecked Sendable {
-    fileprivate let owned: NuxieNativeOwnedHandle
-
-    init(executor: NuxPinnedThreadExecutor, handle: OpaquePointer) {
-        self.owned = NuxieNativeOwnedHandle(
-            handle,
-            name: "view model",
-            executor: executor,
-            free: nux_view_model_instance_free
-        )
-    }
-
-    func reference() throws -> NuxieNativeViewModelReference {
-        var identity: UInt64 = 0
-        try requireOK(
-            nux_view_model_instance_identity(try owned.require(), &identity),
-            operation: "read view model identity"
-        )
-        guard let reference = NuxieNativeViewModelReference(rawValue: identity) else {
-            throw NuxieNativeRuntimeError.invalidNativeValue(
-                "view model identity must be positive"
-            )
-        }
-        return reference
-    }
-
-    func snapshot() throws -> NuxieNativeViewModelSnapshot {
-        var snapshot: OpaquePointer?
-        try requireOK(
-            nux_view_model_instance_snapshot(try owned.require(), &snapshot),
-            operation: "snapshot view model"
-        )
-        guard let snapshot else { throw NuxieNativeRuntimeError.missingHandle("view model snapshot") }
-        defer { _ = nux_view_model_snapshot_free(snapshot) }
-        var info = NuxViewModelSnapshotInfo()
-        info.struct_size = UInt32(MemoryLayout<NuxViewModelSnapshotInfo>.size)
-        try requireOK(
-            nux_view_model_snapshot_info(snapshot, &info),
-            operation: "read view model snapshot info"
-        )
-        let instances = try (0..<info.instance_count).map { index in
-            var view = NuxViewModelSnapshotInstanceView()
-            view.struct_size = UInt32(MemoryLayout<NuxViewModelSnapshotInstanceView>.size)
-            try requireOK(
-                nux_view_model_snapshot_instance(snapshot, index, &view),
-                operation: "read view model snapshot instance"
-            )
-            let end = try checkedEnd(start: view.first_value, count: view.value_count)
-            return NuxieNativeViewModelSnapshot.Instance(
-                id: view.instance_id,
-                schemaIndex: view.schema_index,
-                valueRange: view.first_value..<end
-            )
-        }
-        let values = try (0..<info.value_count).map { index in
-            var view = NuxViewModelSnapshotValueView()
-            view.struct_size = UInt32(MemoryLayout<NuxViewModelSnapshotValueView>.size)
-            try requireOK(
-                nux_view_model_snapshot_value(snapshot, index, &view),
-                operation: "read view model snapshot value"
-            )
-            let listItems = try (0..<view.list_item_count).map { itemOffset in
-                let itemIndex = try checkedEnd(start: view.first_list_item, count: itemOffset)
-                var identity: UInt64 = 0
-                try requireOK(
-                    nux_view_model_snapshot_list_item(snapshot, itemIndex, &identity),
-                    operation: "read view model list item"
-                )
-                return identity
-            }
-            return NuxieNativeViewModelSnapshot.Value(
-                ownerInstanceID: view.owner_instance_id,
-                propertyIndex: view.property_index,
-                name: try copyString(view.name, label: "view model property name"),
-                value: try copyViewModelValue(
-                    kind: view.kind,
-                    bytes: view.bytes_value,
-                    number: view.number_value,
-                    integer: view.integer_value,
-                    bool: view.bool_value,
-                    referencedInstance: view.referenced_instance_id,
-                    listItems: listItems
-                )
-            )
-        }
-        return NuxieNativeViewModelSnapshot(
-            rootInstanceID: info.root_instance_id,
-            instances: instances,
-            values: values
-        )
-    }
-
-    func setNumber(
-        _ value: Float,
-        path: String,
-        correlationID: UInt64
-    ) throws -> NuxieNativeViewModelMutationResult {
-        try withStringView(path) { pathView in
-            var mutation = NuxViewModelMutation()
-            mutation.kind = NUX_VIEW_MODEL_MUTATION_KIND_SET_NUMBER.rawValue
-            mutation.instance = try owned.require()
-            mutation.path = pathView
-            mutation.number_value = value
-            return try withUnsafePointer(to: &mutation) { mutationPointer in
-                var batch = NuxViewModelMutationBatch()
-                batch.struct_size = UInt32(MemoryLayout<NuxViewModelMutationBatch>.size)
-                batch.mutations = mutationPointer
-                batch.mutation_count = 1
-                batch.correlation_id = correlationID
-                var result: OpaquePointer?
-                let callStatus = nux_view_model_mutate(&batch, &result)
-                guard let result else {
-                    throw nativeFailure(status: callStatus, operation: "mutate view model")
-                }
-                defer { _ = nux_view_model_mutation_result_free(result) }
-                var info = NuxViewModelMutationResultInfo()
-                info.struct_size = UInt32(MemoryLayout<NuxViewModelMutationResultInfo>.size)
-                try requireOK(
-                    nux_view_model_mutation_result_info(result, &info),
-                    operation: "read mutation result"
-                )
-                guard callStatus == info.status else {
-                    throw NuxieNativeRuntimeError.invalidNativeValue("mutation status disagreement")
-                }
-                if callStatus != NUX_STATUS_OK.rawValue {
-                    throw NuxieNativeRuntimeError.callFailed(
-                        NuxieNativeDiagnostic(
-                            status: NuxieNativeStatus(rawValue: info.status),
-                            code: try copyString(info.code, label: "mutation code"),
-                            message: try copyString(info.message, label: "mutation message")
-                        )
-                    )
-                }
-                let changes = try (0..<info.change_count).map { index in
-                    try copyViewModelChange(
-                        result: result,
-                        index: index,
-                        read: nux_view_model_mutation_result_change,
-                        readListItem: nux_view_model_mutation_result_change_list_item
-                    )
-                }
-                return NuxieNativeViewModelMutationResult(
-                    appliedCount: info.applied_count,
-                    correlationID: info.correlation_id,
-                    changes: changes
-                )
-            }
-        }
-    }
-
-    static func mutate(
-        _ mutations: [NuxieNativeViewModelMutation],
-        correlationID: UInt64,
-        resolve: (NuxieNativeViewModelReference) throws -> NuxieNativeViewModelHandle
-    ) throws -> NuxieNativeViewModelMutationResult {
-        let storage = NuxieNativeBorrowedStorage()
-        var native: [NuxViewModelMutation] = []
-        native.reserveCapacity(mutations.count)
-
-        for mutation in mutations {
-            var item = NuxViewModelMutation()
-            let instance: NuxieNativeViewModelReference
-            let path: String
-            switch mutation {
-            case .setString(let owner, let propertyPath, let value):
-                instance = owner
-                path = propertyPath
-                item.kind = NUX_VIEW_MODEL_MUTATION_KIND_SET_STRING.rawValue
-                item.bytes_value = storage.byteView(value)
-            case .setNumber(let owner, let propertyPath, let value):
-                instance = owner
-                path = propertyPath
-                item.kind = NUX_VIEW_MODEL_MUTATION_KIND_SET_NUMBER.rawValue
-                item.number_value = value
-            case .setBool(let owner, let propertyPath, let value):
-                instance = owner
-                path = propertyPath
-                item.kind = NUX_VIEW_MODEL_MUTATION_KIND_SET_BOOL.rawValue
-                item.bool_value = value ? 1 : 0
-            case .setColor(let owner, let propertyPath, let value):
-                instance = owner
-                path = propertyPath
-                item.kind = NUX_VIEW_MODEL_MUTATION_KIND_SET_COLOR.rawValue
-                item.integer_value = UInt64(value)
-            case .setEnumeration(let owner, let propertyPath, let value):
-                instance = owner
-                path = propertyPath
-                item.kind = NUX_VIEW_MODEL_MUTATION_KIND_SET_ENUM.rawValue
-                item.integer_value = value
-            case .fireTrigger(let owner, let propertyPath):
-                instance = owner
-                path = propertyPath
-                item.kind = NUX_VIEW_MODEL_MUTATION_KIND_FIRE_TRIGGER.rawValue
-            case .setListIndex(let owner, let propertyPath, let value):
-                instance = owner
-                path = propertyPath
-                item.kind = NUX_VIEW_MODEL_MUTATION_KIND_SET_LIST_INDEX.rawValue
-                item.integer_value = value
-            case .setImage(let owner, let propertyPath, let value):
-                instance = owner
-                path = propertyPath
-                item.kind = NUX_VIEW_MODEL_MUTATION_KIND_SET_IMAGE.rawValue
-                item.integer_value = value
-            case .setViewModel(let owner, let propertyPath, let value):
-                instance = owner
-                path = propertyPath
-                item.kind = NUX_VIEW_MODEL_MUTATION_KIND_SET_VIEW_MODEL.rawValue
-                item.related_instance = try resolve(value).owned.require()
-            case .listInsert(let owner, let propertyPath, let index, let value):
-                instance = owner
-                path = propertyPath
-                item.kind = NUX_VIEW_MODEL_MUTATION_KIND_LIST_INSERT.rawValue
-                item.index = index
-                item.related_instance = try resolve(value).owned.require()
-            case .listRemove(let owner, let propertyPath, let index):
-                instance = owner
-                path = propertyPath
-                item.kind = NUX_VIEW_MODEL_MUTATION_KIND_LIST_REMOVE.rawValue
-                item.index = index
-            case .listSwap(let owner, let propertyPath, let first, let second):
-                instance = owner
-                path = propertyPath
-                item.kind = NUX_VIEW_MODEL_MUTATION_KIND_LIST_SWAP.rawValue
-                item.index = first
-                item.second_index = second
-            case .listMove(let owner, let propertyPath, let from, let to):
-                instance = owner
-                path = propertyPath
-                item.kind = NUX_VIEW_MODEL_MUTATION_KIND_LIST_MOVE.rawValue
-                item.index = from
-                item.second_index = to
-            case .listSet(let owner, let propertyPath, let index, let value):
-                instance = owner
-                path = propertyPath
-                item.kind = NUX_VIEW_MODEL_MUTATION_KIND_LIST_SET.rawValue
-                item.index = index
-                item.related_instance = try resolve(value).owned.require()
-            case .listClear(let owner, let propertyPath):
-                instance = owner
-                path = propertyPath
-                item.kind = NUX_VIEW_MODEL_MUTATION_KIND_LIST_CLEAR.rawValue
-            }
-            guard item.index >= 0, item.second_index >= 0 else {
-                throw NuxieNativeRuntimeError.invalidNativeValue(
-                    "view model list indices must be nonnegative"
-                )
-            }
-            item.instance = try resolve(instance).owned.require()
-            item.path = storage.stringView(path)
-            native.append(item)
-        }
-
-        return try native.withUnsafeBufferPointer { buffer in
-            var batch = NuxViewModelMutationBatch()
-            batch.struct_size = UInt32(MemoryLayout<NuxViewModelMutationBatch>.size)
-            batch.mutations = buffer.baseAddress
-            batch.mutation_count = buffer.count
-            batch.correlation_id = correlationID
-            var result: OpaquePointer?
-            let callStatus = nux_view_model_mutate(&batch, &result)
-            guard let result else {
-                throw nativeFailure(status: callStatus, operation: "mutate view model")
-            }
-            defer { _ = nux_view_model_mutation_result_free(result) }
-            var info = NuxViewModelMutationResultInfo()
-            info.struct_size = UInt32(MemoryLayout<NuxViewModelMutationResultInfo>.size)
-            try requireOK(
-                nux_view_model_mutation_result_info(result, &info),
-                operation: "read mutation result"
-            )
-            guard callStatus == info.status else {
-                throw NuxieNativeRuntimeError.invalidNativeValue(
-                    "mutation status disagreement"
-                )
-            }
-            if callStatus != NUX_STATUS_OK.rawValue {
-                throw NuxieNativeRuntimeError.callFailed(
-                    NuxieNativeDiagnostic(
-                        status: NuxieNativeStatus(rawValue: info.status),
-                        code: try copyString(info.code, label: "mutation code"),
-                        message: try copyString(info.message, label: "mutation message")
-                    )
-                )
-            }
-            let changes = try (0..<info.change_count).map { index in
-                try copyViewModelChange(
-                    result: result,
-                    index: index,
-                    read: nux_view_model_mutation_result_change,
-                    readListItem: nux_view_model_mutation_result_change_list_item
-                )
-            }
-            return NuxieNativeViewModelMutationResult(
-                appliedCount: info.applied_count,
-                correlationID: info.correlation_id,
-                changes: changes
-            )
-        }
-    }
-
-    func close() throws { try owned.close() }
 }
 
 private final class NuxieNativeRendererHandle: @unchecked Sendable {
@@ -6625,97 +4439,6 @@ private func copyHostValue(
         return .object(fields)
     default:
         throw NuxieNativeRuntimeError.invalidNativeValue("unknown host value kind \(view.kind)")
-    }
-}
-
-private typealias ReadViewModelChange = (
-    OpaquePointer?,
-    Int,
-    UnsafeMutablePointer<NuxViewModelChangeView>?
-) -> UInt32
-
-private typealias ReadViewModelChangeListItem = (
-    OpaquePointer?,
-    Int,
-    Int,
-    UnsafeMutablePointer<UInt64>?
-) -> UInt32
-
-private func copyViewModelChange(
-    result: OpaquePointer,
-    index: Int,
-    read: ReadViewModelChange,
-    readListItem: ReadViewModelChangeListItem
-) throws -> NuxieNativeViewModelChange {
-    var view = NuxViewModelChangeView()
-    view.struct_size = UInt32(MemoryLayout<NuxViewModelChangeView>.size)
-    try requireOK(read(result, index, &view), operation: "read view model change")
-    guard let origin = NuxieNativeViewModelChange.Origin(rawValue: view.origin) else {
-        throw NuxieNativeRuntimeError.invalidNativeValue("unknown view model change origin")
-    }
-    let listItems = try (0..<view.list_item_count).map { itemIndex in
-        var identity: UInt64 = 0
-        try requireOK(
-            readListItem(result, index, itemIndex, &identity),
-            operation: "read changed list item"
-        )
-        return identity
-    }
-    return NuxieNativeViewModelChange(
-        origin: origin,
-        correlationID: view.correlation_id,
-        ownerInstanceID: view.owner_instance_id,
-        propertyIndex: view.property_index,
-        value: try copyViewModelValue(
-            kind: view.kind,
-            bytes: view.bytes_value,
-            number: view.number_value,
-            integer: view.integer_value,
-            bool: view.bool_value,
-            referencedInstance: view.referenced_instance_id,
-            listItems: listItems
-        )
-    )
-}
-
-private func copyViewModelValue(
-    kind: UInt32,
-    bytes: NuxByteView,
-    number: Float,
-    integer: UInt64,
-    bool: UInt32,
-    referencedInstance: UInt64,
-    listItems: [UInt64]
-) throws -> NuxieNativeViewModelValue {
-    switch kind {
-    case NUX_VIEW_MODEL_VALUE_KIND_UNSUPPORTED.rawValue:
-        return .unsupported
-    case NUX_VIEW_MODEL_VALUE_KIND_STRING.rawValue,
-         NUX_VIEW_MODEL_VALUE_KIND_BLOB.rawValue:
-        return .bytes(try copyData(bytes, label: "view model bytes"))
-    case NUX_VIEW_MODEL_VALUE_KIND_NUMBER.rawValue:
-        return .number(number)
-    case NUX_VIEW_MODEL_VALUE_KIND_BOOL.rawValue:
-        guard bool == 0 || bool == 1 else {
-            throw NuxieNativeRuntimeError.invalidNativeValue("non-canonical view model boolean")
-        }
-        return .bool(bool == 1)
-    case NUX_VIEW_MODEL_VALUE_KIND_VIEW_MODEL.rawValue:
-        return .referencedInstance(referencedInstance)
-    case NUX_VIEW_MODEL_VALUE_KIND_LIST.rawValue:
-        return .list(listItems)
-    case NUX_VIEW_MODEL_VALUE_KIND_COLOR.rawValue,
-         NUX_VIEW_MODEL_VALUE_KIND_ENUM.rawValue,
-         NUX_VIEW_MODEL_VALUE_KIND_TRIGGER.rawValue,
-         NUX_VIEW_MODEL_VALUE_KIND_LIST_INDEX.rawValue,
-         NUX_VIEW_MODEL_VALUE_KIND_IMAGE.rawValue,
-         NUX_VIEW_MODEL_VALUE_KIND_FONT.rawValue,
-         NUX_VIEW_MODEL_VALUE_KIND_ARTBOARD.rawValue:
-        return .integer(integer)
-    default:
-        throw NuxieNativeRuntimeError.invalidNativeValue(
-            "unknown view model value kind \(kind)"
-        )
     }
 }
 

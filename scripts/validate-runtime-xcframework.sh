@@ -332,11 +332,11 @@ else
 fi
 
 for archive in "${archives[@]}"; do
-    require_symbol "${archive}" _nux_file_import_metal
+    require_symbol "${archive}" _nux_file_new_empty_metal
+    require_symbol "${archive}" _nux_file_register_image
     require_symbol "${archive}" _nux_player_step
-    require_symbol "${archive}" _nux_view_model_instance_snapshot
     require_symbol "${archive}" _nux_renderer_new_metal
-    require_symbol "${archive}" _nux_product_file_import_configured
+    require_symbol "${archive}" _nux_product_file_register_shader
     require_symbol "${archive}" _nux_machine_closed
 done
 

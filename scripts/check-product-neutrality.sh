@@ -46,7 +46,6 @@ if git grep -nE "$prohibited" -- \
   ':!fixtures/journeys/rendered-semantic-roles/release.json' \
   ':!fixtures/journeys/rendered-semantic-roles/renders/sha256/ecb708c13c90b997a7ca327c71c6dcb6a63a5ecd939631e3e2f32955c0f3fe2e.nux' \
   ':!fixtures/journeys/rendered-semantic-roles/report.json' \
-  ':!fixtures/journeys/rendered-semantic-roles/screen.riv' \
   ':!fixtures/journeys/rendered-semantic-screen-control-condition/provenance.json' \
   ':!fixtures/journeys/rendered-semantic-screen-control-error/provenance.json' \
   ':!fixtures/journeys/rendered-semantic-screen-control/provenance.json' \
@@ -55,7 +54,6 @@ if git grep -nE "$prohibited" -- \
   ':!fixtures/runtime/choices-set/provenance.json' \
   ':!fixtures/runtime/emit-values/provenance.json' \
   ':!fixtures/runtime/script-tap/provenance.json' \
-  ':!fixtures/runtime/scripted-input/screen.riv' \
   ':!fixtures/runtime/system-font-axes/provenance.json'
 then
   echo "The public SDK contains Editor-product-specific support. Keep that harness in nuxie-dev." >&2

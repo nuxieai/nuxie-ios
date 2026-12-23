@@ -887,7 +887,7 @@ package actor NuxMachineEdge {
         var upgradedPictures: Set<String> = []
         /// Per-page asset dependency scope resolved via
         /// `nux_machine_scene_screen_assets(session, presented.route)` (failing
-        /// closed to all plan assets when unresolved or for legacy `.riv` plans).
+        /// closed to all plan assets when unresolved).
         let assetScope: ScreenAssetScope
     }
 
@@ -937,11 +937,11 @@ package actor NuxMachineEdge {
     package var serverCallsInFlight: Int { serverTasks.count }
     /// Optional test seam to simulate engine refusal (`invalidArgument`) on a
     /// row step begin (`isBetween == false` for `stepBeginRow`, `true` for
-    /// `stepBeginBetween`) on zero-`.riv` empty surfaces where `nux-capi`
-    /// ignores legacy `.riv` live-step requests.
+    /// `stepBeginBetween`) on empty command-built surfaces where `nux-capi`
+    /// ignores legacy live-step requests.
     private var rowStepBeginRefuser: (@Sendable (NuxMachineShown, Bool) -> Bool)?
     /// Optional test seam overriding `session.rowHalf(for:)` in `watch`, so
-    /// watchdog-deadline tests remain deterministic when zero-`.riv` empty
+    /// watchdog-deadline tests remain deterministic when empty command-built
     /// surfaces advance `SurfaceFade` on the session wall clock.
     private var rowHalfReader: (@Sendable (NuxMachineShown) throws -> NuxMachineRowHalf?)?
 
@@ -1801,16 +1801,23 @@ package actor NuxMachineEdge {
     }
 
     /// Loads and caches the plan's immutable scene asset table and intrinsic
-    /// dimensions once per edge.
+    /// dimensions once per edge. Rejects confirmed legacy binary scene records
+    /// before any asset downloads or recovery flows are scheduled.
     private func loadSceneAssetCatalog() throws -> SceneAssetCatalog {
         if let cached = sceneAssetCatalog {
             return cached
         }
-        let hasRecords = (try? session.hasSceneRecords()) ?? true
+        let hasRecords = try? session.hasSceneRecords()
+        if hasRecords == true {
+            throw NuxMachineEdgeFault(
+                code: "edge.unsupported-records",
+                detail: "legacy binary scene records are not supported; expected an empty command-built surface"
+            )
+        }
         let assets = try session.sceneAssets()
         let dimensions = try (0..<assets.count).map { try session.sceneAssetDimensions(at: $0) }
         let catalog = SceneAssetCatalog(
-            recordsEmpty: !hasRecords,
+            recordsEmpty: hasRecords == false,
             assets: assets,
             dimensions: dimensions
         )
@@ -1822,7 +1829,7 @@ package actor NuxMachineEdge {
     /// (`0..<catalog.assets.count`) required by `route` (including
     /// `Presentation::in_scene()` transitions: `fade`, `none`, `custom`).
     /// Fails closed to the full asset list whenever `recordsEmpty` is `false`
-    /// (legacy `.riv` plans) or `nux_machine_scene_screen_assets` reports an
+    /// or `nux_machine_scene_screen_assets` reports an
     /// error or out-of-range ordinal.
     private func resolveAssetOrdinals(for route: String, catalog: SceneAssetCatalog) -> [Int] {
         guard !catalog.assets.isEmpty else { return [] }
@@ -4647,9 +4654,9 @@ package actor NuxMachineEdge {
         }
     }
 
-    /// The name of the page's keyed list, as the session gives it. On zero-`.riv`
-    /// empty command-built surfaces (`session.sceneRecords().isEmpty`), the session
-    /// has no `.riv` `page` artboard and answers `noArtboard`; return `"page"` so
+    /// The name of the page's keyed list, as the session gives it. On empty
+    /// command-built surfaces (`session.sceneRecords().isEmpty`), the session
+    /// has no authored `page` artboard and answers `noArtboard`; return `"page"` so
     /// row-sleep bookkeeping continues without faulting while `Session` drives row
     /// visibility directly via command batches.
     private func pageList(now: Int64, _ delivery: inout Delivery) async -> String? {
@@ -5661,13 +5668,12 @@ package actor NuxMachineEdge {
     /// each picture is the bytes the byte source gave for its path in the
     /// folder (`supplied`); nothing is asked here, and the edge calls this
     /// only once every path has its bytes. The positions stay here: they
-    /// become the import's asset ordinals and nothing else sees them. The
-    /// records' own catalog ([`NuxieNativeRuntime.inspectAssets`]) is read
-    /// to give the import what it expects. Records that hold an asset the
-    /// session's list does not name, or a path with no bytes, stop the edge
-    /// with `edge.unsupplied-asset`, naming it.
+    /// become the empty-surface asset ordinals and nothing else sees them.
+    /// Legacy binary scene records are refused with `edge.unsupported-records`,
+    /// and any missing path stops the edge with `edge.unsupplied-asset`,
+    /// naming it.
     ///
-    /// Each face the import is given, a folder's or the platform's, is also
+    /// Each face the surface is given, a folder's or the platform's, is also
     /// made a `CGFont` here, once, by its position: the face a platform
     /// field draws with when its look names that font. A face whose bytes
     /// hold none is left out, and its field draws in the system font.
@@ -5682,14 +5688,19 @@ package actor NuxMachineEdge {
                                     sharedRenderer: NuxieNativeSharedRenderer?) async throws
         -> (player: NuxieNativeRuntime, faces: [UInt32: NuxMachineFace], videos: [NuxMachineVideoSource],
             audioClips: [String: Data], upgradedPictures: Set<String>) {
+        guard records.isEmpty else {
+            throw NuxMachineEdgeFault(
+                code: "edge.unsupported-records",
+                detail: "legacy binary scene records are not supported; expected an empty command-built surface"
+            )
+        }
         var external: [Int: Data] = [:]
         var platformFont: [(position: Int, style: NuxMachineFontStyle)] = []
         var videos: [NuxMachineVideoSource] = []
         var audioClips: [String: Data] = [:]
         var upgradedPictures: Set<String> = []
-        let scopedEmptySurface = records.isEmpty
         for (position, asset) in assets.enumerated() {
-            if scopedEmptySurface && !includedOrdinals.contains(position) {
+            if !includedOrdinals.contains(position) {
                 continue
             }
             switch asset {
@@ -5708,8 +5719,7 @@ package actor NuxMachineEdge {
                     if deferredPictureRequests.contains(request) {
                         upgradedPictures.insert(path)
                     }
-                } else if records.isEmpty,
-                          deferredPictureRequests.contains(request),
+                } else if deferredPictureRequests.contains(request),
                           position < assetDimensions.count,
                           assetDimensions[position].width > 0,
                           assetDimensions[position].height > 0 {
@@ -5743,17 +5753,6 @@ package actor NuxMachineEdge {
                 ))
             }
         }
-        let expected: [NuxieNativeFileAssetDescriptor]
-        if records.isEmpty {
-            expected = []
-        } else {
-            expected = try await NuxieNativeRuntime.inspectAssets(bytes: records)
-            if let unnamed = expected.first(where: { $0.ordinal >= assets.count }) {
-                throw NuxMachineEdgeFault(code: "edge.unsupplied-asset",
-                    detail: "the records hold asset \(unnamed.ordinal) (\(unnamed.name)), which the session's list "
-                        + "does not name")
-            }
-        }
         var leases: [ExperienceRuntimeSystemFontCache.Lease] = []
         do {
             for (position, style) in platformFont {
@@ -5769,140 +5768,128 @@ package actor NuxMachineEdge {
         do {
             // A phone's size in points until the owner lays it out at its
             // view's size, before the first step.
-            let player: NuxieNativeRuntime
             var registeredAssetIDByPosition: [Int: UInt32] = [:]
-            if records.isEmpty {
-                let declaredNames = Set(assets.map { asset -> String in
-                    switch asset {
-                    case .platformFont(.normal): "System"
-                    case .platformFont(.italic): "System Italic"
-                    case .font(let p), .picture(let p), .video(let p), .script(let p),
-                         .shader(let p), .model3d(let p), .audio(let p):
-                        p
-                    }
-                })
-                var reservedPrefix = "__nux_reserved_slot_"
-                while declaredNames.contains(where: { $0.hasPrefix(reservedPrefix) }) {
-                    reservedPrefix += "_"
+            let declaredNames = Set(assets.map { asset -> String in
+                switch asset {
+                case .platformFont(.normal): "System"
+                case .platformFont(.italic): "System Italic"
+                case .font(let p), .picture(let p), .video(let p), .script(let p),
+                     .shader(let p), .model3d(let p), .audio(let p):
+                    p
                 }
-                var nextSurfaceAssetID: UInt32 = 0
-                var seenFontIDs: [String: UInt32] = [:]
-                var seenImageIDs: [String: UInt32] = [:]
-                var seenVideoIDs: [String: UInt32] = [:]
-                var seenScriptIDs: [String: UInt32] = [:]
-                var seenShaderIDs: [String: UInt32] = [:]
-                var seenModelIDs: [String: UInt32] = [:]
-                func recordRegistration(_ name: String, in map: inout [String: UInt32]) -> UInt32 {
-                    if let existing = map[name] {
-                        return existing
-                    }
-                    let assigned = nextSurfaceAssetID
-                    nextSurfaceAssetID &+= 1
-                    map[name] = assigned
-                    return assigned
-                }
-                let surfaceAssets: [NuxieNativeRuntime.EmptySurfaceAsset] = try assets.enumerated().compactMap { position, asset in
-                    if !includedOrdinals.contains(position) {
-                        // Reserve an empty 1x1 placeholder slot with a collision-free
-                        // name so EngineAssetStore assigns exact original global
-                        // ordinals to all following visible fonts and videos without
-                        // decoding or allocating GPU textures for off-screen assets.
-                        let slotName = "\(reservedPrefix)\(position)"
-                        registeredAssetIDByPosition[position] = recordRegistration(slotName, in: &seenImageIDs)
-                        return .image(name: slotName, bytes: Data(), width: 1, height: 1)
-                    }
-                    let dims = position < assetDimensions.count ? assetDimensions[position] : (width: 0, height: 0)
-                    switch asset {
-                    case .platformFont(let style):
-                        guard let bytes = external[position] else {
-                            throw NuxMachineEdgeFault(code: "edge.unsupplied-asset",
-                                detail: "no bytes for platform font \(style.rawValue)")
-                        }
-                        let name = style == .italic ? "System Italic" : "System"
-                        registeredAssetIDByPosition[position] = recordRegistration(name, in: &seenFontIDs)
-                        return .font(name: name, bytes: bytes)
-                    case .font(let path):
-                        guard let bytes = external[position] else {
-                            throw NuxMachineEdgeFault(code: "edge.unsupplied-asset",
-                                detail: "no bytes for \(path), which a view shows")
-                        }
-                        registeredAssetIDByPosition[position] = recordRegistration(path, in: &seenFontIDs)
-                        return .font(name: path, bytes: bytes)
-                    case .picture(let path):
-                        guard let bytes = external[position] else {
-                            throw NuxMachineEdgeFault(code: "edge.unsupplied-asset",
-                                detail: "no bytes for \(path), which a view shows")
-                        }
-                        registeredAssetIDByPosition[position] = recordRegistration(path, in: &seenImageIDs)
-                        return .image(
-                            name: path,
-                            bytes: bytes,
-                            width: Float(dims.width),
-                            height: Float(dims.height)
-                        )
-                    case .video(let path):
-                        registeredAssetIDByPosition[position] = recordRegistration(path, in: &seenVideoIDs)
-                        return .video(
-                            name: path,
-                            bytes: Data(),
-                            sourceKey: path,
-                            contentType: "",
-                            width: Float(dims.width),
-                            height: Float(dims.height)
-                        )
-                    case .script(let path):
-                        guard let bytes = external[position] else {
-                            throw NuxMachineEdgeFault(code: "edge.unsupplied-asset",
-                                detail: "no bytes for \(path), which a view shows")
-                        }
-                        registeredAssetIDByPosition[position] = recordRegistration(path, in: &seenScriptIDs)
-                        return .script(name: path, bytes: bytes)
-                    case .shader(let path):
-                        guard let bytes = external[position] else {
-                            throw NuxMachineEdgeFault(code: "edge.unsupplied-asset",
-                                detail: "no bytes for \(path), which a view shows")
-                        }
-                        registeredAssetIDByPosition[position] = recordRegistration(path, in: &seenShaderIDs)
-                        return .shader(name: path, bytes: bytes, trustedNativeShader: trustsNativeShaders)
-                    case .model3d(let path):
-                        guard let bytes = external[position] else {
-                            throw NuxMachineEdgeFault(code: "edge.unsupplied-asset",
-                                detail: "no bytes for \(path), which a view shows")
-                        }
-                        registeredAssetIDByPosition[position] = recordRegistration(path, in: &seenModelIDs)
-                        return .model3d(name: path, bytes: bytes)
-                    case .audio:
-                        // Audio clips are played by `Scene3dAudioPlayer` on the
-                        // host from `"scene3d.audio"` commands and are never
-                        // registered on `nux::File`. Reserve the ordinal slot so
-                        // subsequent fonts/videos retain their global ordinal.
-                        let slotName = "\(reservedPrefix)\(position)"
-                        registeredAssetIDByPosition[position] = recordRegistration(slotName, in: &seenImageIDs)
-                        return .image(name: slotName, bytes: Data(), width: 1, height: 1)
-                    }
-                }
-                player = try await NuxieNativeRuntime.openEmptySurface(
-                    width: 390,
-                    height: 844,
-                    assets: surfaceAssets,
-                    artboardIndex: artboard,
-                    player: .defaultScene,
-                    pixelWidth: 390,
-                    pixelHeight: 844,
-                    sharedRenderer: sharedRenderer
-                )
-            } else {
-                player = try await NuxieNativeRuntime.open(
-                    bytes: records, artboardIndex: artboard, player: .defaultScene, pixelWidth: 390, pixelHeight: 844,
-                    importMode: .configured(
-                        moduleName: "nuxie",
-                        expectedAssets: expected,
-                        externalAssets: external,
-                        videoEnabled: !videos.isEmpty
-                    ))
+            })
+            var reservedPrefix = "__nux_reserved_slot_"
+            while declaredNames.contains(where: { $0.hasPrefix(reservedPrefix) }) {
+                reservedPrefix += "_"
             }
+            var nextSurfaceAssetID: UInt32 = 0
+            var seenFontIDs: [String: UInt32] = [:]
+            var seenImageIDs: [String: UInt32] = [:]
+            var seenVideoIDs: [String: UInt32] = [:]
+            var seenScriptIDs: [String: UInt32] = [:]
+            var seenShaderIDs: [String: UInt32] = [:]
+            var seenModelIDs: [String: UInt32] = [:]
+            func recordRegistration(_ name: String, in map: inout [String: UInt32]) -> UInt32 {
+                if let existing = map[name] {
+                    return existing
+                }
+                let assigned = nextSurfaceAssetID
+                nextSurfaceAssetID &+= 1
+                map[name] = assigned
+                return assigned
+            }
+            let surfaceAssets: [NuxieNativeRuntime.EmptySurfaceAsset] = try assets.enumerated().compactMap { position, asset in
+                if !includedOrdinals.contains(position) {
+                    // Reserve an empty 1x1 placeholder slot with a collision-free
+                    // name so EngineAssetStore assigns exact original global
+                    // ordinals to all following visible fonts and videos without
+                    // decoding or allocating GPU textures for off-screen assets.
+                    let slotName = "\(reservedPrefix)\(position)"
+                    registeredAssetIDByPosition[position] = recordRegistration(slotName, in: &seenImageIDs)
+                    return .image(name: slotName, bytes: Data(), width: 1, height: 1)
+                }
+                let dims = position < assetDimensions.count ? assetDimensions[position] : (width: 0, height: 0)
+                switch asset {
+                case .platformFont(let style):
+                    guard let bytes = external[position] else {
+                        throw NuxMachineEdgeFault(code: "edge.unsupplied-asset",
+                            detail: "no bytes for platform font \(style.rawValue)")
+                    }
+                    let name = style == .italic ? "System Italic" : "System"
+                    registeredAssetIDByPosition[position] = recordRegistration(name, in: &seenFontIDs)
+                    return .font(name: name, bytes: bytes)
+                case .font(let path):
+                    guard let bytes = external[position] else {
+                        throw NuxMachineEdgeFault(code: "edge.unsupplied-asset",
+                            detail: "no bytes for \(path), which a view shows")
+                    }
+                    registeredAssetIDByPosition[position] = recordRegistration(path, in: &seenFontIDs)
+                    return .font(name: path, bytes: bytes)
+                case .picture(let path):
+                    guard let bytes = external[position] else {
+                        throw NuxMachineEdgeFault(code: "edge.unsupplied-asset",
+                            detail: "no bytes for \(path), which a view shows")
+                    }
+                    registeredAssetIDByPosition[position] = recordRegistration(path, in: &seenImageIDs)
+                    return .image(
+                        name: path,
+                        bytes: bytes,
+                        width: Float(dims.width),
+                        height: Float(dims.height)
+                    )
+                case .video(let path):
+                    registeredAssetIDByPosition[position] = recordRegistration(path, in: &seenVideoIDs)
+                    return .video(
+                        name: path,
+                        bytes: Data(),
+                        sourceKey: path,
+                        contentType: "",
+                        width: Float(dims.width),
+                        height: Float(dims.height)
+                    )
+                case .script(let path):
+                    guard let bytes = external[position] else {
+                        throw NuxMachineEdgeFault(code: "edge.unsupplied-asset",
+                            detail: "no bytes for \(path), which a view shows")
+                    }
+                    registeredAssetIDByPosition[position] = recordRegistration(path, in: &seenScriptIDs)
+                    return .script(name: path, bytes: bytes)
+                case .shader(let path):
+                    guard let bytes = external[position] else {
+                        throw NuxMachineEdgeFault(code: "edge.unsupplied-asset",
+                            detail: "no bytes for \(path), which a view shows")
+                    }
+                    registeredAssetIDByPosition[position] = recordRegistration(path, in: &seenShaderIDs)
+                    return .shader(name: path, bytes: bytes, trustedNativeShader: trustsNativeShaders)
+                case .model3d(let path):
+                    guard let bytes = external[position] else {
+                        throw NuxMachineEdgeFault(code: "edge.unsupplied-asset",
+                            detail: "no bytes for \(path), which a view shows")
+                    }
+                    registeredAssetIDByPosition[position] = recordRegistration(path, in: &seenModelIDs)
+                    return .model3d(name: path, bytes: bytes)
+                case .audio:
+                    // Audio clips are played by `Scene3dAudioPlayer` on the
+                    // host from `"scene3d.audio"` commands and are never
+                    // registered on `nux::File`. Reserve the ordinal slot so
+                    // subsequent fonts/videos retain their global ordinal.
+                    let slotName = "\(reservedPrefix)\(position)"
+                    registeredAssetIDByPosition[position] = recordRegistration(slotName, in: &seenImageIDs)
+                    return .image(name: slotName, bytes: Data(), width: 1, height: 1)
+                }
+            }
+            let player = try await NuxieNativeRuntime.openEmptySurface(
+                width: 390,
+                height: 844,
+                assets: surfaceAssets,
+                artboardIndex: artboard,
+                player: .defaultScene,
+                pixelWidth: 390,
+                pixelHeight: 844,
+                sharedRenderer: sharedRenderer
+            )
             ExperienceRuntimeSystemFontCache.shared.didImport(leases)
-            if records.isEmpty, !videos.isEmpty {
+            if !videos.isEmpty {
                 videos = videos.map { source in
                     let pos = Int(source.assetID)
                     guard let resolvedID = registeredAssetIDByPosition[pos], resolvedID != source.assetID else {
@@ -5919,7 +5906,7 @@ package actor NuxMachineEdge {
             }
             var faces: [UInt32: NuxMachineFace] = [:]
             for (position, asset) in assets.enumerated() {
-                if scopedEmptySurface && !includedOrdinals.contains(position) {
+                if !includedOrdinals.contains(position) {
                     continue
                 }
                 switch asset {

@@ -416,14 +416,13 @@ final class PrimerPhase3SharedMetalAndSemanticsTests: XCTestCase {
     }
 
     func testQuarantineSharedExecutorRecoversImmediatelyWhenActiveThreadIsBlocked() async throws {
-        let rivURL = try locateUnitFixture(named: "semantic_text.riv")
-        let rivBytes = try Data(contentsOf: rivURL)
         let shared = NuxieNativeSharedRenderer()
         let blockedEntered = DispatchSemaphore(value: 0)
         let releaseBlocked = DispatchSemaphore(value: 0)
         var screen1: NuxieNativeRuntime?
         var screen2: NuxieNativeRuntime?
         var screen3: NuxieNativeRuntime?
+        var screen4: NuxieNativeRuntime?
         do {
             let opened1 = try await NuxieNativeRuntime.openEmptySurface(
                 assets: [],
@@ -460,7 +459,7 @@ final class PrimerPhase3SharedMetalAndSemanticsTests: XCTestCase {
             )
             XCTAssertFalse(shared.isReady)
 
-            // While the old thread is STILL blocked, new opens, asset inspections, and prewarm succeed on a new thread.
+            // While the old thread is STILL blocked, new empty-surface opens and prewarm succeed on a new thread.
             let opened3 = try await NuxieNativeRuntime.openEmptySurface(
                 assets: [],
                 pixelWidth: 390,
@@ -473,11 +472,17 @@ final class PrimerPhase3SharedMetalAndSemanticsTests: XCTestCase {
             XCTAssertFalse(opened3.isExecutorQuarantined)
             XCTAssertTrue(shared.isReady)
 
-            _ = try await NuxieNativeRuntime.inspectAssets(
-                bytes: rivBytes,
-                videoEnabled: false,
+            let opened4 = try await NuxieNativeRuntime.openEmptySurface(
+                assets: [
+                    .image(name: "assets/placeholder.png", bytes: Data(), width: 4, height: 4)
+                ],
+                pixelWidth: 390,
+                pixelHeight: 844,
                 sharedRenderer: shared
             )
+            screen4 = opened4
+            let secondFreshThread = try await opened4.executorThreadIdentity()
+            XCTAssertEqual(secondFreshThread, freshThread)
             let prewarmedFresh = await shared.prewarm(prewarmSystemFont: false)
             XCTAssertTrue(prewarmedFresh)
             let creationCount = try await shared.rendererCreationCount()
@@ -488,12 +493,14 @@ final class PrimerPhase3SharedMetalAndSemanticsTests: XCTestCase {
             try await opened1.close()
             try await opened2.close()
             try await opened3.close()
+            try await opened4.close()
             try await shared.closeForTesting()
         } catch {
             releaseBlocked.signal()
             try? await screen1?.close()
             try? await screen2?.close()
             try? await screen3?.close()
+            try? await screen4?.close()
             try? await shared.closeForTesting()
             throw error
         }
@@ -669,10 +676,9 @@ final class PrimerPhase3SharedMetalAndSemanticsTests: XCTestCase {
     }
 
     func testSharedRendererReplacesClosedExecutorAutomatically() async throws {
-        let rivURL = try locateUnitFixture(named: "semantic_text.riv")
-        let rivBytes = try Data(contentsOf: rivURL)
         let shared = NuxieNativeSharedRenderer()
-        var openedScreen: NuxieNativeRuntime?
+        var openedScreen1: NuxieNativeRuntime?
+        var openedScreen2: NuxieNativeRuntime?
         do {
             // 1. Dead executor BEFORE first prewarm: `prewarm` replaces the lane automatically.
             let initialThread = try await shared.executorThreadIdentity()
@@ -696,62 +702,85 @@ final class PrimerPhase3SharedMetalAndSemanticsTests: XCTestCase {
             let thread2 = try await shared.executorThreadIdentity()
             XCTAssertNotEqual(thread2, thread1)
 
-            // 3. Shut down again and verify `openEmptySurface` and `inspectAssets` also recover automatically.
+            // 3. Shut down again and verify `openEmptySurface` also recovers automatically.
             try await shared.shutDownActiveExecutorForTesting()
             XCTAssertFalse(shared.isReady)
-            let opened = try await NuxieNativeRuntime.openEmptySurface(
+            let opened1 = try await NuxieNativeRuntime.openEmptySurface(
                 assets: [],
                 pixelWidth: 390,
                 pixelHeight: 844,
                 sharedRenderer: shared
             )
-            openedScreen = opened
-            let thread3 = try await opened.executorThreadIdentity()
+            openedScreen1 = opened1
+            let thread3 = try await opened1.executorThreadIdentity()
             XCTAssertNotEqual(thread3, thread2)
             XCTAssertTrue(shared.isReady)
 
-            _ = try await NuxieNativeRuntime.inspectAssets(
-                bytes: rivBytes,
-                videoEnabled: false,
+            let opened2 = try await NuxieNativeRuntime.openEmptySurface(
+                assets: [
+                    .image(name: "assets/placeholder.png", bytes: Data(), width: 4, height: 4)
+                ],
+                pixelWidth: 390,
+                pixelHeight: 844,
                 sharedRenderer: shared
             )
+            openedScreen2 = opened2
+            let thread4 = try await opened2.executorThreadIdentity()
+            XCTAssertEqual(thread4, thread3)
 
-            try await opened.close()
+            try await opened1.close()
+            try await opened2.close()
             try await shared.closeForTesting()
         } catch {
-            try? await openedScreen?.close()
+            try? await openedScreen1?.close()
+            try? await openedScreen2?.close()
             try? await shared.closeForTesting()
             throw error
         }
     }
 
-    func testInspectAssetsReusesSharedRendererWithoutCreatingThrowawayRenderer() async throws {
-        let rivURL = try locateUnitFixture(named: "semantic_text.riv")
-        let rivBytes = try Data(contentsOf: rivURL)
+    func testEmptySurfaceOpensReuseSharedRendererWithoutCreatingThrowawayRenderer() async throws {
         let shared = NuxieNativeSharedRenderer()
+        var first: NuxieNativeRuntime?
+        var second: NuxieNativeRuntime?
         do {
             let prewarmed = await shared.prewarm(prewarmSystemFont: false)
             XCTAssertTrue(prewarmed)
             let before = try await shared.rendererCreationCount()
             XCTAssertEqual(before, 1)
+            let sharedThread = try await shared.executorThreadIdentity()
 
-            let firstAssets = try await NuxieNativeRuntime.inspectAssets(
-                bytes: rivBytes,
-                videoEnabled: false,
+            let opened1 = try await NuxieNativeRuntime.openEmptySurface(
+                assets: [],
+                pixelWidth: 390,
+                pixelHeight: 844,
                 sharedRenderer: shared
             )
-            let secondAssets = try await NuxieNativeRuntime.inspectAssets(
-                bytes: rivBytes,
-                videoEnabled: true,
+            first = opened1
+            let opened2 = try await NuxieNativeRuntime.openEmptySurface(
+                assets: [
+                    .image(name: "assets/placeholder.png", bytes: Data(), width: 4, height: 4)
+                ],
+                pixelWidth: 390,
+                pixelHeight: 844,
                 sharedRenderer: shared
             )
-            XCTAssertEqual(firstAssets, secondAssets)
+            second = opened2
+
+            let thread1 = try await opened1.executorThreadIdentity()
+            let thread2 = try await opened2.executorThreadIdentity()
+            XCTAssertEqual(thread1, sharedThread)
+            XCTAssertEqual(thread2, sharedThread)
             let after = try await shared.rendererCreationCount()
-            XCTAssertEqual(after, 1, "inspectAssets must reuse the shared renderer rather than creating throwaway ones")
+            XCTAssertEqual(after, 1, "openEmptySurface must reuse the shared renderer rather than creating throwaway ones")
             XCTAssertTrue(shared.isReady)
 
+            try await opened1.close()
+            try await opened2.close()
             try await shared.closeForTesting()
         } catch {
+            try? await first?.close()
+            try? await second?.close()
             try? await shared.closeForTesting()
             throw error
         }
@@ -773,12 +802,6 @@ final class PrimerPhase3SharedMetalAndSemanticsTests: XCTestCase {
                 sharedRenderer: shared
             )
             do {
-                let beforeAssets = try await runtime.fileAssets()
-                let placeholder = try XCTUnwrap(beforeAssets.first(where: { $0.name == "assets/hero.png" }))
-                XCTAssertEqual(placeholder.kind, .image)
-                XCTAssertFalse(placeholder.isEmbedded)
-                XCTAssertFalse(placeholder.hasContentsRecord)
-
                 _ = try await runtime.step(elapsedSeconds: 0)
 
                 // Hot-swap real decoded bytes into the live placeholder on the open player.
@@ -788,12 +811,6 @@ final class PrimerPhase3SharedMetalAndSemanticsTests: XCTestCase {
                     width: 4,
                     height: 4
                 )
-
-                let afterAssets = try await runtime.fileAssets()
-                let upgraded = try XCTUnwrap(afterAssets.first(where: { $0.name == "assets/hero.png" }))
-                XCTAssertEqual(upgraded.kind, .image)
-                XCTAssertTrue(upgraded.isEmbedded)
-                XCTAssertTrue(upgraded.hasContentsRecord)
 
                 _ = try await runtime.step(elapsedSeconds: 1.0 / 60.0)
 
