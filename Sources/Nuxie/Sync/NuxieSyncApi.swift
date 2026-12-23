@@ -13,6 +13,10 @@ package enum NuxieSyncApiError: LocalizedError, Equatable, Sendable {
     case syncFirstRequired(message: String)
     case conflict(message: String, region: Int? = nil, home: URL? = nil)
     case gone(message: String)
+    case previewSessionEnded(reason: PreviewSessionEndedReason, message: String)
+    case previewOverrideDisabled(message: String)
+    case previewSessionRequired(message: String)
+    case draftBuildRequired(message: String)
     case payloadTooLarge(message: String)
     case moved(region: Int, home: URL, message: String)
     case rateLimited(retryAfter: TimeInterval?, message: String)
@@ -43,6 +47,14 @@ package enum NuxieSyncApiError: LocalizedError, Equatable, Sendable {
             return "Conflict (409): \(message)"
         case .gone(let message):
             return "Install gone (410): \(message)"
+        case .previewSessionEnded(let reason, _):
+            return "Preview session ended (\(reason.rawValue), 410): \(reason.displayMessage)"
+        case .previewOverrideDisabled(let message):
+            return "Preview override disabled (403): \(message)"
+        case .previewSessionRequired(let message):
+            return "Preview session required (403): \(message)"
+        case .draftBuildRequired(let message):
+            return "Draft build required (409): \(message)"
         case .payloadTooLarge(let message):
             return "Payload too large (413): \(message)"
         case .moved(let region, let home, let message):
@@ -80,7 +92,9 @@ package enum NuxieSyncApiError: LocalizedError, Equatable, Sendable {
         case .invalidURL, .invalidResponse, .timeout, .transportError:
             return false
         case .badRequest, .unauthorized, .notFound, .syncGap,
-             .syncFirstRequired, .conflict, .gone, .payloadTooLarge, .moved,
+             .syncFirstRequired, .conflict, .gone, .previewSessionEnded,
+             .previewOverrideDisabled, .previewSessionRequired, .draftBuildRequired,
+             .payloadTooLarge, .moved,
              .rateLimited, .serviceUnavailable, .httpError, .decodingError:
             return true
         }
@@ -171,6 +185,10 @@ package protocol NuxieSyncApiProtocol: Sendable {
     func wait(install: UUID, revision: Int64, baseURL: URL?) async throws -> SyncWaitResponse
     func sendEvents(_ request: SyncEventsBatchRequest) async throws -> SyncEventsBatchResponse
     func fetchPublished(ifNoneMatch: String?) async throws -> SyncPublishedFetchResult
+    func redeemPreviewSession(_ request: PreviewRedeemRequest) async throws -> PreviewRedeemResponse
+    func previewHeartbeat() async throws -> PreviewHeartbeatResponse
+    func resetPreviewSession(_ request: PreviewResetRequest) async throws -> PreviewResetResponse
+    func simulatePreviewPurchase(_ request: PreviewSimulatePurchaseRequest, baseURL: URL?) async throws -> PreviewSimulatePurchaseResponse
 }
 
 package extension NuxieSyncApiProtocol {
@@ -201,6 +219,26 @@ package extension NuxieSyncApiProtocol {
     func wait(install: UUID, revision: Int64) async throws -> SyncWaitResponse {
         try await wait(install: install, revision: revision, baseURL: nil)
     }
+
+    func redeemPreviewSession(_ request: PreviewRedeemRequest) async throws -> PreviewRedeemResponse {
+        throw NuxieSyncApiError.notFound(message: "Preview redeem endpoint not implemented")
+    }
+
+    func previewHeartbeat() async throws -> PreviewHeartbeatResponse {
+        throw NuxieSyncApiError.notFound(message: "Preview heartbeat endpoint not implemented")
+    }
+
+    func resetPreviewSession(_ request: PreviewResetRequest) async throws -> PreviewResetResponse {
+        throw NuxieSyncApiError.notFound(message: "Preview reset endpoint not implemented")
+    }
+
+    func simulatePreviewPurchase(_ request: PreviewSimulatePurchaseRequest, baseURL: URL?) async throws -> PreviewSimulatePurchaseResponse {
+        throw NuxieSyncApiError.notFound(message: "Preview simulate-purchase endpoint not implemented")
+    }
+
+    func simulatePreviewPurchase(_ request: PreviewSimulatePurchaseRequest) async throws -> PreviewSimulatePurchaseResponse {
+        try await simulatePreviewPurchase(request, baseURL: nil)
+    }
 }
 
 // MARK: - Wire Helpers
@@ -208,12 +246,13 @@ package extension NuxieSyncApiProtocol {
 private struct SyncWireErrorBody: Decodable {
     let error: String?
     let message: String?
+    let reason: String?
     let taken: Int64?
     let region: Int?
     let home: String?
 
     var bestMessage: String {
-        error ?? message ?? "Unknown error"
+        message ?? error ?? "Unknown error"
     }
 }
 
@@ -239,6 +278,7 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
     private let requestTimeout: TimeInterval
     private let waitTimeout: TimeInterval
     private let compressSyncRequests: Bool
+    private let previewTransport: PreviewTransportController?
 
     package init(
         apiKey: String,
@@ -246,13 +286,15 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
         urlSession: URLSession? = nil,
         requestTimeout: TimeInterval = 15,
         waitTimeout: TimeInterval = 35,
-        compressSyncRequests: Bool = false
+        compressSyncRequests: Bool = false,
+        previewTransport: PreviewTransportController? = nil
     ) {
         self.apiKey = apiKey
         self.baseURL = baseURL
         self.requestTimeout = requestTimeout
         self.waitTimeout = waitTimeout
         self.compressSyncRequests = compressSyncRequests
+        self.previewTransport = previewTransport
 
         if let urlSession {
             self.session = urlSession
@@ -282,7 +324,8 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
         case .envelopeDuplicate:
             throw NuxieSyncApiError.decodingError("Duplicate JSON object key in /v1/sync response")
         case .valid(let sanitizedData):
-            return try decode(SyncResponse.self, from: sanitizedData)
+            let decoded = try decode(SyncResponse.self, from: sanitizedData)
+            return decoded.mergingPreviewHeaders(Self.extractPreviewHeaderMetadata(from: response))
         }
     }
 
@@ -347,22 +390,28 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
     }
 
     package func wait(install: UUID, revision: Int64, baseURL override: URL? = nil) async throws -> SyncWaitResponse {
+        let directive = try resolvePreviewDirective()
+        var queryItems = [
+            URLQueryItem(name: "key", value: apiKey),
+            URLQueryItem(name: "install", value: install.uuidString.lowercased()),
+            URLQueryItem(name: "revision", value: String(revision)),
+        ]
+        if case .active(_, let lastHandledPushSeq) = directive {
+            queryItems.append(URLQueryItem(name: "push_seq", value: String(lastHandledPushSeq)))
+        }
         guard let url = buildURL(
             base: override ?? baseURL,
             path: "/v1/wait",
-            queryItems: [
-                URLQueryItem(name: "key", value: apiKey),
-                URLQueryItem(name: "install", value: install.uuidString.lowercased()),
-                URLQueryItem(name: "revision", value: String(revision)),
-            ]
+            queryItems: queryItems
         ) else {
             throw NuxieSyncApiError.invalidURL
         }
-        var request = makeBaseRequest(url: url, method: "GET", timeout: waitTimeout)
+        var request = makeBaseRequest(url: url, method: "GET", timeout: waitTimeout, previewDirective: directive)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         let (data, response) = try await send(request)
         try validateStatus(response, data: data, route: .wait)
-        return try decode(SyncWaitResponse.self, from: data)
+        let decoded = try decode(SyncWaitResponse.self, from: data)
+        return decoded.mergingPreviewHeaders(Self.extractPreviewHeaderMetadata(from: response))
     }
 
     // MARK: - Edge Routes
@@ -380,10 +429,11 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
     }
 
     package func fetchPublished(ifNoneMatch: String? = nil) async throws -> SyncPublishedFetchResult {
+        let directive = try resolvePreviewDirective()
         guard let url = buildURL(base: baseURL, path: "/v1/published", queryItems: nil) else {
             throw NuxieSyncApiError.invalidURL
         }
-        var request = makeBaseRequest(url: url, method: "GET", timeout: requestTimeout)
+        var request = makeBaseRequest(url: url, method: "GET", timeout: requestTimeout, previewDirective: directive)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let ifNoneMatch, !ifNoneMatch.isEmpty {
             let trimmed = ifNoneMatch.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -405,10 +455,79 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
         }
     }
 
+    // MARK: - Preview Session Routes (`/v1/preview/*`)
+
+    package func redeemPreviewSession(_ request: PreviewRedeemRequest) async throws -> PreviewRedeemResponse {
+        let (data, response) = try await performPOST(
+            path: "/v1/preview/redeem",
+            body: request,
+            baseURL: baseURL,
+            compressGzip: false,
+            timeout: requestTimeout,
+            bypassPreviewSession: true
+        )
+        try validateStatus(response, data: data, route: .previewRedeem)
+        return try decode(PreviewRedeemResponse.self, from: data)
+    }
+
+    package func previewHeartbeat() async throws -> PreviewHeartbeatResponse {
+        let directive = try resolvePreviewDirective()
+        guard let url = buildURL(base: baseURL, path: "/v1/preview/heartbeat", queryItems: nil) else {
+            throw NuxieSyncApiError.invalidURL
+        }
+        var request = makeBaseRequest(url: url, method: "GET", timeout: requestTimeout, previewDirective: directive)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await send(request)
+        try validateStatus(response, data: data, route: .previewHeartbeat)
+        return try decode(PreviewHeartbeatResponse.self, from: data)
+    }
+
+    package func resetPreviewSession(_ request: PreviewResetRequest) async throws -> PreviewResetResponse {
+        let (data, response) = try await performPOST(
+            path: "/v1/preview/reset",
+            body: request,
+            baseURL: baseURL,
+            compressGzip: false,
+            timeout: requestTimeout
+        )
+        try validateStatus(response, data: data, route: .previewReset)
+        return try decode(PreviewResetResponse.self, from: data)
+    }
+
+    package func simulatePreviewPurchase(
+        _ request: PreviewSimulatePurchaseRequest,
+        baseURL override: URL? = nil
+    ) async throws -> PreviewSimulatePurchaseResponse {
+        let (data, response) = try await performPOST(
+            path: "/v1/preview/simulate-purchase",
+            body: request,
+            baseURL: override ?? baseURL,
+            compressGzip: false,
+            timeout: requestTimeout
+        )
+        try validateStatus(response, data: data, route: .previewSimulatePurchase)
+        return try decode(PreviewSimulatePurchaseResponse.self, from: data)
+    }
+
     // MARK: - Request Mechanics
 
     private enum RouteKind {
         case sync, purchase, spend, call, wait, events, published
+        case previewRedeem, previewHeartbeat, previewReset, previewSimulatePurchase
+    }
+
+    private func resolvePreviewDirective(bypassPreviewSession: Bool = false) throws -> PreviewTransportDirective {
+        if bypassPreviewSession {
+            return .none
+        }
+        let directive = previewTransport?.currentDirective() ?? .none
+        if case .blockedEnded(let reason) = directive {
+            throw NuxieSyncApiError.previewSessionEnded(
+                reason: reason,
+                message: reason.displayMessage
+            )
+        }
+        return directive
     }
 
     private func performPOST<Body: Encodable>(
@@ -416,12 +535,14 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
         body: Body,
         baseURL: URL,
         compressGzip: Bool,
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        bypassPreviewSession: Bool = false
     ) async throws -> (Data, HTTPURLResponse) {
+        let directive = try resolvePreviewDirective(bypassPreviewSession: bypassPreviewSession)
         guard let url = buildURL(base: baseURL, path: path, queryItems: nil) else {
             throw NuxieSyncApiError.invalidURL
         }
-        var request = makeBaseRequest(url: url, method: "POST", timeout: timeout)
+        var request = makeBaseRequest(url: url, method: "POST", timeout: timeout, previewDirective: directive)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
 
@@ -445,7 +566,12 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
         return try await send(request)
     }
 
-    private func makeBaseRequest(url: URL, method: String, timeout: TimeInterval) -> URLRequest {
+    private func makeBaseRequest(
+        url: URL,
+        method: String,
+        timeout: TimeInterval,
+        previewDirective: PreviewTransportDirective
+    ) -> URLRequest {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.timeoutInterval = timeout
@@ -453,9 +579,27 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
             request.assumesHTTP3Capable = true
         }
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        if case .active(let sessionToken, _) = previewDirective {
+            request.setValue(sessionToken, forHTTPHeaderField: PreviewWireHeaders.previewSession)
+        }
         request.setValue("gzip", forHTTPHeaderField: "Accept-Encoding")
         request.setValue("Nuxie-iOS-SDK/\(SDKVersion.current)", forHTTPHeaderField: "User-Agent")
         return request
+    }
+
+    private static func extractPreviewHeaderMetadata(from response: HTTPURLResponse) -> PreviewCommandMetadata? {
+        let pushSeqRaw = response.value(forHTTPHeaderField: PreviewWireHeaders.originPushSeq)
+        let lastExp = response.value(forHTTPHeaderField: PreviewWireHeaders.originLastExperience)
+        let initExp = response.value(forHTTPHeaderField: PreviewWireHeaders.originInitialExperience)
+        guard pushSeqRaw != nil || lastExp != nil || initExp != nil else {
+            return nil
+        }
+        let parsedPushSeq = pushSeqRaw.flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) } ?? 0
+        return PreviewCommandMetadata(
+            pushSeq: parsedPushSeq,
+            lastPushedExperienceId: lastExp,
+            initialExperienceId: initExp
+        )
     }
 
     private func buildURL(base: URL, path: String, queryItems: [URLQueryItem]?) -> URL? {
@@ -516,9 +660,20 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
             return .badRequest(message: message)
         case 401:
             return .unauthorized(message: message)
+        case 403:
+            if wire?.error == "preview_override_disabled" {
+                return .previewOverrideDisabled(message: message)
+            }
+            if wire?.error == "preview_session_required" {
+                return .previewSessionRequired(message: message)
+            }
+            return .httpError(statusCode: status, message: message, retryAfter: retryAfter)
         case 404:
             return .notFound(message: message)
         case 409:
+            if wire?.error == "draft_build_required" {
+                return .draftBuildRequired(message: message)
+            }
             if route == .sync, let taken = wire?.taken {
                 return .syncGap(taken: taken, message: message)
             }
@@ -528,6 +683,10 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
             let homeURL = wire?.home.flatMap(SyncEndpoints.validatedOrigin)
             return .conflict(message: message, region: wire?.region, home: homeURL)
         case 410:
+            if wire?.error == "preview_session_ended" {
+                let reason = PreviewSessionEndedReason(rawValue: wire?.reason ?? "revoked")
+                return .previewSessionEnded(reason: reason, message: message)
+            }
             return .gone(message: message)
         case 413:
             return .payloadTooLarge(message: message)

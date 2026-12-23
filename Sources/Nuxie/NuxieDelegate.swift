@@ -17,6 +17,15 @@ public protocol NuxieDelegate: AnyObject {
 
     /// Called when a Web2App or Web Surface Session return claim token fails to redeem.
     func nuxie(_ sdk: NuxieSDK, didFailWebClaim error: WebFunnelError)
+
+    /// Called when the SDK's `PreviewSession` state transitions (`.inactive`, `.active`, or fail-closed `.ended`).
+    func nuxie(_ sdk: NuxieSDK, previewSessionStateDidChange state: PreviewSessionState)
+
+    /// Called when a remote W25 `show_experience` command pushes an Experience to the device.
+    func nuxie(_ sdk: NuxieSDK, didReceivePreviewShowExperience experienceId: String, pushSeq: Int)
+
+    /// Called when an active `PreviewSession` ends with `HTTP 410 preview_session_ended`.
+    func nuxie(_ sdk: NuxieSDK, previewSessionDidEnd reason: PreviewSessionEndedReason)
 }
 
 public extension NuxieDelegate {
@@ -24,4 +33,7 @@ public extension NuxieDelegate {
     func nuxie(_ sdk: NuxieSDK, didRequestAppAction action: AppAction) {}
     func nuxie(_ sdk: NuxieSDK, didRedeemWebClaim result: WebClaimRedemptionResult) {}
     func nuxie(_ sdk: NuxieSDK, didFailWebClaim error: WebFunnelError) {}
+    func nuxie(_ sdk: NuxieSDK, previewSessionStateDidChange state: PreviewSessionState) {}
+    func nuxie(_ sdk: NuxieSDK, didReceivePreviewShowExperience experienceId: String, pushSeq: Int) {}
+    func nuxie(_ sdk: NuxieSDK, previewSessionDidEnd reason: PreviewSessionEndedReason) {}
 }

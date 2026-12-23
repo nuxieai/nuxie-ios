@@ -77,8 +77,13 @@ struct NuxieInternalConfiguration: Sendable {
 /// Mutable configuration builder passed to `NuxieSDK.shared.setup(with:)`.
 /// Setup snapshots every value; subsequent mutations have no effect on a running SDK.
 public final class NuxieConfiguration {
-    /// Publishable API key (`pk_live_*` or `pk_test_*`).
+    /// Publishable API key (`pk_live_*`, `pk_draft_*`, or `pk_test_*`).
     public let apiKey: String
+
+    /// Base channel mode derived from `apiKey` (`.production`, `.staging`, or `.legacyTest`).
+    public var channelMode: NuxieRuntimeMode {
+        NuxieRuntimeMode.forPublishableKey(apiKey)
+    }
 
     /// Target service environment (default: `.production`).
     public var environment: Environment = .production
@@ -123,6 +128,10 @@ public final class NuxieConfiguration {
     /// Optional custom haptic adapter overriding or observing default platform haptics.
     public var hapticAdapter: (any NuxHapticAdapter)?
 
+    /// Automatically displays the subtle floating preview pill and fail-closed `410` reconnect/exit
+    /// sheet on iOS while a `PreviewSession` is active or ended (default: `true`).
+    public var showPreviewOverlay: Bool = true
+
     /// Package-internal Nux Experience runner override for SDK tests.
     package var nuxExperiences: (any PrimerExperienceRunner)?
 
@@ -134,6 +143,7 @@ public final class NuxieConfiguration {
 /// Immutable snapshot of `NuxieConfiguration` captured atomically inside `setup(with:)`.
 struct NuxieSetupConfiguration: Sendable {
     let apiKey: String
+    let channelMode: NuxieRuntimeMode
     let environment: Environment
     let apiEndpoint: URL
     let webApiEndpoint: URL
@@ -146,11 +156,14 @@ struct NuxieSetupConfiguration: Sendable {
     let experiencesEnabled: Bool
     let hapticsEnabled: Bool
     let hapticAdapter: (any NuxHapticAdapter)?
+    let showPreviewOverlay: Bool
     let nuxExperiences: (any PrimerExperienceRunner)?
     let internalConfiguration: NuxieInternalConfiguration
 
     init(from builder: NuxieConfiguration) {
-        self.apiKey = builder.apiKey
+        let trimmedKey = builder.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.apiKey = trimmedKey
+        self.channelMode = NuxieRuntimeMode.forPublishableKey(trimmedKey)
         self.environment = builder.environment
         let internalConfig = NuxieInternalConfiguration(testingOverrides: builder.testingOverrides)
         self.internalConfiguration = internalConfig
@@ -167,6 +180,7 @@ struct NuxieSetupConfiguration: Sendable {
         self.experiencesEnabled = builder.experiencesEnabled
         self.hapticsEnabled = builder.hapticsEnabled
         self.hapticAdapter = builder.hapticAdapter
+        self.showPreviewOverlay = builder.showPreviewOverlay
         self.nuxExperiences = builder.nuxExperiences
     }
 }

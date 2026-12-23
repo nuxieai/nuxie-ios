@@ -132,6 +132,7 @@ actor TransactionObserver {
     private let recoverySources: StoreTransactionRecoverySources
     private let dateProvider: DateProviderProtocol
     private let testStoreEnabled: Bool
+    private let previewSessionActive: Bool
     private let onReconcilingChanged: @Sendable (Bool) async -> Void
 
     private static let checkoutRecoveryTTL: TimeInterval = 15 * 60
@@ -163,6 +164,7 @@ actor TransactionObserver {
         recoverySources: StoreTransactionRecoverySources = LiveStoreTransactionRecoverySources(),
         dateProvider: DateProviderProtocol = SystemDateProvider(),
         testStoreEnabled: Bool = false,
+        previewSessionActive: Bool = false,
         onReconcilingChanged: @escaping @Sendable (Bool) async -> Void = { _ in }
     ) {
         self.syncCoordinator = syncCoordinator
@@ -176,6 +178,7 @@ actor TransactionObserver {
         self.recoverySources = recoverySources
         self.dateProvider = dateProvider
         self.testStoreEnabled = testStoreEnabled
+        self.previewSessionActive = previewSessionActive
         self.onReconcilingChanged = onReconcilingChanged
     }
 
@@ -192,7 +195,7 @@ actor TransactionObserver {
         loadDurableState()
         await notifyReconcilingState()
 
-        guard !testStoreEnabled else { return }
+        guard !testStoreEnabled, !previewSessionActive else { return }
 
         updatesTask = Task { [weak self] in
             for await verification in Transaction.updates {
@@ -383,7 +386,7 @@ actor TransactionObserver {
 
     /// Scans `Transaction.unfinished` and `Transaction.currentEntitlements` and flushes any unsynced outbox items.
     func recoverAndFlush() async {
-        guard !testStoreEnabled else { return }
+        guard !testStoreEnabled, !previewSessionActive else { return }
         let currentDistinctId = identity.getDistinctId()
         await flushPendingPurchases()
 
@@ -415,7 +418,7 @@ actor TransactionObserver {
         purpose: CurrentEntitlementSyncPurpose,
         for distinctId: String
     ) async -> CurrentEntitlementSyncResult {
-        guard !testStoreEnabled else { return CurrentEntitlementSyncResult() }
+        guard !testStoreEnabled, !previewSessionActive else { return CurrentEntitlementSyncResult() }
         var result = CurrentEntitlementSyncResult()
         let entitlements = await recoverySources.currentEntitlements()
         for tx in entitlements {
@@ -436,7 +439,7 @@ actor TransactionObserver {
 
     /// Retries all unsynced outbox entries for the active customer immediately (e.g. before `spendFeature` or on foreground).
     func flushPendingPurchases() async {
-        guard !testStoreEnabled else { return }
+        guard !testStoreEnabled, !previewSessionActive else { return }
         let currentDistinctId = identity.getDistinctId()
         let pending = entries.values
             .filter { $0.isUnsent && $0.distinctId == currentDistinctId }
@@ -459,7 +462,7 @@ actor TransactionObserver {
 
     func handleIdentityChanged() async {
         await notifyReconcilingState()
-        if isStarted && !testStoreEnabled {
+        if isStarted && !testStoreEnabled && !previewSessionActive {
             await recoverAndFlush()
         }
     }
@@ -706,7 +709,7 @@ actor TransactionObserver {
     private func scheduleRetryIfNeeded() {
         retryTask?.cancel()
         retryTask = nil
-        guard isStarted, !testStoreEnabled else { return }
+        guard isStarted, !testStoreEnabled, !previewSessionActive else { return }
 
         let currentDistinctId = identity.getDistinctId()
         let nextDue = entries.values

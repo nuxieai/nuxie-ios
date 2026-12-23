@@ -9,7 +9,9 @@ extension NuxieCore {
         let productCache = PrimerProductDiskCache(directory: directory)
         let store = NuxieStoreService(
             products: productService,
-            transactions: transactionService
+            transactions: transactionService,
+            previewPurchaseStore: previewPurchaseStore,
+            identity: identity
         )
         let webSurface = NuxieWebSurfaceService(webFunnel: webFunnel)
         let tracks = NuxieTrackService(

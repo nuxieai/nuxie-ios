@@ -173,16 +173,19 @@ package actor WebFunnelApi: WebFunnelApiProtocol {
     private let session: URLSession
     private let ownsSession: Bool
     private let requestTimeout: TimeInterval
+    private let previewTransport: PreviewTransportController?
 
     package init(
         apiKey: String,
         baseURL: URL = WebFunnelEndpoints.production,
         urlSession: URLSession? = nil,
-        requestTimeout: TimeInterval = 15
+        requestTimeout: TimeInterval = 15,
+        previewTransport: PreviewTransportController? = nil
     ) {
         self.apiKey = apiKey
         self.baseURL = baseURL
         self.requestTimeout = requestTimeout
+        self.previewTransport = previewTransport
 
         if let urlSession {
             self.session = urlSession
@@ -399,7 +402,7 @@ package actor WebFunnelApi: WebFunnelApiProtocol {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.timeoutInterval = requestTimeout
-        applyCommonHeaders(to: &request)
+        try applyCommonHeaders(to: &request)
         return try await execute(request)
     }
 
@@ -431,11 +434,25 @@ package actor WebFunnelApi: WebFunnelApiProtocol {
         request.timeoutInterval = requestTimeout
         request.httpBody = bodyData
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        applyCommonHeaders(to: &request)
+        try applyCommonHeaders(to: &request)
         return try await execute(request)
     }
 
-    private func applyCommonHeaders(to request: inout URLRequest) {
+    private func applyCommonHeaders(to request: inout URLRequest) throws {
+        let directive = previewTransport?.currentDirective() ?? .none
+        switch directive {
+        case .none:
+            break
+        case .active(let sessionToken, _):
+            request.setValue(sessionToken, forHTTPHeaderField: PreviewWireHeaders.previewSession)
+        case .blockedEnded(let reason):
+            throw WebFunnelError(
+                code: "preview_session_ended",
+                message: reason.displayMessage,
+                statusCode: 410,
+                isRetryable: false
+            )
+        }
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("gzip", forHTTPHeaderField: "Accept-Encoding")

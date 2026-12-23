@@ -31,6 +31,7 @@ actor TransactionService {
     private let settings: PurchaseSettingsProviding
     private let eventSink: SystemEventSink
     private let nativePurchaseAdapter: any NativeStoreKitPurchasing
+    private let previewPurchaseStore: (any NuxieTestStorePurchasing)?
     private let testStore: (any NuxieTestStorePurchasing)?
     private let scope: PurchaseStorageScope
     private let pendingPurchaseStore: PendingPurchaseStoreProtocol
@@ -45,6 +46,7 @@ actor TransactionService {
         settings: PurchaseSettingsProviding,
         eventSink: SystemEventSink,
         nativePurchaseAdapter: any NativeStoreKitPurchasing = NativeStoreKitPurchaseAdapter(),
+        previewPurchaseStore: (any NuxieTestStorePurchasing)? = nil,
         testStore: (any NuxieTestStorePurchasing)? = nil,
         scope: PurchaseStorageScope,
         pendingPurchaseStore: PendingPurchaseStoreProtocol,
@@ -56,6 +58,7 @@ actor TransactionService {
         self.settings = settings
         self.eventSink = eventSink
         self.nativePurchaseAdapter = nativePurchaseAdapter
+        self.previewPurchaseStore = previewPurchaseStore
         self.testStore = testStore
         self.scope = scope
         self.pendingPurchaseStore = pendingPurchaseStore
@@ -76,6 +79,38 @@ actor TransactionService {
             storeProductId: product.storeProductId.isEmpty ? product.productId : product.storeProductId,
             displayPrice: product.price
         )
+
+        // 0. Active PreviewSession simulated checkout (`/v1/preview/simulate-purchase`).
+        //    Keeps real StoreKit 2 and host purchase delegates completely untouched.
+        if let previewPurchaseStore {
+            let response = await previewPurchaseStore.purchase(product: product, distinctId: distinctId)
+            switch response.result {
+            case .purchased:
+                eventSink.emit(
+                    SystemEventNames.purchaseCompleted,
+                    properties: purchaseCompletionProperties(
+                        context: context,
+                        transactionId: response.transactionId,
+                        testStore: false,
+                        storeEnvironment: "simulated",
+                        source: .checkout
+                    ),
+                    distinctId: distinctId
+                )
+                return
+            case .pending:
+                eventSink.emit(SystemEventNames.purchasePending, properties: ["store_product_id": context.storeProductId, "simulated": true], distinctId: distinctId)
+                throw StoreKitError.purchasePending
+            case .cancelled:
+                eventSink.emit(SystemEventNames.purchaseCancelled, properties: ["store_product_id": context.storeProductId, "simulated": true], distinctId: distinctId)
+                throw StoreKitError.purchaseCancelled
+            case .failed(let error):
+                eventSink.emit(SystemEventNames.purchaseFailed, properties: ["store_product_id": context.storeProductId, "simulated": true, "error": error.localizedDescription], distinctId: distinctId)
+                throw error
+            case .alreadyOwned, .subscriptionChangeRequired, .productTermsChanged, .invalidEligibilityOverride:
+                throw StoreKitError.purchaseFailed(nil)
+            }
+        }
 
         // 1. Nuxie Test Store (debug + pk_test_* only; never touches StoreKit or purchaseDelegate).
         if let testStore {
@@ -256,6 +291,21 @@ actor TransactionService {
             throw StoreCallForPersonGone()
         }
         let distinctId = current.distinctId
+
+        if let previewPurchaseStore {
+            let response = await previewPurchaseStore.restorePurchases(distinctId: distinctId)
+            switch response.result {
+            case .restored:
+                eventSink.emit(SystemEventNames.restoreCompleted, properties: ["simulated": true], distinctId: distinctId)
+                return .restored
+            case .noPurchases:
+                eventSink.emit(SystemEventNames.restoreNoPurchases, properties: ["simulated": true], distinctId: distinctId)
+                return .noPurchases
+            case .failed(let error):
+                eventSink.emit(SystemEventNames.restoreFailed, properties: ["simulated": true, "error": error.localizedDescription], distinctId: distinctId)
+                return .failed(error)
+            }
+        }
 
         if let testStore {
             let response = await testStore.restorePurchases(distinctId: distinctId)
