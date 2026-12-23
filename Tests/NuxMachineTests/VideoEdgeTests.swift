@@ -2326,50 +2326,34 @@ private struct DirectVideoRuntime {
         }
         let runtime: NuxieNativeRuntime
         do {
-            if records.isEmpty {
-                let surfaceAssets: [NuxieNativeRuntime.EmptySurfaceAsset] = try assets.enumerated().compactMap { pos, asset in
-                    let dims = try session.sceneAssetDimensions(at: pos)
-                    switch asset {
-                    case .platformFont(let style):
-                        guard let bytes = external[pos] else { return nil }
-                        return .font(name: style == .italic ? "System Italic" : "System", bytes: bytes)
-                    case .picture(let path):
-                        guard let bytes = external[pos] else { return nil }
-                        return .image(name: path, bytes: bytes, width: Float(dims.width), height: Float(dims.height))
-                    case .video(let path):
-                        return .video(
-                            name: path, bytes: Data(), sourceKey: path, contentType: "",
-                            width: Float(dims.width), height: Float(dims.height)
-                        )
-                    case .font, .script, .shader, .model3d, .audio:
-                        return nil
-                    }
-                }
-                runtime = try await NuxieNativeRuntime.openEmptySurface(
-                    width: Float(Look.size.width),
-                    height: Float(Look.size.height),
-                    assets: surfaceAssets,
-                    artboardIndex: artboard,
-                    player: .defaultScene,
-                    pixelWidth: UInt32(Look.scale) * UInt32(Look.size.width),
-                    pixelHeight: UInt32(Look.scale) * UInt32(Look.size.height)
-                )
-            } else {
-                let expected = try await NuxieNativeRuntime.inspectAssets(bytes: records)
-                runtime = try await NuxieNativeRuntime.open(
-                    bytes: records,
-                    artboardIndex: artboard,
-                    player: .defaultScene,
-                    pixelWidth: UInt32(Look.scale) * UInt32(Look.size.width),
-                    pixelHeight: UInt32(Look.scale) * UInt32(Look.size.height),
-                    importMode: .configured(
-                        moduleName: "nuxie",
-                        expectedAssets: expected,
-                        externalAssets: external,
-                        videoEnabled: true
+            XCTAssertTrue(records.isEmpty, "VideoEdgeTests expects an empty command-built surface")
+            let surfaceAssets: [NuxieNativeRuntime.EmptySurfaceAsset] = try assets.enumerated().compactMap { pos, asset in
+                let dims = try session.sceneAssetDimensions(at: pos)
+                switch asset {
+                case .platformFont(let style):
+                    guard let bytes = external[pos] else { return nil }
+                    return .font(name: style == .italic ? "System Italic" : "System", bytes: bytes)
+                case .picture(let path):
+                    guard let bytes = external[pos] else { return nil }
+                    return .image(name: path, bytes: bytes, width: Float(dims.width), height: Float(dims.height))
+                case .video(let path):
+                    return .video(
+                        name: path, bytes: Data(), sourceKey: path, contentType: "",
+                        width: Float(dims.width), height: Float(dims.height)
                     )
-                )
+                case .font, .script, .shader, .model3d, .audio:
+                    return nil
+                }
             }
+            runtime = try await NuxieNativeRuntime.openEmptySurface(
+                width: Float(Look.size.width),
+                height: Float(Look.size.height),
+                assets: surfaceAssets,
+                artboardIndex: artboard,
+                player: .defaultScene,
+                pixelWidth: UInt32(Look.scale) * UInt32(Look.size.width),
+                pixelHeight: UInt32(Look.scale) * UInt32(Look.size.height)
+            )
             ExperienceRuntimeSystemFontCache.shared.didImport(leases)
         } catch {
             ExperienceRuntimeSystemFontCache.shared.didFailImport(leases)

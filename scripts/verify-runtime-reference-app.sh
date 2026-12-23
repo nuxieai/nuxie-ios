@@ -57,10 +57,11 @@ fi
 exported_symbols="$(nm -gj "${symbol_executable}")"
 
 for expected_symbol in \
-    _nux_file_import_metal \
+    _nux_file_new_empty_metal \
+    _nux_file_register_image \
     _nux_player_step \
-    _nux_view_model_instance_snapshot \
-    _nux_renderer_new_metal; do
+    _nux_renderer_new_metal \
+    _nux_product_file_register_shader; do
     if ! grep -Fxq "${expected_symbol}" <<< "${exported_symbols}"; then
         echo "runtime reference app is missing ${expected_symbol}" >&2
         exit 1

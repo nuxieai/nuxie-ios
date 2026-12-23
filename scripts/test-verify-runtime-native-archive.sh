@@ -47,11 +47,11 @@ compile_runtime_object() {
     local target="$2"
     local output="$3"
     printf '%s\n' \
-        'void *nux_file_import_metal(void) { return (void *)0; }' \
+        'void *nux_file_new_empty_metal(void) { return (void *)0; }' \
+        'void *nux_file_register_image(void) { return (void *)0; }' \
         'void *nux_player_step(void) { return (void *)0; }' \
-        'void *nux_view_model_instance_snapshot(void) { return (void *)0; }' \
         'void *nux_renderer_new_metal(void) { return (void *)0; }' \
-        'void *nux_product_file_import_configured(void) { return (void *)0; }' \
+        'void *nux_product_file_register_shader(void) { return (void *)0; }' \
         'void *nux_machine_closed(void) { return (void *)0; }' \
         | xcrun --sdk "${sdk}" clang \
             -target "${target}" \

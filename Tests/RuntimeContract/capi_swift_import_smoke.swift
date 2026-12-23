@@ -10,16 +10,11 @@ func typecheckNuxC(bytes: UnsafePointer<UInt8>, count: Int) {
     _ = nux_capi_result_free(result)
 
     result = nil
-    _ = nux_file_import_metal(renderer, bytes, count, nil, &file, &result)
+    _ = nux_file_new_empty_metal(renderer, 390, 844, &file, &result)
     _ = nux_capi_result_free(result)
-    _ = nux_file_free(file)
 
-    var config = NuxFileImportConfig()
-    config.struct_size = UInt32(MemoryLayout<NuxFileImportConfig>.size)
-    file = nil
-    result = nil
-    _ = nux_product_file_import_configured(renderer, bytes, count, &config, &file, &result)
-    _ = nux_capi_result_free(result)
+    let shaderName = NuxStringView(data: nil, len: 0)
+    _ = nux_product_file_register_shader(file, shaderName, bytes, count)
     _ = nux_file_free(file)
     _ = nux_renderer_free(renderer)
 

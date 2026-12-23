@@ -101,23 +101,16 @@ final class SceneSwipeEdgeTests: XCTestCase {
         }
         let player: NuxieNativeRuntime
         do {
-            if records.isEmpty {
-                let surfaceAssets: [NuxieNativeRuntime.EmptySurfaceAsset] = assets.enumerated().compactMap { pos, asset in
-                    guard case .platformFont(let style) = asset, let bytes = external[pos] else { return nil }
-                    return .font(name: style == .italic ? "System Italic" : "System", bytes: bytes)
-                }
-                player = try await NuxieNativeRuntime.openEmptySurface(
-                    width: Float(size.width), height: Float(size.height),
-                    assets: surfaceAssets, artboardIndex: artboard, player: .defaultScene,
-                    pixelWidth: UInt32(2 * size.width), pixelHeight: UInt32(2 * size.height)
-                )
-            } else {
-                let expected = try await NuxieNativeRuntime.inspectAssets(bytes: records)
-                player = try await NuxieNativeRuntime.open(
-                    bytes: records, artboardIndex: artboard, player: .defaultScene,
-                    pixelWidth: UInt32(2 * size.width), pixelHeight: UInt32(2 * size.height),
-                    importMode: .configured(moduleName: "nuxie", expectedAssets: expected, externalAssets: external))
+            XCTAssertTrue(records.isEmpty, "SceneSwipeEdgeTests expects an empty command-built surface")
+            let surfaceAssets: [NuxieNativeRuntime.EmptySurfaceAsset] = assets.enumerated().compactMap { pos, asset in
+                guard case .platformFont(let style) = asset, let bytes = external[pos] else { return nil }
+                return .font(name: style == .italic ? "System Italic" : "System", bytes: bytes)
             }
+            player = try await NuxieNativeRuntime.openEmptySurface(
+                width: Float(size.width), height: Float(size.height),
+                assets: surfaceAssets, artboardIndex: artboard, player: .defaultScene,
+                pixelWidth: UInt32(2 * size.width), pixelHeight: UInt32(2 * size.height)
+            )
             ExperienceRuntimeSystemFontCache.shared.didImport(leases)
         } catch {
             ExperienceRuntimeSystemFontCache.shared.didFailImport(leases)

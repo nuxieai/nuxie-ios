@@ -871,7 +871,8 @@ final class PrimerPhase0StreamingAndMetricsTests: XCTestCase {
             .deletingLastPathComponent() // Tests
             .deletingLastPathComponent() // repo root
         let candidate = repoRoot.appendingPathComponent("Tests/ExperienceRuntimeHostApp/Fixtures/video-captions", isDirectory: true)
-        guard FileManager.default.fileExists(atPath: candidate.appendingPathComponent("screen.riv").path) else {
+        let sentinel = candidate.appendingPathComponent("assets/sha256/927dea0603713eb68586b050cb640b9379952753b0b6d60b17395b321a0f3b41.mp4")
+        guard FileManager.default.fileExists(atPath: sentinel.path) else {
             throw XCTSkip("video-captions fixture not found in bundle or workspace")
         }
         return candidate

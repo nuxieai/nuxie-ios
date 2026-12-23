@@ -4,7 +4,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-_Static_assert(NUX_CAPI_ABI_VERSION == 4, "unexpected portable ABI version");
+_Static_assert(
+    NUX_CAPI_ABI_VERSION == 4 || NUX_CAPI_ABI_VERSION == 5,
+    "unexpected portable ABI version"
+);
 _Static_assert(sizeof(NuxStatus) == sizeof(uint32_t), "status must be fixed-width");
 _Static_assert(sizeof(struct NuxStringView) == 16, "unexpected string-view layout");
 _Static_assert(sizeof(struct NuxPlayerStep) == 88, "unexpected player-step layout");
@@ -29,17 +32,11 @@ void typecheck_nux_capi(const uint8_t *bytes, size_t len) {
     (void)nux_capi_result_free(result);
 
     result = NULL;
-    (void)nux_file_import_metal(renderer, bytes, len, NULL, &file, &result);
+    (void)nux_file_new_empty_metal(renderer, 390.0f, 844.0f, &file, &result);
     (void)nux_capi_result_free(result);
-    (void)nux_file_free(file);
 
-    struct NuxFileImportConfig config = {0};
-    config.struct_size = (uint32_t)sizeof(config);
-    file = NULL;
-    result = NULL;
-    (void)nux_product_file_import_configured(
-        renderer, bytes, len, &config, &file, &result);
-    (void)nux_capi_result_free(result);
+    struct NuxStringView shader_name = { .data = "scene", .len = 5 };
+    (void)nux_product_file_register_shader(file, shader_name, bytes, len);
     (void)nux_file_free(file);
     (void)nux_renderer_free(renderer);
     (void)nux_machine_closed(NULL, 0, 0);
