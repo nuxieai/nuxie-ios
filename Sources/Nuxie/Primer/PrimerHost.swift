@@ -678,6 +678,9 @@ package final class PrimerHost: PrimerExperienceRunner {
         guard !trimmed.isEmpty else { return }
         pendingPreviewRequestToken &+= 1
         let requestToken = pendingPreviewRequestToken
+        // Immediately invalidate any superseded target before awaiting sync state so an older
+        // pending Experience cannot open or dismiss the current sheet while this request resolves.
+        pendingPreviewExperienceId = nil
 
         if let deviceSync = services?.syncChannel {
             let sessionToken = deviceSyncSessionToken
