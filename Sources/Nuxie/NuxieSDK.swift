@@ -530,7 +530,8 @@ public final class NuxieSDK: @unchecked Sendable {
         return try await redeemPreviewLink(
             parsed,
             deviceName: deviceName,
-            dropSilentlyIfDisallowed: true
+            dropSilentlyIfDisallowed: true,
+            expectedGeneration: nil
         )
     }
 
@@ -549,7 +550,8 @@ public final class NuxieSDK: @unchecked Sendable {
         guard let info = try await redeemPreviewLink(
             parsed,
             deviceName: deviceName,
-            dropSilentlyIfDisallowed: false
+            dropSilentlyIfDisallowed: false,
+            expectedGeneration: nil
         ) else {
             throw PreviewSessionError.previewDisabledInBuild
         }
@@ -559,22 +561,35 @@ public final class NuxieSDK: @unchecked Sendable {
     private func redeemPreviewLink(
         _ parsed: ParsedPreviewLink,
         deviceName: String?,
-        dropSilentlyIfDisallowed: Bool
+        dropSilentlyIfDisallowed: Bool,
+        expectedGeneration: UInt64?
     ) async throws -> PreviewSessionInfo? {
-        try await previewTransitionGate.run {
+        // Capture originating SDK lifecycle generation BEFORE waiting on `previewTransitionGate`
+        // so a queued link from an earlier lifecycle can never redeem under a newly configured core.
+        let originatingGeneration: UInt64 = try lock.withLock {
+            guard !isShuttingDown, core != nil else {
+                throw PreviewSessionError.notConfigured
+            }
+            if let expectedGeneration, setupGeneration != expectedGeneration {
+                throw PreviewSessionError.notConfigured
+            }
+            return setupGeneration
+        }
+
+        return try await previewTransitionGate.run {
             let setupContext: (
                 config: NuxieSetupConfiguration,
                 overrides: NuxieCoreOverrides,
                 store: PreviewSessionStore,
                 currentCore: NuxieCore,
                 transport: PreviewTransportController,
-                isInPreviewMode: Bool,
-                expectedGeneration: UInt64
+                isInPreviewMode: Bool
             ) = try self.lock.withLock {
-                guard let config = self.baseConfiguration,
+                guard !self.isShuttingDown,
+                      self.setupGeneration == originatingGeneration,
+                      let config = self.baseConfiguration,
                       let store = self.previewStore,
-                      let currentCore = self.core,
-                      !self.isShuttingDown else {
+                      let currentCore = self.core else {
                     throw PreviewSessionError.notConfigured
                 }
                 return (
@@ -583,8 +598,7 @@ public final class NuxieSDK: @unchecked Sendable {
                     store,
                     currentCore,
                     self.previewTransport,
-                    self.persistedPreview != nil,
-                    self.setupGeneration
+                    self.persistedPreview != nil
                 )
             }
 
@@ -623,7 +637,7 @@ public final class NuxieSDK: @unchecked Sendable {
             // Re-validate exact SDK lifecycle generation & core identity after async build gate / confirmation.
             let activeCoreForRedeem: NuxieCore = try self.lock.withLock {
                 guard !self.isShuttingDown,
-                      self.setupGeneration == setupContext.expectedGeneration,
+                      self.setupGeneration == originatingGeneration,
                       let currentCore = self.core,
                       currentCore.instanceId == setupContext.currentCore.instanceId else {
                     throw PreviewSessionError.notConfigured
@@ -654,14 +668,15 @@ public final class NuxieSDK: @unchecked Sendable {
                 throw Self.mapPreviewError(error)
             }
 
-            // Re-validate lifecycle generation BEFORE mutating persistent preview store, transport, or active core.
-            let stillSameLifecycle: Bool = self.lock.withLock {
-                !self.isShuttingDown &&
-                    self.setupGeneration == setupContext.expectedGeneration &&
-                    self.core?.instanceId == setupContext.currentCore.instanceId
-            }
-            guard stillSameLifecycle else {
-                throw PreviewSessionError.notConfigured
+            // Re-validate lifecycle generation BEFORE tearing down previous core or touching storage.
+            let previousCore: NuxieCore? = try self.lock.withLock {
+                guard !self.isShuttingDown,
+                      self.setupGeneration == originatingGeneration,
+                      let currentCore = self.core,
+                      currentCore.instanceId == setupContext.currentCore.instanceId else {
+                    throw PreviewSessionError.notConfigured
+                }
+                return currentCore
             }
 
             // Preserve URL `exp` / `experience_id` fallback if the redeem payload omitted `initial_experience_id`.
@@ -695,32 +710,25 @@ public final class NuxieSDK: @unchecked Sendable {
                 hasPresentedInitialExperience: false,
                 endedReason: nil
             )
-            setupContext.store.save(newPersisted)
-            setupContext.transport.activate(
-                sessionToken: redeemed.sessionToken,
-                lastHandledPushSeq: 0
-            )
 
-            // Tear down current core (Production/Staging or prior preview) without touching
-            // Production/Staging files on disk, then spin up an isolated PreviewSession core.
-            let previousCore: NuxieCore? = self.lock.withLock {
-                guard !self.isShuttingDown,
-                      self.setupGeneration == setupContext.expectedGeneration else {
-                    return nil
-                }
-                return self.core
-            }
+            // Tear down previous core without touching Production/Staging files on disk.
             if let previousCore {
                 await previousCore.shutdown()
             }
 
-            let canCommitTransition: Bool = self.lock.withLock {
-                !self.isShuttingDown && self.setupGeneration == setupContext.expectedGeneration
+            let canBuildPreviewCore: Bool = self.lock.withLock {
+                !self.isShuttingDown && self.setupGeneration == originatingGeneration
             }
-            guard canCommitTransition else {
+            guard canBuildPreviewCore else {
                 throw PreviewSessionError.notConfigured
             }
 
+            // Activate transport scoped to this lifecycle, construct the isolated preview core,
+            // reset observable features, and enqueue FIFO startup bootstrap BEFORE publishing `core`.
+            setupContext.transport.activate(
+                sessionToken: redeemed.sessionToken,
+                lastHandledPushSeq: 0
+            )
             let previewRuntime = self.makePreviewCoreRuntime(
                 persisted: newPersisted,
                 store: setupContext.store,
@@ -734,11 +742,22 @@ public final class NuxieSDK: @unchecked Sendable {
                 previewTransport: setupContext.transport,
                 previewRuntime: previewRuntime
             )
+            await MainActor.run {
+                self.features.reset(
+                    identityGeneration: newPreviewCore.identity.snapshot().personGeneration,
+                    notifyDelegate: false
+                )
+            }
+            newPreviewCore.start()
+
+            // Persist the preview session record atomically with the generation-checked commit so
+            // a rejected transition during shutdown can NEVER write durable state for a later setup.
             let committed: Bool = self.lock.withLock {
                 guard !self.isShuttingDown,
-                      self.setupGeneration == setupContext.expectedGeneration else {
+                      self.setupGeneration == originatingGeneration else {
                     return false
                 }
+                setupContext.store.save(newPersisted)
                 self.core = newPreviewCore
                 self.persistedPreview = newPersisted
                 return true
@@ -747,13 +766,6 @@ public final class NuxieSDK: @unchecked Sendable {
                 await newPreviewCore.shutdown()
                 throw PreviewSessionError.notConfigured
             }
-            await MainActor.run {
-                self.features.reset(
-                    identityGeneration: newPreviewCore.identity.snapshot().personGeneration,
-                    notifyDelegate: false
-                )
-            }
-            newPreviewCore.start()
 
             await MainActor.run {
                 self.preview.update(
@@ -1114,23 +1126,44 @@ public final class NuxieSDK: @unchecked Sendable {
         _ url: URL,
         claimQueryParameter: String? = nil
     ) async throws -> NuxieDeepLinkResult? {
+        try await handleDeepLinkInternal(
+            url,
+            claimQueryParameter: claimQueryParameter,
+            expectedGeneration: nil
+        )
+    }
+
+    private func handleDeepLinkInternal(
+        _ url: URL,
+        claimQueryParameter: String?,
+        expectedGeneration: UInt64?
+    ) async throws -> NuxieDeepLinkResult? {
+        guard !Task.isCancelled else { return nil }
+
         if let parsed = PreviewURLParser.parse(url) {
-            let bufferedIfUnconfigured: Bool = lock.withLock {
+            let decision: (buffered: Bool, generation: UInt64?) = lock.withLock {
+                if let expectedGeneration {
+                    guard !isShuttingDown, setupGeneration == expectedGeneration, core != nil else {
+                        return (true, nil)
+                    }
+                    return (false, expectedGeneration)
+                }
                 if core == nil {
-                    if !isShuttingDown {
+                    if !isShuttingDown && !Task.isCancelled {
                         pendingDeepLink = PendingDeepLink(url: url, claimQueryParameter: claimQueryParameter)
                     }
-                    return true
+                    return (true, nil)
                 }
-                return false
+                return (false, setupGeneration)
             }
-            if bufferedIfUnconfigured {
+            if decision.buffered {
                 return nil
             }
             guard let info = try await redeemPreviewLink(
                 parsed,
                 deviceName: nil,
-                dropSilentlyIfDisallowed: true
+                dropSilentlyIfDisallowed: true,
+                expectedGeneration: decision.generation
             ) else {
                 return nil
             }
@@ -1141,16 +1174,19 @@ public final class NuxieSDK: @unchecked Sendable {
             from: url,
             claimQueryParameter: claimQueryParameter
         ) {
-            let bufferedIfUnconfigured: Bool = lock.withLock {
+            let shouldSkipOrBuffered: Bool = lock.withLock {
+                if let expectedGeneration {
+                    return isShuttingDown || setupGeneration != expectedGeneration || core == nil
+                }
                 if core == nil {
-                    if !isShuttingDown {
+                    if !isShuttingDown && !Task.isCancelled {
                         pendingDeepLink = PendingDeepLink(url: url, claimQueryParameter: claimQueryParameter)
                     }
                     return true
                 }
                 return false
             }
-            if bufferedIfUnconfigured {
+            if shouldSkipOrBuffered {
                 return nil
             }
             return .webClaim(try await redeemWebClaim(token: token))
@@ -1468,21 +1504,38 @@ public final class NuxieSDK: @unchecked Sendable {
         expectedGeneration: UInt64
     ) {
         let taskId = UUID()
-        let task = Task { [weak self] in
-            defer {
-                self?.lock.withLock {
-                    _ = self?.activeDeepLinkTasks.removeValue(forKey: taskId)
-                }
-            }
-            guard let self else { return }
-            _ = try? await self.handleDeepLink(url, claimQueryParameter: claimQueryParameter)
-        }
+        // Construct AND register the task while holding `lock`; the task's very first action also
+        // acquires `lock` so it can never execute before registration, re-buffer after shutdown,
+        // or outlive its entry in `activeDeepLinkTasks`.
         lock.withLock {
-            if setupGeneration == expectedGeneration && !isShuttingDown {
-                activeDeepLinkTasks[taskId] = task
-            } else {
-                task.cancel()
+            guard setupGeneration == expectedGeneration, !isShuttingDown, core != nil else {
+                return
             }
+            let task = Task { [weak self] in
+                guard let self else { return }
+                let shouldRun: Bool = self.lock.withLock {
+                    guard !Task.isCancelled,
+                          !self.isShuttingDown,
+                          self.setupGeneration == expectedGeneration,
+                          self.core != nil else {
+                        self.activeDeepLinkTasks.removeValue(forKey: taskId)
+                        return false
+                    }
+                    return true
+                }
+                guard shouldRun else { return }
+                defer {
+                    self.lock.withLock {
+                        _ = self.activeDeepLinkTasks.removeValue(forKey: taskId)
+                    }
+                }
+                _ = try? await self.handleDeepLinkInternal(
+                    url,
+                    claimQueryParameter: claimQueryParameter,
+                    expectedGeneration: expectedGeneration
+                )
+            }
+            activeDeepLinkTasks[taskId] = task
         }
     }
 
