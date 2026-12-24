@@ -319,9 +319,19 @@ public struct SimulatedPurchaseResult: Equatable, Sendable {
     }
 }
 
+/// Outcome of routing an incoming URL through `NuxieSDK.shared.handleDeepLink(_:)`.
+public enum NuxieDeepLinkResult: Equatable, Sendable {
+    /// The URL started or reconnected a Host-App `PreviewSession`.
+    case previewSession(PreviewSessionInfo)
+    /// The URL redeemed a Web2App or Web Surface Session return claim token.
+    case webClaim(WebClaimRedemptionResult)
+}
+
 /// Errors thrown by PreviewSession APIs.
 public enum PreviewSessionError: LocalizedError, Equatable, Sendable {
     case notConfigured
+    case previewDisabledInBuild
+    case userCancelled
     case invalidPreviewURL
     case invalidBootstrapToken
     case overrideDisabled(message: String)
@@ -334,6 +344,10 @@ public enum PreviewSessionError: LocalizedError, Equatable, Sendable {
         switch self {
         case .notConfigured:
             return "Nuxie SDK is not configured."
+        case .previewDisabledInBuild:
+            return "Preview sessions are disabled in this build."
+        case .userCancelled:
+            return "Preview session was cancelled."
         case .invalidPreviewURL:
             return "URL does not carry a valid Nuxie preview token."
         case .invalidBootstrapToken:
@@ -397,6 +411,7 @@ package enum PreviewDeviceName {
 
 package enum PreviewWireHeaders {
     package static let previewSession = "X-Nuxie-Preview-Session"
+    package static let urlSchemes = "X-Nuxie-URL-Schemes"
     package static let originPushSeq = "x-nuxie-preview-push-seq"
     package static let originLastExperience = "x-nuxie-preview-last-experience"
     package static let originInitialExperience = "x-nuxie-preview-initial-experience"

@@ -1028,6 +1028,7 @@ package struct SyncResponse: Codable, Equatable, Sendable {
     package let facts: SyncFacts?
     package let home: String?
     package let assetBaseUrl: String?
+    package let platformRuntimeIdentifier: String?
     package let blobs: [String: SyncInlineBlob]?
     package let pushSeq: Int?
     package let lastPushedExperienceId: String?
@@ -1037,6 +1038,7 @@ package struct SyncResponse: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case taken, now, id, heard, revision, records, answers, published, facts, home
         case assetBaseUrl = "asset_base_url"
+        case platformRuntimeIdentifier = "platform_runtime_identifier"
         case blobs
         case pushSeq = "push_seq"
         case lastPushedExperienceId = "last_pushed_experience_id"
@@ -1063,6 +1065,7 @@ package struct SyncResponse: Codable, Equatable, Sendable {
         facts: SyncFacts? = nil,
         home: String? = nil,
         assetBaseUrl: String? = nil,
+        platformRuntimeIdentifier: String? = nil,
         blobs: [String: SyncInlineBlob]? = nil,
         pushSeq: Int? = nil,
         lastPushedExperienceId: String? = nil,
@@ -1080,6 +1083,7 @@ package struct SyncResponse: Codable, Equatable, Sendable {
         self.facts = facts
         self.home = home
         self.assetBaseUrl = assetBaseUrl
+        self.platformRuntimeIdentifier = platformRuntimeIdentifier
         self.blobs = blobs
         self.pushSeq = pushSeq
         self.lastPushedExperienceId = lastPushedExperienceId
@@ -1100,6 +1104,7 @@ package struct SyncResponse: Codable, Equatable, Sendable {
         self.facts = try container.decodeIfPresent(SyncFacts.self, forKey: .facts)
         self.home = try container.decodeIfPresent(String.self, forKey: .home)
         self.assetBaseUrl = try container.decodeIfPresent(String.self, forKey: .assetBaseUrl)
+        self.platformRuntimeIdentifier = try container.decodeIfPresent(String.self, forKey: .platformRuntimeIdentifier)
         self.pushSeq = try container.decodeIfPresent(Int.self, forKey: .pushSeq)
         self.lastPushedExperienceId = try container.decodeIfPresent(String.self, forKey: .lastPushedExperienceId)
         self.initialExperienceId = try container.decodeIfPresent(String.self, forKey: .initialExperienceId)
@@ -1155,6 +1160,7 @@ package struct SyncResponse: Codable, Equatable, Sendable {
             facts: facts,
             home: home,
             assetBaseUrl: assetBaseUrl,
+            platformRuntimeIdentifier: platformRuntimeIdentifier,
             blobs: blobs,
             pushSeq: headerMeta.pushSeq,
             lastPushedExperienceId: headerMeta.lastPushedExperienceId,
@@ -1594,6 +1600,7 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
     package var storeCommitVersion: IgnoredEquatable<UInt64> = .init(0)
     package var home: URL?
     package var assetBaseUrl: URL?
+    package var platformRuntimeIdentifier: String?
     package var isTombstoned: Bool
     package var pendingRegionFactsReset: Bool
     package var publishedETag: String?
@@ -1626,6 +1633,7 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
         stateSequence: UInt64 = 0,
         home: URL? = nil,
         assetBaseUrl: URL? = nil,
+        platformRuntimeIdentifier: String? = nil,
         isTombstoned: Bool = false,
         pendingRegionFactsReset: Bool = false,
         publishedETag: String? = nil,
@@ -1650,6 +1658,7 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
         self.stateSequence = stateSequence
         self.home = home
         self.assetBaseUrl = assetBaseUrl
+        self.platformRuntimeIdentifier = platformRuntimeIdentifier
         self.isTombstoned = isTombstoned
         self.pendingRegionFactsReset = pendingRegionFactsReset
         self.publishedETag = publishedETag
@@ -1661,7 +1670,7 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
         case installId, distinctId, revision, heard, lastServerNow, lastServerNowLocalAt, facts
         case published
         case records, answers, answersHave, answersOmittedHave, answersPublishedTag, answersWereOpen
-        case home, assetBaseUrl, isTombstoned, pendingRegionFactsReset
+        case home, assetBaseUrl, platformRuntimeIdentifier, isTombstoned, pendingRegionFactsReset
         case publishedETag
         case preserveCachedDisksUntilSync
         case verifiedTrustRootFingerprint
@@ -1692,6 +1701,7 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
         self.storeCommitVersion = .init(0)
         self.home = try container.decodeIfPresent(URL.self, forKey: .home)
         self.assetBaseUrl = try container.decodeIfPresent(URL.self, forKey: .assetBaseUrl)
+        self.platformRuntimeIdentifier = try container.decodeIfPresent(String.self, forKey: .platformRuntimeIdentifier)
         self.isTombstoned = try container.decodeIfPresent(Bool.self, forKey: .isTombstoned) ?? false
         self.pendingRegionFactsReset = try container.decodeIfPresent(Bool.self, forKey: .pendingRegionFactsReset) ?? false
         self.publishedETag = try container.decodeIfPresent(String.self, forKey: .publishedETag)

@@ -775,6 +775,392 @@ final class PreviewSessionTests: XCTestCase {
         XCTAssertEqual(cancelPurchaseCount, 0)
     }
 
+    // MARK: - 7. W46 Canonical Parser Parity & Runtime URL Scheme Discovery
+
+    func testCanonicalPreviewURLParserFragmentPrecedencePlatformPathAndSecurityRejects() {
+        // Fragment `#token=...` takes precedence over query `?token=...` and preserves `exp`.
+        let fragPreferred = URL(string: "https://acme.nuxie.app/nuxie-preview/plat_ios_1?token=query_tok&exp=exp_q#token=frag_tok_1&exp=exp_frag_1")!
+        XCTAssertEqual(
+            PreviewURLParser.parse(fragPreferred),
+            ParsedPreviewLink(bootstrapToken: "frag_tok_1", experienceId: "exp_frag_1")
+        )
+
+        // Custom scheme with fragment + `experience_id` alias.
+        let customFrag = URL(string: "stillwater://nuxie-preview#token=boot_abc.123_~-&experience_id=exp_paywall_2")!
+        XCTAssertEqual(
+            PreviewURLParser.parse(customFrag),
+            ParsedPreviewLink(bootstrapToken: "boot_abc.123_~-", experienceId: "exp_paywall_2")
+        )
+
+        // Loose `?nuxie_preview_token=` works on arbitrary paths; `/preview/redeem` and `/v1/preview/redeem` accepted.
+        XCTAssertEqual(
+            PreviewURLParser.parse(URL(string: "https://acme.example.com/some/page?nuxie_preview_token=loose_tok_1&exp=exp_1")!),
+            ParsedPreviewLink(bootstrapToken: "loose_tok_1", experienceId: "exp_1")
+        )
+        XCTAssertEqual(
+            PreviewURLParser.parse(URL(string: "https://acme.nuxie.app/preview/redeem?token=redeem_tok")!),
+            ParsedPreviewLink(bootstrapToken: "redeem_tok", experienceId: nil)
+        )
+        XCTAssertEqual(
+            PreviewURLParser.parse(URL(string: "https://acme.nuxie.app/v1/preview/redeem#token=v1_tok")!),
+            ParsedPreviewLink(bootstrapToken: "v1_tok", experienceId: nil)
+        )
+
+        // Invalid `exp` is ignored rather than leaking untrusted chars, while valid token still parses.
+        XCTAssertEqual(
+            PreviewURLParser.parse(URL(string: "stillwater://nuxie-preview#token=valid_tok&exp=bad%20exp!")!),
+            ParsedPreviewLink(bootstrapToken: "valid_tok", experienceId: nil)
+        )
+
+        // Security rejects: userinfo (`user@`), whitespace inside URL token, shell injection chars, invalid platform segment.
+        XCTAssertNil(PreviewURLParser.parse(URL(string: "https://evil@acme.nuxie.app/nuxie-preview/plat_1#token=tok_1")!))
+        XCTAssertNil(PreviewURLParser.parse(URL(string: "stillwater://user:pass@nuxie-preview?token=tok_1")!))
+        XCTAssertNil(PreviewURLParser.parse(URL(string: "stillwater://nuxie-preview?token=%20tok_1%20")!))
+        XCTAssertNil(PreviewURLParser.parse(URL(string: "stillwater://nuxie-preview?token=tok;rm-rf")!))
+        XCTAssertNil(PreviewURLParser.parse(URL(string: "https://acme.nuxie.app/nuxie-preview/plat_1/extra#token=tok_1")!))
+        XCTAssertNil(PreviewURLParser.parse(URL(string: "intent://nuxie-preview?token=tok_1")!))
+        XCTAssertNil(PreviewURLParser.parse(URL(string: "android-app://nuxie-preview?token=tok_1")!))
+        XCTAssertNil(PreviewURLParser.parse(URL(string: "file:///nuxie-preview?token=tok_1")!))
+
+        // Manual input parses pasted full preview URL including `exp`.
+        XCTAssertEqual(
+            PreviewURLParser.parseManualInput("  https://preview.nuxie.app/nuxie-preview/plat_1#token=paste_tok&exp=exp_paste  "),
+            ParsedPreviewLink(bootstrapToken: "paste_tok", experienceId: "exp_paste")
+        )
+    }
+
+    func testURLSchemeCollectorScansAllEntriesFiltersOAuthAndSyncHeaderOmittedInPreview() async throws {
+        let infoDict: [String: Any] = [
+            "CFBundleURLTypes": [
+                ["CFBundleURLSchemes": ["fb123456789", "com.googleusercontent.apps.999-abc", "Stillwater"]],
+                ["CFBundleURLSchemes": ["http", "https", "nuxie-preview", "db-1234", "stillwater-qa", "stillwater"]],
+                ["CFBundleURLSchemes": ["twitterkit-abc", "msauth.com.acme", "wx123", "appcenter-1", "branchio", "z-scheme", "a-scheme", "b-scheme", "c-scheme", "d-scheme", "e-scheme", "f-scheme", "g-scheme"]],
+            ],
+        ]
+        let collected = PreviewURLSchemeCollector.collectSchemes(from: infoDict)
+        XCTAssertEqual(collected.count, 8, "Detected schemes must be capped at 8")
+        XCTAssertEqual(
+            collected,
+            ["a-scheme", "b-scheme", "c-scheme", "d-scheme", "e-scheme", "f-scheme", "g-scheme", "stillwater"]
+        )
+        XCTAssertFalse(collected.contains(where: { $0.hasPrefix("fb") || $0.hasPrefix("com.googleusercontent") || $0 == "nuxie-preview" }))
+
+        let recorded = PreviewRequestRecorder()
+        PreviewMockURLProtocol.setHandler { request in
+            recorded.record(request)
+            let path = request.url?.path ?? ""
+            if path == "/v1/preview/redeem" {
+                let payload = """
+                {"session_token":"ps_tok_hdr","session_id":"ps_hdr","draft_id":"drf_1","pin_mode":"follow_head","build_id":"bld_1","state_generation":1,"clock_offset_secs":0,"expires_at":"2099-01-01T00:00:00Z","push_seq":0}
+                """
+                return (Self.httpResponse(request.url!, status: 200), Data(payload.utf8))
+            }
+            if path == "/v1/sync" {
+                let personId = Self.requestPersonId(request)
+                let payload = """
+                {"taken":0,"now":"2026-01-01T00:00:00Z","id":"\(personId)","heard":"2026-01-01T00:00:00Z","revision":1,"platform_runtime_identifier":"com.acme.stillwater","facts":{"revision":1,"properties":{},"access":{},"assignments":{}}}
+                """
+                return (Self.httpResponse(request.url!, status: 200), Data(payload.utf8))
+            }
+            return (Self.httpResponse(request.url!, status: 200), Data("{}".utf8))
+        }
+
+        var overrides = NuxieCoreOverrides()
+        overrides.detectedURLSchemesHeader = "stillwater,stillwater-qa"
+        try NuxieSDK.shared.setup(with: makeConfig(apiKey: "pk_live_scheme_hdr"), overrides: overrides)
+        try await NuxieSDK.shared.syncForTesting()
+
+        let prodSync = try XCTUnwrap(recorded.requests.last(where: { $0.url?.path == "/v1/sync" }))
+        XCTAssertEqual(prodSync.value(forHTTPHeaderField: "X-Nuxie-URL-Schemes"), "stillwater,stillwater-qa")
+
+        // Enter preview mode and sync again -> `X-Nuxie-URL-Schemes` must NOT be sent on preview syncs.
+        recorded.clear()
+        _ = try await NuxieSDK.shared.startPreviewSession(token: "boot_hdr")
+        try await NuxieSDK.shared.syncForTesting()
+        let previewSync = try XCTUnwrap(recorded.requests.last(where: { $0.url?.path == "/v1/sync" }))
+        XCTAssertEqual(previewSync.value(forHTTPHeaderField: "X-Nuxie-Preview-Session"), "ps_tok_hdr")
+        XCTAssertNil(previewSync.value(forHTTPHeaderField: "X-Nuxie-URL-Schemes"))
+    }
+
+    // MARK: - 8. Unified handleDeepLink Cold-Start Queue, previewMode Gates & Upgrade Wipe
+
+    func testStaticHandleDeepLinkBuffersBeforeSetupDrainsWithExpAndClearsOnShutdown() async throws {
+        let runner = RecordingPreviewRunner()
+        PreviewMockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/preview/redeem" {
+                let body = Self.readBodyJSON(request)
+                let tok = body["bootstrap_token"] as? String ?? ""
+                let payload = """
+                {"session_token":"ps_tok_cold","session_id":"ps_cold_\(tok)","draft_id":"drf_cold","pin_mode":"follow_head","build_id":"bld_1","state_generation":1,"clock_offset_secs":0,"expires_at":"2099-01-01T00:00:00Z","initial_experience_id":null,"push_seq":0}
+                """
+                return (Self.httpResponse(request.url!, status: 200), Data(payload.utf8))
+            }
+            return (Self.httpResponse(request.url!, status: 200), Data("{}".utf8))
+        }
+
+        // Non-Nuxie URL returns false before setup without buffering.
+        XCTAssertFalse(NuxieSDK.handleDeepLink(URL(string: "stillwater://profile/settings")!))
+
+        // First preview URL buffered, second replaces it (single-slot last-write-wins).
+        XCTAssertTrue(NuxieSDK.handleDeepLink(URL(string: "stillwater://nuxie-preview#token=stale_first")!))
+        XCTAssertTrue(NuxieSDK.handleDeepLink(URL(string: "https://acme.nuxie.app/nuxie-preview/plat_1#token=cold_final&exp=exp_from_url")!))
+
+        // Shutdown before setup clears buffered link so it won't leak into an unrelated session.
+        await NuxieSDK.shared.shutdown()
+
+        // Buffer again for real cold-start drain test.
+        XCTAssertTrue(NuxieSDK.handleDeepLink(URL(string: "https://acme.nuxie.app/nuxie-preview/plat_1#token=cold_final&exp=exp_from_url")!))
+
+        let config = makeConfig(apiKey: "pk_live_cold_start")
+        config.nuxExperiences = runner
+        try NuxieSDK.shared.setup(with: config)
+        await NuxieSDK.shared.awaitPendingDeepLinkForTesting()
+
+        XCTAssertEqual(NuxieSDK.shared.runtimeMode, .previewSession)
+        let activeState = await MainActor.run { NuxieSDK.shared.preview.state }
+        XCTAssertEqual(activeState.session?.sessionId, "ps_cold_cold_final")
+        XCTAssertEqual(activeState.session?.initialExperienceId, "exp_from_url")
+        let presented = await runner.presentedIds()
+        XCTAssertEqual(presented, ["exp_from_url"])
+    }
+
+    func testPreviewModeDisabledAndEnabledWithConfirmationSheet() async throws {
+        let recorded = PreviewRequestRecorder()
+        let confirmCalls = LockedIntBox()
+        let shouldConfirm = LockedBoolBox()
+
+        PreviewMockURLProtocol.setHandler { request in
+            recorded.record(request)
+            if request.url?.path == "/v1/preview/redeem" {
+                let payload = """
+                {"session_token":"ps_tok_enabled","session_id":"ps_enabled","draft_id":"drf_1","pin_mode":"follow_head","build_id":"bld_1","state_generation":1,"clock_offset_secs":0,"expires_at":"2099-01-01T00:00:00Z","push_seq":0}
+                """
+                return (Self.httpResponse(request.url!, status: 200), Data(payload.utf8))
+            }
+            return (Self.httpResponse(request.url!, status: 200), Data("{}".utf8))
+        }
+
+        // 1. `.disabled` drops incoming links silently and throws `.previewDisabledInBuild` on manual call.
+        let disabledConfig = makeConfig(apiKey: "pk_live_disabled")
+        disabledConfig.previewMode = .disabled
+        try NuxieSDK.shared.setup(with: disabledConfig)
+        let previewURL = URL(string: "stillwater://nuxie-preview#token=boot_disabled")!
+        XCTAssertFalse(NuxieSDK.handleDeepLink(previewURL))
+        let droppedDeepLink = try await NuxieSDK.shared.handleDeepLink(previewURL)
+        XCTAssertNil(droppedDeepLink)
+        let droppedPreview = try await NuxieSDK.shared.handlePreviewURL(previewURL)
+        XCTAssertNil(droppedPreview)
+        do {
+            _ = try await NuxieSDK.shared.startPreviewSession(token: "boot_disabled")
+            XCTFail("Expected PreviewSessionError.previewDisabledInBuild")
+        } catch let error as PreviewSessionError {
+            XCTAssertEqual(error, .previewDisabledInBuild)
+        }
+        XCTAssertEqual(recorded.requests.count, 0)
+        await NuxieSDK.shared.shutdown()
+
+        // 2. `.enabled` on non-Debug/non-Simulator requires Layer 2 confirmation alert.
+        let enabledConfig = makeConfig(apiKey: "pk_live_enabled")
+        enabledConfig.previewMode = .enabled
+        var overrides = NuxieCoreOverrides()
+        overrides.debugBuild = false
+        overrides.isSimulator = false
+        overrides.isSandboxReceipt = false
+        overrides.bundleIdentifier = "com.acme.app"
+        overrides.confirmPreviewSession = {
+            confirmCalls.increment()
+            return shouldConfirm.value
+        }
+        try NuxieSDK.shared.setup(with: enabledConfig, overrides: overrides)
+
+        // User taps Cancel -> handleDeepLink returns nil, startPreviewSession throws .userCancelled, 0 redeem requests.
+        shouldConfirm.value = false
+        let cancelledResult = try await NuxieSDK.shared.handleDeepLink(URL(string: "stillwater://nuxie-preview#token=boot_confirm")!)
+        XCTAssertNil(cancelledResult)
+        XCTAssertEqual(confirmCalls.value, 1)
+        XCTAssertEqual(recorded.requests.count, 0)
+
+        do {
+            _ = try await NuxieSDK.shared.startPreviewSession(token: "boot_confirm")
+            XCTFail("Expected PreviewSessionError.userCancelled")
+        } catch let error as PreviewSessionError {
+            XCTAssertEqual(error, .userCancelled)
+        }
+        XCTAssertEqual(confirmCalls.value, 2)
+        XCTAssertEqual(recorded.requests.count, 0)
+
+        // User taps Start Preview -> redeems cleanly!
+        shouldConfirm.value = true
+        let acceptedResult = try await NuxieSDK.shared.handleDeepLink(URL(string: "stillwater://nuxie-preview#token=boot_confirm")!)
+        guard case .previewSession(let info) = acceptedResult else {
+            return XCTFail("Expected .previewSession after accepting confirmation")
+        }
+        XCTAssertEqual(info.sessionId, "ps_enabled")
+        XCTAssertEqual(confirmCalls.value, 3)
+        XCTAssertEqual(recorded.requests.filter { $0.url?.path == "/v1/preview/redeem" }.count, 1)
+    }
+
+    func testAutomaticModeFreshInstallWaitsForSyncAndFailsClosedOnMatchingOrAbsentIdentifier() async throws {
+        let recorded = PreviewRequestRecorder()
+        let confirmCalls = LockedIntBox()
+        let serverPlatformIdBox = LockedStringBox()
+
+        PreviewMockURLProtocol.setHandler { request in
+            recorded.record(request)
+            let path = request.url?.path ?? ""
+            if path == "/v1/sync" {
+                let personId = Self.requestPersonId(request)
+                let platformIdField = serverPlatformIdBox.value.map { "\"\($0)\"" } ?? "null"
+                let payload = """
+                {"taken":0,"now":"2026-01-01T00:00:00Z","id":"\(personId)","heard":"2026-01-01T00:00:00Z","revision":1,"platform_runtime_identifier":\(platformIdField),"facts":{"revision":1,"properties":{},"access":{},"assignments":{}}}
+                """
+                return (Self.httpResponse(request.url!, status: 200), Data(payload.utf8))
+            }
+            if path == "/v1/preview/redeem" {
+                let payload = """
+                {"session_token":"ps_tok_qa","session_id":"ps_qa","draft_id":"drf_qa","pin_mode":"follow_head","build_id":"bld_1","state_generation":1,"clock_offset_secs":0,"expires_at":"2099-01-01T00:00:00Z","push_seq":0}
+                """
+                return (Self.httpResponse(request.url!, status: 200), Data(payload.utf8))
+            }
+            return (Self.httpResponse(request.url!, status: 200), Data("{}".utf8))
+        }
+
+        // Case A: Fresh install, server returns `null` platform_runtime_identifier -> FAIL CLOSED (0 redeems, 0 prompts).
+        serverPlatformIdBox.value = nil
+        XCTAssertTrue(NuxieSDK.handleDeepLink(URL(string: "stillwater://nuxie-preview#token=boot_null")!))
+        var overridesA = NuxieCoreOverrides()
+        overridesA.debugBuild = false
+        overridesA.isSimulator = false
+        overridesA.isSandboxReceipt = false
+        overridesA.bundleIdentifier = "com.acme.app"
+        overridesA.confirmPreviewSession = { confirmCalls.increment(); return true }
+        try NuxieSDK.shared.setup(with: makeConfig(apiKey: "pk_live_fresh_null"), overrides: overridesA)
+        await NuxieSDK.shared.awaitPendingDeepLinkForTesting()
+        XCTAssertEqual(NuxieSDK.shared.runtimeMode, .production)
+        XCTAssertEqual(recorded.requests.filter { $0.url?.path == "/v1/sync" }.count, 1)
+        XCTAssertEqual(recorded.requests.filter { $0.url?.path == "/v1/preview/redeem" }.count, 0)
+        XCTAssertEqual(confirmCalls.value, 0)
+        await NuxieSDK.shared.shutdown()
+
+        // Case B: Fresh install, App Store binary bundleId MATCHES production platform_runtime_identifier -> FAIL CLOSED!
+        recorded.clear()
+        serverPlatformIdBox.value = "com.acme.app"
+        XCTAssertTrue(NuxieSDK.handleDeepLink(URL(string: "stillwater://nuxie-preview#token=boot_match")!))
+        try NuxieSDK.shared.setup(with: makeConfig(apiKey: "pk_live_fresh_match"), overrides: overridesA)
+        await NuxieSDK.shared.awaitPendingDeepLinkForTesting()
+        XCTAssertEqual(NuxieSDK.shared.runtimeMode, .production)
+        XCTAssertEqual(recorded.requests.filter { $0.url?.path == "/v1/sync" }.count, 1)
+        XCTAssertEqual(recorded.requests.filter { $0.url?.path == "/v1/preview/redeem" }.count, 0)
+        XCTAssertEqual(confirmCalls.value, 0)
+        await NuxieSDK.shared.shutdown()
+
+        // Case C: Fresh install, QA binary bundleId (`com.acme.app.qa`) DIFFERS from synced production (`com.acme.app`) ->
+        // sync fires FIRST, then Layer 2 confirmation dialog runs, then `/v1/preview/redeem` succeeds!
+        recorded.clear()
+        serverPlatformIdBox.value = "com.acme.app"
+        var overridesQA = overridesA
+        overridesQA.bundleIdentifier = "com.acme.app.qa"
+        XCTAssertTrue(NuxieSDK.handleDeepLink(URL(string: "stillwater://nuxie-preview#token=boot_qa")!))
+        try NuxieSDK.shared.setup(with: makeConfig(apiKey: "pk_live_fresh_qa"), overrides: overridesQA)
+        await NuxieSDK.shared.awaitPendingDeepLinkForTesting()
+        XCTAssertEqual(NuxieSDK.shared.runtimeMode, .previewSession)
+        XCTAssertEqual(confirmCalls.value, 1)
+        let paths = recorded.requests.compactMap { $0.url?.path }
+        let syncIndex = try XCTUnwrap(paths.firstIndex(of: "/v1/sync"))
+        let redeemIndex = try XCTUnwrap(paths.firstIndex(of: "/v1/preview/redeem"))
+        XCTAssertLessThan(syncIndex, redeemIndex, "Fresh install must await /v1/sync before /v1/preview/redeem")
+    }
+
+    func testInPlaceTestFlightToAppStoreUpgradeWipesPersistedPreviewWithZeroPreviewRequests() async throws {
+        let recorded = PreviewRequestRecorder()
+        let confirmCalls = LockedIntBox()
+
+        PreviewMockURLProtocol.setHandler { request in
+            recorded.record(request)
+            let path = request.url?.path ?? ""
+            let previewHeader = request.value(forHTTPHeaderField: "X-Nuxie-Preview-Session")
+
+            if path == "/v1/preview/redeem" {
+                let payload = """
+                {"session_token":"ps_tok_tf","session_id":"ps_tf","draft_id":"drf_tf","pin_mode":"follow_head","build_id":"bld_1","state_generation":1,"clock_offset_secs":0,"expires_at":"2099-01-01T00:00:00Z","push_seq":0}
+                """
+                return (Self.httpResponse(request.url!, status: 200), Data(payload.utf8))
+            }
+            if path == "/v1/sync" {
+                let personId = Self.requestPersonId(request)
+                let accessJSON = previewHeader != nil
+                    ? #"{"draft_only":{"ends":null,"changed":"2026-01-01T00:00:00Z"}}"#
+                    : #"{"prod_only":{"ends":null,"changed":"2026-01-01T00:00:00Z"}}"#
+                let payload = """
+                {"taken":0,"now":"2026-01-01T00:00:00Z","id":"\(personId)","heard":"2026-01-01T00:00:00Z","revision":1,"platform_runtime_identifier":"com.acme.app","facts":{"revision":1,"properties":{},"access":\(accessJSON),"assignments":{}}}
+                """
+                return (Self.httpResponse(request.url!, status: 200), Data(payload.utf8))
+            }
+            return (Self.httpResponse(request.url!, status: 200), Data("{}".utf8))
+        }
+
+        // 1. TestFlight install: seed Production cache AND enter an active PreviewSession.
+        var testFlightOverrides = NuxieCoreOverrides()
+        testFlightOverrides.debugBuild = false
+        testFlightOverrides.isSimulator = false
+        testFlightOverrides.isSandboxReceipt = true
+        testFlightOverrides.bundleIdentifier = "com.acme.app"
+        testFlightOverrides.bundleBuildStamp = "com.acme.app|1.0|42"
+        testFlightOverrides.confirmPreviewSession = { confirmCalls.increment(); return true }
+
+        try NuxieSDK.shared.setup(with: makeConfig(apiKey: "pk_live_upgrade"), overrides: testFlightOverrides)
+        let prodInitial = try await NuxieSDK.shared.hasFeature("prod_only")
+        XCTAssertTrue(prodInitial.allowed)
+
+        let previewRes = try await NuxieSDK.shared.handleDeepLink(URL(string: "stillwater://nuxie-preview#token=boot_tf")!)
+        guard case .previewSession = previewRes else {
+            return XCTFail("Expected TestFlight build to enter preview after confirmation")
+        }
+        XCTAssertEqual(confirmCalls.value, 1)
+        let draftCheck = try await NuxieSDK.shared.hasFeature("draft_only")
+        XCTAssertTrue(draftCheck.allowed)
+
+        // Verify preview state exists on disk before upgrade.
+        let store = PreviewSessionStore(
+            customStoragePath: tempDir,
+            apiKey: "pk_live_upgrade",
+            endpoint: SyncEndpoints.production
+        )
+        XCTAssertNotNil(store.load())
+        await NuxieSDK.shared.shutdown()
+
+        // 2. Overwrite in-place with App Store production binary (same bundle ID & build stamp, non-sandbox receipt).
+        recorded.clear()
+        var appStoreOverrides = NuxieCoreOverrides()
+        appStoreOverrides.debugBuild = false
+        appStoreOverrides.isSimulator = false
+        appStoreOverrides.isSandboxReceipt = false
+        appStoreOverrides.bundleIdentifier = "com.acme.app"
+        appStoreOverrides.bundleBuildStamp = "com.acme.app|1.0|42"
+
+        try NuxieSDK.shared.setup(with: makeConfig(apiKey: "pk_live_upgrade"), overrides: appStoreOverrides)
+
+        // Persisted preview state must be wiped synchronously BEFORE any network request!
+        XCTAssertEqual(NuxieSDK.shared.runtimeMode, .production)
+        XCTAssertNil(store.load(), "Persisted preview state file must be deleted on upgrade")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.previewRootDirectory.path), "Isolated ps:* cache must be wiped on upgrade")
+        XCTAssertEqual(
+            recorded.requests.filter { $0.value(forHTTPHeaderField: "X-Nuxie-Preview-Session") != nil }.count,
+            0,
+            "Zero preview requests may fire after in-place upgrade to App Store build"
+        )
+        let (previewState, prodAllowed, draftLeaked) = await MainActor.run {
+            (
+                NuxieSDK.shared.preview.state,
+                NuxieSDK.shared.features.isAllowed("prod_only"),
+                NuxieSDK.shared.features.isAllowed("draft_only")
+            )
+        }
+        XCTAssertEqual(previewState, .inactive)
+        XCTAssertTrue(prodAllowed, "Untouched Production cache must hydrate cleanly after upgrade wipe")
+        XCTAssertFalse(draftLeaked, "Wiped preview state must never bleed into Production")
+    }
+
     // MARK: - Helpers
 
     private func makeConfig(apiKey: String) -> NuxieConfiguration {
@@ -910,6 +1296,15 @@ private final class LockedBoolBox: @unchecked Sendable {
     private let lock = NSLock()
     private var raw = false
     var value: Bool {
+        get { lock.withLock { raw } }
+        set { lock.withLock { raw = newValue } }
+    }
+}
+
+private final class LockedStringBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var raw: String?
+    var value: String? {
         get { lock.withLock { raw } }
         set { lock.withLock { raw = newValue } }
     }

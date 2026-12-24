@@ -314,10 +314,24 @@ public extension View {
 #if canImport(UIKit) && os(iOS) && canImport(SwiftUI)
 @MainActor
 internal final class PreviewOverlayPresenter {
+    private struct PendingSync {
+        let state: PreviewSessionState
+        let previewInfo: PreviewInfo
+        let onReset: @MainActor () -> Void
+        let onReconnect: @Sendable (String) async throws -> Void
+        let onExit: @Sendable () async -> Void
+    }
+
     private var pillWindow: PreviewPassthroughWindow?
     private var endedController: UIViewController?
+    private var pendingSync: PendingSync?
+    private let observerStore = ActivationObserverStore()
 
     nonisolated init() {}
+
+    deinit {
+        observerStore.clear()
+    }
 
     func sync(
         state: PreviewSessionState,
@@ -336,30 +350,94 @@ internal final class PreviewOverlayPresenter {
             teardown()
         case .active:
             dismissEndedSheet()
-            showPill(previewInfo: previewInfo, onReset: onReset, onExit: onExit)
+            if showPill(previewInfo: previewInfo, onReset: onReset, onExit: onExit) {
+                clearPendingRetry()
+            } else {
+                scheduleRetry(
+                    PendingSync(
+                        state: state,
+                        previewInfo: previewInfo,
+                        onReset: onReset,
+                        onReconnect: onReconnect,
+                        onExit: onExit
+                    )
+                )
+            }
         case .ended(let session, let reason):
             dismissPill()
-            showEndedSheet(session: session, reason: reason, onReconnect: onReconnect, onExit: onExit)
+            if showEndedSheet(session: session, reason: reason, onReconnect: onReconnect, onExit: onExit) {
+                clearPendingRetry()
+            } else {
+                scheduleRetry(
+                    PendingSync(
+                        state: state,
+                        previewInfo: previewInfo,
+                        onReset: onReset,
+                        onReconnect: onReconnect,
+                        onExit: onExit
+                    )
+                )
+            }
         }
     }
 
     func teardown() {
+        clearPendingRetry()
         dismissPill()
         dismissEndedSheet()
     }
 
+    private func scheduleRetry(_ pending: PendingSync) {
+        pendingSync = pending
+        guard observerStore.isEmpty else { return }
+        let names: [Notification.Name] = [
+            UIScene.didActivateNotification,
+            UIApplication.didBecomeActiveNotification,
+        ]
+        let observers = names.map { name in
+            NotificationCenter.default.addObserver(
+                forName: name,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.retryPendingSync()
+                }
+            }
+        }
+        observerStore.set(observers)
+    }
+
+    private func clearPendingRetry() {
+        pendingSync = nil
+        observerStore.clear()
+    }
+
+    private func retryPendingSync() {
+        guard let pending = pendingSync else { return }
+        sync(
+            state: pending.state,
+            previewInfo: pending.previewInfo,
+            enabled: true,
+            onReset: pending.onReset,
+            onReconnect: pending.onReconnect,
+            onExit: pending.onExit
+        )
+    }
+
+    @discardableResult
     private func showPill(
         previewInfo: PreviewInfo,
         onReset: @escaping @MainActor () -> Void,
         onExit: @escaping @Sendable () async -> Void
-    ) {
+    ) -> Bool {
         guard #available(iOS 15.0, *),
               let scene = UIApplication.shared.activeWindowScene else {
-            return
+            return false
         }
         if let existing = pillWindow, existing.windowScene === scene {
             existing.isHidden = false
-            return
+            return true
         }
         dismissPill()
         let rootView = PreviewPillHostView(
@@ -375,6 +453,7 @@ internal final class PreviewOverlayPresenter {
         window.rootViewController = host
         window.isHidden = false
         self.pillWindow = window
+        return true
     }
 
     private func dismissPill() {
@@ -383,15 +462,16 @@ internal final class PreviewOverlayPresenter {
         pillWindow = nil
     }
 
+    @discardableResult
     private func showEndedSheet(
         session: PreviewSessionInfo?,
         reason: PreviewSessionEndedReason,
         onReconnect: @escaping @Sendable (String) async throws -> Void,
         onExit: @escaping @Sendable () async -> Void
-    ) {
+    ) -> Bool {
         guard #available(iOS 15.0, *),
               let root = UIApplication.shared.activeWindow?.rootViewController else {
-            return
+            return false
         }
         dismissEndedSheet()
         let overlay = PreviewSessionEndedOverlay(
@@ -408,6 +488,32 @@ internal final class PreviewOverlayPresenter {
         let presenter = topViewController(from: root)
         presenter.present(host, animated: true)
         self.endedController = host
+        return true
+    }
+
+    /// Presents the Layer 2 interactive confirmation alert before entering preview mode on
+    /// non-Debug builds (`Spec 7 §4 Layer 2`).
+    func confirmEnterPreviewMode() async -> Bool {
+        guard #available(iOS 15.0, *),
+              let root = UIApplication.shared.activeWindow?.rootViewController else {
+            // Fail closed when no window/presenter is available on a release build.
+            return false
+        }
+        let presenter = topViewController(from: root)
+        return await withCheckedContinuation { continuation in
+            let alert = UIAlertController(
+                title: "Enter Nuxie Preview Mode?",
+                message: "This will temporarily switch the app to an isolated preview sandbox. Real purchases and account data will not be affected.",
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in
+                continuation.resume(returning: false)
+            })
+            alert.addAction(UIAlertAction(title: "Start Preview", style: .default) { _ in
+                continuation.resume(returning: true)
+            })
+            presenter.present(alert, animated: true)
+        }
     }
 
     private func dismissEndedSheet() {
@@ -468,6 +574,32 @@ private final class PreviewPassthroughWindow: UIWindow {
         return hit
     }
 }
+
+/// Lock-protected observer holder so `PreviewOverlayPresenter.deinit` can remove
+/// `NotificationCenter` observers cleanly under Swift 6 strict concurrency.
+private final class ActivationObserverStore: @unchecked Sendable {
+    private let lock = NSLock()
+    private var observers: [NSObjectProtocol] = []
+
+    var isEmpty: Bool {
+        lock.withLock { observers.isEmpty }
+    }
+
+    func set(_ next: [NSObjectProtocol]) {
+        let previous: [NSObjectProtocol] = lock.withLock {
+            let old = observers
+            observers = next
+            return old
+        }
+        for obs in previous {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
+
+    func clear() {
+        set([])
+    }
+}
 #else
 @MainActor
 internal final class PreviewOverlayPresenter {
@@ -483,5 +615,9 @@ internal final class PreviewOverlayPresenter {
     ) {}
 
     func teardown() {}
+
+    func confirmEnterPreviewMode() async -> Bool {
+        false
+    }
 }
 #endif

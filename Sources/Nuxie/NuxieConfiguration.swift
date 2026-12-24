@@ -36,6 +36,20 @@ public enum LogLevel: String, Sendable {
     case none = "none"
 }
 
+/// Controls when the SDK permits Host-App `PreviewSession` redemption and persisted restoration.
+public enum NuxiePreviewMode: String, Equatable, Hashable, Sendable {
+    /// Allows preview sessions in Debug, Simulator, TestFlight/Sandbox builds, and
+    /// bundle-ID-differentiated QA builds (when synced `platform_runtime_identifier`
+    /// strictly differs from `Bundle.main.bundleIdentifier`). Fails closed on public
+    /// App Store builds (default).
+    case automatic = "automatic"
+    /// Explicitly allows preview sessions on any build (gated by a native confirmation
+    /// dialog on non-Debug builds).
+    case enabled = "enabled"
+    /// Completely disables preview link handling, redemption, and persisted restoration.
+    case disabled = "disabled"
+}
+
 /// Test-only overrides intentionally absent from the customer setup interface.
 @_spi(Testing)
 public struct NuxieTestingOverrides: Sendable {
@@ -132,6 +146,10 @@ public final class NuxieConfiguration {
     /// sheet on iOS while a `PreviewSession` is active or ended (default: `true`).
     public var showPreviewOverlay: Bool = true
 
+    /// Controls when the SDK allows Host-App `PreviewSession` links and persisted session restoration
+    /// (default: `.automatic`, fail-closed on App Store production binaries).
+    public var previewMode: NuxiePreviewMode = .automatic
+
     /// Package-internal Nux Experience runner override for SDK tests.
     package var nuxExperiences: (any PrimerExperienceRunner)?
 
@@ -157,6 +175,7 @@ struct NuxieSetupConfiguration: Sendable {
     let hapticsEnabled: Bool
     let hapticAdapter: (any NuxHapticAdapter)?
     let showPreviewOverlay: Bool
+    let previewMode: NuxiePreviewMode
     let nuxExperiences: (any PrimerExperienceRunner)?
     let internalConfiguration: NuxieInternalConfiguration
 
@@ -181,6 +200,7 @@ struct NuxieSetupConfiguration: Sendable {
         self.hapticsEnabled = builder.hapticsEnabled
         self.hapticAdapter = builder.hapticAdapter
         self.showPreviewOverlay = builder.showPreviewOverlay
+        self.previewMode = builder.previewMode
         self.nuxExperiences = builder.nuxExperiences
     }
 }

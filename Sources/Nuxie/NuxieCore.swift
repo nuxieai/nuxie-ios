@@ -21,6 +21,12 @@ struct NuxieCoreOverrides {
     var startupMetrics: PrimerStartupMetrics?
     var prewarmGfx: (@Sendable () async -> Bool)?
     var debugBuild: Bool?
+    var isSimulator: Bool?
+    var isSandboxReceipt: Bool?
+    var bundleIdentifier: String?
+    var bundleBuildStamp: String?
+    var detectedURLSchemesHeader: String?
+    var confirmPreviewSession: (@Sendable () async -> Bool)?
     var confirmSimulatedPurchase: (@Sendable (StoreProduct) async -> SimulatedPurchaseChoice)?
 }
 
@@ -41,6 +47,28 @@ enum NuxieBuild {
     #else
     static let isDebug = false
     #endif
+
+    #if targetEnvironment(simulator)
+    static let isSimulator = true
+    #else
+    static let isSimulator = false
+    #endif
+
+    static var isSandboxAppStoreReceipt: Bool {
+        Bundle.main.appStoreReceiptURL?.lastPathComponent == "sandboxReceipt"
+    }
+
+    static var currentBundleIdentifier: String? {
+        let raw = Bundle.main.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (raw?.isEmpty == false) ? raw : nil
+    }
+
+    static var currentBuildStamp: String? {
+        guard let bundleId = currentBundleIdentifier else { return nil }
+        let shortVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? ""
+        let buildVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? ""
+        return "\(bundleId)|\(shortVersion)|\(buildVersion)"
+    }
 }
 
 /// Composition root built once per `NuxieSDK.setup(with:)` lifecycle.
@@ -93,6 +121,7 @@ final class NuxieCore: @unchecked Sendable {
         overrides: NuxieCoreOverrides = .init(),
         previewTransport: PreviewTransportController? = nil,
         previewRuntime: PreviewCoreRuntime? = nil,
+        onPlatformRuntimeIdentifier: (@Sendable (String) async -> Void)? = nil,
         onWebClaimRedeemed: @escaping @Sendable (WebClaimRedemptionResult, UInt64) async -> Void = { _, _ in },
         onWebClaimFailed: @escaping @Sendable (WebFunnelError, UInt64) async -> Void = { _, _ in }
     ) throws {
@@ -184,7 +213,9 @@ final class NuxieCore: @unchecked Sendable {
             apiKey: configuration.apiKey,
             baseURL: configuration.apiEndpoint,
             urlSession: internalConfig.urlSession,
-            previewTransport: effectiveTransport
+            previewTransport: effectiveTransport,
+            detectedURLSchemesHeader: overrides.detectedURLSchemesHeader
+                ?? PreviewURLSchemeCollector.collectHeaderValue(from: Bundle.main.infoDictionary)
         )
         self.api = api
 
@@ -295,7 +326,8 @@ final class NuxieCore: @unchecked Sendable {
             startupMetrics: startupMetrics,
             isPreviewSession: previewRuntime != nil,
             onPreviewCommandMetadata: previewRuntime?.onCommandMetadata,
-            onPreviewSessionEnded: previewRuntime?.onSessionEnded
+            onPreviewSessionEnded: previewRuntime?.onSessionEnded,
+            onPlatformRuntimeIdentifier: onPlatformRuntimeIdentifier
         )
         self.syncCoordinator = syncCoordinator
 

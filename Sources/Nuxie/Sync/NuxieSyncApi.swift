@@ -279,6 +279,7 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
     private let waitTimeout: TimeInterval
     private let compressSyncRequests: Bool
     private let previewTransport: PreviewTransportController?
+    private let detectedURLSchemesHeader: String?
 
     package init(
         apiKey: String,
@@ -287,7 +288,8 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
         requestTimeout: TimeInterval = 15,
         waitTimeout: TimeInterval = 35,
         compressSyncRequests: Bool = false,
-        previewTransport: PreviewTransportController? = nil
+        previewTransport: PreviewTransportController? = nil,
+        detectedURLSchemesHeader: String? = PreviewURLSchemeCollector.collectHeaderValue(from: Bundle.main.infoDictionary)
     ) {
         self.apiKey = apiKey
         self.baseURL = baseURL
@@ -295,6 +297,7 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
         self.waitTimeout = waitTimeout
         self.compressSyncRequests = compressSyncRequests
         self.previewTransport = previewTransport
+        self.detectedURLSchemesHeader = detectedURLSchemesHeader
 
         if let urlSession {
             self.session = urlSession
@@ -317,7 +320,8 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
             body: request,
             baseURL: override ?? baseURL,
             compressGzip: compressSyncRequests,
-            timeout: requestTimeout
+            timeout: requestTimeout,
+            includeDetectedURLSchemes: true
         )
         try validateStatus(response, data: data, route: .sync)
         switch StrictJSONDuplicateKeyChecker.scanCatalog(in: data, insidePublishedObject: true) {
@@ -536,7 +540,8 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
         baseURL: URL,
         compressGzip: Bool,
         timeout: TimeInterval,
-        bypassPreviewSession: Bool = false
+        bypassPreviewSession: Bool = false,
+        includeDetectedURLSchemes: Bool = false
     ) async throws -> (Data, HTTPURLResponse) {
         let directive = try resolvePreviewDirective(bypassPreviewSession: bypassPreviewSession)
         guard let url = buildURL(base: baseURL, path: path, queryItems: nil) else {
@@ -545,6 +550,12 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
         var request = makeBaseRequest(url: url, method: "POST", timeout: timeout, previewDirective: directive)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if includeDetectedURLSchemes,
+           case .none = directive,
+           let schemesHeader = detectedURLSchemesHeader,
+           !schemesHeader.isEmpty {
+            request.setValue(schemesHeader, forHTTPHeaderField: PreviewWireHeaders.urlSchemes)
+        }
 
         let jsonData: Data
         do {

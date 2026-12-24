@@ -38,6 +38,8 @@ final class PublicAPISendabilityCompileChecks: XCTestCase {
         assertSendable(NuxHapticPreset.self)
         assertSendable(NuxHapticPulse.self)
         assertSendable(NuxieRuntimeMode.self)
+        assertSendable(NuxiePreviewMode.self)
+        assertSendable(NuxieDeepLinkResult.self)
         assertSendable(PreviewPinMode.self)
         assertSendable(PreviewTargetKind.self)
         assertSendable(PreviewSessionEndedReason.self)

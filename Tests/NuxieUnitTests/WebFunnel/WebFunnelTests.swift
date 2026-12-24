@@ -764,15 +764,18 @@ final class WebFunnelTests: XCTestCase {
         }
 
         let claimURL = URL(string: "https://calm.nuxie.app/r/ClaimToken_0123456789abcdef_Alice")!
-        let result = try await NuxieSDK.shared.handleDeepLink(claimURL)
-        XCTAssertEqual(result?.status, "redeemed")
-        XCTAssertTrue(result?.isWebSessionReturn == true)
-        XCTAssertEqual(result?.verifiedEmail, "pro@example.com")
-        XCTAssertEqual(result?.returnRoute, "welcome")
-        XCTAssertEqual(result?.returnParams, ["plan": "annual"])
-        XCTAssertEqual(result?.returnMode, .replace)
-        XCTAssertEqual(result?.persistedState?["paid"], .bool(true))
-        XCTAssertEqual(result?.sessionId, "wss_return_1")
+        let deepLinkResult = try await NuxieSDK.shared.handleDeepLink(claimURL)
+        guard case .webClaim(let result) = deepLinkResult else {
+            return XCTFail("Expected .webClaim result from handleDeepLink, got \(String(describing: deepLinkResult))")
+        }
+        XCTAssertEqual(result.status, "redeemed")
+        XCTAssertTrue(result.isWebSessionReturn)
+        XCTAssertEqual(result.verifiedEmail, "pro@example.com")
+        XCTAssertEqual(result.returnRoute, "welcome")
+        XCTAssertEqual(result.returnParams, ["plan": "annual"])
+        XCTAssertEqual(result.returnMode, .replace)
+        XCTAssertEqual(result.persistedState?["paid"], .bool(true))
+        XCTAssertEqual(result.sessionId, "wss_return_1")
 
         XCTAssertEqual(callOrder.values, ["sync:0", "redeem:user_alice", "sync:1"])
 

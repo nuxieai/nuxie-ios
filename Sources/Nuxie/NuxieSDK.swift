@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(StoreKit)
+import StoreKit
+#endif
 
 /// Main entry point for the Nuxie iOS SDK.
 public final class NuxieSDK: @unchecked Sendable {
@@ -47,6 +50,8 @@ public final class NuxieSDK: @unchecked Sendable {
     private var previewStore: PreviewSessionStore?
     private var persistedPreview: PersistedPreviewSession?
     private var previewTransport = PreviewTransportController()
+    private var pendingDeepLink: PendingDeepLink?
+    private var pendingDeepLinkDrainTask: Task<Void, Never>?
     private var isSettingUp: Bool = false
     private var isShuttingDown: Bool = false
 
@@ -157,7 +162,18 @@ public final class NuxieSDK: @unchecked Sendable {
                 apiKey: snapshot.apiKey,
                 endpoint: snapshot.apiEndpoint
             )
-            let restoredPreview = store.load()
+            var restoredPreview = store.load()
+            if restoredPreview != nil,
+               !Self.evaluatePreviewModeForRestoration(
+                   configuration: snapshot,
+                   overrides: overrides,
+                   store: store
+               )
+            {
+                LogDebug("Clearing persisted preview session because previewMode disallows previews in this build")
+                store.clearAllPreviewState()
+                restoredPreview = nil
+            }
             let transport = PreviewTransportController()
             let previewRuntime: PreviewCoreRuntime?
             if let restoredPreview {
@@ -182,6 +198,7 @@ public final class NuxieSDK: @unchecked Sendable {
             let newCore = try makeCore(
                 configuration: snapshot,
                 overrides: overrides,
+                previewStore: store,
                 previewTransport: transport,
                 previewRuntime: previewRuntime
             )
@@ -190,7 +207,7 @@ public final class NuxieSDK: @unchecked Sendable {
             // so a concurrent `identify()` or `reset()` can never interleave ahead of it.
             newCore.start()
 
-            lock.withLock {
+            let bufferedDeepLink: PendingDeepLink? = lock.withLock {
                 core = newCore
                 baseConfiguration = snapshot
                 baseOverrides = overrides
@@ -198,6 +215,9 @@ public final class NuxieSDK: @unchecked Sendable {
                 persistedPreview = restoredPreview
                 previewTransport = transport
                 isSettingUp = false
+                let pending = pendingDeepLink
+                pendingDeepLink = nil
+                return pending
             }
 
             let initialPreviewState = restoredPreview?.previewState ?? .inactive
@@ -220,6 +240,19 @@ public final class NuxieSDK: @unchecked Sendable {
                 }
             }
 
+            if let bufferedDeepLink {
+                let drainTask = Task { [weak self] in
+                    guard let self else { return }
+                    _ = try? await self.handleDeepLink(
+                        bufferedDeepLink.url,
+                        claimQueryParameter: bufferedDeepLink.claimQueryParameter
+                    )
+                }
+                lock.withLock {
+                    pendingDeepLinkDrainTask = drainTask
+                }
+            }
+
             LogInfo("Nuxie SDK \(SDKVersion.current) initialized (mode: \(runtimeMode.rawValue))")
         } catch {
             lock.withLock {
@@ -231,8 +264,11 @@ public final class NuxieSDK: @unchecked Sendable {
 
     /// Shuts down the SDK, cancels all foreground sync/wait loops, and closes `sync.db`.
     public func shutdown() async {
-        let activeCore: NuxieCore? = lock.withLock {
-            guard let current = core else { return nil }
+        let (activeCore, drainTask): (NuxieCore?, Task<Void, Never>?) = lock.withLock {
+            pendingDeepLink = nil
+            let pendingTask = pendingDeepLinkDrainTask
+            pendingDeepLinkDrainTask = nil
+            guard let current = core else { return (nil, pendingTask) }
             core = nil
             baseConfiguration = nil
             baseOverrides = .init()
@@ -240,8 +276,10 @@ public final class NuxieSDK: @unchecked Sendable {
             persistedPreview = nil
             previewTransport.clear()
             isShuttingDown = true
-            return current
+            return (current, pendingTask)
         }
+        drainTask?.cancel()
+        await drainTask?.value
         guard let activeCore else { return }
         defer {
             lock.withLock {
@@ -452,28 +490,33 @@ public final class NuxieSDK: @unchecked Sendable {
         return taker.navigate(to: address)
     }
 
-    // MARK: - Preview Sessions (W25 / W28)
+    // MARK: - Preview Sessions (W25 / W28 / W46)
 
     /// Returns `true` when `url` carries a Nuxie `PreviewSession` bootstrap token
-    /// (`<scheme>://nuxie-preview?token=...` or `https://.../preview?token=...`).
+    /// (`<scheme>://nuxie-preview#token=...`, `<scheme>://nuxie-preview?token=...`,
+    /// `https://<subdomain>.nuxie.app/nuxie-preview/<appPlatformId>#token=...`, or `?nuxie_preview_token=...`).
     public func canHandlePreviewURL(_ url: URL) -> Bool {
-        PreviewURLParser.extractBootstrapToken(from: url) != nil
+        PreviewURLParser.parse(url) != nil
     }
 
     /// Inspects an incoming Universal Link or custom URL scheme and redeems any embedded
     /// `PreviewSession` bootstrap token via `POST /v1/preview/redeem`.
     ///
-    /// Returns `nil` when `url` does not carry a preview token so callers can fall through to
-    /// web claim or app navigation handlers.
+    /// Returns `nil` when `url` does not carry a preview token, when `previewMode` disallows
+    /// previews in this build, or when the user declines the non-Debug confirmation prompt.
     @discardableResult
     public func handlePreviewURL(
         _ url: URL,
         deviceName: String? = nil
     ) async throws -> PreviewSessionInfo? {
-        guard let token = PreviewURLParser.extractBootstrapToken(from: url) else {
+        guard let parsed = PreviewURLParser.parse(url) else {
             return nil
         }
-        return try await startPreviewSession(token: token, deviceName: deviceName)
+        return try await redeemPreviewLink(
+            parsed,
+            deviceName: deviceName,
+            dropSilentlyIfDisallowed: true
+        )
     }
 
     /// Redeems a single-use `PreviewSession` bootstrap token (or full preview URL pasted into a
@@ -485,23 +528,86 @@ public final class NuxieSDK: @unchecked Sendable {
         token bootstrapToken: String,
         deviceName: String? = nil
     ) async throws -> PreviewSessionInfo {
-        guard let validToken = PreviewURLParser.validateBootstrapToken(bootstrapToken) else {
+        guard let parsed = PreviewURLParser.parseManualInput(bootstrapToken) else {
             throw PreviewSessionError.invalidBootstrapToken
         }
-        return try await previewTransitionGate.run {
+        guard let info = try await redeemPreviewLink(
+            parsed,
+            deviceName: deviceName,
+            dropSilentlyIfDisallowed: false
+        ) else {
+            throw PreviewSessionError.previewDisabledInBuild
+        }
+        return info
+    }
+
+    private func redeemPreviewLink(
+        _ parsed: ParsedPreviewLink,
+        deviceName: String?,
+        dropSilentlyIfDisallowed: Bool
+    ) async throws -> PreviewSessionInfo? {
+        try await previewTransitionGate.run {
             let setupContext: (
                 config: NuxieSetupConfiguration,
                 overrides: NuxieCoreOverrides,
                 store: PreviewSessionStore,
                 currentCore: NuxieCore,
-                transport: PreviewTransportController
+                transport: PreviewTransportController,
+                isInPreviewMode: Bool
             ) = try self.lock.withLock {
                 guard let config = self.baseConfiguration,
                       let store = self.previewStore,
                       let currentCore = self.core else {
                     throw PreviewSessionError.notConfigured
                 }
-                return (config, self.baseOverrides, store, currentCore, self.previewTransport)
+                return (
+                    config,
+                    self.baseOverrides,
+                    store,
+                    currentCore,
+                    self.previewTransport,
+                    self.persistedPreview != nil
+                )
+            }
+
+            let access = await Self.evaluatePreviewAccessForIncomingLink(
+                configuration: setupContext.config,
+                overrides: setupContext.overrides,
+                store: setupContext.store,
+                currentCore: setupContext.currentCore,
+                isInPreviewMode: setupContext.isInPreviewMode
+            )
+            switch access {
+            case .disallowed:
+                LogDebug("Dropping preview request because previewMode disallows previews in this build")
+                if dropSilentlyIfDisallowed {
+                    return nil
+                }
+                throw PreviewSessionError.previewDisabledInBuild
+            case .allowed(let requiresConfirmation):
+                if requiresConfirmation {
+                    let confirmed: Bool
+                    if let overrideConfirm = setupContext.overrides.confirmPreviewSession {
+                        confirmed = await overrideConfirm()
+                    } else {
+                        confirmed = await self.previewOverlayPresenter.confirmEnterPreviewMode()
+                    }
+                    guard confirmed else {
+                        LogDebug("User cancelled entering Nuxie preview mode")
+                        if dropSilentlyIfDisallowed {
+                            return nil
+                        }
+                        throw PreviewSessionError.userCancelled
+                    }
+                }
+            }
+
+            // Re-validate active core after async build gate / confirmation dialog.
+            let activeCoreForRedeem: NuxieCore = try self.lock.withLock {
+                guard let currentCore = self.core, !self.isShuttingDown else {
+                    throw PreviewSessionError.notConfigured
+                }
+                return currentCore
             }
 
             let resolvedDeviceName: String?
@@ -515,21 +621,45 @@ public final class NuxieSDK: @unchecked Sendable {
 
             let redeemRequest = PreviewRedeemRequest(
                 key: setupContext.config.apiKey,
-                bootstrapToken: validToken,
+                bootstrapToken: parsed.bootstrapToken,
                 installId: UUID.v7(),
                 deviceName: resolvedDeviceName
             )
 
             let redeemed: PreviewRedeemResponse
             do {
-                redeemed = try await setupContext.currentCore.api.redeemPreviewSession(redeemRequest)
+                redeemed = try await activeCoreForRedeem.api.redeemPreviewSession(redeemRequest)
             } catch {
                 throw Self.mapPreviewError(error)
             }
 
+            // Preserve URL `exp` / `experience_id` fallback if the redeem payload omitted `initial_experience_id`.
+            let effectiveInitialExperienceId = redeemed.commandMetadata.initialExperienceId ?? parsed.experienceId
+            let effectiveSessionInfo = PreviewSessionInfo(
+                sessionId: redeemed.sessionId,
+                draftId: redeemed.draftId,
+                draftName: redeemed.draftName,
+                draftSlug: redeemed.draftSlug,
+                targetReleaseId: redeemed.targetReleaseId,
+                pinMode: redeemed.pinMode,
+                buildId: redeemed.buildId,
+                stateGeneration: redeemed.stateGeneration,
+                clockOffsetSecs: redeemed.clockOffsetSecs,
+                expiresAt: redeemed.expiresAt,
+                initialExperienceId: effectiveInitialExperienceId,
+                lastPushedExperienceId: redeemed.lastPushedExperienceId,
+                pushSeq: redeemed.pushSeq,
+                deviceName: redeemed.deviceName
+            )
+            let effectiveCommandMetadata = PreviewCommandMetadata(
+                pushSeq: redeemed.pushSeq,
+                lastPushedExperienceId: redeemed.lastPushedExperienceId,
+                initialExperienceId: effectiveInitialExperienceId
+            )
+
             let newPersisted = PersistedPreviewSession(
                 sessionToken: redeemed.sessionToken,
-                info: redeemed.sessionInfo,
+                info: effectiveSessionInfo,
                 lastHandledPushSeq: 0,
                 hasPresentedInitialExperience: false,
                 endedReason: nil
@@ -556,6 +686,7 @@ public final class NuxieSDK: @unchecked Sendable {
             let newPreviewCore = try self.makeCore(
                 configuration: setupContext.config,
                 overrides: setupContext.overrides,
+                previewStore: setupContext.store,
                 previewTransport: setupContext.transport,
                 previewRuntime: previewRuntime
             )
@@ -574,22 +705,22 @@ public final class NuxieSDK: @unchecked Sendable {
 
             await MainActor.run {
                 self.preview.update(
-                    state: .active(redeemed.sessionInfo),
+                    state: .active(effectiveSessionInfo),
                     lastPresentedExperienceId: nil,
                     lastHandledPushSeq: 0,
                     notify: true
                 )
                 self.syncPreviewOverlayOnMainActor(
-                    state: .active(redeemed.sessionInfo),
+                    state: .active(effectiveSessionInfo),
                     enabled: setupContext.config.showPreviewOverlay
                 )
             }
 
             await self.handlePreviewCommandMetadata(
-                redeemed.commandMetadata,
+                effectiveCommandMetadata,
                 expectedSessionId: redeemed.sessionId
             )
-            return redeemed.sessionInfo
+            return effectiveSessionInfo
         }
     }
 
@@ -686,6 +817,7 @@ public final class NuxieSDK: @unchecked Sendable {
             let freshPreviewCore = try self.makeCore(
                 configuration: context.config,
                 overrides: context.overrides,
+                previewStore: context.store,
                 previewTransport: context.transport,
                 previewRuntime: previewRuntime
             )
@@ -769,6 +901,7 @@ public final class NuxieSDK: @unchecked Sendable {
                 let restoredCore = try self.makeCore(
                     configuration: context.config,
                     overrides: context.overrides,
+                    previewStore: context.store,
                     previewTransport: context.transport,
                     previewRuntime: nil
                 )
@@ -890,7 +1023,24 @@ public final class NuxieSDK: @unchecked Sendable {
         }
     }
 
-    // MARK: - Web Funnels & Web Surface Sessions
+    // MARK: - Unified Deep Links & Web Funnels
+
+    /// Synchronously inspects an incoming Universal Link or custom URL scheme for a Nuxie
+    /// `PreviewSession` bootstrap link or Web2App / Web Surface Session claim link.
+    ///
+    /// Safe to call from SwiftUI `.onOpenURL` or UIKit `SceneDelegate` / `AppDelegate` callbacks
+    /// **before** `NuxieSDK.shared.setup(with:)` completes: recognized links are buffered in a
+    /// thread-safe single-slot queue and drained automatically as soon as `setup(with:)` finishes.
+    ///
+    /// Returns `true` when Nuxie claimed the URL (buffered or dispatched), or `false` so the host
+    /// app's own router can continue handling it.
+    @discardableResult
+    public static func handleDeepLink(
+        _ url: URL,
+        claimQueryParameter: String? = nil
+    ) -> Bool {
+        shared.enqueueOrDispatchDeepLink(url, claimQueryParameter: claimQueryParameter)
+    }
 
     /// Returns `true` when `url` carries a Web2App or Web Surface Session return claim token
     /// (`/r/<token>`, `/funnels/<platformId>/r/<token>`, `?nuxie_claim=<token>`,
@@ -899,17 +1049,62 @@ public final class NuxieSDK: @unchecked Sendable {
         WebClaimURLParser.extractToken(from: url, claimQueryParameter: claimQueryParameter) != nil
     }
 
-    /// Inspects an incoming Universal Link or MMP deep link and redeems any embedded Web2App or
-    /// Web Surface Session return claim token.
+    /// Inspects an incoming Universal Link, custom URL scheme, or MMP deep link and handles any
+    /// embedded Nuxie `PreviewSession` bootstrap token (checked first) or Web2App / Web Surface
+    /// Session claim token.
     ///
-    /// Returns `nil` when `url` does not carry a web claim token so callers can fall through to
-    /// other deep-link handlers or `navigate(to:)`.
+    /// If called before `setup(with:)`, recognized links are buffered for automatic drain once
+    /// `setup(with:)` completes and this method returns `nil`.
+    /// Returns `nil` when `url` is not a recognized Nuxie deep link, when `previewMode` disallows
+    /// previews in this build, or when the user declines the non-Debug confirmation prompt.
     @discardableResult
     public func handleDeepLink(
         _ url: URL,
         claimQueryParameter: String? = nil
-    ) async throws -> WebClaimRedemptionResult? {
-        try await handleWebClaimURL(url, claimQueryParameter: claimQueryParameter)
+    ) async throws -> NuxieDeepLinkResult? {
+        if let parsed = PreviewURLParser.parse(url) {
+            let bufferedIfUnconfigured: Bool = lock.withLock {
+                if core == nil {
+                    if !isShuttingDown {
+                        pendingDeepLink = PendingDeepLink(url: url, claimQueryParameter: claimQueryParameter)
+                    }
+                    return true
+                }
+                return false
+            }
+            if bufferedIfUnconfigured {
+                return nil
+            }
+            guard let info = try await redeemPreviewLink(
+                parsed,
+                deviceName: nil,
+                dropSilentlyIfDisallowed: true
+            ) else {
+                return nil
+            }
+            return .previewSession(info)
+        }
+
+        if let token = WebClaimURLParser.extractToken(
+            from: url,
+            claimQueryParameter: claimQueryParameter
+        ) {
+            let bufferedIfUnconfigured: Bool = lock.withLock {
+                if core == nil {
+                    if !isShuttingDown {
+                        pendingDeepLink = PendingDeepLink(url: url, claimQueryParameter: claimQueryParameter)
+                    }
+                    return true
+                }
+                return false
+            }
+            if bufferedIfUnconfigured {
+                return nil
+            }
+            return .webClaim(try await redeemWebClaim(token: token))
+        }
+
+        return nil
     }
 
     /// Inspects an incoming Universal Link or MMP deep link and redeems any embedded web claim
@@ -1146,15 +1341,228 @@ public final class NuxieSDK: @unchecked Sendable {
         _ = try await activeCore.syncCoordinator.sync()
     }
 
+    internal func awaitPendingDeepLinkForTesting() async {
+        let task = lock.withLock { pendingDeepLinkDrainTask }
+        await task?.value
+    }
+
     // MARK: - Private
+
+    private struct PendingDeepLink: Sendable {
+        let url: URL
+        let claimQueryParameter: String?
+    }
+
+    private enum PreviewAccessDecision: Sendable {
+        case disallowed
+        case allowed(requiresConfirmation: Bool)
+    }
+
+    private func enqueueOrDispatchDeepLink(
+        _ url: URL,
+        claimQueryParameter: String?
+    ) -> Bool {
+        let isPreview = PreviewURLParser.parse(url) != nil
+        let isWebClaim = !isPreview
+            && WebClaimURLParser.extractToken(from: url, claimQueryParameter: claimQueryParameter) != nil
+        guard isPreview || isWebClaim else {
+            return false
+        }
+
+        enum Action {
+            case buffered
+            case ignoreDisabled
+            case ignoreShuttingDown
+            case dispatchNow
+        }
+
+        let action: Action = lock.withLock {
+            if isShuttingDown {
+                return .ignoreShuttingDown
+            }
+            if core == nil {
+                pendingDeepLink = PendingDeepLink(url: url, claimQueryParameter: claimQueryParameter)
+                return .buffered
+            }
+            if isPreview, baseConfiguration?.previewMode == .disabled {
+                return .ignoreDisabled
+            }
+            return .dispatchNow
+        }
+
+        switch action {
+        case .buffered:
+            return true
+        case .ignoreDisabled:
+            LogDebug("Ignoring preview deep link because previewMode is .disabled")
+            return false
+        case .ignoreShuttingDown:
+            return false
+        case .dispatchNow:
+            let task = Task { [weak self] in
+                guard let self else { return }
+                _ = try? await self.handleDeepLink(url, claimQueryParameter: claimQueryParameter)
+            }
+            lock.withLock {
+                pendingDeepLinkDrainTask = task
+            }
+            return true
+        }
+    }
+
+    private static func resolvedBundleIdentifier(overrides: NuxieCoreOverrides) -> String? {
+        if let overrideId = overrides.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines) {
+            return overrideId.isEmpty ? nil : overrideId
+        }
+        return NuxieBuild.currentBundleIdentifier
+    }
+
+    private static func resolvedBuildStamp(overrides: NuxieCoreOverrides) -> String? {
+        if let overrideStamp = overrides.bundleBuildStamp?.trimmingCharacters(in: .whitespacesAndNewlines) {
+            return overrideStamp.isEmpty ? nil : overrideStamp
+        }
+        return NuxieBuild.currentBuildStamp
+    }
+
+    /// Synchronous build-gate evaluation used during `setup(with:)` BEFORE restoring any persisted
+    /// `PreviewSession` from disk (`Spec 7 §4 Layer 1`).
+    private static func evaluatePreviewModeForRestoration(
+        configuration: NuxieSetupConfiguration,
+        overrides: NuxieCoreOverrides,
+        store: PreviewSessionStore
+    ) -> Bool {
+        switch configuration.previewMode {
+        case .disabled:
+            return false
+        case .enabled:
+            return true
+        case .automatic:
+            let isDebug = overrides.debugBuild ?? NuxieBuild.isDebug
+            let isSimulator = overrides.isSimulator ?? NuxieBuild.isSimulator
+            if isDebug || isSimulator {
+                return true
+            }
+
+            let meta = store.loadPlatformMetadata()
+            if let sandboxOverride = overrides.isSandboxReceipt {
+                if sandboxOverride {
+                    return true
+                }
+            } else {
+                if NuxieBuild.isSandboxAppStoreReceipt {
+                    return true
+                }
+                // Only trust a previously cached StoreKit 2 sandbox build stamp when the bundle
+                // receipt path is NOT a production App Store `"receipt"` file (protects in-place
+                // TestFlight -> App Store upgrades that promote the exact same CFBundleVersion).
+                let isProductionReceiptFile = Bundle.main.appStoreReceiptURL?.lastPathComponent == "receipt"
+                if !isProductionReceiptFile,
+                   let currentStamp = resolvedBuildStamp(overrides: overrides),
+                   let verifiedStamp = meta.verifiedSandboxBuildStamp,
+                   verifiedStamp == currentStamp {
+                    return true
+                }
+            }
+
+            if let runningId = resolvedBundleIdentifier(overrides: overrides),
+               let cachedProdId = meta.platformRuntimeIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !cachedProdId.isEmpty,
+               cachedProdId != runningId {
+                return true
+            }
+            return false
+        }
+    }
+
+    /// Async build-gate evaluation for incoming preview links and manual tokens (`Spec 7 §4`).
+    private static func evaluatePreviewAccessForIncomingLink(
+        configuration: NuxieSetupConfiguration,
+        overrides: NuxieCoreOverrides,
+        store: PreviewSessionStore,
+        currentCore: NuxieCore,
+        isInPreviewMode: Bool
+    ) async -> PreviewAccessDecision {
+        switch configuration.previewMode {
+        case .disabled:
+            return .disallowed
+        case .enabled:
+            let isDebug = overrides.debugBuild ?? NuxieBuild.isDebug
+            let isSimulator = overrides.isSimulator ?? NuxieBuild.isSimulator
+            return .allowed(requiresConfirmation: !(isDebug || isSimulator))
+        case .automatic:
+            let isDebug = overrides.debugBuild ?? NuxieBuild.isDebug
+            let isSimulator = overrides.isSimulator ?? NuxieBuild.isSimulator
+            if isDebug || isSimulator {
+                return .allowed(requiresConfirmation: false)
+            }
+
+            // Primary signal: TestFlight / Sandbox receipt or StoreKit 2 AppTransaction.shared.
+            if let sandboxOverride = overrides.isSandboxReceipt {
+                if sandboxOverride {
+                    return .allowed(requiresConfirmation: true)
+                }
+            } else {
+                if NuxieBuild.isSandboxAppStoreReceipt {
+                    return .allowed(requiresConfirmation: true)
+                }
+                if await isStoreKitSandboxAppTransaction(overrides: overrides, store: store) {
+                    return .allowed(requiresConfirmation: true)
+                }
+            }
+
+            // Secondary signal: QA bundle identifier strictly differs from synced production
+            // `platform_runtime_identifier`. Fail closed when runningId or cachedProdId is missing.
+            guard let runningId = resolvedBundleIdentifier(overrides: overrides) else {
+                return .disallowed
+            }
+
+            var cachedProdId = store.loadPlatformMetadata().platformRuntimeIdentifier?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if (cachedProdId == nil || cachedProdId?.isEmpty == true), !isInPreviewMode {
+                _ = try? await currentCore.syncCoordinator.sync()
+                cachedProdId = store.loadPlatformMetadata().platformRuntimeIdentifier?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+
+            if let cachedProdId, !cachedProdId.isEmpty, cachedProdId != runningId {
+                return .allowed(requiresConfirmation: true)
+            }
+            return .disallowed
+        }
+    }
+
+    private static func isStoreKitSandboxAppTransaction(
+        overrides: NuxieCoreOverrides,
+        store: PreviewSessionStore
+    ) async -> Bool {
+        #if canImport(StoreKit)
+        if #available(iOS 16.0, macOS 13.0, *) {
+            if let result = try? await AppTransaction.shared,
+               case .verified(let appTransaction) = result,
+               appTransaction.environment == .xcode || appTransaction.environment == .sandbox {
+                if let stamp = resolvedBuildStamp(overrides: overrides) {
+                    store.saveVerifiedSandboxBuildStamp(stamp)
+                }
+                return true
+            }
+        }
+        #endif
+        return false
+    }
 
     private func makeCore(
         configuration: NuxieSetupConfiguration,
         overrides: NuxieCoreOverrides,
+        previewStore: PreviewSessionStore,
         previewTransport: PreviewTransportController,
         previewRuntime: PreviewCoreRuntime?
     ) throws -> NuxieCore {
         let coreInstanceId = UUID()
+        let onPlatformRuntimeIdentifier: (@Sendable (String) async -> Void)? = previewRuntime == nil
+            ? { @Sendable [previewStore] runtimeId in
+                previewStore.saveCachedPlatformRuntimeIdentifier(runtimeId)
+            }
+            : nil
         return try NuxieCore(
             instanceId: coreInstanceId,
             configuration: configuration,
@@ -1162,6 +1570,7 @@ public final class NuxieSDK: @unchecked Sendable {
             overrides: overrides,
             previewTransport: previewTransport,
             previewRuntime: previewRuntime,
+            onPlatformRuntimeIdentifier: onPlatformRuntimeIdentifier,
             onWebClaimRedeemed: { [weak self] result, expectedPersonGeneration in
                 guard let sdk = self else { return }
                 await MainActor.run {
