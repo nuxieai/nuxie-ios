@@ -440,13 +440,9 @@ test-all:
 
 .PHONY: _test-sdk-gate
 _test-sdk-gate: bazel-contract-test check-sdk-guidance check-provider-adapters check-event-catalog
-	@$(MAKE) test-unit
-	@$(MAKE) test-runtime-executor
-	@$(MAKE) test-nux
-	@$(MAKE) test-integration
-	@$(MAKE) test-macos-unit
-	@$(MAKE) test-macos-runtime-executor
-	@$(MAKE) test-macos-nux
+	@$(MAKE) test-product-neutrality
+	@scripts/bazel/sdk.sh test --suite all --destination '$(TEST_DESTINATION)' --xcodebuild-test-flags="$(XCODEBUILD_TEST_FLAGS)"
+	@$(MAKE) bazel-build-ios-simulator
 	@if [ "$${NUX_MACHINE_USE_LOCAL-}" != "0" ] && [ -f "$(STAGED_MACHINE_XCFRAMEWORK)/Info.plist" ]; then \
 		purpose="$$(python3 scripts/resolve-machine-slices.py --purpose "$(STAGED_MACHINE_XCFRAMEWORK)")"; \
 		if [ "$$purpose" = "tests-only" ]; then \

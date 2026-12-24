@@ -539,10 +539,16 @@ class NativeCommandSelectionTests(unittest.TestCase):
             ("NuxExecutorMacTests", "macos_arm64"),
             ("NuxMacTests", "macos_arm64"),
         ]
-        self.assertEqual(len(commands), len(expected))
-        for command, (target, platform) in zip(commands, expected):
-            self.assertEqual(command[-1], "//:" + target)
+        self.assertEqual(len(commands), 2)
+        for command, platform in zip(commands, ("ios_sim_arm64", "macos_arm64")):
+            labels = ["//:" + target for target, config in expected if config == platform]
+            self.assertEqual(command[-len(labels):], labels)
             self.assertIn("--platforms=@apple_support//platforms:" + platform, command)
+
+    def test_apple_ci_does_not_requeue_on_developer_pool(self):
+        with patch.dict("os.environ", {"BUILDKITE": "true", "NUXIE_CI_RUNNER_POLICY_VERSION": "2",
+                                       "NUXIE_CI_RUNNER_PROFILE": "macos-apple"}), patch.object(sdk.Path, "home", side_effect=AssertionError):
+            self.assertIsNone(sdk.pool_dispatch(type("Args", (), {"command": "test"})()))
 
     def test_xcode_method_selectors_use_the_swift_runtime_class_identifier(self):
         command = self.command(["test", "--suite", "unit", "--test-filter",
