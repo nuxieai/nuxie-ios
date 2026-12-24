@@ -67,7 +67,7 @@ lives in `fixtures/events/catalog.json`.
 
 Customer options on `NuxieConfiguration`:
 
-- `apiKey` (`pk_live_...` Production, `pk_draft_...` Staging, or legacy `pk_test_...`) and `environment` (`.production` or `.development`)
+- `apiKey` (`pk_live_...` Production, or legacy `pk_test_...`) and `environment` (`.production` or `.development`)
 - `channelMode` (read-only `NuxieRuntimeMode` inferred from `apiKey`) and `showPreviewOverlay` (default `true`, iOS preview pill + fail-closed ended sheet)
 - `logLevel`, `enableConsoleLogging`, and `redactSensitiveData`
 - `testStoreEnabled` for Debug-build purchase testing with a `pk_test_` key
@@ -78,11 +78,11 @@ Customer options on `NuxieConfiguration`:
 purchase behavior. `restorePurchases()` syncs with the App Store (or active
 delegate/Test Store) and submits verified transactions to `POST /v1/purchase`.
 
-## Staging Channels & Preview Sessions
+## Host-App Preview Sessions
 
 | Entry point | Semantics |
 | --- | --- |
-| `runtimeMode: NuxieRuntimeMode` | Active runtime mode: `production`, `staging`, `previewSession`, or `legacyTest`. Staging (`pk_draft_...`) and Preview Sessions (`ps:*`) persist in separate local storage namespaces so caches never cross-contaminate Production. |
+| `runtimeMode: NuxieRuntimeMode` | Active runtime mode: `production`, `previewSession`, or `legacyTest`. Preview Sessions (`ps:*`) persist in isolated local storage namespaces so preview caches never cross-contaminate Production. |
 | `preview: PreviewInfo` | `@MainActor` observable snapshot of the current `PreviewSessionState` (`.inactive`, `.active(PreviewSessionInfo)`, or fail-closed `.ended(session:reason:)`). |
 | `canHandlePreviewURL(_:)` / `handlePreviewURL(_:deviceName:)` | Parses preview deep links (`<scheme>://nuxie-preview?token=...`) and Universal Links (`https://.../preview?token=...`) and redeems them via `POST /v1/preview/redeem`. |
 | `startPreviewSession(token:deviceName:)` | Redeems a single-use bootstrap token (or pasted preview URL) for an isolated `PreviewSession`, attaching `X-Nuxie-Preview-Session` to every subsequent request. |

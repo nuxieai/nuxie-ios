@@ -20,7 +20,7 @@ public final class NuxieSDK: @unchecked Sendable {
     /// Observable `PreviewSession` state store for SwiftUI (`NuxiePreviewPillView`, `PreviewSessionEndedOverlay`, `.nuxiePreviewOverlay()`).
     public let preview = PreviewInfo()
 
-    /// Active runtime execution mode (`.production`, `.staging`, `.previewSession`, or `.legacyTest`).
+    /// Active runtime execution mode (`.production`, `.previewSession`, or `.legacyTest`).
     public var runtimeMode: NuxieRuntimeMode {
         lock.withLock {
             if persistedPreview != nil {

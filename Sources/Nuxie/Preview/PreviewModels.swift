@@ -10,8 +10,6 @@ import UIKit
 public enum NuxieRuntimeMode: String, Equatable, Hashable, Sendable {
     /// Production channel (`pk_live_*`).
     case production = "production"
-    /// Staging channel tracking a Draft (`pk_draft_*`). Never conflated with legacy Test.
-    case staging = "staging"
     /// Isolated ephemeral `PreviewSession` override (`ps:*`).
     case previewSession = "preview_session"
     /// Legacy Test API key (`pk_test_*`).
@@ -22,9 +20,6 @@ public enum NuxieRuntimeMode: String, Equatable, Hashable, Sendable {
         let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.hasPrefix("pk_live_") {
             return .production
-        }
-        if trimmed.hasPrefix("pk_draft_") {
-            return .staging
         }
         return .legacyTest
     }
@@ -254,7 +249,7 @@ public struct PreviewSessionInfo: Codable, Equatable, Hashable, Sendable {
 
 /// Lifecycle state of the SDK's `PreviewSession` overlay.
 public enum PreviewSessionState: Equatable, Sendable {
-    /// Normal channel mode (`.production`, `.staging`, or `.legacyTest`).
+    /// Normal channel mode (`.production` or `.legacyTest`).
     case inactive
     /// Active isolated `PreviewSession` (`ps:*`).
     case active(PreviewSessionInfo)
