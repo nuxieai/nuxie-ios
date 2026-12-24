@@ -723,61 +723,68 @@ public final class NuxieSDK: @unchecked Sendable {
                 throw PreviewSessionError.notConfigured
             }
 
-            // Activate transport scoped to this lifecycle, construct the isolated preview core,
-            // reset observable features, and enqueue FIFO startup bootstrap BEFORE publishing `core`.
-            setupContext.transport.activate(
+            // Build a dedicated transport and isolated preview core before taking the commit lock.
+            // Neither `newPreviewCore.start()` nor `features.reset(...)` runs until the atomic
+            // generation-checked commit succeeds, preventing any side effects after `shutdown()`.
+            let previewCoreTransport = PreviewTransportController()
+            previewCoreTransport.activate(
                 sessionToken: redeemed.sessionToken,
                 lastHandledPushSeq: 0
             )
             let previewRuntime = self.makePreviewCoreRuntime(
                 persisted: newPersisted,
                 store: setupContext.store,
-                transport: setupContext.transport,
+                transport: previewCoreTransport,
                 overrides: setupContext.overrides
             )
             let newPreviewCore = try self.makeCore(
                 configuration: setupContext.config,
                 overrides: setupContext.overrides,
                 previewStore: setupContext.store,
-                previewTransport: setupContext.transport,
+                previewTransport: previewCoreTransport,
                 previewRuntime: previewRuntime
             )
-            await MainActor.run {
-                self.features.reset(
-                    identityGeneration: newPreviewCore.identity.snapshot().personGeneration,
-                    notifyDelegate: false
-                )
-            }
-            newPreviewCore.start()
 
-            // Persist the preview session record atomically with the generation-checked commit so
-            // a rejected transition during shutdown can NEVER write durable state for a later setup.
-            let committed: Bool = self.lock.withLock {
-                guard !self.isShuttingDown,
-                      self.setupGeneration == originatingGeneration else {
-                    return false
+            // Atomically verify lifecycle generation on MainActor, persist preview state, reset
+            // `features` BEFORE `newPreviewCore.start()`, enqueue FIFO startup bootstrap, and
+            // publish `self.core` under one lock so neither `shutdown()`, concurrent `identify()`,
+            // nor a fast preview sync can race startup or leak side effects after invalidation.
+            let personGen = newPreviewCore.identity.snapshot().personGeneration
+            let committed: Bool = await MainActor.run {
+                let didCommit: Bool = self.lock.withLock {
+                    guard !self.isShuttingDown,
+                          self.setupGeneration == originatingGeneration else {
+                        return false
+                    }
+                    setupContext.store.save(newPersisted)
+                    self.features.reset(
+                        identityGeneration: personGen,
+                        notifyDelegate: false
+                    )
+                    newPreviewCore.start()
+                    self.core = newPreviewCore
+                    self.persistedPreview = newPersisted
+                    self.previewTransport = previewCoreTransport
+                    return true
                 }
-                setupContext.store.save(newPersisted)
-                self.core = newPreviewCore
-                self.persistedPreview = newPersisted
-                return true
+                if didCommit {
+                    self.preview.update(
+                        state: .active(effectiveSessionInfo),
+                        lastPresentedExperienceId: nil,
+                        lastHandledPushSeq: 0,
+                        notify: true
+                    )
+                    self.syncPreviewOverlayOnMainActor(
+                        state: .active(effectiveSessionInfo),
+                        enabled: setupContext.config.showPreviewOverlay
+                    )
+                }
+                return didCommit
             }
             guard committed else {
                 await newPreviewCore.shutdown()
+                previewCoreTransport.clear()
                 throw PreviewSessionError.notConfigured
-            }
-
-            await MainActor.run {
-                self.preview.update(
-                    state: .active(effectiveSessionInfo),
-                    lastPresentedExperienceId: nil,
-                    lastHandledPushSeq: 0,
-                    notify: true
-                )
-                self.syncPreviewOverlayOnMainActor(
-                    state: .active(effectiveSessionInfo),
-                    enabled: setupContext.config.showPreviewOverlay
-                )
             }
 
             await self.handlePreviewCommandMetadata(
