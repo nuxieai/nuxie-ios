@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.15.0
+
+Adds host-app QR preview links and retires the `NuxieRuntimeMode.staging` / `pk_draft` staging key namespace. The embedded runtime remains [nux-apple-v0.17.0](https://github.com/nuxieai/nux/releases/tag/nux-apple-v0.17.0) (C-API ABI v5, `PRMP` v36).
+
+**Breaking API & channel-mode change (`NuxieRuntimeMode.staging` and `pk_draft` retired):** Removes `NuxieRuntimeMode.staging` and the `pk_draft` staging key namespace; draft previews are now unified under host-app `PreviewSession` links (`ps:*`). `NuxieSDK.handleDeepLink(_:claimQueryParameter:)` now returns `NuxieDeepLinkResult?` (covering both `.previewSession(PreviewSessionInfo)` and `.webClaim(WebClaimRedemptionResult)`), alongside a static `NuxieSDK.handleDeepLink(_:claimQueryParameter:) -> Bool` convenience method.
+
+- **Host-app QR preview links, build gating & URL scheme discovery:** Adds `NuxiePreviewMode` (`.automatic`, `.enabled`, `.disabled`) via `NuxieConfiguration.previewMode` (failing closed on App Store builds by default), canonical custom-scheme and Universal Link preview parsing, `Info.plist` URL scheme discovery on `/v1/sync`, `platform_runtime_identifier` QA-build matching, and `PreviewSessionError.previewDisabledInBuild` / `.userCancelled`.
+- **Preview confirmation lifecycle & runtime hardening:** Hardens non-Debug confirmation alert lifecycle and detached-alert detection, transition generation fencing, task registration, atomic preview session commits, UIKit dismissal watchdog handling, isolated transport/sync clearing, and publishing feature snapshots outside the lifecycle lock.
+
 ## 0.14.0
 
 Updates the embedded runtime to [nux-apple-v0.17.0](https://github.com/nuxieai/nux/releases/tag/nux-apple-v0.17.0) (C-API ABI v5, zero legacy `.riv` runtime code).
