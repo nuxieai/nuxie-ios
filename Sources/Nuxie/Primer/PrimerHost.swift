@@ -780,9 +780,18 @@ package final class PrimerHost: PrimerExperienceRunner {
                 !$0.closing && ($0.presenter?.screenClaim.showing == true || $0.id == targetId)
             }) {
                 if blocking.presenter?.screenClaim.showing == true {
+                    let expectedRequestToken = pendingPreviewRequestToken
+                    let expectedListing = ready.experience
                     let device = blocking.device
                     let dismissedCopy = await device?.heldCopyForSync()
                     guard !Task.isCancelled, services != nil else { return }
+                    guard pendingPreviewRequestToken == expectedRequestToken,
+                          let rechecked = readyPendingPreviewListing(),
+                          rechecked.experience === expectedListing,
+                          !blocking.closing,
+                          blocking.presenter?.screenClaim.showing == true else {
+                        continue
+                    }
                     if let presenter = blocking.presenter {
                         await presenter.dismissPresented()
                         settle()
@@ -792,7 +801,7 @@ package final class PrimerHost: PrimerExperienceRunner {
                         settle()
                         await blocking.ending.wait()
                         if let device, let dismissedCopy {
-                            await device.releaseDismissedCopy(matching: dismissedCopy)
+                            await device.releaseDismissedCopy(matching: dismissedCopy, awaitPost: false)
                         }
                     } else {
                         await blocking.ending.wait()

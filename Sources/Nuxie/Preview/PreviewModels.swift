@@ -172,7 +172,8 @@ package struct PreviewCommandMetadata: Equatable, Sendable {
     }
 
     /// Merges two optional preview command envelopes, keeping the higher monotonic `push_seq`
-    /// (preferring `rhs` on ties so newer responses win) while preserving non-nil identifiers.
+    /// (preferring `rhs` on ties so newer responses win) while preserving non-nil identifiers
+    /// and never pairing a nested command from an older `push_seq` with a newer sequence.
     package static func merge(
         _ lhs: PreviewCommandMetadata?,
         _ rhs: PreviewCommandMetadata?
@@ -183,11 +184,27 @@ package struct PreviewCommandMetadata: Equatable, Sendable {
         let primary = useRight ? rhs : lhs
         let secondary = useRight ? lhs : rhs
         let seq = max(lhs.effectivePushSeq, rhs.effectivePushSeq)
-        let lastExp = primary.showExperienceCommand?.experienceId
-            ?? primary.lastPushedExperienceId
-            ?? secondary.showExperienceCommand?.experienceId
-            ?? secondary.lastPushedExperienceId
-        let command = primary.previewCommand ?? secondary.previewCommand
+        let sameSeq = lhs.effectivePushSeq == rhs.effectivePushSeq
+        let lastExp: String?
+        if sameSeq {
+            lastExp = primary.showExperienceCommand?.experienceId
+                ?? primary.lastPushedExperienceId
+                ?? secondary.showExperienceCommand?.experienceId
+                ?? secondary.lastPushedExperienceId
+        } else {
+            lastExp = primary.showExperienceCommand?.experienceId
+                ?? primary.lastPushedExperienceId
+        }
+        let command: PreviewCommand?
+        if let primaryCommand = primary.previewCommand {
+            command = primaryCommand
+        } else if let winner = primary.showExperienceCommand {
+            command = PreviewCommand(experienceId: winner.experienceId, pushSeq: winner.pushSeq)
+        } else if sameSeq {
+            command = secondary.previewCommand
+        } else {
+            command = nil
+        }
         return PreviewCommandMetadata(
             pushSeq: seq,
             lastPushedExperienceId: lastExp,

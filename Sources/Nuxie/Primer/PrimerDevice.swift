@@ -776,7 +776,10 @@ final class PrimerDevice {
     /// Release any still-held machine copy matching `expected` after a fallback
     /// SDK `dismiss()` closed a non-dismissible sheet, so `have` stops advertising
     /// the dismissed copy without ever touching a replacement record.
-    func releaseDismissedCopy(matching expected: NuxMachineHeldCopy) async {
+    /// When `awaitPost` is `false`, the session copy is cleared before returning while
+    /// the follow-up sync post runs asynchronously to avoid waiting behind an active
+    /// `postTail` whose `/v1/sync` response triggered a preview swap.
+    func releaseDismissedCopy(matching expected: NuxMachineHeldCopy, awaitPost: Bool = true) async {
         guard !ended, !refused else { return }
         do {
             let released = try await call(again: false) { session -> (Bool, [NuxMachineRow]) in
@@ -791,7 +794,13 @@ final class PrimerDevice {
                 dismissedCopyIdentity = (record: expected.record, generation: expected.generation)
                 await letGoIfDone()
                 if deviceSync != nil {
-                    _ = await post(reaching: false)
+                    if awaitPost {
+                        _ = await post(reaching: false)
+                    } else {
+                        spawn { device in
+                            _ = await device.post(reaching: false)
+                        }
+                    }
                 }
             }
         } catch {

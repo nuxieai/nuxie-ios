@@ -828,6 +828,26 @@ final class SyncCoordinatorTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(hbIndex, 2, "Heartbeat tick must run /v1/sync before /v1/preview/heartbeat: \(recorded)")
         XCTAssertEqual(recorded[hbIndex - 1], "sync:1", "Heartbeat tick must sync before heartbeat: \(recorded)")
     }
+
+    func testPreviewCommandMetadataMergeKeepsNewerCommandPairedWithHigherPushSeq() {
+        let olderExplicit = PreviewCommandMetadata(
+            pushSeq: 1,
+            lastPushedExperienceId: "exp_A",
+            initialExperienceId: "exp_init",
+            previewCommand: PreviewCommand(experienceId: "exp_A", pushSeq: 1)
+        )
+        let newerHeaderOnly = PreviewCommandMetadata(
+            pushSeq: 2,
+            lastPushedExperienceId: "exp_B",
+            initialExperienceId: nil,
+            previewCommand: nil
+        )
+        let merged = PreviewCommandMetadata.merge(olderExplicit, newerHeaderOnly)
+        XCTAssertEqual(merged?.effectivePushSeq, 2)
+        XCTAssertEqual(merged?.showExperienceCommand?.experienceId, "exp_B")
+        XCTAssertEqual(merged?.showExperienceCommand?.pushSeq, 2)
+        XCTAssertEqual(merged?.initialExperienceId, "exp_init")
+    }
 }
 
 private actor AsyncGate {
