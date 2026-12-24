@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.1
+
+Fixes preview `Show` live-swap timing and UIKit modal teardown serialization while keeping the embedded runtime at [nux-apple-v0.17.0](https://github.com/nuxieai/nux/releases/tag/nux-apple-v0.17.0) (C-API ABI v5, `PRMP` v36).
+
+- **Preview `Show` sync ordering:** Defers `/v1/wait` preview push commands when `changed == true` until the follow-up `/v1/sync` publishes the updated Draft catalog (without coalescing onto pre-change syncs), delivers preview commands off the serial sync lane, and syncs before handling periodic preview heartbeat commands.
+- **Smooth preview live-swap without premature dismissal:** Keeps the currently open preview Experience visible while the updated `.nux` plan finishes downloading and opening, then awaits full UIKit sheet dismissal and copy release before presenting the replacement—preventing `edge.no-host` presentation collisions on live Draft updates.
+
 ## 0.15.0
 
 Adds host-app QR preview links and retires the `NuxieRuntimeMode.staging` / `pk_draft` staging key namespace. The embedded runtime remains [nux-apple-v0.17.0](https://github.com/nuxieai/nux/releases/tag/nux-apple-v0.17.0) (C-API ABI v5, `PRMP` v36).
