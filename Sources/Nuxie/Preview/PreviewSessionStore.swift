@@ -38,17 +38,11 @@ package struct PersistedPreviewSession: Codable, Equatable, Sendable {
 /// persisted preview session or opening Production `sync.db`.
 package struct CachedPlatformPreviewMetadata: Codable, Equatable, Sendable {
     package var platformRuntimeIdentifier: String?
-    /// Exact `(bundleId|shortVersion|buildVersion)` build stamp that verified as `.sandbox`/`.xcode`
-    /// via StoreKit 2 `AppTransaction.shared`. Automatically invalidates when an App Store upgrade
-    /// updates `CFBundleVersion` or `CFBundleShortVersionString`.
-    package var verifiedSandboxBuildStamp: String?
 
     package init(
-        platformRuntimeIdentifier: String? = nil,
-        verifiedSandboxBuildStamp: String? = nil
+        platformRuntimeIdentifier: String? = nil
     ) {
         self.platformRuntimeIdentifier = platformRuntimeIdentifier
-        self.verifiedSandboxBuildStamp = verifiedSandboxBuildStamp
     }
 }
 
@@ -178,27 +172,16 @@ package final class PreviewSessionStore: @unchecked Sendable {
         }
     }
 
-    /// Atomically updates the cached `platform_runtime_identifier` returned by non-preview `/v1/sync`.
+    /// Atomically updates or clears the cached `platform_runtime_identifier` returned by
+    /// non-preview `/v1/sync`. Passing `nil` or a blank string clears any stale cached value so
+    /// `.automatic` fails closed when the server no longer supplies an authoritative identifier.
     @discardableResult
-    package func saveCachedPlatformRuntimeIdentifier(_ identifier: String) -> Bool {
-        let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
+    package func saveCachedPlatformRuntimeIdentifier(_ identifier: String?) -> Bool {
+        let trimmed = identifier?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = (trimmed?.isEmpty == false) ? trimmed : nil
         return updatePlatformMetadata { meta in
-            guard meta.platformRuntimeIdentifier != trimmed else { return false }
-            meta.platformRuntimeIdentifier = trimmed
-            return true
-        }
-    }
-
-    /// Atomically records a StoreKit 2 verified sandbox build stamp so subsequent launches of the
-    /// same TestFlight build can validate synchronously during `setup(with:)`.
-    @discardableResult
-    package func saveVerifiedSandboxBuildStamp(_ buildStamp: String) -> Bool {
-        let trimmed = buildStamp.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
-        return updatePlatformMetadata { meta in
-            guard meta.verifiedSandboxBuildStamp != trimmed else { return false }
-            meta.verifiedSandboxBuildStamp = trimmed
+            guard meta.platformRuntimeIdentifier != normalized else { return false }
+            meta.platformRuntimeIdentifier = normalized
             return true
         }
     }

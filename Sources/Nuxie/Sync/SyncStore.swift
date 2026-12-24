@@ -1211,6 +1211,8 @@ package actor SyncStore {
             if let runtimeId = response.platformRuntimeIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
                !runtimeId.isEmpty {
                 next.platformRuntimeIdentifier = runtimeId
+            } else {
+                next.platformRuntimeIdentifier = nil
             }
 
             // 3. Persist install_meta + state_json in the same transaction.

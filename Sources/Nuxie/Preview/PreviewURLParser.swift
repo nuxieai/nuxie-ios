@@ -74,7 +74,7 @@ package enum PreviewURLParser {
             fragmentItems.contains(where: { $0.name == "nuxie_preview_token" }) ||
             queryItems.contains(where: { $0.name == "nuxie_preview_token" })
 
-        let isRecognizedPreviewRoute: Bool
+        let matchesStrictPreviewRoute: Bool
         if scheme == "https" || scheme == "http" {
             guard !host.isEmpty else { return nil }
             if scheme == "http" {
@@ -85,13 +85,12 @@ package enum PreviewURLParser {
                 lowerPathSegments.count == 2 &&
                 lowerPathSegments[0] == "nuxie-preview" &&
                 isValidIdentifierSegment(pathSegments[1])
-            isRecognizedPreviewRoute =
+            matchesStrictPreviewRoute =
                 lowerPathSegments == ["nuxie-preview"] ||
                 matchesPlatformBoundPreview ||
                 lowerPathSegments == ["preview"] ||
                 lowerPathSegments == ["preview", "redeem"] ||
-                lowerPathSegments == ["v1", "preview", "redeem"] ||
-                hasLoosePreviewTokenParam
+                lowerPathSegments == ["v1", "preview", "redeem"]
         } else {
             let emptyOrRedeemPath = lowerPathSegments.isEmpty || lowerPathSegments == ["redeem"]
             let matchesCustomHost =
@@ -107,20 +106,21 @@ package enum PreviewURLParser {
                     lowerPathSegments == ["nuxie-preview", "redeem"] ||
                     lowerPathSegments == ["preview", "redeem"]
                 )
-            isRecognizedPreviewRoute =
+            matchesStrictPreviewRoute =
                 matchesCustomHost ||
                 matchesLegacyScheme ||
-                matchesCustomPath ||
-                hasLoosePreviewTokenParam
+                matchesCustomPath
         }
 
-        guard isRecognizedPreviewRoute else {
+        guard matchesStrictPreviewRoute || hasLoosePreviewTokenParam else {
             return nil
         }
 
         // Fragment parameters always take precedence over query parameters (`Spec 7 §3.4`).
-        let token = extractParam(from: fragmentItems, keys: acceptedTokenParams, validator: isStrictURLToken)
-            ?? extractParam(from: queryItems, keys: acceptedTokenParams, validator: isStrictURLToken)
+        // On non-preview routes, ONLY accept `nuxie_preview_token` (never generic `token` / `bootstrap_token`).
+        let tokenKeys = matchesStrictPreviewRoute ? acceptedTokenParams : ["nuxie_preview_token"]
+        let token = extractParam(from: fragmentItems, keys: tokenKeys, validator: isStrictURLToken)
+            ?? extractParam(from: queryItems, keys: tokenKeys, validator: isStrictURLToken)
         guard let token else {
             return nil
         }

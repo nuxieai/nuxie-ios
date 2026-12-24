@@ -4,6 +4,8 @@ import SwiftUI
 #endif
 #if canImport(UIKit) && os(iOS)
 import UIKit
+#elseif canImport(AppKit) && os(macOS)
+import AppKit
 #endif
 
 // MARK: - SwiftUI Preview Pill & Blocking Ended Overlay
@@ -322,9 +324,33 @@ internal final class PreviewOverlayPresenter {
         let onExit: @Sendable () async -> Void
     }
 
+    @MainActor
+    private final class PendingConfirmation {
+        let id = UUID()
+        var continuation: CheckedContinuation<Bool, Never>?
+        weak var alert: UIAlertController?
+        var retryTask: Task<Void, Never>?
+        var isResolved = false
+
+        func resolve(_ value: Bool) {
+            guard !isResolved else { return }
+            isResolved = true
+            retryTask?.cancel()
+            retryTask = nil
+            let cont = continuation
+            continuation = nil
+            if let alert = self.alert, alert.presentingViewController != nil {
+                alert.dismiss(animated: false)
+            }
+            self.alert = nil
+            cont?.resume(returning: value)
+        }
+    }
+
     private var pillWindow: PreviewPassthroughWindow?
     private var endedController: UIViewController?
     private var pendingSync: PendingSync?
+    private var pendingConfirmation: PendingConfirmation?
     private let observerStore = ActivationObserverStore()
 
     nonisolated init() {}
@@ -351,9 +377,9 @@ internal final class PreviewOverlayPresenter {
         case .active:
             dismissEndedSheet()
             if showPill(previewInfo: previewInfo, onReset: onReset, onExit: onExit) {
-                clearPendingRetry()
+                clearPendingSyncRetry()
             } else {
-                scheduleRetry(
+                scheduleSyncRetry(
                     PendingSync(
                         state: state,
                         previewInfo: previewInfo,
@@ -366,9 +392,9 @@ internal final class PreviewOverlayPresenter {
         case .ended(let session, let reason):
             dismissPill()
             if showEndedSheet(session: session, reason: reason, onReconnect: onReconnect, onExit: onExit) {
-                clearPendingRetry()
+                clearPendingSyncRetry()
             } else {
-                scheduleRetry(
+                scheduleSyncRetry(
                     PendingSync(
                         state: state,
                         previewInfo: previewInfo,
@@ -382,13 +408,23 @@ internal final class PreviewOverlayPresenter {
     }
 
     func teardown() {
-        clearPendingRetry()
+        cancelPendingConfirmation(id: nil)
+        clearPendingSyncRetry()
         dismissPill()
         dismissEndedSheet()
     }
 
-    private func scheduleRetry(_ pending: PendingSync) {
+    private func scheduleSyncRetry(_ pending: PendingSync) {
         pendingSync = pending
+        ensureActivationObservers()
+    }
+
+    private func clearPendingSyncRetry() {
+        pendingSync = nil
+        clearObserversIfIdle()
+    }
+
+    private func ensureActivationObservers() {
         guard observerStore.isEmpty else { return }
         let names: [Notification.Name] = [
             UIScene.didActivateNotification,
@@ -401,16 +437,26 @@ internal final class PreviewOverlayPresenter {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.retryPendingSync()
+                    self?.handleSceneActivated()
                 }
             }
         }
         observerStore.set(observers)
     }
 
-    private func clearPendingRetry() {
-        pendingSync = nil
-        observerStore.clear()
+    private func clearObserversIfIdle() {
+        if pendingSync == nil && pendingConfirmation == nil {
+            observerStore.clear()
+        }
+    }
+
+    private func handleSceneActivated() {
+        if pendingSync != nil {
+            retryPendingSync()
+        }
+        if pendingConfirmation != nil {
+            _ = tryPresentPendingConfirmation()
+        }
     }
 
     private func retryPendingSync() {
@@ -493,26 +539,134 @@ internal final class PreviewOverlayPresenter {
 
     /// Presents the Layer 2 interactive confirmation alert before entering preview mode on
     /// non-Debug builds (`Spec 7 §4 Layer 2`).
+    ///
+    /// During cold launch, defers presentation until UIKit installs an active window and root
+    /// view controller (bounded by 15s) and resolves immediately with `false` if the calling task
+    /// is cancelled or `teardown()` runs during `shutdown()`.
     func confirmEnterPreviewMode() async -> Bool {
+        guard #available(iOS 15.0, *), !Task.isCancelled else {
+            return false
+        }
+
+        cancelPendingConfirmation(id: nil)
+        let pending = PendingConfirmation()
+        let pendingId = pending.id
+        pendingConfirmation = pending
+
+        return await withTaskCancellationHandler {
+            await self.awaitConfirmation(id: pendingId)
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.cancelPendingConfirmation(id: pendingId)
+            }
+        }
+    }
+
+    private func awaitConfirmation(id pendingId: UUID) async -> Bool {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            guard let pending = pendingConfirmation,
+                  pending.id == pendingId,
+                  !Task.isCancelled,
+                  !pending.isResolved else {
+                clearPendingConfirmationReference(id: pendingId)
+                continuation.resume(returning: false)
+                return
+            }
+            pending.continuation = continuation
+            if !tryPresentPendingConfirmation() {
+                ensureActivationObservers()
+                pending.retryTask = Task { @MainActor [weak self] in
+                    // Wait up to 15 seconds for cold-start window/rootViewController readiness.
+                    for _ in 0..<100 {
+                        try? await Task.sleep(nanoseconds: 150_000_000)
+                        guard let self,
+                              let current = self.pendingConfirmation,
+                              current.id == pendingId,
+                              !current.isResolved,
+                              !Task.isCancelled else {
+                            return
+                        }
+                        if self.tryPresentPendingConfirmation() {
+                            return
+                        }
+                    }
+                    self?.finishPendingConfirmation(id: pendingId, result: false)
+                }
+            }
+        }
+    }
+
+    @discardableResult
+    private func tryPresentPendingConfirmation() -> Bool {
         guard #available(iOS 15.0, *),
+              let pending = pendingConfirmation,
+              !pending.isResolved,
+              pending.alert == nil,
               let root = UIApplication.shared.activeWindow?.rootViewController else {
-            // Fail closed when no window/presenter is available on a release build.
             return false
         }
         let presenter = topViewController(from: root)
-        return await withCheckedContinuation { continuation in
-            let alert = UIAlertController(
-                title: "Enter Nuxie Preview Mode?",
-                message: "This will temporarily switch the app to an isolated preview sandbox. Real purchases and account data will not be affected.",
-                preferredStyle: .alert
-            )
-            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in
-                continuation.resume(returning: false)
-            })
-            alert.addAction(UIAlertAction(title: "Start Preview", style: .default) { _ in
-                continuation.resume(returning: true)
-            })
-            presenter.present(alert, animated: true)
+        guard presenter.viewIfLoaded?.window != nil,
+              presenter.presentedViewController == nil,
+              !presenter.isBeingDismissed else {
+            return false
+        }
+
+        pending.retryTask?.cancel()
+        pending.retryTask = nil
+        let pendingId = pending.id
+
+        let alert = UIAlertController(
+            title: "Enter Nuxie Preview Mode?",
+            message: "This will temporarily switch the app to an isolated preview sandbox. Real purchases and account data will not be affected.",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.finishPendingConfirmation(id: pendingId, result: false)
+            }
+        })
+        alert.addAction(UIAlertAction(title: "Start Preview", style: .default) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.finishPendingConfirmation(id: pendingId, result: true)
+            }
+        })
+
+        pending.alert = alert
+        presenter.present(alert, animated: true) { [weak self, weak alert] in
+            Task { @MainActor [weak self, weak alert] in
+                guard let self, let current = self.pendingConfirmation, current.id == pendingId, !current.isResolved else {
+                    return
+                }
+                if alert?.presentingViewController == nil {
+                    // Presentation failed silently (e.g. presenter left window hierarchy mid-transition).
+                    current.alert = nil
+                    self.finishPendingConfirmation(id: pendingId, result: false)
+                }
+            }
+        }
+        return true
+    }
+
+    private func finishPendingConfirmation(id: UUID, result: Bool) {
+        guard let current = pendingConfirmation, current.id == id else { return }
+        pendingConfirmation = nil
+        clearObserversIfIdle()
+        current.resolve(result)
+    }
+
+    private func cancelPendingConfirmation(id: UUID?) {
+        guard let current = pendingConfirmation else { return }
+        if let id, current.id != id { return }
+        pendingConfirmation = nil
+        clearObserversIfIdle()
+        current.resolve(false)
+    }
+
+    private func clearPendingConfirmationReference(id: UUID) {
+        if pendingConfirmation?.id == id {
+            pendingConfirmation = nil
+            clearObserversIfIdle()
         }
     }
 
@@ -598,6 +752,125 @@ private final class ActivationObserverStore: @unchecked Sendable {
 
     func clear() {
         set([])
+    }
+}
+#elseif canImport(AppKit) && os(macOS)
+@MainActor
+internal final class PreviewOverlayPresenter {
+    @MainActor
+    private final class PendingConfirmation {
+        let id = UUID()
+        var continuation: CheckedContinuation<Bool, Never>?
+        weak var sheetHostWindow: NSWindow?
+        weak var sheetWindow: NSWindow?
+        var isResolved = false
+
+        func resolve(_ value: Bool) {
+            guard !isResolved else { return }
+            isResolved = true
+            let cont = continuation
+            continuation = nil
+            if let host = sheetHostWindow, let sheet = sheetWindow {
+                host.endSheet(sheet, returnCode: .cancel)
+            }
+            sheetHostWindow = nil
+            sheetWindow = nil
+            cont?.resume(returning: value)
+        }
+    }
+
+    private var pendingConfirmation: PendingConfirmation?
+
+    nonisolated init() {}
+
+    func sync(
+        state _: PreviewSessionState,
+        previewInfo _: PreviewInfo,
+        enabled _: Bool,
+        onReset _: @escaping @MainActor () -> Void,
+        onReconnect _: @escaping @Sendable (String) async throws -> Void,
+        onExit _: @escaping @Sendable () async -> Void
+    ) {}
+
+    func teardown() {
+        cancelPendingConfirmation(id: nil)
+    }
+
+    func confirmEnterPreviewMode() async -> Bool {
+        guard !Task.isCancelled,
+              let app = NSApp,
+              app.activationPolicy() != .prohibited else {
+            return false
+        }
+
+        cancelPendingConfirmation(id: nil)
+        let pending = PendingConfirmation()
+        pendingConfirmation = pending
+        let pendingId = pending.id
+
+        return await withTaskCancellationHandler {
+            await self.awaitConfirmation(id: pendingId)
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.cancelPendingConfirmation(id: pendingId)
+            }
+        }
+    }
+
+    private func awaitConfirmation(id pendingId: UUID) async -> Bool {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            guard let pending = pendingConfirmation,
+                  pending.id == pendingId,
+                  !Task.isCancelled,
+                  !pending.isResolved,
+                  let app = NSApp else {
+                if self.pendingConfirmation?.id == pendingId {
+                    self.pendingConfirmation = nil
+                }
+                continuation.resume(returning: false)
+                return
+            }
+            pending.continuation = continuation
+
+            let alert = NSAlert()
+            alert.alertStyle = .informational
+            alert.messageText = "Enter Nuxie Preview Mode?"
+            alert.informativeText = "This will temporarily switch the app to an isolated preview sandbox. Real purchases and account data will not be affected."
+            alert.addButton(withTitle: "Start Preview")
+            alert.addButton(withTitle: "Cancel")
+
+            if let hostWindow = app.keyWindow ?? app.mainWindow ?? app.windows.first(where: { $0.isVisible }) {
+                pending.sheetHostWindow = hostWindow
+                pending.sheetWindow = alert.window
+                alert.beginSheetModal(for: hostWindow) { [weak self] response in
+                    Task { @MainActor [weak self] in
+                        self?.finishPendingConfirmation(
+                            id: pendingId,
+                            result: response == .alertFirstButtonReturn
+                        )
+                    }
+                }
+            } else {
+                let response = alert.runModal()
+                self.finishPendingConfirmation(
+                    id: pendingId,
+                    result: response == .alertFirstButtonReturn
+                )
+            }
+        }
+    }
+
+    private func finishPendingConfirmation(id: UUID, result: Bool) {
+        guard let current = pendingConfirmation, current.id == id else { return }
+        pendingConfirmation = nil
+        current.resolve(result)
+    }
+
+    private func cancelPendingConfirmation(id: UUID?) {
+        guard let current = pendingConfirmation else { return }
+        if let id, current.id != id { return }
+        pendingConfirmation = nil
+        current.resolve(false)
     }
 }
 #else
