@@ -2040,8 +2040,12 @@ package actor SyncCoordinator {
                 continue
             }
             do {
-                _ = try await coordinator.sync(open: true)
-                if coordinator.isPreviewSession {
+                let syncResult = try await coordinator.syncInternal(
+                    open: true,
+                    haveProvider: nil,
+                    forceFullSync: false
+                )
+                if !syncResult.wasDeferred, coordinator.isPreviewSession {
                     _ = try await coordinator.checkPreviewHeartbeat()
                 }
                 nextDelay = interval
