@@ -21,9 +21,9 @@ struct PurchaseStorageScope: Codable, Equatable, Hashable, Sendable {
     let appIdentifierHash: String
     let environment: String
     let storeEnvironment: PurchaseStoreEnvironment
-    /// Optional local storage isolation namespace distinguishing Staging channels (`pk_draft_*`)
-    /// and ephemeral `PreviewSession`s (`ps:*`) on disk without altering the server-pinned
-    /// `appAccountToken` derivation (`fixtures/purchases/app-account-token.json`).
+    /// Optional local storage isolation namespace distinguishing ephemeral `PreviewSession`s
+    /// (`ps:*`) on disk without altering the server-pinned `appAccountToken` derivation
+    /// (`fixtures/purchases/app-account-token.json`).
     let storageNamespace: String?
 
     init(
@@ -38,19 +38,13 @@ struct PurchaseStorageScope: Codable, Equatable, Hashable, Sendable {
         storeEnvironment = testStoreEnabled ? .testStore : .appStore
         if let storageNamespace, !storageNamespace.isEmpty {
             self.storageNamespace = storageNamespace
-        } else if apiKey.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("pk_draft_") {
-            let keyHash = SHA256.hash(data: Data(apiKey.utf8))
-                .prefix(8)
-                .map { String(format: "%02x", $0) }
-                .joined()
-            self.storageNamespace = "staging-\(keyHash)"
         } else {
             self.storageNamespace = nil
         }
     }
 
-    /// `production` for a live key (`pk_live_*`), `development` for Staging (`pk_draft_*`)
-    /// and legacy test (`pk_test_*`) keys so non-live keys never claim a Production transaction.
+    /// `production` for a live key (`pk_live_*`), `development` for legacy test (`pk_test_*`)
+    /// keys so non-live keys never claim a Production transaction.
     static func environment(forPublishableKey apiKey: String) -> String {
         apiKey.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("pk_live_") ? "production" : "development"
     }

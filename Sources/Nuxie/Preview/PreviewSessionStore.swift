@@ -50,7 +50,7 @@ package struct CachedPlatformPreviewMetadata: Codable, Equatable, Sendable {
 ///
 /// Every preview session stores its `sync.db`, Nux files, and purchase stores under:
 /// `<base>/nuxie/preview/<baseScopeHash>/<sessionScopeHash>/`
-/// keeping Production (`pk_live_*`), Staging (`pk_draft_*`), legacy Test (`pk_test_*`), and
+/// keeping Production (`pk_live_*`), legacy Test (`pk_test_*`), and
 /// `PreviewSession` (`ps:*`) namespaces strictly disjoint on disk.
 package final class PreviewSessionStore: @unchecked Sendable {
     private let lock = NSLock()

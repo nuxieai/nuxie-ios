@@ -12,7 +12,6 @@ s:5Nuxie0A11RuntimeModeO10legacyTestyA2CmF	Var	legacyTest
 s:5Nuxie0A11RuntimeModeO10productionyA2CmF	Var	production
 s:5Nuxie0A11RuntimeModeO14previewSessionyA2CmF	Var	previewSession
 s:5Nuxie0A11RuntimeModeO17forPublishableKeyyACSSFZ	Function	forPublishableKey(_:)
-s:5Nuxie0A11RuntimeModeO7stagingyA2CmF	Var	staging
 s:5Nuxie0A12FeatureStateV	TypeDecl	NuxieFeatureState
 s:5Nuxie0A12FeatureStateV10hasBalanceSbvg	Accessor	Get()
 s:5Nuxie0A12FeatureStateV10hasBalanceSbvp	Var	hasBalance

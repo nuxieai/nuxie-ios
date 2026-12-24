@@ -29,36 +29,36 @@ final class PreviewSessionTests: XCTestCase {
         try await super.tearDown()
     }
 
-    // MARK: - 1. pk_draft_ Staging Channel Key & Cache Isolation
+    // MARK: - 1. Publishable Key Modes & Cache Isolation
 
-    func testPublishableKeyModesDoNotConflateStagingWithLegacyTest() {
+    func testPublishableKeyModesAndPurchaseStorageIsolation() {
         XCTAssertEqual(NuxieRuntimeMode.forPublishableKey("pk_live_abc123"), .production)
-        XCTAssertEqual(NuxieRuntimeMode.forPublishableKey("pk_draft_staging_1"), .staging)
         XCTAssertEqual(NuxieRuntimeMode.forPublishableKey("pk_test_legacy_1"), .legacyTest)
-        XCTAssertEqual(NuxieConfiguration(apiKey: "pk_draft_staging_1").channelMode, .staging)
+        XCTAssertEqual(NuxieConfiguration(apiKey: "pk_live_abc123").channelMode, .production)
 
-        // PurchaseStorageScope keeps Staging distinct from legacy Test and Production on disk,
+        // PurchaseStorageScope isolates PreviewSessions (`ps:*`) and legacy Test keys from Production
         // while keeping the server-pinned appAccountToken environment aligned.
         let prodScope = PurchaseStorageScope(appIdentifier: "com.nuxie.app", apiKey: "pk_live_1", testStoreEnabled: false)
-        let stagingScopeA = PurchaseStorageScope(appIdentifier: "com.nuxie.app", apiKey: "pk_draft_a", testStoreEnabled: false)
-        let stagingScopeB = PurchaseStorageScope(appIdentifier: "com.nuxie.app", apiKey: "pk_draft_b", testStoreEnabled: false)
+        let previewScopeA = PurchaseStorageScope(appIdentifier: "com.nuxie.app", apiKey: "pk_live_1", testStoreEnabled: false, storageNamespace: "ps:sess_a_g1")
+        let previewScopeB = PurchaseStorageScope(appIdentifier: "com.nuxie.app", apiKey: "pk_live_1", testStoreEnabled: false, storageNamespace: "ps:sess_b_g1")
         let testScope = PurchaseStorageScope(appIdentifier: "com.nuxie.app", apiKey: "pk_test_1", testStoreEnabled: false)
 
-        XCTAssertNotEqual(stagingScopeA.storageDirectory(customStoragePath: tempDir), prodScope.storageDirectory(customStoragePath: tempDir))
-        XCTAssertNotEqual(stagingScopeA.storageDirectory(customStoragePath: tempDir), testScope.storageDirectory(customStoragePath: tempDir))
-        XCTAssertNotEqual(stagingScopeA.storageDirectory(customStoragePath: tempDir), stagingScopeB.storageDirectory(customStoragePath: tempDir))
-        XCTAssertEqual(stagingScopeA.environment, "development")
-        XCTAssertFalse(stagingScopeA.isLiveKey)
+        XCTAssertNotEqual(previewScopeA.storageDirectory(customStoragePath: tempDir), prodScope.storageDirectory(customStoragePath: tempDir))
+        XCTAssertNotEqual(previewScopeA.storageDirectory(customStoragePath: tempDir), previewScopeB.storageDirectory(customStoragePath: tempDir))
+        XCTAssertNotEqual(testScope.storageDirectory(customStoragePath: tempDir), prodScope.storageDirectory(customStoragePath: tempDir))
+        XCTAssertEqual(prodScope.environment, "production")
+        XCTAssertTrue(prodScope.isLiveKey)
+        XCTAssertEqual(testScope.environment, "development")
+        XCTAssertFalse(testScope.isLiveKey)
     }
 
-    func testStagingDraftKeyAcceptedAndRejectsLegacyTestStore() async throws {
-        // Staging key (`pk_draft_`) must NOT be accepted for legacy Test Store.
-        let invalidTestStoreConfig = makeConfig(apiKey: "pk_draft_staging_key")
+    func testLiveAndLegacyTestKeyCachesStayDisjoint() async throws {
+        // Production key (`pk_live_`) must NOT be accepted for legacy Test Store.
+        let invalidTestStoreConfig = makeConfig(apiKey: "pk_live_prod_key")
         invalidTestStoreConfig.testStoreEnabled = true
         XCTAssertThrowsError(try NuxieSDK.shared.setup(with: invalidTestStoreConfig))
         XCTAssertFalse(NuxieSDK.shared.isSetup)
 
-        // Valid Staging key (`pk_draft_`) configures cleanly and stays isolated from `pk_live_`.
         PreviewMockURLProtocol.setHandler { request in
             let auth = request.value(forHTTPHeaderField: "Authorization")
             if request.url?.path == "/v1/sync" {
@@ -66,7 +66,7 @@ final class PreviewSessionTests: XCTestCase {
                 let isLive = auth == "Bearer pk_live_prod_key"
                 let accessJSON = isLive
                     ? #"{"prod_feature":{"ends":null,"changed":"2026-01-01T00:00:00Z"}}"#
-                    : #"{"staging_feature":{"ends":null,"changed":"2026-01-01T00:00:00Z"}}"#
+                    : #"{"legacy_test_feature":{"ends":null,"changed":"2026-01-01T00:00:00Z"}}"#
                 let payload = """
                 {"taken":0,"now":"2026-01-01T00:00:00Z","id":"\(personId)","heard":"2026-01-01T00:00:00Z","revision":1,"facts":{"revision":1,"properties":{},"access":\(accessJSON),"assignments":{}}}
                 """
@@ -82,27 +82,27 @@ final class PreviewSessionTests: XCTestCase {
         XCTAssertTrue(prodAccess.allowed)
         await NuxieSDK.shared.shutdown()
 
-        // 2. Switch to Staging (`pk_draft_`) over the SAME customStoragePath -> ZERO Production cache leakage!
-        try NuxieSDK.shared.setup(with: makeConfig(apiKey: "pk_draft_staging_key"))
-        XCTAssertEqual(NuxieSDK.shared.runtimeMode, .staging)
-        let prodVisibleInStaging = await MainActor.run { NuxieSDK.shared.features.isAllowed("prod_feature") }
-        XCTAssertFalse(prodVisibleInStaging, "Staging channel must never hydrate Production cached facts")
-        let stagingAccess = try await NuxieSDK.shared.hasFeature("staging_feature")
-        XCTAssertTrue(stagingAccess.allowed)
+        // 2. Switch to legacy Test (`pk_test_`) over the SAME customStoragePath -> ZERO Production cache leakage!
+        try NuxieSDK.shared.setup(with: makeConfig(apiKey: "pk_test_legacy_key"))
+        XCTAssertEqual(NuxieSDK.shared.runtimeMode, .legacyTest)
+        let prodVisibleInLegacyTest = await MainActor.run { NuxieSDK.shared.features.isAllowed("prod_feature") }
+        XCTAssertFalse(prodVisibleInLegacyTest, "Non-live key must never hydrate Production cached facts")
+        let legacyAccess = try await NuxieSDK.shared.hasFeature("legacy_test_feature")
+        XCTAssertTrue(legacyAccess.allowed)
         await NuxieSDK.shared.shutdown()
 
         // 3. Switch back to Production (`pk_live_`) -> Production cache is intact and uncontaminated!
         try NuxieSDK.shared.setup(with: makeConfig(apiKey: "pk_live_prod_key"))
-        let (prodState, prodStillAllowed, stagingLeaked) = await MainActor.run {
+        let (prodState, prodStillAllowed, legacyLeaked) = await MainActor.run {
             (
                 NuxieSDK.shared.features.state,
                 NuxieSDK.shared.features.isAllowed("prod_feature"),
-                NuxieSDK.shared.features.isAllowed("staging_feature")
+                NuxieSDK.shared.features.isAllowed("legacy_test_feature")
             )
         }
         XCTAssertEqual(prodState, .ready)
         XCTAssertTrue(prodStillAllowed)
-        XCTAssertFalse(stagingLeaked, "Staging cached facts must never bleed into Production")
+        XCTAssertFalse(legacyLeaked, "Non-live cached facts must never bleed into Production")
     }
 
     // MARK: - 2. Deep Link / Universal Link Parsing & Unicode Device Name Sanitization

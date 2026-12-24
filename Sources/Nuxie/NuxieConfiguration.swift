@@ -91,10 +91,10 @@ struct NuxieInternalConfiguration: Sendable {
 /// Mutable configuration builder passed to `NuxieSDK.shared.setup(with:)`.
 /// Setup snapshots every value; subsequent mutations have no effect on a running SDK.
 public final class NuxieConfiguration {
-    /// Publishable API key (`pk_live_*`, `pk_draft_*`, or `pk_test_*`).
+    /// Publishable API key (`pk_live_*`, or legacy `pk_test_*`).
     public let apiKey: String
 
-    /// Base channel mode derived from `apiKey` (`.production`, `.staging`, or `.legacyTest`).
+    /// Base channel mode derived from `apiKey` (`.production` or `.legacyTest`).
     public var channelMode: NuxieRuntimeMode {
         NuxieRuntimeMode.forPublishableKey(apiKey)
     }
