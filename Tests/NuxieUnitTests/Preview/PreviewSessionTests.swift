@@ -1236,24 +1236,33 @@ final class PreviewSessionTests: XCTestCase {
         }
         try NuxieSDK.shared.setup(with: enabledConfig, overrides: gen1Overrides)
 
-        let inFlight = Task {
-            try await NuxieSDK.shared.startPreviewSession(token: "boot_stale_gen")
+        let inFlight1 = Task {
+            try await NuxieSDK.shared.startPreviewSession(token: "boot_stale_gen_1")
         }
         await confirmEntered.wait()
 
-        // Host shuts down and re-configures a fresh `.disabled` lifecycle while confirmation was open.
-        await NuxieSDK.shared.shutdown()
-        let disabledConfig = makeConfig(apiKey: "pk_live_gen_2")
-        disabledConfig.previewMode = .disabled
-        try NuxieSDK.shared.setup(with: disabledConfig)
+        // Queue a SECOND preview request behind `previewTransitionGate` while the first awaits confirmation.
+        let inFlight2 = Task {
+            try await NuxieSDK.shared.startPreviewSession(token: "boot_stale_gen_2")
+        }
+        // Yield briefly so `inFlight2` captures generation 1 and parks on `previewTransitionGate`.
+        try await Task.sleep(nanoseconds: 50_000_000)
 
-        // Old confirmation resolves `true` -> MUST be rejected with `.notConfigured` and emit ZERO redeems!
+        // Host shuts down and re-configures a fresh lifecycle (even with `.enabled`) while both are waiting.
+        await NuxieSDK.shared.shutdown()
+        let freshConfig = makeConfig(apiKey: "pk_live_gen_2")
+        freshConfig.previewMode = .enabled
+        try NuxieSDK.shared.setup(with: freshConfig)
+
+        // Old confirmation resolves `true` -> BOTH stale requests MUST fail with `.notConfigured` and emit ZERO redeems!
         confirmRelease.signal()
-        do {
-            _ = try await inFlight.value
-            XCTFail("Expected stale lifecycle redemption to fail with .notConfigured")
-        } catch let error as PreviewSessionError {
-            XCTAssertEqual(error, .notConfigured)
+        for task in [inFlight1, inFlight2] {
+            do {
+                _ = try await task.value
+                XCTFail("Expected stale lifecycle redemption to fail with .notConfigured")
+            } catch let error as PreviewSessionError {
+                XCTAssertEqual(error, .notConfigured)
+            }
         }
         XCTAssertEqual(NuxieSDK.shared.runtimeMode, .production)
         XCTAssertEqual(recorded.requests.filter { $0.url?.path == "/v1/preview/redeem" }.count, 0)
