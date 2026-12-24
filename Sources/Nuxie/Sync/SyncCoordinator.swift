@@ -116,6 +116,10 @@ package actor SyncCoordinator {
     private var laneBusy: Bool = false
     private var laneWaiters: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
     private var activeLaneCancel: (@Sendable () -> Void)?
+    /// Preview command metadata accumulated during an active `runSerialized` operation and
+    /// delivered immediately after the serial lane is released so preview presentation cannot
+    /// deadlock on follow-up sync/dismissed-copy requests.
+    private var pendingSerializedPreviewCommandMetadata: PreviewCommandMetadata?
 
     // Single-flight sync coalescing
     private var inFlightSyncTask: Task<SyncRunResult, Error>?
@@ -524,7 +528,8 @@ package actor SyncCoordinator {
     private func syncInternal(
         open: Bool? = nil,
         haveProvider: HaveProvider? = nil,
-        forceFullSync: Bool = false
+        forceFullSync: Bool = false,
+        allowCoalescing: Bool = true
     ) async throws -> SyncRunResult {
         try await ensureOperationAllowed()
         let effectiveOpen = open ?? isForeground
@@ -534,7 +539,8 @@ package actor SyncCoordinator {
 
         // Single-flight coalescing when an equivalent, non-cancelled sync from the same
         // foreground session is already running.
-        if !forceFullSync,
+        if allowCoalescing,
+           !forceFullSync,
            haveProvider == nil,
            let existing = inFlightSyncTask,
            !existing.isCancelled,
@@ -590,6 +596,7 @@ package actor SyncCoordinator {
         let snapshot: SyncStateSnapshot
         let wasDeferred: Bool
         let acknowledgedEventCount: Int
+        let previewCommandMetadata: PreviewCommandMetadata?
     }
 
     private func runSyncLocked(
@@ -609,6 +616,7 @@ package actor SyncCoordinator {
         var omitHaveNeedsOpenFollowUp = false
         var omitBootstrapOnce = false
         var totalAcknowledgedEvents = 0
+        var previewCommandMetadata: PreviewCommandMetadata? = nil
 
         while true {
             try Task.checkCancellation()
@@ -703,7 +711,8 @@ package actor SyncCoordinator {
                     return SyncRunResult(
                         snapshot: await currentState(),
                         wasDeferred: true,
-                        acknowledgedEventCount: totalAcknowledgedEvents
+                        acknowledgedEventCount: totalAcknowledgedEvents,
+                        previewCommandMetadata: previewCommandMetadata
                     )
                 }
 
@@ -724,14 +733,16 @@ package actor SyncCoordinator {
                     omitHaveNeedsOpenFollowUp: &omitHaveNeedsOpenFollowUp,
                     omitBootstrapOnce: &omitBootstrapOnce,
                     attemptedBootstrapPublished: &attemptedBootstrapPublished,
-                    totalAcknowledgedEvents: &totalAcknowledgedEvents
+                    totalAcknowledgedEvents: &totalAcknowledgedEvents,
+                    previewCommandMetadata: &previewCommandMetadata
                 )
                 switch outcome {
                 case .done(let snapshot):
                     return SyncRunResult(
                         snapshot: snapshot,
                         wasDeferred: false,
-                        acknowledgedEventCount: totalAcknowledgedEvents
+                        acknowledgedEventCount: totalAcknowledgedEvents,
+                        previewCommandMetadata: previewCommandMetadata
                     )
                 case .continueLoop:
                     continue
@@ -783,14 +794,16 @@ package actor SyncCoordinator {
                     omitHaveNeedsOpenFollowUp: &omitHaveNeedsOpenFollowUp,
                     omitBootstrapOnce: &omitBootstrapOnce,
                     attemptedBootstrapPublished: &attemptedBootstrapPublished,
-                    totalAcknowledgedEvents: &totalAcknowledgedEvents
+                    totalAcknowledgedEvents: &totalAcknowledgedEvents,
+                    previewCommandMetadata: &previewCommandMetadata
                 )
                 switch outcome {
                 case .done(let snapshot):
                     return SyncRunResult(
                         snapshot: snapshot,
                         wasDeferred: false,
-                        acknowledgedEventCount: totalAcknowledgedEvents
+                        acknowledgedEventCount: totalAcknowledgedEvents,
+                        previewCommandMetadata: previewCommandMetadata
                     )
                 case .continueLoop:
                     continue
@@ -821,7 +834,8 @@ package actor SyncCoordinator {
         omitHaveNeedsOpenFollowUp: inout Bool,
         omitBootstrapOnce: inout Bool,
         attemptedBootstrapPublished: inout Bool,
-        totalAcknowledgedEvents: inout Int
+        totalAcknowledgedEvents: inout Int,
+        previewCommandMetadata: inout PreviewCommandMetadata?
     ) async throws -> WireRoundOutcome {
         let roundForegroundGen = foregroundGeneration
         let dedupHave = Self.deduplicateHeldCopies(scopedHave.copies)
@@ -937,7 +951,11 @@ package actor SyncCoordinator {
                 await onPlatformRuntimeIdentifier?(normalizedRuntimeId)
             }
             if let metadata = response.previewCommandMetadata {
-                await onPreviewCommandMetadata?(metadata)
+                previewCommandMetadata = PreviewCommandMetadata.merge(previewCommandMetadata, metadata)
+                pendingSerializedPreviewCommandMetadata = PreviewCommandMetadata.merge(
+                    pendingSerializedPreviewCommandMetadata,
+                    metadata
+                )
             }
 
             if isEmptyBootstrapOnly {
@@ -1805,6 +1823,7 @@ package actor SyncCoordinator {
     /// outage recovery task so `SyncStore.close()` never races with background work.
     package func shutdown() async {
         isShutDown = true
+        pendingSerializedPreviewCommandMetadata = nil
         stopForeground()
         let fallback = originOutageFallbackTask
         originOutageFallbackTask = nil
@@ -1893,6 +1912,8 @@ package actor SyncCoordinator {
     ) async {
         var backoff = initialBackoff
         var needsOpenSync = true
+        var needsFreshPostWaitSync = false
+        var pendingWaitPreviewMetadata: PreviewCommandMetadata? = nil
 
         while !Task.isCancelled {
             // Do not keep a strong `SyncCoordinator` binding alive across the long-poll await,
@@ -1919,7 +1940,8 @@ package actor SyncCoordinator {
                     let result = try await coordinator.syncInternal(
                         open: true,
                         haveProvider: nil,
-                        forceFullSync: false
+                        forceFullSync: false,
+                        allowCoalescing: !needsFreshPostWaitSync
                     )
                     if result.wasDeferred {
                         needsOpenSync = true
@@ -1928,7 +1950,14 @@ package actor SyncCoordinator {
                         if !(await sleepCancellable(seconds: retryDelay)) { return }
                     } else {
                         needsOpenSync = false
+                        needsFreshPostWaitSync = false
                         backoff = initialBackoff
+                        if let deferred = pendingWaitPreviewMetadata {
+                            pendingWaitPreviewMetadata = nil
+                            if !deferred.isCoveredBy(result.previewCommandMetadata) {
+                                await coordinator.deliverPreviewCommandMetadata(deferred)
+                            }
+                        }
                     }
                 } catch is CancellationError {
                     return
@@ -1949,14 +1978,20 @@ package actor SyncCoordinator {
                 do {
                     let result = try await api.wait(install: installId, revision: revision, baseURL: pollHome)
                     backoff = initialBackoff
-                    if let metadata = result.previewCommandMetadata, let coordinator = getCoordinator() {
-                        await coordinator.deliverPreviewCommandMetadata(metadata)
-                    }
                     if result.changed {
+                        if let metadata = result.previewCommandMetadata {
+                            pendingWaitPreviewMetadata = PreviewCommandMetadata.merge(
+                                pendingWaitPreviewMetadata,
+                                metadata
+                            )
+                        }
                         if let coordinator = getCoordinator() {
                             await coordinator.markBootstrapInventoryNeeded()
                         }
                         needsOpenSync = true
+                        needsFreshPostWaitSync = true
+                    } else if let metadata = result.previewCommandMetadata, let coordinator = getCoordinator() {
+                        await coordinator.deliverPreviewCommandMetadata(metadata)
                     }
                 } catch is CancellationError {
                     return
@@ -2005,10 +2040,10 @@ package actor SyncCoordinator {
                 continue
             }
             do {
+                _ = try await coordinator.sync(open: true)
                 if coordinator.isPreviewSession {
                     _ = try await coordinator.checkPreviewHeartbeat()
                 }
-                _ = try await coordinator.sync(open: true)
                 nextDelay = interval
             } catch is CancellationError {
                 return
@@ -2040,6 +2075,7 @@ package actor SyncCoordinator {
     private func handlePreviewSessionEndedLocked(reason: PreviewSessionEndedReason) async {
         let alreadyEnded = previewSessionEndedReason != nil
         previewSessionEndedReason = reason
+        pendingSerializedPreviewCommandMetadata = nil
         syncRetryNotBefore = nil
         originOutageFallbackTask?.cancel()
         originOutageFallbackTask = nil
@@ -2055,6 +2091,7 @@ package actor SyncCoordinator {
         pendingTombstoneInstallId = installId
         installGeneration &+= 1
         syncRetryNotBefore = nil
+        pendingSerializedPreviewCommandMetadata = nil
         answersPendingReconciliation = false
         lastAnswersForegroundGeneration = nil
         originOutageFallbackTask?.cancel()
@@ -2088,6 +2125,7 @@ package actor SyncCoordinator {
         installGeneration &+= 1
         let resetGeneration = installGeneration
         syncRetryNotBefore = nil
+        pendingSerializedPreviewCommandMetadata = nil
         needsBootstrapInventory = true
         answersPendingReconciliation = false
         lastAnswersForegroundGeneration = nil
@@ -2136,7 +2174,12 @@ package actor SyncCoordinator {
         guard acquired else {
             throw CancellationError()
         }
-        defer { releaseLane() }
+        var laneReleased = false
+        defer {
+            if !laneReleased {
+                releaseLane()
+            }
+        }
 
         try Task.checkCancellation()
         try checkGeneration(entryGeneration)
@@ -2144,15 +2187,44 @@ package actor SyncCoordinator {
         let task = Task { try await operation(self) }
         let cancelClosure: @Sendable () -> Void = { task.cancel() }
         activeLaneCancel = cancelClosure
-        defer {
+
+        let value: T
+        do {
+            value = try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                task.cancel()
+            }
             activeLaneCancel = nil
+        } catch {
+            activeLaneCancel = nil
+            pendingSerializedPreviewCommandMetadata = nil
+            throw error
         }
 
-        return try await withTaskCancellationHandler {
-            try await task.value
-        } onCancel: {
-            task.cancel()
+        let deferredPreviewMetadata = takePendingSerializedPreviewMetadataIfActive(generation: entryGeneration)
+        laneReleased = true
+        releaseLane()
+
+        if let deferredPreviewMetadata {
+            await deliverPreviewCommandMetadata(deferredPreviewMetadata)
         }
+        return value
+    }
+
+    private func takePendingSerializedPreviewMetadataIfActive(
+        generation: UInt64
+    ) -> PreviewCommandMetadata? {
+        let metadata = pendingSerializedPreviewCommandMetadata
+        pendingSerializedPreviewCommandMetadata = nil
+        guard let metadata,
+              generation == installGeneration,
+              !locallyTombstoned,
+              previewSessionEndedReason == nil,
+              !isShutDown else {
+            return nil
+        }
+        return metadata
     }
 
     private func acquireLane() async -> Bool {

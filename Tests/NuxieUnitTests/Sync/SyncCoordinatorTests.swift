@@ -15,6 +15,7 @@ private actor MockSyncApi: NuxieSyncApiProtocol {
     var waitRequests: [(UUID, Int64, URL?)] = []
     var eventsRequests: [SyncEventsBatchRequest] = []
     var publishedRequests: [String?] = []
+    var previewHeartbeatCount: Int = 0
 
     var syncHandler: (@Sendable (SyncRequest, URL?, Int) async throws -> SyncResponse)?
     var purchaseHandler: (@Sendable (SyncPurchaseRequest, URL?, Int) async throws -> SyncPurchaseResponse)?
@@ -23,6 +24,7 @@ private actor MockSyncApi: NuxieSyncApiProtocol {
     var waitHandler: (@Sendable (UUID, Int64, URL?, Int) async throws -> SyncWaitResponse)?
     var eventsHandler: (@Sendable (SyncEventsBatchRequest, Int) async throws -> SyncEventsBatchResponse)?
     var publishedHandler: (@Sendable (String?, Int) async throws -> SyncPublishedFetchResult)?
+    var previewHeartbeatHandler: (@Sendable (Int) async throws -> PreviewHeartbeatResponse)?
 
     init(apiKey: String = "pk_test_123", baseURL: URL = SyncEndpoints.staging) {
         self.apiKey = apiKey
@@ -36,6 +38,7 @@ private actor MockSyncApi: NuxieSyncApiProtocol {
     func setWaitHandler(_ h: @escaping @Sendable (UUID, Int64, URL?, Int) async throws -> SyncWaitResponse) { waitHandler = h }
     func setEventsHandler(_ h: @escaping @Sendable (SyncEventsBatchRequest, Int) async throws -> SyncEventsBatchResponse) { eventsHandler = h }
     func setPublishedHandler(_ h: @escaping @Sendable (String?, Int) async throws -> SyncPublishedFetchResult) { publishedHandler = h }
+    func setPreviewHeartbeatHandler(_ h: @escaping @Sendable (Int) async throws -> PreviewHeartbeatResponse) { previewHeartbeatHandler = h }
 
     func sync(_ request: SyncRequest, baseURL: URL?) async throws -> SyncResponse {
         let idx = syncRequests.count
@@ -92,6 +95,13 @@ private actor MockSyncApi: NuxieSyncApiProtocol {
         publishedRequests.append(ifNoneMatch)
         if let publishedHandler { return try await publishedHandler(ifNoneMatch, idx) }
         return .notModified(etag: ifNoneMatch)
+    }
+
+    func previewHeartbeat() async throws -> PreviewHeartbeatResponse {
+        let idx = previewHeartbeatCount
+        previewHeartbeatCount += 1
+        if let previewHeartbeatHandler { return try await previewHeartbeatHandler(idx) }
+        return PreviewHeartbeatResponse(sessionId: "ps_mock", expiresAt: Date().addingTimeInterval(3600))
     }
 }
 
@@ -619,6 +629,204 @@ final class SyncCoordinatorTests: XCTestCase {
         XCTAssertEqual(delivered, 1, "Accepted Edge delivery must be preserved when follow-up /v1/sync fails transiently")
         let stillPendingSync = try await store.pendingSyncItemCount()
         XCTAssertEqual(stillPendingSync, 1, "Counted event copy must remain queued for /v1/sync")
+    }
+
+    func testWaitChangedWithPreviewCommandSyncsBeforeDeliveringAndReleasesLane() async throws {
+        let api = MockSyncApi()
+        let store = try SyncStore(
+            databaseURL: tempDir.appendingPathComponent("sync-\(UUID().uuidString).db"),
+            initialDistinctId: "anon_preview"
+        )
+        trackedStores.append(store)
+
+        let eventsBox = SendableBox<[String]>([])
+        let coordinatorBox = SendableBox<SyncCoordinator?>(nil)
+        let seq1Delivered = expectation(description: "push_seq 1 delivered after draft_v2 sync")
+        let seq2Delivered = expectation(description: "push_seq 2 delivered once after draft_v3 sync")
+        let seq3Delivered = expectation(description: "push_seq 3 delivered immediately when changed == false")
+        let allowWait2 = AsyncGate()
+        let allowWait3 = AsyncGate()
+        let holdFinalWait = AsyncGate()
+
+        let coordinator = SyncCoordinator(
+            api: api,
+            store: store,
+            configuration: SyncCoordinatorConfiguration(heartbeatInterval: 60),
+            isPreviewSession: true,
+            onPreviewCommandMetadata: { metadata in
+                guard let coord = coordinatorBox.get() else { return }
+                let tag = await coord.currentState().publishedTag ?? "none"
+                let seq = metadata.effectivePushSeq
+                let expId = metadata.showExperienceCommand?.experienceId ?? "none"
+                eventsBox.mutate { $0.append("cmd:\(expId):\(seq)@\(tag)") }
+                if seq == 1 {
+                    seq1Delivered.fulfill()
+                    await allowWait2.open()
+                } else if seq == 2 {
+                    // Prove `onPreviewCommandMetadata` runs outside `runSerialized` so a
+                    // follow-up sync (e.g. dismissed-copy handoff) never deadlocks the lane.
+                    _ = try? await coord.sync(open: false)
+                    eventsBox.mutate { $0.append("resync_after_seq2_done") }
+                    seq2Delivered.fulfill()
+                    await allowWait3.open()
+                } else if seq == 3 {
+                    seq3Delivered.fulfill()
+                }
+            }
+        )
+        coordinatorBox.set(coordinator)
+
+        await api.setSyncHandler { req, _, attempt in
+            switch attempt {
+            case 0:
+                eventsBox.mutate { $0.append("sync:draft_v1") }
+                return SyncResponse(
+                    taken: req.items.last?.n ?? 0,
+                    now: Date(),
+                    id: "anon_preview",
+                    heard: Date(),
+                    revision: 1,
+                    published: SyncPublished(tag: "draft_v1")
+                )
+            case 1:
+                // Follow-up sync after wait #0 (`changed: true`, `push_seq: 1`) intentionally
+                // omits preview metadata to verify wait's deferred metadata delivers after sync.
+                eventsBox.mutate { $0.append("sync:draft_v2") }
+                return SyncResponse(
+                    taken: req.items.last?.n ?? 0,
+                    now: Date(),
+                    id: "anon_preview",
+                    heard: Date(),
+                    revision: 2,
+                    published: SyncPublished(tag: "draft_v2")
+                )
+            case 2:
+                // Follow-up sync after wait #1 (`changed: true`, `push_seq: 2`) repeats `push_seq: 2`
+                // to verify it delivers exactly ONCE after `draft_v3` is published.
+                eventsBox.mutate { $0.append("sync:draft_v3") }
+                return SyncResponse(
+                    taken: req.items.last?.n ?? 0,
+                    now: Date(),
+                    id: "anon_preview",
+                    heard: Date(),
+                    revision: 3,
+                    published: SyncPublished(tag: "draft_v3"),
+                    pushSeq: 2,
+                    lastPushedExperienceId: "exp_paywall",
+                    previewCommand: PreviewCommand(experienceId: "exp_paywall", pushSeq: 2)
+                )
+            default:
+                return SyncResponse(
+                    taken: req.items.last?.n ?? 0,
+                    now: Date(),
+                    id: "anon_preview",
+                    heard: req.open ? Date() : nil,
+                    revision: 3,
+                    published: SyncPublished(tag: "draft_v3")
+                )
+            }
+        }
+
+        await api.setWaitHandler { _, _, _, attempt in
+            switch attempt {
+            case 0:
+                return SyncWaitResponse(
+                    changed: true,
+                    pushSeq: 1,
+                    lastPushedExperienceId: "exp_paywall",
+                    previewCommand: PreviewCommand(experienceId: "exp_paywall", pushSeq: 1)
+                )
+            case 1:
+                await allowWait2.wait()
+                return SyncWaitResponse(
+                    changed: true,
+                    pushSeq: 2,
+                    lastPushedExperienceId: "exp_paywall",
+                    previewCommand: PreviewCommand(experienceId: "exp_paywall", pushSeq: 2)
+                )
+            case 2:
+                await allowWait3.wait()
+                return SyncWaitResponse(
+                    changed: false,
+                    pushSeq: 3,
+                    lastPushedExperienceId: "exp_paywall",
+                    previewCommand: PreviewCommand(experienceId: "exp_paywall", pushSeq: 3)
+                )
+            default:
+                await holdFinalWait.wait()
+                return SyncWaitResponse(changed: false)
+            }
+        }
+
+        await coordinator.startForeground()
+        await fulfillment(of: [seq1Delivered, seq2Delivered, seq3Delivered], timeout: 5.0)
+        await coordinator.stopForeground()
+        await holdFinalWait.open()
+        await coordinator.shutdown()
+
+        let events = eventsBox.get()
+        XCTAssertEqual(events, [
+            "sync:draft_v1",
+            "sync:draft_v2",
+            "cmd:exp_paywall:1@draft_v2",
+            "sync:draft_v3",
+            "cmd:exp_paywall:2@draft_v3",
+            "resync_after_seq2_done",
+            "cmd:exp_paywall:3@draft_v3",
+        ])
+    }
+
+    func testPreviewHeartbeatLoopSyncsBeforeCheckingHeartbeat() async throws {
+        let api = MockSyncApi()
+        let store = try SyncStore(
+            databaseURL: tempDir.appendingPathComponent("sync-\(UUID().uuidString).db"),
+            initialDistinctId: "anon_hb"
+        )
+        trackedStores.append(store)
+
+        let order = SendableBox<[String]>([])
+        let heartbeatRan = expectation(description: "preview heartbeat ran after sync")
+        let holdWait = AsyncGate()
+
+        let coordinator = SyncCoordinator(
+            api: api,
+            store: store,
+            configuration: SyncCoordinatorConfiguration(heartbeatInterval: 0.05),
+            isPreviewSession: true
+        )
+
+        await api.setSyncHandler { req, _, attempt in
+            order.mutate { $0.append("sync:\(attempt)") }
+            return SyncResponse(
+                taken: req.items.last?.n ?? 0,
+                now: Date(),
+                id: "anon_hb",
+                heard: Date(),
+                revision: Int64(attempt + 1)
+            )
+        }
+        await api.setWaitHandler { _, _, _, _ in
+            await holdWait.wait()
+            return SyncWaitResponse(changed: false)
+        }
+        await api.setPreviewHeartbeatHandler { attempt in
+            order.mutate { $0.append("heartbeat:\(attempt)") }
+            if attempt == 0 {
+                heartbeatRan.fulfill()
+            }
+            return PreviewHeartbeatResponse(sessionId: "ps_hb", expiresAt: Date().addingTimeInterval(3600))
+        }
+
+        await coordinator.startForeground()
+        await fulfillment(of: [heartbeatRan], timeout: 3.0)
+        await coordinator.stopForeground()
+        await holdWait.open()
+        await coordinator.shutdown()
+
+        let recorded = order.get()
+        let hbIndex = try XCTUnwrap(recorded.firstIndex(of: "heartbeat:0"))
+        XCTAssertGreaterThanOrEqual(hbIndex, 2, "Heartbeat tick must run /v1/sync before /v1/preview/heartbeat: \(recorded)")
+        XCTAssertEqual(recorded[hbIndex - 1], "sync:1", "Heartbeat tick must sync before heartbeat: \(recorded)")
     }
 }
 

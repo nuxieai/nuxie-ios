@@ -151,6 +151,12 @@ package struct PreviewCommandMetadata: Equatable, Sendable {
         self.previewCommand = previewCommand
     }
 
+    /// Effective monotonic `push_seq` across top-level metadata and any `show_experience` command.
+    package var effectivePushSeq: Int {
+        let commandSeq = (previewCommand?.kind == "show_experience") ? max(0, previewCommand?.pushSeq ?? 0) : 0
+        return max(pushSeq, commandSeq)
+    }
+
     /// Resolves the pushed `show_experience` command if a positive `push_seq` and experience ID are present.
     package var showExperienceCommand: (experienceId: String, pushSeq: Int)? {
         if let command = previewCommand,
@@ -163,6 +169,45 @@ package struct PreviewCommandMetadata: Equatable, Sendable {
             return (expId, pushSeq)
         }
         return nil
+    }
+
+    /// Merges two optional preview command envelopes, keeping the higher monotonic `push_seq`
+    /// (preferring `rhs` on ties so newer responses win) while preserving non-nil identifiers.
+    package static func merge(
+        _ lhs: PreviewCommandMetadata?,
+        _ rhs: PreviewCommandMetadata?
+    ) -> PreviewCommandMetadata? {
+        guard let lhs else { return rhs }
+        guard let rhs else { return lhs }
+        let useRight = rhs.effectivePushSeq >= lhs.effectivePushSeq
+        let primary = useRight ? rhs : lhs
+        let secondary = useRight ? lhs : rhs
+        let seq = max(lhs.effectivePushSeq, rhs.effectivePushSeq)
+        let lastExp = primary.showExperienceCommand?.experienceId
+            ?? primary.lastPushedExperienceId
+            ?? secondary.showExperienceCommand?.experienceId
+            ?? secondary.lastPushedExperienceId
+        let command = primary.previewCommand ?? secondary.previewCommand
+        return PreviewCommandMetadata(
+            pushSeq: seq,
+            lastPushedExperienceId: lastExp,
+            initialExperienceId: rhs.initialExperienceId ?? lhs.initialExperienceId,
+            previewCommand: command
+        )
+    }
+
+    /// Returns `true` when `newer` already covers every actionable push or initial-experience
+    /// signal carried by `self`, avoiding redundant delivery after a follow-up `/v1/sync`.
+    package func isCoveredBy(_ newer: PreviewCommandMetadata?) -> Bool {
+        guard let newer else { return false }
+        if let ownCommand = showExperienceCommand {
+            guard let newerCommand = newer.showExperienceCommand else { return false }
+            return newerCommand.pushSeq >= ownCommand.pushSeq
+        }
+        if initialExperienceId != nil {
+            return newer.initialExperienceId != nil || newer.showExperienceCommand != nil
+        }
+        return true
     }
 
     private static func nonEmpty(_ raw: String?) -> String? {
