@@ -750,6 +750,79 @@ final class PrimerHostTests: XCTestCase {
         }
         XCTAssertNotNil(presenting.presentedViewController, "island.unplaced dismissed the sheet")
     }
+
+    /// A remote preview `Show` push must keep the currently showing sheet visible while the
+    /// target publication's `.nux` plan is still downloading, then cleanly tear down the old
+    /// sheet and present the new one once the plan opens.
+    func testPresentPreviewExperienceWaitsForNewPlanBeforeDismissingOpenSheet() async throws {
+        let (host, presenting, firstPubs) = try await begun(["two-starts-first"])
+        defer { Task { await host.end() } }
+        let firstId = try XCTUnwrap(firstPubs.first?.experienceId)
+        await host.offer(opened())
+        try await waitUntil("initial pageSheet is presented") {
+            presenting.presentedViewController?.modalPresentationStyle == .pageSheet
+        }
+
+        // Stage a replacement catalog pointing at an empty base directory so `two-starts-second`
+        // cannot open yet.
+        let base = directory.appendingPathComponent("preview-delayed-base", isDirectory: true)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        let secondBuilt = try bytesFolder("two-starts-second")
+        let secondPubs = try PrimerFixture.publications(
+            ["two-starts-second"],
+            under: secondBuilt.deletingLastPathComponent()
+        )
+        let secondId = try XCTUnwrap(secondPubs.first?.experienceId)
+        XCTAssertNotEqual(firstId, secondId)
+
+        await host.profile(secondPubs, assetBase: base, person: her, admission: 2)
+        await host.presentPreviewExperience(secondId)
+        try await Task.sleep(nanoseconds: 250_000_000)
+
+        XCTAssertEqual(
+            presenting.presentedViewController?.modalPresentationStyle,
+            .pageSheet,
+            "current sheet must stay visible until replacement preview plan finishes opening"
+        )
+
+        // Deliver the replacement files and re-list so `two-starts-second` opens.
+        try FileManager.default.copyItem(at: secondBuilt, to: base.appendingPathComponent("two-starts-second"))
+        await host.profile(secondPubs, assetBase: base, person: her, admission: 2)
+        try await waitUntil("replacement fullScreen preview experience is presented") {
+            presenting.presentedViewController?.modalPresentationStyle == .fullScreen
+        }
+    }
+
+    /// Replacing an already-open sheet (or re-showing the same Experience on a fresh preview push)
+    /// must await full teardown before presenting so UIKit never drops the replacement presentation.
+    func testPresentPreviewExperienceAwaitsFullTeardownWhenReplacingAndReopeningSheet() async throws {
+        let (host, presenting, publications) = try await begun(["two-starts-first", "two-starts-second"])
+        defer { Task { await host.end() } }
+        let secondId = try XCTUnwrap(publications.last?.experienceId)
+
+        await host.offer(opened())
+        try await waitUntil("initial pageSheet is presented") {
+            guard let vc = presenting.presentedViewController else { return false }
+            return vc.modalPresentationStyle == .pageSheet && !vc.isBeingPresented && vc.transitionCoordinator == nil
+        }
+
+        await host.presentPreviewExperience(secondId)
+        try await waitUntil("replacement fullScreen sheet is presented") {
+            guard let vc = presenting.presentedViewController else { return false }
+            return vc.modalPresentationStyle == .fullScreen && !vc.isBeingPresented && vc.transitionCoordinator == nil
+        }
+        let firstSecondVC = try XCTUnwrap(presenting.presentedViewController)
+
+        // Pushing `Show` again for the same Experience cleanly dismisses and re-presents a fresh sheet.
+        await host.presentPreviewExperience(secondId)
+        try await waitUntil("same Experience re-presented as a fresh sheet") {
+            guard let vc = presenting.presentedViewController else { return false }
+            return vc !== firstSecondVC
+                && vc.modalPresentationStyle == .fullScreen
+                && !vc.isBeingPresented
+                && vc.transitionCoordinator == nil
+        }
+    }
 }
 
 /// A track service that keeps each track it is handed, in order, and says

@@ -307,6 +307,13 @@ package final class PrimerHost: PrimerExperienceRunner {
     /// Experience ID queued by a remote W25 `show_experience` command while waiting for
     /// its publication catalog entry and plan binary to open.
     private var pendingPreviewExperienceId: String?
+    /// Monotonic token incremented for each `presentPreviewExperience` request and host
+    /// clear/end so superseded requests cannot overwrite a newer target after awaiting sync state.
+    private var pendingPreviewRequestToken: UInt64 = 0
+    /// In-flight teardown/presentation task draining `pendingPreviewExperienceId` once its
+    /// target listing is open and any currently showing Experience has finished dismissing.
+    private var previewPresentationTask: Task<Void, Never>?
+    private var previewPresentationTaskToken: UInt64 = 0
     private struct VerifiedCatalogCacheKey: Equatable {
         let published: SyncPublished
         let defaultEnvironment: String
@@ -669,42 +676,161 @@ package final class PrimerHost: PrimerExperienceRunner {
     package func presentPreviewExperience(_ experienceId: String) async {
         let trimmed = experienceId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        pendingPreviewExperienceId = trimmed
-        // Dismiss any currently showing Experience so the remotely pushed Experience
-        // takes the screen immediately.
-        if let currentlyShowing = records.first(where: {
-            !$0.closing && $0.presenter?.screenClaim.showing == true
-        }) {
-            if let presenter = currentlyShowing.presenter {
-                await presenter.dismissPresented()
-            }
-            if !currentlyShowing.closing, currentlyShowing.presenter?.status.record.isFinal != true {
-                close(currentlyShowing)
-            }
-            settle()
+        pendingPreviewRequestToken &+= 1
+        let requestToken = pendingPreviewRequestToken
+
+        if let deviceSync = services?.syncChannel {
+            let sessionToken = deviceSyncSessionToken
+            let latest = await deviceSync.currentState()
+            guard services != nil, deviceSyncSessionToken == sessionToken else { return }
+            applyDeviceState(latest)
         }
-        tryQueuePendingPreviewExperience()
+
+        guard pendingPreviewRequestToken == requestToken else { return }
+        pendingPreviewExperienceId = trimmed
+        await presentPendingPreviewExperienceIfReady()
     }
 
-    private func tryQueuePendingPreviewExperience() {
-        guard let targetId = pendingPreviewExperienceId,
+    private func readyPendingPreviewListing() -> (experience: Listed, person: UInt64)? {
+        guard services != nil,
+              let targetId = pendingPreviewExperienceId,
               case .listed(_, _, let person) = wanted,
               person == here,
               let experience = openListings.first(where: { $0.id == targetId }),
-              let opened = experience.opened else {
-            return
+              experience.opened != nil else {
+            return nil
         }
-        if let running = records.first(where: { !$0.closing && $0.id == experience.id }) {
-            close(running)
+        return (experience, person)
+    }
+
+    private func hasBlockingRecordForPreview(targetId: String) -> Bool {
+        records.contains {
+            $0.presenter?.screenClaim.showing == true || $0.id == targetId
+        }
+    }
+
+    private func tryQueueReadyPendingPreviewWithoutTeardown(callSettle: Bool) -> Bool {
+        guard previewPresentationTask == nil,
+              let ready = readyPendingPreviewListing(),
+              let opened = ready.experience.opened,
+              !hasBlockingRecordForPreview(targetId: ready.experience.id) else {
+            return false
         }
         pendingPreviewExperienceId = nil
         let startEvent = opened.starts.sorted().first ?? "$preview_show"
         records.append(PrimerRecord(
-            experience: experience,
-            person: person,
+            experience: ready.experience,
+            person: ready.person,
             phase: .queued(.event(startEvent, values: []))
         ))
-        settle()
+        if callSettle {
+            settle()
+        }
+        return true
+    }
+
+    private func startPendingPreviewPresentationTask() -> Task<Void, Never> {
+        previewPresentationTaskToken &+= 1
+        let taskToken = previewPresentationTaskToken
+        let task = Task<Void, Never> { @MainActor [weak self] in
+            guard let self else { return }
+            await self.runPendingPreviewPresentationLoop(taskToken: taskToken)
+        }
+        previewPresentationTask = task
+        return task
+    }
+
+    private func schedulePendingPreviewPresentationIfReady() {
+        guard previewPresentationTask == nil else { return }
+        if tryQueueReadyPendingPreviewWithoutTeardown(callSettle: false) {
+            return
+        }
+        guard readyPendingPreviewListing() != nil else { return }
+        _ = startPendingPreviewPresentationTask()
+    }
+
+    private func presentPendingPreviewExperienceIfReady() async {
+        if let existingTask = previewPresentationTask {
+            await existingTask.value
+        }
+        guard services != nil, previewPresentationTask == nil else { return }
+        if tryQueueReadyPendingPreviewWithoutTeardown(callSettle: true) {
+            return
+        }
+        guard readyPendingPreviewListing() != nil else { return }
+        let task = startPendingPreviewPresentationTask()
+        await task.value
+    }
+
+    private func runPendingPreviewPresentationLoop(taskToken: UInt64) async {
+        defer {
+            if previewPresentationTaskToken == taskToken {
+                previewPresentationTask = nil
+            }
+        }
+        while !Task.isCancelled, services != nil {
+            guard let ready = readyPendingPreviewListing() else { return }
+            let targetId = ready.experience.id
+
+            // Dismiss any currently showing Experience (or non-closing record for the same target)
+            // and await full teardown before queuing the replacement so UIKit never tries to
+            // present over a dismissing sheet and the current sheet stays visible while a new
+            // Draft bundle is still downloading.
+            if let blocking = records.first(where: {
+                !$0.closing && ($0.presenter?.screenClaim.showing == true || $0.id == targetId)
+            }) {
+                if blocking.presenter?.screenClaim.showing == true {
+                    let device = blocking.device
+                    let dismissedCopy = await device?.heldCopyForSync()
+                    guard !Task.isCancelled, services != nil else { return }
+                    if let presenter = blocking.presenter {
+                        await presenter.dismissPresented()
+                        settle()
+                    }
+                    if !blocking.closing, blocking.presenter?.status.record.isFinal != true {
+                        close(blocking)
+                        settle()
+                        await blocking.ending.wait()
+                        if let device, let dismissedCopy {
+                            await device.releaseDismissedCopy(matching: dismissedCopy)
+                        }
+                    } else {
+                        await blocking.ending.wait()
+                    }
+                } else {
+                    close(blocking)
+                    settle()
+                    await blocking.ending.wait()
+                }
+                continue
+            }
+
+            if let closingBlocking = records.first(where: {
+                $0.closing && ($0.presenter?.screenClaim.showing == true || $0.id == targetId)
+            }) {
+                await closingBlocking.ending.wait()
+                continue
+            }
+
+            guard let opened = ready.experience.opened else { return }
+            pendingPreviewExperienceId = nil
+            let startEvent = opened.starts.sorted().first ?? "$preview_show"
+            records.append(PrimerRecord(
+                experience: ready.experience,
+                person: ready.person,
+                phase: .queued(.event(startEvent, values: []))
+            ))
+            settle()
+            return
+        }
+    }
+
+    private func cancelPendingPreviewPresentation() {
+        pendingPreviewExperienceId = nil
+        pendingPreviewRequestToken &+= 1
+        previewPresentationTaskToken &+= 1
+        previewPresentationTask?.cancel()
+        previewPresentationTask = nil
     }
 
     package func handleWebSurfaceReturn(_ webReturn: PrimerWebSurfaceReturn) async {
@@ -792,7 +918,7 @@ package final class PrimerHost: PrimerExperienceRunner {
         hereDistinctId = nil
         hereAllowedDistinctIds = []
         activeDeviceInstallId = nil
-        pendingPreviewExperienceId = nil
+        cancelPendingPreviewPresentation()
         lastAppliedStateSequence = 0
         appliedInlineEpoch = 0
         verifiedCatalogCache = nil
@@ -884,6 +1010,7 @@ package final class PrimerHost: PrimerExperienceRunner {
         // Every record ends at once.
         if endingAll {
             endingAll = false
+            cancelPendingPreviewPresentation()
             for record in records where !record.closing { close(record) }
             endDevices { _ in true }
             keepStored(services)
@@ -928,10 +1055,10 @@ package final class PrimerHost: PrimerExperienceRunner {
             }
         }
         offers = waiting
-        if pendingPreviewExperienceId != nil {
-            tryQueuePendingPreviewExperience()
-        }
         openDevices(services)
+        if pendingPreviewExperienceId != nil {
+            schedulePendingPreviewPresentationIfReady()
+        }
         // starting to started: its session answered the start, or the
         // start returned without one.
         for record in records where !record.closing {

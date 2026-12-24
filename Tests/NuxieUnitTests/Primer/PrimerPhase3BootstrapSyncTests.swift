@@ -1288,6 +1288,223 @@ final class PrimerPhase3BootstrapSyncTests: XCTestCase {
 
         await core.shutdown()
     }
+
+    @MainActor
+    func testRealPrimerHostPreviewShowKeepsCurrentSheetWhileNewDraftDownloadsThenSwapsCleanly() async throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // Primer
+            .deletingLastPathComponent() // NuxieUnitTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // repo root
+        let v1Bytes = try Data(
+            contentsOf: repoRoot.appendingPathComponent("Tests/NuxMachineTests/Fixtures/bytes/two-starts-first/plan.bin")
+        )
+        let v2Bytes = try Data(
+            contentsOf: repoRoot.appendingPathComponent("Tests/NuxMachineTests/Fixtures/bytes/tracks-on-close/plan.bin")
+        )
+        let v1Sha = Self.sha256Hex(v1Bytes)
+        let v2Sha = Self.sha256Hex(v2Bytes)
+        let expId = "exp_live_swap"
+        let answerCurrentHex = "50524d4304050001000001070000000000000000000000"
+
+        let v1Entry = try Self.signedExperience(experienceId: expId, versionId: "ver_1", planBytes: v1Bytes)
+        let v2Entry = try Self.signedExperience(experienceId: expId, versionId: "ver_2", planBytes: v2Bytes)
+        let v1Published = SyncPublished(
+            tag: "draft-v1",
+            experiences: [v1Entry],
+            countedEvents: [],
+            assetBaseUrl: "https://cdn.nuxie.dev"
+        )
+        let v2Published = SyncPublished(
+            tag: "draft-v2",
+            experiences: [v2Entry],
+            countedEvents: [],
+            assetBaseUrl: "https://cdn.nuxie.dev"
+        )
+        let v1Blobs = [v1Sha: try Self.makeInlineGzipBlob(for: v1Bytes)]
+
+        let serveV2 = BootstrapLockedBox<Bool>(false)
+        let api = BootstrapMockSyncApi(
+            apiKey: "pk_test_preview_swap",
+            syncHandler: { request, _ in
+                let useV2 = serveV2.get()
+                if useV2 {
+                    return SyncResponse(
+                        taken: request.items.last?.n ?? 0,
+                        now: Date(),
+                        id: request.person.id,
+                        heard: Date(),
+                        revision: 2,
+                        records: [],
+                        answers: [expId: SyncPlanAnswer(plan: v2Sha, answer: answerCurrentHex)],
+                        published: request.published == "draft-v2" ? nil : v2Published,
+                        assetBaseUrl: "https://cdn.nuxie.dev",
+                        blobs: nil // force CDN fetch for v2 so we can gate download timing
+                    )
+                }
+                return SyncResponse(
+                    taken: request.items.last?.n ?? 0,
+                    now: Date(),
+                    id: request.person.id,
+                    heard: Date(),
+                    revision: 1,
+                    records: [],
+                    answers: [expId: SyncPlanAnswer(plan: v1Sha, answer: answerCurrentHex)],
+                    published: request.published == "draft-v1" ? nil : v1Published,
+                    assetBaseUrl: "https://cdn.nuxie.dev",
+                    blobs: request.bootstrap?.haveBlobs.contains(v1Sha) == true ? nil : v1Blobs
+                )
+            }
+        )
+
+        let v2DownloadRequested = expectation(description: "v2 plan download requested")
+        let allowV2Download = DispatchSemaphore(value: 0)
+        GatedPreviewPlanURLProtocol.handler = { request in
+            v2DownloadRequested.fulfill()
+            _ = allowV2Download.wait(timeout: .now() + 5)
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "application/octet-stream"]
+            )!
+            return (response, v2Bytes)
+        }
+        defer {
+            allowV2Download.signal()
+            GatedPreviewPlanURLProtocol.handler = nil
+        }
+
+        let cdnSessionConfig = URLSessionConfiguration.ephemeral
+        cdnSessionConfig.protocolClasses = [GatedPreviewPlanURLProtocol.self]
+        let cdnSession = URLSession(configuration: cdnSessionConfig)
+        defer { cdnSession.invalidateAndCancel() }
+
+        let window: UIWindow
+        if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+            window = UIWindow(windowScene: scene)
+        } else {
+            window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        }
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let hostContainer = ImmediateHostContainer(window: window)
+        window.isHidden = false
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        let host = PrimerHost(presentingFrom: { hostContainer.current }, askWait: 0.2)
+        let config = NuxieConfiguration(apiKey: "pk_test_preview_swap")
+        config.environment = .development
+        config.experiencesEnabled = true
+        config.testingOverrides.customStoragePath = tempDir.appendingPathComponent("preview-swap-core", isDirectory: true)
+        config.testingOverrides.suppressBackgroundWork = true
+        config.testingOverrides.urlSession = cdnSession
+        config.nuxExperiences = host
+
+        var overrides = NuxieCoreOverrides()
+        overrides.api = api
+        overrides.prewarmGfx = { true }
+
+        let core = try NuxieCore(
+            configuration: NuxieSetupConfiguration(from: config),
+            featureInfo: FeatureInfo(),
+            overrides: overrides
+        )
+        core.start()
+        defer {
+            hostContainer.releasePendingDismiss()
+            Task { await core.shutdown() }
+        }
+
+        // 1. Sync v1 inline and present v1 (`.pageSheet`) on screen.
+        _ = try await core.syncCoordinator.sync(open: true)
+        await host.presentPreviewExperience(expId)
+        let v1Deadline = Date().addingTimeInterval(5)
+        while Date() < v1Deadline {
+            if hostContainer.presentedViewController?.modalPresentationStyle == .pageSheet {
+                break
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(
+            hostContainer.presentedViewController?.modalPresentationStyle,
+            .pageSheet,
+            "v1 pageSheet must be presented before pushing v2"
+        )
+        let v1PresentedVC = try XCTUnwrap(hostContainer.presentedViewController)
+
+        // 2. Sync v2 catalog (without inline blobs so CDN fetch is gated), then immediately push Show!
+        //    `presentPreviewExperience` reconciles `deviceSync.currentState()`, starts v2's download,
+        //    and MUST keep v1 visible while v2 is still downloading.
+        serveV2.set(true)
+        _ = try await core.syncCoordinator.sync(open: true)
+        await host.presentPreviewExperience(expId)
+        await fulfillment(of: [v2DownloadRequested], timeout: 5.0)
+        try await Task.sleep(nanoseconds: 150_000_000)
+
+        XCTAssertTrue(
+            hostContainer.presentedViewController === v1PresentedVC,
+            "v1 sheet must remain on screen while v2 .nux plan is still downloading"
+        )
+        XCTAssertEqual(host.recordsStarted, 1)
+
+        // 3. Hold v1's UIKit dismiss completion on a gate, then release v2 download:
+        //    v1 dismissal must begin once v2 opens, and v2 must NOT attempt to present while
+        //    v1's modal dismissal is still in flight (otherwise UIKit rejects with `edge.no-host`).
+        let v1DismissBegan = expectation(description: "v1 UIKit dismiss began after v2 opened")
+        hostContainer.holdNextDismiss {
+            v1DismissBegan.fulfill()
+        }
+        allowV2Download.signal()
+        await fulfillment(of: [v1DismissBegan], timeout: 5.0)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(
+            host.recordsStarted,
+            1,
+            "v2 must not start presenting until v1's modal dismissal finishes"
+        )
+        XCTAssertEqual(hostContainer.presentWhileAlreadyPresentingCount, 0)
+
+        // Finish v1 dismissal -> v2 presents cleanly!
+        hostContainer.releasePendingDismiss()
+        let v2Deadline = Date().addingTimeInterval(5)
+        while Date() < v2Deadline {
+            if let vc = hostContainer.presentedViewController,
+               vc !== v1PresentedVC,
+               vc.modalPresentationStyle == .pageSheet {
+                break
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(
+            hostContainer.presentedViewController != nil && hostContainer.presentedViewController !== v1PresentedVC,
+            "v2 sheet must present cleanly after v1 finishes teardown"
+        )
+        XCTAssertEqual(host.recordsStarted, 2)
+        XCTAssertEqual(hostContainer.presentWhileAlreadyPresentingCount, 0)
+        let firstV2VC = try XCTUnwrap(hostContainer.presentedViewController)
+
+        // 4. Pushing Show again for the already-open v2 cleanly tears down and re-presents a fresh sheet.
+        await host.presentPreviewExperience(expId)
+        let reopenDeadline = Date().addingTimeInterval(5)
+        while Date() < reopenDeadline {
+            if let vc = hostContainer.presentedViewController,
+               vc !== firstV2VC,
+               vc.modalPresentationStyle == .pageSheet {
+                break
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(
+            hostContainer.presentedViewController != nil && hostContainer.presentedViewController !== firstV2VC,
+            "Repeated preview Show must re-present a fresh sheet instead of dropping back to the host app"
+        )
+        XCTAssertEqual(host.recordsStarted, 3)
+        XCTAssertEqual(hostContainer.presentWhileAlreadyPresentingCount, 0)
+
+        await host.dismiss()
+        await core.shutdown()
+    }
     #endif
 
     // MARK: - 17. Counted Event During Inline Ingestion Keeps Barrier & Survives Non-Sync Publish
@@ -2015,3 +2232,143 @@ private final class CountingFailingCDNURLProtocol: URLProtocol, @unchecked Senda
 
     override func stopLoading() {}
 }
+
+private final class GatedPreviewPlanURLProtocol: URLProtocol {
+    typealias Handler = @Sendable (URLRequest) -> (HTTPURLResponse, Data)
+    private static let lock = NSLock()
+    private static var _handler: Handler?
+    private static let queue = DispatchQueue(label: "io.nuxie.tests.gated-preview-plan", attributes: .concurrent)
+
+    static var handler: Handler? {
+        get { lock.withLock { _handler } }
+        set { lock.withLock { _handler = newValue } }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let currentHandler = Self.handler
+        let req = request
+        Self.queue.async { [weak self] in
+            guard let self else { return }
+            guard let currentHandler else {
+                self.client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
+                return
+            }
+            let (response, data) = currentHandler(req)
+            self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            self.client?.urlProtocol(self, didLoad: data)
+            self.client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+
+    override func stopLoading() {}
+}
+
+#if NUX_MACHINE_ENABLED && canImport(NuxMachine) && os(iOS) && !targetEnvironment(macCatalyst) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
+/// Hostless logic tests lack a `UIWindowScene` transition coordinator, so UIKit never completes
+/// animated modal transitions or clears `presentedViewController` on `dismiss`. Rotating the
+/// window's root controller upon dismiss completion lets unit tests exercise the full real
+/// `PrimerHost` + `NuxMachineSheetPresenter` lifecycle while optionally gating dismiss teardown.
+@MainActor
+private final class ImmediateHostContainer {
+    private let window: UIWindow
+    private(set) var current: ImmediatePresentationViewController
+    private(set) var presentWhileAlreadyPresentingCount = 0
+    private var shouldHoldNextDismiss = false
+    private var onHeldDismissBegan: (() -> Void)?
+    private var pendingDismissAction: (() -> Void)?
+
+    init(window: UIWindow) {
+        self.window = window
+        let initial = ImmediatePresentationViewController()
+        self.current = initial
+        install(initial)
+    }
+
+    var presentedViewController: UIViewController? {
+        current.presentedViewController
+    }
+
+    func holdNextDismiss(onBegan: @escaping () -> Void) {
+        shouldHoldNextDismiss = true
+        onHeldDismissBegan = onBegan
+    }
+
+    func releasePendingDismiss() {
+        shouldHoldNextDismiss = false
+        onHeldDismissBegan = nil
+        let action = pendingDismissAction
+        pendingDismissAction = nil
+        action?()
+    }
+
+    fileprivate func recordOverlap() {
+        presentWhileAlreadyPresentingCount += 1
+    }
+
+    fileprivate func handleDismiss(
+        from controller: ImmediatePresentationViewController,
+        completion: (() -> Void)?
+    ) {
+        let completeDismiss: () -> Void = { [weak self, weak controller] in
+            if let self, let controller, self.current === controller {
+                let replacement = ImmediatePresentationViewController()
+                self.current = replacement
+                self.install(replacement)
+            }
+            completion?()
+        }
+        if shouldHoldNextDismiss {
+            shouldHoldNextDismiss = false
+            let began = onHeldDismissBegan
+            onHeldDismissBegan = nil
+            pendingDismissAction = completeDismiss
+            began?()
+            return
+        }
+        DispatchQueue.main.async { completeDismiss() }
+    }
+
+    private func install(_ controller: ImmediatePresentationViewController) {
+        controller.owner = self
+        window.rootViewController = controller
+        controller.loadViewIfNeeded()
+    }
+}
+
+private final class ImmediatePresentationViewController: UIViewController {
+    weak var owner: ImmediateHostContainer?
+
+    override func present(
+        _ viewControllerToPresent: UIViewController,
+        animated flag: Bool,
+        completion: (() -> Void)? = nil
+    ) {
+        if presentedViewController != nil {
+            owner?.recordOverlap()
+        }
+        var completed = false
+        let finishOnce: @MainActor () -> Void = {
+            guard !completed else { return }
+            completed = true
+            completion?()
+        }
+        super.present(viewControllerToPresent, animated: false) {
+            finishOnce()
+        }
+        if !completed {
+            DispatchQueue.main.async { finishOnce() }
+        }
+    }
+
+    override func dismiss(animated flag: Bool, completion: (() -> Void)? = nil) {
+        if let owner {
+            owner.handleDismiss(from: self, completion: completion)
+            return
+        }
+        super.dismiss(animated: false, completion: completion)
+    }
+}
+#endif
