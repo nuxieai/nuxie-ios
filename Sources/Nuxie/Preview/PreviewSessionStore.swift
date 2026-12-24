@@ -33,6 +33,25 @@ package struct PersistedPreviewSession: Codable, Equatable, Sendable {
     }
 }
 
+/// Cached per-`(origin, apiKey)` platform metadata persisted outside preview session storage so
+/// `setup(with:)` can evaluate `previewMode = .automatic` synchronously before restoring a
+/// persisted preview session or opening Production `sync.db`.
+package struct CachedPlatformPreviewMetadata: Codable, Equatable, Sendable {
+    package var platformRuntimeIdentifier: String?
+    /// Exact `(bundleId|shortVersion|buildVersion)` build stamp that verified as `.sandbox`/`.xcode`
+    /// via StoreKit 2 `AppTransaction.shared`. Automatically invalidates when an App Store upgrade
+    /// updates `CFBundleVersion` or `CFBundleShortVersionString`.
+    package var verifiedSandboxBuildStamp: String?
+
+    package init(
+        platformRuntimeIdentifier: String? = nil,
+        verifiedSandboxBuildStamp: String? = nil
+    ) {
+        self.platformRuntimeIdentifier = platformRuntimeIdentifier
+        self.verifiedSandboxBuildStamp = verifiedSandboxBuildStamp
+    }
+}
+
 /// Manages isolated on-disk persistence for active/ended `PreviewSession` metadata and storage roots.
 ///
 /// Every preview session stores its `sync.db`, Nux files, and purchase stores under:
@@ -66,6 +85,11 @@ package final class PreviewSessionStore: @unchecked Sendable {
     package var stateFileURL: URL {
         nuxieRootDirectory()
             .appendingPathComponent("preview-state-\(baseScopeHash).json", isDirectory: false)
+    }
+
+    package var platformMetadataFileURL: URL {
+        nuxieRootDirectory()
+            .appendingPathComponent("preview-platform-meta-\(baseScopeHash).json", isDirectory: false)
     }
 
     package var previewRootDirectory: URL {
@@ -134,11 +158,80 @@ package final class PreviewSessionStore: @unchecked Sendable {
     }
 
     /// Deletes the persisted preview session record AND wipes all isolated preview caches for
-    /// this `(apiKey, endpoint)` scope, leaving Production/Staging files completely untouched.
+    /// this `(apiKey, endpoint)` scope, leaving Production/Staging files and cached platform
+    /// identity metadata completely untouched.
     package func clearAllPreviewState() {
         lock.withLock {
             try? FileManager.default.removeItem(at: stateFileURL)
             try? FileManager.default.removeItem(at: previewRootDirectory)
+        }
+    }
+
+    /// Loads cached per-`(origin, apiKey)` platform identity metadata synchronously.
+    package func loadPlatformMetadata() -> CachedPlatformPreviewMetadata {
+        lock.withLock {
+            guard let data = try? Data(contentsOf: platformMetadataFileURL),
+                  let decoded = try? decoder.decode(CachedPlatformPreviewMetadata.self, from: data) else {
+                return CachedPlatformPreviewMetadata()
+            }
+            return decoded
+        }
+    }
+
+    /// Atomically updates the cached `platform_runtime_identifier` returned by non-preview `/v1/sync`.
+    @discardableResult
+    package func saveCachedPlatformRuntimeIdentifier(_ identifier: String) -> Bool {
+        let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return updatePlatformMetadata { meta in
+            guard meta.platformRuntimeIdentifier != trimmed else { return false }
+            meta.platformRuntimeIdentifier = trimmed
+            return true
+        }
+    }
+
+    /// Atomically records a StoreKit 2 verified sandbox build stamp so subsequent launches of the
+    /// same TestFlight build can validate synchronously during `setup(with:)`.
+    @discardableResult
+    package func saveVerifiedSandboxBuildStamp(_ buildStamp: String) -> Bool {
+        let trimmed = buildStamp.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return updatePlatformMetadata { meta in
+            guard meta.verifiedSandboxBuildStamp != trimmed else { return false }
+            meta.verifiedSandboxBuildStamp = trimmed
+            return true
+        }
+    }
+
+    private func updatePlatformMetadata(_ mutate: (inout CachedPlatformPreviewMetadata) -> Bool) -> Bool {
+        lock.withLock {
+            var current: CachedPlatformPreviewMetadata
+            if let data = try? Data(contentsOf: platformMetadataFileURL),
+               let decoded = try? decoder.decode(CachedPlatformPreviewMetadata.self, from: data) {
+                current = decoded
+            } else {
+                current = CachedPlatformPreviewMetadata()
+            }
+            guard mutate(&current) else { return true }
+            do {
+                let root = nuxieRootDirectory()
+                try FileManager.default.createDirectory(
+                    at: root,
+                    withIntermediateDirectories: true,
+                    attributes: nil
+                )
+                let data = try encoder.encode(current)
+                #if os(iOS)
+                let options: Data.WritingOptions = [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+                #else
+                let options: Data.WritingOptions = [.atomic]
+                #endif
+                try data.write(to: platformMetadataFileURL, options: options)
+                return true
+            } catch {
+                LogWarning("PreviewSessionStore failed to save platform metadata: \(error)")
+                return false
+            }
         }
     }
 

@@ -1208,6 +1208,10 @@ package actor SyncStore {
             } else if let publishedAssetBase = response.published?.assetBaseUrl.flatMap(SyncEndpoints.validatedOrigin) {
                 next.assetBaseUrl = publishedAssetBase
             }
+            if let runtimeId = response.platformRuntimeIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !runtimeId.isEmpty {
+                next.platformRuntimeIdentifier = runtimeId
+            }
 
             // 3. Persist install_meta + state_json in the same transaction.
             let stateData = try encodeJSON(next)
