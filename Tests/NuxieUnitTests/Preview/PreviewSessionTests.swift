@@ -812,6 +812,10 @@ final class PreviewSessionTests: XCTestCase {
             ParsedPreviewLink(bootstrapToken: "valid_tok", experienceId: nil)
         )
 
+        // Loose route MUST require valid `nuxie_preview_token` (never fall back to generic `token` on unrelated routes).
+        XCTAssertNil(PreviewURLParser.parse(URL(string: "stillwater://login?token=accountToken#nuxie_preview_token=")!))
+        XCTAssertNil(PreviewURLParser.parse(URL(string: "https://acme.example.com/auth?token=accountToken&nuxie_preview_token=bad%20token")!))
+
         // Security rejects: userinfo (`user@`), whitespace inside URL token, shell injection chars, invalid platform segment.
         XCTAssertNil(PreviewURLParser.parse(URL(string: "https://evil@acme.nuxie.app/nuxie-preview/plat_1#token=tok_1")!))
         XCTAssertNil(PreviewURLParser.parse(URL(string: "stillwater://user:pass@nuxie-preview?token=tok_1")!))
@@ -940,11 +944,12 @@ final class PreviewSessionTests: XCTestCase {
             return (Self.httpResponse(request.url!, status: 200), Data("{}".utf8))
         }
 
-        // 1. `.disabled` drops incoming links silently and throws `.previewDisabledInBuild` on manual call.
+        // 1. `.disabled` drops incoming links silently, makes canHandlePreviewURL false, and throws on manual call.
         let disabledConfig = makeConfig(apiKey: "pk_live_disabled")
         disabledConfig.previewMode = .disabled
         try NuxieSDK.shared.setup(with: disabledConfig)
         let previewURL = URL(string: "stillwater://nuxie-preview#token=boot_disabled")!
+        XCTAssertFalse(NuxieSDK.shared.canHandlePreviewURL(previewURL))
         XCTAssertFalse(NuxieSDK.handleDeepLink(previewURL))
         let droppedDeepLink = try await NuxieSDK.shared.handleDeepLink(previewURL)
         XCTAssertNil(droppedDeepLink)
@@ -1105,7 +1110,6 @@ final class PreviewSessionTests: XCTestCase {
         testFlightOverrides.isSimulator = false
         testFlightOverrides.isSandboxReceipt = true
         testFlightOverrides.bundleIdentifier = "com.acme.app"
-        testFlightOverrides.bundleBuildStamp = "com.acme.app|1.0|42"
         testFlightOverrides.confirmPreviewSession = { confirmCalls.increment(); return true }
 
         try NuxieSDK.shared.setup(with: makeConfig(apiKey: "pk_live_upgrade"), overrides: testFlightOverrides)
@@ -1136,7 +1140,6 @@ final class PreviewSessionTests: XCTestCase {
         appStoreOverrides.isSimulator = false
         appStoreOverrides.isSandboxReceipt = false
         appStoreOverrides.bundleIdentifier = "com.acme.app"
-        appStoreOverrides.bundleBuildStamp = "com.acme.app|1.0|42"
 
         try NuxieSDK.shared.setup(with: makeConfig(apiKey: "pk_live_upgrade"), overrides: appStoreOverrides)
 
@@ -1159,6 +1162,101 @@ final class PreviewSessionTests: XCTestCase {
         XCTAssertEqual(previewState, .inactive)
         XCTAssertTrue(prodAllowed, "Untouched Production cache must hydrate cleanly after upgrade wipe")
         XCTAssertFalse(draftLeaked, "Wiped preview state must never bleed into Production")
+    }
+
+    func testStalePlatformRuntimeIdentifierClearedOnSubsequentSyncAndLifecycleChangeRejectsInFlightRedeem() async throws {
+        let recorded = PreviewRequestRecorder()
+        let serverPlatformIdBox = LockedStringBox()
+        serverPlatformIdBox.value = "com.acme.app"
+
+        PreviewMockURLProtocol.setHandler { request in
+            recorded.record(request)
+            let path = request.url?.path ?? ""
+            if path == "/v1/sync" {
+                let personId = Self.requestPersonId(request)
+                let platformField = serverPlatformIdBox.value.map { "\"\($0)\"" } ?? "null"
+                let payload = """
+                {"taken":0,"now":"2026-01-01T00:00:00Z","id":"\(personId)","heard":"2026-01-01T00:00:00Z","revision":1,"platform_runtime_identifier":\(platformField),"facts":{"revision":1,"properties":{},"access":{},"assignments":{}}}
+                """
+                return (Self.httpResponse(request.url!, status: 200), Data(payload.utf8))
+            }
+            if path == "/v1/preview/redeem" {
+                let payload = """
+                {"session_token":"ps_tok_stale","session_id":"ps_stale","draft_id":"drf_stale","pin_mode":"follow_head","build_id":"bld_1","state_generation":1,"clock_offset_secs":0,"expires_at":"2099-01-01T00:00:00Z","push_seq":0}
+                """
+                return (Self.httpResponse(request.url!, status: 200), Data(payload.utf8))
+            }
+            return (Self.httpResponse(request.url!, status: 200), Data("{}".utf8))
+        }
+
+        // 1. Sync caches `com.acme.app`, then a later sync omits it (`null`) -> must clear stale cache!
+        var qaOverrides = NuxieCoreOverrides()
+        qaOverrides.debugBuild = false
+        qaOverrides.isSimulator = false
+        qaOverrides.isSandboxReceipt = false
+        qaOverrides.bundleIdentifier = "com.acme.app.qa"
+        qaOverrides.confirmPreviewSession = { true }
+
+        try NuxieSDK.shared.setup(with: makeConfig(apiKey: "pk_live_stale_id"), overrides: qaOverrides)
+        try await NuxieSDK.shared.syncForTesting()
+        let store = PreviewSessionStore(
+            customStoragePath: tempDir,
+            apiKey: "pk_live_stale_id",
+            endpoint: SyncEndpoints.production
+        )
+        XCTAssertEqual(store.loadPlatformMetadata().platformRuntimeIdentifier, "com.acme.app")
+
+        // Server now returns null -> subsequent sync clears stale cached identifier so `.automatic` fails closed!
+        serverPlatformIdBox.value = nil
+        try await NuxieSDK.shared.syncForTesting()
+        XCTAssertNil(store.loadPlatformMetadata().platformRuntimeIdentifier)
+
+        recorded.clear()
+        let blockedAfterClear = try await NuxieSDK.shared.handleDeepLink(URL(string: "stillwater://nuxie-preview#token=boot_after_clear")!)
+        XCTAssertNil(blockedAfterClear)
+        XCTAssertEqual(recorded.requests.filter { $0.url?.path == "/v1/preview/redeem" }.count, 0)
+        await NuxieSDK.shared.shutdown()
+
+        // 2. Lifecycle change mid-confirmation rejects old redemption without mutating new lifecycle.
+        recorded.clear()
+        let confirmEntered = AsyncSignalBox()
+        let confirmRelease = AsyncSignalBox()
+
+        let enabledConfig = makeConfig(apiKey: "pk_live_gen_1")
+        enabledConfig.previewMode = .enabled
+        var gen1Overrides = NuxieCoreOverrides()
+        gen1Overrides.debugBuild = false
+        gen1Overrides.isSimulator = false
+        gen1Overrides.isSandboxReceipt = false
+        gen1Overrides.bundleIdentifier = "com.acme.app"
+        gen1Overrides.confirmPreviewSession = {
+            confirmEntered.signal()
+            await confirmRelease.wait()
+            return true
+        }
+        try NuxieSDK.shared.setup(with: enabledConfig, overrides: gen1Overrides)
+
+        let inFlight = Task {
+            try await NuxieSDK.shared.startPreviewSession(token: "boot_stale_gen")
+        }
+        await confirmEntered.wait()
+
+        // Host shuts down and re-configures a fresh `.disabled` lifecycle while confirmation was open.
+        await NuxieSDK.shared.shutdown()
+        let disabledConfig = makeConfig(apiKey: "pk_live_gen_2")
+        disabledConfig.previewMode = .disabled
+        try NuxieSDK.shared.setup(with: disabledConfig)
+
+        // Old confirmation resolves `true` -> MUST be rejected with `.notConfigured` and emit ZERO redeems!
+        confirmRelease.signal()
+        do {
+            _ = try await inFlight.value
+            XCTFail("Expected stale lifecycle redemption to fail with .notConfigured")
+        } catch let error as PreviewSessionError {
+            XCTAssertEqual(error, .notConfigured)
+        }
+        XCTAssertEqual(NuxieSDK.shared.runtimeMode, .production)
+        XCTAssertEqual(recorded.requests.filter { $0.url?.path == "/v1/preview/redeem" }.count, 0)
     }
 
     // MARK: - Helpers
@@ -1307,6 +1405,36 @@ private final class LockedStringBox: @unchecked Sendable {
     var value: String? {
         get { lock.withLock { raw } }
         set { lock.withLock { raw = newValue } }
+    }
+}
+
+private final class AsyncSignalBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var fired = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func signal() {
+        let list: [CheckedContinuation<Void, Never>] = lock.withLock {
+            guard !fired else { return [] }
+            fired = true
+            let pending = waiters
+            waiters.removeAll()
+            return pending
+        }
+        list.forEach { $0.resume() }
+    }
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            let alreadyFired: Bool = lock.withLock {
+                if fired { return true }
+                waiters.append(continuation)
+                return false
+            }
+            if alreadyFired {
+                continuation.resume()
+            }
+        }
     }
 }
 

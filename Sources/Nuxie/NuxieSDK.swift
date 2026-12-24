@@ -51,7 +51,8 @@ public final class NuxieSDK: @unchecked Sendable {
     private var persistedPreview: PersistedPreviewSession?
     private var previewTransport = PreviewTransportController()
     private var pendingDeepLink: PendingDeepLink?
-    private var pendingDeepLinkDrainTask: Task<Void, Never>?
+    private var activeDeepLinkTasks: [UUID: Task<Void, Never>] = [:]
+    private var setupGeneration: UInt64 = 0
     private var isSettingUp: Bool = false
     private var isShuttingDown: Bool = false
 
@@ -207,7 +208,8 @@ public final class NuxieSDK: @unchecked Sendable {
             // so a concurrent `identify()` or `reset()` can never interleave ahead of it.
             newCore.start()
 
-            let bufferedDeepLink: PendingDeepLink? = lock.withLock {
+            let (bufferedDeepLink, currentSetupGeneration): (PendingDeepLink?, UInt64) = lock.withLock {
+                setupGeneration &+= 1
                 core = newCore
                 baseConfiguration = snapshot
                 baseOverrides = overrides
@@ -217,7 +219,7 @@ public final class NuxieSDK: @unchecked Sendable {
                 isSettingUp = false
                 let pending = pendingDeepLink
                 pendingDeepLink = nil
-                return pending
+                return (pending, setupGeneration)
             }
 
             let initialPreviewState = restoredPreview?.previewState ?? .inactive
@@ -241,16 +243,11 @@ public final class NuxieSDK: @unchecked Sendable {
             }
 
             if let bufferedDeepLink {
-                let drainTask = Task { [weak self] in
-                    guard let self else { return }
-                    _ = try? await self.handleDeepLink(
-                        bufferedDeepLink.url,
-                        claimQueryParameter: bufferedDeepLink.claimQueryParameter
-                    )
-                }
-                lock.withLock {
-                    pendingDeepLinkDrainTask = drainTask
-                }
+                spawnTrackedDeepLinkTask(
+                    url: bufferedDeepLink.url,
+                    claimQueryParameter: bufferedDeepLink.claimQueryParameter,
+                    expectedGeneration: currentSetupGeneration
+                )
             }
 
             LogInfo("Nuxie SDK \(SDKVersion.current) initialized (mode: \(runtimeMode.rawValue))")
@@ -264,22 +261,37 @@ public final class NuxieSDK: @unchecked Sendable {
 
     /// Shuts down the SDK, cancels all foreground sync/wait loops, and closes `sync.db`.
     public func shutdown() async {
-        let (activeCore, drainTask): (NuxieCore?, Task<Void, Never>?) = lock.withLock {
+        let (activeCore, tasksToDrain, transportToClear): (NuxieCore?, [Task<Void, Never>], PreviewTransportController) = lock.withLock {
             pendingDeepLink = nil
-            let pendingTask = pendingDeepLinkDrainTask
-            pendingDeepLinkDrainTask = nil
-            guard let current = core else { return (nil, pendingTask) }
+            let pendingTasks = Array(activeDeepLinkTasks.values)
+            activeDeepLinkTasks.removeAll()
+            let currentTransport = previewTransport
+            guard let current = core else { return (nil, pendingTasks, currentTransport) }
+            setupGeneration &+= 1
             core = nil
             baseConfiguration = nil
             baseOverrides = .init()
             previewStore = nil
             persistedPreview = nil
-            previewTransport.clear()
+            // Keep `currentTransport` intact until `activeCore.shutdown()` finishes so any
+            // in-flight preview core requests can NEVER strip `X-Nuxie-Preview-Session` and leak
+            // to Production while teardown or confirmation cancellation drains.
+            previewTransport = PreviewTransportController()
             isShuttingDown = true
-            return (current, pendingTask)
+            return (current, pendingTasks, currentTransport)
         }
-        drainTask?.cancel()
-        await drainTask?.value
+        let overlay = previewOverlayPresenter
+        // Dismiss any active preview confirmation sheet BEFORE awaiting active deep-link tasks so
+        // shutdown never hangs waiting for user interaction on an open confirmation alert.
+        await MainActor.run {
+            overlay.teardown()
+        }
+        for task in tasksToDrain {
+            task.cancel()
+        }
+        for task in tasksToDrain {
+            await task.value
+        }
         guard let activeCore else { return }
         defer {
             lock.withLock {
@@ -287,9 +299,9 @@ public final class NuxieSDK: @unchecked Sendable {
             }
         }
         await activeCore.shutdown()
+        transportToClear.clear()
         let info = features
         let previewInfo = preview
-        let overlay = previewOverlayPresenter
         await MainActor.run {
             info.reset(identityGeneration: 0, notifyDelegate: false)
             previewInfo.reset(notify: false)
@@ -494,9 +506,12 @@ public final class NuxieSDK: @unchecked Sendable {
 
     /// Returns `true` when `url` carries a Nuxie `PreviewSession` bootstrap token
     /// (`<scheme>://nuxie-preview#token=...`, `<scheme>://nuxie-preview?token=...`,
-    /// `https://<subdomain>.nuxie.app/nuxie-preview/<appPlatformId>#token=...`, or `?nuxie_preview_token=...`).
+    /// `https://<subdomain>.nuxie.app/nuxie-preview/<appPlatformId>#token=...`, or `?nuxie_preview_token=...`)
+    /// and `previewMode` is not configured as `.disabled`.
     public func canHandlePreviewURL(_ url: URL) -> Bool {
-        PreviewURLParser.parse(url) != nil
+        let isDisabled = lock.withLock { baseConfiguration?.previewMode == .disabled }
+        guard !isDisabled else { return false }
+        return PreviewURLParser.parse(url) != nil
     }
 
     /// Inspects an incoming Universal Link or custom URL scheme and redeems any embedded
@@ -553,11 +568,13 @@ public final class NuxieSDK: @unchecked Sendable {
                 store: PreviewSessionStore,
                 currentCore: NuxieCore,
                 transport: PreviewTransportController,
-                isInPreviewMode: Bool
+                isInPreviewMode: Bool,
+                expectedGeneration: UInt64
             ) = try self.lock.withLock {
                 guard let config = self.baseConfiguration,
                       let store = self.previewStore,
-                      let currentCore = self.core else {
+                      let currentCore = self.core,
+                      !self.isShuttingDown else {
                     throw PreviewSessionError.notConfigured
                 }
                 return (
@@ -566,7 +583,8 @@ public final class NuxieSDK: @unchecked Sendable {
                     store,
                     currentCore,
                     self.previewTransport,
-                    self.persistedPreview != nil
+                    self.persistedPreview != nil,
+                    self.setupGeneration
                 )
             }
 
@@ -602,9 +620,12 @@ public final class NuxieSDK: @unchecked Sendable {
                 }
             }
 
-            // Re-validate active core after async build gate / confirmation dialog.
+            // Re-validate exact SDK lifecycle generation & core identity after async build gate / confirmation.
             let activeCoreForRedeem: NuxieCore = try self.lock.withLock {
-                guard let currentCore = self.core, !self.isShuttingDown else {
+                guard !self.isShuttingDown,
+                      self.setupGeneration == setupContext.expectedGeneration,
+                      let currentCore = self.core,
+                      currentCore.instanceId == setupContext.currentCore.instanceId else {
                     throw PreviewSessionError.notConfigured
                 }
                 return currentCore
@@ -631,6 +652,16 @@ public final class NuxieSDK: @unchecked Sendable {
                 redeemed = try await activeCoreForRedeem.api.redeemPreviewSession(redeemRequest)
             } catch {
                 throw Self.mapPreviewError(error)
+            }
+
+            // Re-validate lifecycle generation BEFORE mutating persistent preview store, transport, or active core.
+            let stillSameLifecycle: Bool = self.lock.withLock {
+                !self.isShuttingDown &&
+                    self.setupGeneration == setupContext.expectedGeneration &&
+                    self.core?.instanceId == setupContext.currentCore.instanceId
+            }
+            guard stillSameLifecycle else {
+                throw PreviewSessionError.notConfigured
             }
 
             // Preserve URL `exp` / `experience_id` fallback if the redeem payload omitted `initial_experience_id`.
@@ -672,9 +703,22 @@ public final class NuxieSDK: @unchecked Sendable {
 
             // Tear down current core (Production/Staging or prior preview) without touching
             // Production/Staging files on disk, then spin up an isolated PreviewSession core.
-            let previousCore = self.lock.withLock { self.core }
+            let previousCore: NuxieCore? = self.lock.withLock {
+                guard !self.isShuttingDown,
+                      self.setupGeneration == setupContext.expectedGeneration else {
+                    return nil
+                }
+                return self.core
+            }
             if let previousCore {
                 await previousCore.shutdown()
+            }
+
+            let canCommitTransition: Bool = self.lock.withLock {
+                !self.isShuttingDown && self.setupGeneration == setupContext.expectedGeneration
+            }
+            guard canCommitTransition else {
+                throw PreviewSessionError.notConfigured
             }
 
             let previewRuntime = self.makePreviewCoreRuntime(
@@ -690,6 +734,19 @@ public final class NuxieSDK: @unchecked Sendable {
                 previewTransport: setupContext.transport,
                 previewRuntime: previewRuntime
             )
+            let committed: Bool = self.lock.withLock {
+                guard !self.isShuttingDown,
+                      self.setupGeneration == setupContext.expectedGeneration else {
+                    return false
+                }
+                self.core = newPreviewCore
+                self.persistedPreview = newPersisted
+                return true
+            }
+            guard committed else {
+                await newPreviewCore.shutdown()
+                throw PreviewSessionError.notConfigured
+            }
             await MainActor.run {
                 self.features.reset(
                     identityGeneration: newPreviewCore.identity.snapshot().personGeneration,
@@ -697,11 +754,6 @@ public final class NuxieSDK: @unchecked Sendable {
                 )
             }
             newPreviewCore.start()
-
-            self.lock.withLock {
-                self.core = newPreviewCore
-                self.persistedPreview = newPersisted
-            }
 
             await MainActor.run {
                 self.preview.update(
@@ -1342,8 +1394,10 @@ public final class NuxieSDK: @unchecked Sendable {
     }
 
     internal func awaitPendingDeepLinkForTesting() async {
-        let task = lock.withLock { pendingDeepLinkDrainTask }
-        await task?.value
+        let tasks = lock.withLock { Array(activeDeepLinkTasks.values) }
+        for task in tasks {
+            await task.value
+        }
     }
 
     // MARK: - Private
@@ -1373,7 +1427,7 @@ public final class NuxieSDK: @unchecked Sendable {
             case buffered
             case ignoreDisabled
             case ignoreShuttingDown
-            case dispatchNow
+            case dispatchNow(UInt64)
         }
 
         let action: Action = lock.withLock {
@@ -1387,7 +1441,7 @@ public final class NuxieSDK: @unchecked Sendable {
             if isPreview, baseConfiguration?.previewMode == .disabled {
                 return .ignoreDisabled
             }
-            return .dispatchNow
+            return .dispatchNow(setupGeneration)
         }
 
         switch action {
@@ -1398,15 +1452,37 @@ public final class NuxieSDK: @unchecked Sendable {
             return false
         case .ignoreShuttingDown:
             return false
-        case .dispatchNow:
-            let task = Task { [weak self] in
-                guard let self else { return }
-                _ = try? await self.handleDeepLink(url, claimQueryParameter: claimQueryParameter)
-            }
-            lock.withLock {
-                pendingDeepLinkDrainTask = task
-            }
+        case .dispatchNow(let currentGeneration):
+            spawnTrackedDeepLinkTask(
+                url: url,
+                claimQueryParameter: claimQueryParameter,
+                expectedGeneration: currentGeneration
+            )
             return true
+        }
+    }
+
+    private func spawnTrackedDeepLinkTask(
+        url: URL,
+        claimQueryParameter: String?,
+        expectedGeneration: UInt64
+    ) {
+        let taskId = UUID()
+        let task = Task { [weak self] in
+            defer {
+                self?.lock.withLock {
+                    _ = self?.activeDeepLinkTasks.removeValue(forKey: taskId)
+                }
+            }
+            guard let self else { return }
+            _ = try? await self.handleDeepLink(url, claimQueryParameter: claimQueryParameter)
+        }
+        lock.withLock {
+            if setupGeneration == expectedGeneration && !isShuttingDown {
+                activeDeepLinkTasks[taskId] = task
+            } else {
+                task.cancel()
+            }
         }
     }
 
@@ -1417,15 +1493,13 @@ public final class NuxieSDK: @unchecked Sendable {
         return NuxieBuild.currentBundleIdentifier
     }
 
-    private static func resolvedBuildStamp(overrides: NuxieCoreOverrides) -> String? {
-        if let overrideStamp = overrides.bundleBuildStamp?.trimmingCharacters(in: .whitespacesAndNewlines) {
-            return overrideStamp.isEmpty ? nil : overrideStamp
-        }
-        return NuxieBuild.currentBuildStamp
-    }
-
     /// Synchronous build-gate evaluation used during `setup(with:)` BEFORE restoring any persisted
     /// `PreviewSession` from disk (`Spec 7 §4 Layer 1`).
+    ///
+    /// Requires a **current** local build/sandbox signal (`DEBUG`, Simulator, or current sandbox
+    /// receipt) OR a cached `platform_runtime_identifier` strictly differing from the running app's
+    /// bundle identifier. Never trusts a previously cached build stamp when the current receipt
+    /// environment is unavailable or production.
     private static func evaluatePreviewModeForRestoration(
         configuration: NuxieSetupConfiguration,
         overrides: NuxieCoreOverrides,
@@ -1443,27 +1517,15 @@ public final class NuxieSDK: @unchecked Sendable {
                 return true
             }
 
-            let meta = store.loadPlatformMetadata()
             if let sandboxOverride = overrides.isSandboxReceipt {
                 if sandboxOverride {
                     return true
                 }
-            } else {
-                if NuxieBuild.isSandboxAppStoreReceipt {
-                    return true
-                }
-                // Only trust a previously cached StoreKit 2 sandbox build stamp when the bundle
-                // receipt path is NOT a production App Store `"receipt"` file (protects in-place
-                // TestFlight -> App Store upgrades that promote the exact same CFBundleVersion).
-                let isProductionReceiptFile = Bundle.main.appStoreReceiptURL?.lastPathComponent == "receipt"
-                if !isProductionReceiptFile,
-                   let currentStamp = resolvedBuildStamp(overrides: overrides),
-                   let verifiedStamp = meta.verifiedSandboxBuildStamp,
-                   verifiedStamp == currentStamp {
-                    return true
-                }
+            } else if NuxieBuild.isSandboxAppStoreReceipt {
+                return true
             }
 
+            let meta = store.loadPlatformMetadata()
             if let runningId = resolvedBundleIdentifier(overrides: overrides),
                let cachedProdId = meta.platformRuntimeIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
                !cachedProdId.isEmpty,
@@ -1496,7 +1558,7 @@ public final class NuxieSDK: @unchecked Sendable {
                 return .allowed(requiresConfirmation: false)
             }
 
-            // Primary signal: TestFlight / Sandbox receipt or StoreKit 2 AppTransaction.shared.
+            // Primary signal: TestFlight / Sandbox receipt or live StoreKit 2 AppTransaction.shared.
             if let sandboxOverride = overrides.isSandboxReceipt {
                 if sandboxOverride {
                     return .allowed(requiresConfirmation: true)
@@ -1505,7 +1567,7 @@ public final class NuxieSDK: @unchecked Sendable {
                 if NuxieBuild.isSandboxAppStoreReceipt {
                     return .allowed(requiresConfirmation: true)
                 }
-                if await isStoreKitSandboxAppTransaction(overrides: overrides, store: store) {
+                if await isStoreKitSandboxAppTransaction() {
                     return .allowed(requiresConfirmation: true)
                 }
             }
@@ -1531,18 +1593,12 @@ public final class NuxieSDK: @unchecked Sendable {
         }
     }
 
-    private static func isStoreKitSandboxAppTransaction(
-        overrides: NuxieCoreOverrides,
-        store: PreviewSessionStore
-    ) async -> Bool {
+    private static func isStoreKitSandboxAppTransaction() async -> Bool {
         #if canImport(StoreKit)
         if #available(iOS 16.0, macOS 13.0, *) {
             if let result = try? await AppTransaction.shared,
                case .verified(let appTransaction) = result,
                appTransaction.environment == .xcode || appTransaction.environment == .sandbox {
-                if let stamp = resolvedBuildStamp(overrides: overrides) {
-                    store.saveVerifiedSandboxBuildStamp(stamp)
-                }
                 return true
             }
         }
@@ -1558,7 +1614,7 @@ public final class NuxieSDK: @unchecked Sendable {
         previewRuntime: PreviewCoreRuntime?
     ) throws -> NuxieCore {
         let coreInstanceId = UUID()
-        let onPlatformRuntimeIdentifier: (@Sendable (String) async -> Void)? = previewRuntime == nil
+        let onPlatformRuntimeIdentifier: (@Sendable (String?) async -> Void)? = previewRuntime == nil
             ? { @Sendable [previewStore] runtimeId in
                 previewStore.saveCachedPlatformRuntimeIdentifier(runtimeId)
             }

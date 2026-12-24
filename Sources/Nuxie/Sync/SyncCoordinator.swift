@@ -78,7 +78,7 @@ package actor SyncCoordinator {
     private let isPreviewSession: Bool
     private let onPreviewCommandMetadata: (@Sendable (PreviewCommandMetadata) async -> Void)?
     private let onPreviewSessionEnded: (@Sendable (PreviewSessionEndedReason) async -> Void)?
-    private let onPlatformRuntimeIdentifier: (@Sendable (String) async -> Void)?
+    private let onPlatformRuntimeIdentifier: (@Sendable (String?) async -> Void)?
 
     /// Default environment for `PrimerPublication` manifests that omit `environment`.
     package nonisolated var defaultPublicationEnvironment: String {
@@ -151,7 +151,7 @@ package actor SyncCoordinator {
         isPreviewSession: Bool = false,
         onPreviewCommandMetadata: (@Sendable (PreviewCommandMetadata) async -> Void)? = nil,
         onPreviewSessionEnded: (@Sendable (PreviewSessionEndedReason) async -> Void)? = nil,
-        onPlatformRuntimeIdentifier: (@Sendable (String) async -> Void)? = nil
+        onPlatformRuntimeIdentifier: (@Sendable (String?) async -> Void)? = nil
     ) {
         self.api = api
         self.store = store
@@ -931,10 +931,10 @@ package actor SyncCoordinator {
             }
 
             let publishedSnapshot = publish(updated)
-            if !isPreviewSession,
-               let runtimeId = response.platformRuntimeIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !runtimeId.isEmpty {
-                await onPlatformRuntimeIdentifier?(runtimeId)
+            if !isPreviewSession {
+                let rawRuntimeId = response.platformRuntimeIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let normalizedRuntimeId = (rawRuntimeId?.isEmpty == false) ? rawRuntimeId : nil
+                await onPlatformRuntimeIdentifier?(normalizedRuntimeId)
             }
             if let metadata = response.previewCommandMetadata {
                 await onPreviewCommandMetadata?(metadata)

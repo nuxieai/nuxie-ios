@@ -24,7 +24,6 @@ struct NuxieCoreOverrides {
     var isSimulator: Bool?
     var isSandboxReceipt: Bool?
     var bundleIdentifier: String?
-    var bundleBuildStamp: String?
     var detectedURLSchemesHeader: String?
     var confirmPreviewSession: (@Sendable () async -> Bool)?
     var confirmSimulatedPurchase: (@Sendable (StoreProduct) async -> SimulatedPurchaseChoice)?
@@ -61,13 +60,6 @@ enum NuxieBuild {
     static var currentBundleIdentifier: String? {
         let raw = Bundle.main.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines)
         return (raw?.isEmpty == false) ? raw : nil
-    }
-
-    static var currentBuildStamp: String? {
-        guard let bundleId = currentBundleIdentifier else { return nil }
-        let shortVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? ""
-        let buildVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? ""
-        return "\(bundleId)|\(shortVersion)|\(buildVersion)"
     }
 }
 
@@ -121,7 +113,7 @@ final class NuxieCore: @unchecked Sendable {
         overrides: NuxieCoreOverrides = .init(),
         previewTransport: PreviewTransportController? = nil,
         previewRuntime: PreviewCoreRuntime? = nil,
-        onPlatformRuntimeIdentifier: (@Sendable (String) async -> Void)? = nil,
+        onPlatformRuntimeIdentifier: (@Sendable (String?) async -> Void)? = nil,
         onWebClaimRedeemed: @escaping @Sendable (WebClaimRedemptionResult, UInt64) async -> Void = { _, _ in },
         onWebClaimFailed: @escaping @Sendable (WebFunnelError, UInt64) async -> Void = { _, _ in }
     ) throws {
