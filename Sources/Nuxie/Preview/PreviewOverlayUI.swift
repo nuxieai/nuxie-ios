@@ -658,11 +658,12 @@ internal final class PreviewOverlayPresenter {
                             return
                         }
                         let isDetached = alert == nil ||
-                            (alert?.presentingViewController == nil && alert?.viewIfLoaded?.window == nil)
+                            alert?.presentingViewController == nil ||
+                            alert?.viewIfLoaded?.window == nil
                         if isDetached {
                             // Give any normal UIAlertAction dismissal completion callback a brief
                             // grace window to resolve first before treating as external dismissal.
-                            try? await Task.sleep(nanoseconds: 100_000_000)
+                            try? await Task.sleep(nanoseconds: 150_000_000)
                             guard let activeAfterGrace = self.pendingConfirmation,
                                   activeAfterGrace.id == pendingId,
                                   !activeAfterGrace.isResolved else {

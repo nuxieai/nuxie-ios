@@ -751,16 +751,25 @@ public final class NuxieSDK: @unchecked Sendable {
             // nor a fast preview sync can race startup or leak side effects after invalidation.
             let personGen = newPreviewCore.identity.snapshot().personGeneration
             let committed: Bool = await MainActor.run {
+                let canResetFeatures: Bool = self.lock.withLock {
+                    !self.isShuttingDown && self.setupGeneration == originatingGeneration
+                }
+                guard canResetFeatures else { return false }
+
+                // Publish Combine `@Published` reset outside `self.lock` so synchronous host
+                // subscribers reading `NuxieSDK.shared.*` cannot deadlock on the nonrecursive lock,
+                // while still running strictly before `newPreviewCore.start()`.
+                self.features.reset(
+                    identityGeneration: personGen,
+                    notifyDelegate: false
+                )
+
                 let didCommit: Bool = self.lock.withLock {
                     guard !self.isShuttingDown,
                           self.setupGeneration == originatingGeneration else {
                         return false
                     }
                     setupContext.store.save(newPersisted)
-                    self.features.reset(
-                        identityGeneration: personGen,
-                        notifyDelegate: false
-                    )
                     newPreviewCore.start()
                     self.core = newPreviewCore
                     self.persistedPreview = newPersisted
