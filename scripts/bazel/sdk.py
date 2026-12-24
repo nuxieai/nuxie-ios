@@ -589,7 +589,9 @@ def validate_machine_selection(command: str) -> None:
 
 def pool_dispatch(args):
     """Keep the full frontend, output queries and XCTest verification together."""
-    if args.command == "plan" or os.environ.get("_NUXIE_POOL_NESTED") == "1":
+    if (args.command == "plan" or os.environ.get("_NUXIE_POOL_NESTED") == "1"
+            or (os.environ.get("BUILDKITE") == "true" and os.environ.get("NUXIE_CI_RUNNER_POLICY_VERSION") == "2"
+                and os.environ.get("NUXIE_CI_RUNNER_PROFILE") == "macos-apple")):
         return None
     directory = Path.home() / ".local/share/nuxie-homelab"
     installed = directory / "sdk-task.py"
@@ -700,13 +702,15 @@ def main() -> None:
             if args.command == "test" and args.suite == "all":
                 if args.platform:
                     parser.error("Use an explicit test suite when selecting one platform")
-                for suite in ("unit", "runtime-executor", "nux", "integration", "macos-unit", "macos-runtime-executor", "macos-nux"):
-                    sdk_platform = "macos" if suite.startswith("macos-") else "ios-simulator"
-                    architecture = "arm64" if platform.machine() == "arm64" else "x86_64"
-                    args.suite = suite
+                architecture = "arm64" if platform.machine() == "arm64" else "x86_64"
+                for sdk_platform, suites in (
+                    ("ios-simulator", ("unit", "runtime-executor", "nux", "integration")),
+                    ("macos", ("macos-unit", "macos-runtime-executor", "macos-nux")),
+                ):
+                    targets = [label for suite in suites for label in SUITES[suite]]
                     flags = options(args.configuration, sdk_platform, architecture) + test_options(args, sdk_platform)
-                    run(bazel_command() + ["test", *flags, *SUITES[suite]])
-                    verify_test_results(SUITES[suite])
+                    run(bazel_command() + ["test", *flags, *targets])
+                    verify_test_results(targets)
                 return
             sdk_platform = (args.platform or ["macos" if args.command == "test" and args.suite.startswith("macos-") else "ios-simulator"])[0]
             if args.platform and len(args.platform) != 1:
