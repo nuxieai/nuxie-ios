@@ -910,6 +910,15 @@ package actor NuxMachineEdge {
         /// Active `<scene3d>` `(ownerId, path)` voices started by this page so
         /// popping or dismissing the page stops its voices cleanly.
         var activeAudioKeys: Set<Scene3dAudioVoiceKey> = []
+        /// Retained Luau audio processor mixer for this page's player when it
+        /// carries `.script` assets and the runtime supports audio processors.
+        var audioProcessorMixer: NuxAudioProcessorMixer?
+        /// Monotonic identifier keying `audioProcessorMixer` in `Scene3dAudioPlayer`
+        /// so popping or closing this page detaches only its own `AVAudioSourceNode`.
+        var audioProcessorId: UInt64 = 0
+        /// Whether this page's mixer has been handed to `scene3dAudio`. Stays
+        /// false for script pages that never invoke `Audio.start(...)`.
+        var audioProcessorAttached = false
         /// Monotonic per-player identifier namespacing engine haptic owner IDs
         /// so concurrent screen players never collide in the shared actuator.
         var hapticPlayerId: UInt64 = 0
@@ -1098,6 +1107,8 @@ package actor NuxMachineEdge {
     private var hapticActuator: (any NuxMachineHapticActuator)?
     /// Monotonic per-player identifier allocated whenever a screen player opens.
     private var nextHapticPlayerId: UInt64 = 1
+    /// Monotonic per-screen identifier allocated for Luau audio processor mixers.
+    private var nextAudioProcessorId: UInt64 = 1
     /// The bytes the source gave, by asset request.
     private var supplied: [AssetRequest: Data] = [:]
     /// Direct local file URLs supplied for disk-backed video assets (zero-copy).
@@ -3490,8 +3501,11 @@ package actor NuxMachineEdge {
         }
         guard let opened = await openPlayer(for: presented, scope: scope, catalog: catalog, &delivery) else { return }
         let playerId = allocateHapticPlayerId()
+        let audioProcessorId = opened.audioProcessorMixer != nil ? allocateAudioProcessorId() : 0
         screens.append(Screen(presented: presented, player: opened.player, canvas: opened.canvas,
                               faces: opened.faces, undrawn: true, videoPlayback: opened.videoPlayback,
+                              audioProcessorMixer: opened.audioProcessorMixer,
+                              audioProcessorId: audioProcessorId,
                               hapticPlayerId: playerId,
                               upgradedPictures: opened.upgradedPictures, assetScope: scope))
         log.append(.opened(presented.shown))
@@ -3627,6 +3641,9 @@ package actor NuxMachineEdge {
             screens[index].canvas = opened.canvas
             screens[index].faces = opened.faces
             screens[index].videoPlayback = opened.videoPlayback
+            screens[index].audioProcessorMixer = opened.audioProcessorMixer
+            screens[index].audioProcessorId = opened.audioProcessorMixer != nil ? allocateAudioProcessorId() : 0
+            screens[index].audioProcessorAttached = false
             screens[index].hapticPlayerId = allocateHapticPlayerId()
             screens[index].upgradedPictures = opened.upgradedPictures
             log.append(.opened(presented.shown))
@@ -3646,6 +3663,9 @@ package actor NuxMachineEdge {
             log.append(.gone(gone.presented.shown))
             if !gone.activeAudioKeys.isEmpty {
                 scene3dAudio?.stop(keys: gone.activeAudioKeys)
+            }
+            if gone.audioProcessorAttached, gone.audioProcessorId != 0 {
+                scene3dAudio?.removeProcessorMixer(id: gone.audioProcessorId)
             }
             if gone.hapticPlayerId != 0 {
                 hapticActuator?.stop(playerInstanceId: gone.hapticPlayerId)
@@ -4172,6 +4192,7 @@ package actor NuxMachineEdge {
         }
         handleScene3dAudioCommands(step.hostCommands, on: shown)
         handleHapticCommands(step.hostCommands, on: shown)
+        await syncAudioProcessorMixer(for: shown)
         let rows: [NuxMachineRow]
         do {
             rows = try session.rows()
@@ -5659,12 +5680,14 @@ package actor NuxMachineEdge {
         _ delivery: inout Delivery
     ) async
         -> (player: NuxieNativeRuntime, canvas: UInt32, faces: [UInt32: NuxMachineFace],
-            videoPlayback: NuxMachineVideoPlayback?, upgradedPictures: Set<String>)? {
+            videoPlayback: NuxMachineVideoPlayback?, audioProcessorMixer: NuxAudioProcessorMixer?,
+            upgradedPictures: Set<String>)? {
         let route = presented.route
         let player: NuxieNativeRuntime
         let faces: [UInt32: NuxMachineFace]
         let videoSources: [NuxMachineVideoSource]
         let audioClips: [String: Data]
+        let hasScripts: Bool
         let upgradedPictures: Set<String>
         let canvas: UInt32
         do {
@@ -5684,6 +5707,7 @@ package actor NuxMachineEdge {
             faces = opened.faces
             videoSources = opened.videos
             audioClips = opened.audioClips
+            hasScripts = opened.hasScripts
             upgradedPictures = opened.upgradedPictures
         } catch NuxMachineError.noArtboard {
             fail(NuxMachineEdgeFault(code: "edge.no-view",
@@ -5735,7 +5759,56 @@ package actor NuxMachineEdge {
         if !audioClips.isEmpty {
             ensureScene3dAudio().registerClips(audioClips)
         }
-        return (player, canvas, faces, videoPlayback, upgradedPictures)
+        var audioProcessorMixer: NuxAudioProcessorMixer?
+        if hasScripts && NuxAudioProcessorMixer.isSupported {
+            let sampleRate = Scene3dAudioPlayer.preferredHostSampleRate()
+            try? await player.configureAudioProcessor(sampleRate: sampleRate, channels: 2, maxFrames: 1024)
+            audioProcessorMixer = try? await player.retainAudioProcessorMixer()
+        }
+        return (player, canvas, faces, videoPlayback, audioProcessorMixer, upgradedPictures)
+    }
+
+    private func allocateAudioProcessorId() -> UInt64 {
+        let id = nextAudioProcessorId
+        nextAudioProcessorId &+= 1
+        if nextAudioProcessorId == 0 { nextAudioProcessorId = 1 }
+        return id
+    }
+
+    private func syncAudioProcessorMixer(for shown: NuxMachineShown) async {
+        guard let index = screens.firstIndex(where: { $0.presented.shown == shown }),
+              let mixer = screens[index].audioProcessorMixer,
+              screens[index].audioProcessorId != 0 else {
+            return
+        }
+        // O(1) lock-free atomic load: script screens that never call
+        // `Audio.start(...)` never allocate `Scene3dAudioPlayer`, never start
+        // `AVAudioEngine`, and never claim `AVAudioSession`.
+        let processorId = screens[index].audioProcessorId
+        let activeCount = mixer.activeCount
+        if activeCount > 0 {
+            let attached = await ensureScene3dAudio().syncProcessorMixerAsync(
+                id: processorId,
+                mixer: mixer
+            )
+            // Re-lookup by `shown` across the await in case `screens` mutated.
+            if let currentIndex = screens.firstIndex(where: { $0.presented.shown == shown }) {
+                if screens[currentIndex].audioProcessorId == processorId {
+                    screens[currentIndex].audioProcessorAttached = attached
+                } else if attached {
+                    scene3dAudio?.removeProcessorMixer(id: processorId)
+                }
+            } else if attached {
+                // Screen was closed while awaiting MainActor audio session preclaim.
+                scene3dAudio?.removeProcessorMixer(id: processorId)
+            }
+        } else if screens[index].audioProcessorAttached {
+            let stillAttached = scene3dAudio?.syncProcessorMixer(
+                id: processorId,
+                mixer: mixer
+            ) ?? false
+            screens[index].audioProcessorAttached = stillAttached
+        }
     }
 
     private func ensureScene3dAudio() -> Scene3dAudioPlayer {
@@ -5855,7 +5928,7 @@ package actor NuxMachineEdge {
                                     trustsNativeShaders: Bool,
                                     sharedRenderer: NuxieNativeSharedRenderer?) async throws
         -> (player: NuxieNativeRuntime, faces: [UInt32: NuxMachineFace], videos: [NuxMachineVideoSource],
-            audioClips: [String: Data], upgradedPictures: Set<String>) {
+            audioClips: [String: Data], hasScripts: Bool, upgradedPictures: Set<String>) {
         guard records.isEmpty else {
             throw NuxMachineEdgeFault(
                 code: "edge.unsupported-records",
@@ -5866,6 +5939,7 @@ package actor NuxMachineEdge {
         var platformFont: [(position: Int, style: NuxMachineFontStyle)] = []
         var videos: [NuxMachineVideoSource] = []
         var audioClips: [String: Data] = [:]
+        var hasScripts = false
         var upgradedPictures: Set<String> = []
         for (position, asset) in assets.enumerated() {
             if !includedOrdinals.contains(position) {
@@ -5874,11 +5948,18 @@ package actor NuxMachineEdge {
             switch asset {
             case .platformFont(let style):
                 platformFont.append((position, style))
-            case .font(let path), .script(let path), .model3d(let path):
+            case .font(let path), .model3d(let path):
                 guard let given = supplied[AssetRequest(path: path, kind: .file)] else {
                     throw NuxMachineEdgeFault(code: "edge.unsupplied-asset",
                         detail: "no bytes for \(path), which a view shows")
                 }
+                external[position] = given
+            case .script(let path):
+                guard let given = supplied[AssetRequest(path: path, kind: .file)] else {
+                    throw NuxMachineEdgeFault(code: "edge.unsupplied-asset",
+                        detail: "no bytes for \(path), which a view shows")
+                }
+                hasScripts = true
                 external[position] = given
             case .picture(let path):
                 let request = AssetRequest(path: path, kind: .file)
@@ -6087,7 +6168,7 @@ package actor NuxMachineEdge {
                     break
                 }
             }
-            return (player, faces, videos, audioClips, upgradedPictures)
+            return (player, faces, videos, audioClips, hasScripts, upgradedPictures)
         } catch {
             ExperienceRuntimeSystemFontCache.shared.didFailImport(leases)
             throw error

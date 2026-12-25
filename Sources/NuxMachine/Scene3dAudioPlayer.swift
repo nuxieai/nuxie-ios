@@ -139,19 +139,92 @@ package protocol Scene3dAudioBackend: AnyObject, Sendable {
     func setMuted(_ muted: Bool)
     func setPaused(_ paused: Bool)
     func invalidateClip(path: String)
+    func attachProcessorMixer(
+        id: UInt64,
+        mixer: NuxAudioProcessorMixer,
+        muted: Bool,
+        paused: Bool
+    ) -> Bool
+    func detachProcessorMixer(id: UInt64)
+    func prepareAudioSessionForPlayback() async
+    func reconcileAudioSessionClaim()
+    func triggerConfigurationChangeForTesting()
     func dispose()
 }
 
-/// Bounded native iOS audio player for `<scene3d>` `scene:audio(...)` commands.
+extension Scene3dAudioBackend {
+    package func attachProcessorMixer(
+        id: UInt64,
+        mixer: NuxAudioProcessorMixer,
+        muted: Bool,
+        paused: Bool
+    ) -> Bool {
+        false
+    }
+
+    package func detachProcessorMixer(id: UInt64) {}
+
+    package func prepareAudioSessionForPlayback() async {}
+
+    package func reconcileAudioSessionClaim() {}
+
+    package func triggerConfigurationChangeForTesting() {}
+}
+
+/// Bounded native iOS audio player for `<scene3d>` `scene:audio(...)` commands
+/// and Luau audio processors (`NuxAudioProcessorMixer`).
 ///
 /// Enforces:
 /// - Hard concurrent voice cap (default 16), stealing oldest one-shot voice first.
 /// - `(ownerId, path)` isolation so separate `<scene3d>` instances never clobber
 ///   each other's clips or stop calls.
 /// - Loop deduplication per `(ownerId, path)`.
-/// - Clean mute, background pause/resume, per-page stop, and disposal teardown.
+/// - Lazy real-time-safe `AVAudioSourceNode` attachment for active Luau audio
+///   processor mixers with idle hysteresis teardown (~0.5s) and zero audio
+///   session / engine overhead when unused.
+/// - Clean mute, background pause/resume, per-page stop, configuration-change
+///   recovery, and disposal teardown.
 package final class Scene3dAudioPlayer: @unchecked Sendable {
     package static let defaultMaxVoices = 16
+    package static let defaultProcessorIdleHysteresis: TimeInterval = 0.5
+
+    /// Returns the host hardware audio sample rate in Hz (defaulting to
+    /// 48,000 Hz) without activating or modifying `AVAudioSession`.
+    package static func preferredHostSampleRate() -> UInt32 {
+        #if canImport(UIKit)
+        let rate = AVAudioSession.sharedInstance().sampleRate
+        if rate.isFinite, rate >= 8_000, rate <= 192_000 {
+            return UInt32(rate.rounded())
+        }
+        #endif
+        return 48_000
+    }
+
+    /// Creates an `AVAudioSourceNode` that pulls planar Float32 PCM directly
+    /// from `rawHandle` on CoreAudio's real-time render thread.
+    ///
+    /// CRITICAL REAL-TIME SAFETY:
+    /// - Captures ONLY `rawHandle` (value-typed 8-byte `OpaquePointer` wrapper)
+    ///   and `sampleRate` (4-byte `UInt32`).
+    /// - ZERO Swift ARC retains/releases, ZERO heap allocations, ZERO locks,
+    ///   and ZERO Objective-C calls execute inside the render block.
+    /// - Caller owns the C `NuxAudioMixer` reference count and MUST NOT call
+    ///   `rawHandle.release()` until after the node is detached from a
+    ///   stopped/paused `AVAudioEngine`.
+    package static func makeAudioProcessorSourceNode(
+        rawHandle: NuxAudioProcessorRawHandle,
+        sampleRate: UInt32,
+        format: AVAudioFormat
+    ) -> AVAudioSourceNode {
+        AVAudioSourceNode(format: format) { _, _, frameCount, audioBufferList -> OSStatus in
+            _ = rawHandle.renderAudioBufferList(
+                audioBufferList,
+                frameCount: frameCount,
+                sampleRate: sampleRate
+            )
+            return noErr
+        }
+    }
 
     private struct ActiveVoice {
         let id: UInt64
@@ -159,21 +232,40 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
         let looping: Bool
     }
 
+    private struct RegisteredProcessor {
+        let id: UInt64
+        let mixer: NuxAudioProcessorMixer
+        var attached: Bool
+        var idleSinceNanos: UInt64?
+        var generation: UInt64
+    }
+
     private let lock = NSLock()
+    private let idleMonitorQueue = DispatchQueue(
+        label: "com.nuxie.scene3d.audio.processor-idle",
+        qos: .utility
+    )
     private let backend: any Scene3dAudioBackend
     private let maxVoices: Int
+    private let processorIdleHysteresisNanos: UInt64
     private var clips: [String: Data] = [:]
     private var activeVoices: [ActiveVoice] = []
+    private var processors: [UInt64: RegisteredProcessor] = [:]
+    private var processorIdleTimer: DispatchSourceTimer?
     private var nextVoiceId: UInt64 = 1
+    private var nextProcessorGeneration: UInt64 = 1
     private var muted = false
     private var paused = false
     private var disposed = false
 
     package init(
         maxVoices: Int = Scene3dAudioPlayer.defaultMaxVoices,
+        processorIdleHysteresis: TimeInterval = Scene3dAudioPlayer.defaultProcessorIdleHysteresis,
         backend: (any Scene3dAudioBackend)? = nil
     ) {
         self.maxVoices = max(1, min(64, maxVoices))
+        let clampedHysteresis = max(0.01, min(30.0, processorIdleHysteresis))
+        self.processorIdleHysteresisNanos = UInt64((clampedHysteresis * 1_000_000_000.0).rounded())
         self.backend = backend ?? AVAudioEngineScene3dBackend()
     }
 
@@ -183,6 +275,10 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
 
     package var activeVoiceCount: Int {
         lock.withLock { activeVoices.count }
+    }
+
+    package var activeProcessorMixerCount: Int {
+        lock.withLock { processors.values.reduce(0) { $0 + ($1.attached ? 1 : 0) } }
     }
 
     package var isMuted: Bool {
@@ -279,31 +375,261 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
         }
     }
 
+    /// Async variant of `syncProcessorMixer` for `NuxMachineEdge` that ensures
+    /// `ExperienceVideoAudioSession` configures `.ambient` on `@MainActor`
+    /// BEFORE `AVAudioEngine.start()` activates CoreAudio (preventing even a
+    /// brief interruption of host background music on first playback).
+    @discardableResult
+    package func syncProcessorMixerAsync(id: UInt64, mixer: NuxAudioProcessorMixer) async -> Bool {
+        let needsSessionPreclaim: Bool = {
+            guard mixer.activeCount > 0 else { return false }
+            return lock.withLock {
+                guard !disposed, !muted, !paused else { return false }
+                if let existing = processors[id], existing.mixer === mixer, existing.attached {
+                    return false
+                }
+                return true
+            }
+        }()
+        if needsSessionPreclaim {
+            await backend.prepareAudioSessionForPlayback()
+        }
+        let attached = syncProcessorMixer(id: id, mixer: mixer)
+        if needsSessionPreclaim && !attached {
+            backend.reconcileAudioSessionClaim()
+        }
+        return attached
+    }
+
+    /// Synchronize one screen's Luau audio processor mixer against its lock-free
+    /// `activeCount`:
+    /// - When `activeCount > 0`: lazily attaches an `AVAudioSourceNode` and
+    ///   starts `AVAudioEngine` (clearing any idle hysteresis timer).
+    /// - When `activeCount == 0`: never touches `AVAudioEngine`/`AVAudioSession`
+    ///   if not already attached; if attached, marks idle start so the monitor
+    ///   detaches cleanly after `processorIdleHysteresis` (~0.5s).
+    ///
+    /// Returns `true` while this mixer remains attached on the audio backend.
+    @discardableResult
+    package func syncProcessorMixer(id: UInt64, mixer: NuxAudioProcessorMixer) -> Bool {
+        let activeCount = mixer.activeCount
+        let nowNanos = DispatchTime.now().uptimeNanoseconds
+
+        enum Action {
+            case noop(Bool)
+            case attach(generation: UInt64, muted: Bool, paused: Bool, detachPrevious: Bool)
+        }
+
+        let action: Action = lock.withLock {
+            guard !disposed else { return .noop(false) }
+            if activeCount > 0 {
+                if var existing = processors[id], existing.mixer === mixer, existing.attached {
+                    existing.idleSinceNanos = nil
+                    processors[id] = existing
+                    ensureIdleMonitorTimerLocked()
+                    return .noop(true)
+                }
+                let detachPrevious = processors[id]?.attached ?? false
+                let generation = nextProcessorGeneration
+                nextProcessorGeneration &+= 1
+                processors[id] = RegisteredProcessor(
+                    id: id,
+                    mixer: mixer,
+                    attached: true,
+                    idleSinceNanos: nil,
+                    generation: generation
+                )
+                return .attach(
+                    generation: generation,
+                    muted: muted,
+                    paused: paused,
+                    detachPrevious: detachPrevious
+                )
+            } else {
+                guard var existing = processors[id], existing.attached else {
+                    return .noop(false)
+                }
+                if existing.idleSinceNanos == nil {
+                    existing.idleSinceNanos = nowNanos
+                    processors[id] = existing
+                }
+                ensureIdleMonitorTimerLocked()
+                return .noop(true)
+            }
+        }
+
+        switch action {
+        case .noop(let isAttached):
+            return isAttached
+        case .attach(let generation, let muted, let paused, let detachPrevious):
+            if detachPrevious {
+                backend.detachProcessorMixer(id: id)
+            }
+            let attached = backend.attachProcessorMixer(
+                id: id,
+                mixer: mixer,
+                muted: muted,
+                paused: paused
+            )
+            let shouldRollbackDetach: Bool = lock.withLock {
+                guard !disposed,
+                      var current = processors[id],
+                      current.generation == generation else {
+                    return attached
+                }
+                if !attached {
+                    current.attached = false
+                    current.idleSinceNanos = nil
+                    processors[id] = current
+                    cancelIdleMonitorIfUnusedLocked()
+                    return false
+                }
+                ensureIdleMonitorTimerLocked()
+                return false
+            }
+            if shouldRollbackDetach {
+                backend.detachProcessorMixer(id: id)
+                return false
+            }
+            return attached
+        }
+    }
+
+    /// Immediately detach and release a screen's Luau audio processor mixer
+    /// (e.g. when popping/closing that screen) without waiting for idle hysteresis.
+    package func removeProcessorMixer(id: UInt64) {
+        let shouldDetach: Bool = lock.withLock {
+            guard let removed = processors.removeValue(forKey: id) else {
+                return false
+            }
+            cancelIdleMonitorIfUnusedLocked()
+            return removed.attached
+        }
+        if shouldDetach {
+            backend.detachProcessorMixer(id: id)
+        }
+    }
+
+    /// Test seam exercising `AVAudioEngineConfigurationChange` recovery
+    /// deterministically without external audio-route hardware changes.
+    package func triggerConfigurationChangeForTesting() {
+        backend.triggerConfigurationChangeForTesting()
+    }
+
     package func stopAll() {
-        let victimIds: [UInt64] = lock.withLock {
+        let (victimIds, processorIds): ([UInt64], [UInt64]) = lock.withLock {
             let ids = activeVoices.map(\.id)
             activeVoices.removeAll()
-            return ids
+            let attachedProcessors = processors.values.filter(\.attached).map(\.id)
+            processors.removeAll()
+            cancelIdleMonitorTimerLocked()
+            return (ids, attachedProcessors)
         }
         for id in victimIds {
             backend.stopVoice(id: id)
         }
+        for id in processorIds {
+            backend.detachProcessorMixer(id: id)
+        }
     }
 
     package func dispose() {
-        let (shouldDispose, victimIds): (Bool, [UInt64]) = lock.withLock {
-            guard !disposed else { return (false, []) }
+        let (shouldDispose, victimIds, processorIds): (Bool, [UInt64], [UInt64]) = lock.withLock {
+            guard !disposed else { return (false, [], []) }
             disposed = true
             let ids = activeVoices.map(\.id)
             activeVoices.removeAll()
+            let attachedProcessors = processors.values.filter(\.attached).map(\.id)
+            processors.removeAll()
+            cancelIdleMonitorTimerLocked()
             clips.removeAll()
-            return (true, ids)
+            return (true, ids, attachedProcessors)
         }
         guard shouldDispose else { return }
         for id in victimIds {
             backend.stopVoice(id: id)
         }
+        for id in processorIds {
+            backend.detachProcessorMixer(id: id)
+        }
         backend.dispose()
+    }
+
+    private func ensureIdleMonitorTimerLocked() {
+        guard !disposed, processorIdleTimer == nil else { return }
+        guard processors.values.contains(where: \.attached) else { return }
+        let pollNanos = max(UInt64(10_000_000), min(UInt64(250_000_000), processorIdleHysteresisNanos / 2))
+        let timer = DispatchSource.makeTimerSource(queue: idleMonitorQueue)
+        timer.schedule(
+            deadline: .now() + .nanoseconds(Int(pollNanos)),
+            repeating: .nanoseconds(Int(pollNanos)),
+            leeway: .milliseconds(25)
+        )
+        timer.setEventHandler { [weak self] in
+            self?.pollProcessorIdleState()
+        }
+        processorIdleTimer = timer
+        timer.resume()
+    }
+
+    private func cancelIdleMonitorIfUnusedLocked() {
+        if !processors.values.contains(where: \.attached) {
+            cancelIdleMonitorTimerLocked()
+        }
+    }
+
+    private func cancelIdleMonitorTimerLocked() {
+        if let timer = processorIdleTimer {
+            processorIdleTimer = nil
+            timer.setEventHandler {}
+            timer.cancel()
+        }
+    }
+
+    private func pollProcessorIdleState() {
+        let snapshot: [(id: UInt64, mixer: NuxAudioProcessorMixer, generation: UInt64)] = lock.withLock {
+            guard !disposed else { return [] }
+            return processors.values.compactMap { entry in
+                entry.attached ? (entry.id, entry.mixer, entry.generation) : nil
+            }
+        }
+        guard !snapshot.isEmpty else {
+            lock.withLock { cancelIdleMonitorIfUnusedLocked() }
+            return
+        }
+        // Poll lock-free atomic active counts outside `lock`.
+        let counts: [(id: UInt64, generation: UInt64, activeCount: UInt32)] = snapshot.map {
+            ($0.id, $0.generation, $0.mixer.activeCount)
+        }
+        let nowNanos = DispatchTime.now().uptimeNanoseconds
+        let toDetach: [UInt64] = lock.withLock {
+            guard !disposed else { return [] }
+            var detach: [UInt64] = []
+            for item in counts {
+                guard var entry = processors[item.id],
+                      entry.attached,
+                      entry.generation == item.generation else { continue }
+                if item.activeCount > 0 {
+                    entry.idleSinceNanos = nil
+                    processors[item.id] = entry
+                } else if let idleSince = entry.idleSinceNanos {
+                    if nowNanos >= idleSince, nowNanos &- idleSince >= processorIdleHysteresisNanos {
+                        entry.attached = false
+                        entry.idleSinceNanos = nil
+                        processors[item.id] = entry
+                        detach.append(item.id)
+                    }
+                } else {
+                    entry.idleSinceNanos = nowNanos
+                    processors[item.id] = entry
+                }
+            }
+            cancelIdleMonitorIfUnusedLocked()
+            return detach
+        }
+        for id in toDetach {
+            backend.detachProcessorMixer(id: id)
+        }
     }
 
     private func play(_ command: Scene3dAudioCommand) {
@@ -368,7 +694,8 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
     }
 }
 
-/// AVAudioEngine-backed native audio engine with bounded LRU PCM decoding cache.
+/// AVAudioEngine-backed native audio engine with bounded LRU PCM decoding cache
+/// and real-time-safe `AVAudioSourceNode` support for Luau audio processors.
 private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked Sendable {
     private static let maxDecodedClips = 32
     private static let maxDecodedPcmBytes = 32 * 1024 * 1024
@@ -385,12 +712,42 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
         let looping: Bool
     }
 
+    private struct ProcessorSourceEntry {
+        let mixer: NuxAudioProcessorMixer
+        let sourceNode: AVAudioSourceNode
+        let rawHandle: NuxAudioProcessorRawHandle
+        let sampleRate: UInt32
+    }
+
+    /// Standalone lock-protected target claim state so asynchronous `@MainActor`
+    /// audio-session tasks always observe the authoritative latest claim even
+    /// under rapid toggle or `deinit` teardown.
+    private final class AudioSessionClaimState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var desiredClaim = false
+
+        var desired: Bool {
+            lock.withLock { desiredClaim }
+        }
+
+        func setDesired(_ value: Bool) {
+            lock.withLock { desiredClaim = value }
+        }
+    }
+
     private let lock = NSLock()
+    private let recoveryQueue = DispatchQueue(
+        label: "com.nuxie.scene3d.audio.recovery",
+        qos: .userInitiated
+    )
     private let sessionClaimID = UUID()
+    private let sessionClaimState = AudioSessionClaimState()
     private let tempDirectory: URL
     private var engine: AVAudioEngine?
     private var masterMixer: AVAudioMixerNode?
+    private var notificationObservers: [NSObjectProtocol] = []
     private var voices: [UInt64: VoiceNodes] = [:]
+    private var processorSources: [UInt64: ProcessorSourceEntry] = [:]
     private var decodedLRU: [DecodedEntry] = []
     private var decodedPcmBytes = 0
     private var muted = false
@@ -476,6 +833,120 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
     func stopVoice(id: UInt64) {
         lock.withLock {
             teardownVoiceLocked(id: id)
+            stopEngineIfIdleLocked()
+            updateAudioSessionClaimLocked()
+        }
+    }
+
+    func prepareAudioSessionForPlayback() async {
+        let preclaim: (claimID: UUID, state: AudioSessionClaimState)? = lock.withLock {
+            guard !disposed, !paused, !muted, !audioSessionClaimed else { return nil }
+            audioSessionClaimed = true
+            sessionClaimState.setDesired(true)
+            return (sessionClaimID, sessionClaimState)
+        }
+        guard let preclaim else { return }
+        await MainActor.run {
+            let desired = preclaim.state.desired
+            try? ExperienceVideoAudioSession.update(id: preclaim.claimID, policy: 0, audible: desired)
+        }
+    }
+
+    func reconcileAudioSessionClaim() {
+        lock.withLock {
+            updateAudioSessionClaimLocked()
+        }
+    }
+
+    func triggerConfigurationChangeForTesting() {
+        handleEngineConfigurationChange()
+    }
+
+    func attachProcessorMixer(
+        id: UInt64,
+        mixer: NuxAudioProcessorMixer,
+        muted: Bool,
+        paused: Bool
+    ) -> Bool {
+        lock.withLock {
+            guard !disposed else {
+                updateAudioSessionClaimLocked()
+                return false
+            }
+            self.muted = muted
+            self.paused = paused
+
+            if let existing = processorSources[id] {
+                if existing.mixer === mixer {
+                    masterMixer?.outputVolume = muted ? 0.0 : 1.0
+                    if !paused, let engine, !engine.isRunning {
+                        try? engine.start()
+                    }
+                    updateAudioSessionClaimLocked()
+                    return true
+                }
+                teardownProcessorSourceLocked(id: id)
+            }
+
+            guard let (engine, masterMixer) = ensureEngineLocked() else {
+                updateAudioSessionClaimLocked()
+                return false
+            }
+            masterMixer.outputVolume = muted ? 0.0 : 1.0
+
+            let sampleRate = resolvedSampleRateLocked(engine: engine, masterMixer: masterMixer)
+            guard let format = AVAudioFormat(
+                commonFormat: .pcmFormatFloat32,
+                sampleRate: Double(sampleRate),
+                channels: 2,
+                interleaved: false
+            ) else {
+                updateAudioSessionClaimLocked()
+                return false
+            }
+
+            // Retain a dedicated C NuxAudioMixer reference BEFORE attaching the
+            // AVAudioSourceNode; it is released ONLY after engine stop/pause + detach.
+            guard let rawHandle = mixer.retainRawHandle() else {
+                updateAudioSessionClaimLocked()
+                return false
+            }
+            let sourceNode = Scene3dAudioPlayer.makeAudioProcessorSourceNode(
+                rawHandle: rawHandle,
+                sampleRate: sampleRate,
+                format: format
+            )
+
+            engine.attach(sourceNode)
+            engine.connect(sourceNode, to: masterMixer, format: format)
+
+            if !paused && !engine.isRunning {
+                do {
+                    try engine.start()
+                } catch {
+                    engine.disconnectNodeOutput(sourceNode)
+                    engine.detach(sourceNode)
+                    rawHandle.release()
+                    updateAudioSessionClaimLocked()
+                    return false
+                }
+            }
+
+            processorSources[id] = ProcessorSourceEntry(
+                mixer: mixer,
+                sourceNode: sourceNode,
+                rawHandle: rawHandle,
+                sampleRate: sampleRate
+            )
+            updateAudioSessionClaimLocked()
+            return true
+        }
+    }
+
+    func detachProcessorMixer(id: UInt64) {
+        lock.withLock {
+            teardownProcessorSourceLocked(id: id)
+            stopEngineIfIdleLocked()
             updateAudioSessionClaimLocked()
         }
     }
@@ -492,12 +963,13 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
         lock.withLock {
             guard !disposed, self.paused != paused else { return }
             self.paused = paused
+            let hasActiveWork = !voices.isEmpty || !processorSources.isEmpty
             if paused {
                 for voice in voices.values {
                     voice.player.pause()
                 }
                 engine?.pause()
-            } else if !voices.isEmpty, let engine {
+            } else if hasActiveWork, let engine {
                 if !engine.isRunning {
                     do {
                         try engine.start()
@@ -523,18 +995,27 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
     }
 
     func dispose() {
-        let (shouldReleaseSession, shouldRemoveTempDir): (Bool, Bool) = lock.withLock {
-            guard !disposed else { return (false, false) }
+        let (shouldReleaseSession, shouldRemoveTempDir, observers): (Bool, Bool, [NSObjectProtocol]) = lock.withLock {
+            guard !disposed else { return (false, false, []) }
             disposed = true
-            let allIds = Array(voices.keys)
-            for id in allIds {
+            let savedObservers = notificationObservers
+            notificationObservers.removeAll()
+            // Stop the engine FIRST so CoreAudio's IO thread is guaranteed
+            // halted before detaching AVAudioSourceNodes and releasing raw handles.
+            engine?.stop()
+            let allVoiceIds = Array(voices.keys)
+            for id in allVoiceIds {
                 teardownVoiceLocked(id: id)
             }
-            if let engine {
-                engine.stop()
-                if let masterMixer {
-                    engine.detach(masterMixer)
-                }
+            let allProcessorEntries = Array(processorSources.values)
+            processorSources.removeAll()
+            for entry in allProcessorEntries {
+                engine?.disconnectNodeOutput(entry.sourceNode)
+                engine?.detach(entry.sourceNode)
+                entry.rawHandle.release()
+            }
+            if let engine, let masterMixer {
+                engine.detach(masterMixer)
             }
             engine = nil
             masterMixer = nil
@@ -542,14 +1023,20 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
             decodedPcmBytes = 0
             let hadClaim = audioSessionClaimed
             audioSessionClaimed = false
+            sessionClaimState.setDesired(false)
             let hadTempDir = tempDirectoryCreated
             tempDirectoryCreated = false
-            return (hadClaim, hadTempDir)
+            return (hadClaim, hadTempDir, savedObservers)
+        }
+        for observer in observers {
+            NotificationCenter.default.removeObserver(observer)
         }
         if shouldReleaseSession {
             let claimID = sessionClaimID
+            let state = sessionClaimState
             Task { @MainActor in
-                try? ExperienceVideoAudioSession.update(id: claimID, policy: 0, audible: false)
+                let desired = state.desired
+                try? ExperienceVideoAudioSession.update(id: claimID, policy: 0, audible: desired)
             }
         }
         if shouldRemoveTempDir && FileManager.default.fileExists(atPath: tempDirectory.path) {
@@ -567,6 +1054,7 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
             guard !disposed else { return false }
             let removed = teardownVoiceLocked(id: id)
             if removed {
+                stopEngineIfIdleLocked()
                 updateAudioSessionClaimLocked()
             }
             return removed
@@ -584,7 +1072,138 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
         newEngine.connect(newMaster, to: newEngine.mainMixerNode, format: nil)
         engine = newEngine
         masterMixer = newMaster
+        installEngineObserversLocked(for: newEngine)
         return (newEngine, newMaster)
+    }
+
+    private func installEngineObserversLocked(for targetEngine: AVAudioEngine) {
+        let center = NotificationCenter.default
+        let configObserver = center.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: targetEngine,
+            queue: nil
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.recoveryQueue.async { [weak self] in
+                self?.handleEngineConfigurationChange()
+            }
+        }
+        notificationObservers.append(configObserver)
+
+        #if canImport(UIKit)
+        let interruptionObserver = center.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] notification in
+            guard let self else { return }
+            let rawType = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            self.recoveryQueue.async { [weak self] in
+                self?.handleAudioSessionInterruption(rawType: rawType)
+            }
+        }
+        notificationObservers.append(interruptionObserver)
+        #endif
+    }
+
+    private func handleEngineConfigurationChange() {
+        lock.withLock {
+            guard !disposed, let engine, let masterMixer else { return }
+            // CoreAudio halts the IO unit before posting AVAudioEngineConfigurationChange;
+            // call stop() defensively before mutating source nodes and releasing raw handles.
+            engine.stop()
+            masterMixer.outputVolume = muted ? 0.0 : 1.0
+            engine.connect(masterMixer, to: engine.mainMixerNode, format: nil)
+
+            let newSampleRate = resolvedSampleRateLocked(engine: engine, masterMixer: masterMixer)
+            if let newFormat = AVAudioFormat(
+                commonFormat: .pcmFormatFloat32,
+                sampleRate: Double(newSampleRate),
+                channels: 2,
+                interleaved: false
+            ) {
+                let existingIds = Array(processorSources.keys)
+                for id in existingIds {
+                    guard let old = processorSources.removeValue(forKey: id) else { continue }
+                    engine.disconnectNodeOutput(old.sourceNode)
+                    engine.detach(old.sourceNode)
+                    old.rawHandle.release()
+
+                    guard let freshHandle = old.mixer.retainRawHandle() else { continue }
+                    let newNode = Scene3dAudioPlayer.makeAudioProcessorSourceNode(
+                        rawHandle: freshHandle,
+                        sampleRate: newSampleRate,
+                        format: newFormat
+                    )
+                    engine.attach(newNode)
+                    engine.connect(newNode, to: masterMixer, format: newFormat)
+                    processorSources[id] = ProcessorSourceEntry(
+                        mixer: old.mixer,
+                        sourceNode: newNode,
+                        rawHandle: freshHandle,
+                        sampleRate: newSampleRate
+                    )
+                }
+            }
+
+            let hasActiveWork = !voices.isEmpty || !processorSources.isEmpty
+            if !paused && hasActiveWork {
+                do {
+                    try engine.start()
+                    for voice in voices.values where !voice.player.isPlaying {
+                        voice.player.play()
+                    }
+                } catch {
+                    // Best-effort restart; subsequent route/interruption events will recover.
+                }
+            }
+            updateAudioSessionClaimLocked()
+        }
+    }
+
+    #if canImport(UIKit)
+    private func handleAudioSessionInterruption(rawType: UInt?) {
+        guard let rawType, let type = AVAudioSession.InterruptionType(rawValue: rawType) else {
+            return
+        }
+        lock.withLock {
+            guard !disposed, let engine else { return }
+            switch type {
+            case .began:
+                engine.pause()
+            case .ended:
+                let hasActiveWork = !voices.isEmpty || !processorSources.isEmpty
+                if !paused && hasActiveWork && !engine.isRunning {
+                    do {
+                        try engine.start()
+                        for voice in voices.values where !voice.player.isPlaying {
+                            voice.player.play()
+                        }
+                    } catch {
+                        // Best-effort restart after interruption.
+                    }
+                }
+                updateAudioSessionClaimLocked()
+            @unknown default:
+                break
+            }
+        }
+    }
+    #endif
+
+    private func resolvedSampleRateLocked(
+        engine: AVAudioEngine,
+        masterMixer: AVAudioMixerNode
+    ) -> UInt32 {
+        let mixerRate = masterMixer.outputFormat(forBus: 0).sampleRate
+        if mixerRate.isFinite, mixerRate >= 8_000, mixerRate <= 192_000 {
+            return UInt32(mixerRate.rounded())
+        }
+        let outputRate = engine.outputNode.outputFormat(forBus: 0).sampleRate
+        if outputRate.isFinite, outputRate >= 8_000, outputRate <= 192_000 {
+            return UInt32(outputRate.rounded())
+        }
+        return Scene3dAudioPlayer.preferredHostSampleRate()
     }
 
     @discardableResult
@@ -598,14 +1217,59 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
         return true
     }
 
+    @discardableResult
+    private func teardownProcessorSourceLocked(id: UInt64) -> Bool {
+        guard let entry = processorSources.removeValue(forKey: id) else { return false }
+        let hasRemainingWork = !voices.isEmpty || !processorSources.isEmpty
+        if let engine {
+            let wasRunning = engine.isRunning
+            if !hasRemainingWork {
+                engine.stop()
+            } else if wasRunning {
+                // Synchronously pause the IO unit before detaching and releasing
+                // the raw C NuxAudioMixer pointer, preserving scheduled clip buffers.
+                engine.pause()
+            }
+            engine.disconnectNodeOutput(entry.sourceNode)
+            engine.detach(entry.sourceNode)
+            // Safe: IO unit is stopped/paused and sourceNode is detached, so no
+            // CoreAudio render callback can still be accessing `entry.rawHandle`.
+            entry.rawHandle.release()
+            if hasRemainingWork && wasRunning && !paused {
+                do {
+                    try engine.start()
+                    for voice in voices.values where !voice.player.isPlaying {
+                        voice.player.play()
+                    }
+                } catch {
+                    // Best-effort restart.
+                }
+            }
+        } else {
+            entry.rawHandle.release()
+        }
+        return true
+    }
+
+    private func stopEngineIfIdleLocked() {
+        guard voices.isEmpty && processorSources.isEmpty else { return }
+        if let engine, engine.isRunning {
+            engine.stop()
+        }
+    }
+
     private func updateAudioSessionClaimLocked() {
-        let shouldClaim = !disposed && !paused && !muted && !voices.isEmpty
+        let hasActiveWork = !voices.isEmpty || !processorSources.isEmpty
+        let shouldClaim = !disposed && !paused && !muted && hasActiveWork
         guard shouldClaim != audioSessionClaimed else { return }
         audioSessionClaimed = shouldClaim
+        sessionClaimState.setDesired(shouldClaim)
         let claimID = sessionClaimID
+        let state = sessionClaimState
         Task { @MainActor in
             // Policy 0 = ambient: mixes with host music and obeys iOS hardware silent switch.
-            try? ExperienceVideoAudioSession.update(id: claimID, policy: 0, audible: shouldClaim)
+            let desired = state.desired
+            try? ExperienceVideoAudioSession.update(id: claimID, policy: 0, audible: desired)
         }
     }
 
