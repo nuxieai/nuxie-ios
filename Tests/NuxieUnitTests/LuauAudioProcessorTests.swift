@@ -1015,6 +1015,165 @@ final class LuauAudioProcessorIntegrationTests: XCTestCase {
             throw error
         }
     }
+
+    func test_audio_interruption_suppresses_restart_retries_until_ended() async throws {
+        try XCTSkipUnless(
+            NuxAudioProcessorMixer.isSupported,
+            "Linked Nux.xcframework predates NUX_AUDIO_PROCESSOR_CAPI"
+        )
+
+        let mockSession = await MainActor.run { () -> MockAudioSessionBackend in
+            let mock = MockAudioSessionBackend()
+            ExperienceVideoAudioSession.setBackendForTesting(mock)
+            return mock
+        }
+        defer {
+            Task { @MainActor in
+                ExperienceVideoAudioSession.setBackendForTesting(nil)
+            }
+        }
+
+        let audioPlayer = Scene3dAudioPlayer(processorIdleHysteresis: 0.5)
+        let session = try NuxMachineSession(plan: try SingingBowlBundle.planData())
+        let edge = NuxMachineEdge(
+            session: session,
+            store: NoopStore(),
+            bytes: try SingingBowlBundle.byteSource(),
+            scene3dAudio: audioPlayer,
+            onReport: { _ in }
+        )
+        let now: Int64 = 9_000_000
+
+        do {
+            await edge.start(event: "started", now: now)
+            await edge.assetsAnswered()
+            await edge.frame(elapsedSeconds: 0, now: now)
+            await edge.frame(elapsedSeconds: 1.0 / 60.0, now: now + 16)
+            XCTAssertEqual(audioPlayer.activeProcessorMixerCount, 1)
+
+            // Begin audio interruption -> must suppress restart retries and release claim.
+            audioPlayer.triggerAudioInterruptionForTesting(began: true)
+            XCTAssertFalse(audioPlayer.needsPlaybackRetry, "active interruption must suppress engine restart retries")
+            let releaseDeadline = Date().addingTimeInterval(1.0)
+            while Date() < releaseDeadline {
+                let count = await MainActor.run { ExperienceVideoAudioSession.activePlayerCount }
+                if count == 0 { break }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            let activeCallsBeforeSteps = await MainActor.run { mockSession.setActiveCalls.filter { $0 }.count }
+
+            // Stepping while interrupted must not attempt to reactivate AVAudioSession or restart engine.
+            for step in 1...4 {
+                await edge.frame(elapsedSeconds: 1.0 / 60.0, now: now + Int64(step) * 16 + 100)
+            }
+            XCTAssertFalse(audioPlayer.needsPlaybackRetry)
+            let activeCallsDuringInterruption = await MainActor.run { mockSession.setActiveCalls.filter { $0 }.count }
+            XCTAssertEqual(
+                activeCallsDuringInterruption,
+                activeCallsBeforeSteps,
+                "must not reactivate audio session while an iOS interruption is in progress"
+            )
+
+            // End audio interruption -> must reclaim .ambient and restart playback.
+            audioPlayer.triggerAudioInterruptionForTesting(began: false)
+            let resumeDeadline = Date().addingTimeInterval(1.0)
+            while Date() < resumeDeadline {
+                let count = await MainActor.run { ExperienceVideoAudioSession.activePlayerCount }
+                if count == 1 { break }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            let (resumedActive, resumedCategory) = await MainActor.run {
+                (ExperienceVideoAudioSession.activePlayerCount, mockSession.category)
+            }
+            XCTAssertEqual(resumedActive, 1)
+            XCTAssertEqual(resumedCategory, .ambient)
+            XCTAssertFalse(audioPlayer.needsPlaybackRetry)
+
+            try await edge.close()
+        } catch {
+            try? await edge.close()
+            throw error
+        }
+    }
+
+    func test_failed_resume_preclaim_retries_paused_clip_voices_on_recovery() async throws {
+        let mockSession = await MainActor.run { () -> MockAudioSessionBackend in
+            let mock = MockAudioSessionBackend()
+            ExperienceVideoAudioSession.setBackendForTesting(mock)
+            return mock
+        }
+        defer {
+            Task { @MainActor in
+                ExperienceVideoAudioSession.setBackendForTesting(nil)
+            }
+        }
+
+        // Minimal 44.1 kHz mono 16-bit PCM WAV (~20 ms).
+        let sampleCount = 882
+        let dataByteCount = sampleCount * 2
+        var wav = Data(capacity: 44 + dataByteCount)
+        func appendLE<T: FixedWidthInteger>(_ value: T) {
+            var le = value.littleEndian
+            withUnsafeBytes(of: &le) { wav.append(contentsOf: $0) }
+        }
+        wav.append(contentsOf: "RIFF".utf8)
+        appendLE(UInt32(36 + dataByteCount))
+        wav.append(contentsOf: "WAVE".utf8)
+        wav.append(contentsOf: "fmt ".utf8)
+        appendLE(UInt32(16))
+        appendLE(UInt16(1))
+        appendLE(UInt16(1))
+        appendLE(UInt32(44_100))
+        appendLE(UInt32(44_100 * 2))
+        appendLE(UInt16(2))
+        appendLE(UInt16(16))
+        wav.append(contentsOf: "data".utf8)
+        appendLE(UInt32(dataByteCount))
+        for i in 0..<sampleCount {
+            appendLE(Int16(sin(Double(i) * 0.1) * 4000.0))
+        }
+
+        let audioPlayer = Scene3dAudioPlayer()
+        defer { audioPlayer.dispose() }
+
+        audioPlayer.registerClip(path: "sfx/loop.wav", bytes: wav)
+        audioPlayer.handle(Scene3dAudioCommand(
+            action: .play,
+            ownerId: 1,
+            path: "sfx/loop.wav",
+            volume: 0.7,
+            pitch: 1.0,
+            looping: true
+        ))
+        XCTAssertEqual(audioPlayer.activeVoiceCount, 1)
+
+        // Pause releases the ambient session claim.
+        await audioPlayer.setPausedAsync(true)
+        let pauseDeadline = Date().addingTimeInterval(1.0)
+        while Date() < pauseDeadline {
+            let count = await MainActor.run { ExperienceVideoAudioSession.activePlayerCount }
+            if count == 0 { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        // Transiently fail ambient activation during resume: engine must stay stopped
+        // and flag `needsPlaybackRetry == true` so clip loops recover on retry.
+        await MainActor.run { mockSession.failActivation = true }
+        await audioPlayer.setPausedAsync(false)
+        XCTAssertTrue(audioPlayer.needsPlaybackRetry)
+        let failedResumeActive = await MainActor.run { ExperienceVideoAudioSession.activePlayerCount }
+        XCTAssertEqual(failedResumeActive, 0)
+
+        // Clear activation failure and retry -> ambient session + engine + loop resume cleanly.
+        await MainActor.run { mockSession.failActivation = false }
+        await audioPlayer.retryPlaybackIfNeeded()
+        XCTAssertFalse(audioPlayer.needsPlaybackRetry)
+        let (recoveredActive, recoveredCategory) = await MainActor.run {
+            (ExperienceVideoAudioSession.activePlayerCount, mockSession.category)
+        }
+        XCTAssertEqual(recoveredActive, 1)
+        XCTAssertEqual(recoveredCategory, .ambient)
+    }
 }
 #endif
 #endif

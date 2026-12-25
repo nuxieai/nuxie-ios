@@ -147,10 +147,12 @@ package protocol Scene3dAudioBackend: AnyObject, Sendable {
     ) -> Bool
     func detachProcessorMixer(id: UInt64)
     func setPaused(_ paused: Bool, allowEngineStart: Bool)
+    func resumeEngineIfNeeded()
     var needsEngineRestart: Bool { get }
     func prepareAudioSessionForPlayback(forResume: Bool) async -> Bool
     func reconcileAudioSessionClaim()
     func triggerConfigurationChangeForTesting()
+    func triggerAudioInterruptionForTesting(began: Bool)
     func dispose()
 }
 
@@ -172,6 +174,8 @@ extension Scene3dAudioBackend {
         }
     }
 
+    package func resumeEngineIfNeeded() {}
+
     package var needsEngineRestart: Bool { false }
 
     package func prepareAudioSessionForPlayback(forResume: Bool) async -> Bool { true }
@@ -179,6 +183,8 @@ extension Scene3dAudioBackend {
     package func reconcileAudioSessionClaim() {}
 
     package func triggerConfigurationChangeForTesting() {}
+
+    package func triggerAudioInterruptionForTesting(began: Bool) {}
 }
 
 /// Bounded native iOS audio player for `<scene3d>` `scene:audio(...)` commands
@@ -307,6 +313,40 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
 
     package var isPaused: Bool {
         lock.withLock { paused }
+    }
+
+    /// Whether active clip voices or processor sources are waiting for a retry
+    /// after a transient engine-start or ambient-session preclaim failure
+    /// (false while explicitly paused or interrupted by iOS audio session).
+    package var needsPlaybackRetry: Bool {
+        let eligible: Bool = lock.withLock { !disposed && !paused }
+        return eligible && backend.needsEngineRestart
+    }
+
+    /// Retries ambient session claim + engine/voice resume when playback is
+    /// unpaused and not interrupted but a prior resume or route restart failed
+    /// (covering both clip-only screens and processor screens).
+    package func retryPlaybackIfNeeded() async {
+        let plan: (needsSessionClaim: Bool, revision: UInt64)? = lock.withLock {
+            guard !disposed, !paused else { return nil }
+            let hasActive = !activeVoices.isEmpty || processors.values.contains(where: \.attached)
+            guard hasActive else { return nil }
+            return (!muted, pauseRevision)
+        }
+        guard let plan, backend.needsEngineRestart else { return }
+
+        if plan.needsSessionClaim {
+            let claimed = await backend.prepareAudioSessionForPlayback(forResume: false)
+            guard claimed else { return }
+        }
+        let stillUnpaused: Bool = lock.withLock {
+            !disposed && !paused && pauseRevision == plan.revision
+        }
+        if stillUnpaused {
+            backend.resumeEngineIfNeeded()
+        } else if plan.needsSessionClaim {
+            backend.reconcileAudioSessionClaim()
+        }
     }
 
     package func registerClip(path: String, bytes: Data) {
@@ -609,6 +649,12 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
         backend.triggerConfigurationChangeForTesting()
     }
 
+    /// Test seam exercising `AVAudioSession.interruptionNotification` handling
+    /// (`.began` / `.ended`) deterministically in unit tests.
+    package func triggerAudioInterruptionForTesting(began: Bool) {
+        backend.triggerAudioInterruptionForTesting(began: began)
+    }
+
     package func stopAll() {
         processorMutationLock.withLock {
             let (victimIds, processorIds): ([UInt64], [UInt64]) = lock.withLock {
@@ -878,6 +924,7 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
     private var decodedPcmBytes = 0
     private var muted = false
     private var paused = false
+    private var interrupted = false
     private var audioSessionClaimed = false
     private var tempDirectoryCreated = false
     private var disposed = false
@@ -926,7 +973,7 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
             engine.connect(player, to: varispeed, format: buffer.format)
             engine.connect(varispeed, to: masterMixer, format: buffer.format)
 
-            if !paused && !engine.isRunning {
+            if !paused && !interrupted && !engine.isRunning {
                 do {
                     try engine.start()
                 } catch {
@@ -949,7 +996,7 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
                     }
                 }
             }
-            if !paused {
+            if !paused && !interrupted {
                 player.play()
             }
             return true
@@ -966,13 +1013,15 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
 
     var needsEngineRestart: Bool {
         lock.withLock {
-            !disposed && !paused && (!voices.isEmpty || !processorSources.isEmpty) && !(engine?.isRunning ?? false)
+            !disposed && !paused && !interrupted
+                && (!voices.isEmpty || !processorSources.isEmpty)
+                && !(engine?.isRunning ?? false)
         }
     }
 
     func prepareAudioSessionForPlayback(forResume: Bool) async -> Bool {
         let check: (alreadyClaimed: Bool, shouldAttempt: Bool, claimID: UUID) = lock.withLock {
-            guard !disposed, !muted, (forResume || !paused) else {
+            guard !disposed, !muted, !interrupted, (forResume || !paused) else {
                 return (false, false, sessionClaimID)
             }
             return (audioSessionClaimed, !audioSessionClaimed, sessionClaimID)
@@ -995,7 +1044,7 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
         }
 
         let shouldKeep: Bool = lock.withLock {
-            guard !disposed, !muted, (forResume || !paused) else {
+            guard !disposed, !muted, !interrupted, (forResume || !paused) else {
                 sessionClaimState.setDesired(false)
                 return false
             }
@@ -1020,8 +1069,33 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
         }
     }
 
+    func resumeEngineIfNeeded() {
+        lock.withLock {
+            guard !disposed, !paused, !interrupted, let engine else { return }
+            let hasActiveWork = !voices.isEmpty || !processorSources.isEmpty
+            guard hasActiveWork else { return }
+            if !engine.isRunning {
+                do {
+                    try engine.start()
+                } catch {
+                    updateAudioSessionClaimLocked()
+                    return
+                }
+            }
+            resumePausedVoicesLocked()
+            updateAudioSessionClaimLocked()
+        }
+    }
+
     func triggerConfigurationChangeForTesting() {
         handleEngineConfigurationChange()
+    }
+
+    func triggerAudioInterruptionForTesting(began: Bool) {
+        #if canImport(UIKit)
+        let type: AVAudioSession.InterruptionType = began ? .began : .ended
+        handleAudioSessionInterruption(rawType: type.rawValue)
+        #endif
     }
 
     func attachProcessorMixer(
@@ -1041,9 +1115,10 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
             if let existing = processorSources[id] {
                 if existing.mixer === mixer {
                     masterMixer?.outputVolume = muted ? 0.0 : 1.0
-                    if !paused, let engine, !engine.isRunning {
+                    if !paused && !interrupted, let engine, !engine.isRunning {
                         do {
                             try engine.start()
+                            resumePausedVoicesLocked()
                         } catch {
                             updateAudioSessionClaimLocked()
                             return false
@@ -1087,9 +1162,10 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
             engine.attach(sourceNode)
             engine.connect(sourceNode, to: masterMixer, format: format)
 
-            if !paused && !engine.isRunning {
+            if !paused && !interrupted && !engine.isRunning {
                 do {
                     try engine.start()
+                    resumePausedVoicesLocked()
                 } catch {
                     engine.disconnectNodeOutput(sourceNode)
                     engine.detach(sourceNode)
@@ -1140,7 +1216,7 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
                     voice.player.pause()
                 }
                 engine?.pause()
-            } else if allowEngineStart, hasActiveWork, let engine {
+            } else if allowEngineStart, !interrupted, hasActiveWork, let engine {
                 if !engine.isRunning {
                     do {
                         try engine.start()
@@ -1149,11 +1225,15 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
                         return
                     }
                 }
-                for voice in voices.values {
-                    voice.player.play()
-                }
+                resumePausedVoicesLocked()
             }
             updateAudioSessionClaimLocked()
+        }
+    }
+
+    private func resumePausedVoicesLocked() {
+        for voice in voices.values where !voice.player.isPlaying {
+            voice.player.play()
         }
     }
 
@@ -1319,14 +1399,12 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
             }
 
             let hasActiveWork = !voices.isEmpty || !processorSources.isEmpty
-            if !paused && hasActiveWork {
+            if !paused && !interrupted && hasActiveWork {
                 do {
                     try engine.start()
-                    for voice in voices.values where !voice.player.isPlaying {
-                        voice.player.play()
-                    }
+                    resumePausedVoicesLocked()
                 } catch {
-                    // Best-effort restart; subsequent route/interruption events will recover.
+                    // Best-effort restart; `needsEngineRestart` retries on next active sync.
                 }
             }
             updateAudioSessionClaimLocked()
@@ -1338,27 +1416,39 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
         guard let rawType, let type = AVAudioSession.InterruptionType(rawValue: rawType) else {
             return
         }
-        lock.withLock {
-            guard !disposed, let engine else { return }
+        let resumePlan: (needsClaim: Bool, shouldResume: Bool) = lock.withLock {
+            guard !disposed, let engine else { return (false, false) }
             switch type {
             case .began:
-                engine.pause()
-            case .ended:
-                let hasActiveWork = !voices.isEmpty || !processorSources.isEmpty
-                if !paused && hasActiveWork && !engine.isRunning {
-                    do {
-                        try engine.start()
-                        for voice in voices.values where !voice.player.isPlaying {
-                            voice.player.play()
-                        }
-                    } catch {
-                        // Best-effort restart after interruption.
-                    }
+                interrupted = true
+                for voice in voices.values {
+                    voice.player.pause()
                 }
+                engine.pause()
                 updateAudioSessionClaimLocked()
+                return (false, false)
+            case .ended:
+                interrupted = false
+                let hasActiveWork = !voices.isEmpty || !processorSources.isEmpty
+                let shouldResume = !paused && hasActiveWork && !engine.isRunning
+                let needsClaim = shouldResume && !muted && !audioSessionClaimed
+                if !shouldResume {
+                    updateAudioSessionClaimLocked()
+                }
+                return (needsClaim, shouldResume)
             @unknown default:
-                break
+                return (false, false)
             }
+        }
+        guard resumePlan.shouldResume else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            if resumePlan.needsClaim {
+                guard await self.prepareAudioSessionForPlayback(forResume: false) else {
+                    return
+                }
+            }
+            self.resumeEngineIfNeeded()
         }
     }
     #endif
@@ -1433,7 +1523,7 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
     private func updateAudioSessionClaimLocked() {
         let hasActiveWork = !voices.isEmpty || !processorSources.isEmpty
         let engineActive = engine?.isRunning ?? false
-        let shouldClaim = !disposed && !paused && !muted && hasActiveWork && engineActive
+        let shouldClaim = !disposed && !paused && !interrupted && !muted && hasActiveWork && engineActive
         guard shouldClaim != audioSessionClaimed else { return }
         audioSessionClaimed = shouldClaim
         sessionClaimState.setDesired(shouldClaim)
