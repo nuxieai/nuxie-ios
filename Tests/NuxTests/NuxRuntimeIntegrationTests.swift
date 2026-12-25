@@ -272,6 +272,11 @@ final class NuxRuntimeIntegrationTests: XCTestCase {
         )
 
         try await session.startForTesting(now: 1_000)
+        let sessionUsesSharedRenderer = await session.edgeUsesSharedRendererForTesting()
+        XCTAssertTrue(
+            sessionUsesSharedRenderer,
+            "NuxSession must configure NuxMachineEdge with defaultEngineStepDeadline to share NuxieNativeSharedRenderer.shared"
+        )
 
         try await waitUntil("all initial standalone externs invoked (badge=\(badgeCalls.snapshot()), save=\(saveStepCalls.snapshot()), links=\(openedURLs.snapshot().count), tier=\(tierCalls.snapshot()), notif=\(notifCalls.value), product=\(productCalls.snapshot()), outcome=\(String(describing: session.outcome)))") {
             badgeCalls.snapshot() == [1]
@@ -358,6 +363,11 @@ final class NuxRuntimeIntegrationTests: XCTestCase {
 
         let session = try NuxSession(bundle: loaded, configuration: config)
         try await session.startForTesting(now: 1_000)
+        let sessionUsesSharedRenderer = await session.edgeUsesSharedRendererForTesting()
+        XCTAssertTrue(
+            sessionUsesSharedRenderer,
+            "NuxSession must configure NuxMachineEdge with defaultEngineStepDeadline to share NuxieNativeSharedRenderer.shared"
+        )
         // Give any async task queues a moment to run and confirm zero host handlers fired.
         try await Task.sleep(nanoseconds: 150_000_000)
         XCTAssertEqual(anyHostCallCount.value, 0, "No host extern handler may execute under .unsignedRemoteUnsafe")
@@ -610,6 +620,8 @@ final class NuxRuntimeIntegrationTests: XCTestCase {
         }
         let hasLivePlayer = await nuxVC.hasLiveScreenPlayerForTesting()
         XCTAssertTrue(hasLivePlayer, "Inline NuxViewController must open a live NuxieNativeRuntime player")
+        let usesSharedRenderer = try await nuxVC.screenUsesSharedRendererForTesting()
+        XCTAssertTrue(usesSharedRenderer, "Inline NuxViewController must share NuxieNativeSharedRenderer.shared")
 
         // Rejected unknown resource update must not terminate the live view or block subsequent valid updates.
         nuxVC.updateResources([
@@ -759,11 +771,15 @@ final class NuxRuntimeIntegrationTests: XCTestCase {
                 && modalTierCalls.snapshot().contains("td1")
                 && FileManager.default.fileExists(atPath: teardownCheckpoint.path)
         }
-        let persistedBytesBeforeTeardown = try Data(contentsOf: teardownCheckpoint)
-        XCTAssertFalse(persistedBytesBeforeTeardown.isEmpty)
+        XCTAssertFalse(try Data(contentsOf: teardownCheckpoint).isEmpty)
         XCTAssertNotNil(modalHost.presentedViewController)
 
         modalHandle.teardown()
+        // Snapshot after synchronous `checkpointWriter.retireWithoutRemoving()` so
+        // pre-teardown live extern replies that landed right before teardown do not
+        // race the post-teardown immutability check.
+        let persistedBytesAtTeardown = try Data(contentsOf: teardownCheckpoint)
+        XCTAssertFalse(persistedBytesAtTeardown.isEmpty)
         // Repeated teardown, post-teardown resource updates, and post-teardown dismiss are safe
         // no-ops that leave the live machine stopped and the persisted checkpoint intact.
         modalHandle.teardown()
@@ -782,7 +798,7 @@ final class NuxRuntimeIntegrationTests: XCTestCase {
         )
         XCTAssertEqual(
             try Data(contentsOf: teardownCheckpoint),
-            persistedBytesBeforeTeardown,
+            persistedBytesAtTeardown,
             "Persisted checkpoint bytes must remain usable after teardown"
         )
         XCTAssertTrue(

@@ -431,6 +431,12 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
     /// its lane.
     package var screenLoop: NuxMachineScreenLoop? { loop }
 
+    /// Delivers a synthesized edge report directly into the presenter state
+    /// machine, for deterministic unit tests.
+    package func deliverReportForTesting(_ report: NuxMachineEdgeReport) {
+        send(.report(report))
+    }
+
     /// Whether the presenter may open a native page: while it is blocked,
     /// what the record shows is kept and nothing new is presented, and
     /// once it is not, what the record shows then is presented. Nothing is
@@ -481,6 +487,13 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
     /// Segment identifiers currently mounted as child view controllers of
     /// `inlineContainer` rather than modally presented.
     private var inlineSegmentIDs: Set<NuxMachineShown> = []
+    /// Outgoing inline segments kept briefly underneath an incoming inline
+    /// replacement until the replacement renders its first Metal frame, avoiding
+    /// exposing the host background between root-replaced screens.
+    private var retiringInlineSegments: [NuxMachineSegmentController] = []
+    /// The inline replacement segment currently waiting on its top page's first
+    /// Metal frame (or crossfade completion) before detaching `retiringInlineSegments`.
+    private weak var awaitingInlineReplacement: NuxMachineSegmentController?
     /// Active UIKit native interactive transitions fenced via `presentationBeginNativeInteractive`.
     private var activeNativeInteractive: Set<NuxMachineShown> = []
 
@@ -796,7 +809,12 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
             guard let below = $0.presentingViewController else { return false }
             return !modalSet.contains(ObjectIdentifier(below))
         }
-        let inlineSegments = inlineIDs.compactMap { segments[$0] }
+        if let replacement = awaitingInlineReplacement {
+            awaitingInlineReplacement = nil
+            replacement.pages.last?.onFirstFrameDrawn = nil
+        }
+        let inlineSegments = inlineIDs.compactMap { segments[$0] } + retiringInlineSegments
+        retiringInlineSegments.removeAll()
         let detachInline = {
             for segment in inlineSegments {
                 let parent = segment.parent
@@ -895,6 +913,14 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
         controllers = controllers.filter { held.contains($0.key) }
         let kept = state.segments.map(\.id)
         segments = segments.filter { kept.contains($0.key) }
+        if !retiringInlineSegments.isEmpty {
+            let waitingActive = awaitingInlineReplacement.map { seg in
+                inlineSegmentIDs.contains(seg.id) && segments[seg.id] === seg && seg.parent != nil
+            } ?? false
+            if !waitingActive {
+                revealAwaitingInlineReplacement()
+            }
+        }
         // Each segment holds what a swipe down on its sheet does now, and
         // each page what a swipe back on it does, for UIKit to read when a
         // gesture begins. Topmost row per native page owns its system bars.
@@ -963,6 +989,9 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
             loop.lane.post { try? await edge.close(reason: reason) }
         case .assets(let now):
             for controller in controllers.values { controller.assets = now }
+            if now != .ready && (!retiringInlineSegments.isEmpty || awaitingInlineReplacement != nil) {
+                revealAwaitingInlineReplacement()
+            }
             if case .failed(let failures) = now {
                 for failure in failures {
                     let reason = failure.reason == .offline ? "offline" : "unavailable"
@@ -986,6 +1015,7 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
             controllers = [:]
             segments = [:]
             inlineSegmentIDs.removeAll()
+            revealAwaitingInlineReplacement()
             toldPlaces = NuxMachineToldPlaces()
             addressSession = nil
         }
@@ -1052,6 +1082,9 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
                     detail: "nothing can embed \(pages[0].route): the inline container is gone")))
                 return
             }
+            if awaitingInlineReplacement != nil {
+                revealAwaitingInlineReplacement()
+            }
             let routes = pages.map(\.route).joined(separator: " ")
             logger.info("machine.embed \(routes, privacy: .public) \(id.journey).\(id.instance)")
             let segment = NuxMachineSegmentController(pages: pages.map { page($0, in: loop) })
@@ -1073,6 +1106,43 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
                 segment.view.bottomAnchor.constraint(equalTo: container.view.bottomAnchor),
             ])
             segment.didMove(toParent: container)
+            if !retiringInlineSegments.isEmpty {
+                if let topPage = segment.pages.last, topPage.framesDrawn == 0, !topPage.waitsForFiles {
+                    let shouldFade = topPage.presented.presentation == .fade && !motionReduced
+                    awaitingInlineReplacement = segment
+                    segment.view.alpha = 0
+                    topPage.onFirstFrameDrawn = { [weak self, weak segment] in
+                        guard let self else { return }
+                        guard let segment, self.awaitingInlineReplacement === segment, segment.parent != nil else {
+                            if self.awaitingInlineReplacement === segment {
+                                self.awaitingInlineReplacement = nil
+                            }
+                            if self.awaitingInlineReplacement == nil {
+                                self.detachRetiringInlineSegments()
+                            }
+                            return
+                        }
+                        if shouldFade {
+                            UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                                segment.view.alpha = 1
+                            } completion: { [weak self, weak segment] _ in
+                                MainActor.assumeIsolated {
+                                    guard let self, let segment, self.awaitingInlineReplacement === segment else { return }
+                                    self.awaitingInlineReplacement = nil
+                                    self.detachRetiringInlineSegments()
+                                }
+                            }
+                        } else {
+                            self.awaitingInlineReplacement = nil
+                            segment.view.alpha = 1
+                            self.detachRetiringInlineSegments()
+                        }
+                    }
+                } else {
+                    awaitingInlineReplacement = nil
+                    detachRetiringInlineSegments()
+                }
+            }
             container.setNeedsStatusBarAppearanceUpdate()
             container.setNeedsUpdateOfHomeIndicatorAutoHidden()
             send(.presented(id))
@@ -1085,6 +1155,9 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
             send(.presentFailed(id, NuxMachineEdgeFault(code: "edge.no-host",
                 detail: "nothing can present \(pages[0].route): the host is gone, off screen or already presenting")))
             return
+        }
+        if awaitingInlineReplacement != nil {
+            revealAwaitingInlineReplacement()
         }
         let routes = pages.map(\.route).joined(separator: " ")
         logger.info("machine.present \(routes, privacy: .public) \(id.journey).\(id.instance)")
@@ -1145,6 +1218,9 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
             send(.pagesChanged(id))
             return
         }
+        if awaitingInlineReplacement === segment {
+            revealAwaitingInlineReplacement()
+        }
         let routes = pages.map(\.route).joined(separator: " ")
         logger.info("machine.pages \(id.journey).\(id.instance) \(routes, privacy: .public)")
         segment.setPages(pages.map { page($0, in: loop) }) { [weak self] in self?.send(.pagesChanged(id)) }
@@ -1163,17 +1239,44 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
                 .filter { !inlineSegmentIDs.contains($0.id) }
                 .compactMap { segments[$0.id] }
                 .first { $0.presentingViewController != nil }
+            let cut = NuxMachineSheetState.cut(state.wanted)
+            let hasInlineReplacement = startIdx.map { index in
+                index < cut.count
+                    && inlineContainer != nil
+                    && (index == 0 || presentationMode == .inlineOnly)
+            } ?? false
+            let keepUntilReplacementDraws = hasInlineReplacement && lowestOwnedModal == nil
             let detach = { [weak self] in
                 guard let self else { return }
-                for segID in (idsToDetach.isEmpty ? [id] : idsToDetach).reversed() {
-                    self.inlineSegmentIDs.remove(segID)
-                    if let segment = self.segments[segID] {
-                        let parent = segment.parent
-                        segment.willMove(toParent: nil)
-                        segment.viewIfLoaded?.removeFromSuperview()
-                        segment.removeFromParent()
-                        parent?.setNeedsStatusBarAppearanceUpdate()
-                        parent?.setNeedsUpdateOfHomeIndicatorAutoHidden()
+                let targetIDs = idsToDetach.isEmpty ? [id] : idsToDetach
+                let clearedAwaiting: NuxMachineSegmentController?
+                if let awaiting = self.awaitingInlineReplacement, targetIDs.contains(awaiting.id) {
+                    awaiting.pages.last?.onFirstFrameDrawn = nil
+                    self.awaitingInlineReplacement = nil
+                    clearedAwaiting = awaiting
+                } else {
+                    clearedAwaiting = nil
+                }
+                if keepUntilReplacementDraws {
+                    for segID in targetIDs.reversed() {
+                        self.inlineSegmentIDs.remove(segID)
+                        guard let segment = self.segments[segID] else { continue }
+                        let isUndrawnAwaiting = (segment === clearedAwaiting)
+                            && ((segment.pages.last?.framesDrawn ?? 0) == 0)
+                        if isUndrawnAwaiting {
+                            self.detachInlineSegment(segment)
+                        } else {
+                            segment.viewIfLoaded?.isUserInteractionEnabled = false
+                            self.retiringInlineSegments.append(segment)
+                        }
+                    }
+                } else {
+                    self.detachRetiringInlineSegments()
+                    for segID in targetIDs.reversed() {
+                        self.inlineSegmentIDs.remove(segID)
+                        if let segment = self.segments[segID] {
+                            self.detachInlineSegment(segment)
+                        }
                     }
                 }
                 self.send(.dismissed(id))
@@ -1191,6 +1294,34 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
             return
         }
         below.dismiss(animated: true) { [weak self] in self?.send(.dismissed(id)) }
+    }
+
+    private func detachInlineSegment(_ segment: NuxMachineSegmentController) {
+        let parent = segment.parent
+        segment.willMove(toParent: nil)
+        segment.viewIfLoaded?.removeFromSuperview()
+        segment.removeFromParent()
+        parent?.setNeedsStatusBarAppearanceUpdate()
+        parent?.setNeedsUpdateOfHomeIndicatorAutoHidden()
+    }
+
+    private func detachRetiringInlineSegments() {
+        guard !retiringInlineSegments.isEmpty else { return }
+        let stale = retiringInlineSegments
+        retiringInlineSegments.removeAll()
+        for segment in stale {
+            detachInlineSegment(segment)
+        }
+    }
+
+    private func revealAwaitingInlineReplacement() {
+        if let replacement = awaitingInlineReplacement {
+            awaitingInlineReplacement = nil
+            replacement.pages.last?.onFirstFrameDrawn = nil
+            replacement.viewIfLoaded?.layer.removeAllAnimations()
+            replacement.viewIfLoaded?.alpha = 1
+        }
+        detachRetiringInlineSegments()
     }
 
     /// The person began swiping a sheet down. The swipe is followed to its

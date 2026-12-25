@@ -3,6 +3,7 @@ import Foundation
 import os
 import UIKit
 #if NUX_MACHINE_ENABLED && canImport(NuxMachine) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
+import NuxEngine
 import NuxMachine
 #endif
 
@@ -57,6 +58,17 @@ public final class NuxViewController: UIViewController {
             return false
         }
         return await edge.screen(for: screen.shown) != nil
+    }
+
+    package func screenUsesSharedRendererForTesting() async throws -> Bool {
+        guard let edge = presenter?.edge,
+              let screen = presenter?.screenLoop?.screens.first,
+              let runtime = await edge.screen(for: screen.shown) else {
+            return false
+        }
+        let runtimeThread = try await runtime.executorThreadIdentity()
+        let sharedThread = try await NuxieNativeSharedRenderer.shared.executorThreadIdentity()
+        return runtimeThread == sharedThread
     }
 
     package func tickFrameForTesting() {
@@ -565,6 +577,7 @@ public final class NuxViewController: UIViewController {
                 bytes: byteSource,
                 keepDisk: keepDisk,
                 callHandler: callHandler,
+                engineStepDeadline: NuxMachineEdge.defaultEngineStepDeadline,
                 hapticActuator: NuxHapticActuatorFactory.make(
                     hapticsEnabled: hapticsEnabled,
                     adapter: hapticAdapter
@@ -1088,6 +1101,7 @@ public enum NuxPresenter {
                     bytes: byteSource,
                     keepDisk: keepDisk,
                     callHandler: callHandler,
+                    engineStepDeadline: NuxMachineEdge.defaultEngineStepDeadline,
                     hapticActuator: NuxHapticActuatorFactory.make(
                         hapticsEnabled: hapticsEnabled,
                         adapter: hapticAdapter
