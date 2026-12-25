@@ -89,6 +89,10 @@ package final class NuxMachineScreenViewController: UIViewController {
     /// Current number of uncompleted Metal frames in flight on this surface,
     /// for unit tests verifying bounded 3-deep submission and drain behavior.
     package var inFlightFrameCountForTesting: Int { inFlightFrames.inFlightCount }
+    /// Whether this Screen currently needs pre-step size preparation, for unit tests.
+    package var needsSizePreparationForTesting: Bool { needsSizePreparation }
+    /// Whether this Screen currently needs `trustPointerTimes` before stepping pointers, for unit tests.
+    package var needsTrustPointerTimesForTesting: Bool { needsTrustPointerTimes }
     /// Whether an external accessibility client has queried accessibility elements.
     package var accessibilityClientActiveForTesting: Bool { accessibilityClientActive }
     /// Whether UIKit accessibility elements are currently populated for the latest frame.
@@ -177,10 +181,10 @@ package final class NuxMachineScreenViewController: UIViewController {
     /// The runtime instance `sized` was last applied to, allowing steady-state
     /// frames to skip redundant pre-step `NuxMachineEdge` actor hops.
     private weak var sizedRuntime: NuxieNativeRuntime?
-    /// Identity of the runtime whose pointer times have already been trusted,
-    /// avoiding repeated `edge.drawings` / `trustPointerTimes` actor hops on
-    /// frames 2..N of a drag gesture.
-    private var pointerTimesTrustedForRuntime: ObjectIdentifier?
+    /// Runtime whose pointer times have already been trusted, avoiding
+    /// repeated `edge.drawings` / `trustPointerTimes` actor hops on frames
+    /// 2..N of a drag gesture without `ObjectIdentifier` heap-reuse ABA.
+    private weak var pointerTimesTrustedRuntime: NuxieNativeRuntime?
     /// Bounded 3-deep Metal submission gate matching
     /// `CAMetalLayer.maximumDrawableCount = 3` and `nux-renderer`'s 3-slot ring
     /// buffers. Eliminates per-frame `await completion.wait()` stalls on steady-
@@ -1086,7 +1090,15 @@ package final class NuxMachineScreenViewController: UIViewController {
     /// current runtime.
     fileprivate var needsTrustPointerTimes: Bool {
         guard let runtime = sizedRuntime else { return true }
-        return pointerTimesTrustedForRuntime != ObjectIdentifier(runtime)
+        return pointerTimesTrustedRuntime !== runtime
+    }
+
+    /// Clears cached runtime preparation state so the next display tick
+    /// re-queries `edge.drawings(for:)` and re-applies size/pointer-times if
+    /// the live player ever changed unexpectedly.
+    fileprivate func invalidateRuntimePreparation() {
+        sizedRuntime = nil
+        pointerTimesTrustedRuntime = nil
     }
 
     /// Tell `runtime`, this Screen's player, that its pointers' times are
@@ -1100,14 +1112,13 @@ package final class NuxMachineScreenViewController: UIViewController {
     /// and its player times a drag by its steps. A refusal is the frame's
     /// fault, `engine.pointer-times`.
     fileprivate func trustPointerTimes(of runtime: NuxieNativeRuntime) async throws {
-        let runtimeID = ObjectIdentifier(runtime)
-        if pointerTimesTrustedForRuntime == runtimeID { return }
+        if pointerTimesTrustedRuntime === runtime { return }
         do {
             try await runtime.trustPointerTimes()
         } catch {
             throw NuxMachineEdgeFault(code: "engine.pointer-times", detail: "\(error)")
         }
-        pointerTimesTrustedForRuntime = runtimeID
+        pointerTimesTrustedRuntime = runtime
     }
 
     /// Lay the Screen out at its surface's size and size the renderer to
@@ -2721,6 +2732,7 @@ package final class NuxMachineScreenLoop {
                         touchingEditsSettled = true
                     }
                 } else if after != nil {
+                    screen.invalidateRuntimePreparation()
                     frameRequested = true
                 }
             }

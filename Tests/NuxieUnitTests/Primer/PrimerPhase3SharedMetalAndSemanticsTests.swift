@@ -1651,20 +1651,86 @@ final class PrimerPhase3SharedMetalAndSemanticsTests: XCTestCase {
             XCTAssertFalse(loopCoverVC.lastDrawCapturedSemantics)
             XCTAssertFalse(loopCoverVC.lastDrawCapturedFullSemanticsForTesting)
 
-            // Drive 5 steady-state 120 Hz ticks + a 3-frame pointer drag through the loop.
+            // Drive 5 steady-state 120 Hz ticks + a real 3-frame pointer drag (.down, .move, .up).
             for tick in 1...5 {
                 loop.tick(at: 10.0 + Double(tick) / 120.0)
                 await loop.lane.inLane {}
             }
             XCTAssertEqual(loopCoverVC.framesDrawn, 6)
             XCTAssertEqual(loopFirstFrameCount, 1)
+            XCTAssertFalse(loopCoverVC.needsSizePreparationForTesting)
+            XCTAssertTrue(loopCoverVC.needsTrustPointerTimesForTesting)
+
+            let loopSurface = try XCTUnwrap(
+                loopCoverVC.view.subviews.first?.subviews.first as? NuxMachineSurfaceView
+            )
+            let touchOwner = NSObject()
+            let touchID = ObjectIdentifier(touchOwner)
+            let dragSteps: [(NuxieNativePointerKind, CGPoint, TimeInterval)] = [
+                (.down, CGPoint(x: 195, y: 400), 100.0),
+                (.move, CGPoint(x: 195, y: 360), 100.008),
+                (.up, CGPoint(x: 195, y: 320), 100.016),
+            ]
+            for (offset, step) in dragSteps.enumerated() {
+                loopSurface.deliver([NuxMachineTouch(touchID, at: step.1, time: step.2)], as: step.0)
+                loop.tick(at: 10.0 + Double(6 + offset) / 120.0)
+                await loop.lane.inLane {}
+                let trustedOnRuntime = await runtime.trustsPointerTimes
+                XCTAssertTrue(trustedOnRuntime, "First pointer tick must trust pointer times on runtime")
+                XCTAssertFalse(
+                    loopCoverVC.needsTrustPointerTimesForTesting,
+                    "Pointer-times trust must remain cached across subsequent drag frames"
+                )
+            }
+            XCTAssertEqual(loopCoverVC.framesDrawn, 9)
+            XCTAssertEqual(loopFirstFrameCount, 1)
 
             let loopReadsAfter = await edge.sessionPresentedReadCountForTesting
             XCTAssertLessThanOrEqual(
                 loopReadsAfter - loopReadsBefore,
-                6,
-                "6 NuxMachineScreenLoop frames must perform at most 1 session.presented() read per frame"
+                9,
+                "9 NuxMachineScreenLoop frames must perform at most 1 session.presented() read per frame"
             )
+
+            // Verify runtime-mismatch recovery: if `sizedRuntime` mismatches the live player
+            // returned by `edge.frameWithDrawings`, `runFrame` must invalidate cached preparation
+            // so the next tick re-sizes and draws cleanly without livelocking.
+            let mismatchShared = NuxieNativeSharedRenderer()
+            let mismatchRuntime = try await NuxieNativeRuntime.openEmptySurface(
+                assets: [],
+                pixelWidth: 390,
+                pixelHeight: 844,
+                sharedRenderer: mismatchShared
+            )
+            do {
+                try await mismatchRuntime.setLayoutSize(width: 390, height: 844)
+                _ = try await mismatchRuntime.step(elapsedSeconds: 0)
+                let drewMismatch = try await loopCoverVC.applySizeAndDrawForTesting(mismatchRuntime)
+                XCTAssertTrue(drewMismatch)
+                let framesBeforeMismatchTick = loopCoverVC.framesDrawn
+                XCTAssertFalse(loopCoverVC.needsSizePreparationForTesting)
+
+                // Tick 1 observes `after.player !== sizedRuntime`, invalidates preparation,
+                // and requests a follow-up frame rather than spinning without re-sizing.
+                loop.tick(at: 10.1)
+                await loop.lane.inLane {}
+                XCTAssertEqual(loopCoverVC.framesDrawn, framesBeforeMismatchTick)
+                XCTAssertTrue(loopCoverVC.needsSizePreparationForTesting)
+                XCTAssertTrue(loopCoverVC.needsTrustPointerTimesForTesting)
+
+                // Tick 2 re-prepares for `edge`'s live runtime and draws cleanly.
+                loop.tick(at: 10.1 + 1.0 / 120.0)
+                await loop.lane.inLane {}
+                XCTAssertEqual(loopCoverVC.framesDrawn, framesBeforeMismatchTick + 1)
+                XCTAssertFalse(loopCoverVC.needsSizePreparationForTesting)
+
+                try await mismatchRuntime.close()
+                try await mismatchShared.closeForTesting()
+            } catch {
+                try? await mismatchRuntime.close()
+                try? await mismatchShared.closeForTesting()
+                throw error
+            }
 
             // Wait for any deferred C-API completions on loopCoverVC to settle.
             let loopDrainDeadline = Date().addingTimeInterval(2)
