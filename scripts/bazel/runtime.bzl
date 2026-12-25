@@ -78,11 +78,13 @@ def _runtime_repository_impl(ctx):
         ctx.symlink(raw_runtime, "Nux.xcframework")
 
     runtime_has_system_bars = _bundle_has_scene_system_bars(ctx, raw_runtime)
+    runtime_has_audio_processor_capi = _bundle_has_audio_processor_capi(ctx, raw_runtime)
     ctx.file("BUILD.bazel", _BUILD)
     ctx.file(
         "source-root.bzl",
         "SDK_SOURCE_ROOT = " + repr(str(repo_root)) + "\n" +
-        "RUNTIME_HAS_SCENE_SYSTEM_BARS = " + repr(runtime_has_system_bars) + "\n",
+        "RUNTIME_HAS_SCENE_SYSTEM_BARS = " + repr(runtime_has_system_bars) + "\n" +
+        "RUNTIME_HAS_AUDIO_PROCESSOR_CAPI = " + repr(runtime_has_audio_processor_capi) + "\n",
     )
 
 _MACHINE_BUILD = """\
@@ -123,6 +125,23 @@ _MACHINE_HEADER_PATHS = [
     "ios-arm64_x86_64-simulator/Headers/nux_machine.h",
     "ios-x86_64-simulator/Headers/nux_machine.h",
 ]
+
+_CAPI_HEADER_PATHS = [
+    "ios-arm64/Headers/nux_capi.generated.h",
+    "ios-arm64-simulator/Headers/nux_capi.generated.h",
+    "ios-arm64_x86_64-simulator/Headers/nux_capi.generated.h",
+    "ios-x86_64-simulator/Headers/nux_capi.generated.h",
+    "macos-arm64_x86_64/Headers/nux_capi.generated.h",
+    "macos-arm64/Headers/nux_capi.generated.h",
+]
+
+def _bundle_has_audio_processor_capi(ctx, bundle):
+    """Return True if any slice's nux_capi.generated.h declares nux_audio_mixer_render_planar."""
+    for rel in _CAPI_HEADER_PATHS:
+        header = bundle.get_child(rel)
+        if header.exists and "nux_audio_mixer_render_planar" in ctx.read(header):
+            return True
+    return False
 
 def _bundle_has_scene_system_bars(ctx, bundle):
     """Return True if any slice's nux_machine.h declares nux_machine_scene_system_bars."""

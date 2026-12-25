@@ -102,12 +102,34 @@ func xcframeworkHeaderContains(_ root: URL, _ token: String) -> Bool {
     }
 }
 
+func xcframeworkCapiHeaderContains(_ root: URL, _ token: String) -> Bool {
+    let candidates = [
+        "ios-arm64/Headers/nux_capi.generated.h",
+        "ios-arm64-simulator/Headers/nux_capi.generated.h",
+        "ios-arm64_x86_64-simulator/Headers/nux_capi.generated.h",
+        "ios-x86_64-simulator/Headers/nux_capi.generated.h",
+        "macos-arm64_x86_64/Headers/nux_capi.generated.h",
+        "macos-arm64/Headers/nux_capi.generated.h",
+    ]
+    return candidates.contains { relative in
+        let headerURL = root.appendingPathComponent(relative)
+        guard let contents = try? String(contentsOf: headerURL, encoding: .utf8) else {
+            return false
+        }
+        return contents.contains(token)
+    }
+}
+
 func xcframeworkDeclaresSceneSystemBars(_ root: URL) -> Bool {
     xcframeworkHeaderContains(root, "nux_machine_scene_system_bars")
 }
 
 func xcframeworkDeclaresSwipePressesInteractive(_ root: URL) -> Bool {
     xcframeworkHeaderContains(root, "NUX_MACHINE_SWIPE_PRESSES_INTERACTIVE")
+}
+
+func xcframeworkDeclaresAudioProcessorCAPI(_ root: URL) -> Bool {
+    xcframeworkCapiHeaderContains(root, "nux_audio_mixer_render_planar")
 }
 
 func releaseTagVersion(_ url: String) -> (Int, Int, Int)? {
@@ -132,6 +154,26 @@ func releaseTagSupportsSwipePressesInteractive(_ url: String) -> Bool {
     guard let version = releaseTagVersion(url) else { return false }
     return version >= (0, 18, 0)
 }
+
+func releaseTagSupportsAudioProcessorCAPI(_ url: String) -> Bool {
+    guard let version = releaseTagVersion(url) else { return false }
+    return version >= (0, 18, 0)
+}
+
+let runtimeHasAudioProcessorCAPI: Bool = {
+    let runtimeIsStaged = FileManager.default.fileExists(atPath: localRuntimeURL.path)
+    if localRuntimeSelection != "0" && runtimeIsStaged {
+        if machineTestsOnly && FileManager.default.fileExists(atPath: localTestsOnlyRuntimeURL.path) {
+            return xcframeworkDeclaresAudioProcessorCAPI(localTestsOnlyRuntimeURL)
+        }
+        return xcframeworkDeclaresAudioProcessorCAPI(localRuntimeURL)
+    }
+    return releaseTagSupportsAudioProcessorCAPI(releasedRuntimeURL)
+}()
+
+let engineSwiftDefines: [SwiftSetting] = runtimeHasAudioProcessorCAPI
+    ? [.define("NUX_AUDIO_PROCESSOR_CAPI", .when(platforms: [.iOS, .macOS]))]
+    : []
 
 let machineHasSceneSystemBars: Bool = {
     if machineTestsOnly {
@@ -302,7 +344,7 @@ let package = Package(
             ],
             swiftSettings: [
                 .enableExperimentalFeature("StrictConcurrency")
-            ]
+            ] + engineSwiftDefines
         ),
         .target(
             name: "Nux",
@@ -414,7 +456,7 @@ let package = Package(
             resources: [
                 .process("Fixtures")
             ],
-            swiftSettings: machineSwiftDefines
+            swiftSettings: machineSwiftDefines + engineSwiftDefines
         ),
         .testTarget(
             name: "NuxieIntegrationTests",

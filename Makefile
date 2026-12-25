@@ -202,7 +202,11 @@ generate: check-staged-runtime-xcframework check-xcodegen check-privacy-manifest
 	if grep -Rqs "nux_machine_scene_system_bars" "$$SYSBARS_HEADER_ROOT" --include="nux_machine.h" 2>/dev/null; then \
 		SYSBARS_COND="NUX_MACHINE_SCENE_SYSTEM_BARS"; \
 	fi; \
-	CURRENT_HASH=$$( (echo "machine_sdk=$$MACHINE_SDK machine=$$MACHINE runtime=$$RUNTIME_XCFRAMEWORK sim_h=$$SIM_HEADERS sim_l=$$SIM_LIB dev_h=$$DEV_HEADERS dev_l=$$DEV_LIB x86=$$SIM_X86_64_COND sysbars=$$SYSBARS_COND"; cat project.yml project-machine-sdk.yml project-machine.yml; find Sources Tests Examples -type f -print | sort) | shasum -a 256 | awk '{print $$1}' ); \
+	AUDIO_PROC_COND=""; \
+	if grep -Rqs "nux_audio_mixer_render_planar" "$$RUNTIME_XCFRAMEWORK" --include="nux_capi.generated.h" 2>/dev/null; then \
+		AUDIO_PROC_COND="NUX_AUDIO_PROCESSOR_CAPI"; \
+	fi; \
+	CURRENT_HASH=$$( (echo "machine_sdk=$$MACHINE_SDK machine=$$MACHINE runtime=$$RUNTIME_XCFRAMEWORK sim_h=$$SIM_HEADERS sim_l=$$SIM_LIB dev_h=$$DEV_HEADERS dev_l=$$DEV_LIB x86=$$SIM_X86_64_COND sysbars=$$SYSBARS_COND audioproc=$$AUDIO_PROC_COND"; cat project.yml project-machine-sdk.yml project-machine.yml; find Sources Tests Examples -type f -print | sort) | shasum -a 256 | awk '{print $$1}' ); \
 	STORED_HASH=$$(cat "$(XCODEGEN_INPUTS)" 2>/dev/null || true); \
 	if [ -d "$(XCODEPROJ)" ] && [ "$$CURRENT_HASH" = "$$STORED_HASH" ]; then \
 		echo "Xcode project is up to date."; \
@@ -218,6 +222,7 @@ generate: check-staged-runtime-xcframework check-xcodegen check-privacy-manifest
 		NUX_MACHINE_SIM_X86_64_CONDITION=$$SIM_X86_64_COND \
 		NUX_MACHINE_SIM_X86_64_LDFLAG=$$SIM_X86_64_LDFLAG \
 		NUX_MACHINE_SYSTEM_BARS_CONDITION=$$SYSBARS_COND \
+		NUX_AUDIO_PROCESSOR_CAPI_CONDITION=$$AUDIO_PROC_COND \
 		xcodegen generate; \
 		echo "$$CURRENT_HASH" > "$(XCODEGEN_INPUTS)"; \
 		touch "$(XCODEGEN_STAMP)"; \

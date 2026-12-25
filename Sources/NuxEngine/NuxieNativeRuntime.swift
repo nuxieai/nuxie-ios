@@ -1,4 +1,5 @@
 #if (os(iOS) || os(macOS)) && !targetEnvironment(macCatalyst)
+import AVFoundation
 import Foundation
 import Darwin
 import CoreGraphics
@@ -1781,6 +1782,59 @@ package actor NuxieNativeRuntime {
         try await runOnExecutor { try state.player.setReduceTransparency(reduceTransparency) }
     }
 
+    /// Retain a thread-safe, reference-counted handle to this player's Luau
+    /// audio processor mixer (`NuxAudioMixer`), or `nil` when the linked
+    /// runtime predates the Luau audio processor C-ABI.
+    package func retainAudioProcessorMixer() async throws -> NuxAudioProcessorMixer? {
+        let state = try requireState()
+        return try await runOnExecutor { try state.player.retainAudioProcessorMixer() }
+    }
+
+    /// Configure the host output audio format (`sampleRate`, `channels`,
+    /// `maxFrames`) used for subsequently started Luau audio processors.
+    package func configureAudioProcessor(
+        sampleRate: UInt32,
+        channels: UInt32 = 2,
+        maxFrames: UInt32 = 1024
+    ) async throws {
+        let state = try requireState()
+        try await runOnExecutor {
+            try state.player.configureAudioProcessor(
+                sampleRate: sampleRate,
+                channels: channels,
+                maxFrames: maxFrames
+            )
+        }
+    }
+
+    /// Enable or disable deterministic offline audio processor rendering
+    /// (used by headless preview/video renderers and deterministic tests).
+    package func setAudioProcessorOffline(
+        enabled: Bool,
+        sampleRate: UInt32 = 48_000,
+        channels: UInt32 = 2,
+        maxFrames: UInt32 = 1024
+    ) async throws {
+        let state = try requireState()
+        try await runOnExecutor {
+            try state.player.setAudioProcessorOffline(
+                enabled: enabled,
+                sampleRate: sampleRate,
+                channels: channels,
+                maxFrames: maxFrames
+            )
+        }
+    }
+
+    /// Advance the deterministic offline audio frame clock reported to
+    /// `Audio.time()` / `Audio.timeFrame()` while offline mode is active.
+    package func setAudioProcessorOfflineFrame(_ frame: UInt64) async throws {
+        let state = try requireState()
+        try await runOnExecutor {
+            try state.player.setAudioProcessorOfflineFrame(frame)
+        }
+    }
+
     package func step(
         inputs: [NuxieNativePlayerInput] = [],
         pointers: [NuxieNativePointerEvent] = [],
@@ -3412,6 +3466,65 @@ private final class NuxieNativePlayerHandle: @unchecked Sendable {
         try requireOK(fn(player, reduceTransparency ? 1 : 0), operation: "set player reduce transparency")
     }
 
+    func retainAudioProcessorMixer() throws -> NuxAudioProcessorMixer? {
+        let player = try owned.require()
+        #if NUX_AUDIO_PROCESSOR_CAPI
+        var raw: OpaquePointer?
+        try requireOK(
+            nux_player_audio_processor_mixer_retain(player, &raw),
+            operation: "retain audio processor mixer"
+        )
+        guard let raw else {
+            throw NuxieNativeRuntimeError.missingHandle("audio processor mixer")
+        }
+        return NuxAudioProcessorMixer(pointer: raw)
+        #else
+        _ = player
+        return nil
+        #endif
+    }
+
+    func configureAudioProcessor(sampleRate: UInt32, channels: UInt32, maxFrames: UInt32) throws {
+        let player = try owned.require()
+        #if NUX_AUDIO_PROCESSOR_CAPI
+        try requireOK(
+            nux_player_audio_processor_configure(player, sampleRate, channels, maxFrames),
+            operation: "configure audio processor format"
+        )
+        #else
+        _ = (player, sampleRate, channels, maxFrames)
+        #endif
+    }
+
+    func setAudioProcessorOffline(
+        enabled: Bool,
+        sampleRate: UInt32,
+        channels: UInt32,
+        maxFrames: UInt32
+    ) throws {
+        let player = try owned.require()
+        #if NUX_AUDIO_PROCESSOR_CAPI
+        try requireOK(
+            nux_player_audio_processor_set_offline(player, enabled, sampleRate, channels, maxFrames),
+            operation: "set audio processor offline mode"
+        )
+        #else
+        _ = (player, enabled, sampleRate, channels, maxFrames)
+        #endif
+    }
+
+    func setAudioProcessorOfflineFrame(_ frame: UInt64) throws {
+        let player = try owned.require()
+        #if NUX_AUDIO_PROCESSOR_CAPI
+        try requireOK(
+            nux_player_audio_processor_set_offline_frame(player, frame),
+            operation: "set audio processor offline frame"
+        )
+        #else
+        _ = (player, frame)
+        #endif
+    }
+
     func info() throws -> NuxieNativePlayerInfo {
         var value = NuxPlayerInfo()
         value.struct_size = UInt32(MemoryLayout<NuxPlayerInfo>.size)
@@ -4826,6 +4939,274 @@ extension NuxieNativeRuntime {
                 playing: playing ? 1 : 0, available: available ? 1 : 0)
             try requireOK(nux_player_video_report_clock(try state.player.require(), componentID, CACurrentMediaTime(), &sample), operation: "report video clock")
         }
+    }
+}
+
+/// Non-owning, value-typed render-thread pointer to a `NuxAudioMixer` whose
+/// strong C reference is owned by the control plane via
+/// `NuxAudioProcessorMixer.retainRawHandle()` / `release()`.
+///
+/// Capturing this struct inside a CoreAudio `AVAudioSourceNode` render block
+/// performs ZERO Swift ARC retains/releases, ZERO heap allocations, ZERO locks,
+/// and ZERO Objective-C calls.
+package struct NuxAudioProcessorRawHandle: @unchecked Sendable, Hashable {
+    fileprivate let pointer: OpaquePointer
+
+    fileprivate init(pointer: OpaquePointer) {
+        self.pointer = pointer
+    }
+
+    /// Lock-free O(1) active processor lane count (safe from any thread).
+    @inline(__always)
+    package var activeCount: UInt32 {
+        #if NUX_AUDIO_PROCESSOR_CAPI
+        nux_audio_mixer_active_count(pointer)
+        #else
+        0
+        #endif
+    }
+
+    /// Release one strong C reference previously obtained via
+    /// `NuxAudioProcessorMixer.retainRawHandle()`.
+    ///
+    /// Call ONLY on the control plane AFTER the `AVAudioSourceNode` has been
+    /// detached from a stopped/paused `AVAudioEngine` so no CoreAudio render
+    /// callback can still be executing.
+    package func release() {
+        #if NUX_AUDIO_PROCESSOR_CAPI
+        _ = nux_audio_mixer_release(pointer)
+        #endif
+    }
+
+    /// Pull planar Float32 PCM frames directly into up to 2 caller-owned
+    /// non-overlapping channel buffers (mono when `right == nil`, stereo when
+    /// both are non-nil) and zero-fill any unfilled tail frames.
+    ///
+    /// Hard real-time safe: ZERO Swift ARC, ZERO heap allocations, ZERO locks.
+    @inline(__always)
+    package func renderPlanar(
+        left: UnsafeMutablePointer<Float>,
+        right: UnsafeMutablePointer<Float>?,
+        frameCount: UInt32,
+        sampleRate: UInt32
+    ) -> UInt32 {
+        let total = Int(frameCount)
+        guard total > 0 else { return 0 }
+        #if NUX_AUDIO_PROCESSOR_CAPI
+        let written: UInt32
+        if let right {
+            var ptrs: (UnsafeMutablePointer<Float>?, UnsafeMutablePointer<Float>?) = (left, right)
+            written = withUnsafeMutablePointer(to: &ptrs) { tuplePtr in
+                tuplePtr.withMemoryRebound(to: UnsafeMutablePointer<Float>?.self, capacity: 2) { base in
+                    nux_audio_mixer_render_planar(pointer, base, 2, frameCount, sampleRate)
+                }
+            }
+        } else {
+            var ptr: UnsafeMutablePointer<Float>? = left
+            written = withUnsafeMutablePointer(to: &ptr) { base in
+                nux_audio_mixer_render_planar(pointer, base, 1, frameCount, sampleRate)
+            }
+        }
+        let clampedWritten = min(Int(written), total)
+        if clampedWritten < total {
+            let remaining = total - clampedWritten
+            left.advanced(by: clampedWritten).initialize(repeating: 0, count: remaining)
+            right?.advanced(by: clampedWritten).initialize(repeating: 0, count: remaining)
+        }
+        return UInt32(clampedWritten)
+        #else
+        _ = sampleRate
+        left.initialize(repeating: 0, count: total)
+        right?.initialize(repeating: 0, count: total)
+        return frameCount
+        #endif
+    }
+
+    /// Pull Float32 PCM frames directly into a CoreAudio `AudioBufferList`
+    /// inside an `AVAudioSourceNode` render callback.
+    ///
+    /// Supports standard non-interleaved stereo/mono (`mNumberBuffers >= 1`,
+    /// `mNumberChannels == 1`) with stack-only channel pointers (max 2 rendered
+    /// channels; any extra buffers zero-filled), plus an interleaved
+    /// single-buffer fallback (`mNumberBuffers == 1`, `mNumberChannels > 1`).
+    /// Always zero-fills any unfilled tail frames.
+    ///
+    /// Hard real-time safe: ZERO Swift ARC, ZERO heap allocations, ZERO locks,
+    /// ZERO Objective-C calls.
+    @inline(__always)
+    package func renderAudioBufferList(
+        _ audioBufferList: UnsafeMutablePointer<AudioBufferList>,
+        frameCount: UInt32,
+        sampleRate: UInt32
+    ) -> UInt32 {
+        let buffers = UnsafeMutableAudioBufferListPointer(audioBufferList)
+        let bufferCount = buffers.count
+        let requestedFrames = Int(frameCount)
+        guard bufferCount > 0, requestedFrames > 0 else { return 0 }
+
+        if bufferCount == 1, buffers[0].mNumberChannels > 1 {
+            let chCount = Int(buffers[0].mNumberChannels)
+            guard let rawData = buffers[0].mData else { return 0 }
+            let capSamples = Int(buffers[0].mDataByteSize) / MemoryLayout<Float>.size
+            let usableFrames = min(requestedFrames, capSamples / max(1, chCount))
+            guard usableFrames > 0 else { return 0 }
+            let floatPtr = rawData.assumingMemoryBound(to: Float.self)
+            #if NUX_AUDIO_PROCESSOR_CAPI
+            let written: UInt32
+            if chCount <= 8 {
+                written = nux_audio_mixer_render_interleaved(
+                    pointer,
+                    floatPtr,
+                    UInt32(usableFrames),
+                    UInt32(chCount),
+                    sampleRate
+                )
+            } else {
+                written = 0
+            }
+            let clamped = min(Int(written), usableFrames)
+            if clamped < usableFrames {
+                floatPtr.advanced(by: clamped * chCount).initialize(
+                    repeating: 0,
+                    count: (usableFrames - clamped) * chCount
+                )
+            }
+            return UInt32(clamped)
+            #else
+            _ = sampleRate
+            floatPtr.initialize(repeating: 0, count: usableFrames * chCount)
+            return UInt32(usableFrames)
+            #endif
+        }
+
+        guard let ch0Data = buffers[0].mData else {
+            return 0
+        }
+        let ch0Cap = Int(buffers[0].mDataByteSize) / MemoryLayout<Float>.size
+        let ch0Ptr = ch0Data.assumingMemoryBound(to: Float.self)
+
+        var ch1Ptr: UnsafeMutablePointer<Float>? = nil
+        var ch1Cap = 0
+        var usableFrames = min(requestedFrames, ch0Cap)
+        if bufferCount >= 2, let ch1Data = buffers[1].mData {
+            ch1Cap = Int(buffers[1].mDataByteSize) / MemoryLayout<Float>.size
+            ch1Ptr = ch1Data.assumingMemoryBound(to: Float.self)
+            usableFrames = min(usableFrames, ch1Cap)
+        }
+
+        if bufferCount > 2 {
+            for index in 2..<bufferCount {
+                if let extraData = buffers[index].mData {
+                    let extraCap = Int(buffers[index].mDataByteSize) / MemoryLayout<Float>.size
+                    let count = min(requestedFrames, extraCap)
+                    if count > 0 {
+                        extraData.assumingMemoryBound(to: Float.self).initialize(repeating: 0, count: count)
+                    }
+                }
+            }
+        }
+
+        guard usableFrames > 0 else { return 0 }
+        let written = renderPlanar(
+            left: ch0Ptr,
+            right: ch1Ptr,
+            frameCount: UInt32(usableFrames),
+            sampleRate: sampleRate
+        )
+        if usableFrames < requestedFrames {
+            let ch0Tail = min(requestedFrames, ch0Cap) - usableFrames
+            if ch0Tail > 0 {
+                ch0Ptr.advanced(by: usableFrames).initialize(repeating: 0, count: ch0Tail)
+            }
+            if let ch1Ptr {
+                let ch1Tail = min(requestedFrames, ch1Cap) - usableFrames
+                if ch1Tail > 0 {
+                    ch1Ptr.advanced(by: usableFrames).initialize(repeating: 0, count: ch1Tail)
+                }
+            }
+        }
+        return written
+    }
+}
+
+/// Safe, reference-counted Swift handle to a player's real-time-safe Luau audio
+/// processor mixer (`NuxAudioMixer`).
+///
+/// The C `NuxAudioMixer` pointer is immutable for the lifetime of this Swift
+/// instance and released exactly once in `deinit` via `nux_audio_mixer_release`,
+/// so `activeCount` is a lock-free O(1) atomic load safe from any thread.
+package final class NuxAudioProcessorMixer: @unchecked Sendable {
+    /// Whether the linked `Nux.xcframework` exports the Luau audio processor C-ABI.
+    package static var isSupported: Bool {
+        #if NUX_AUDIO_PROCESSOR_CAPI
+        true
+        #else
+        false
+        #endif
+    }
+
+    private let pointer: OpaquePointer
+
+    fileprivate init(pointer: OpaquePointer) {
+        self.pointer = pointer
+    }
+
+    deinit {
+        #if NUX_AUDIO_PROCESSOR_CAPI
+        _ = nux_audio_mixer_release(pointer)
+        #endif
+    }
+
+    /// Lock-free O(1) count of active or starting Luau audio processor lanes.
+    package var activeCount: UInt32 {
+        #if NUX_AUDIO_PROCESSOR_CAPI
+        nux_audio_mixer_active_count(pointer)
+        #else
+        0
+        #endif
+    }
+
+    /// Retain an independent Swift-managed reference via `nux_audio_mixer_retain`.
+    package func retainCopy() -> NuxAudioProcessorMixer? {
+        #if NUX_AUDIO_PROCESSOR_CAPI
+        guard nux_audio_mixer_retain(pointer) == NUX_STATUS_OK.rawValue else {
+            return nil
+        }
+        return NuxAudioProcessorMixer(pointer: pointer)
+        #else
+        return nil
+        #endif
+    }
+
+    /// Retain one C reference (`nux_audio_mixer_retain`) and return a value-typed
+    /// raw handle for zero-ARC capture inside CoreAudio `AVAudioSourceNode`.
+    ///
+    /// Every non-nil handle returned MUST be balanced by exactly one
+    /// `handle.release()` call on the control plane after audio rendering stops.
+    package func retainRawHandle() -> NuxAudioProcessorRawHandle? {
+        #if NUX_AUDIO_PROCESSOR_CAPI
+        guard nux_audio_mixer_retain(pointer) == NUX_STATUS_OK.rawValue else {
+            return nil
+        }
+        return NuxAudioProcessorRawHandle(pointer: pointer)
+        #else
+        return nil
+        #endif
+    }
+
+    /// Convenience planar pull for direct testing and offline capture.
+    package func renderPlanar(
+        left: UnsafeMutablePointer<Float>,
+        right: UnsafeMutablePointer<Float>?,
+        frameCount: UInt32,
+        sampleRate: UInt32
+    ) -> UInt32 {
+        NuxAudioProcessorRawHandle(pointer: pointer).renderPlanar(
+            left: left,
+            right: right,
+            frameCount: frameCount,
+            sampleRate: sampleRate
+        )
     }
 }
 
