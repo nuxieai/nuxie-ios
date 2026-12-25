@@ -82,7 +82,7 @@ let machineSupportsSimX86_64: Bool = {
     }
     return false
 }()
-func xcframeworkDeclaresSceneSystemBars(_ root: URL) -> Bool {
+func xcframeworkHeaderContains(_ root: URL, _ token: String) -> Bool {
     let candidates = [
         "ios-arm64/Headers/NuxMachineC/nux_machine.h",
         "ios-arm64-simulator/Headers/NuxMachineC/nux_machine.h",
@@ -98,17 +98,35 @@ func xcframeworkDeclaresSceneSystemBars(_ root: URL) -> Bool {
         guard let contents = try? String(contentsOf: headerURL, encoding: .utf8) else {
             return false
         }
-        return contents.contains("nux_machine_scene_system_bars")
+        return contents.contains(token)
     }
 }
 
-func releaseTagSupportsSceneSystemBars(_ url: String) -> Bool {
-    guard let marker = url.range(of: "/nux-apple-v") else { return false }
+func xcframeworkDeclaresSceneSystemBars(_ root: URL) -> Bool {
+    xcframeworkHeaderContains(root, "nux_machine_scene_system_bars")
+}
+
+func xcframeworkDeclaresSwipePressesInteractive(_ root: URL) -> Bool {
+    xcframeworkHeaderContains(root, "NUX_MACHINE_SWIPE_PRESSES_INTERACTIVE")
+}
+
+func releaseTagVersion(_ url: String) -> (Int, Int, Int)? {
+    guard let marker = url.range(of: "/nux-apple-v") else { return nil }
     let tail = url[marker.upperBound...]
     let tag = tail.split(separator: "/").first ?? ""
     let parts = tag.split(separator: ".").compactMap { Int($0) }
-    guard parts.count >= 3 else { return false }
-    return (parts[0], parts[1], parts[2]) > (0, 16, 0)
+    guard parts.count >= 3 else { return nil }
+    return (parts[0], parts[1], parts[2])
+}
+
+func releaseTagSupportsSceneSystemBars(_ url: String) -> Bool {
+    guard let version = releaseTagVersion(url) else { return false }
+    return version > (0, 16, 0)
+}
+
+func releaseTagSupportsSwipePressesInteractive(_ url: String) -> Bool {
+    guard let version = releaseTagVersion(url) else { return false }
+    return version > (0, 17, 0)
 }
 
 let machineHasSceneSystemBars: Bool = {
@@ -122,6 +140,17 @@ let machineHasSceneSystemBars: Bool = {
     return releaseTagSupportsSceneSystemBars(releasedRuntimeURL)
 }()
 
+let machineHasSwipePressesInteractiveHeader: Bool = {
+    if machineTestsOnly {
+        return xcframeworkDeclaresSwipePressesInteractive(localMachineURL)
+    }
+    let runtimeIsStaged = FileManager.default.fileExists(atPath: localRuntimeURL.path)
+    if localRuntimeSelection != "0" && runtimeIsStaged {
+        return xcframeworkDeclaresSwipePressesInteractive(localRuntimeURL)
+    }
+    return releaseTagSupportsSwipePressesInteractive(releasedRuntimeURL)
+}()
+
 let machineSwiftDefines: [SwiftSetting] = {
     var defines: [SwiftSetting] = [
         .define("NUX_MACHINE_ENABLED", .when(platforms: [.iOS])),
@@ -131,6 +160,9 @@ let machineSwiftDefines: [SwiftSetting] = {
     }
     if machineHasSceneSystemBars {
         defines.append(.define("NUX_MACHINE_SCENE_SYSTEM_BARS", .when(platforms: [.iOS])))
+    }
+    if machineHasSwipePressesInteractiveHeader {
+        defines.append(.define("NUX_MACHINE_SWIPE_PRESSES_INTERACTIVE_HEADER", .when(platforms: [.iOS])))
     }
     return defines
 }()

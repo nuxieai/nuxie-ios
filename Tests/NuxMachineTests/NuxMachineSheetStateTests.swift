@@ -661,6 +661,51 @@ final class NuxMachineSheetStateTests: XCTestCase {
         XCTAssertEqual(state.segments, [State.Segment(pages: [home], phase: .up)])
     }
 
+    /// An interactive-press edge swipe (`swipeBack == .pressesInteractive`):
+    /// cancelling sends nothing, committing delivers once with zero double
+    /// transition when the handler pops cleanly, and if the handler's behavior
+    /// changed mid-drag to keep the page and push a confirmation modal, the
+    /// page is pushed back and the modal is presented once delivery finishes.
+    func testAnInteractivePressEdgeSwipeCancelsCommitsAndHandlesMidDragChange() {
+        let interactiveStep = NuxMachinePresented(
+            shown: step.shown, route: step.route, presentation: .push, swipeBack: .pressesInteractive
+        )
+        var cancelled = State()
+        _ = cancelled.handle(.started)
+        settle(&cancelled, cancelled.handle(shows([home, interactiveStep])))
+        XCTAssertEqual(cancelled.handle(.edgeSwipeBegan(interactiveStep.shown)), [])
+        XCTAssertEqual(cancelled.handle(.edgeSwipeEnded(interactiveStep.shown, completed: false)), [])
+        XCTAssertEqual(cancelled.closing, [])
+        XCTAssertEqual(cancelled.segments, [State.Segment(pages: [home, interactiveStep], phase: .up)])
+
+        var committed = State()
+        _ = committed.handle(.started)
+        settle(&committed, committed.handle(shows([home, interactiveStep])))
+        _ = committed.handle(.edgeSwipeBegan(interactiveStep.shown))
+        XCTAssertEqual(committed.handle(.edgeSwipeEnded(interactiveStep.shown, completed: true)),
+                       [.swipe(interactiveStep.shown, .back)])
+        XCTAssertEqual(committed.handle(shows([home])), [])
+        XCTAssertEqual(committed.handle(.swipeDelivered(interactiveStep.shown)), [])
+        XCTAssertEqual(committed.segments, [State.Segment(pages: [home], phase: .up)])
+
+        // Mid-drag change: handler now stays on `step` and pushes confirmation sheet `plans`.
+        var changed = State()
+        _ = changed.handle(.started)
+        settle(&changed, changed.handle(shows([home, interactiveStep])))
+        _ = changed.handle(.edgeSwipeBegan(interactiveStep.shown))
+        XCTAssertEqual(changed.handle(.edgeSwipeEnded(interactiveStep.shown, completed: true)),
+                       [.swipe(interactiveStep.shown, .back)])
+        let nonInteractiveStep = NuxMachinePresented(
+            shown: step.shown, route: step.route, presentation: .push, swipeBack: .presses
+        )
+        XCTAssertEqual(changed.handle(shows([home, nonInteractiveStep, plans])), [],
+                       "must wait for swipeDelivered before pushing step back")
+        XCTAssertEqual(changed.handle(.swipeDelivered(interactiveStep.shown)),
+                       [.setPages(home.shown, [home, nonInteractiveStep])])
+        XCTAssertEqual(changed.handle(.pagesChanged(home.shown)),
+                       [.present([plans], over: home.shown)])
+    }
+
     /// A swipe back UIKit held is sent once, on the page on top, and the
     /// page stays; one on a segment's first page is no one's.
     func testAHeldEdgeSwipeIsSentOnce() {

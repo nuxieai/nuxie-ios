@@ -2509,18 +2509,38 @@ package enum NuxMachineSwipeGesture: Equatable, Sendable {
 
 /// What a swipe does, as the machine works it out: the presentation stays
 /// and nothing is delivered, the control its row's `swipe=` names is
-/// pressed, or the presentation closes. The rule is the machine's; a host
-/// only asks it and acts on the answer.
+/// pressed (non-interactively when pressing it does not cleanly pop or
+/// dismiss this presentation, or interactively when a read-only probe
+/// verified it cleanly pops/dismisses), or the presentation closes. The
+/// rule is the machine's; a host only asks it and acts on the answer.
 package enum NuxMachineSwipeWould: Equatable, Sendable {
     case stays
     case presses
+    case pressesInteractive
     case closes
 
-    fileprivate init(_ answer: UInt32) throws {
+    /// Whether UIKit may run its native 1:1 interactive edge-pop or sheet
+    /// drag-down transition and deliver the swipe only on completion.
+    package var runsNatively: Bool {
+        switch self {
+        case .closes, .pressesInteractive: true
+        case .stays, .presses: false
+        }
+    }
+
+    #if NUX_MACHINE_SWIPE_PRESSES_INTERACTIVE_HEADER
+    private static let pressesInteractiveRawValue = UInt32(NUX_MACHINE_SWIPE_PRESSES_INTERACTIVE.rawValue)
+    #else
+    /// Matches `NUX_MACHINE_SWIPE_PRESSES_INTERACTIVE = 3` in `nux_machine.h`.
+    private static let pressesInteractiveRawValue: UInt32 = 3
+    #endif
+
+    package init(_ answer: UInt32) throws {
         switch answer {
         case UInt32(NUX_MACHINE_SWIPE_STAYS.rawValue): self = .stays
         case UInt32(NUX_MACHINE_SWIPE_PRESSES.rawValue): self = .presses
         case UInt32(NUX_MACHINE_SWIPE_CLOSES.rawValue): self = .closes
+        case Self.pressesInteractiveRawValue: self = .pressesInteractive
         default: throw NuxMachineError.unknownAnswer(answer)
         }
     }

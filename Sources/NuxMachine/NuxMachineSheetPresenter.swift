@@ -85,16 +85,18 @@ package struct NuxMachineSheetStatus: Equatable, Sendable {
 ///   segment with each report, since UIKit asks before a drag begins:
 ///   - stays: the native dismissal is held; UIKit's attempt is delivered as
 ///     a swipe once, and it does nothing;
-///   - presses: the native dismissal is held; UIKit's attempt is delivered
-///     as a swipe once: the press of the control its row's `swipe=` names,
-///     then whatever that does (the machine's own pop, say);
-///   - closes: the native dismissal runs, and when it completes (not when
-///     the person lets go) the swipe is delivered and the machine closes
-///     the entry.
+///   - presses: the native dismissal is held (the control does not cleanly
+///     dismiss the sheet, e.g. opens a confirmation dialog); UIKit's attempt
+///     is delivered as a swipe once: the press of the control its row's
+///     `swipe=` names, then whatever that does;
+///   - closes or pressesInteractive: the native dismissal runs 1:1 under
+///     the finger, and when it completes (not when the person lets go) the
+///     swipe is delivered so the machine closes the entry or runs the clean
+///     dismiss control handler.
 ///   The answer can change between the read and the delivery, so the
 ///   presenter acts on what the machine did, through what it then shows: a
 ///   held swipe that closes dismisses the sheet natively, and a completed
-///   one that does not close presents the sheet again
+///   one that does not close or cleanly dismiss presents the sheet again
 ///   (`machine.swipe.changed`). A cancelled swipe sends nothing, and so
 ///   does a swipe or an escape on a sheet whose loading screen is up.
 /// - What a swipe back from the edge on a pushed page does is the
@@ -103,11 +105,12 @@ package struct NuxMachineSheetStatus: Equatable, Sendable {
 ///   keeps working with the bar hidden, is about to begin:
 ///   - stays or presses: the pop does not begin, and the swipe is
 ///     delivered once as held;
-///   - closes: the native pop runs, and when it completes (not when the
-///     person lets go) the swipe is delivered and the machine closes the
-///     page. The answer can change in between: a held swipe that closes
-///     gets the machine's pop, and a completed pop that does not close is
-///     pushed back (`machine.swipe.changed`).
+///   - closes or pressesInteractive: the native pop runs 1:1 under the
+///     finger, and when it completes (not when the person lets go) the
+///     swipe is delivered so the machine closes the page or runs the clean
+///     back control handler. The answer can change in between: a held swipe
+///     that closes gets the machine's pop, and a completed pop that no
+///     longer cleanly pops is pushed back (`machine.swipe.changed`).
 ///   A page at the bottom of its segment takes no edge swipe. A pushed page
 ///   inside a sheet can take both gestures: each reads its own answer, and
 ///   UIKit gives the touch to one of the two recognizers.
@@ -1316,7 +1319,7 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
     private func swiped(_ shown: NuxMachineShown, _ did: NuxMachineSwipeDid, native: Bool) {
         let said = String(describing: did)
         logger.info("machine.swipe.did \(shown.journey).\(shown.instance) \(said, privacy: .public)")
-        if native, case .delivered(let what) = did, what != .closes {
+        if native, case .delivered(let what) = did, !what.runsNatively {
             logger.info("machine.swipe.changed \(shown.journey).\(shown.instance) \(said, privacy: .public)")
         }
         send(.swipeDelivered(shown))
