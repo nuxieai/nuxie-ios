@@ -272,14 +272,30 @@ final class LuauAudioProcessorIntegrationTests: XCTestCase {
         private(set) var attachedIds: [UInt64] = []
         private(set) var detachedIds: [UInt64] = []
         private(set) var preclaimCount = 0
+        private(set) var resumePreclaimCount = 0
         private(set) var mutedHistory: [Bool] = []
         private(set) var pausedHistory: [Bool] = []
         private(set) var disposed = false
+        private var simulatedNeedsRestart = false
+        private var failNextAttach = false
 
         var currentAttachedIds: [UInt64] { lock.withLock { attachedIds } }
         var currentDetachedIds: [UInt64] { lock.withLock { detachedIds } }
         var currentPreclaimCount: Int { lock.withLock { preclaimCount } }
+        var currentResumePreclaimCount: Int { lock.withLock { resumePreclaimCount } }
         var isDisposed: Bool { lock.withLock { disposed } }
+
+        func setSimulatedNeedsRestart(_ value: Bool) {
+            lock.withLock { simulatedNeedsRestart = value }
+        }
+
+        func setFailNextAttach(_ value: Bool) {
+            lock.withLock { failNextAttach = value }
+        }
+
+        var needsEngineRestart: Bool {
+            lock.withLock { simulatedNeedsRestart }
+        }
 
         func startVoice(
             id: UInt64,
@@ -307,8 +323,12 @@ final class LuauAudioProcessorIntegrationTests: XCTestCase {
 
         func invalidateClip(path: String) {}
 
-        func prepareAudioSessionForPlayback() async {
-            lock.withLock { preclaimCount += 1 }
+        func prepareAudioSessionForPlayback(forResume: Bool) async -> Bool {
+            lock.withLock {
+                preclaimCount += 1
+                if forResume { resumePreclaimCount += 1 }
+            }
+            return true
         }
 
         func attachProcessorMixer(
@@ -318,6 +338,11 @@ final class LuauAudioProcessorIntegrationTests: XCTestCase {
             paused: Bool
         ) -> Bool {
             lock.withLock {
+                if failNextAttach {
+                    failNextAttach = false
+                    return false
+                }
+                simulatedNeedsRestart = false
                 attachedIds.append(id)
                 return true
             }
@@ -334,9 +359,12 @@ final class LuauAudioProcessorIntegrationTests: XCTestCase {
 
     @MainActor
     private final class MockAudioSessionBackend: ExperienceVideoAudioSession.Backend {
+        struct ActivationError: Error {}
+
         var category: AVAudioSession.Category = .soloAmbient
         var mode: AVAudioSession.Mode = .default
         var categoryOptions: AVAudioSession.CategoryOptions = []
+        var failActivation = false
         var setCategoryCalls: [(AVAudioSession.Category, AVAudioSession.CategoryOptions)] = []
         var setActiveCalls: [Bool] = []
 
@@ -353,6 +381,9 @@ final class LuauAudioProcessorIntegrationTests: XCTestCase {
 
         func setActive(_ active: Bool, options: AVAudioSession.SetActiveOptions) throws {
             setActiveCalls.append(active)
+            if active && failActivation {
+                throw ActivationError()
+            }
         }
     }
 
@@ -577,6 +608,7 @@ final class LuauAudioProcessorIntegrationTests: XCTestCase {
                 try await Task.sleep(nanoseconds: 20_000_000)
             }
             XCTAssertEqual(audioPlayer.activeProcessorMixerCount, 0, "idle hysteresis must detach inactive mixer")
+            XCTAssertEqual(audioPlayer.registeredProcessorMixerCount, 0, "idle detach must release mixer registration")
             XCTAssertEqual(backend.currentDetachedIds, [1])
 
             // Tap Start button (y = 300..360) -> must immediately re-attach!
@@ -815,6 +847,169 @@ final class LuauAudioProcessorIntegrationTests: XCTestCase {
             }
             let finalActivePlayers = await MainActor.run { ExperienceVideoAudioSession.activePlayerCount }
             XCTAssertEqual(finalActivePlayers, 0, "dispose must release ExperienceVideoAudioSession claim")
+        } catch {
+            try? await edge.close()
+            throw error
+        }
+    }
+
+    func test_failed_audio_session_preclaim_blocks_start_and_recovers_on_next_frame() async throws {
+        try XCTSkipUnless(
+            NuxAudioProcessorMixer.isSupported,
+            "Linked Nux.xcframework predates NUX_AUDIO_PROCESSOR_CAPI"
+        )
+
+        let mockSession = await MainActor.run { () -> MockAudioSessionBackend in
+            let mock = MockAudioSessionBackend()
+            mock.failActivation = true
+            ExperienceVideoAudioSession.setBackendForTesting(mock)
+            return mock
+        }
+        defer {
+            Task { @MainActor in
+                ExperienceVideoAudioSession.setBackendForTesting(nil)
+            }
+        }
+
+        let audioPlayer = Scene3dAudioPlayer(processorIdleHysteresis: 0.2)
+        let session = try NuxMachineSession(plan: try SingingBowlBundle.planData())
+        let edge = NuxMachineEdge(
+            session: session,
+            store: NoopStore(),
+            bytes: try SingingBowlBundle.byteSource(),
+            scene3dAudio: audioPlayer,
+            onReport: { _ in }
+        )
+        let now: Int64 = 6_000_000
+
+        do {
+            await edge.start(event: "started", now: now)
+            await edge.assetsAnswered()
+            await edge.frame(elapsedSeconds: 0, now: now)
+            await edge.frame(elapsedSeconds: 1.0 / 60.0, now: now + 16)
+
+            // Preclaim threw: must not attach or start AVAudioEngine without .ambient,
+            // and must not leak a stale registration.
+            XCTAssertEqual(audioPlayer.activeProcessorMixerCount, 0)
+            XCTAssertEqual(audioPlayer.registeredProcessorMixerCount, 0)
+            let activeWhileFailing = await MainActor.run { ExperienceVideoAudioSession.activePlayerCount }
+            XCTAssertEqual(activeWhileFailing, 0)
+
+            // Once activation succeeds again, the very next active frame must claim .ambient and attach.
+            await MainActor.run { mockSession.failActivation = false }
+            await edge.frame(elapsedSeconds: 1.0 / 60.0, now: now + 32)
+            XCTAssertEqual(audioPlayer.activeProcessorMixerCount, 1)
+            let (recoveredActive, recoveredCategory) = await MainActor.run {
+                (ExperienceVideoAudioSession.activePlayerCount, mockSession.category)
+            }
+            XCTAssertEqual(recoveredActive, 1)
+            XCTAssertEqual(recoveredCategory, .ambient)
+
+            try await edge.close()
+        } catch {
+            try? await edge.close()
+            throw error
+        }
+    }
+
+    func test_presence_background_pause_and_resume_reclaims_ambient_session_before_restarting() async throws {
+        try XCTSkipUnless(
+            NuxAudioProcessorMixer.isSupported,
+            "Linked Nux.xcframework predates NUX_AUDIO_PROCESSOR_CAPI"
+        )
+
+        let mockSession = await MainActor.run { () -> MockAudioSessionBackend in
+            let mock = MockAudioSessionBackend()
+            ExperienceVideoAudioSession.setBackendForTesting(mock)
+            return mock
+        }
+        defer {
+            Task { @MainActor in
+                ExperienceVideoAudioSession.setBackendForTesting(nil)
+            }
+        }
+
+        let audioPlayer = Scene3dAudioPlayer(processorIdleHysteresis: 0.5)
+        let session = try NuxMachineSession(plan: try SingingBowlBundle.planData())
+        let edge = NuxMachineEdge(
+            session: session,
+            store: NoopStore(),
+            bytes: try SingingBowlBundle.byteSource(),
+            scene3dAudio: audioPlayer,
+            onReport: { _ in }
+        )
+        let now: Int64 = 7_000_000
+
+        do {
+            await edge.start(event: "started", now: now)
+            await edge.assetsAnswered()
+            await edge.frame(elapsedSeconds: 0, now: now)
+            await edge.frame(elapsedSeconds: 1.0 / 60.0, now: now + 16)
+            XCTAssertEqual(audioPlayer.activeProcessorMixerCount, 1)
+
+            // Background pauses engine and releases ambient audio session claim.
+            await edge.presence(here: false, now: now + 50)
+            let pauseDeadline = Date().addingTimeInterval(1.0)
+            while Date() < pauseDeadline {
+                let count = await MainActor.run { ExperienceVideoAudioSession.activePlayerCount }
+                if count == 0 { break }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            let (pausedActive, pausedCategory) = await MainActor.run {
+                (ExperienceVideoAudioSession.activePlayerCount, mockSession.category)
+            }
+            XCTAssertEqual(pausedActive, 0)
+            XCTAssertEqual(pausedCategory, .soloAmbient)
+
+            // Returning to foreground awaits ambient session claim BEFORE restarting engine.
+            await edge.presence(here: true, now: now + 100)
+            let (resumedActive, resumedCategory) = await MainActor.run {
+                (ExperienceVideoAudioSession.activePlayerCount, mockSession.category)
+            }
+            XCTAssertEqual(resumedActive, 1, "ambient session must already be active when presence(here: true) resumes playback")
+            XCTAssertEqual(resumedCategory, .ambient)
+
+            try await edge.close()
+        } catch {
+            try? await edge.close()
+            throw error
+        }
+    }
+
+    func test_failed_engine_restart_retries_on_subsequent_active_sync() async throws {
+        try XCTSkipUnless(
+            NuxAudioProcessorMixer.isSupported,
+            "Linked Nux.xcframework predates NUX_AUDIO_PROCESSOR_CAPI"
+        )
+
+        let backend = RecordingAudioBackend()
+        let audioPlayer = Scene3dAudioPlayer(processorIdleHysteresis: 1.0, backend: backend)
+        let session = try NuxMachineSession(plan: try SingingBowlBundle.planData())
+        let edge = NuxMachineEdge(
+            session: session,
+            store: NoopStore(),
+            bytes: try SingingBowlBundle.byteSource(),
+            scene3dAudio: audioPlayer,
+            onReport: { _ in }
+        )
+        let now: Int64 = 8_000_000
+
+        do {
+            await edge.start(event: "started", now: now)
+            await edge.assetsAnswered()
+            await edge.frame(elapsedSeconds: 0, now: now)
+            await edge.frame(elapsedSeconds: 1.0 / 60.0, now: now + 16)
+            XCTAssertEqual(backend.currentAttachedIds, [1])
+            XCTAssertEqual(backend.currentPreclaimCount, 1)
+
+            // Simulate engine.start() failing during a route configuration change.
+            backend.setSimulatedNeedsRestart(true)
+            await edge.frame(elapsedSeconds: 1.0 / 60.0, now: now + 32)
+            XCTAssertEqual(backend.currentPreclaimCount, 2, "failed engine restart must re-preclaim ambient session")
+            XCTAssertEqual(backend.currentAttachedIds, [1, 1], "failed engine restart must retry attach/start on next active sync")
+            XCTAssertFalse(backend.needsEngineRestart)
+
+            try await edge.close()
         } catch {
             try? await edge.close()
             throw error

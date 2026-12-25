@@ -146,7 +146,9 @@ package protocol Scene3dAudioBackend: AnyObject, Sendable {
         paused: Bool
     ) -> Bool
     func detachProcessorMixer(id: UInt64)
-    func prepareAudioSessionForPlayback() async
+    func setPaused(_ paused: Bool, allowEngineStart: Bool)
+    var needsEngineRestart: Bool { get }
+    func prepareAudioSessionForPlayback(forResume: Bool) async -> Bool
     func reconcileAudioSessionClaim()
     func triggerConfigurationChangeForTesting()
     func dispose()
@@ -164,7 +166,15 @@ extension Scene3dAudioBackend {
 
     package func detachProcessorMixer(id: UInt64) {}
 
-    package func prepareAudioSessionForPlayback() async {}
+    package func setPaused(_ paused: Bool, allowEngineStart: Bool) {
+        if allowEngineStart || paused {
+            setPaused(paused)
+        }
+    }
+
+    package var needsEngineRestart: Bool { false }
+
+    package func prepareAudioSessionForPlayback(forResume: Bool) async -> Bool { true }
 
     package func reconcileAudioSessionClaim() {}
 
@@ -241,6 +251,10 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
     }
 
     private let lock = NSLock()
+    /// Serializes backend processor attach/detach/idle-expire/dispose transitions
+    /// so an expired idle timer can never overtake and detach a concurrently
+    /// restarted mixer. Lock order: `processorMutationLock` -> `lock` (never reverse).
+    private let processorMutationLock = NSLock()
     private let idleMonitorQueue = DispatchQueue(
         label: "com.nuxie.scene3d.audio.processor-idle",
         qos: .utility
@@ -254,6 +268,7 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
     private var processorIdleTimer: DispatchSourceTimer?
     private var nextVoiceId: UInt64 = 1
     private var nextProcessorGeneration: UInt64 = 1
+    private var pauseRevision: UInt64 = 0
     private var muted = false
     private var paused = false
     private var disposed = false
@@ -279,6 +294,11 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
 
     package var activeProcessorMixerCount: Int {
         lock.withLock { processors.values.reduce(0) { $0 + ($1.attached ? 1 : 0) } }
+    }
+
+    /// Total processor registrations currently held (for leak verification in tests).
+    package var registeredProcessorMixerCount: Int {
+        lock.withLock { processors.count }
     }
 
     package var isMuted: Bool {
@@ -368,6 +388,7 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
         let changed: Bool = lock.withLock {
             guard !disposed, self.paused != paused else { return false }
             self.paused = paused
+            self.pauseRevision &+= 1
             return true
         }
         if changed {
@@ -375,24 +396,66 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
         }
     }
 
+    /// Async pause/resume for `NuxMachineEdge` that reclaims the shared
+    /// `.ambient` `ExperienceVideoAudioSession` on `@MainActor` BEFORE
+    /// restarting `AVAudioEngine` after backgrounding or recovery suspension.
+    package func setPausedAsync(_ paused: Bool) async {
+        if paused {
+            setPaused(true)
+            return
+        }
+        let plan: (revision: UInt64, needsSessionClaim: Bool)? = lock.withLock {
+            guard !disposed, self.paused else { return nil }
+            let hasActive = !activeVoices.isEmpty || processors.values.contains(where: \.attached)
+            return (pauseRevision, !muted && hasActive)
+        }
+        guard let plan else { return }
+
+        var claimed = true
+        if plan.needsSessionClaim {
+            claimed = await backend.prepareAudioSessionForPlayback(forResume: true)
+        }
+
+        let shouldApply: Bool = lock.withLock {
+            guard !disposed, self.paused, self.pauseRevision == plan.revision else {
+                return false
+            }
+            self.paused = false
+            self.pauseRevision &+= 1
+            return true
+        }
+        if shouldApply {
+            backend.setPaused(false, allowEngineStart: !plan.needsSessionClaim || claimed)
+        } else if plan.needsSessionClaim && claimed {
+            backend.reconcileAudioSessionClaim()
+        }
+    }
+
     /// Async variant of `syncProcessorMixer` for `NuxMachineEdge` that ensures
     /// `ExperienceVideoAudioSession` configures `.ambient` on `@MainActor`
     /// BEFORE `AVAudioEngine.start()` activates CoreAudio (preventing even a
-    /// brief interruption of host background music on first playback).
+    /// brief interruption of host background music on first playback or restart).
     @discardableResult
     package func syncProcessorMixerAsync(id: UInt64, mixer: NuxAudioProcessorMixer) async -> Bool {
+        let activeCount = mixer.activeCount
         let needsSessionPreclaim: Bool = {
-            guard mixer.activeCount > 0 else { return false }
+            guard activeCount > 0 else { return false }
+            let needsRestart = backend.needsEngineRestart
             return lock.withLock {
                 guard !disposed, !muted, !paused else { return false }
-                if let existing = processors[id], existing.mixer === mixer, existing.attached {
+                if let existing = processors[id], existing.mixer === mixer, existing.attached, !needsRestart {
                     return false
                 }
                 return true
             }
         }()
         if needsSessionPreclaim {
-            await backend.prepareAudioSessionForPlayback()
+            let claimed = await backend.prepareAudioSessionForPlayback(forResume: false)
+            if !claimed {
+                // Do not start CoreAudio under `.soloAmbient` when ambient session
+                // activation failed; return false so a subsequent active frame retries.
+                return false
+            }
         }
         let attached = syncProcessorMixer(id: id, mixer: mixer)
         if needsSessionPreclaim && !attached {
@@ -404,90 +467,118 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
     /// Synchronize one screen's Luau audio processor mixer against its lock-free
     /// `activeCount`:
     /// - When `activeCount > 0`: lazily attaches an `AVAudioSourceNode` and
-    ///   starts `AVAudioEngine` (clearing any idle hysteresis timer).
+    ///   starts `AVAudioEngine` (clearing any idle hysteresis timer), or retries
+    ///   starting the engine if a prior restart failed.
     /// - When `activeCount == 0`: never touches `AVAudioEngine`/`AVAudioSession`
     ///   if not already attached; if attached, marks idle start so the monitor
     ///   detaches cleanly after `processorIdleHysteresis` (~0.5s).
     ///
-    /// Returns `true` while this mixer remains attached on the audio backend.
+    /// Returns `true` while this mixer remains attached and running (or paused).
     @discardableResult
     package func syncProcessorMixer(id: UInt64, mixer: NuxAudioProcessorMixer) -> Bool {
         let activeCount = mixer.activeCount
         let nowNanos = DispatchTime.now().uptimeNanoseconds
 
-        enum Action {
-            case noop(Bool)
-            case attach(generation: UInt64, muted: Bool, paused: Bool, detachPrevious: Bool)
-        }
-
-        let action: Action = lock.withLock {
-            guard !disposed else { return .noop(false) }
-            if activeCount > 0 {
-                if var existing = processors[id], existing.mixer === mixer, existing.attached {
-                    existing.idleSinceNanos = nil
-                    processors[id] = existing
-                    ensureIdleMonitorTimerLocked()
-                    return .noop(true)
-                }
-                let detachPrevious = processors[id]?.attached ?? false
-                let generation = nextProcessorGeneration
-                nextProcessorGeneration &+= 1
-                processors[id] = RegisteredProcessor(
-                    id: id,
-                    mixer: mixer,
-                    attached: true,
-                    idleSinceNanos: nil,
-                    generation: generation
-                )
-                return .attach(
-                    generation: generation,
-                    muted: muted,
-                    paused: paused,
-                    detachPrevious: detachPrevious
-                )
-            } else {
-                guard var existing = processors[id], existing.attached else {
-                    return .noop(false)
+        if activeCount == 0 {
+            return lock.withLock {
+                guard !disposed, var existing = processors[id], existing.attached else {
+                    return false
                 }
                 if existing.idleSinceNanos == nil {
                     existing.idleSinceNanos = nowNanos
                     processors[id] = existing
                 }
                 ensureIdleMonitorTimerLocked()
-                return .noop(true)
+                return true
             }
         }
 
-        switch action {
-        case .noop(let isAttached):
-            return isAttached
-        case .attach(let generation, let muted, let paused, let detachPrevious):
-            if detachPrevious {
+        // Fast steady-state path: already attached with the same mixer and engine healthy.
+        if !backend.needsEngineRestart {
+            let alreadyHealthy: Bool = lock.withLock {
+                guard !disposed else { return false }
+                if var existing = processors[id], existing.mixer === mixer, existing.attached {
+                    existing.idleSinceNanos = nil
+                    processors[id] = existing
+                    ensureIdleMonitorTimerLocked()
+                    return true
+                }
+                return false
+            }
+            if alreadyHealthy {
+                return true
+            }
+        }
+
+        return processorMutationLock.withLock {
+            let needsRestart = backend.needsEngineRestart
+            let plan: (
+                alreadyHealthy: Bool,
+                wasSameAttached: Bool,
+                detachPrevious: Bool,
+                generation: UInt64,
+                muted: Bool,
+                paused: Bool
+            )? = lock.withLock {
+                guard !disposed else { return nil }
+                if var existing = processors[id], existing.mixer === mixer, existing.attached {
+                    if !needsRestart {
+                        existing.idleSinceNanos = nil
+                        processors[id] = existing
+                        ensureIdleMonitorTimerLocked()
+                        return (true, true, false, existing.generation, muted, paused)
+                    }
+                    existing.idleSinceNanos = nil
+                    processors[id] = existing
+                    return (false, true, false, existing.generation, muted, paused)
+                }
+                let detachPrevious = processors[id]?.attached ?? false
+                let generation = nextProcessorGeneration
+                nextProcessorGeneration &+= 1
+                return (false, false, detachPrevious, generation, muted, paused)
+            }
+
+            guard let plan else { return false }
+            if plan.alreadyHealthy { return true }
+
+            if plan.detachPrevious {
                 backend.detachProcessorMixer(id: id)
             }
             let attached = backend.attachProcessorMixer(
                 id: id,
                 mixer: mixer,
-                muted: muted,
-                paused: paused
+                muted: plan.muted,
+                paused: plan.paused
             )
-            let shouldRollbackDetach: Bool = lock.withLock {
-                guard !disposed,
-                      var current = processors[id],
-                      current.generation == generation else {
+
+            let rollbackDetach: Bool = lock.withLock {
+                if disposed {
+                    processors.removeValue(forKey: id)
+                    cancelIdleMonitorIfUnusedLocked()
                     return attached
                 }
-                if !attached {
-                    current.attached = false
-                    current.idleSinceNanos = nil
-                    processors[id] = current
-                    cancelIdleMonitorIfUnusedLocked()
+                if attached {
+                    processors[id] = RegisteredProcessor(
+                        id: id,
+                        mixer: mixer,
+                        attached: true,
+                        idleSinceNanos: nil,
+                        generation: plan.generation
+                    )
+                    ensureIdleMonitorTimerLocked()
                     return false
                 }
-                ensureIdleMonitorTimerLocked()
+                // If retrying engine restart for an already-attached source failed,
+                // keep the registration so teardown still detaches it and future active
+                // frames retry via `needsEngineRestart`. For fresh failed attaches,
+                // drop the entry completely so no stale mixer reference leaks.
+                if !plan.wasSameAttached {
+                    processors.removeValue(forKey: id)
+                    cancelIdleMonitorIfUnusedLocked()
+                }
                 return false
             }
-            if shouldRollbackDetach {
+            if rollbackDetach {
                 backend.detachProcessorMixer(id: id)
                 return false
             }
@@ -498,15 +589,17 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
     /// Immediately detach and release a screen's Luau audio processor mixer
     /// (e.g. when popping/closing that screen) without waiting for idle hysteresis.
     package func removeProcessorMixer(id: UInt64) {
-        let shouldDetach: Bool = lock.withLock {
-            guard let removed = processors.removeValue(forKey: id) else {
-                return false
+        processorMutationLock.withLock {
+            let shouldDetach: Bool = lock.withLock {
+                guard let removed = processors.removeValue(forKey: id) else {
+                    return false
+                }
+                cancelIdleMonitorIfUnusedLocked()
+                return removed.attached
             }
-            cancelIdleMonitorIfUnusedLocked()
-            return removed.attached
-        }
-        if shouldDetach {
-            backend.detachProcessorMixer(id: id)
+            if shouldDetach {
+                backend.detachProcessorMixer(id: id)
+            }
         }
     }
 
@@ -517,42 +610,46 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
     }
 
     package func stopAll() {
-        let (victimIds, processorIds): ([UInt64], [UInt64]) = lock.withLock {
-            let ids = activeVoices.map(\.id)
-            activeVoices.removeAll()
-            let attachedProcessors = processors.values.filter(\.attached).map(\.id)
-            processors.removeAll()
-            cancelIdleMonitorTimerLocked()
-            return (ids, attachedProcessors)
-        }
-        for id in victimIds {
-            backend.stopVoice(id: id)
-        }
-        for id in processorIds {
-            backend.detachProcessorMixer(id: id)
+        processorMutationLock.withLock {
+            let (victimIds, processorIds): ([UInt64], [UInt64]) = lock.withLock {
+                let ids = activeVoices.map(\.id)
+                activeVoices.removeAll()
+                let attachedProcessors = processors.values.filter(\.attached).map(\.id)
+                processors.removeAll()
+                cancelIdleMonitorTimerLocked()
+                return (ids, attachedProcessors)
+            }
+            for id in victimIds {
+                backend.stopVoice(id: id)
+            }
+            for id in processorIds {
+                backend.detachProcessorMixer(id: id)
+            }
         }
     }
 
     package func dispose() {
-        let (shouldDispose, victimIds, processorIds): (Bool, [UInt64], [UInt64]) = lock.withLock {
-            guard !disposed else { return (false, [], []) }
-            disposed = true
-            let ids = activeVoices.map(\.id)
-            activeVoices.removeAll()
-            let attachedProcessors = processors.values.filter(\.attached).map(\.id)
-            processors.removeAll()
-            cancelIdleMonitorTimerLocked()
-            clips.removeAll()
-            return (true, ids, attachedProcessors)
+        processorMutationLock.withLock {
+            let (shouldDispose, victimIds, processorIds): (Bool, [UInt64], [UInt64]) = lock.withLock {
+                guard !disposed else { return (false, [], []) }
+                disposed = true
+                let ids = activeVoices.map(\.id)
+                activeVoices.removeAll()
+                let attachedProcessors = processors.values.filter(\.attached).map(\.id)
+                processors.removeAll()
+                cancelIdleMonitorTimerLocked()
+                clips.removeAll()
+                return (true, ids, attachedProcessors)
+            }
+            guard shouldDispose else { return }
+            for id in victimIds {
+                backend.stopVoice(id: id)
+            }
+            for id in processorIds {
+                backend.detachProcessorMixer(id: id)
+            }
+            backend.dispose()
         }
-        guard shouldDispose else { return }
-        for id in victimIds {
-            backend.stopVoice(id: id)
-        }
-        for id in processorIds {
-            backend.detachProcessorMixer(id: id)
-        }
-        backend.dispose()
     }
 
     private func ensureIdleMonitorTimerLocked() {
@@ -598,13 +695,13 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
             return
         }
         // Poll lock-free atomic active counts outside `lock`.
-        let counts: [(id: UInt64, generation: UInt64, activeCount: UInt32)] = snapshot.map {
-            ($0.id, $0.generation, $0.mixer.activeCount)
+        let counts: [(id: UInt64, mixer: NuxAudioProcessorMixer, generation: UInt64, activeCount: UInt32)] = snapshot.map {
+            ($0.id, $0.mixer, $0.generation, $0.mixer.activeCount)
         }
         let nowNanos = DispatchTime.now().uptimeNanoseconds
-        let toDetach: [UInt64] = lock.withLock {
+        let candidates: [(id: UInt64, mixer: NuxAudioProcessorMixer, generation: UInt64)] = lock.withLock {
             guard !disposed else { return [] }
-            var detach: [UInt64] = []
+            var expired: [(id: UInt64, mixer: NuxAudioProcessorMixer, generation: UInt64)] = []
             for item in counts {
                 guard var entry = processors[item.id],
                       entry.attached,
@@ -614,21 +711,50 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
                     processors[item.id] = entry
                 } else if let idleSince = entry.idleSinceNanos {
                     if nowNanos >= idleSince, nowNanos &- idleSince >= processorIdleHysteresisNanos {
-                        entry.attached = false
-                        entry.idleSinceNanos = nil
-                        processors[item.id] = entry
-                        detach.append(item.id)
+                        expired.append((item.id, item.mixer, item.generation))
                     }
                 } else {
                     entry.idleSinceNanos = nowNanos
                     processors[item.id] = entry
                 }
             }
-            cancelIdleMonitorIfUnusedLocked()
-            return detach
+            return expired
         }
-        for id in toDetach {
-            backend.detachProcessorMixer(id: id)
+        guard !candidates.isEmpty else { return }
+
+        // Serialize idle detaches with `syncProcessorMixer` / `removeProcessorMixer` / `dispose`
+        // and re-verify activeCount + generation inside `processorMutationLock` so an expired
+        // idle timer can never detach a concurrently restarted mixer.
+        processorMutationLock.withLock {
+            let recheckNow = DispatchTime.now().uptimeNanoseconds
+            for candidate in candidates {
+                let stillInactive = candidate.mixer.activeCount == 0
+                let shouldDetach: Bool = lock.withLock {
+                    guard !disposed,
+                          var entry = processors[candidate.id],
+                          entry.attached,
+                          entry.generation == candidate.generation else {
+                        return false
+                    }
+                    if !stillInactive {
+                        entry.idleSinceNanos = nil
+                        processors[candidate.id] = entry
+                        return false
+                    }
+                    guard let idleSince = entry.idleSinceNanos,
+                          recheckNow >= idleSince,
+                          recheckNow &- idleSince >= processorIdleHysteresisNanos else {
+                        return false
+                    }
+                    // Drop the entry completely so closed/idle mixers never accumulate.
+                    processors.removeValue(forKey: candidate.id)
+                    cancelIdleMonitorIfUnusedLocked()
+                    return true
+                }
+                if shouldDetach {
+                    backend.detachProcessorMixer(id: candidate.id)
+                }
+            }
         }
     }
 
@@ -838,18 +964,54 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
         }
     }
 
-    func prepareAudioSessionForPlayback() async {
-        let preclaim: (claimID: UUID, state: AudioSessionClaimState)? = lock.withLock {
-            guard !disposed, !paused, !muted, !audioSessionClaimed else { return nil }
+    var needsEngineRestart: Bool {
+        lock.withLock {
+            !disposed && !paused && (!voices.isEmpty || !processorSources.isEmpty) && !(engine?.isRunning ?? false)
+        }
+    }
+
+    func prepareAudioSessionForPlayback(forResume: Bool) async -> Bool {
+        let check: (alreadyClaimed: Bool, shouldAttempt: Bool, claimID: UUID) = lock.withLock {
+            guard !disposed, !muted, (forResume || !paused) else {
+                return (false, false, sessionClaimID)
+            }
+            return (audioSessionClaimed, !audioSessionClaimed, sessionClaimID)
+        }
+        if check.alreadyClaimed { return true }
+        guard check.shouldAttempt else { return true }
+
+        let succeeded: Bool = await MainActor.run {
+            do {
+                try ExperienceVideoAudioSession.update(id: check.claimID, policy: 0, audible: true)
+                return true
+            } catch {
+                return false
+            }
+        }
+        guard succeeded else {
+            // `ExperienceVideoAudioSession` rolled back its registration on failure;
+            // leave `audioSessionClaimed == false` so future attempts retry cleanly.
+            return false
+        }
+
+        let shouldKeep: Bool = lock.withLock {
+            guard !disposed, !muted, (forResume || !paused) else {
+                sessionClaimState.setDesired(false)
+                return false
+            }
             audioSessionClaimed = true
             sessionClaimState.setDesired(true)
-            return (sessionClaimID, sessionClaimState)
+            return true
         }
-        guard let preclaim else { return }
-        await MainActor.run {
-            let desired = preclaim.state.desired
-            try? ExperienceVideoAudioSession.update(id: preclaim.claimID, policy: 0, audible: desired)
+        if !shouldKeep {
+            let state = sessionClaimState
+            await MainActor.run {
+                let desired = state.desired
+                try? ExperienceVideoAudioSession.update(id: check.claimID, policy: 0, audible: desired)
+            }
+            return false
         }
+        return true
     }
 
     func reconcileAudioSessionClaim() {
@@ -880,7 +1042,12 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
                 if existing.mixer === mixer {
                     masterMixer?.outputVolume = muted ? 0.0 : 1.0
                     if !paused, let engine, !engine.isRunning {
-                        try? engine.start()
+                        do {
+                            try engine.start()
+                        } catch {
+                            updateAudioSessionClaimLocked()
+                            return false
+                        }
                     }
                     updateAudioSessionClaimLocked()
                     return true
@@ -960,6 +1127,10 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
     }
 
     func setPaused(_ paused: Bool) {
+        setPaused(paused, allowEngineStart: true)
+    }
+
+    func setPaused(_ paused: Bool, allowEngineStart: Bool) {
         lock.withLock {
             guard !disposed, self.paused != paused else { return }
             self.paused = paused
@@ -969,11 +1140,12 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
                     voice.player.pause()
                 }
                 engine?.pause()
-            } else if hasActiveWork, let engine {
+            } else if allowEngineStart, hasActiveWork, let engine {
                 if !engine.isRunning {
                     do {
                         try engine.start()
                     } catch {
+                        updateAudioSessionClaimLocked()
                         return
                     }
                 }
@@ -1260,16 +1432,33 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
 
     private func updateAudioSessionClaimLocked() {
         let hasActiveWork = !voices.isEmpty || !processorSources.isEmpty
-        let shouldClaim = !disposed && !paused && !muted && hasActiveWork
+        let engineActive = engine?.isRunning ?? false
+        let shouldClaim = !disposed && !paused && !muted && hasActiveWork && engineActive
         guard shouldClaim != audioSessionClaimed else { return }
         audioSessionClaimed = shouldClaim
         sessionClaimState.setDesired(shouldClaim)
         let claimID = sessionClaimID
         let state = sessionClaimState
-        Task { @MainActor in
+        Task { @MainActor [weak self] in
             // Policy 0 = ambient: mixes with host music and obeys iOS hardware silent switch.
             let desired = state.desired
-            try? ExperienceVideoAudioSession.update(id: claimID, policy: 0, audible: desired)
+            do {
+                try ExperienceVideoAudioSession.update(id: claimID, policy: 0, audible: desired)
+            } catch {
+                if desired {
+                    // Roll back local claim state when activation failed so subsequent
+                    // syncs retry instead of assuming the ambient session is active.
+                    self?.handleAudioSessionClaimFailed()
+                }
+            }
+        }
+    }
+
+    private func handleAudioSessionClaimFailed() {
+        lock.withLock {
+            guard !disposed else { return }
+            audioSessionClaimed = false
+            sessionClaimState.setDesired(false)
         }
     }
 

@@ -2501,7 +2501,7 @@ package actor NuxMachineEdge {
                 }
                 isHere = here
                 presenceFlag.isHere = here
-                scene3dAudio?.setPaused(shouldPauseAudio)
+                await scene3dAudio?.setPausedAsync(shouldPauseAudio)
                 log.append(.presence(here: here))
                 await apply(rows, now: now, &delivery)
             }
@@ -3362,7 +3362,7 @@ package actor NuxMachineEdge {
     /// without discarding active voice keys so loops resume after retry.
     private func syncMediaSuspension() async {
         guard fault == nil, !closedScreen else { return }
-        scene3dAudio?.setPaused(shouldPauseAudio)
+        await scene3dAudio?.setPausedAsync(shouldPauseAudio)
         let topIndex = screens.count - 1
         let recoverySuspended = hasDeferredPictureRecoveryBlock
         for (index, screen) in screens.enumerated() {
@@ -3664,7 +3664,7 @@ package actor NuxMachineEdge {
             if !gone.activeAudioKeys.isEmpty {
                 scene3dAudio?.stop(keys: gone.activeAudioKeys)
             }
-            if gone.audioProcessorAttached, gone.audioProcessorId != 0 {
+            if gone.audioProcessorId != 0 {
                 scene3dAudio?.removeProcessorMixer(id: gone.audioProcessorId)
             }
             if gone.hapticPlayerId != 0 {
