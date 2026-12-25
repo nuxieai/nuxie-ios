@@ -521,6 +521,33 @@ package struct NuxMachineSemanticTap: Equatable, Sendable {
     }
 }
 
+/// Live drawing resources for one open presentation, returned by
+/// [`NuxMachineEdge.drawings(for:)`] and [`NuxMachineEdge.frameWithDrawings`].
+package struct NuxMachineScreenDrawing: Sendable {
+    package let player: NuxieNativeRuntime
+    package let canvas: UInt32
+    package let faces: [UInt32: NuxMachineFace]
+
+    package init(player: NuxieNativeRuntime, canvas: UInt32, faces: [UInt32: NuxMachineFace]) {
+        self.player = player
+        self.canvas = canvas
+        self.faces = faces
+    }
+}
+
+/// Coalesced result of one display-loop frame turn: the frame report plus
+/// the live player snapshots before and after the frame's deliveries, saving
+/// redundant per-screen `NuxMachineEdge` actor hops on every 120 Hz tick.
+package struct NuxMachineFrameStepResult: Sendable {
+    package let frame: NuxMachineFrame
+    /// Live players present before the frame's step ran (empty while closed or
+    /// blocked on deferred-picture recovery).
+    package let preStepPlayers: [NuxMachineShown: NuxieNativeRuntime]
+    /// Live drawing resources remaining after the frame's step, asset settle,
+    /// and store answers finished.
+    package let drawings: [NuxMachineShown: NuxMachineScreenDrawing]
+}
+
 /// What one frame did.
 package struct NuxMachineFrame: Equatable, Sendable {
     /// The engine events and press taps the Screen reported in this frame, in
@@ -1120,6 +1147,16 @@ package actor NuxMachineEdge {
     private var assetNews = false
     /// Where the files stand, as the owner was last told.
     private var assetsTold: NuxMachineAssets = .ready
+    /// Delivery-scoped cache of `session.presented()`, invalidated on every
+    /// mutating session call within a delivery and cleared on delivery exit.
+    /// Eliminates 5–11 redundant `session.presented()` C-FFI + array copies per
+    /// 120 Hz frame across `stepPlayers`, `followRows`, `readIslands`,
+    /// `readDrawnFields`, `sync`, and `waitsForFrame`.
+    private var cachingPresented = false
+    private var presentedCache: [NuxMachinePresented]?
+    /// Total calls made to `session.presented()` by `showing()`, for unit tests
+    /// verifying per-frame snapshot caching.
+    package private(set) var sessionPresentedReadCountForTesting = 0
 
     /// Whether work only a frame consumes is waiting for one, the one rule
     /// a host's frames follow. A frame consumes three things:
@@ -1497,6 +1534,28 @@ package actor NuxMachineEdge {
                   let screen = screens.first(where: { $0.presented.shown == shown }),
                   let player = screen.player else { return nil }
             return (player, screen.canvas, screen.faces)
+        }
+    }
+
+    /// Batched version of [`drawing(for:)`] returning live drawing resources for
+    /// all requested presentations in a single `inTurn` actor hop.
+    package func drawings(for showns: [NuxMachineShown]) async -> [NuxMachineShown: NuxMachineScreenDrawing] {
+        guard !showns.isEmpty else { return [:] }
+        return await inTurn { _ in
+            guard !closedScreen, !hasDeferredPictureRecoveryBlock else { return [:] }
+            var result: [NuxMachineShown: NuxMachineScreenDrawing] = [:]
+            result.reserveCapacity(showns.count)
+            for shown in showns {
+                if let screen = screens.first(where: { $0.presented.shown == shown }),
+                   let player = screen.player {
+                    result[shown] = NuxMachineScreenDrawing(
+                        player: player,
+                        canvas: screen.canvas,
+                        faces: screen.faces
+                    )
+                }
+            }
+            return result
         }
     }
 
@@ -2229,7 +2288,41 @@ package actor NuxMachineEdge {
         elapsedSeconds: Float,
         now: Int64
     ) async -> NuxMachineFrame {
+        await frameWithDrawings(
+            pointers: pointers,
+            semanticTaps: semanticTaps,
+            scrolls: scrolls,
+            focusInputs: focusInputs,
+            textEdits: textEdits,
+            on: touched,
+            elapsedSeconds: elapsedSeconds,
+            now: now
+        ).frame
+    }
+
+    /// Runs one frame turn and returns both the [`NuxMachineFrame`] and the
+    /// live player snapshots before and after the frame's deliveries in the
+    /// same `inTurn`, eliminating separate per-screen actor hops on every tick.
+    package func frameWithDrawings(
+        pointers: [NuxieNativePointerEvent] = [],
+        semanticTaps: [NuxMachineSemanticTap] = [],
+        scrolls: [NuxMachineScrollRequest] = [],
+        focusInputs: [NuxieNativeFocusInput] = [],
+        textEdits: [NuxieNativeTextEdit] = [],
+        on touched: NuxMachineShown? = nil,
+        elapsedSeconds: Float,
+        now: Int64
+    ) async -> NuxMachineFrameStepResult {
         await inTurn { turn in
+            var preStepPlayers: [NuxMachineShown: NuxieNativeRuntime] = [:]
+            if !closedScreen && !hasDeferredPictureRecoveryBlock {
+                preStepPlayers.reserveCapacity(screens.count)
+                for screen in screens {
+                    if let player = screen.player {
+                        preStepPlayers[screen.presented.shown] = player
+                    }
+                }
+            }
             // Answers that arrive during this turn wait for the next frame.
             let answers = mailbox
             mailbox = []
@@ -2278,14 +2371,32 @@ package actor NuxMachineEdge {
                 }
             }
             let stepping = Set(screens.filter { $0.step != nil }.map(\.presented.shown))
-            return NuxMachineFrame(reported: stepped.reported, keepGoing: stepped.keepGoing,
-                                     scrolled: stepped.scrolled, settled: stepped.settled,
-                                     islands: stepped.islands, drawnFields: stepped.drawnFields,
-                                     covered: stepped.covered,
-                                     stepping: closedScreen ? [] : stepping,
-                                     takenPointers: stepped.takenPointers,
-                                     touchesForwarded: stepped.touchesForwarded,
-                                     textEditsDeferred: stepped.textEditsDeferred)
+            let frame = NuxMachineFrame(reported: stepped.reported, keepGoing: stepped.keepGoing,
+                                        scrolled: stepped.scrolled, settled: stepped.settled,
+                                        islands: stepped.islands, drawnFields: stepped.drawnFields,
+                                        covered: stepped.covered,
+                                        stepping: closedScreen ? [] : stepping,
+                                        takenPointers: stepped.takenPointers,
+                                        touchesForwarded: stepped.touchesForwarded,
+                                        textEditsDeferred: stepped.textEditsDeferred)
+            var postDrawings: [NuxMachineShown: NuxMachineScreenDrawing] = [:]
+            if !closedScreen && !hasDeferredPictureRecoveryBlock {
+                postDrawings.reserveCapacity(screens.count)
+                for screen in screens {
+                    if let player = screen.player {
+                        postDrawings[screen.presented.shown] = NuxMachineScreenDrawing(
+                            player: player,
+                            canvas: screen.canvas,
+                            faces: screen.faces
+                        )
+                    }
+                }
+            }
+            return NuxMachineFrameStepResult(
+                frame: frame,
+                preStepPlayers: preStepPlayers,
+                drawings: postDrawings
+            )
         }
     }
 
@@ -2584,6 +2695,7 @@ package actor NuxMachineEdge {
                         instance: instance,
                         gesture: gesture
                     )
+                    invalidatePresentedCache()
                     if started {
                         let rows = try session.rows()
                         if !rows.isEmpty { await apply(rows, now: now, &delivery) }
@@ -2609,6 +2721,7 @@ package actor NuxMachineEdge {
                 do {
                     try session.setNow(now)
                     try session.presentationScrub(journey: journey, instance: instance, progress: progress)
+                    invalidatePresentedCache()
                     let rows = try session.rows()
                     if !rows.isEmpty { await apply(rows, now: now, &delivery) }
                     return true
@@ -2643,6 +2756,7 @@ package actor NuxMachineEdge {
                         commit: commit,
                         velocity: velocity
                     )
+                    invalidatePresentedCache()
                     let rows = try session.rows()
                     if !rows.isEmpty { await apply(rows, now: now, &delivery) }
                     return true
@@ -2663,6 +2777,7 @@ package actor NuxMachineEdge {
                 do {
                     try session.setNow(now)
                     try session.presentationForceSettleInteractive()
+                    invalidatePresentedCache()
                     let rows = try session.rows()
                     if !rows.isEmpty { await apply(rows, now: now, &delivery) }
                 } catch NuxMachineError.ended {
@@ -2682,6 +2797,7 @@ package actor NuxMachineEdge {
                 do {
                     try session.setNow(now)
                     try session.presentationBeginNativeInteractive(for: shown)
+                    invalidatePresentedCache()
                 } catch NuxMachineError.unknownInstance, NuxMachineError.ended {
                     return
                 } catch {
@@ -2702,6 +2818,7 @@ package actor NuxMachineEdge {
                 do {
                     try session.setNow(now)
                     try session.presentationEndNativeInteractive(for: shown)
+                    invalidatePresentedCache()
                     let rows = try session.rows()
                     if !rows.isEmpty { await apply(rows, now: now, &delivery) }
                 } catch NuxMachineError.unknownInstance, NuxMachineError.ended {
@@ -2736,6 +2853,7 @@ package actor NuxMachineEdge {
                 let rows: [NuxMachineRow]
                 do {
                     (did, rows) = try session.swipe(at: index, gesture, now: now)
+                    invalidatePresentedCache()
                 } catch {
                     await refused(error, doing: "the swipe \(gesture) on \(swiped.instance)", now: now, &delivery)
                     return .stopped
@@ -2807,6 +2925,7 @@ package actor NuxMachineEdge {
                 let rows: [NuxMachineRow]
                 do {
                     rows = try session.control(edit, field: field, for: shown, now: now)
+                    invalidatePresentedCache()
                 } catch NuxMachineError.notAnIsland {
                     log.append(.droppedControl(shown))
                     return .dropped
@@ -3024,6 +3143,12 @@ package actor NuxMachineEdge {
         _ body: (inout Delivery) async -> Value
     ) async -> Value {
         guard fault == nil, !closedScreen else { return stopped }
+        cachingPresented = true
+        presentedCache = nil
+        defer {
+            cachingPresented = false
+            presentedCache = nil
+        }
         var delivery = Delivery(turn, before: stack)
         let result = await body(&delivery)
         if let keepDisk {
@@ -3075,7 +3200,7 @@ package actor NuxMachineEdge {
     /// takes none from the pop on, while it leaves and before its leaving
     /// begins (`nux_machine.h`, ROWS INSIDE A PAGE).
     private func takesEdits(_ shown: NuxMachineShown) -> Bool {
-        showing().contains { $0.shown == shown }
+        isShowing(shown)
     }
 
     /// Whether a step plays inside the native page `page`.
@@ -3101,11 +3226,36 @@ package actor NuxMachineEdge {
         stepping(page) ? .kept : .open
     }
 
+    private func invalidatePresentedCache() {
+        presentedCache = nil
+    }
+
+    /// Lightweight check for whether `shown` is currently presented by the
+    /// session. Uses the delivery-scoped `presentedCache` when already
+    /// populated (zero FFI calls), or falls back to allocation-free
+    /// `session.containsPresented(_:)` (zero route strings, detents, or swipe
+    /// queries).
+    private func isShowing(_ shown: NuxMachineShown) -> Bool {
+        guard fault == nil else { return false }
+        if let cached = presentedCache {
+            return cached.contains { $0.shown == shown }
+        }
+        return (try? session.containsPresented(shown)) ?? false
+    }
+
     /// What the session shows now, bottom first: empty once a fault has
     /// stopped the edge, since nothing outlives a fault.
     private func showing() -> [NuxMachinePresented] {
         guard fault == nil else { return [] }
-        return (try? session.presented()) ?? []
+        if cachingPresented, let cached = presentedCache {
+            return cached
+        }
+        sessionPresentedReadCountForTesting += 1
+        let presented = (try? session.presented()) ?? []
+        if cachingPresented {
+            presentedCache = presented
+        }
+        return presented
     }
 
     // MARK: The sync
@@ -3818,7 +3968,7 @@ package actor NuxMachineEdge {
     private func readIslands(of shown: NuxMachineShown, in page: NuxMachineShown, on player: NuxieNativeRuntime,
                              now: Int64, _ delivery: inout Delivery) async -> [NuxMachineIslandRead]? {
         if shown == page {
-            guard showing().contains(where: { $0.shown == shown }) else { return [] }
+            guard isShowing(shown) else { return [] }
         }
         let held: [NuxMachineIsland]
         var statesByIndex: [Int: NuxMachineIslandState] = [:]
@@ -3887,7 +4037,7 @@ package actor NuxMachineEdge {
         _ delivery: inout Delivery
     ) async -> [NuxMachineDrawnFieldRead]? {
         if shown == page {
-            guard showing().contains(where: { $0.shown == shown }) else { return [] }
+            guard isShowing(shown) else { return [] }
         }
         let held: [NuxMachineDrawnFieldDescriptor]
         do {
@@ -3955,7 +4105,7 @@ package actor NuxMachineEdge {
         scrolled: inout [NuxMachineScrolled],
         _ delivery: inout Delivery
     ) async -> NuxieNativePlayerStepResult? {
-        guard showing().contains(where: { $0.shown == shown }) else {
+        guard isShowing(shown) else {
             scrolled += input.scrolls.map { NuxMachineScrolled($0, .refused) }
             return nil
         }
@@ -4039,10 +4189,11 @@ package actor NuxMachineEdge {
         // once after the loop. Any scene writes held by the swipe's action are
         // applied in this same frame by `stepPlayers`'s `holdsWrites` loop.
         for swipe in step.swipes {
-            guard fault == nil, showing().contains(where: { $0.shown == shown }) else { break }
+            guard fault == nil, isShowing(shown) else { break }
             let swipeRows: [NuxMachineRow]
             do {
                 swipeRows = try session.sceneSwipe(swipe.object, direction: swipe.direction, on: shown, now: now)
+                invalidatePresentedCache()
             } catch {
                 await refused(error, doing: "a scene swipe on \(shown.instance)", now: now, &delivery)
                 return nil
@@ -4063,36 +4214,41 @@ package actor NuxMachineEdge {
             guard fault == nil else { return }
             switch drag.phase {
             case .begin:
-                guard showing().contains(where: { $0.shown == shown }) else { return }
+                guard isShowing(shown) else { return }
                 let startedBack = (try? session.presentationBeginInteractive(for: shown, gesture: .back)) ?? false
                 let started = startedBack || ((try? session.presentationBeginInteractive(for: shown, gesture: .down)) ?? false)
+                invalidatePresentedCache()
                 if started {
                     activeEngineDragShown = shown
                     try? session.presentationScrub(for: shown, progress: drag.progress)
+                    invalidatePresentedCache()
                     if let dragRows = try? session.rows(), !dragRows.isEmpty {
                         await apply(dragRows, now: now, &delivery)
                     }
                 }
             case .scrub:
                 let target = activeEngineDragShown ?? shown
-                guard showing().contains(where: { $0.shown == target }) else { continue }
+                guard isShowing(target) else { continue }
                 try? session.presentationScrub(for: target, progress: drag.progress)
+                invalidatePresentedCache()
                 if let dragRows = try? session.rows(), !dragRows.isEmpty {
                     await apply(dragRows, now: now, &delivery)
                 }
             case .release:
                 let target = activeEngineDragShown ?? shown
                 activeEngineDragShown = nil
-                guard showing().contains(where: { $0.shown == target }) else { continue }
+                guard isShowing(target) else { continue }
                 try? session.presentationRelease(for: target, commit: drag.commit, velocity: drag.velocity)
+                invalidatePresentedCache()
                 if let dragRows = try? session.rows(), !dragRows.isEmpty {
                     await apply(dragRows, now: now, &delivery)
                 }
             case .cancel:
                 let target = activeEngineDragShown ?? shown
                 activeEngineDragShown = nil
-                guard showing().contains(where: { $0.shown == target }) else { continue }
+                guard isShowing(target) else { continue }
                 try? session.presentationRelease(for: target, commit: false, velocity: 0)
+                invalidatePresentedCache()
                 if let dragRows = try? session.rows(), !dragRows.isEmpty {
                     await apply(dragRows, now: now, &delivery)
                 }
@@ -4711,6 +4867,7 @@ package actor NuxMachineEdge {
                             _ delivery: inout Delivery) async -> Bool? {
         do {
             let held = try session.rowPhase(phase, for: row)
+            invalidatePresentedCache()
             log.append(.rowPhase(row, phase, held: held))
             return held
         } catch {
@@ -4725,6 +4882,7 @@ package actor NuxMachineEdge {
     private func left(_ row: NuxMachineShown, now: Int64, _ delivery: inout Delivery) async -> Bool {
         do {
             try session.rowLeft(row)
+            invalidatePresentedCache()
             log.append(.rowLeft(row))
         } catch NuxMachineError.unknownInstance {
             return true
@@ -5043,6 +5201,7 @@ package actor NuxMachineEdge {
     /// its `end` too: it is the record's own last row.
     private func apply(_ rows: [NuxMachineRow], now: Int64, _ delivery: inout Delivery,
                        then after: NuxMachineEdgeFault? = nil) async {
+        invalidatePresentedCache()
         for row in rows {
             guard fault == nil else { return }
             switch row {
@@ -5105,6 +5264,7 @@ package actor NuxMachineEdge {
         textEdits: [NuxieNativeTextEdit],
         elapsedSeconds: Float
     ) async throws -> NuxieNativePlayerStepResult {
+        defer { invalidatePresentedCache() }
         let performStep: @Sendable () async throws -> NuxieNativePlayerStepResult
         if let stepDriver {
             performStep = { try await stepDriver(player, pointers, focusInputs, textEdits, elapsedSeconds) }
@@ -5466,6 +5626,7 @@ package actor NuxMachineEdge {
     private func fail(_ fault: NuxMachineEdgeFault, _ delivery: inout Delivery) {
         guard self.fault == nil else { return }
         self.fault = fault
+        invalidatePresentedCache()
         mailbox = []
         deferredRecoveryTextEdits.removeAll()
         deferredRecoveryFocusInputs.removeAll()

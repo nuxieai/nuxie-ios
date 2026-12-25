@@ -80,8 +80,15 @@ package final class NuxMachineScreenViewController: UIViewController {
 
     /// Frames drawn to the screen.
     package private(set) var framesDrawn = 0
-    /// Whether the most recent presented `draw(...)` captured a semantic snapshot.
+    /// Whether the most recent presented `draw(...)` captured any semantic data
+    /// (full semantic tree or lightweight scroll regions).
     package private(set) var lastDrawCapturedSemantics = false
+    /// Whether the most recent presented `draw(...)` captured the full semantic
+    /// node tree (as opposed to `.none` or `.scrollRegionsOnly`), for unit tests.
+    package private(set) var lastDrawCapturedFullSemanticsForTesting = false
+    /// Current number of uncompleted Metal frames in flight on this surface,
+    /// for unit tests verifying bounded 3-deep submission and drain behavior.
+    package var inFlightFrameCountForTesting: Int { inFlightFrames.inFlightCount }
     /// Whether an external accessibility client has queried accessibility elements.
     package var accessibilityClientActiveForTesting: Bool { accessibilityClientActive }
     /// Whether UIKit accessibility elements are currently populated for the latest frame.
@@ -167,6 +174,18 @@ package final class NuxMachineScreenViewController: UIViewController {
     /// The size the engine lays this presentation's Screen out at and draws,
     /// once applied.
     fileprivate var sized: Size?
+    /// The runtime instance `sized` was last applied to, allowing steady-state
+    /// frames to skip redundant pre-step `NuxMachineEdge` actor hops.
+    private weak var sizedRuntime: NuxieNativeRuntime?
+    /// Identity of the runtime whose pointer times have already been trusted,
+    /// avoiding repeated `edge.drawings` / `trustPointerTimes` actor hops on
+    /// frames 2..N of a drag gesture.
+    private var pointerTimesTrustedForRuntime: ObjectIdentifier?
+    /// Bounded 3-deep Metal submission gate matching
+    /// `CAMetalLayer.maximumDrawableCount = 3` and `nux-renderer`'s 3-slot ring
+    /// buffers. Eliminates per-frame `await completion.wait()` stalls on steady-
+    /// state 120 Hz frames while bounding GPU queue depth and draining on resize.
+    private let inFlightFrames = NuxMachineInFlightFrameGate(maxInFlight: 3)
     /// The size the last frame that reached the screen was drawn at.
     private var drawnAt: Size?
     /// The color the surface is cleared to before each draw: the
@@ -1051,6 +1070,25 @@ package final class NuxMachineScreenViewController: UIViewController {
                     pixelHeight: Self.pixels(surface.bounds.height, scale), scale: Float(scale))
     }
 
+    /// Whether this Screen needs pre-step player lookup and `applySize` before
+    /// the next frame steps (Frame 1, post-resize, or after a held player opens).
+    fileprivate var needsSizePreparation: Bool {
+        guard let size = measured else { return false }
+        return sized != size || sizedRuntime == nil
+    }
+
+    /// Whether `runtime` has already been sized to `measured`.
+    fileprivate func isSized(for runtime: NuxieNativeRuntime) -> Bool {
+        sized != nil && sizedRuntime === runtime
+    }
+
+    /// Whether pointer times have not yet been marked real on this Screen's
+    /// current runtime.
+    fileprivate var needsTrustPointerTimes: Bool {
+        guard let runtime = sizedRuntime else { return true }
+        return pointerTimesTrustedForRuntime != ObjectIdentifier(runtime)
+    }
+
     /// Tell `runtime`, this Screen's player, that its pointers' times are
     /// real: every pointer it is stepped with comes from this Screen's
     /// surface, stamped with the gesture's time
@@ -1062,18 +1100,25 @@ package final class NuxMachineScreenViewController: UIViewController {
     /// and its player times a drag by its steps. A refusal is the frame's
     /// fault, `engine.pointer-times`.
     fileprivate func trustPointerTimes(of runtime: NuxieNativeRuntime) async throws {
+        let runtimeID = ObjectIdentifier(runtime)
+        if pointerTimesTrustedForRuntime == runtimeID { return }
         do {
             try await runtime.trustPointerTimes()
         } catch {
             throw NuxMachineEdgeFault(code: "engine.pointer-times", detail: "\(error)")
         }
+        pointerTimesTrustedForRuntime = runtimeID
     }
 
     /// Lay the Screen out at its surface's size and size the renderer to
     /// its pixels ([`measured`]), before the step that lays it out: at its
     /// first frame, and again whenever the surface's size changes.
     fileprivate func applySize(_ runtime: NuxieNativeRuntime) async throws {
-        guard let size = measured, sized != size else { return }
+        guard let initialSize = measured, sized != initialSize || sizedRuntime !== runtime else { return }
+        if sized != nil {
+            await inFlightFrames.drain()
+        }
+        guard let size = measured, sized != size || sizedRuntime !== runtime else { return }
         if !deviceConfigured {
             let device = try await runtime.metalDevice().value
             let layer = surface.metalLayer
@@ -1091,6 +1136,7 @@ package final class NuxMachineScreenViewController: UIViewController {
         try Self.requireHealthy(outcome, doing: "resize")
         surface.metalLayer.drawableSize = CGSize(width: Int(size.pixelWidth), height: Int(size.pixelHeight))
         sized = size
+        sizedRuntime = runtime
     }
 
     /// Draw the Screen as the last step left it, and wait for the GPU.
@@ -1127,7 +1173,9 @@ package final class NuxMachineScreenViewController: UIViewController {
         if presented.presentation == .sheet {
             return true
         }
-        var ignoredRecognizers = Set<ObjectIdentifier>()
+        var ignoredPop: UIGestureRecognizer?
+        var ignoredContentPop: UIGestureRecognizer?
+        var overflowIgnored: [UIGestureRecognizer]?
         var ancestorVC: UIViewController? = self
         while let current = ancestorVC {
             if let segment = current as? NuxMachineSegmentController {
@@ -1135,11 +1183,19 @@ package final class NuxMachineScreenViewController: UIViewController {
                     return true
                 }
                 if let pop = segment.interactivePopGestureRecognizer {
-                    ignoredRecognizers.insert(ObjectIdentifier(pop))
+                    if ignoredPop == nil {
+                        ignoredPop = pop
+                    } else {
+                        overflowIgnored = (overflowIgnored ?? []) + [pop]
+                    }
                 }
                 if #available(iOS 26.0, *),
                    let contentPop = segment.interactiveContentPopGestureRecognizer {
-                    ignoredRecognizers.insert(ObjectIdentifier(contentPop))
+                    if ignoredContentPop == nil {
+                        ignoredContentPop = contentPop
+                    } else {
+                        overflowIgnored = (overflowIgnored ?? []) + [contentPop]
+                    }
                 }
             }
             if current.presentingViewController != nil {
@@ -1162,7 +1218,9 @@ package final class NuxMachineScreenViewController: UIViewController {
                    recognizer.isEnabled
                        && recognizer is UIPanGestureRecognizer
                        && !(recognizer is UIScreenEdgePanGestureRecognizer)
-                       && !ignoredRecognizers.contains(ObjectIdentifier(recognizer))
+                       && recognizer !== ignoredPop
+                       && recognizer !== ignoredContentPop
+                       && !(overflowIgnored?.contains(where: { $0 === recognizer }) ?? false)
                }) {
                 return true
             }
@@ -1177,13 +1235,36 @@ package final class NuxMachineScreenViewController: UIViewController {
         isAssistiveTechnologyActive || accessibilityClientActive || hasIslands
     }
 
-    /// Whether `draw(...)` should capture a semantic snapshot on this frame.
+    /// Semantic capture mode for `draw(...)`:
+    /// - `.none` during transitions (`stepping`) or on idle non-sheet covers
+    ///   without islands or assistive technology;
+    /// - `.scrollRegionsOnly` on sheets or ancestor-pan containers when
+    ///   assistive tech and islands are absent (skips per-node FFI marshaling,
+    ///   string copies, and `NuxieNativeSemanticTree` construction);
+    /// - `.full` when assistive tech, an external accessibility client, or
+    ///   native islands need node-level semantics.
+    private func semanticsCaptureMode(
+        hasIslands: Bool,
+        stepping: Bool
+    ) -> NuxieNativeSemanticsCaptureMode {
+        guard !stepping else { return .none }
+        if wantsAccessibilityTree(hasIslands: hasIslands) {
+            return .full
+        }
+        if needsAncestorScrollRegions {
+            return .scrollRegionsOnly
+        }
+        return .none
+    }
+
+    /// Whether `draw(...)` should capture semantic data on this frame (either
+    /// the full accessibility tree or lightweight scroll regions).
     ///
     /// Skips per-frame semantic FFI copies when no assistive technology or
     /// accessibility client is observing, no native islands require node-to-control
     /// association, and no enclosing sheet or ancestor pan gesture needs scroll regions.
     package func shouldCaptureSemantics(hasIslands: Bool) -> Bool {
-        wantsAccessibilityTree(hasIslands: hasIslands) || needsAncestorScrollRegions
+        semanticsCaptureMode(hasIslands: hasIslands, stepping: false) != .none
     }
 
     /// Runs `applySize` + `draw` directly on `runtime` for unit tests verifying
@@ -1327,6 +1408,13 @@ package final class NuxMachineScreenViewController: UIViewController {
                           covered: Set<NuxMachineShown>, stepping: Bool) async throws -> NuxMachineDrawn {
         currentRuntime = runtime
         guard let size = sized else { return .unsized }
+        await inFlightFrames.acquire()
+        var completionTransferred = false
+        defer {
+            if !completionTransferred {
+                inFlightFrames.release()
+            }
+        }
         guard let drawable = surface.metalLayer.nextDrawable() else { return .again }
         #if !targetEnvironment(simulator)
         if !firstVisibleFrameReported {
@@ -1342,30 +1430,55 @@ package final class NuxMachineScreenViewController: UIViewController {
             }
         }
         #endif
-        let completion = NuxMachineFrameCompletion()
-        let islandBoxes = reads.map(\.island.box) + drawnReads.map(\.field.box)
+        let islandBoxes = reads.isEmpty && drawnReads.isEmpty
+            ? []
+            : (reads.map(\.island.box) + drawnReads.map(\.field.box))
         lastIslandBoxes = islandBoxes
         let hasIslands = !islandBoxes.isEmpty
-        let captureSemantics = !stepping && shouldCaptureSemantics(hasIslands: hasIslands)
+        let semanticsMode = semanticsCaptureMode(hasIslands: hasIslands, stepping: stepping)
+        let awaitsCompletion = framesDrawn == 0 || needsFreshDrawAfterRecovery
+        let firstFrameCompletion = awaitsCompletion ? NuxMachineFrameCompletion() : nil
+        let gate = inFlightFrames
+        completionTransferred = true
         let frame = try await runtime.renderFrame(
-            layoutScaleFactor: size.scale, drawable: .available(NuxieNativeDrawable(drawable)),
-            clearColor: canvas, capturesSemantics: captureSemantics,
-            islands: captureSemantics ? islandBoxes : [],
-            completion: { completion.fire() })
-        await completion.wait()
+            layoutScaleFactor: size.scale,
+            drawable: .available(NuxieNativeDrawable(drawable)),
+            clearColor: canvas,
+            semanticsMode: semanticsMode,
+            islands: semanticsMode == .full ? islandBoxes : [],
+            completion: {
+                gate.release()
+                firstFrameCompletion?.fire()
+            }
+        )
+        if let firstFrameCompletion {
+            await firstFrameCompletion.wait()
+        }
         try Self.requireHealthy(frame.outcome, doing: "render")
         guard frame.outcome.disposition == .presented else { return .again }
         framesDrawn += 1
         needsFreshDrawAfterRecovery = false
-        lastDrawCapturedSemantics = captureSemantics
+        lastDrawCapturedSemantics = semanticsMode != .none
+        lastDrawCapturedFullSemanticsForTesting = semanticsMode == .full
         #if targetEnvironment(simulator)
         observeSimulatorDrawablePresentationIfNeeded()
         #endif
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        completePendingTextEdits(completedTextEdits)
-        placeIslands(reads, drawnFields: drawnReads, covered: covered)
-        CATransaction.commit()
+        let needsIslandTransaction = !completedTextEdits.isEmpty
+            || !reads.isEmpty
+            || !drawnReads.isEmpty
+            || !fields.isEmpty
+            || !drawnFields.isEmpty
+            || !platformControls.isEmpty
+            || !islandFrames.isEmpty
+            || owed != nil
+            || !riseInputs.boxes.isEmpty
+        if needsIslandTransaction {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            completePendingTextEdits(completedTextEdits)
+            placeIslands(reads, drawnFields: drawnReads, covered: covered)
+            CATransaction.commit()
+        }
         drawnAt = size
         if shell != .none, assets == .ready { reveal() }
         if framesDrawn == 1 {
@@ -1398,7 +1511,21 @@ package final class NuxMachineScreenViewController: UIViewController {
                 latest = capture
                 surface.scrollRegions = capture.scrollRegions
             }
-        } else if !captureSemantics {
+        } else if let scrollRegions = frame.scrollRegions {
+            surface.scrollRegions = scrollRegions
+            if shell == .none && wantsAccessibilityTree(hasIslands: hasIslands) {
+                // An accessibility client or assistive tech became active while
+                // this scroll-regions-only draw was in flight. Preserve any
+                // elements already published on demand and refresh to the newly
+                // presented frame's full semantic tree.
+                onDemandSemanticsTask?.cancel()
+                onDemandSemanticsTask = nil
+                onDemandSemanticsToken = nil
+                captureSemanticsOnDemand(preferSynchronous: false, allowRefreshWhenPopulated: true)
+            } else {
+                retirePublishedAccessibilityTree(clearLatest: true, suppressSubviews: shell != .none)
+            }
+        } else if semanticsMode == .none {
             if shell == .none && wantsAccessibilityTree(hasIslands: hasIslands) {
                 // An accessibility client or assistive tech became active while
                 // this draw was in flight. Preserve any elements already
@@ -2517,42 +2644,68 @@ package final class NuxMachineScreenLoop {
         var touchingPlaced = false
         var touchingEditsSettled = false
         do {
-            // Each presentation's Screen this frame steps, sized before the
-            // step lays it out whenever its view has a size, drawn only when
-            // it is on screen.
+            // Each presentation's Screen this frame can step (its view has a
+            // size), sized before the step lays it out on Frame 1 or whenever
+            // its size changes. On steady-state 120 Hz frames where every
+            // screen is already sized and pointer times are already trusted,
+            // skip the pre-step actor hop completely and run a single
+            // `edge.frameWithDrawings(...)` turn.
+            let sizedCandidates = screens.filter(\.hasSize)
+            var prepareShowns: [NuxMachineShown] = []
+            let touchingNeedsTrust = touching != nil && !pointers.isEmpty && (touching?.needsTrustPointerTimes ?? false)
+            if touchingNeedsTrust, let touching {
+                prepareShowns.append(touching.shown)
+            }
+            for screen in sizedCandidates where screen.needsSizePreparation {
+                if !prepareShowns.contains(screen.shown) {
+                    prepareShowns.append(screen.shown)
+                }
+            }
+            if !prepareShowns.isEmpty {
+                let prepared = await edge.drawings(for: prepareShowns)
+                if touchingNeedsTrust, let touching, let drawing = prepared[touching.shown] {
+                    try await touching.trustPointerTimes(of: drawing.player)
+                }
+                for screen in sizedCandidates where screen.needsSizePreparation {
+                    guard let drawing = prepared[screen.shown] else { continue }
+                    screen.canvas = drawing.canvas
+                    screen.faces = drawing.faces
+                    try await screen.applySize(drawing.player)
+                }
+            }
+            let stepResult = await edge.frameWithDrawings(
+                pointers: pointers,
+                semanticTaps: semanticTaps,
+                scrolls: scrolls,
+                focusInputs: focusInputs,
+                textEdits: textEdits,
+                on: touched,
+                elapsedSeconds: elapsedSeconds,
+                now: now
+            )
+            frame = stepResult.frame
             var stepped: [(screen: NuxMachineScreenViewController, runtime: NuxieNativeRuntime)] = []
-            // Only the presentation they touched is stepped with pointers:
-            // its player hears that their times are real before that step,
-            // whether or not its Screen still has a size or a place in the
-            // loop. Nothing opens a player between here and the step, so
-            // the player read here is the one the step carries them to.
-            if let touching, !pointers.isEmpty, let player = await edge.screen(for: touching.shown) {
-                try await touching.trustPointerTimes(of: player)
+            stepped.reserveCapacity(sizedCandidates.count)
+            for screen in sizedCandidates {
+                if let preRuntime = stepResult.preStepPlayers[screen.shown] {
+                    stepped.append((screen, preRuntime))
+                }
             }
-            for screen in screens where screen.hasSize {
-                guard let drawing = await edge.drawing(for: screen.shown) else { continue }
-                let runtime = drawing.player
-                screen.canvas = drawing.canvas
-                screen.faces = drawing.faces
-                try await screen.applySize(runtime)
-                stepped.append((screen, runtime))
-            }
-            frame = await edge.frame(pointers: pointers, semanticTaps: semanticTaps, scrolls: scrolls,
-                                     focusInputs: focusInputs, textEdits: textEdits,
-                                     on: touched, elapsedSeconds: elapsedSeconds, now: now)
             doing = "render"
             for (screen, runtime) in stepped where screen.isDrawable && !stopped {
                 drawing = true
                 // A delivery in the frame may have ended the presentation:
                 // only the Screen the frame sized and stepped is drawn.
-                let after = await edge.screen(for: screen.shown)
-                if let after, after === runtime {
+                let after = stepResult.drawings[screen.shown]
+                if let after, after.player === runtime, screen.isSized(for: after.player) {
+                    screen.canvas = after.canvas
+                    screen.faces = after.faces
                     let deferredForScreen = frame.textEditsDeferred ? [:] : screen.takeDeferredTextEditCounts()
                     var completed = screen === touching ? textEditCounts : [:]
                     for (box, count) in deferredForScreen {
                         completed[box, default: 0] += count
                     }
-                    let drawn = try await screen.draw(after, islands: frame.islands[screen.shown] ?? [],
+                    let drawn = try await screen.draw(after.player, islands: frame.islands[screen.shown] ?? [],
                                                       drawnFields: frame.drawnFields[screen.shown] ?? [],
                                                       completedTextEdits: completed,
                                                       covered: frame.covered[screen.shown] ?? [],
@@ -2911,6 +3064,95 @@ private final class DisplayLinkTarget: NSObject {
 
     @objc func tick(_ link: CADisplayLink) {
         loop?.tick(at: link.targetTimestamp)
+    }
+}
+
+/// Bounded async permit gate matching `CAMetalLayer.maximumDrawableCount` so
+/// steady-state frames can submit to Metal without blocking MainActor on the
+/// previous frame's deferred completion callback, while keeping total in-flight
+/// GPU frames strictly bounded and allowing clean synchronous drains on resize.
+package final class NuxMachineInFlightFrameGate: @unchecked Sendable {
+    package let maxInFlight: Int
+    private let lock = NSLock()
+    private var inFlight = 0
+    private var acquireWaiters: [CheckedContinuation<Void, Never>] = []
+    private var drainWaiters: [CheckedContinuation<Void, Never>] = []
+
+    package init(maxInFlight: Int = 3) {
+        precondition(maxInFlight > 0, "maxInFlight must be positive")
+        self.maxInFlight = maxInFlight
+    }
+
+    package var inFlightCount: Int {
+        lock.withLock { inFlight }
+    }
+
+    /// Acquires one in-flight frame permit. Returns synchronously without
+    /// suspending whenever `inFlight < maxInFlight`.
+    package func acquire() async {
+        let acquiredImmediately = lock.withLock { () -> Bool in
+            if inFlight < maxInFlight {
+                inFlight += 1
+                return true
+            }
+            return false
+        }
+        if acquiredImmediately { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let resumedImmediately = lock.withLock { () -> Bool in
+                if inFlight < maxInFlight {
+                    inFlight += 1
+                    return true
+                }
+                acquireWaiters.append(continuation)
+                return false
+            }
+            if resumedImmediately {
+                continuation.resume()
+            }
+        }
+    }
+
+    /// Releases one in-flight frame permit, waking the oldest waiter waiting
+    /// to acquire, or waking all drain waiters once `inFlight` reaches zero.
+    package func release() {
+        let toResume = lock.withLock {
+            () -> (acquire: CheckedContinuation<Void, Never>?, drains: [CheckedContinuation<Void, Never>]) in
+            precondition(inFlight > 0, "NuxMachineInFlightFrameGate.release() called with zero in-flight frames")
+            if !acquireWaiters.isEmpty {
+                // Transfer the permit directly to the next acquire waiter
+                // without decrementing `inFlight`.
+                return (acquireWaiters.removeFirst(), [])
+            }
+            inFlight -= 1
+            if inFlight == 0, !drainWaiters.isEmpty {
+                let drains = drainWaiters
+                drainWaiters.removeAll()
+                return (nil, drains)
+            }
+            return (nil, [])
+        }
+        toResume.acquire?.resume()
+        for drain in toResume.drains {
+            drain.resume()
+        }
+    }
+
+    /// Suspends until all currently in-flight frames have released their
+    /// permits. Returns synchronously without suspending when `inFlight == 0`.
+    package func drain() async {
+        let alreadyDrained = lock.withLock { inFlight == 0 }
+        if alreadyDrained { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let immediate = lock.withLock { () -> Bool in
+                if inFlight == 0 { return true }
+                drainWaiters.append(continuation)
+                return false
+            }
+            if immediate {
+                continuation.resume()
+            }
+        }
     }
 }
 

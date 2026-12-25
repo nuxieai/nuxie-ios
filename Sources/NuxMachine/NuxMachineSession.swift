@@ -974,6 +974,26 @@ package final class NuxMachineSession: @unchecked Sendable {
         }
     }
 
+    /// Lightweight allocation-free membership check for whether the session's
+    /// presented stack currently contains `shown`, without copying route strings
+    /// or querying detents, swipe rules, system bars, or canvas color.
+    package func containsPresented(_ shown: NuxMachineShown) throws -> Bool {
+        var count = 0
+        try NuxMachineError.check(nux_machine_presented_count(handle, &count))
+        for index in 0..<count {
+            var journey: UInt64 = 0
+            var instance: UInt64 = 0
+            var route = NuxMachineC.NuxMachineStr(ptr: nil, len: 0)
+            var presentation: UInt32 = 0
+            try NuxMachineError.check(
+                nux_machine_presented(handle, index, &journey, &instance, &route, &presentation))
+            if journey == shown.journey && instance == shown.instance {
+                return true
+            }
+        }
+        return false
+    }
+
     /// The heights the presentation at `index` of what is shown may rest
     /// at, in the order its row of the router's table writes them: none
     /// when the row writes none, and for every presentation of a plan with

@@ -47,7 +47,8 @@ final class PrimerTransitionAndSharedRendererTests: XCTestCase {
     }
 
     private func makeStartedInlinePresenter(
-        presentationMode: NuxMachinePresentationMode = .automatic
+        presentationMode: NuxMachinePresentationMode = .automatic,
+        reducesMotion: Bool = false
     ) async throws -> (container: UIViewController, presenter: NuxMachineSheetPresenter, initialSegment: NuxMachineSegmentController) {
         let plan = try Self.loadViewsSlice1Plan()
         let container = UIViewController()
@@ -58,7 +59,7 @@ final class PrimerTransitionAndSharedRendererTests: XCTestCase {
             presentationMode: presentationMode,
             onStatus: { _ in }
         )
-        presenter.reducesMotion = false
+        presenter.reducesMotion = reducesMotion
         await presenter.start(event: "opened") { onReport in
             let session = try NuxMachineSession(plan: plan)
             let addresses = try NuxMachineSession(plan: plan)
@@ -469,8 +470,7 @@ final class PrimerTransitionAndSharedRendererTests: XCTestCase {
     }
 
     func testInlineRootReplacementWithFadeRespectsReduceMotion() async throws {
-        let (container, presenter, outgoing) = try await makeStartedInlinePresenter()
-        presenter.reducesMotion = true
+        let (container, presenter, outgoing) = try await makeStartedInlinePresenter(reducesMotion: true)
         let (drawEdge, runtime) = try await openDrawableRuntime()
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         defer {
