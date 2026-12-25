@@ -37,9 +37,10 @@ import Foundation
 ///   arrives late moves only its own segment and never a newer one.
 /// - The machine hears a swipe (`swipe`) only on a presentation the edge
 ///   still shows while the record is open: once for a swipe UIKit held (the
-///   machine said it presses a control or does nothing, or the screen
-///   reader's escape asked), and once for one that took the sheet or the
-///   page natively. A swipe down is the sheet's, at its own entry; a swipe
+///   machine said it presses a non-popping/non-dismissing control or does
+///   nothing, or the screen reader's escape asked), and once for one that
+///   took the sheet or the page natively. A swipe down is the sheet's, at
+///   its own entry; a swipe
 ///   back from the edge is the pushed page's. A presentation a swipe took
 ///   is not shown again until the edge has answered the swipe
 ///   ([`closing`]); then the sync shows what the machine says, which
@@ -141,9 +142,9 @@ package struct NuxMachineSheetState: Equatable, Sendable {
         /// it was cancelled and the sheet is back up.
         case swipeEnded(NuxMachineShown, completed: Bool)
         /// UIKit held the person's swipe down on this segment, a sheet,
-        /// because the machine said it presses a control or does nothing;
-        /// or the screen reader's escape asked to close it. The sheet stays
-        /// up.
+        /// because the machine said it presses a non-dismissing control or
+        /// does nothing; or the screen reader's escape asked to close it.
+        /// The sheet stays up.
         case swipeRefused(NuxMachineShown)
         /// The person began swiping this page, on top of its segment, back
         /// from the edge.
@@ -152,8 +153,9 @@ package struct NuxMachineSheetState: Equatable, Sendable {
         /// the swipe was let go and the page is back.
         case edgeSwipeEnded(NuxMachineShown, completed: Bool)
         /// UIKit held the person's swipe back on this page, because the
-        /// machine said it presses a control or does nothing; or the screen
-        /// reader's escape asked to go back from it. The page stays.
+        /// machine said it presses a non-popping control or does nothing; or
+        /// the screen reader's escape asked to go back from it. The page
+        /// stays.
         case edgeSwipeRefused(NuxMachineShown)
         /// The edge answered the swipe on this presentation, its report
         /// already handed in. What is shown now says whether it stays.
