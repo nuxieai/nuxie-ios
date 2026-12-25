@@ -3905,6 +3905,9 @@ package actor NuxMachineEdge {
             let videoActive = await video.tick()
             keepGoing = keepGoing || videoActive
         }
+        if fault == nil, let audio = scene3dAudio, audio.needsPlaybackRetry {
+            await audio.retryPlaybackIfNeeded()
+        }
         guard fault == nil else { return Stepped(reported: [], keepGoing: false, scrolled: scrolled, covered: [:]) }
         var islands: [NuxMachineShown: [NuxMachineIslandRead]] = [:]
         var drawnFields: [NuxMachineShown: [NuxMachineDrawnFieldRead]] = [:]
