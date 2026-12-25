@@ -63,6 +63,11 @@ public final class NuxSession {
         return nil
     }
 
+    package func edgeUsesSharedRendererForTesting() async -> Bool {
+        guard let edge = activeEdge else { return false }
+        return await edge.usesSharedRendererForTesting
+    }
+
     deinit {
         wakeTask?.cancel()
         drainTask?.cancel()
@@ -253,6 +258,7 @@ public final class NuxSession {
                 bytes: bundle.makeMachineByteSource(),
                 keepDisk: keepDisk,
                 callHandler: router.makeMachineCallHandler(allowsHostExterns: bundle.allowsHostExterns),
+                engineStepDeadline: NuxMachineEdge.defaultEngineStepDeadline,
                 hapticActuator: hapticActuator,
                 trustsNativeShaders: bundle.trustsNativeShaders,
                 onReport: { [weak self] report in

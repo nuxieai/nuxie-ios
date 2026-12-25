@@ -170,12 +170,16 @@ package final class NuxMachineScreenViewController: UIViewController {
     /// The size the last frame that reached the screen was drawn at.
     private var drawnAt: Size?
     /// The color the surface is cleared to before each draw: the
-    /// presentation's canvas, as the edge holds it. The loop sets it from
-    /// the edge in the same turn it reads the player, before the frame that
-    /// sizes, steps and draws it ([`NuxMachineScreenLoop`]), so no frame
-    /// is drawn before it is set. Opaque, so premultiplied and straight are
-    /// the same value.
-    fileprivate var canvas: UInt32 = 0
+    /// presentation's canvas, as the edge holds it. Initialized from
+    /// `presented.canvas` so the container and shell match before frame 1,
+    /// and kept synchronized by the loop ([`NuxMachineScreenLoop`]) before
+    /// each frame draws. Opaque when `(canvas >> 24) == 0xff`.
+    fileprivate var canvas: UInt32 = 0 {
+        didSet {
+            guard canvas != oldValue, isViewLoaded else { return }
+            applyCanvasBackground()
+        }
+    }
 
     /// Where the files the page draws stand, as the presenter was last told
     /// ([`NuxMachineAssets`]). A Screen presented with its files in shows
@@ -217,6 +221,9 @@ package final class NuxMachineScreenViewController: UIViewController {
     /// any loading shell is dismissed), optionally carrying the drawable's
     /// monotonic presentation timestamp in uptime nanoseconds.
     package var onFirstFramePresented: (@MainActor (UInt64?) -> Void)?
+    /// Told once when this Screen finishes drawing its first Metal frame
+    /// (`framesDrawn` transitions `0 -> 1`).
+    package var onFirstFrameDrawn: (@MainActor () -> Void)?
 
     /// What shows over the surface.
     private enum Shell {
@@ -377,6 +384,7 @@ package final class NuxMachineScreenViewController: UIViewController {
         self.loop = loop
         self.assets = assets
         self.recoveryDelay = recoveryDelay
+        self.canvas = presented.canvas
         self.swipeBack = presented.swipeBack
         self.systemBars = presented.systemBars
         self.islands = NuxMachineIslandsView()
@@ -388,13 +396,17 @@ package final class NuxMachineScreenViewController: UIViewController {
     }
 
     /// Take what the session shows of this presentation now: what a swipe
-    /// back from the edge does. System bar appearance is applied separately
-    /// by the presenter (`applySystemBars(_:animated:)`) using the topmost
-    /// active row on this native page.
+    /// back from the edge does and its surface canvas color. System bar
+    /// appearance is applied separately by the presenter
+    /// (`applySystemBars(_:animated:)`) using the topmost active row on this
+    /// native page.
     package func follow(_ now: NuxMachinePresented) {
         guard now.shown == shown else { return }
         if swipeBack != now.swipeBack {
             swipeBack = now.swipeBack
+        }
+        if canvas != now.canvas {
+            canvas = now.canvas
         }
     }
 
@@ -404,6 +416,9 @@ package final class NuxMachineScreenViewController: UIViewController {
         guard systemBars != next else { return }
         let old = systemBars
         systemBars = next
+        if isViewLoaded && canvas == 0xFFFF_FFFF && old?.statusLightInk != next?.statusLightInk {
+            container.backgroundColor = containerCanvasColor
+        }
         let statusChanged = old?.statusLightInk != next?.statusLightInk
             || old?.statusVisible != next?.statusVisible
         let homeChanged = old?.homeAutoHide != next?.homeAutoHide
@@ -422,7 +437,11 @@ package final class NuxMachineScreenViewController: UIViewController {
     }
 
     override package var preferredStatusBarStyle: UIStatusBarStyle {
-        guard shell == .none, let bars = systemBars else { return .default }
+        if shell != .none {
+            guard shellCanvasColor != nil else { return .default }
+            return palette.prefersLightContent ? .lightContent : .darkContent
+        }
+        guard let bars = systemBars else { return .default }
         return bars.statusLightInk ? .lightContent : .darkContent
     }
 
@@ -537,8 +556,8 @@ package final class NuxMachineScreenViewController: UIViewController {
         // The page, and the surface in it, reach every edge of what the
         // Screen is presented in, a cover's screen or a sheet; its place is
         // the safe-area insets that gives it. The islands lie over the
-        // surface at its size.
-        container.backgroundColor = .clear
+        // surface at its size. (`addShell()` sets `container.backgroundColor`
+        // via `applyCanvasBackground()`.)
         NSLayoutConstraint.activate([
             content.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             content.trailingAnchor.constraint(equalTo: container.trailingAnchor),
@@ -576,14 +595,51 @@ package final class NuxMachineScreenViewController: UIViewController {
     /// experience screens set them up; no activity indicator. Then the
     /// loading screen shows when the page is presented before its files are
     /// in.
+    /// Explicit non-white opaque canvas color (`alpha == 0xff`, excluding the
+    /// compiler's unconditional default white `0xFFFF_FFFF`), used to tint the
+    /// loading/recovery shell and determine its status-bar contrast. Default
+    /// white and transparent/translucent canvases keep adaptive
+    /// `.systemBackground` so Dark Mode shells and status-bar legibility stay
+    /// intact.
+    private var shellCanvasColor: UIColor? {
+        (canvas >> 24) == 0xff && canvas != 0xFFFF_FFFF
+            ? NuxMachineIslandField.color(canvas)
+            : nil
+    }
+
+    /// Pre-frame-1 background for `container`:
+    /// - Transparent/translucent canvases (`alpha < 0xff`) stay `.clear`.
+    /// - Explicit non-white opaque canvases paint that canvas color.
+    /// - Compiler default white (`0xFFFF_FFFF`) consults `systemBars`:
+    ///   `statusLightInk == false` (light scene) paints `#FFFFFF` even inside
+    ///   dark-mode hosts; `statusLightInk == true` (dark scene) paints a dark
+    ///   ground so dark experiences do not flash white; `nil` adapts via
+    ///   `.systemBackground`.
+    private var containerCanvasColor: UIColor {
+        guard (canvas >> 24) == 0xff else { return .clear }
+        if canvas != 0xFFFF_FFFF {
+            return NuxMachineIslandField.color(canvas)
+        }
+        guard let bars = systemBars else { return .systemBackground }
+        return bars.statusLightInk
+            ? UIColor.systemBackground.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark))
+            : NuxMachineIslandField.color(canvas)
+    }
+
+    private func applyCanvasBackground() {
+        container.backgroundColor = containerCanvasColor
+        let shellGround = shellCanvasColor ?? .systemBackground
+        loadingView.backgroundColor = shellGround
+        recovery.backgroundColor = shellGround
+        applyPalette()
+    }
+
     private func addShell() {
-        loadingView.backgroundColor = .systemBackground
         loadingView.isHidden = true
         loadingView.accessibilityIdentifier = "nuxie-experience-loading-shell"
         loadingView.accessibilityLabel = "Experience loading"
         loadingView.isAccessibilityElement = true
         shimmer.accessibilityIdentifier = "nuxie-experience-shimmer"
-        recovery.backgroundColor = .systemBackground
         recovery.isHidden = true
         closeControl.accessibilityIdentifier = "nuxie-experience-close"
         closeControl.isHidden = true
@@ -612,7 +668,7 @@ package final class NuxMachineScreenViewController: UIViewController {
             closeControl.trailingAnchor.constraint(equalTo: container.safeAreaLayoutGuide.trailingAnchor,
                                                    constant: -16),
         ])
-        applyPalette()
+        applyCanvasBackground()
         switch assets {
         case .ready: break
         case .waiting: showLoading()
@@ -697,7 +753,7 @@ package final class NuxMachineScreenViewController: UIViewController {
         recovery.isHidden = true
         closeControl.isHidden = true
         loadingView.isHidden = false
-        shimmer.configure(backgroundColor: .systemBackground, palette: palette,
+        shimmer.configure(backgroundColor: shellCanvasColor ?? .systemBackground, palette: palette,
                           reduceMotion: UIAccessibility.isReduceMotionEnabled)
         container.bringSubviewToFront(loadingView)
         if shimmer.isAnimating, !shimmer.isHidden {
@@ -906,12 +962,16 @@ package final class NuxMachineScreenViewController: UIViewController {
     /// The loading screen's colors from its ground: the system background in
     /// this Screen's own traits, the scheme the presenter forces on it.
     private func applyPalette() {
-        let ground = UIColor.systemBackground.resolvedColor(with: traitCollection)
+        let baseGround = shellCanvasColor ?? UIColor.systemBackground
+        let ground = baseGround.resolvedColor(with: traitCollection)
         palette = ExperienceShellPalette(backgroundCandidates: [ground])
         recovery.apply(palette)
         closeControl.apply(palette)
+        if shell != .none {
+            setNeedsStatusBarAppearanceUpdate()
+        }
         if shell == .loading {
-            shimmer.configure(backgroundColor: .systemBackground, palette: palette,
+            shimmer.configure(backgroundColor: baseGround, palette: palette,
                               reduceMotion: UIAccessibility.isReduceMotionEnabled)
             if shimmer.isAnimating, !shimmer.isHidden {
                 observeShimmerDisplayIfNeeded()
@@ -1308,6 +1368,11 @@ package final class NuxMachineScreenViewController: UIViewController {
         CATransaction.commit()
         drawnAt = size
         if shell != .none, assets == .ready { reveal() }
+        if framesDrawn == 1 {
+            let callback = onFirstFrameDrawn
+            onFirstFrameDrawn = nil
+            callback?()
+        }
         reportFirstVisibleFrameIfReady()
         updateAccessibility()
         if stepping {

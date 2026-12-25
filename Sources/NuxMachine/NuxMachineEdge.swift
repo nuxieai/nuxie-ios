@@ -83,11 +83,14 @@ package struct NuxMachinePresented: Equatable, Sendable {
     /// Resolved status bar and home indicator appearance for this presentation
     /// (`nux_machine_scene_system_bars`), or `nil` when unavailable.
     package let systemBars: NuxMachineSystemBars?
+    /// The surface clear/canvas color (`nux_machine_scene_canvas`) in ARGB, or
+    /// `0` when transparent / unspecified.
+    package let canvas: UInt32
 
     package init(shown: NuxMachineShown, route: String, presentation: NuxMachinePresentation,
                  detents: [NuxMachineDetent] = [], swipeDown: NuxMachineSwipeWould? = nil,
                  swipeBack: NuxMachineSwipeWould? = nil, page: NuxMachineShown? = nil,
-                 systemBars: NuxMachineSystemBars? = nil) {
+                 systemBars: NuxMachineSystemBars? = nil, canvas: UInt32 = 0) {
         self.shown = shown
         self.route = route
         self.presentation = presentation
@@ -96,6 +99,7 @@ package struct NuxMachinePresented: Equatable, Sendable {
         self.swipeBack = swipeBack
         self.page = page ?? shown
         self.systemBars = systemBars
+        self.canvas = canvas
     }
 
     /// Whether the presentation is a native page's own bottom entry.
@@ -1149,6 +1153,9 @@ package actor NuxMachineEdge {
     private var usesSharedRenderer: Bool {
         (engineStepDeadline ?? 0) > 0
     }
+
+    /// Whether this edge opts into `NuxieNativeSharedRenderer.shared`, for tests.
+    package var usesSharedRendererForTesting: Bool { usesSharedRenderer }
 
     private var waitsForFrame: Bool {
         guard fault == nil, !closedScreen else { return false }

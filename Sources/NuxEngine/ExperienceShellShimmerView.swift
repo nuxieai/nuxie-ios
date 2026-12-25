@@ -110,7 +110,17 @@ package final class ExperienceShellShimmerView: UIView {
         isHidden = false
         // Reduce Motion keeps the authored background flat rather than
         // substituting a different affordance.
-        reduceMotion ? stopAnimating() : startAnimating()
+        if reduceMotion {
+            stopAnimating()
+        } else {
+            startAnimating()
+            if window != nil, gradientLayer.animation(forKey: Self.animationKey) != nil {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                gradientLayer.colors = interpolatedStops
+                CATransaction.commit()
+            }
+        }
     }
 
     @objc private func reduceMotionStatusDidChange() {

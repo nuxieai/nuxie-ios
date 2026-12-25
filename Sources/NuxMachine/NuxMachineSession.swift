@@ -969,7 +969,8 @@ package final class NuxMachineSession: @unchecked Sendable {
                 swipeDown: bottom && how == .sheet ? try swipeWould(at: index, .down) : nil,
                 swipeBack: bottom && how == .push && index > 0 ? try swipeWould(at: index, .back) : nil,
                 page: page,
-                systemBars: sceneSystemBars(for: shown))
+                systemBars: sceneSystemBars(for: shown),
+                canvas: bottom ? sceneCanvas(for: shown) : 0)
         }
     }
 
@@ -1065,8 +1066,12 @@ package final class NuxMachineSession: @unchecked Sendable {
     /// The color the presented surface is cleared to before each draw: its
     /// component's canvas. 0, a clear surface, when the plan gives none.
     package func sceneCanvas(for presented: NuxMachinePresented) -> UInt32 {
+        sceneCanvas(for: presented.shown)
+    }
+
+    package func sceneCanvas(for shown: NuxMachineShown) -> UInt32 {
         var argb: UInt32 = 0
-        let status = nux_machine_scene_canvas(handle, presented.shown.journey, presented.shown.instance, &argb)
+        let status = nux_machine_scene_canvas(handle, shown.journey, shown.instance, &argb)
         return status == NuxMachineStatus.ok ? argb : 0
     }
 
