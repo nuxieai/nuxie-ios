@@ -16,10 +16,10 @@ import UIKit
 /// - a sheet's heights, as its first entry's row writes them
 ///   ([`detents`]), with a `fit-content` height read from the page on top;
 /// - whether a swipe may take it away ([`modalReasons`]): held while a
-///   swipe down on the sheet would press a control or do nothing, as the
-///   machine answers it for the sheet's own entry ([`swipeDown`]), for a
-///   cover, which has no swipe, and while a page of the segment waits for
-///   its files.
+///   swipe down on the sheet would press a non-dismissing control or do
+///   nothing, as the machine answers it for the sheet's own entry
+///   ([`swipeDown`]), for a cover, which has no swipe, and while a page of
+///   the segment waits for its files.
 ///
 /// The edge swipe goes back a page natively. The navigation controller's
 /// own pop recognizer keeps working with the bar hidden, and asks the
@@ -53,8 +53,8 @@ package final class NuxMachineSegmentController: UINavigationController {
     /// `nil` for a cover. The presenter sets it from every report
     /// ([`follow`]), so it is never older than the frame on screen, and
     /// UIKit reads it at once when the person starts to drag: while it says
-    /// the sheet stays or a control is pressed, the native dismissal is
-    /// held ([`modalReasons`]).
+    /// the sheet stays or presses a non-dismissing control, the native
+    /// dismissal is held ([`modalReasons`]).
     package private(set) var swipeDown: NuxMachineSwipeWould? {
         didSet { holdSwipe() }
     }
@@ -120,9 +120,10 @@ package final class NuxMachineSegmentController: UINavigationController {
     /// - A sheet: a page sheet with no grabber, at the heights its row
     ///   writes ([`nativeDetents`]), or at the large detent when it writes
     ///   none. Whether a swipe may take it is the machine's answer
-    ///   ([`swipeDown`]): a swipe that would close it runs natively; one
-    ///   that would press a control, or do nothing, is held, and the
-    ///   presenter delivers it. Over a `scroll`, a drag stays with the page
+    ///   ([`swipeDown`]): a swipe that would close it or cleanly dismiss it
+    ///   via its named control runs natively; one that would press a
+    ///   non-dismissing control, or do nothing, is held, and the presenter
+    ///   delivers it. Over a `scroll`, a drag stays with the page
     ///   unless it is downward with the page at its top
     ///   ([`NuxMachineSheetPan`]).
     /// - Anything else: full screen, which has no swipe down.

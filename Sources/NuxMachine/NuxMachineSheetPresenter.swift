@@ -1224,9 +1224,9 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
     }
 
     /// The person swiped a sheet UIKit held, because the machine said the
-    /// swipe presses a control or does nothing: the swipe is delivered. A
-    /// sheet held by a page's loading screen takes no swipe: its close is
-    /// the way out, and nothing is delivered.
+    /// swipe presses a non-dismissing control or does nothing: the swipe is
+    /// delivered. A sheet held by a page's loading screen takes no swipe:
+    /// its close is the way out, and nothing is delivered.
     package func presentationControllerDidAttemptToDismiss(_ presentationController: UIPresentationController) {
         guard let segment = presentationController.presentedViewController as? NuxMachineSegmentController,
               !segment.modalReasons.contains(.loading)

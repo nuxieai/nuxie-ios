@@ -114,9 +114,13 @@ func releaseTagVersion(_ url: String) -> (Int, Int, Int)? {
     guard let marker = url.range(of: "/nux-apple-v") else { return nil }
     let tail = url[marker.upperBound...]
     let tag = tail.split(separator: "/").first ?? ""
-    let parts = tag.split(separator: ".").compactMap { Int($0) }
-    guard parts.count >= 3 else { return nil }
-    return (parts[0], parts[1], parts[2])
+    let core = tag.split(whereSeparator: { $0 == "-" || $0 == "+" }).first ?? ""
+    let parts = core.split(separator: ".")
+    guard parts.count == 3,
+          let major = Int(parts[0]),
+          let minor = Int(parts[1]),
+          let patch = Int(parts[2]) else { return nil }
+    return (major, minor, patch)
 }
 
 func releaseTagSupportsSceneSystemBars(_ url: String) -> Bool {
@@ -126,7 +130,7 @@ func releaseTagSupportsSceneSystemBars(_ url: String) -> Bool {
 
 func releaseTagSupportsSwipePressesInteractive(_ url: String) -> Bool {
     guard let version = releaseTagVersion(url) else { return false }
-    return version > (0, 17, 0)
+    return version >= (0, 18, 0)
 }
 
 let machineHasSceneSystemBars: Bool = {
