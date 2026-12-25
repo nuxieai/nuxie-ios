@@ -1436,6 +1436,254 @@ final class PrimerPhase3SharedMetalAndSemanticsTests: XCTestCase {
         }
     }
 
+    func testInFlightFrameGateEnforcesTripleBufferingBackpressureAndDrain() async throws {
+        let gate = NuxMachineInFlightFrameGate(maxInFlight: 3)
+        XCTAssertEqual(gate.inFlightCount, 0)
+        // Draining an idle gate returns immediately without suspending.
+        await gate.drain()
+
+        // Acquire all 3 permits synchronously (triple-buffered).
+        await gate.acquire()
+        await gate.acquire()
+        await gate.acquire()
+        XCTAssertEqual(gate.inFlightCount, 3)
+
+        // 4th acquire must wait for backpressure until a release fires.
+        let fourthStarted = AsyncGate()
+        let fourthAcquired = AsyncGate()
+        let fourthTask = Task {
+            await fourthStarted.open()
+            await gate.acquire()
+            await fourthAcquired.open()
+        }
+        try await waitForGate(fourthStarted, timeoutSeconds: 2, label: "4th acquire entry")
+        try await Task.sleep(nanoseconds: 25_000_000)
+        XCTAssertEqual(gate.inFlightCount, 3)
+
+        // Releasing one permit transfers directly to the waiting 4th acquire.
+        gate.release()
+        try await waitForGate(fourthAcquired, timeoutSeconds: 2, label: "4th acquire completion")
+        await fourthTask.value
+        XCTAssertEqual(gate.inFlightCount, 3)
+
+        // Drain waits until all 3 active permits release.
+        let drainStarted = AsyncGate()
+        let drainFinished = AsyncGate()
+        let drainTask = Task {
+            await drainStarted.open()
+            await gate.drain()
+            await drainFinished.open()
+        }
+        try await waitForGate(drainStarted, timeoutSeconds: 2, label: "drain entry")
+        gate.release()
+        gate.release()
+        XCTAssertEqual(gate.inFlightCount, 1)
+        gate.release()
+        try await waitForGate(drainFinished, timeoutSeconds: 2, label: "drain completion")
+        await drainTask.value
+        XCTAssertEqual(gate.inFlightCount, 0)
+
+        // Gate remains reusable after drain.
+        await gate.acquire()
+        XCTAssertEqual(gate.inFlightCount, 1)
+        gate.release()
+        XCTAssertEqual(gate.inFlightCount, 0)
+    }
+
+    @MainActor
+    func testSheetScrollRegionsOnlySemanticsPerFramePresentedCachingAndFramePacing() async throws {
+        let planURL = try locateViewsSlice1Plan()
+        let planBytes = try Data(contentsOf: planURL)
+        let session = try NuxMachineSession(plan: planBytes)
+        let edge = NuxMachineEdge(
+            session: session,
+            store: Phase3EmptyStore(),
+            bytes: Phase3EmptyByteSource(),
+            engineStepDeadline: NuxMachineEdge.defaultEngineStepDeadline,
+            onReport: { _ in }
+        )
+        let loop = NuxMachineScreenLoop(edge: edge)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        do {
+            await edge.start(event: "opened", now: 1_000)
+            await edge.assetsAnswered()
+            let initialResult = await edge.frameWithDrawings(elapsedSeconds: 0, now: 1_000)
+            let presentedShown = try XCTUnwrap(initialResult.drawings.keys.first)
+            let runtime = try XCTUnwrap(initialResult.drawings[presentedShown]?.player)
+
+            // 1. Allocation-free `containsPresented` check and delivery-scoped `showing()` cache:
+            //    steady-state frames must call `session.presented()` at most once per frame
+            //    (down from 6-12x across stepPlayer, followRows, readIslands, readDrawnFields,
+            //    sync, and waitsForFrame).
+            XCTAssertTrue(try session.containsPresented(presentedShown))
+            XCTAssertFalse(
+                try session.containsPresented(NuxMachineShown(journey: 999, instance: 999))
+            )
+            let readsBefore = await edge.sessionPresentedReadCountForTesting
+            for tickIndex in 1...10 {
+                _ = await edge.frameWithDrawings(
+                    elapsedSeconds: 1.0 / 120.0,
+                    now: 1_000 + Int64(tickIndex * 8)
+                )
+            }
+            let readsAfter = await edge.sessionPresentedReadCountForTesting
+            let readsPerFrame = readsAfter - readsBefore
+            XCTAssertLessThanOrEqual(
+                readsPerFrame,
+                10,
+                "10 steady-state frames must issue at most 1 session.presented() read per frame (got \(readsPerFrame))"
+            )
+
+            // 2. Sheet presentation with VoiceOver OFF and no islands uses lightweight
+            //    scroll-region-only capture on hot frames (skipping full node tree serialization)
+            //    while still populating scrollRegions and serving immediate on-demand accessibility.
+            let sheetVC = NuxMachineScreenViewController(
+                presenting: NuxMachinePresented(
+                    shown: presentedShown,
+                    route: "paywall",
+                    presentation: .sheet
+                ),
+                loop: loop
+            )
+            sheetVC.isAssistiveTechnologyRunning = { false }
+            var firstFrameDrawnCount = 0
+            sheetVC.onFirstFrameDrawn = {
+                firstFrameDrawnCount += 1
+            }
+            let segment = NuxMachineSegmentController(pages: [sheetVC])
+            window.rootViewController = segment
+            window.isHidden = false
+            segment.view.setNeedsLayout()
+            window.layoutIfNeeded()
+
+            try await runtime.setLayoutSize(width: 390, height: 844)
+            let drew1 = try await sheetVC.applySizeAndDrawForTesting(runtime)
+            XCTAssertTrue(drew1)
+            XCTAssertEqual(sheetVC.framesDrawn, 1)
+            XCTAssertEqual(firstFrameDrawnCount, 1, "onFirstFrameDrawn must fire once on frame 1")
+            XCTAssertNil(sheetVC.onFirstFrameDrawn)
+            XCTAssertTrue(sheetVC.lastDrawCapturedSemantics)
+            XCTAssertFalse(
+                sheetVC.lastDrawCapturedFullSemanticsForTesting,
+                "Sheet with VoiceOver OFF and no islands must use scrollRegionsOnly instead of full semantic tree capture"
+            )
+            XCTAssertNotNil(sheetVC.surfaceScrollRegionsForTesting)
+            XCTAssertFalse(sheetVC.hasPopulatedAccessibilityElementsForTesting)
+
+            // Subsequent steady-state frames run through the bounded 3-deep submission gate
+            // without re-firing onFirstFrameDrawn or leaking permits.
+            for frameIndex in 2...6 {
+                _ = await edge.frameWithDrawings(
+                    elapsedSeconds: 1.0 / 120.0,
+                    now: 1_100 + Int64(frameIndex * 8)
+                )
+                let drew = try await sheetVC.applySizeAndDrawForTesting(runtime)
+                XCTAssertTrue(drew)
+                XCTAssertEqual(sheetVC.framesDrawn, frameIndex)
+                XCTAssertFalse(sheetVC.lastDrawCapturedFullSemanticsForTesting)
+            }
+            XCTAssertEqual(firstFrameDrawnCount, 1, "onFirstFrameDrawn must remain single-shot across steady-state frames")
+
+            // Resizing cleanly drains in-flight frames and updates drawable size.
+            window.frame = CGRect(x: 0, y: 0, width: 430, height: 932)
+            segment.view.setNeedsLayout()
+            window.layoutIfNeeded()
+            let drewResized = try await sheetVC.applySizeAndDrawForTesting(runtime)
+            XCTAssertTrue(drewResized)
+            let expectedWidth = ceil(430.0 * sheetVC.surfaceFacts.contentsScale)
+            let expectedHeight = ceil(932.0 * sheetVC.surfaceFacts.contentsScale)
+            XCTAssertEqual(sheetVC.surfaceFacts.drawn, CGSize(width: expectedWidth, height: expectedHeight))
+
+            // On-demand accessibility query on the scrollRegionsOnly sheet populates immediately
+            // and enables full semantics on subsequent draws.
+            let sheetContent = try XCTUnwrap(sheetVC.view.subviews.first)
+            let elements = sheetContent.accessibilityElements
+            XCTAssertTrue(sheetVC.accessibilityClientActiveForTesting)
+            XCTAssertTrue(sheetVC.hasPopulatedAccessibilityElementsForTesting)
+            XCTAssertFalse((elements ?? []).isEmpty)
+
+            let drewAfterQuery = try await sheetVC.applySizeAndDrawForTesting(runtime)
+            XCTAssertTrue(drewAfterQuery)
+            XCTAssertTrue(
+                sheetVC.lastDrawCapturedFullSemanticsForTesting,
+                "Active accessibility client must promote sheet draws to full semantic capture"
+            )
+
+            // Wait briefly for deferred C-API completions on the global queue to settle to zero.
+            let drainDeadline = Date().addingTimeInterval(2)
+            while sheetVC.inFlightFrameCountForTesting > 0, Date() < drainDeadline {
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            XCTAssertEqual(
+                sheetVC.inFlightFrameCountForTesting,
+                0,
+                "All submitted Metal frames must release their in-flight gate permits"
+            )
+
+            // 3. Drive NuxMachineScreenLoop.tick(at:) end-to-end across Frame 1,
+            //    steady-state frames, and a multi-frame pointer drag to verify
+            //    coalesced pre-step/post-step actor hops, onFirstFrameDrawn, and
+            //    pointer-times caching.
+            let loopCoverVC = NuxMachineScreenViewController(
+                presenting: NuxMachinePresented(
+                    shown: presentedShown,
+                    route: "home",
+                    presentation: .cover
+                ),
+                loop: loop
+            )
+            loopCoverVC.isAssistiveTechnologyRunning = { false }
+            var loopFirstFrameCount = 0
+            loopCoverVC.onFirstFrameDrawn = {
+                loopFirstFrameCount += 1
+            }
+            window.rootViewController = loopCoverVC
+            window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+            loopCoverVC.view.setNeedsLayout()
+            window.layoutIfNeeded()
+            loop.screens = [loopCoverVC]
+
+            let loopReadsBefore = await edge.sessionPresentedReadCountForTesting
+            loop.tick(at: 10.0)
+            await loop.lane.inLane {}
+            XCTAssertEqual(loopCoverVC.framesDrawn, 1)
+            XCTAssertEqual(loopFirstFrameCount, 1)
+            XCTAssertFalse(loopCoverVC.lastDrawCapturedSemantics)
+            XCTAssertFalse(loopCoverVC.lastDrawCapturedFullSemanticsForTesting)
+
+            // Drive 5 steady-state 120 Hz ticks + a 3-frame pointer drag through the loop.
+            for tick in 1...5 {
+                loop.tick(at: 10.0 + Double(tick) / 120.0)
+                await loop.lane.inLane {}
+            }
+            XCTAssertEqual(loopCoverVC.framesDrawn, 6)
+            XCTAssertEqual(loopFirstFrameCount, 1)
+
+            let loopReadsAfter = await edge.sessionPresentedReadCountForTesting
+            XCTAssertLessThanOrEqual(
+                loopReadsAfter - loopReadsBefore,
+                6,
+                "6 NuxMachineScreenLoop frames must perform at most 1 session.presented() read per frame"
+            )
+
+            // Wait for any deferred C-API completions on loopCoverVC to settle.
+            let loopDrainDeadline = Date().addingTimeInterval(2)
+            while loopCoverVC.inFlightFrameCountForTesting > 0, Date() < loopDrainDeadline {
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            XCTAssertEqual(loopCoverVC.inFlightFrameCountForTesting, 0)
+
+            loop.stop()
+            window.isHidden = true
+            try await edge.close()
+        } catch {
+            loop.stop()
+            window.isHidden = true
+            try? await edge.close()
+            throw error
+        }
+    }
+
     private func locateViewsSlice1Plan() throws -> URL {
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent() // Primer

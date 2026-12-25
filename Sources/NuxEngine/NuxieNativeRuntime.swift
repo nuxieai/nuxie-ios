@@ -912,6 +912,25 @@ package struct NuxieNativeRendererOutcome: Equatable, Sendable {
     package let drawCalls: UInt64
 }
 
+/// Semantic capture granularity requested alongside a presented frame.
+package enum NuxieNativeSemanticsCaptureMode: Equatable, Sendable {
+    /// Skip semantic snapshot capture completely.
+    case none
+    /// Capture only scroll region bounds/flags for sheet-vs-scroll gesture
+    /// handoff, skipping per-node FFI marshaling, string copies, and semantic
+    /// tree construction.
+    case scrollRegionsOnly
+    /// Capture the full semantic tree, island associations, and scroll regions.
+    case full
+}
+
+/// Result of `NuxieNativeRuntime.renderFrame(..., semanticsMode: ...)`.
+package struct NuxieNativeRenderedFrame: Sendable {
+    package let outcome: NuxieNativeRendererOutcome
+    package let semantics: NuxieNativeSemanticCapture?
+    package let scrollRegions: [NuxieNativeScrollRegion]?
+}
+
 /// Process-wide Metal renderer and pinned OS thread shared across empty-surface
 /// screens.
 ///
@@ -1966,18 +1985,19 @@ package actor NuxieNativeRuntime {
 
     /// The shared file's writes cannot invalidate the frame between presentation and capture.
     ///
-    /// `islands` are the boxes a host places platform views over; a capture
+    /// Renders one frame with explicit semantic capture granularity.
+    /// `islands` are the boxes a host places platform views over; a `.full` capture
     /// names the node each one owns ([`NuxieNativeSemanticCapture.islandNodes`]).
     package func renderFrame(
         layoutScaleFactor: Float,
         drawable: NuxieNativeDrawableState,
         clearColor: UInt32 = 0,
         readback: NuxieNativeFrameReadback? = nil,
-        capturesSemantics: Bool = false,
+        semanticsMode: NuxieNativeSemanticsCaptureMode,
         nativeInputs: [String] = [],
         islands: [NuxieNativeSceneObject] = [],
         completion: (@Sendable () -> Void)? = nil
-    ) async throws -> (outcome: NuxieNativeRendererOutcome, semantics: NuxieNativeSemanticCapture?) {
+    ) async throws -> NuxieNativeRenderedFrame {
         let state: NuxieNativeRuntimeState
         do {
             state = try requireState()
@@ -2016,10 +2036,28 @@ package actor NuxieNativeRuntime {
                 if outcome.health != .healthy {
                     state.didObserveUnhealthyRenderer()
                 }
-                let semantics = capturesSemantics && outcome.disposition == .presented
-                    ? try state.captureSemantics(executor: executor, textRuns: [], nativeInputs: nativeInputs,
-                        islands: islands) : nil
-                return (outcome, semantics)
+                guard outcome.disposition == .presented else {
+                    return NuxieNativeRenderedFrame(outcome: outcome, semantics: nil, scrollRegions: nil)
+                }
+                switch semanticsMode {
+                case .none:
+                    return NuxieNativeRenderedFrame(outcome: outcome, semantics: nil, scrollRegions: nil)
+                case .scrollRegionsOnly:
+                    let regions = try state.captureScrollRegions()
+                    return NuxieNativeRenderedFrame(outcome: outcome, semantics: nil, scrollRegions: regions)
+                case .full:
+                    let semantics = try state.captureSemantics(
+                        executor: executor,
+                        textRuns: [],
+                        nativeInputs: nativeInputs,
+                        islands: islands
+                    )
+                    return NuxieNativeRenderedFrame(
+                        outcome: outcome,
+                        semantics: semantics,
+                        scrollRegions: semantics.scrollRegions
+                    )
+                }
             }
         } catch {
             if !transferredCompletion.get() {
@@ -2027,6 +2065,33 @@ package actor NuxieNativeRuntime {
             }
             throw error
         }
+    }
+
+    /// The shared file's writes cannot invalidate the frame between presentation and capture.
+    ///
+    /// `islands` are the boxes a host places platform views over; a capture
+    /// names the node each one owns ([`NuxieNativeSemanticCapture.islandNodes`]).
+    package func renderFrame(
+        layoutScaleFactor: Float,
+        drawable: NuxieNativeDrawableState,
+        clearColor: UInt32 = 0,
+        readback: NuxieNativeFrameReadback? = nil,
+        capturesSemantics: Bool = false,
+        nativeInputs: [String] = [],
+        islands: [NuxieNativeSceneObject] = [],
+        completion: (@Sendable () -> Void)? = nil
+    ) async throws -> (outcome: NuxieNativeRendererOutcome, semantics: NuxieNativeSemanticCapture?) {
+        let rendered = try await renderFrame(
+            layoutScaleFactor: layoutScaleFactor,
+            drawable: drawable,
+            clearColor: clearColor,
+            readback: readback,
+            semanticsMode: capturesSemantics ? .full : .none,
+            nativeInputs: nativeInputs,
+            islands: islands,
+            completion: completion
+        )
+        return (rendered.outcome, rendered.semantics)
     }
 
     /// Set the player's driver, replacing and releasing any earlier one. The
@@ -2561,6 +2626,69 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
         )
     }
 
+    /// Lightweight scroll-region-only semantic read for sheets and ancestor-pan
+    /// containers when no accessibility client or assistive technology is active.
+    /// Skips all per-node FFI calls, string copies, and `NuxieNativeSemanticTree`
+    /// construction, releasing the C snapshot immediately before returning.
+    func captureScrollRegions() throws -> [NuxieNativeScrollRegion] {
+        let player = try self.player.require()
+        var pointer: OpaquePointer?
+        try requireOK(nux_player_semantic_snapshot(player, &pointer), operation: "capture scroll regions")
+        guard let pointer else { throw NuxieNativeRuntimeError.missingHandle("semantic snapshot") }
+        defer { _ = nux_semantic_snapshot_free(pointer) }
+        var info = NuxSemanticSnapshotInfo()
+        info.struct_size = UInt32(MemoryLayout<NuxSemanticSnapshotInfo>.size)
+        try requireOK(nux_semantic_snapshot_info(pointer, &info), operation: "read semantic snapshot info")
+        let scrollRegions = try readScrollRegions(snapshot: pointer, count: info.scroll_region_count)
+        try retireSemanticCapture()
+        return scrollRegions
+    }
+
+    private func readScrollRegions(snapshot pointer: OpaquePointer, count: Int) throws -> [NuxieNativeScrollRegion] {
+        guard count <= 256 else { throw NuxieNativeSemanticTreeError.tooManyScrollRegions }
+        guard count > 0 else { return [] }
+        var scrollRegions: [NuxieNativeScrollRegion] = []
+        scrollRegions.reserveCapacity(count)
+        for index in 0..<count {
+            var region = NuxScrollRegionView()
+            region.struct_size = UInt32(MemoryLayout<NuxScrollRegionView>.size)
+            try requireOK(
+                nux_semantic_snapshot_scroll_region(pointer, index, &region),
+                operation: "read scroll region"
+            )
+            let parent: Int?
+            if region.parent == -1 {
+                parent = nil
+            } else if region.parent >= 0, Int(region.parent) < index {
+                parent = Int(region.parent)
+            } else {
+                throw NuxieNativeRuntimeError.invalidNativeValue("scroll region's parent is not an earlier region")
+            }
+            // The call returns the runtime's own size; an older runtime
+            // fills nothing past `parent`.
+            let position = NuxieNativeScrollRegion.position(
+                answeredSize: region.struct_size,
+                scrollX: region.scroll_x,
+                scrollY: region.scroll_y,
+                rangeX: region.range_x,
+                rangeY: region.range_y
+            )
+            scrollRegions.append(NuxieNativeScrollRegion(
+                bounds: CGRect(
+                    x: CGFloat(region.min_x),
+                    y: CGFloat(region.min_y),
+                    width: CGFloat(region.max_x - region.min_x),
+                    height: CGFloat(region.max_y - region.min_y)
+                ),
+                canScroll: region.can_scroll,
+                parent: parent,
+                scroll: position?.scroll,
+                range: position?.range
+            ))
+        }
+        return scrollRegions
+    }
+
     func captureSemantics(
         executor: NuxPinnedThreadExecutor,
         textRuns: [String],
@@ -2637,33 +2765,7 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
                 }
             }
             // A runtime that lists no scroll regions leaves the count zero.
-            guard info.scroll_region_count <= 256 else { throw NuxieNativeSemanticTreeError.tooManyScrollRegions }
-            var scrollRegions: [NuxieNativeScrollRegion] = []
-            scrollRegions.reserveCapacity(info.scroll_region_count)
-            for index in 0..<info.scroll_region_count {
-                var region = NuxScrollRegionView()
-                region.struct_size = UInt32(MemoryLayout<NuxScrollRegionView>.size)
-                try requireOK(nux_semantic_snapshot_scroll_region(pointer, index, &region),
-                    operation: "read scroll region")
-                let parent: Int?
-                if region.parent == -1 {
-                    parent = nil
-                } else if region.parent >= 0, Int(region.parent) < index {
-                    parent = Int(region.parent)
-                } else {
-                    throw NuxieNativeRuntimeError.invalidNativeValue("scroll region's parent is not an earlier region")
-                }
-                // The call returns the runtime's own size; an older runtime
-                // fills nothing past `parent`.
-                let position = NuxieNativeScrollRegion.position(answeredSize: region.struct_size,
-                    scrollX: region.scroll_x, scrollY: region.scroll_y,
-                    rangeX: region.range_x, rangeY: region.range_y)
-                scrollRegions.append(NuxieNativeScrollRegion(
-                    bounds: CGRect(x: CGFloat(region.min_x), y: CGFloat(region.min_y),
-                        width: CGFloat(region.max_x - region.min_x), height: CGFloat(region.max_y - region.min_y)),
-                    canScroll: region.can_scroll,
-                    parent: parent, scroll: position?.scroll, range: position?.range))
-            }
+            let scrollRegions = try readScrollRegions(snapshot: pointer, count: info.scroll_region_count)
             let tree = try NuxieNativeSemanticTree(renderRevision: info.render_revision,
                 treeVersion: info.tree_version, nodes: nodes)
             let byID = Dictionary(uniqueKeysWithValues: tree.nodes.map { ($0.id, $0) })
@@ -4062,8 +4164,15 @@ private final class NuxieNativeRendererHandle: @unchecked Sendable {
         readback: NuxieNativeFrameReadback?,
         completion: (@Sendable () -> Void)?
     ) throws -> NuxieNativeRendererOutcome {
-        let renderer = try owned.require()
-        let player = try player.require()
+        let renderer: OpaquePointer
+        let playerHandle: OpaquePointer
+        do {
+            renderer = try owned.require()
+            playerHandle = try player.require()
+        } catch {
+            completion?()
+            throw error
+        }
         var operation = NuxMetalRenderOperation()
         operation.struct_size = UInt32(MemoryLayout<NuxMetalRenderOperation>.size)
         switch drawable {
@@ -4099,7 +4208,7 @@ private final class NuxieNativeRendererHandle: @unchecked Sendable {
         let status = withExtendedLifetime((drawable, readback)) {
             nux_renderer_render_player(
                 renderer,
-                player,
+                playerHandle,
                 &operation,
                 &outcome,
                 &result
