@@ -272,6 +272,7 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
     private var activeVoices: [ActiveVoice] = []
     private var processors: [UInt64: RegisteredProcessor] = [:]
     private var processorIdleTimer: DispatchSourceTimer?
+    private var pendingResumeRetryTask: Task<Void, Never>?
     private var nextVoiceId: UInt64 = 1
     private var nextProcessorGeneration: UInt64 = 1
     private var pauseRevision: UInt64 = 0
@@ -425,12 +426,15 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
     }
 
     package func setPaused(_ paused: Bool) {
-        let changed: Bool = lock.withLock {
-            guard !disposed, self.paused != paused else { return false }
+        let (changed, retryTask): (Bool, Task<Void, Never>?) = lock.withLock {
+            guard !disposed, self.paused != paused else { return (false, nil) }
             self.paused = paused
             self.pauseRevision &+= 1
-            return true
+            let task = pendingResumeRetryTask
+            pendingResumeRetryTask = nil
+            return (true, task)
         }
+        retryTask?.cancel()
         if changed {
             backend.setPaused(paused)
         }
@@ -456,19 +460,56 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
             claimed = await backend.prepareAudioSessionForPlayback(forResume: true)
         }
 
-        let shouldApply: Bool = lock.withLock {
+        let (shouldApply, nextRev, oldRetry): (Bool, UInt64, Task<Void, Never>?) = lock.withLock {
             guard !disposed, self.paused, self.pauseRevision == plan.revision else {
-                return false
+                return (false, self.pauseRevision, nil)
             }
             self.paused = false
             self.pauseRevision &+= 1
-            return true
+            let old = pendingResumeRetryTask
+            pendingResumeRetryTask = nil
+            return (true, self.pauseRevision, old)
         }
+        oldRetry?.cancel()
         if shouldApply {
-            backend.setPaused(false, allowEngineStart: !plan.needsSessionClaim || claimed)
+            let allowStart = !plan.needsSessionClaim || claimed
+            backend.setPaused(false, allowEngineStart: allowStart)
+            if !allowStart {
+                scheduleBoundedResumeRetry(expectedRevision: nextRev)
+            }
         } else if plan.needsSessionClaim && claimed {
             backend.reconcileAudioSessionClaim()
         }
+    }
+
+    private func scheduleBoundedResumeRetry(expectedRevision: UInt64) {
+        let task = Task { [weak self] in
+            // Bounded follow-up for settled screens (no active frame ticks) whose
+            // foreground resume hit a transient audio-session activation error.
+            for _ in 0..<4 {
+                do {
+                    try await Task.sleep(nanoseconds: 250_000_000)
+                } catch {
+                    return
+                }
+                guard let self, !Task.isCancelled else { return }
+                let stillWaiting: Bool = self.lock.withLock {
+                    !self.disposed && !self.paused && self.pauseRevision == expectedRevision
+                }
+                guard stillWaiting, self.backend.needsEngineRestart else { return }
+                await self.retryPlaybackIfNeeded()
+                if !self.backend.needsEngineRestart { return }
+            }
+        }
+        let replaced: Task<Void, Never>? = lock.withLock {
+            guard !disposed, !paused, pauseRevision == expectedRevision else {
+                return task
+            }
+            let prev = pendingResumeRetryTask
+            pendingResumeRetryTask = task
+            return prev
+        }
+        replaced?.cancel()
     }
 
     /// Async variant of `syncProcessorMixer` for `NuxMachineEdge` that ensures
@@ -657,14 +698,17 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
 
     package func stopAll() {
         processorMutationLock.withLock {
-            let (victimIds, processorIds): ([UInt64], [UInt64]) = lock.withLock {
+            let (victimIds, processorIds, retryTask): ([UInt64], [UInt64], Task<Void, Never>?) = lock.withLock {
                 let ids = activeVoices.map(\.id)
                 activeVoices.removeAll()
                 let attachedProcessors = processors.values.filter(\.attached).map(\.id)
                 processors.removeAll()
                 cancelIdleMonitorTimerLocked()
-                return (ids, attachedProcessors)
+                let retry = pendingResumeRetryTask
+                pendingResumeRetryTask = nil
+                return (ids, attachedProcessors, retry)
             }
+            retryTask?.cancel()
             for id in victimIds {
                 backend.stopVoice(id: id)
             }
@@ -676,8 +720,8 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
 
     package func dispose() {
         processorMutationLock.withLock {
-            let (shouldDispose, victimIds, processorIds): (Bool, [UInt64], [UInt64]) = lock.withLock {
-                guard !disposed else { return (false, [], []) }
+            let (shouldDispose, victimIds, processorIds, retryTask): (Bool, [UInt64], [UInt64], Task<Void, Never>?) = lock.withLock {
+                guard !disposed else { return (false, [], [], nil) }
                 disposed = true
                 let ids = activeVoices.map(\.id)
                 activeVoices.removeAll()
@@ -685,8 +729,11 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
                 processors.removeAll()
                 cancelIdleMonitorTimerLocked()
                 clips.removeAll()
-                return (true, ids, attachedProcessors)
+                let retry = pendingResumeRetryTask
+                pendingResumeRetryTask = nil
+                return (true, ids, attachedProcessors, retry)
             }
+            retryTask?.cancel()
             guard shouldDispose else { return }
             for id in victimIds {
                 backend.stopVoice(id: id)
@@ -975,7 +1022,7 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
 
             if !paused && !interrupted && !engine.isRunning {
                 do {
-                    try engine.start()
+                    try startEngineAndResumeVoicesLocked(engine)
                 } catch {
                     engine.detach(player)
                     engine.detach(varispeed)
@@ -1071,18 +1118,16 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
 
     func resumeEngineIfNeeded() {
         lock.withLock {
-            guard !disposed, !paused, !interrupted, let engine else { return }
             let hasActiveWork = !voices.isEmpty || !processorSources.isEmpty
-            guard hasActiveWork else { return }
-            if !engine.isRunning {
-                do {
-                    try engine.start()
-                } catch {
-                    updateAudioSessionClaimLocked()
-                    return
-                }
+            guard !disposed, !paused, !interrupted, hasActiveWork, let engine else {
+                updateAudioSessionClaimLocked()
+                return
             }
-            resumePausedVoicesLocked()
+            do {
+                try startEngineAndResumeVoicesLocked(engine)
+            } catch {
+                // Leave engine stopped so subsequent retries can recover.
+            }
             updateAudioSessionClaimLocked()
         }
     }
@@ -1117,8 +1162,7 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
                     masterMixer?.outputVolume = muted ? 0.0 : 1.0
                     if !paused && !interrupted, let engine, !engine.isRunning {
                         do {
-                            try engine.start()
-                            resumePausedVoicesLocked()
+                            try startEngineAndResumeVoicesLocked(engine)
                         } catch {
                             updateAudioSessionClaimLocked()
                             return false
@@ -1164,8 +1208,7 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
 
             if !paused && !interrupted && !engine.isRunning {
                 do {
-                    try engine.start()
-                    resumePausedVoicesLocked()
+                    try startEngineAndResumeVoicesLocked(engine)
                 } catch {
                     engine.disconnectNodeOutput(sourceNode)
                     engine.detach(sourceNode)
@@ -1217,18 +1260,22 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
                 }
                 engine?.pause()
             } else if allowEngineStart, !interrupted, hasActiveWork, let engine {
-                if !engine.isRunning {
-                    do {
-                        try engine.start()
-                    } catch {
-                        updateAudioSessionClaimLocked()
-                        return
-                    }
+                do {
+                    try startEngineAndResumeVoicesLocked(engine)
+                } catch {
+                    updateAudioSessionClaimLocked()
+                    return
                 }
-                resumePausedVoicesLocked()
             }
             updateAudioSessionClaimLocked()
         }
+    }
+
+    private func startEngineAndResumeVoicesLocked(_ engine: AVAudioEngine) throws {
+        if !engine.isRunning {
+            try engine.start()
+        }
+        resumePausedVoicesLocked()
     }
 
     private func resumePausedVoicesLocked() {
@@ -1401,8 +1448,7 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
             let hasActiveWork = !voices.isEmpty || !processorSources.isEmpty
             if !paused && !interrupted && hasActiveWork {
                 do {
-                    try engine.start()
-                    resumePausedVoicesLocked()
+                    try startEngineAndResumeVoicesLocked(engine)
                 } catch {
                     // Best-effort restart; `needsEngineRestart` retries on next active sync.
                 }
