@@ -27,10 +27,11 @@ import UIKit
 /// back on the page on top does, as the machine answers it
 /// ([`NuxMachineScreenViewController.swipeBack`]):
 ///
-/// - closes: the native pop runs, and once it completes (not when the
-///   person lets go) the segment says so ([`onPopEnded`]);
-/// - presses or stays: the pop does not begin, and the segment says the
-///   swipe was held ([`onHeldSwipe`]), once.
+/// - closes or pressesInteractive: the native pop runs, and once it
+///   completes (not when the person lets go) the segment says so
+///   ([`onPopEnded`]);
+/// - presses (non-interactive) or stays: the pop does not begin, and the
+///   segment says the swipe was held ([`onHeldSwipe`]), once.
 ///
 /// A page at the bottom of the segment takes no edge swipe: UIKit offers
 /// no pop there, and the machine answers that it stays.
@@ -227,14 +228,15 @@ package final class NuxMachineSegmentController: UINavigationController {
     /// Whether the pop recognizer may begin, asked when the person starts a
     /// swipe from the edge: only on a pushed page on top, with a page of the
     /// segment beneath it, and no transition under way. Its answer is the
-    /// machine's: a swipe that closes the page begins; one that presses a
-    /// control or does nothing does not, and is delivered once as held.
+    /// machine's: a swipe that closes the page or cleanly pops via its named
+    /// control begins natively; one that presses a non-popping control or
+    /// does nothing does not, and is delivered once as held.
     package func popMayBegin() -> Bool {
         guard viewControllers.count > 1, transitionCoordinator == nil,
               let top = topViewController as? NuxMachineScreenViewController, top !== viewControllers.first,
               let back = top.swipeBack else { return false }
         switch back {
-        case .closes:
+        case .closes, .pressesInteractive:
             return true
         case .stays, .presses:
             onHeldSwipe?(.back, top.shown)
@@ -304,7 +306,7 @@ package final class NuxMachineSegmentController: UINavigationController {
             onHeldSwipe(.back, page.shown)
             return true
         }
-        guard isSheet, !modalReasons.contains(.loading), swipeDown == .presses || swipeDown == .closes,
+        guard isSheet, !modalReasons.contains(.loading), let down = swipeDown, down != .stays,
               let onHeldSwipe else { return false }
         onHeldSwipe(.down, id)
         return true
@@ -313,10 +315,11 @@ package final class NuxMachineSegmentController: UINavigationController {
     // MARK: Why a swipe may not take it
 
     /// Whether the native dismissal is held: for a cover, which has no
-    /// swipe, and for a sheet whose swipe down would press a control or do
-    /// nothing. A sheet whose swipe closes it lets UIKit run it.
+    /// swipe, and for a sheet whose swipe down would press a non-dismissing
+    /// control or do nothing. A sheet whose swipe closes it or cleanly
+    /// dismisses via its named control lets UIKit run it natively.
     private func holdSwipe() {
-        let refused = !isSheet || swipeDown == .stays || swipeDown == .presses
+        let refused = !isSheet || (swipeDown.map { !$0.runsNatively } ?? false)
         if refused { modalReasons.insert(.swipeRefused) } else { modalReasons.remove(.swipeRefused) }
     }
 

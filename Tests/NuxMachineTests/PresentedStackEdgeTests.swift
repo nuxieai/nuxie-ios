@@ -392,7 +392,7 @@ final class PresentedStackEdgeTests: XCTestCase {
             try await run.tap("Allow", on: plans)
             let allowed = await run.edge.stack
             XCTAssertEqual(allowed.map(\.shown).last, plans, "the tap moved the sheet")
-            XCTAssertEqual(allowed.last?.swipeDown, .presses, "its close shows and is enabled")
+            XCTAssertEqual(allowed.last?.swipeDown, .pressesInteractive, "its close shows, is enabled, and cleanly dismisses")
             XCTAssertEqual(run.owner.shown.last, allowed, "the owner was not told the swipe changed")
 
             try await run.tap("Lock", on: plans)
@@ -444,13 +444,13 @@ final class PresentedStackEdgeTests: XCTestCase {
             try await run.tap("Allow", on: again)
             written = await run.edge.log.count
             let pressed = await run.edge.swipe(.down, on: again, now: run.advance())
-            XCTAssertEqual(pressed, .delivered(.presses))
+            XCTAssertEqual(pressed, .delivered(.pressesInteractive))
             let afterPress = await run.edge.stack
             XCTAssertEqual(afterPress.map(\.shown), [home])
             let closes = try await run.edge.slot("closes")
             XCTAssertEqual(closes, .number(1), "the swipe did not press `close`")
             since = await Array(run.edge.log.dropFirst(written))
-            XCTAssertEqual(since.first, .swipe(again, .down, did: .presses), "\(since)")
+            XCTAssertEqual(since.first, .swipe(again, .down, did: .pressesInteractive), "\(since)")
             XCTAssertTrue(since.contains(.pop(instance: again.instance)), "\(since)")
             XCTAssertTrue(since.contains(.gone(again)), "\(since)")
             let noFault = await run.edge.fault
@@ -491,7 +491,7 @@ final class PresentedStackEdgeTests: XCTestCase {
                     let closes = try await run.edge.slot("closes")
                     XCTAssertEqual(closes, .number(0))
                 } else {
-                    XCTAssertEqual(did, .delivered(.presses))
+                    XCTAssertEqual(did, .delivered(.pressesInteractive))
                     XCTAssertEqual(after.map(\.shown), [home])
                 }
                 let noFault = await run.edge.fault
@@ -575,17 +575,17 @@ final class PresentedStackEdgeTests: XCTestCase {
             let (home, step) = try await pushedStep(run)
             try await run.tap("Allow", on: step)
             let allowed = await run.edge.stack
-            XCTAssertEqual(allowed.last?.swipeBack, .presses, "its back shows and is enabled")
+            XCTAssertEqual(allowed.last?.swipeBack, .pressesInteractive, "its back shows, is enabled, and cleanly pops")
             XCTAssertEqual(run.owner.shown.last, allowed, "the owner was not told the swipe changed")
             let written = await run.edge.log.count
             let did = await run.edge.swipe(.back, on: step, now: run.advance())
-            XCTAssertEqual(did, .delivered(.presses))
+            XCTAssertEqual(did, .delivered(.pressesInteractive))
             let after = await run.edge.stack
             XCTAssertEqual(after.map(\.shown), [home])
             let backs = try await run.edge.slot("backs")
             XCTAssertEqual(backs, .number(1), "the swipe did not press `back`")
             let since = await Array(run.edge.log.dropFirst(written))
-            XCTAssertEqual(since.first, .swipe(step, .back, did: .presses), "\(since)")
+            XCTAssertEqual(since.first, .swipe(step, .back, did: .pressesInteractive), "\(since)")
             XCTAssertTrue(since.contains(.gone(step)), "\(since)")
             try await run.close()
         } catch {
@@ -738,9 +738,9 @@ final class PresentedStackEdgeTests: XCTestCase {
                 let plans = try await run.top()
                 if inside { try await run.tap("Enter", on: plans) }
                 let before = await run.edge.stack
-                XCTAssertEqual(before[3].swipeDown, inside ? .closes : .presses, "inside: \(inside)")
+                XCTAssertEqual(before[3].swipeDown, inside ? .closes : .pressesInteractive, "inside: \(inside)")
                 let did = await run.edge.swipe(.down, on: plans, now: run.advance())
-                XCTAssertEqual(did, .delivered(inside ? .closes : .presses), "inside: \(inside)")
+                XCTAssertEqual(did, .delivered(inside ? .closes : .pressesInteractive), "inside: \(inside)")
                 let after = await run.edge.stack
                 XCTAssertEqual(after.map(\.route), ["home", "step", "stuck"], "inside: \(inside)")
                 let closes = try await run.edge.slot("closes")
@@ -762,6 +762,8 @@ final class PresentedStackEdgeTests: XCTestCase {
             let (_, step) = try await pushedStep(run)
             try await run.tap("Allow", on: step)
             try await run.tap("Leave", on: step)
+            let leavingStack = await run.edge.stack
+            XCTAssertEqual(leavingStack.last?.swipeBack, .presses, "clearing the stack and exiting is not a clean pop to home")
             let did = await run.edge.swipe(.back, on: step, now: run.advance())
             XCTAssertEqual(did, .delivered(.presses))
             let after = await run.edge.stack

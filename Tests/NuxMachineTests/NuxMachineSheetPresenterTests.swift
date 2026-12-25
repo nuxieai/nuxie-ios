@@ -1279,7 +1279,12 @@ final class NuxMachineSheetPresenterTests: XCTestCase {
         let shown = NuxMachineShown(journey: 1, instance: 1)
         let (segment, _, window) = Self.screen(presenting: .sheet, loop: loop, swipeDown: .closes)
         XCTAssertFalse(segment.isModalInPresentation, "a swipe that closes is held")
-        for (answer, held) in [(NuxMachineSwipeWould.presses, true), (.stays, true), (.closes, false)] {
+        for (answer, held) in [
+            (NuxMachineSwipeWould.presses, true),
+            (.pressesInteractive, false),
+            (.stays, true),
+            (.closes, false),
+        ] {
             segment.follow(NuxMachinePresented(shown: shown, route: "screen", presentation: .sheet,
                                                  swipeDown: answer))
             XCTAssertEqual(segment.swipeDown, answer)
@@ -1376,7 +1381,12 @@ final class NuxMachineSheetPresenterTests: XCTestCase {
     @MainActor
     func testTheEscapeOnASheetIsASwipeDownForEachAnswer() throws {
         let loop = try Self.loop()
-        for (answer, taken) in [(NuxMachineSwipeWould.stays, false), (.presses, true), (.closes, true)] {
+        for (answer, taken) in [
+            (NuxMachineSwipeWould.stays, false),
+            (.presses, true),
+            (.pressesInteractive, true),
+            (.closes, true),
+        ] {
             let (segment, controller, window) = Self.screen(presenting: .sheet, loop: loop, swipeDown: answer)
             var delivered: [(NuxMachineSwipeGesture, NuxMachineShown)] = []
             segment.onHeldSwipe = { delivered.append(($0, $1)) }
@@ -1409,7 +1419,12 @@ final class NuxMachineSheetPresenterTests: XCTestCase {
     func testTheEscapeOnAPushedPageIsASwipeBackForEachAnswer() throws {
         let loop = try Self.loop()
         for bottom in [NuxMachinePresentation.sheet, .cover] {
-            for (answer, taken) in [(NuxMachineSwipeWould.stays, false), (.presses, true), (.closes, true)] {
+            for (answer, taken) in [
+                (NuxMachineSwipeWould.stays, false),
+                (.presses, true),
+                (.pressesInteractive, true),
+                (.closes, true),
+            ] {
                 let pages = [Self.page(1, bottom, swipeDown: .closes), Self.page(2, .push, swipeBack: answer)]
                 let (segment, window) = Self.segment(pages, loop: loop)
                 var delivered: [(NuxMachineSwipeGesture, NuxMachineShown)] = []
@@ -1434,7 +1449,12 @@ final class NuxMachineSheetPresenterTests: XCTestCase {
     @MainActor
     func testTheEdgeSwipeBeginsOnlyWhereItClosesThePage() throws {
         let loop = try Self.loop()
-        for (answer, begins) in [(NuxMachineSwipeWould.stays, false), (.presses, false), (.closes, true)] {
+        for (answer, begins) in [
+            (NuxMachineSwipeWould.stays, false),
+            (.presses, false),
+            (.pressesInteractive, true),
+            (.closes, true),
+        ] {
             let pages = [Self.page(1, .cover), Self.page(2, .push, swipeBack: answer)]
             let (segment, window) = Self.segment(pages, loop: loop)
             var delivered: [(NuxMachineSwipeGesture, NuxMachineShown)] = []
