@@ -219,6 +219,10 @@ package protocol Scene3dAudioBackend: AnyObject, Sendable {
     func setMuted(_ muted: Bool)
     func setPaused(_ paused: Bool)
     func invalidateClip(path: String)
+    /// Decodes and caches PCM bytes for `path` without touching `AVAudioSession`
+    /// or starting `AVAudioEngine`, enabling post-decode cancellation checks
+    /// before committing playback.
+    func predecodeClip(path: String, bytes: Data) -> Bool
     func attachProcessorMixer(
         id: UInt64,
         mixer: NuxAudioProcessorMixer,
@@ -241,6 +245,10 @@ package protocol Scene3dAudioBackend: AnyObject, Sendable {
 }
 
 extension Scene3dAudioBackend {
+    package func predecodeClip(path: String, bytes: Data) -> Bool {
+        true
+    }
+
     package func attachProcessorMixer(
         id: UInt64,
         mixer: NuxAudioProcessorMixer,
@@ -422,6 +430,7 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
     private var activeVoices: [ActiveVoice] = []
     private var desiredProcessors: [UInt64: DesiredProcessor] = [:]
     private var pendingVoiceOps: [PendingVoiceOp] = []
+    private var pendingVoiceOpsHead = 0
     private var desiredMuted = false
     private var desiredPaused = false
     private var desiredDisposed = false
@@ -534,6 +543,11 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
         }
     }
 
+    /// Number of queued voice operations awaiting reconciliation (for bounded-queue tests).
+    package var pendingVoiceOpCountForTesting: Int {
+        lock.withLock { pendingVoiceOps.count - pendingVoiceOpsHead }
+    }
+
     /// Whether active clip voices or processor sources are waiting for a retry
     /// after a transient engine-start or ambient-session preclaim failure
     /// (false while explicitly paused or interrupted by iOS audio session).
@@ -620,7 +634,7 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
                 reconcilerActive = true
                 return .syncNow
             }
-            pendingVoiceOps.append(.invalidateClip(path: path))
+            enqueueInvalidateClipLocked(path: path)
             stateVersion &+= 1
             return .queued
         }
@@ -676,9 +690,7 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
                 return false
             }
             guard !ids.isEmpty else { return }
-            for id in ids {
-                pendingVoiceOps.append(.stopVoice(id: id))
-            }
+            enqueueVoiceStopsLocked(ids)
             stateVersion &+= 1
             scheduleReconcileLocked()
         }
@@ -699,9 +711,7 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
                 return false
             }
             guard !ids.isEmpty else { return }
-            for id in ids {
-                pendingVoiceOps.append(.stopVoice(id: id))
-            }
+            enqueueVoiceStopsLocked(ids)
             stateVersion &+= 1
             scheduleReconcileLocked()
         }
@@ -738,9 +748,7 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
             let voiceId = nextVoiceId
             nextVoiceId &+= 1
             activeVoices.append(ActiveVoice(id: voiceId, key: voiceKey, looping: command.looping))
-            for id in evicted {
-                pendingVoiceOps.append(.stopVoice(id: id))
-            }
+            enqueueVoiceStopsLocked(evicted)
             pendingVoiceOps.append(.startVoice(
                 id: voiceId,
                 path: resolvedPath,
@@ -775,9 +783,7 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
                 for id in ids { backendVoiceIds.remove(id) }
                 return .syncNow(ids)
             }
-            for id in ids {
-                pendingVoiceOps.append(.stopVoice(id: id))
-            }
+            enqueueVoiceStopsLocked(ids)
             stateVersion &+= 1
             return .queued
         }
@@ -812,9 +818,7 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
                 for id in ids { backendVoiceIds.remove(id) }
                 return .syncNow(ids)
             }
-            for id in ids {
-                pendingVoiceOps.append(.stopVoice(id: id))
-            }
+            enqueueVoiceStopsLocked(ids)
             stateVersion &+= 1
             return .queued
         }
@@ -845,9 +849,7 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
                 for id in ids { backendVoiceIds.remove(id) }
                 return ids
             }
-            for id in ids {
-                pendingVoiceOps.append(.stopVoice(id: id))
-            }
+            enqueueVoiceStopsLocked(ids)
             stateVersion &+= 1
             return nil
         }
@@ -910,9 +912,7 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
                     runSyncNow: true
                 )
             }
-            for id in evicted {
-                pendingVoiceOps.append(.stopVoice(id: id))
-            }
+            enqueueVoiceStopsLocked(evicted)
             pendingVoiceOps.append(.startVoice(
                 id: voiceId,
                 path: resolvedPath,
@@ -1321,6 +1321,103 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
         backend.triggerAudioInterruptionForTesting(began: began)
     }
 
+    // MARK: - Pending Voice Queue Helpers (all `*Locked` methods require `lock`)
+
+    private var hasPendingVoiceOpsLocked: Bool {
+        pendingVoiceOpsHead < pendingVoiceOps.count
+    }
+
+    private func popPendingVoiceOpLocked() -> PendingVoiceOp {
+        let op = pendingVoiceOps[pendingVoiceOpsHead]
+        pendingVoiceOpsHead += 1
+        if pendingVoiceOpsHead >= pendingVoiceOps.count {
+            pendingVoiceOps.removeAll(keepingCapacity: true)
+            pendingVoiceOpsHead = 0
+        } else if pendingVoiceOpsHead >= 32 && pendingVoiceOpsHead * 2 >= pendingVoiceOps.count {
+            pendingVoiceOps.removeFirst(pendingVoiceOpsHead)
+            pendingVoiceOpsHead = 0
+        }
+        return op
+    }
+
+    private func prependPendingVoiceOpLocked(_ op: PendingVoiceOp) {
+        if pendingVoiceOpsHead > 0 {
+            pendingVoiceOpsHead -= 1
+            pendingVoiceOps[pendingVoiceOpsHead] = op
+        } else {
+            pendingVoiceOps.insert(op, at: 0)
+        }
+    }
+
+    private func clearPendingVoiceOpsLocked(preservingInvalidations: Bool) {
+        guard hasPendingVoiceOpsLocked else {
+            pendingVoiceOps.removeAll()
+            pendingVoiceOpsHead = 0
+            return
+        }
+        if preservingInvalidations {
+            var kept: [PendingVoiceOp] = []
+            for index in pendingVoiceOpsHead..<pendingVoiceOps.count {
+                if case .invalidateClip = pendingVoiceOps[index] {
+                    kept.append(pendingVoiceOps[index])
+                }
+            }
+            pendingVoiceOps = kept
+            pendingVoiceOpsHead = 0
+        } else {
+            pendingVoiceOps.removeAll()
+            pendingVoiceOpsHead = 0
+        }
+    }
+
+    private func enqueueInvalidateClipLocked(path: String) {
+        if hasPendingVoiceOpsLocked {
+            for index in pendingVoiceOpsHead..<pendingVoiceOps.count {
+                if case .invalidateClip(let existing) = pendingVoiceOps[index], existing == path {
+                    return
+                }
+            }
+        }
+        pendingVoiceOps.append(.invalidateClip(path: path))
+    }
+
+    /// Coalesces cancellation of `ids`: removes any still-queued `.startVoice`
+    /// ops right out of `pendingVoiceOps` (freeing their `Data` payloads
+    /// immediately and avoiding unnecessary `.stopVoice` ops for unstarted
+    /// voices), while appending deduplicated `.stopVoice` ops only for voices
+    /// that already left the queue (started or mid-start on `reconcilerQueue`).
+    private func enqueueVoiceStopsLocked(_ ids: [UInt64]) {
+        guard !ids.isEmpty else { return }
+        let idSet = Set(ids)
+        var removedQueuedStartIds: Set<UInt64> = []
+        var alreadyQueuedStopIds: Set<UInt64> = []
+        if hasPendingVoiceOpsLocked {
+            var compacted: [PendingVoiceOp] = []
+            compacted.reserveCapacity(pendingVoiceOps.count - pendingVoiceOpsHead)
+            for index in pendingVoiceOpsHead..<pendingVoiceOps.count {
+                let op = pendingVoiceOps[index]
+                switch op {
+                case .startVoice(let startId, _, _, _, _, _) where idSet.contains(startId):
+                    removedQueuedStartIds.insert(startId)
+                    continue
+                case .stopVoice(let stopId):
+                    alreadyQueuedStopIds.insert(stopId)
+                    compacted.append(op)
+                default:
+                    compacted.append(op)
+                }
+            }
+            pendingVoiceOps = compacted
+            pendingVoiceOpsHead = 0
+        }
+        var appended: Set<UInt64> = []
+        for id in ids where !removedQueuedStartIds.contains(id) && !alreadyQueuedStopIds.contains(id) {
+            if appended.insert(id).inserted {
+                pendingVoiceOps.append(.stopVoice(id: id))
+            }
+        }
+    }
+
     package func stopAll() {
         let syncCleanup: (voiceIds: [UInt64], processorIds: [UInt64])? = lock.withLock {
             let activeIds = activeVoices.map(\.id)
@@ -1328,19 +1425,27 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
             desiredProcessors.removeAll()
             processorRetryBackoff.removeAll()
             voiceRetryBackoff = RetryBackoff(generation: 0, attempts: 0, nextAllowedNanos: 0)
+            // Collect unstarted `.startVoice` IDs before clearing so we only
+            // queue backend stops for voices that already left the queue.
+            var unstartedQueuedIds: Set<UInt64> = []
+            if hasPendingVoiceOpsLocked {
+                for index in pendingVoiceOpsHead..<pendingVoiceOps.count {
+                    if case .startVoice(let id, _, _, _, _, _) = pendingVoiceOps[index] {
+                        unstartedQueuedIds.insert(id)
+                    }
+                }
+            }
             // Preserve queued clip-cache invalidations so replaced clip bytes
             // never read stale PCM from `decodedLRU` after `stopAll()`.
-            pendingVoiceOps.removeAll { op in
-                if case .invalidateClip = op { return false }
-                return true
-            }
+            clearPendingVoiceOpsLocked(preservingInvalidations: true)
             retryRequested = false
             cancelIdleMonitorTimerLocked()
             cancelRetryTimerLocked()
             stateVersion &+= 1
 
+            let stopTargets = backendVoiceIds.union(activeIds).subtracting(unstartedQueuedIds)
             if !reconcilerActive {
-                let voices = Array(backendVoiceIds.union(activeIds))
+                let voices = Array(stopTargets)
                 backendVoiceIds.removeAll()
                 let processors = Array(attachedProcessors.keys)
                 attachedProcessors.removeAll()
@@ -1348,9 +1453,7 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
                 reconcilerActive = true
                 return (voices, processors)
             }
-            for id in backendVoiceIds.union(activeIds) {
-                pendingVoiceOps.append(.stopVoice(id: id))
-            }
+            enqueueVoiceStopsLocked(Array(stopTargets))
             return nil
         }
         guard let syncCleanup else {
@@ -1403,30 +1506,21 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
             desiredProcessors.removeAll()
             processorRetryBackoff.removeAll()
             cancelIdleMonitorTimerLocked()
-            pendingVoiceOps.removeAll { op in
-                if case .startVoice(let id, _, _, _, _, _) = op {
-                    return removedSet.contains(id)
-                }
-                return false
-            }
 
             pendingDrainRetention = self
             scheduleDrainSafetyTimerLocked()
             stateVersion &+= 1
 
-            let backendStops = backendVoiceIds.subtracting(survivingVoiceIds).union(removedSet)
+            let backendStops = Array(backendVoiceIds.subtracting(survivingVoiceIds).union(removedSet))
             if !reconcilerActive {
-                let voices = Array(backendStops)
-                for id in voices { backendVoiceIds.remove(id) }
+                for id in backendStops { backendVoiceIds.remove(id) }
                 let processors = Array(attachedProcessors.keys)
                 attachedProcessors.removeAll()
-                guard !voices.isEmpty || !processors.isEmpty else { return .none }
+                guard !backendStops.isEmpty || !processors.isEmpty else { return .none }
                 reconcilerActive = true
-                return .syncTrim(voiceIds: voices, processorIds: processors)
+                return .syncTrim(voiceIds: backendStops, processorIds: processors)
             }
-            for id in backendStops {
-                pendingVoiceOps.append(.stopVoice(id: id))
-            }
+            enqueueVoiceStopsLocked(backendStops)
             return .queued
         }
 
@@ -1492,7 +1586,7 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
             activeVoices.removeAll()
             desiredProcessors.removeAll()
             processorRetryBackoff.removeAll()
-            pendingVoiceOps.removeAll()
+            clearPendingVoiceOpsLocked(preservingInvalidations: false)
             clips.removeAll()
             retryRequested = false
             cancelIdleMonitorTimerLocked()
@@ -1553,7 +1647,7 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
             if desiredDisposed && !reconciledDisposed {
                 return (true, [])
             }
-            if !pendingVoiceOps.isEmpty
+            if hasPendingVoiceOpsLocked
                 || desiredMuted != reconciledMuted
                 || desiredPaused != reconciledPaused
                 || retryRequested
@@ -1634,36 +1728,16 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
                     backend.stopVoice(id: id)
                     lock.withLock { _ = backendVoiceIds.remove(id) }
                 case .startVoice(let id, let path, let bytes, let volume, let pitch, let looping):
-                    let stillWanted: Bool = lock.withLock {
-                        !desiredDisposed && activeVoices.contains { $0.id == id }
-                    }
-                    guard stillWanted else { continue }
-                    let started = backend.startVoice(
+                    reconcileStartVoice(
                         id: id,
                         path: path,
                         bytes: bytes,
                         volume: volume,
                         pitch: pitch,
                         looping: looping,
-                        muted: muted,
-                        paused: paused
-                    ) { [weak self] finishedId in
-                        self?.handleVoiceEnded(id: finishedId)
-                    }
-                    let rollbackStop: Bool = lock.withLock {
-                        guard started else {
-                            activeVoices.removeAll { $0.id == id }
-                            return false
-                        }
-                        guard !desiredDisposed, activeVoices.contains(where: { $0.id == id }) else {
-                            return true
-                        }
-                        backendVoiceIds.insert(id)
-                        return false
-                    }
-                    if rollbackStop {
-                        backend.stopVoice(id: id)
-                    }
+                        targetMuted: muted,
+                        targetPaused: paused
+                    )
                 }
 
             case .applyMute(let muted):
@@ -1747,8 +1821,8 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
             // higher-priority dispose/mute/pause transitions always interleave
             // before any subsequent voice start, and use `reconciledPaused` so
             // a pending resume never bypasses Priority 6's `.ambient` preclaim.
-            if !pendingVoiceOps.isEmpty {
-                let op = pendingVoiceOps.removeFirst()
+            if hasPendingVoiceOpsLocked {
+                let op = popPendingVoiceOpLocked()
                 return .voiceOp(op, muted: reconciledMuted, paused: reconciledPaused)
             }
 
@@ -1840,6 +1914,194 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
         }
     }
 
+    /// Executes a queued cold/async voice start on `reconcilerQueue`:
+    /// 1. Decodes clip PCM via `backend.predecodeClip` BEFORE claiming audio
+    ///    session or touching `AVAudioEngine`.
+    /// 2. Revalidates cancellation/disposal/mute/pause right after decode so
+    ///    a voice cancelled mid-decode never claims `AVAudioSession` or plays.
+    /// 3. Synchronously claims `.ambient` via `prepareAudioSessionForPlayback`
+    ///    BEFORE starting `AVAudioEngine` when audible so cold declarative
+    ///    clips never interrupt host music under iOS's default `.soloAmbient`.
+    /// 4. Revalidates cancellation/disposal/mute/pause right after preclaim
+    ///    before committing `backend.startVoice`.
+    private func reconcileStartVoice(
+        id: UInt64,
+        path: String,
+        bytes: Data,
+        volume: Float,
+        pitch: Float,
+        looping: Bool,
+        targetMuted: Bool,
+        targetPaused: Bool
+    ) {
+        let initialWanted: Bool = lock.withLock {
+            !desiredDisposed && activeVoices.contains { $0.id == id }
+        }
+        guard initialWanted else { return }
+
+        guard backend.predecodeClip(path: path, bytes: bytes) else {
+            lock.withLock {
+                activeVoices.removeAll { $0.id == id }
+            }
+            return
+        }
+
+        enum PostDecodeDecision {
+            case cancelled
+            case yieldForStateConvergence
+            case proceed(needsPreclaim: Bool)
+        }
+        let postDecode: PostDecodeDecision = lock.withLock {
+            guard !desiredDisposed, activeVoices.contains(where: { $0.id == id }) else {
+                return .cancelled
+            }
+            // If mute or pause changed while decoding, push the start op back
+            // to the front of the queue so Priority 2/3 converges backend mute
+            // and pause state BEFORE we claim `.ambient` or start the voice.
+            if desiredMuted != targetMuted || (desiredPaused && !targetPaused) {
+                prependPendingVoiceOpLocked(.startVoice(
+                    id: id,
+                    path: path,
+                    bytes: bytes,
+                    volume: volume,
+                    pitch: pitch,
+                    looping: looping
+                ))
+                return .yieldForStateConvergence
+            }
+            let needsPreclaim = !targetMuted && !targetPaused && !backend.isAudioInterrupted
+            return .proceed(needsPreclaim: needsPreclaim)
+        }
+
+        let needsPreclaim: Bool
+        switch postDecode {
+        case .cancelled, .yieldForStateConvergence:
+            return
+        case .proceed(let preclaim):
+            needsPreclaim = preclaim
+        }
+
+        if needsPreclaim {
+            let claimed = backend.prepareAudioSessionForPlayback(forResume: false)
+            if !claimed {
+                let requeuedForStateChange: Bool = lock.withLock {
+                    guard !desiredDisposed, activeVoices.contains(where: { $0.id == id }) else {
+                        return false
+                    }
+                    // If paused, muted, or interrupted while preclaiming, yield
+                    // back so Priority 2/3 converges and attaches silently/paused.
+                    if desiredPaused || desiredMuted || backend.isAudioInterrupted {
+                        prependPendingVoiceOpLocked(.startVoice(
+                            id: id,
+                            path: path,
+                            bytes: bytes,
+                            volume: volume,
+                            pitch: pitch,
+                            looping: looping
+                        ))
+                        return true
+                    }
+                    // Genuine `.ambient` activation failure: fail soft without
+                    // starting `AVAudioEngine` under `.soloAmbient` and interrupting
+                    // host background audio.
+                    activeVoices.removeAll { $0.id == id }
+                    return false
+                }
+                if !requeuedForStateChange {
+                    backend.reconcileAudioSessionClaim()
+                }
+                return
+            }
+        }
+
+        enum PostPreclaimDecision {
+            case cancelled(shouldReconcileClaim: Bool)
+            case yieldForStateConvergence
+            case commit
+        }
+        let postPreclaim: PostPreclaimDecision = lock.withLock {
+            guard !desiredDisposed, activeVoices.contains(where: { $0.id == id }) else {
+                let hasOtherAudibleWork = !desiredDisposed
+                    && !desiredPaused
+                    && !desiredMuted
+                    && !backend.isAudioInterrupted
+                    && (!activeVoices.isEmpty || !attachedProcessors.isEmpty)
+                return .cancelled(shouldReconcileClaim: needsPreclaim && !hasOtherAudibleWork)
+            }
+            if desiredMuted != targetMuted || (desiredPaused && !targetPaused) {
+                prependPendingVoiceOpLocked(.startVoice(
+                    id: id,
+                    path: path,
+                    bytes: bytes,
+                    volume: volume,
+                    pitch: pitch,
+                    looping: looping
+                ))
+                return .yieldForStateConvergence
+            }
+            if !targetMuted && !targetPaused && !backend.isAudioInterrupted && !backend.hasActiveAudioSessionClaim {
+                if !needsPreclaim {
+                    prependPendingVoiceOpLocked(.startVoice(
+                        id: id,
+                        path: path,
+                        bytes: bytes,
+                        volume: volume,
+                        pitch: pitch,
+                        looping: looping
+                    ))
+                    return .yieldForStateConvergence
+                }
+                // Lost session claim concurrently before start: fail soft rather
+                // than starting CoreAudio under `.soloAmbient`.
+                activeVoices.removeAll { $0.id == id }
+                return .cancelled(shouldReconcileClaim: true)
+            }
+            return .commit
+        }
+
+        switch postPreclaim {
+        case .cancelled(let shouldReconcile):
+            if shouldReconcile {
+                backend.reconcileAudioSessionClaim()
+            }
+            return
+        case .yieldForStateConvergence:
+            return
+        case .commit:
+            break
+        }
+
+        let started = backend.startVoice(
+            id: id,
+            path: path,
+            bytes: bytes,
+            volume: volume,
+            pitch: pitch,
+            looping: looping,
+            muted: targetMuted,
+            paused: targetPaused
+        ) { [weak self] finishedId in
+            self?.handleVoiceEnded(id: finishedId)
+        }
+        let rollbackStop: Bool = lock.withLock {
+            guard started else {
+                activeVoices.removeAll { $0.id == id }
+                return false
+            }
+            guard !desiredDisposed, activeVoices.contains(where: { $0.id == id }) else {
+                return true
+            }
+            backendVoiceIds.insert(id)
+            return false
+        }
+        if rollbackStop {
+            backend.stopVoice(id: id)
+        }
+        if needsPreclaim && (!started || rollbackStop) {
+            backend.reconcileAudioSessionClaim()
+        }
+    }
+
     private func reconcileResume(needsPreclaim: Bool) {
         var claimed = !needsPreclaim
         if needsPreclaim {
@@ -1859,7 +2121,7 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
             // If a processor removal or voice stop arrived while preclaiming,
             // yield back to the loop so Priority 4/5 detach/stop executes BEFORE
             // starting `AVAudioEngine` (preventing brief playback of removed audio).
-            let hasPendingRemovals = !pendingVoiceOps.isEmpty
+            let hasPendingRemovals = hasPendingVoiceOpsLocked
                 || attachedProcessors.contains { id, attached in
                     desiredProcessors[id]?.generation != attached.generation
                 }
@@ -2818,6 +3080,10 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
         for voice in voices.values where !voice.player.isPlaying {
             voice.player.play()
         }
+    }
+
+    func predecodeClip(path: String, bytes: Data) -> Bool {
+        decodedBuffer(path: path, bytes: bytes) != nil
     }
 
     func invalidateClip(path: String) {

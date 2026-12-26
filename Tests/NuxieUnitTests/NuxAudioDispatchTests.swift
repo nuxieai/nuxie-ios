@@ -359,6 +359,29 @@ final class NuxAudioDispatchTests: XCTestCase {
         "NjAyZDViNWUwODZmNTZjYjdjNTAxOTBmNDY0MWE3NmQxNDAxNGNlM2EubXAzATMzMzMzM+s/AwAAAAADAAAAAA==",
     ].joined()
 
+    /// Standalone Primer plan compiled with `nux build --standalone`:
+    /// - `on opened`: starts 3 concurrent awaited client externs `fetch_a()`, `fetch_b()`, `fetch_c()`
+    /// - Each mutation's `then` clause dispatches `play_audio` for `"sfx/a.wav"`, `"sfx/b.wav"`, `"sfx/c.wav"`
+    ///   so all 3 replies can arrive in `mailbox` and execute as 3 separate `deliver(...)` calls inside ONE `frame(...)` turn.
+    private static let multiReplyAudioPlanBase64: String = [
+        "UFJNUCQAAQAAAAAAAAABAAAAAAAAAAABDwAAAAIHAAAAAAEAAAAACQEAAAAHAQAAAAAAAAAABwEAAAAAAAAAAAcBAAAAAAAA",
+        "AAAHAQAAAAAAAAAAAwEJCAAAAAkAAAAABwEAAAAEAAAAAAcFAAAAAAAAAAAHBQAAAAAAAAAABwUAAAAAAAAAAAUAAAABAAAA",
+        "AgAAAAAAAAAACwAAAAsAAAAHAAAAAAsAAAAMAAAACQAAAAALAAAADQAAAAkAAAAACwAAAA4AAAAKAAAAAAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAABAAAAAkAAAAGAAAAAAAAAAAAAAAAAAAACAAAAAAAARAAAAAMAAAAAAAAAAAAAAAIAAAACAAAAAAAARIAAAAN",
+        "AAAAAAAAAAAAAAAQAAAACAAAAAAAARQAAAAOAAAAAAAAAAAAAAAYAAAACAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAABARYAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAQAAAAG",
+        "AAAAAwAAAAEBAQAAAAABBwAAAAQAAAABAQEAAAAAAQgAAAAFAAAAAQEBAAAAAAEKAAAACwAAAAEAAAMPAAAAAwAAAAMAAAAB",
+        "AAAAAQEBAAAAAAAAAAAAAAAEAAAAAQAAAAEBAgAAAAAAAAAAAAAABQAAAAEAAAABAQMAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAAAAEAAAAGAAAAb3BlbmVkAAAAAAMAAAAICQAAAHNmeC9hLndhdggJAAAAc2Z4L2Iud2F2CAkAAABzZngv",
+        "Yy53YXYAAAAAAAAAABcAAAAAAAAAGQAAAGNvbS5hY21lLmF1ZGlvLm11bHRpcmVwbHkCAAAAb2sDAAAAbV9hAwAAAG1fYgMA",
+        "AABtX2MHAAAAZmV0Y2hfYQcAAABmZXRjaF9iBwAAAGZldGNoX2MFAAAAYmVnaW4KAAAAcGxheV9hdWRpbwMAAABzcmMGAAAA",
+        "dm9sdW1lBQAAAHBpdGNoBAAAAGxvb3AJAAAAbnV4L2F1ZGlvBgAAAHBsYXlfYQkAAABzZngvYS53YXYGAAAAcGxheV9iCQAA",
+        "AHNmeC9iLndhdgYAAABwbGF5X2MJAAAAc2Z4L2Mud2F2BgAAAG9wZW5lZCAAAAAKAAA+AAAAAAAAAAAKAAA+AQAAAAEAAAAK",
+        "AAA+AgAAAAIAAAAEMAMRAAAABAQECgQAPQMAAAAEMAMTAAAABAQECgQAPQMAAAAEMAMVAAAABAQECgQAPQMAAAAEMAAAAAA=",
+    ].joined()
+
     // MARK: - 1. Command Parsing & Owner ID Isolation
 
     func testParseNuxAudioCallsDefaultsClampingAndWildcardStop() {
@@ -1243,6 +1266,337 @@ final class NuxAudioDispatchTests: XCTestCase {
         }
         XCTAssertTrue(backend.isDisposed)
         XCTAssertNil(weakPlayer)
+    }
+
+    func testColdNonBlockingStartPredecodesAndPreclaimsAmbientBeforeStartVoiceAndFailsSoftOnPreclaimFailure() async throws {
+        final class PreclaimOrderBackend: Scene3dAudioBackend, @unchecked Sendable {
+            private let lock = NSLock()
+            private let preclaimSucceeds: Bool
+            private var claimed = false
+            private(set) var events: [String] = []
+            private(set) var startedIds: [UInt64] = []
+
+            init(preclaimSucceeds: Bool) {
+                self.preclaimSucceeds = preclaimSucceeds
+            }
+
+            var hasActiveAudioSessionClaim: Bool {
+                lock.withLock { claimed }
+            }
+
+            func predecodeClip(path: String, bytes: Data) -> Bool {
+                lock.withLock {
+                    events.append("predecode:\(path)")
+                    return true
+                }
+            }
+
+            func prepareAudioSessionForPlayback(forResume: Bool) -> Bool {
+                lock.withLock {
+                    events.append("preclaim(forResume:\(forResume))")
+                    if preclaimSucceeds {
+                        claimed = true
+                    }
+                    return preclaimSucceeds
+                }
+            }
+
+            func reconcileAudioSessionClaim() {
+                lock.withLock {
+                    events.append("reconcileClaim")
+                    claimed = false
+                }
+            }
+
+            func startVoice(
+                id: UInt64,
+                path: String,
+                bytes: Data,
+                volume: Float,
+                pitch: Float,
+                looping: Bool,
+                muted: Bool,
+                paused: Bool,
+                onEnded: @escaping @Sendable (UInt64) -> Void
+            ) -> Bool {
+                lock.withLock {
+                    events.append("startVoice:\(id)")
+                    startedIds.append(id)
+                    return true
+                }
+            }
+
+            func stopVoice(id: UInt64) {}
+            func setMuted(_ muted: Bool) {}
+            func setPaused(_ paused: Bool) {}
+            func invalidateClip(path: String) {}
+            func dispose() {}
+
+            func snapshotEvents() -> [String] { lock.withLock { events } }
+            func snapshotStartedIds() -> [UInt64] { lock.withLock { startedIds } }
+        }
+
+        let wav = Self.makePCM16MonoWAV(sampleCount: 128)
+
+        // Part A: Cold declarative start predecodes, synchronously claims `.ambient`, then starts voice.
+        do {
+            let backend = PreclaimOrderBackend(preclaimSucceeds: true)
+            let player = Scene3dAudioPlayer(backend: backend)
+            defer { player.dispose() }
+            player.registerClip(path: "sfx/chime.wav", bytes: wav)
+            player.handleNonBlocking(Scene3dAudioCommand(
+                action: .play,
+                ownerId: Scene3dAudioPlayer.sessionAudioOwnerId,
+                path: "sfx/chime.wav"
+            ))
+            await player.waitForPendingProcessorSyncsForTesting()
+
+            XCTAssertEqual(backend.snapshotEvents(), [
+                "predecode:sfx/chime.wav",
+                "preclaim(forResume:false)",
+                "startVoice:1",
+            ])
+            XCTAssertEqual(backend.snapshotStartedIds(), [1])
+            XCTAssertEqual(player.activeVoiceCount, 1)
+        }
+
+        // Part B: If `.ambient` session preclaim fails, fail soft without starting AVAudioEngine
+        // under `.soloAmbient` (never interrupting host audio).
+        do {
+            let backend = PreclaimOrderBackend(preclaimSucceeds: false)
+            let player = Scene3dAudioPlayer(backend: backend)
+            defer { player.dispose() }
+            player.registerClip(path: "sfx/chime.wav", bytes: wav)
+            player.handleNonBlocking(Scene3dAudioCommand(
+                action: .play,
+                ownerId: Scene3dAudioPlayer.sessionAudioOwnerId,
+                path: "sfx/chime.wav"
+            ))
+            await player.waitForPendingProcessorSyncsForTesting()
+
+            XCTAssertEqual(backend.snapshotEvents(), [
+                "predecode:sfx/chime.wav",
+                "preclaim(forResume:false)",
+                "reconcileClaim",
+            ])
+            XCTAssertTrue(backend.snapshotStartedIds().isEmpty)
+            XCTAssertEqual(player.activeVoiceCount, 0)
+        }
+    }
+
+    func testPostDecodeCancellationSkipsPreclaimAndStartVoiceAndRapidLoopReplacementsStayBounded() async throws {
+        final class BlockingDecodeBackend: Scene3dAudioBackend, @unchecked Sendable {
+            private let lock = NSLock()
+            private var blockedOnce = false
+            let decodeEntered = DispatchSemaphore(value: 0)
+            let allowDecodeFinish = DispatchSemaphore(value: 0)
+            private(set) var predecodeCount = 0
+            private(set) var preclaimCount = 0
+            private(set) var startedIds: [UInt64] = []
+
+            func predecodeClip(path: String, bytes: Data) -> Bool {
+                let shouldBlock: Bool = lock.withLock {
+                    predecodeCount += 1
+                    guard !blockedOnce else { return false }
+                    blockedOnce = true
+                    return true
+                }
+                if shouldBlock {
+                    decodeEntered.signal()
+                    _ = allowDecodeFinish.wait(timeout: .now() + 5.0)
+                }
+                return true
+            }
+
+            func prepareAudioSessionForPlayback(forResume: Bool) -> Bool {
+                lock.withLock {
+                    preclaimCount += 1
+                    return true
+                }
+            }
+
+            func startVoice(
+                id: UInt64,
+                path: String,
+                bytes: Data,
+                volume: Float,
+                pitch: Float,
+                looping: Bool,
+                muted: Bool,
+                paused: Bool,
+                onEnded: @escaping @Sendable (UInt64) -> Void
+            ) -> Bool {
+                lock.withLock {
+                    startedIds.append(id)
+                    return true
+                }
+            }
+
+            func stopVoice(id: UInt64) {}
+            func setMuted(_ muted: Bool) {}
+            func setPaused(_ paused: Bool) {}
+            func invalidateClip(path: String) {}
+            func dispose() {}
+
+            func snapshot() -> (predecodes: Int, preclaims: Int, startedIds: [UInt64]) {
+                lock.withLock { (predecodeCount, preclaimCount, startedIds) }
+            }
+        }
+
+        let wav = Self.makePCM16MonoWAV(sampleCount: 128)
+
+        // Part A: Stopping owner 0 while voice 1 is blocked inside `predecodeClip`
+        // prevents both `.ambient` preclaim and `startVoice` from ever firing.
+        do {
+            let backend = BlockingDecodeBackend()
+            let player = Scene3dAudioPlayer(backend: backend)
+            defer { player.dispose() }
+            player.registerClip(path: "sfx/chime.wav", bytes: wav)
+
+            player.handleNonBlocking(Scene3dAudioCommand(
+                action: .play,
+                ownerId: Scene3dAudioPlayer.sessionAudioOwnerId,
+                path: "sfx/chime.wav"
+            ))
+            XCTAssertEqual(backend.decodeEntered.wait(timeout: .now() + 2.0), .success)
+
+            player.stopOwnerNonBlocking(Scene3dAudioPlayer.sessionAudioOwnerId)
+            backend.allowDecodeFinish.signal()
+            await player.waitForPendingProcessorSyncsForTesting()
+
+            let snap = backend.snapshot()
+            XCTAssertEqual(snap.predecodes, 1)
+            XCTAssertEqual(snap.preclaims, 0, "Cancelled voice must never claim AVAudioSession after decode")
+            XCTAssertTrue(snap.startedIds.isEmpty, "Cancelled voice must never start after decode")
+            XCTAssertEqual(player.activeVoiceCount, 0)
+        }
+
+        // Part B: 200 rapid looping replacements while voice 1 is stalled in `predecodeClip`
+        // coalesce directly out of `pendingVoiceOps`, keeping the queue O(1) bounded.
+        do {
+            let backend = BlockingDecodeBackend()
+            let player = Scene3dAudioPlayer(backend: backend)
+            defer { player.dispose() }
+            player.registerClip(path: "sfx/loop.wav", bytes: wav)
+
+            let loopCmd = Scene3dAudioCommand(
+                action: .play,
+                ownerId: Scene3dAudioPlayer.sessionAudioOwnerId,
+                path: "sfx/loop.wav",
+                looping: true
+            )
+            player.handleNonBlocking(loopCmd) // voice id = 1 (stalls in predecodeClip)
+            XCTAssertEqual(backend.decodeEntered.wait(timeout: .now() + 2.0), .success)
+
+            for _ in 0..<200 {
+                player.handleNonBlocking(loopCmd) // voice ids 2...201
+            }
+            // Queue holds only `.stopVoice(1)` + `.startVoice(201)` (evicted unstarted ops dropped).
+            XCTAssertLessThanOrEqual(
+                player.pendingVoiceOpCountForTesting,
+                2,
+                "Cancelled unstarted startVoice ops must coalesce out of pendingVoiceOps"
+            )
+
+            backend.allowDecodeFinish.signal()
+            await player.waitForPendingProcessorSyncsForTesting()
+
+            let snap = backend.snapshot()
+            XCTAssertEqual(snap.predecodes, 2, "Only stalled voice 1 and surviving voice 201 should decode")
+            XCTAssertEqual(snap.startedIds, [201], "Only final surviving voice 201 must reach startVoice")
+            XCTAssertEqual(player.activeVoiceCount, 1)
+            XCTAssertEqual(player.pendingVoiceOpCountForTesting, 0)
+        }
+    }
+
+    func testMultiReplyDeliveriesInSingleFrameShareSyncTurnByteBudget() async throws {
+        final class CostTrackingByteSource: NuxMachineByteSource, @unchecked Sendable {
+            private let lock = NSLock()
+            let payloads: [String: Data]
+            let failedVerificationCost: Int
+            private(set) var syncLookups: [(path: String, maxBytes: Int)] = []
+
+            init(payloads: [String: Data], failedVerificationCost: Int) {
+                self.payloads = payloads
+                self.failedVerificationCost = failedVerificationCost
+            }
+
+            func bytes(for path: String) async throws -> Data {
+                guard let data = payloads[path] else {
+                    throw NuxMachineByteSourceFault.noFile(path)
+                }
+                return data
+            }
+
+            func cachedBytesSyncWithCost(for path: String, maxBytes: Int) -> (data: Data?, bytesRead: Int) {
+                lock.withLock {
+                    syncLookups.append((path, maxBytes))
+                }
+                return (nil, min(maxBytes, failedVerificationCost))
+            }
+
+            func snapshotSyncLookups() -> [(path: String, maxBytes: Int)] {
+                lock.withLock { syncLookups }
+            }
+        }
+
+        let planBytes = try XCTUnwrap(Data(base64Encoded: Self.multiReplyAudioPlanBase64))
+        let wav = Self.makePCM16MonoWAV(sampleCount: 128)
+        let source = CostTrackingByteSource(
+            payloads: [
+                "sfx/a.wav": wav,
+                "sfx/b.wav": wav,
+                "sfx/c.wav": wav,
+            ],
+            failedVerificationCost: NuxMachineEdge.maxSyncAssetBytes
+        )
+        let backend = MockAudioBackend()
+        let audioPlayer = Scene3dAudioPlayer(backend: backend)
+        let session = try NuxMachineSession(standalonePlan: planBytes)
+        let edge = NuxMachineEdge(
+            session: session,
+            store: RejectingStore(),
+            bytes: source,
+            callHandler: { _ in
+                Task { .answer([.bool(true)]) }
+            },
+            scene3dAudio: audioPlayer,
+            onReport: { _ in }
+        )
+
+        let now: Int64 = 90_000
+        await edge.start(event: "opened", now: now)
+        // Wait until all 3 awaited client calls (`fetch_a`, `fetch_b`, `fetch_c`) have landed in `mailbox`.
+        await edge.storeAnswered()
+        XCTAssertTrue(source.snapshotSyncLookups().isEmpty)
+
+        // Single frame turn processes all 3 mailbox replies as 3 separate `deliver(...)` calls
+        // sharing ONE 4 MiB `remainingSyncTurnBytes` budget across `inTurn(...)`.
+        _ = await edge.frame(elapsedSeconds: 0, now: now + 16)
+        let lookupsAfterFrame = source.snapshotSyncLookups()
+        let totalMaxRequested = lookupsAfterFrame.reduce(0) { $0 + $1.maxBytes }
+        XCTAssertEqual(
+            lookupsAfterFrame.count,
+            2,
+            "3rd reply in same frame turn must skip sync cache after 2x2 MiB exhausts 4 MiB turn cap: \(lookupsAfterFrame)"
+        )
+        XCTAssertLessThanOrEqual(
+            totalMaxRequested,
+            NuxMachineEdge.maxSyncTurnBytes,
+            "Multi-reply deliveries in one frame turn must share the 4 MiB sync turn cap: \(lookupsAfterFrame)"
+        )
+
+        // All 3 clips still arrive via async fallback and play cleanly with zero faults!
+        await edge.assetsAnswered()
+        _ = await edge.frame(elapsedSeconds: 0, now: now + 32)
+        await audioPlayer.waitForPendingProcessorSyncsForTesting()
+
+        let startedPaths = Set(backend.snapshotStarted().map(\.path))
+        XCTAssertEqual(startedPaths, ["sfx/a.wav", "sfx/b.wav", "sfx/c.wav"])
+        let fault = await edge.fault
+        XCTAssertNil(fault)
+        try await edge.close(reason: .cancelled)
+        await audioPlayer.waitForPendingProcessorSyncsForTesting()
     }
 
     // MARK: - 4. Standalone NuxSession End-to-End & Trust Policy Parity
