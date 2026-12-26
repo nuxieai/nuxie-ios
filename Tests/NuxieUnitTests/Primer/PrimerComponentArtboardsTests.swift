@@ -397,6 +397,32 @@ final class PrimerComponentArtboardsTests: XCTestCase {
         AABAAAAAQAEBAEYAAAAWAQIAAgYABgECAAEBAAEYAAYJAAABAAAAAAI=
         """
 
+        static let percentPlanBase64 = """
+        UFJNUCQAAQAAAAAAAAABAAAAAAAAAAABCAAAAAEDCAEAAAAHAAAAAAQAAAAACAMAAAAHBAAAAAIAAAAABwYAAAAAAAAAAAcG
+        AAAAAwAAAAAJAAAAAwAAAAMAAAAAAAAAAAMAAAAEAAAAAAAAAAADAAAABQAAAAIAAAAAAwAAAAYAAAABAAAAAAUAAAAHAAAA
+        BAAAAAAFAAAACAAAAAAAAAAABwAAAAQAAAAAAAAAAAcAAAAFAAAAAgAAAAAHAAAABgAAAAEAAAAAAAAAAAAAAAAAAAAAAQAA
+        AAIAAAAFAAAAAAAAAAIAAAAAAAEAAAAAAAABAAAADQAAAAYAAAAAAAAAAQAAAAIAAAAGAAAAAAABAQAAAAAAAAAAAAAAAgAA
+        AAkAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAAAAAAAAA////
+        /wEBAYG5EP+BuRD/CgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        AgAAAAAAAAD/////AQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwAAAAAAAAACAAAAAAAAAAAAAAAA
+        AAUAAAABAAAAAgAAAAAAAAAAAAUAAAADAAAAAQAAAAMBAAAAAAAAAAgAAAAFAAAADQAAAJkBAAAAAAACAAAAAQEAAABI7gEA
+        AAAAAgAAAAkAAAAAFAABAAAAAAsAAAAAAAAAABIAAQIAAAALAAAAAQAAAACkAQEAAAAADAAAAAAAAAAAmQEADAAAAAIAAAAA
+        SO4BAAAAAA4AAAAJAAAAAKQBAQAAAAAXAAAAAAAAAACZAQAXAAAAAgAAAAEBAAAASO4BAAAAABkAAAAKAAAAAFsCAQAAAAAj
+        AAAAAgAAAABtAgECAAAAJQAAAAIAAAAApAEBAAAAACcAAAAAAAAAACcAAAAEAAUPAAAA7gEHBAAAAEjuAgEAAABJ7gIBAAAA
+        Tu4CAgAAAF3uAgcAAABe7gEAAAAAX+4BAADIQmDuAgcAAABh7gEAAAAAYu4BAADIQiUABIG5EP8EAAUQAAAA7gEHAgAAAEju
+        AgEAAABJ7gIBAAAATu4CAgAAAF3uAgEAAABe7gEAAJZDX+4BAAAAAGDuAgEAAABh7gEAAEhDYu4BAAAAAAQABREAAADuAQcE
+        AAAASO4CAAAAAEnuAgEAAABL7gIBAAAATO4CAQAAAF3uAgEAAABe7gEAAJZDX+4BAAAAAGDuAgEAAABh7gEAAEhDYu4BAAAA
+        AAQABREAAABQAwgSAAAABAAFEwAAAGwDCBQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAQcAAAAA
+        AAEAAAALAAAADAAAAAAAAAAAAAAAAQAAAAEAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        AAAAAAAAAAAAAAABAAAAAQEOAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        AAAAAAAAAAAAAAAAAAAAAAEAAAAHAAAAc3RhcnRlZAAAAAABAAAABRIAAABzY3JpcHRzL3N0YWdlLmx1YXUAAAAAAAAAABUA
+        AAAAAAAAEQAAAGNvbXAtcGVyY2VudC10ZXN0AwAAAG5hdgIAAABpZAUAAAByb3V0ZQYAAABwYXJhbXMFAAAAcXVlcnkHAAAA
+        ZW50cmllcwQAAABuZXh0CwAAAFBlcmNlbnRDYXJkBAAAAEhvbWUEAAAAaG9tZQEAAAAvBQAAAGJlZ2luBwAAAHN0YXJ0ZWQD
+        AAAAYm94BgAAAGNvbHVtbgUAAABzdGFnZRIAAABzY3JpcHRzL3N0YWdlLmx1YXUEAAAAY2FyZA8AAABudXg6Y29tcG9uZW50
+        OjAIAAAANQEwDAAAAAA1AgAAAAAAADUDNgAAAAAEMAAAAAA=
+        """
+
         static func decode(_ base64: String) throws -> Data {
             let compact = base64.components(separatedBy: .whitespacesAndNewlines).joined()
             guard let data = Data(base64Encoded: compact) else {
@@ -1012,15 +1038,20 @@ final class PrimerComponentArtboardsTests: XCTestCase {
             }
         }
 
+        // Initial materialization runs lazily right before Frame 0's step so warm opens
+        // absorb their first `place` before registering artboards once.
         await openEdge.start(event: "started", now: 1_000)
+        let faultAfterStart = await openEdge.fault
+        XCTAssertNil(faultAfterStart)
+        _ = await openEdge.frame(elapsedSeconds: 1.0 / 60.0, now: 1_016)
         let openFault = await openEdge.fault
-        XCTAssertEqual(openFault?.code, "engine.deadline", "Expected engine.deadline on stalled open materialization, got \(String(describing: openFault))")
+        XCTAssertEqual(openFault?.code, "engine.deadline", "Expected engine.deadline on stalled initial materialization, got \(String(describing: openFault))")
         let stalledOpenPlayer = try XCTUnwrap(capturedOpenPlayer.get())
-        XCTAssertTrue(stalledOpenPlayer.isExecutorQuarantined, "Stalled open materialization must quarantine the shared executor lane")
+        XCTAssertTrue(stalledOpenPlayer.isExecutorQuarantined, "Stalled initial materialization must quarantine the shared executor lane")
         await openGate.open()
         try await openEdge.close()
 
-        // 2. Stall during live `place` refresh materialization -> must also trip
+        // 2. Stall during post-Frame-0 `place` refresh materialization -> must also trip
         //    `engine.deadline`, quarantine the shared lane, and recover cleanly.
         let refreshGate = Gate()
         let capturedRefreshPlayer = CapturedPlayer()
@@ -1056,6 +1087,7 @@ final class PrimerComponentArtboardsTests: XCTestCase {
         }
 
         await refreshEdge.start(event: "started", now: 2_000)
+        _ = await refreshEdge.frame(elapsedSeconds: 1.0 / 60.0, now: 2_016)
         let initialFault = await refreshEdge.fault
         XCTAssertNil(initialFault)
         let shownOpt = await refreshEdge.shown
@@ -1064,7 +1096,7 @@ final class PrimerComponentArtboardsTests: XCTestCase {
         await refreshEdge.place(
             NuxMachineScreenPlace(top: 0, right: 0, bottom: 0, left: 0, width: 200, height: 160),
             for: shown,
-            now: 2_016
+            now: 2_032
         )
         let refreshFault = await refreshEdge.fault
         XCTAssertEqual(refreshFault?.code, "engine.deadline", "Expected engine.deadline on stalled place refresh, got \(String(describing: refreshFault))")
@@ -1072,6 +1104,125 @@ final class PrimerComponentArtboardsTests: XCTestCase {
         XCTAssertTrue(stalledRefreshPlayer.isExecutorQuarantined, "Stalled refresh materialization must quarantine the shared executor lane")
         await refreshGate.open()
         try await refreshEdge.close()
+    }
+
+    func test_warm_open_percent_layout_component_registers_exact_first_place_dimensions() async throws {
+        try XCTSkipUnless(
+            NuxMachineSession.supportsSceneComponentArtboards,
+            "Linked Nux.xcframework predates NUX_MACHINE_SCENE_COMPONENT_ARTBOARDS"
+        )
+
+        let plan = try Fixtures.decode(Fixtures.percentPlanBase64)
+        let bytes = SyncMemoryByteSource(files: [
+            "scripts/stage.luau": try Fixtures.decode(Fixtures.fallbackStageScriptBase64),
+        ])
+        let session = try NuxMachineSession(plan: plan)
+        let edge = NuxMachineEdge(
+            session: session,
+            store: NoopStore(),
+            bytes: bytes,
+            onReport: { _ in }
+        )
+        defer {
+            let target = edge
+            Task { try? await target.close() }
+        }
+
+        // Warm open: sync cache opens the player immediately during `start()`, BEFORE `place(200 x 160)`.
+        // Because component artboard registration waits until Frame 0's first step, `PercentCard`
+        // (`width="100%" height="100%"`) registers ONCE with stored artboard size `200 x 160`,
+        // never prematurely at `390 x 844`.
+        await edge.start(event: "started", now: 1_000)
+        let shownOpt = await edge.shown
+        let shown = try XCTUnwrap(shownOpt)
+        let playerOpt = await edge.screen(for: shown)
+        let player = try XCTUnwrap(playerOpt)
+
+        await edge.place(
+            NuxMachineScreenPlace(top: 0, right: 0, bottom: 0, left: 0, width: 200, height: 160),
+            for: shown,
+            now: 1_016
+        )
+        try await player.setLayoutSize(width: 300, height: 200)
+        _ = await edge.frame(elapsedSeconds: 1.0 / 60.0, now: 1_032)
+
+        let fault = await edge.fault
+        XCTAssertNil(fault, "Warm-open percent component must not fault: \(String(describing: fault))")
+
+        let (bgra, bytesPerRow) = try await renderReadbackBGRA(player: player, width: 300, height: 200)
+        let inside = pixelRGBA(in: bgra, bytesPerRow: bytesPerRow, x: 180, y: 80)
+        XCTAssertEqual(Int(inside.r), 0x10, accuracy: 4, "PercentCard inside 200x160 green mismatch: \(inside)")
+        XCTAssertEqual(Int(inside.g), 0xb9, accuracy: 4, "PercentCard inside 200x160 green mismatch: \(inside)")
+        XCTAssertEqual(Int(inside.b), 0x81, accuracy: 4, "PercentCard inside 200x160 green mismatch: \(inside)")
+
+        let rightOutside = pixelRGBA(in: bgra, bytesPerRow: bytesPerRow, x: 220, y: 80)
+        XCTAssertEqual(rightOutside.a, 0, "Expected clear pixel at x=220 proving stored artboard width is 200 (not 390), got \(rightOutside)")
+        let bottomOutside = pixelRGBA(in: bgra, bytesPerRow: bytesPerRow, x: 80, y: 180)
+        XCTAssertEqual(bottomOutside.a, 0, "Expected clear pixel at y=180 proving stored artboard height is 160 (not 844), got \(bottomOutside)")
+
+        try await edge.close()
+    }
+
+    func test_cancelled_frame_during_initial_materialization_retries_on_next_frame() async throws {
+        try XCTSkipUnless(
+            NuxMachineSession.supportsSceneComponentArtboards,
+            "Linked Nux.xcframework predates NUX_MACHINE_SCENE_COMPONENT_ARTBOARDS"
+        )
+
+        final class AtomicAttempts: @unchecked Sendable {
+            private let lock = NSLock()
+            private var count = 0
+            func next() -> Int { lock.withLock { count += 1; return count } }
+        }
+        let attempts = AtomicAttempts()
+        let plan = try Fixtures.decode(Fixtures.nestedPlanBase64)
+        let bytes = SyncMemoryByteSource(files: [
+            "scripts/stage.luau": try Fixtures.decode(Fixtures.nestedStageScriptBase64),
+            "scripts/badge_holder.luau": try Fixtures.decode(Fixtures.nestedBadgeHolderScriptBase64),
+        ])
+        let session = try NuxMachineSession(plan: plan)
+        let edge = NuxMachineEdge(
+            session: session,
+            store: NoopStore(),
+            bytes: bytes,
+            deliverPress: { try session.scenePress($0, on: $1, now: $2) },
+            componentMaterializer: { player, descriptors in
+                if attempts.next() == 1 {
+                    throw CancellationError()
+                }
+                try await player.materializeComponentArtboards(descriptors)
+            },
+            onReport: { _ in }
+        )
+        defer {
+            let target = edge
+            Task { try? await target.close() }
+        }
+
+        await edge.start(event: "started", now: 1_000)
+        let shownOpt = await edge.shown
+        let shown = try XCTUnwrap(shownOpt)
+        let playerOpt = await edge.screen(for: shown)
+        let player = try XCTUnwrap(playerOpt)
+
+        // Frame 1 is cancelled during initial materialization: must not fault and must stay undrawn
+        // so Frame 2 retries materialization and renders nested Badge (#e11d48) & Card (#2563eb).
+        _ = await edge.frame(elapsedSeconds: 1.0 / 60.0, now: 1_016)
+        let faultAfterCancel = await edge.fault
+        XCTAssertNil(faultAfterCancel)
+
+        try await player.setLayoutSize(width: 240, height: 160)
+        _ = await edge.frame(elapsedSeconds: 1.0 / 60.0, now: 1_032)
+        let faultAfterRetry = await edge.fault
+        XCTAssertNil(faultAfterRetry)
+
+        let (bgra, bytesPerRow) = try await renderReadbackBGRA(player: player, width: 240, height: 160)
+        let badgePixel = pixelRGBA(in: bgra, bytesPerRow: bytesPerRow, x: 40, y: 20)
+        XCTAssertEqual(Int(badgePixel.r), 0xe1, accuracy: 4, "Retry must materialize and render Badge: \(badgePixel)")
+        XCTAssertEqual(Int(badgePixel.g), 0x1d, accuracy: 4, "Retry must materialize and render Badge: \(badgePixel)")
+        XCTAssertEqual(Int(badgePixel.b), 0x48, accuracy: 4, "Retry must materialize and render Badge: \(badgePixel)")
+
+        try await edge.close()
     }
 }
 #endif

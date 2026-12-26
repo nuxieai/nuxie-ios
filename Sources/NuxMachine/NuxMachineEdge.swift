@@ -940,9 +940,14 @@ package actor NuxMachineEdge {
         /// for this screen (retained while held for assets so component artboards
         /// materialize against the real viewport size when opened).
         var lastPlaceSize: (width: Float, height: Float)? = nil
+        /// Whether `Input<Component>` artboards have been materialized on
+        /// `player` before its first step. Deferred until right before the
+        /// first `stepPlayer` so warm-open pages absorb their initial `place`
+        /// and `environment` deliveries before registering artboard sizes once.
+        var componentArtboardsMaterialized = false
         /// Fallback viewport size last used to materialize `Input<Component>`
         /// artboards on `player` (`nil` when no component artboards exist or
-        /// before `player` opens).
+        /// before initial materialization runs).
         var materializedComponentArtboardsSize: (width: Float, height: Float)? = nil
     }
 
@@ -2674,7 +2679,8 @@ package actor NuxMachineEdge {
                    fault == nil,
                    isShowing(shown),
                    let index = screens.firstIndex(where: { $0.presented.shown == shown }),
-                   screens[index].player != nil
+                   screens[index].player != nil,
+                   screens[index].componentArtboardsMaterialized
                 {
                     let materialized = screens[index].materializedComponentArtboardsSize
                     if materialized?.width != size.width || materialized?.height != size.height {
@@ -3602,8 +3608,7 @@ package actor NuxMachineEdge {
                               audioProcessorMixer: opened.audioProcessorMixer,
                               audioProcessorId: audioProcessorId,
                               hapticPlayerId: playerId,
-                              upgradedPictures: opened.upgradedPictures, assetScope: scope,
-                              materializedComponentArtboardsSize: opened.componentArtboardSize))
+                              upgradedPictures: opened.upgradedPictures, assetScope: scope))
         log.append(.opened(presented.shown))
         maybeReportScreen1MediaComplete()
     }
@@ -3742,7 +3747,8 @@ package actor NuxMachineEdge {
             screens[index].audioProcessorAttached = false
             screens[index].hapticPlayerId = allocateHapticPlayerId()
             screens[index].upgradedPictures = opened.upgradedPictures
-            screens[index].materializedComponentArtboardsSize = opened.componentArtboardSize
+            screens[index].componentArtboardsMaterialized = false
+            screens[index].materializedComponentArtboardsSize = nil
             log.append(.opened(presented.shown))
         }
         maybeReportScreen1MediaComplete()
@@ -4235,6 +4241,21 @@ package actor NuxMachineEdge {
         guard isShowing(shown) else {
             scrolled += input.scrolls.map { NuxMachineScrolled($0, .refused) }
             return nil
+        }
+        if let screenIndex = screens.firstIndex(where: { $0.presented.shown == shown }),
+           !screens[screenIndex].componentArtboardsMaterialized
+        {
+            let fallback = fallbackComponentArtboardSize(for: shown)
+            let materialized = await ensureComponentArtboardsMaterialized(
+                forScreenAt: screenIndex,
+                fallback: fallback,
+                now: now,
+                &delivery
+            )
+            guard materialized else {
+                scrolled += input.scrolls.map { NuxMachineScrolled($0, .refused) }
+                return nil
+            }
         }
         for tap in input.semanticTaps {
             do {
@@ -5948,6 +5969,64 @@ package actor NuxMachineEdge {
         }
     }
 
+    private func ensureComponentArtboardsMaterialized(
+        forScreenAt index: Int,
+        fallback: (width: Float, height: Float),
+        now: Int64,
+        _ delivery: inout Delivery
+    ) async -> Bool {
+        guard index < screens.count, let player = screens[index].player else { return false }
+        guard !wedgedPlayers.contains(ObjectIdentifier(player)), !player.isExecutorQuarantined else { return false }
+        let route = screens[index].presented.route
+        let count: Int
+        do {
+            count = try session.sceneComponentArtboardCount()
+        } catch {
+            fail(Self.openFault(error, doing: "count component artboards for \(route)"), &delivery)
+            return false
+        }
+        guard count > 0 else {
+            screens[index].componentArtboardsMaterialized = true
+            screens[index].materializedComponentArtboardsSize = nil
+            return true
+        }
+        let descriptors: [NuxieNativeRuntime.EmptySurfaceComponentArtboard]
+        do {
+            let componentArtboards = try session.sceneComponentArtboards(
+                fallbackWidth: fallback.width,
+                fallbackHeight: fallback.height
+            )
+            descriptors = componentArtboards.map {
+                NuxieNativeRuntime.EmptySurfaceComponentArtboard(
+                    name: $0.name,
+                    width: $0.width,
+                    height: $0.height,
+                    commands: $0.nxcb
+                )
+            }
+        } catch {
+            fail(Self.openFault(error, doing: "materialize component artboards for \(route)"), &delivery)
+            return false
+        }
+        guard !descriptors.isEmpty else {
+            screens[index].componentArtboardsMaterialized = true
+            screens[index].materializedComponentArtboardsSize = nil
+            return true
+        }
+        let materialized = await materializeComponentArtboardsOnPlayer(
+            player,
+            descriptors: descriptors,
+            now: now,
+            doing: "materialize component artboards for \(route)",
+            &delivery
+        )
+        if materialized, index < screens.count, screens[index].player === player {
+            screens[index].componentArtboardsMaterialized = true
+            screens[index].materializedComponentArtboardsSize = fallback
+        }
+        return materialized
+    }
+
     private func refreshComponentArtboards(
         forScreenAt index: Int,
         fallback: (width: Float, height: Float),
@@ -5955,6 +6034,7 @@ package actor NuxMachineEdge {
         _ delivery: inout Delivery
     ) async {
         guard index < screens.count, let player = screens[index].player else { return }
+        guard screens[index].componentArtboardsMaterialized else { return }
         guard !wedgedPlayers.contains(ObjectIdentifier(player)), !player.isExecutorQuarantined else { return }
         let route = screens[index].presented.route
         let count: Int
@@ -6008,7 +6088,9 @@ package actor NuxMachineEdge {
         guard count > 0 else { return }
         for index in screens.indices {
             guard fault == nil else { return }
-            guard screens[index].player != nil, isShowing(screens[index].presented.shown) else { continue }
+            guard screens[index].player != nil,
+                  screens[index].componentArtboardsMaterialized,
+                  isShowing(screens[index].presented.shown) else { continue }
             let fallback = fallbackComponentArtboardSize(for: screens[index].presented.shown)
             await refreshComponentArtboards(forScreenAt: index, fallback: fallback, now: now, &delivery)
         }
@@ -6022,7 +6104,7 @@ package actor NuxMachineEdge {
     ) async
         -> (player: NuxieNativeRuntime, canvas: UInt32, faces: [UInt32: NuxMachineFace],
             videoPlayback: NuxMachineVideoPlayback?, audioProcessorMixer: NuxAudioProcessorMixer?,
-            upgradedPictures: Set<String>, componentArtboardSize: (width: Float, height: Float)?)? {
+            upgradedPictures: Set<String>)? {
         let route = presented.route
         let player: NuxieNativeRuntime
         let faces: [UInt32: NuxMachineFace]
@@ -6045,18 +6127,6 @@ package actor NuxMachineEdge {
             fail(Self.openFault(error, doing: "open \(route)"), &delivery)
             return nil
         }
-        let componentArtboards: [NuxMachineComponentArtboard]
-        let fallback = fallbackComponentArtboardSize(for: presented.shown)
-        do {
-            componentArtboards = try session.sceneComponentArtboards(
-                fallbackWidth: fallback.width,
-                fallbackHeight: fallback.height
-            )
-        } catch {
-            fail(Self.openFault(error, doing: "materialize component artboards for \(route)"), &delivery)
-            return nil
-        }
-        let componentArtboardSize: (width: Float, height: Float)? = componentArtboards.isEmpty ? nil : fallback
         do {
             let sharedRenderer: NuxieNativeSharedRenderer? = usesSharedRenderer ? .shared : nil
             let opened = try await Self.openRecords(
@@ -6076,31 +6146,6 @@ package actor NuxMachineEdge {
         } catch {
             fail(Self.openFault(error, doing: "open \(route)"), &delivery)
             return nil
-        }
-        if !componentArtboards.isEmpty {
-            let descriptors = componentArtboards.map {
-                NuxieNativeRuntime.EmptySurfaceComponentArtboard(
-                    name: $0.name,
-                    width: $0.width,
-                    height: $0.height,
-                    commands: $0.nxcb
-                )
-            }
-            let materialized = await materializeComponentArtboardsOnPlayer(
-                player,
-                descriptors: descriptors,
-                now: 0,
-                doing: "materialize component artboards for \(route)",
-                &delivery
-            )
-            guard materialized else {
-                if wedgedPlayers.remove(ObjectIdentifier(player)) != nil || player.isExecutorQuarantined {
-                    Task.detached { try? await player.close() }
-                } else {
-                    try? await player.close()
-                }
-                return nil
-            }
         }
         do {
             let driver = try session.sceneDriver(for: presented.shown, writers: writers)
@@ -6150,7 +6195,7 @@ package actor NuxMachineEdge {
             try? await player.configureAudioProcessor(sampleRate: sampleRate, channels: 2, maxFrames: 1024)
             audioProcessorMixer = try? await player.retainAudioProcessorMixer()
         }
-        return (player, canvas, faces, videoPlayback, audioProcessorMixer, upgradedPictures, componentArtboardSize)
+        return (player, canvas, faces, videoPlayback, audioProcessorMixer, upgradedPictures)
     }
 
     private func allocateAudioProcessorId() -> UInt64 {
