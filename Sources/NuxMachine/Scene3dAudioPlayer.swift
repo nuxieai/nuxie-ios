@@ -435,6 +435,8 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
     private var desiredPaused = false
     private var desiredDisposed = false
     private var finishingPreservingOneShots = false
+    private var pendingFinishingLoadCount = 0
+    private var finishingLoadTasks: [Task<Void, Never>] = []
     private var retryRequested = false
     private var stateVersion: UInt64 = 0
     private var nextVoiceId: UInt64 = 1
@@ -654,9 +656,9 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
         switch command.action {
         case .stop:
             if command.path.isEmpty {
-                stopOwner(command.ownerId, loopsOnly: command.looping)
+                stopOwner(command.ownerId, loopsOnly: false)
             } else {
-                stop(key: command.voiceKey, loopsOnly: command.looping)
+                stop(key: command.voiceKey)
             }
         case .play:
             play(command)
@@ -670,20 +672,20 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
         switch command.action {
         case .stop:
             if command.path.isEmpty {
-                stopOwnerNonBlocking(command.ownerId, loopsOnly: command.looping)
+                stopOwnerNonBlocking(command.ownerId, loopsOnly: false)
             } else {
-                stopNonBlocking(key: command.voiceKey, loopsOnly: command.looping)
+                stopNonBlocking(key: command.voiceKey)
             }
         case .play:
             playNonBlocking(command)
         }
     }
 
-    private func stopNonBlocking(key: Scene3dAudioVoiceKey, loopsOnly: Bool = false) {
+    private func stopNonBlocking(key: Scene3dAudioVoiceKey) {
         lock.withLock {
             var ids: [UInt64] = []
             activeVoices.removeAll { voice in
-                if matchesVoiceKeyLocked(voice.key, target: key) && (!loopsOnly || voice.looping) {
+                if matchesVoiceKeyLocked(voice.key, target: key) {
                     ids.append(voice.id)
                     return true
                 }
@@ -762,7 +764,7 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
         }
     }
 
-    package func stop(key: Scene3dAudioVoiceKey, loopsOnly: Bool = false) {
+    package func stop(key: Scene3dAudioVoiceKey) {
         enum Action {
             case none
             case syncNow([UInt64])
@@ -771,7 +773,7 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
         let action: Action = lock.withLock {
             var ids: [UInt64] = []
             activeVoices.removeAll { voice in
-                if matchesVoiceKeyLocked(voice.key, target: key) && (!loopsOnly || voice.looping) {
+                if matchesVoiceKeyLocked(voice.key, target: key) {
                     ids.append(voice.id)
                     return true
                 }
@@ -1372,9 +1374,15 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
 
     private func enqueueInvalidateClipLocked(path: String) {
         if hasPendingVoiceOpsLocked {
-            for index in pendingVoiceOpsHead..<pendingVoiceOps.count {
-                if case .invalidateClip(let existing) = pendingVoiceOps[index], existing == path {
+            for index in stride(from: pendingVoiceOps.count - 1, through: pendingVoiceOpsHead, by: -1) {
+                switch pendingVoiceOps[index] {
+                case .startVoice(_, let startPath, _, _, _, _) where startPath == path:
+                    pendingVoiceOps.append(.invalidateClip(path: path))
                     return
+                case .invalidateClip(let existing) where existing == path:
+                    return
+                default:
+                    continue
                 }
             }
         }
@@ -1470,20 +1478,56 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
         maybeFinishDraining()
     }
 
+    /// Cold non-looping `"nux/audio"` one-shot commands whose clip bytes are
+    /// loaded asynchronously during normal session completion so finishing
+    /// sound effects play even when uncached on `exit`.
+    package struct PendingOneShotLoad: Sendable {
+        package let path: String
+        package let commands: [Scene3dAudioCommand]
+        package let loadBytes: @Sendable () async -> Data?
+
+        package init(
+            path: String,
+            commands: [Scene3dAudioCommand],
+            loadBytes: @escaping @Sendable () async -> Data?
+        ) {
+            self.path = path
+            self.commands = commands
+            self.loadBytes = loadBytes
+        }
+    }
+
     /// Stops all `<scene3d>` voices (`ownerId != sessionAudioOwnerId`), all
     /// looping session voices, and all Luau audio processor mixers while
     /// preserving any already-started non-looping `"nux/audio"` session
-    /// one-shot voices until natural completion (or a bounded safety timeout),
+    /// one-shot voices (and asynchronously finishing any `pendingOneShotLoads`
+    /// still in flight) until natural completion or a bounded safety timeout,
     /// then disposes the backend cleanly with zero leaks.
-    package func finishPreservingSessionOneShots() {
+    package func finishPreservingSessionOneShots(
+        pendingOneShotLoads: [PendingOneShotLoad] = []
+    ) {
+        let validLoads: [PendingOneShotLoad] = pendingOneShotLoads.compactMap { load in
+            let normalized = Self.normalizeClipPath(load.path)
+            guard !normalized.isEmpty else { return nil }
+            let filteredCommands = load.commands.filter {
+                $0.action == .play && $0.ownerId == Self.sessionAudioOwnerId && !$0.looping
+            }
+            guard !filteredCommands.isEmpty else { return nil }
+            return PendingOneShotLoad(
+                path: normalized,
+                commands: filteredCommands,
+                loadBytes: load.loadBytes
+            )
+        }
+
         enum Decision {
             case none
             case disposeNow
-            case queued
+            case drainQueued
             case syncTrim(voiceIds: [UInt64], processorIds: [UInt64])
         }
         let decision: Decision = lock.withLock {
-            guard !desiredDisposed else { return .none }
+            guard !desiredDisposed, !finishingPreservingOneShots else { return .none }
             finishingPreservingOneShots = true
 
             var removedVoiceIds: [UInt64] = []
@@ -1498,7 +1542,7 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
                 return true
             }
 
-            guard !survivingVoiceIds.isEmpty, !desiredPaused else {
+            guard (!survivingVoiceIds.isEmpty || !validLoads.isEmpty), !desiredPaused else {
                 return .disposeNow
             }
 
@@ -1508,6 +1552,7 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
             cancelIdleMonitorTimerLocked()
 
             pendingDrainRetention = self
+            pendingFinishingLoadCount += validLoads.count
             scheduleDrainSafetyTimerLocked()
             stateVersion &+= 1
 
@@ -1516,19 +1561,22 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
                 for id in backendStops { backendVoiceIds.remove(id) }
                 let processors = Array(attachedProcessors.keys)
                 attachedProcessors.removeAll()
-                guard !backendStops.isEmpty || !processors.isEmpty else { return .none }
+                guard !backendStops.isEmpty || !processors.isEmpty else { return .drainQueued }
                 reconcilerActive = true
                 return .syncTrim(voiceIds: backendStops, processorIds: processors)
             }
             enqueueVoiceStopsLocked(backendStops)
-            return .queued
+            return .drainQueued
         }
 
         switch decision {
-        case .none, .queued:
+        case .none:
             return
         case .disposeNow:
             dispose()
+            return
+        case .drainQueued:
+            break
         case .syncTrim(let voiceIds, let processorIds):
             for id in voiceIds {
                 backend.stopVoice(id: id)
@@ -1539,11 +1587,86 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
             finishExclusiveSyncOwnership()
             maybeFinishDraining()
         }
+
+        guard !validLoads.isEmpty else { return }
+        var createdTasks: [Task<Void, Never>] = []
+        createdTasks.reserveCapacity(validLoads.count)
+        for load in validLoads {
+            let task = Task { [weak self] in
+                let loadedBytes = await load.loadBytes()
+                self?.completePendingFinishingOneShotLoad(load, bytes: loadedBytes)
+            }
+            createdTasks.append(task)
+        }
+        let cancelCreated: Bool = lock.withLock {
+            if desiredDisposed {
+                return true
+            }
+            finishingLoadTasks.append(contentsOf: createdTasks)
+            return false
+        }
+        if cancelCreated {
+            for task in createdTasks {
+                task.cancel()
+            }
+        }
+    }
+
+    private func completePendingFinishingOneShotLoad(
+        _ load: PendingOneShotLoad,
+        bytes: Data?
+    ) {
+        let shouldDisposeNow: Bool = lock.withLock {
+            guard !desiredDisposed else { return false }
+            pendingFinishingLoadCount = max(0, pendingFinishingLoadCount - 1)
+            if !Task.isCancelled, let bytes, !bytes.isEmpty, !desiredPaused {
+                let normalized = load.path
+                if clips[normalized] != bytes {
+                    clips[normalized] = bytes
+                    enqueueInvalidateClipLocked(path: normalized)
+                }
+                let voiceKey = Scene3dAudioVoiceKey(
+                    ownerId: Self.sessionAudioOwnerId,
+                    path: normalized
+                )
+                for command in load.commands {
+                    var evicted: [UInt64] = []
+                    while activeVoices.count >= maxVoices {
+                        if let nonLoopIndex = activeVoices.firstIndex(where: { !$0.looping }) {
+                            evicted.append(activeVoices.remove(at: nonLoopIndex).id)
+                        } else {
+                            evicted.append(activeVoices.removeFirst().id)
+                        }
+                    }
+                    let voiceId = nextVoiceId
+                    nextVoiceId &+= 1
+                    activeVoices.append(ActiveVoice(id: voiceId, key: voiceKey, looping: false))
+                    enqueueVoiceStopsLocked(evicted)
+                    pendingVoiceOps.append(.startVoice(
+                        id: voiceId,
+                        path: normalized,
+                        bytes: bytes,
+                        volume: command.volume,
+                        pitch: command.pitch,
+                        looping: false
+                    ))
+                }
+                stateVersion &+= 1
+                scheduleReconcileLocked()
+            }
+            return finishingPreservingOneShots && activeVoices.isEmpty && pendingFinishingLoadCount == 0
+        }
+        if shouldDisposeNow {
+            dispose()
+        }
     }
 
     private func maybeFinishDraining() {
         let shouldDispose: Bool = lock.withLock {
-            finishingPreservingOneShots && !desiredDisposed && activeVoices.isEmpty
+            finishingPreservingOneShots
+                && !desiredDisposed
+                && activeVoices.isEmpty
+                && pendingFinishingLoadCount == 0
         }
         if shouldDispose {
             dispose()
@@ -1579,8 +1702,8 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
             let processorIds: [UInt64]
             let waiters: [CheckedContinuation<Void, Never>]
         }
-        let syncPlan: SyncDisposePlan? = lock.withLock {
-            guard !desiredDisposed else { return nil }
+        let (syncPlan, loadTasksToCancel): (SyncDisposePlan?, [Task<Void, Never>]) = lock.withLock {
+            guard !desiredDisposed else { return (nil, []) }
             desiredDisposed = true
             let activeIds = activeVoices.map(\.id)
             activeVoices.removeAll()
@@ -1592,6 +1715,9 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
             cancelIdleMonitorTimerLocked()
             cancelRetryTimerLocked()
             cancelDrainSafetyTimerLocked()
+            pendingFinishingLoadCount = 0
+            let tasks = finishingLoadTasks
+            finishingLoadTasks.removeAll()
             pendingDrainRetention = nil
             stateVersion &+= 1
 
@@ -1603,9 +1729,12 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
                 let processors = Array(attachedProcessors.keys)
                 attachedProcessors.removeAll()
                 let waiters = drainAllWaitersLocked()
-                return SyncDisposePlan(voiceIds: voices, processorIds: processors, waiters: waiters)
+                return (SyncDisposePlan(voiceIds: voices, processorIds: processors, waiters: waiters), tasks)
             }
-            return nil
+            return (nil, tasks)
+        }
+        for task in loadTasksToCancel {
+            task.cancel()
         }
         guard let syncPlan else { return }
         for id in syncPlan.voiceIds {
@@ -1637,11 +1766,15 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
         let shouldLaunchReconciler: Bool
         let waitersToResume: [CheckedContinuation<Void, Never>]
         (shouldLaunchReconciler, waitersToResume) = lock.withLock {
-            if finishingPreservingOneShots && activeVoices.isEmpty && !desiredDisposed {
+            if finishingPreservingOneShots
+                && activeVoices.isEmpty
+                && pendingFinishingLoadCount == 0
+                && !desiredDisposed {
                 desiredDisposed = true
                 cancelIdleMonitorTimerLocked()
                 cancelRetryTimerLocked()
                 cancelDrainSafetyTimerLocked()
+                finishingLoadTasks.removeAll()
                 pendingDrainRetention = nil
             }
             if desiredDisposed && !reconciledDisposed {
@@ -1784,11 +1917,15 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
         allowIdleClaimReconcile: Bool
     ) -> ReconcileStep {
         lock.withLock {
-            if finishingPreservingOneShots && activeVoices.isEmpty && !desiredDisposed {
+            if finishingPreservingOneShots
+                && activeVoices.isEmpty
+                && pendingFinishingLoadCount == 0
+                && !desiredDisposed {
                 desiredDisposed = true
                 cancelIdleMonitorTimerLocked()
                 cancelRetryTimerLocked()
                 cancelDrainSafetyTimerLocked()
+                finishingLoadTasks.removeAll()
                 pendingDrainRetention = nil
             }
             // Priority 1: Disposal always wins immediately.

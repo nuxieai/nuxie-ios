@@ -1599,6 +1599,270 @@ final class NuxAudioDispatchTests: XCTestCase {
         await audioPlayer.waitForPendingProcessorSyncsForTesting()
     }
 
+    func testColdFinishingOneShotSurvivesCloseFinishedAndTimeoutOrDismissCancelsCleanly() async throws {
+        let planBytes = try XCTUnwrap(Data(base64Encoded: Self.falMediaAudioPlanBase64))
+        let mp3Bytes = Self.makeMP3SyncStub(frames: 2)
+
+        // Part A: Cold `play_audio` + `exit` followed immediately by `close(reason: .finished)`
+        // preserves the pending one-shot through an async load, plays it, and disposes cleanly
+        // with zero leaks once it finishes.
+        do {
+            let gatedBytes = GatedByteSource(payloads: [Self.falMediaAudioPath: mp3Bytes])
+            let backend = MockAudioBackend()
+            weak var weakPlayer: Scene3dAudioPlayer?
+
+            do {
+                let audioPlayer = Scene3dAudioPlayer(oneShotDrainSafetyTimeout: 5.0, backend: backend)
+                weakPlayer = audioPlayer
+                let session = try NuxMachineSession(plan: planBytes)
+                let edge = NuxMachineEdge(
+                    session: session,
+                    store: RejectingStore(),
+                    bytes: gatedBytes,
+                    scene3dAudio: audioPlayer,
+                    onReport: { _ in }
+                )
+
+                await edge.start(event: "opened", now: 95_000)
+                // Trigger `finish` (queues cold one-shot + `exit`) while bytes are still gated,
+                // then immediately close with `.finished` before bytes arrive.
+                try await edge.setResourceJSON(name: "cmd", json: "\"finish\"", now: 95_050)
+                try await edge.close(reason: .finished)
+
+                XCTAssertFalse(backend.isDisposed)
+                XCTAssertTrue(audioPlayer.isRetainingForOneShotDrain)
+                XCTAssertTrue(backend.snapshotStarted().isEmpty)
+            }
+
+            // Player stays self-retained after edge + local references drop while awaiting cold load.
+            XCTAssertNotNil(weakPlayer)
+            gatedBytes.releaseAll()
+
+            let playDeadline = Date().addingTimeInterval(2.0)
+            while backend.snapshotStarted().isEmpty && Date() < playDeadline {
+                try await Task.sleep(nanoseconds: 15_000_000)
+            }
+            let started = backend.snapshotStarted()
+            XCTAssertFalse(started.isEmpty, "Cold finishing one-shot must load and play after close(.finished)")
+            XCTAssertTrue(started.allSatisfy { $0.path == Self.falMediaAudioPath && !$0.looping })
+            XCTAssertFalse(backend.isDisposed)
+
+            for voice in started {
+                backend.simulateEnded(id: voice.id)
+            }
+            let disposeDeadline = Date().addingTimeInterval(2.0)
+            while (!backend.isDisposed || weakPlayer != nil) && Date() < disposeDeadline {
+                try await Task.sleep(nanoseconds: 15_000_000)
+            }
+            XCTAssertTrue(backend.isDisposed)
+            XCTAssertNil(weakPlayer)
+        }
+
+        // Part B: If a cold finishing load stalls, `oneShotDrainSafetyTimeout` cancels the load,
+        // disposes the backend, and releases self-retention without leaking.
+        do {
+            let gatedBytes = GatedByteSource(payloads: [Self.falMediaAudioPath: mp3Bytes])
+            let backend = MockAudioBackend()
+            weak var weakPlayer: Scene3dAudioPlayer?
+
+            do {
+                let audioPlayer = Scene3dAudioPlayer(oneShotDrainSafetyTimeout: 0.06, backend: backend)
+                weakPlayer = audioPlayer
+                let session = try NuxMachineSession(plan: planBytes)
+                let edge = NuxMachineEdge(
+                    session: session,
+                    store: RejectingStore(),
+                    bytes: gatedBytes,
+                    scene3dAudio: audioPlayer,
+                    onReport: { _ in }
+                )
+
+                await edge.start(event: "opened", now: 96_000)
+                try await edge.setResourceJSON(name: "cmd", json: "\"finish\"", now: 96_050)
+                try await edge.close(reason: .finished)
+                XCTAssertTrue(audioPlayer.isRetainingForOneShotDrain)
+            }
+
+            let timeoutDeadline = Date().addingTimeInterval(2.0)
+            while (!backend.isDisposed || weakPlayer != nil) && Date() < timeoutDeadline {
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            XCTAssertTrue(backend.isDisposed)
+            XCTAssertNil(weakPlayer)
+            XCTAssertTrue(backend.snapshotStarted().isEmpty)
+            // Release gate after disposal to ensure late continuation causes no crash or playback.
+            gatedBytes.releaseAll()
+            try await Task.sleep(nanoseconds: 30_000_000)
+            XCTAssertTrue(backend.snapshotStarted().isEmpty)
+        }
+
+        // Part C: Explicit `close(reason: .dismissed)` cancels cold pending one-shots immediately.
+        do {
+            let gatedBytes = GatedByteSource(payloads: [Self.falMediaAudioPath: mp3Bytes])
+            let backend = MockAudioBackend()
+            let audioPlayer = Scene3dAudioPlayer(backend: backend)
+            let session = try NuxMachineSession(plan: planBytes)
+            let edge = NuxMachineEdge(
+                session: session,
+                store: RejectingStore(),
+                bytes: gatedBytes,
+                scene3dAudio: audioPlayer,
+                onReport: { _ in }
+            )
+
+            await edge.start(event: "opened", now: 97_000)
+            try await edge.setResourceJSON(name: "cmd", json: "\"finish\"", now: 97_050)
+            try await edge.close(reason: .dismissed)
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
+            XCTAssertTrue(backend.isDisposed)
+
+            gatedBytes.releaseAll()
+            try await Task.sleep(nanoseconds: 30_000_000)
+            XCTAssertTrue(backend.snapshotStarted().isEmpty)
+        }
+    }
+
+    func testQueuedClipReplacementPreservesInvalidationAcrossInterveningStartVoice() async throws {
+        /// Mimics `AVAudioEngineScene3dBackend`'s path-keyed decoded PCM cache so a dropped
+        /// `.invalidateClip` causes voice 2 to read stale bytes A instead of replacement bytes B.
+        final class PathCachedDecodeBackend: Scene3dAudioBackend, @unchecked Sendable {
+            private let lock = NSLock()
+            let blockerEntered = DispatchSemaphore(value: 0)
+            let allowBlockerFinish = DispatchSemaphore(value: 0)
+            private var decodedCache: [String: Data] = [:]
+            private(set) var playedPayloads: [(path: String, bytes: Data)] = []
+
+            func predecodeClip(path: String, bytes: Data) -> Bool {
+                if path == "sfx/blocker.wav" {
+                    blockerEntered.signal()
+                    _ = allowBlockerFinish.wait(timeout: .now() + 5.0)
+                }
+                lock.withLock {
+                    if decodedCache[path] == nil {
+                        decodedCache[path] = bytes
+                    }
+                }
+                return true
+            }
+
+            func startVoice(
+                id: UInt64,
+                path: String,
+                bytes: Data,
+                volume: Float,
+                pitch: Float,
+                looping: Bool,
+                muted: Bool,
+                paused: Bool,
+                onEnded: @escaping @Sendable (UInt64) -> Void
+            ) -> Bool {
+                lock.withLock {
+                    let cached = decodedCache[path] ?? bytes
+                    decodedCache[path] = cached
+                    playedPayloads.append((path: path, bytes: cached))
+                    return true
+                }
+            }
+
+            func invalidateClip(path: String) {
+                lock.withLock {
+                    decodedCache.removeValue(forKey: path)
+                }
+            }
+
+            func stopVoice(id: UInt64) {}
+            func setMuted(_ muted: Bool) {}
+            func setPaused(_ paused: Bool) {}
+            func dispose() {}
+
+            func snapshotPlayedPayloads() -> [(path: String, bytes: Data)] {
+                lock.withLock { playedPayloads }
+            }
+        }
+
+        let backend = PathCachedDecodeBackend()
+        let player = Scene3dAudioPlayer(backend: backend)
+        defer { player.dispose() }
+
+        let blockerBytes = Data([0x01, 0x02, 0x03, 0x04])
+        let bytesA = Data([0xAA, 0xAA, 0xAA, 0xAA])
+        let bytesB = Data([0xBB, 0xBB, 0xBB, 0xBB])
+
+        player.registerClip(path: "sfx/blocker.wav", bytes: blockerBytes)
+        player.handleNonBlocking(Scene3dAudioCommand(
+            action: .play, ownerId: 0, path: "sfx/blocker.wav"
+        ))
+        XCTAssertEqual(backend.blockerEntered.wait(timeout: .now() + 2.0), .success)
+
+        // While reconciler is busy: register A -> play -> register B -> play.
+        // The second invalidation MUST NOT coalesce with the first across the intervening start.
+        player.registerClip(path: "sfx/swap.wav", bytes: bytesA)
+        player.handleNonBlocking(Scene3dAudioCommand(
+            action: .play, ownerId: 0, path: "sfx/swap.wav"
+        ))
+        player.registerClip(path: "sfx/swap.wav", bytes: bytesB)
+        player.handleNonBlocking(Scene3dAudioCommand(
+            action: .play, ownerId: 0, path: "sfx/swap.wav"
+        ))
+
+        backend.allowBlockerFinish.signal()
+        await player.waitForPendingProcessorSyncsForTesting()
+
+        let swapPlays = backend.snapshotPlayedPayloads()
+            .filter { $0.path == "sfx/swap.wav" }
+            .map(\.bytes)
+        XCTAssertEqual(swapPlays, [bytesA, bytesB], "Replacement clip B must invalidate cached PCM from intervening play A")
+    }
+
+    func testScene3dStopIgnoresLoopingFlagAndTerminatesOneShots() async throws {
+        let wav = Self.makePCM16MonoWAV(sampleCount: 128)
+
+        // Sync `handle(_:)` path (used by `<scene3d>` host commands).
+        do {
+            let backend = MockAudioBackend()
+            let player = Scene3dAudioPlayer(backend: backend)
+            defer { player.dispose() }
+            player.registerClip(path: "sfx/chime.wav", bytes: wav)
+
+            player.handle(Scene3dAudioCommand(action: .play, ownerId: 1, path: "sfx/chime.wav", looping: false))
+            player.handle(Scene3dAudioCommand(action: .play, ownerId: 1, path: "sfx/chime.wav", looping: true))
+            XCTAssertEqual(player.activeVoiceCount, 2)
+
+            // Stop payload with `looping: true` MUST still terminate BOTH one-shot and looping voices!
+            let parsedStop = try XCTUnwrap(Scene3dAudioCommand.parse(NuxieNativeHostCommand(
+                name: "scene3d.audio",
+                value: .object([
+                    NuxieNativeHostField(key: "action", value: .string("stop")),
+                    NuxieNativeHostField(key: "path", value: .string("sfx/chime.wav")),
+                    NuxieNativeHostField(key: "ownerId", value: .number(1)),
+                    NuxieNativeHostField(key: "looping", value: .bool(true)),
+                ])
+            )))
+            XCTAssertTrue(parsedStop.looping)
+            player.handle(parsedStop)
+            XCTAssertEqual(player.activeVoiceCount, 0)
+            XCTAssertEqual(Set(backend.snapshotStoppedIds()), [1, 2])
+        }
+
+        // Non-blocking `handleNonBlocking(_:)` path.
+        do {
+            let backend = MockAudioBackend()
+            let player = Scene3dAudioPlayer(backend: backend)
+            defer { player.dispose() }
+            player.registerClip(path: "sfx/chime.wav", bytes: wav)
+
+            player.handleNonBlocking(Scene3dAudioCommand(action: .play, ownerId: 1, path: "sfx/chime.wav", looping: false))
+            player.handleNonBlocking(Scene3dAudioCommand(action: .play, ownerId: 1, path: "sfx/chime.wav", looping: true))
+            await player.waitForPendingProcessorSyncsForTesting()
+            XCTAssertEqual(player.activeVoiceCount, 2)
+
+            player.handleNonBlocking(Scene3dAudioCommand(action: .stop, ownerId: 1, path: "sfx/chime.wav", looping: true))
+            await player.waitForPendingProcessorSyncsForTesting()
+            XCTAssertEqual(player.activeVoiceCount, 0)
+            XCTAssertEqual(Set(backend.snapshotStoppedIds()), [1, 2])
+        }
+    }
+
     // MARK: - 4. Standalone NuxSession End-to-End & Trust Policy Parity
 
     @MainActor

@@ -3205,13 +3205,48 @@ package actor NuxMachineEdge {
             storeTasks.removeAll()
             for task in serverTasks.values { task.cancel() }
             serverTasks.removeAll()
-            stopFetching()
+            let pendingFinishingOneShots = (reason == .finished && allowsAudioPlayback)
+                ? pendingSessionAudioPlays.filter { !$0.looping }
+                : []
             pendingSessionAudioPlays.removeAll()
+            var coldFinishingLoads: [Scene3dAudioPlayer.PendingOneShotLoad] = []
+            if !pendingFinishingOneShots.isEmpty {
+                let audio = ensureScene3dAudio()
+                var coldByPath: [String: [Scene3dAudioCommand]] = [:]
+                var coldOrder: [String] = []
+                for command in pendingFinishingOneShots {
+                    let request = AssetRequest(path: command.path, kind: .file)
+                    if failed[request] != nil {
+                        continue
+                    }
+                    if audio.hasClip(path: command.path) {
+                        audio.handleNonBlocking(command)
+                    } else if let clipBytes = supplied[request], !clipBytes.isEmpty {
+                        audio.registerClip(path: command.path, bytes: clipBytes)
+                        audio.handleNonBlocking(command)
+                    } else {
+                        if coldByPath[command.path] == nil {
+                            coldOrder.append(command.path)
+                        }
+                        coldByPath[command.path, default: []].append(command)
+                    }
+                }
+                let source = bytes
+                for path in coldOrder {
+                    guard let commands = coldByPath[path], !commands.isEmpty else { continue }
+                    coldFinishingLoads.append(Scene3dAudioPlayer.PendingOneShotLoad(
+                        path: path,
+                        commands: commands,
+                        loadBytes: { try? await source.bytes(for: path, priority: .critical) }
+                    ))
+                }
+            }
+            stopFetching()
             if let audio = scene3dAudio {
                 scene3dAudio = nil
                 switch reason {
                 case .finished:
-                    audio.finishPreservingSessionOneShots()
+                    audio.finishPreservingSessionOneShots(pendingOneShotLoads: coldFinishingLoads)
                 case .dismissed, .fault, .cancelled:
                     audio.dispose()
                 }
