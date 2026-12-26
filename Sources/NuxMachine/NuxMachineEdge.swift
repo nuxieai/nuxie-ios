@@ -933,6 +933,10 @@ package actor NuxMachineEdge {
         /// `nux_machine_scene_screen_assets(session, presented.route)` (failing
         /// closed to all plan assets when unresolved).
         let assetScope: ScreenAssetScope
+        /// Most recent finite positive layout size reported by `place(_:for:now:)`
+        /// for this screen (retained while held for assets so component artboards
+        /// materialize against the real viewport size when opened).
+        var lastPlaceSize: (width: Float, height: Float)? = nil
     }
 
     /// The native pages the edge holds, bottom first: after every
@@ -942,6 +946,10 @@ package actor NuxMachineEdge {
     /// opened pages inherit them before their first frame.
     private var lastReduceMotion: Bool?
     private var lastReduceTransparency: Bool?
+    /// Most recent finite positive viewport size reported via `place(_:for:now:)`
+    /// across pages on this edge, used as fallback dimensions when materializing
+    /// `Input<Component>` artboards before a page receives its own `place`.
+    private var lastKnownViewportSize: (width: Float, height: Float)?
 
     /// The bottom entry of the native page on top, while one is shown: the
     /// presentation a host names when the person closes it ([`closed`]) or
@@ -2623,6 +2631,13 @@ package actor NuxMachineEdge {
                 guard holds(shown) else {
                     log.append(.droppedPlace(shown))
                     return
+                }
+                if place.width.isFinite, place.width > 0, place.height.isFinite, place.height > 0 {
+                    let size = (width: Float(place.width), height: Float(place.height))
+                    lastKnownViewportSize = size
+                    if let index = screens.firstIndex(where: { $0.presented.shown == shown }) {
+                        screens[index].lastPlaceSize = size
+                    }
                 }
                 let rows: [NuxMachineRow]
                 do {
@@ -5840,6 +5855,16 @@ package actor NuxMachineEdge {
     /// presenting step made, and any made while it was held, are held for
     /// that driver and land in the player's first step. None, with the edge
     /// stopped, when any of it fails.
+    private func fallbackComponentArtboardSize(for shown: NuxMachineShown) -> (width: Float, height: Float) {
+        if let size = screens.first(where: { $0.presented.shown == shown })?.lastPlaceSize {
+            return size
+        }
+        if let size = lastKnownViewportSize {
+            return size
+        }
+        return (width: 390, height: 844)
+    }
+
     private func openPlayer(
         for presented: NuxMachinePresented,
         scope: ScreenAssetScope,
@@ -5857,13 +5882,36 @@ package actor NuxMachineEdge {
         let hasScripts: Bool
         let upgradedPictures: Set<String>
         let canvas: UInt32
+        let records: Data
+        let artboard: Int
         do {
-            let records = try session.sceneRecords()
-            let artboard = try session.sceneArtboard(for: presented.shown)
+            records = try session.sceneRecords()
+            artboard = try session.sceneArtboard(for: presented.shown)
             canvas = session.sceneCanvas(for: presented)
+        } catch NuxMachineError.noArtboard {
+            fail(NuxMachineEdgeFault(code: "edge.no-view",
+                detail: "present \(route) as \(presented.shown.instance); its component has no view"), &delivery)
+            return nil
+        } catch {
+            fail(Self.openFault(error, doing: "open \(route)"), &delivery)
+            return nil
+        }
+        let componentArtboards: [NuxMachineComponentArtboard]
+        do {
+            let fallback = fallbackComponentArtboardSize(for: presented.shown)
+            componentArtboards = try session.sceneComponentArtboards(
+                fallbackWidth: fallback.width,
+                fallbackHeight: fallback.height
+            )
+        } catch {
+            fail(Self.openFault(error, doing: "materialize component artboards for \(route)"), &delivery)
+            return nil
+        }
+        do {
             let sharedRenderer: NuxieNativeSharedRenderer? = usesSharedRenderer ? .shared : nil
             let opened = try await Self.openRecords(
                 records, artboard: artboard, assets: catalog.assets, assetDimensions: catalog.dimensions,
+                componentArtboards: componentArtboards,
                 includedOrdinals: scope.ordinalSet,
                 supplied: supplied, suppliedVideoURLs: suppliedVideoURLs,
                 deferredPictureRequests: scope.deferredPictureRequests,
@@ -5876,10 +5924,6 @@ package actor NuxMachineEdge {
             audioClips = opened.audioClips
             hasScripts = opened.hasScripts
             upgradedPictures = opened.upgradedPictures
-        } catch NuxMachineError.noArtboard {
-            fail(NuxMachineEdgeFault(code: "edge.no-view",
-                detail: "present \(route) as \(presented.shown.instance); its component has no view"), &delivery)
-            return nil
         } catch {
             fail(Self.openFault(error, doing: "open \(route)"), &delivery)
             return nil
@@ -6081,6 +6125,7 @@ package actor NuxMachineEdge {
     /// hold none is left out, and its field draws in the system font.
     private static func openRecords(_ records: Data, artboard: Int, assets: [NuxMachineSceneAsset],
                                     assetDimensions: [(width: UInt32, height: UInt32)],
+                                    componentArtboards: [NuxMachineComponentArtboard] = [],
                                     includedOrdinals: Set<Int>,
                                     supplied: [AssetRequest: Data],
                                     suppliedVideoURLs: [AssetRequest: URL],
@@ -6288,10 +6333,19 @@ package actor NuxMachineEdge {
                     return .image(name: slotName, bytes: Data(), width: 1, height: 1)
                 }
             }
+            let surfaceComponentArtboards = componentArtboards.map {
+                NuxieNativeRuntime.EmptySurfaceComponentArtboard(
+                    name: $0.name,
+                    width: $0.width,
+                    height: $0.height,
+                    commands: $0.nxcb
+                )
+            }
             let player = try await NuxieNativeRuntime.openEmptySurface(
                 width: 390,
                 height: 844,
                 assets: surfaceAssets,
+                componentArtboards: surfaceComponentArtboards,
                 artboardIndex: artboard,
                 player: .defaultScene,
                 pixelWidth: 390,
