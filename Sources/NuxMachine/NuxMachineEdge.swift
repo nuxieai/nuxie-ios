@@ -3960,7 +3960,7 @@ package actor NuxMachineEdge {
             keepGoing = keepGoing || videoActive
         }
         if fault == nil, let audio = scene3dAudio, audio.needsPlaybackRetry {
-            await audio.retryPlaybackIfNeeded()
+            audio.triggerPlaybackRetryIfNeeded()
         }
         guard fault == nil else { return Stepped(reported: [], keepGoing: false, scrolled: scrolled, covered: [:]) }
         var islands: [NuxMachineShown: [NuxMachineIslandRead]] = [:]
@@ -4249,7 +4249,7 @@ package actor NuxMachineEdge {
         }
         handleScene3dAudioCommands(step.hostCommands, on: shown)
         handleHapticCommands(step.hostCommands, on: shown)
-        await syncAudioProcessorMixer(for: shown)
+        syncAudioProcessorMixer(for: shown)
         let rows: [NuxMachineRow]
         do {
             rows = try session.rows()
@@ -5942,7 +5942,7 @@ package actor NuxMachineEdge {
         return id
     }
 
-    private func syncAudioProcessorMixer(for shown: NuxMachineShown) async {
+    private func syncAudioProcessorMixer(for shown: NuxMachineShown) {
         guard let index = screens.firstIndex(where: { $0.presented.shown == shown }),
               let mixer = screens[index].audioProcessorMixer,
               screens[index].audioProcessorId != 0 else {
@@ -5951,30 +5951,24 @@ package actor NuxMachineEdge {
         // O(1) lock-free atomic load: script screens that never call
         // `Audio.start(...)` never allocate `Scene3dAudioPlayer`, never start
         // `AVAudioEngine`, and never claim `AVAudioSession`.
+        // Cold `AVAudioSession` + `AVAudioEngine` startup runs asynchronously
+        // off-lane so frame stepping and screen transitions never stall.
         let processorId = screens[index].audioProcessorId
         let activeCount = mixer.activeCount
         if activeCount > 0 {
-            let attached = await ensureScene3dAudio().syncProcessorMixerAsync(
+            screens[index].audioProcessorAttached = true
+            ensureScene3dAudio().syncProcessorMixerNonBlocking(
                 id: processorId,
                 mixer: mixer
             )
-            // Re-lookup by `shown` across the await in case `screens` mutated.
-            if let currentIndex = screens.firstIndex(where: { $0.presented.shown == shown }) {
-                if screens[currentIndex].audioProcessorId == processorId {
-                    screens[currentIndex].audioProcessorAttached = attached
-                } else if attached {
-                    scene3dAudio?.removeProcessorMixer(id: processorId)
-                }
-            } else if attached {
-                // Screen was closed while awaiting MainActor audio session preclaim.
-                scene3dAudio?.removeProcessorMixer(id: processorId)
-            }
         } else if screens[index].audioProcessorAttached {
-            let stillAttached = scene3dAudio?.syncProcessorMixer(
+            scene3dAudio?.syncProcessorMixerNonBlocking(
                 id: processorId,
                 mixer: mixer
-            ) ?? false
-            screens[index].audioProcessorAttached = stillAttached
+            )
+            if scene3dAudio?.hasProcessorMixer(id: processorId) != true {
+                screens[index].audioProcessorAttached = false
+            }
         }
     }
 

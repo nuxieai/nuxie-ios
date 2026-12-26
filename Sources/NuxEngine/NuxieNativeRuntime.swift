@@ -6,6 +6,7 @@ import CoreGraphics
 import CoreVideo
 import ImageIO
 import Metal
+import os
 import QuartzCore
 @_implementationOnly import NuxC
 
@@ -930,6 +931,23 @@ package struct NuxieNativeRenderedFrame: Sendable {
     package let outcome: NuxieNativeRendererOutcome
     package let semantics: NuxieNativeSemanticCapture?
     package let scrollRegions: [NuxieNativeScrollRegion]?
+    /// `true` when post-present semantic or scroll-region capture returned
+    /// `NuxStatus::HandleMismatch` due to a transient render-revision skew.
+    /// The presented frame itself succeeded; callers should let a follow-up
+    /// frame refresh semantics instead of treating this as a fatal render fault.
+    package let semanticsStale: Bool
+
+    package init(
+        outcome: NuxieNativeRendererOutcome,
+        semantics: NuxieNativeSemanticCapture?,
+        scrollRegions: [NuxieNativeScrollRegion]?,
+        semanticsStale: Bool = false
+    ) {
+        self.outcome = outcome
+        self.semantics = semantics
+        self.scrollRegions = scrollRegions
+        self.semanticsStale = semanticsStale
+    }
 }
 
 /// Process-wide Metal renderer and pinned OS thread shared across empty-surface
@@ -1541,6 +1559,8 @@ package final class NuxieNativeSharedRenderer: @unchecked Sendable {
 }
 
 package actor NuxieNativeRuntime {
+    private static let logger = Logger(subsystem: "io.nuxie.sdk", category: "NuxEngine")
+
     private final class SyncStateRef: @unchecked Sendable {
         private let lock = NSLock()
         private var state: NuxieNativeRuntimeState?
@@ -2093,24 +2113,53 @@ package actor NuxieNativeRuntime {
                 guard outcome.disposition == .presented else {
                     return NuxieNativeRenderedFrame(outcome: outcome, semantics: nil, scrollRegions: nil)
                 }
+                state.consumePostPresentInvalidationForTestingIfNeeded()
                 switch semanticsMode {
                 case .none:
                     return NuxieNativeRenderedFrame(outcome: outcome, semantics: nil, scrollRegions: nil)
                 case .scrollRegionsOnly:
-                    let regions = try state.captureScrollRegions()
-                    return NuxieNativeRenderedFrame(outcome: outcome, semantics: nil, scrollRegions: regions)
+                    do {
+                        let regions = try state.captureScrollRegions()
+                        return NuxieNativeRenderedFrame(outcome: outcome, semantics: nil, scrollRegions: regions)
+                    } catch NuxieNativeRuntimeError.callFailed(let diagnostic)
+                        where diagnostic.status == .handleMismatch
+                    {
+                        Self.logger.warning(
+                            "Post-present scroll-region capture skipped due to stale render revision (\(diagnostic.code, privacy: .public)): \(diagnostic.message, privacy: .public)"
+                        )
+                        return NuxieNativeRenderedFrame(
+                            outcome: outcome,
+                            semantics: nil,
+                            scrollRegions: nil,
+                            semanticsStale: true
+                        )
+                    }
                 case .full:
-                    let semantics = try state.captureSemantics(
-                        executor: executor,
-                        textRuns: [],
-                        nativeInputs: nativeInputs,
-                        islands: islands
-                    )
-                    return NuxieNativeRenderedFrame(
-                        outcome: outcome,
-                        semantics: semantics,
-                        scrollRegions: semantics.scrollRegions
-                    )
+                    do {
+                        let semantics = try state.captureSemantics(
+                            executor: executor,
+                            textRuns: [],
+                            nativeInputs: nativeInputs,
+                            islands: islands
+                        )
+                        return NuxieNativeRenderedFrame(
+                            outcome: outcome,
+                            semantics: semantics,
+                            scrollRegions: semantics.scrollRegions
+                        )
+                    } catch NuxieNativeRuntimeError.callFailed(let diagnostic)
+                        where diagnostic.status == .handleMismatch
+                    {
+                        Self.logger.warning(
+                            "Post-present semantic capture skipped due to stale render revision (\(diagnostic.code, privacy: .public)): \(diagnostic.message, privacy: .public)"
+                        )
+                        return NuxieNativeRenderedFrame(
+                            outcome: outcome,
+                            semantics: nil,
+                            scrollRegions: nil,
+                            semanticsStale: true
+                        )
+                    }
                 }
             }
         } catch {
@@ -2192,6 +2241,17 @@ package actor NuxieNativeRuntime {
         return try await runOnExecutor {
             try state.captureSemantics(executor: executor, textRuns: textRuns, nativeInputs: nativeInputs,
                 islands: islands)
+        }
+    }
+
+    /// Test seam that invalidates the player's render revision immediately
+    /// after the next `count` successful Metal presents (before post-present
+    /// semantic snapshot capture), exercising real `NuxStatus::HandleMismatch`
+    /// recovery in `renderFrame`.
+    package func schedulePostPresentRenderRevisionInvalidationForTesting(count: Int = 1) async throws {
+        let state = try requireState()
+        try await runOnExecutor {
+            state.schedulePostPresentInvalidationForTesting(count: count)
         }
     }
 
@@ -2415,9 +2475,29 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
     private var pixelHeight: UInt32
     private let focusPlayerIndex: Int?
     private var auxiliaryPlayersNeedInitialStep = true
+    private var postPresentInvalidateCountForTesting = 0
     private var semanticCapture: (id: UUID, handle: NuxieNativeOwnedHandle,
         fields: [String: NuxieNativeSemanticNode], tree: NuxieNativeSemanticTree,
         nativeInputIDs: [String: [UInt32]])?
+
+    func schedulePostPresentInvalidationForTesting(count: Int) {
+        postPresentInvalidateCountForTesting = max(0, count)
+    }
+
+    func consumePostPresentInvalidationForTestingIfNeeded() {
+        guard postPresentInvalidateCountForTesting > 0 else { return }
+        postPresentInvalidateCountForTesting -= 1
+        guard let player = try? self.player.require() else { return }
+        var size = NuxPlayerLayoutSize()
+        size.struct_size = UInt32(MemoryLayout<NuxPlayerLayoutSize>.size)
+        guard nux_player_layout_size(player, &size) == NUX_STATUS_OK.rawValue else { return }
+        let bumpedWidth = size.width > 0 ? size.width + 1 : 391
+        let targetHeight = size.height > 0 ? size.height : 844
+        _ = nux_player_layout_size_set(player, bumpedWidth, targetHeight)
+        if size.width > 0, size.height > 0 {
+            _ = nux_player_layout_size_set(player, size.width, size.height)
+        }
+    }
     private var isClosed = false
 
     init(
@@ -5145,31 +5225,53 @@ package final class NuxAudioProcessorMixer: @unchecked Sendable {
         #endif
     }
 
-    private let pointer: OpaquePointer
+    private let pointer: OpaquePointer?
+    private let mockActiveCount: (@Sendable () -> UInt32)?
 
     fileprivate init(pointer: OpaquePointer) {
         self.pointer = pointer
+        self.mockActiveCount = nil
+    }
+
+    private init(mockActiveCount: @escaping @Sendable () -> UInt32) {
+        self.pointer = nil
+        self.mockActiveCount = mockActiveCount
+    }
+
+    /// Creates a lightweight mock mixer without a native C `NuxAudioMixer`
+    /// pointer so `Scene3dAudioPlayer` lifecycle and concurrency tests run
+    /// deterministically even when `NUX_AUDIO_PROCESSOR_CAPI` is disabled.
+    package static func makeMockForTesting(
+        activeCount: @escaping @Sendable () -> UInt32
+    ) -> NuxAudioProcessorMixer {
+        NuxAudioProcessorMixer(mockActiveCount: activeCount)
     }
 
     deinit {
         #if NUX_AUDIO_PROCESSOR_CAPI
-        _ = nux_audio_mixer_release(pointer)
+        if let pointer {
+            _ = nux_audio_mixer_release(pointer)
+        }
         #endif
     }
 
     /// Lock-free O(1) count of active or starting Luau audio processor lanes.
     package var activeCount: UInt32 {
+        if let mockActiveCount {
+            return mockActiveCount()
+        }
         #if NUX_AUDIO_PROCESSOR_CAPI
-        nux_audio_mixer_active_count(pointer)
+        guard let pointer else { return 0 }
+        return nux_audio_mixer_active_count(pointer)
         #else
-        0
+        return 0
         #endif
     }
 
     /// Retain an independent Swift-managed reference via `nux_audio_mixer_retain`.
     package func retainCopy() -> NuxAudioProcessorMixer? {
         #if NUX_AUDIO_PROCESSOR_CAPI
-        guard nux_audio_mixer_retain(pointer) == NUX_STATUS_OK.rawValue else {
+        guard let pointer, nux_audio_mixer_retain(pointer) == NUX_STATUS_OK.rawValue else {
             return nil
         }
         return NuxAudioProcessorMixer(pointer: pointer)
@@ -5185,7 +5287,7 @@ package final class NuxAudioProcessorMixer: @unchecked Sendable {
     /// `handle.release()` call on the control plane after audio rendering stops.
     package func retainRawHandle() -> NuxAudioProcessorRawHandle? {
         #if NUX_AUDIO_PROCESSOR_CAPI
-        guard nux_audio_mixer_retain(pointer) == NUX_STATUS_OK.rawValue else {
+        guard let pointer, nux_audio_mixer_retain(pointer) == NUX_STATUS_OK.rawValue else {
             return nil
         }
         return NuxAudioProcessorRawHandle(pointer: pointer)
@@ -5201,7 +5303,15 @@ package final class NuxAudioProcessorMixer: @unchecked Sendable {
         frameCount: UInt32,
         sampleRate: UInt32
     ) -> UInt32 {
-        NuxAudioProcessorRawHandle(pointer: pointer).renderPlanar(
+        guard let pointer else {
+            let count = Int(frameCount)
+            if count > 0 {
+                left.initialize(repeating: 0, count: count)
+                right?.initialize(repeating: 0, count: count)
+            }
+            return frameCount
+        }
+        return NuxAudioProcessorRawHandle(pointer: pointer).renderPlanar(
             left: left,
             right: right,
             frameCount: frameCount,

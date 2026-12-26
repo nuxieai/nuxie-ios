@@ -86,6 +86,11 @@ package final class NuxMachineScreenViewController: UIViewController {
     /// Whether the most recent presented `draw(...)` captured the full semantic
     /// node tree (as opposed to `.none` or `.scrollRegionsOnly`), for unit tests.
     package private(set) var lastDrawCapturedFullSemanticsForTesting = false
+    /// Whether the most recent presented `draw(...)` skipped post-present
+    /// semantic capture due to a transient `HandleMismatch` revision skew, for unit tests.
+    package private(set) var lastDrawSemanticsStaleForTesting = false
+    private var consecutiveStaleSemanticsFrames = 0
+    private static let maxConsecutiveStaleSemanticsRefreshes = 3
     /// Current number of uncompleted Metal frames in flight on this surface,
     /// for unit tests verifying bounded 3-deep submission and drain behavior.
     package var inFlightFrameCountForTesting: Int { inFlightFrames.inFlightCount }
@@ -1469,8 +1474,9 @@ package final class NuxMachineScreenViewController: UIViewController {
         guard frame.outcome.disposition == .presented else { return .again }
         framesDrawn += 1
         needsFreshDrawAfterRecovery = false
-        lastDrawCapturedSemantics = semanticsMode != .none
-        lastDrawCapturedFullSemanticsForTesting = semanticsMode == .full
+        lastDrawCapturedSemantics = frame.semantics != nil || frame.scrollRegions != nil
+        lastDrawCapturedFullSemanticsForTesting = frame.semantics != nil
+        lastDrawSemanticsStaleForTesting = frame.semanticsStale
         #if targetEnvironment(simulator)
         observeSimulatorDrawablePresentationIfNeeded()
         #endif
@@ -1500,6 +1506,7 @@ package final class NuxMachineScreenViewController: UIViewController {
         reportFirstVisibleFrameIfReady()
         updateAccessibility()
         if stepping {
+            consecutiveStaleSemanticsFrames = 0
             if !steppingInPage {
                 steppingInPage = true
                 retirePublishedAccessibilityTree(clearLatest: true, suppressSubviews: true)
@@ -1512,6 +1519,7 @@ package final class NuxMachineScreenViewController: UIViewController {
             semantics.requestFocusOnNextPresentation()
         }
         if let capture = frame.semantics {
+            consecutiveStaleSemanticsFrames = 0
             onDemandSemanticsTask?.cancel()
             onDemandSemanticsTask = nil
             onDemandSemanticsToken = nil
@@ -1523,6 +1531,7 @@ package final class NuxMachineScreenViewController: UIViewController {
                 surface.scrollRegions = capture.scrollRegions
             }
         } else if let scrollRegions = frame.scrollRegions {
+            consecutiveStaleSemanticsFrames = 0
             surface.scrollRegions = scrollRegions
             if shell == .none && wantsAccessibilityTree(hasIslands: hasIslands) {
                 // An accessibility client or assistive tech became active while
@@ -1536,7 +1545,16 @@ package final class NuxMachineScreenViewController: UIViewController {
             } else {
                 retirePublishedAccessibilityTree(clearLatest: true, suppressSubviews: shell != .none)
             }
+        } else if frame.semanticsStale {
+            // Post-present semantic capture observed a transient render-revision
+            // skew (HandleMismatch). Preserve existing accessibility/scroll state
+            // and request a bounded follow-up frame so semantics refresh cleanly.
+            if consecutiveStaleSemanticsFrames < Self.maxConsecutiveStaleSemanticsRefreshes {
+                consecutiveStaleSemanticsFrames += 1
+                loop?.requestFrame()
+            }
         } else if semanticsMode == .none {
+            consecutiveStaleSemanticsFrames = 0
             if shell == .none && wantsAccessibilityTree(hasIslands: hasIslands) {
                 // An accessibility client or assistive tech became active while
                 // this draw was in flight. Preserve any elements already
@@ -2551,6 +2569,12 @@ package final class NuxMachineScreenLoop {
         frameRequested = true
         updateDisplayLinkFrameRate()
         displayLink?.isPaused = false
+    }
+
+    package var hasFrameRequestedForTesting: Bool { frameRequested }
+
+    package func clearFrameRequestedForTesting() {
+        frameRequested = false
     }
 
     /// Stop the loop for good. A frame in flight finishes; none follows.

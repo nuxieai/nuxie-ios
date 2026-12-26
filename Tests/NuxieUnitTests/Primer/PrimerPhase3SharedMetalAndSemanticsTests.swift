@@ -1750,6 +1750,159 @@ final class PrimerPhase3SharedMetalAndSemanticsTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testRenderFrameRecoversNonFatallyFromTransientPostPresentHandleMismatch() async throws {
+        let planURL = try locateViewsSlice1Plan()
+        let planBytes = try Data(contentsOf: planURL)
+        let session = try NuxMachineSession(plan: planBytes)
+        let edge = NuxMachineEdge(
+            session: session,
+            store: Phase3EmptyStore(),
+            bytes: Phase3EmptyByteSource(),
+            onReport: { _ in }
+        )
+        let loop = NuxMachineScreenLoop(edge: edge)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.makeKeyAndVisible()
+
+        do {
+            await edge.start(event: "opened", now: 1_000)
+            await edge.assetsAnswered()
+            await edge.frame(elapsedSeconds: 0, now: 1_016)
+            let mountedRuntime = await edge.screen()
+            let runtime = try XCTUnwrap(mountedRuntime)
+
+            // Part A: Direct NuxieNativeRuntime.renderFrame recovery for both `.full`
+            // and `.scrollRegionsOnly` when post-present C semantic snapshot returns
+            // real `NuxStatus::HandleMismatch` (status 9).
+            let metalLayer = CAMetalLayer()
+            metalLayer.device = try await runtime.metalDevice().value
+            metalLayer.pixelFormat = .bgra8Unorm
+            metalLayer.framebufferOnly = false
+            metalLayer.contentsScale = 2.0
+            metalLayer.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+            metalLayer.drawableSize = CGSize(width: 780, height: 1688)
+            try await runtime.setLayoutSize(width: 390, height: 844)
+            _ = try await runtime.resize(pixelWidth: 780, pixelHeight: 1688)
+            _ = try await runtime.step(elapsedSeconds: 0)
+
+            for mode in [NuxieNativeSemanticsCaptureMode.full, .scrollRegionsOnly] {
+                try await runtime.schedulePostPresentRenderRevisionInvalidationForTesting(count: 1)
+                let completionCount = Phase3LockedBox<Int>(0)
+                let completionLatch = DispatchSemaphore(value: 0)
+                let drawable0 = try XCTUnwrap(metalLayer.nextDrawable())
+                let staleFrame = try await runtime.renderFrame(
+                    layoutScaleFactor: 2.0,
+                    drawable: .available(NuxieNativeDrawable(drawable0)),
+                    semanticsMode: mode,
+                    completion: {
+                        completionCount.mutate { $0 += 1 }
+                        completionLatch.signal()
+                    }
+                )
+                XCTAssertEqual(staleFrame.outcome.disposition, .presented)
+                XCTAssertTrue(staleFrame.semanticsStale, "HandleMismatch on \(mode) must set semanticsStale = true")
+                XCTAssertNil(staleFrame.semantics)
+                XCTAssertNil(staleFrame.scrollRegions)
+                XCTAssertEqual(completionLatch.wait(timeout: .now() + 2.0), .success)
+                XCTAssertEqual(completionCount.get(), 1, "completion token must fire exactly once on stale recovery")
+
+                // Next frame without revision skew recovers semantics cleanly.
+                let nextLatch = DispatchSemaphore(value: 0)
+                let drawable1 = try XCTUnwrap(metalLayer.nextDrawable())
+                let cleanFrame = try await runtime.renderFrame(
+                    layoutScaleFactor: 2.0,
+                    drawable: .available(NuxieNativeDrawable(drawable1)),
+                    semanticsMode: mode,
+                    completion: { nextLatch.signal() }
+                )
+                XCTAssertEqual(cleanFrame.outcome.disposition, .presented)
+                XCTAssertFalse(cleanFrame.semanticsStale)
+                switch mode {
+                case .full:
+                    XCTAssertNotNil(cleanFrame.semantics, "Next frame must capture full semantics after HandleMismatch")
+                    XCTAssertNotNil(cleanFrame.scrollRegions)
+                case .scrollRegionsOnly:
+                    XCTAssertNil(cleanFrame.semantics)
+                    XCTAssertNotNil(cleanFrame.scrollRegions, "Next frame must capture scroll regions after HandleMismatch")
+                case .none:
+                    break
+                }
+                XCTAssertEqual(nextLatch.wait(timeout: .now() + 2.0), .success)
+            }
+
+            // Part B: End-to-end NuxMachineScreenViewController.draw resilience:
+            // Frame 0 with VoiceOver (.full) hitting HandleMismatch must NOT throw/fault,
+            // must mark stale, and Frame 1 must refresh semantics cleanly.
+            let currentShown = await edge.shown
+            let shown = try XCTUnwrap(currentShown)
+            let presented = NuxMachinePresented(shown: shown, route: "stale-recovery", presentation: .cover)
+            let screenVC = NuxMachineScreenViewController(presenting: presented, loop: loop)
+            screenVC.isAssistiveTechnologyRunning = { true }
+            window.rootViewController = screenVC
+            screenVC.view.setNeedsLayout()
+            window.layoutIfNeeded()
+
+            try await runtime.schedulePostPresentRenderRevisionInvalidationForTesting(count: 1)
+            loop.clearFrameRequestedForTesting()
+            let drewStale = try await screenVC.applySizeAndDrawForTesting(runtime)
+            XCTAssertTrue(drewStale, "Transient HandleMismatch must recover without faulting")
+            XCTAssertTrue(screenVC.lastDrawSemanticsStaleForTesting)
+            XCTAssertFalse(screenVC.lastDrawCapturedSemantics)
+            XCTAssertFalse(screenVC.lastDrawCapturedFullSemanticsForTesting)
+            XCTAssertTrue(loop.hasFrameRequestedForTesting, "stale semantics frame must schedule a follow-up refresh")
+
+            // Subsequent draw refreshes full semantics cleanly and resets the retry counter.
+            loop.clearFrameRequestedForTesting()
+            let drewClean = try await screenVC.applySizeAndDrawForTesting(runtime)
+            XCTAssertTrue(drewClean)
+            XCTAssertFalse(screenVC.lastDrawSemanticsStaleForTesting)
+            XCTAssertTrue(screenVC.lastDrawCapturedSemantics)
+            XCTAssertTrue(screenVC.lastDrawCapturedFullSemanticsForTesting)
+            XCTAssertTrue(screenVC.hasPopulatedAccessibilityElementsForTesting)
+            XCTAssertFalse(loop.hasFrameRequestedForTesting)
+
+            // Repeated consecutive stale frames remain non-fatal and request
+            // follow-up refreshes only up to the bounded cap (3), stopping on the 4th.
+            try await runtime.schedulePostPresentRenderRevisionInvalidationForTesting(count: 4)
+            for attempt in 1...4 {
+                loop.clearFrameRequestedForTesting()
+                let drew = try await screenVC.applySizeAndDrawForTesting(runtime)
+                XCTAssertTrue(drew)
+                XCTAssertTrue(screenVC.lastDrawSemanticsStaleForTesting)
+                XCTAssertEqual(
+                    loop.hasFrameRequestedForTesting,
+                    attempt <= 3,
+                    "stale semantics frame #\(attempt) follow-up request mismatch"
+                )
+            }
+            loop.clearFrameRequestedForTesting()
+            let drewFinalClean = try await screenVC.applySizeAndDrawForTesting(runtime)
+            XCTAssertTrue(drewFinalClean)
+            XCTAssertFalse(screenVC.lastDrawSemanticsStaleForTesting)
+            XCTAssertTrue(screenVC.lastDrawCapturedFullSemanticsForTesting)
+            XCTAssertFalse(loop.hasFrameRequestedForTesting)
+
+            let drainDeadline = Date().addingTimeInterval(2)
+            while screenVC.inFlightFrameCountForTesting > 0, Date() < drainDeadline {
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            XCTAssertEqual(screenVC.inFlightFrameCountForTesting, 0)
+
+            let edgeFault = await edge.fault
+            XCTAssertNil(edgeFault, "Transient HandleMismatch must never fault the edge")
+
+            loop.stop()
+            window.isHidden = true
+            try await edge.close()
+        } catch {
+            loop.stop()
+            window.isHidden = true
+            try? await edge.close()
+            throw error
+        }
+    }
+
     private func locateViewsSlice1Plan() throws -> URL {
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent() // Primer

@@ -273,16 +273,20 @@ final class LuauAudioProcessorIntegrationTests: XCTestCase {
         private(set) var detachedIds: [UInt64] = []
         private(set) var preclaimCount = 0
         private(set) var resumePreclaimCount = 0
+        private(set) var reconcileCount = 0
         private(set) var mutedHistory: [Bool] = []
         private(set) var pausedHistory: [Bool] = []
         private(set) var disposed = false
         private var simulatedNeedsRestart = false
         private var failNextAttach = false
+        private var preclaimEnteredHook: (@Sendable () -> Void)?
+        private var preclaimGate: DispatchSemaphore?
 
         var currentAttachedIds: [UInt64] { lock.withLock { attachedIds } }
         var currentDetachedIds: [UInt64] { lock.withLock { detachedIds } }
         var currentPreclaimCount: Int { lock.withLock { preclaimCount } }
         var currentResumePreclaimCount: Int { lock.withLock { resumePreclaimCount } }
+        var currentReconcileCount: Int { lock.withLock { reconcileCount } }
         var isDisposed: Bool { lock.withLock { disposed } }
 
         func setSimulatedNeedsRestart(_ value: Bool) {
@@ -291,6 +295,16 @@ final class LuauAudioProcessorIntegrationTests: XCTestCase {
 
         func setFailNextAttach(_ value: Bool) {
             lock.withLock { failNextAttach = value }
+        }
+
+        func setPreclaimGate(
+            _ semaphore: DispatchSemaphore?,
+            onEntered: (@Sendable () -> Void)? = nil
+        ) {
+            lock.withLock {
+                preclaimGate = semaphore
+                preclaimEnteredHook = onEntered
+            }
         }
 
         var needsEngineRestart: Bool {
@@ -323,12 +337,19 @@ final class LuauAudioProcessorIntegrationTests: XCTestCase {
 
         func invalidateClip(path: String) {}
 
-        func prepareAudioSessionForPlayback(forResume: Bool) async -> Bool {
-            lock.withLock {
+        func prepareAudioSessionForPlayback(forResume: Bool) -> Bool {
+            let (gate, entered): (DispatchSemaphore?, (@Sendable () -> Void)?) = lock.withLock {
                 preclaimCount += 1
                 if forResume { resumePreclaimCount += 1 }
+                return (preclaimGate, preclaimEnteredHook)
             }
+            entered?()
+            gate?.wait()
             return true
+        }
+
+        func reconcileAudioSessionClaim() {
+            lock.withLock { reconcileCount += 1 }
         }
 
         func attachProcessorMixer(
@@ -357,31 +378,58 @@ final class LuauAudioProcessorIntegrationTests: XCTestCase {
         }
     }
 
-    @MainActor
-    private final class MockAudioSessionBackend: ExperienceVideoAudioSession.Backend {
+    private final class MockAudioSessionBackend: ExperienceVideoAudioSession.Backend, @unchecked Sendable {
         struct ActivationError: Error {}
 
-        var category: AVAudioSession.Category = .soloAmbient
-        var mode: AVAudioSession.Mode = .default
-        var categoryOptions: AVAudioSession.CategoryOptions = []
-        var failActivation = false
-        var setCategoryCalls: [(AVAudioSession.Category, AVAudioSession.CategoryOptions)] = []
-        var setActiveCalls: [Bool] = []
+        private let lock = NSLock()
+        private var _category: AVAudioSession.Category = .soloAmbient
+        private var _mode: AVAudioSession.Mode = .default
+        private var _categoryOptions: AVAudioSession.CategoryOptions = []
+        private var _failActivation = false
+        private var _setCategoryCalls: [(AVAudioSession.Category, AVAudioSession.CategoryOptions)] = []
+        private var _setActiveCalls: [Bool] = []
+        private var _invokedOnMainThread = false
+
+        var category: AVAudioSession.Category { lock.withLock { _category } }
+        var mode: AVAudioSession.Mode { lock.withLock { _mode } }
+        var categoryOptions: AVAudioSession.CategoryOptions { lock.withLock { _categoryOptions } }
+        var failActivation: Bool {
+            get { lock.withLock { _failActivation } }
+            set { lock.withLock { _failActivation = newValue } }
+        }
+        var setCategoryCalls: [(AVAudioSession.Category, AVAudioSession.CategoryOptions)] {
+            lock.withLock { _setCategoryCalls }
+        }
+        var setActiveCalls: [Bool] {
+            lock.withLock { _setActiveCalls }
+        }
+        var invokedOnMainThread: Bool {
+            lock.withLock { _invokedOnMainThread }
+        }
 
         func setCategory(
             _ category: AVAudioSession.Category,
             mode: AVAudioSession.Mode,
             options: AVAudioSession.CategoryOptions
         ) throws {
-            self.category = category
-            self.mode = mode
-            self.categoryOptions = options
-            setCategoryCalls.append((category, options))
+            let onMain = Thread.isMainThread
+            lock.withLock {
+                if onMain { _invokedOnMainThread = true }
+                _category = category
+                _mode = mode
+                _categoryOptions = options
+                _setCategoryCalls.append((category, options))
+            }
         }
 
         func setActive(_ active: Bool, options: AVAudioSession.SetActiveOptions) throws {
-            setActiveCalls.append(active)
-            if active && failActivation {
+            let onMain = Thread.isMainThread
+            let shouldFail: Bool = lock.withLock {
+                if onMain { _invokedOnMainThread = true }
+                _setActiveCalls.append(active)
+                return active && _failActivation
+            }
+            if shouldFail {
                 throw ActivationError()
             }
         }
@@ -424,6 +472,7 @@ final class LuauAudioProcessorIntegrationTests: XCTestCase {
             await edge.assetsAnswered()
             await edge.frame(elapsedSeconds: 0, now: now)
             await edge.frame(elapsedSeconds: 1.0 / 60.0, now: now + 16)
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
 
             let fault = await edge.fault
             XCTAssertNil(fault, "singing bowl edge faulted: \(String(describing: fault))")
@@ -585,6 +634,7 @@ final class LuauAudioProcessorIntegrationTests: XCTestCase {
             // first step, laying out buttons and invoking BowlCanvas.init().
             await edge.frame(elapsedSeconds: 0, now: now)
             await edge.frame(elapsedSeconds: 1.0 / 60.0, now: now + 16)
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
             let currentShown = await edge.shown
             let shown = try XCTUnwrap(currentShown)
             let mountedScreen = await edge.screen()
@@ -613,6 +663,7 @@ final class LuauAudioProcessorIntegrationTests: XCTestCase {
 
             // Tap Start button (y = 300..360) -> must immediately re-attach!
             await tap(edge: edge, on: shown, x: 100, y: 330, now: now + 500)
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
             XCTAssertEqual(mixer.activeCount, 1, "tapping Start must re-start the singing bowl processor")
             XCTAssertEqual(audioPlayer.activeProcessorMixerCount, 1)
             XCTAssertEqual(backend.currentAttachedIds, [1, 1])
@@ -632,15 +683,10 @@ final class LuauAudioProcessorIntegrationTests: XCTestCase {
             "Linked Nux.xcframework predates NUX_AUDIO_PROCESSOR_CAPI"
         )
 
-        let mockSession = await MainActor.run { () -> MockAudioSessionBackend in
-            let mock = MockAudioSessionBackend()
-            ExperienceVideoAudioSession.setBackendForTesting(mock)
-            return mock
-        }
+        let mockSession = MockAudioSessionBackend()
+        ExperienceVideoAudioSession.setBackendForTesting(mockSession)
         defer {
-            Task { @MainActor in
-                ExperienceVideoAudioSession.setBackendForTesting(nil)
-            }
+            ExperienceVideoAudioSession.setBackendForTesting(nil)
         }
 
         let audioPlayer = Scene3dAudioPlayer()
@@ -660,20 +706,14 @@ final class LuauAudioProcessorIntegrationTests: XCTestCase {
             for step in 0..<8 {
                 await edge.frame(elapsedSeconds: 1.0 / 60.0, now: now + Int64(step) * 16)
             }
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
             let fault = await edge.fault
             XCTAssertNil(fault)
             XCTAssertEqual(audioPlayer.activeProcessorMixerCount, 0)
 
-            let (activePlayers, setCategoryCount, setActiveCount) = await MainActor.run {
-                (
-                    ExperienceVideoAudioSession.activePlayerCount,
-                    mockSession.setCategoryCalls.count,
-                    mockSession.setActiveCalls.count
-                )
-            }
-            XCTAssertEqual(activePlayers, 0)
-            XCTAssertEqual(setCategoryCount, 0, "quiet script screen must never configure AVAudioSession")
-            XCTAssertEqual(setActiveCount, 0, "quiet script screen must never activate AVAudioSession")
+            XCTAssertEqual(ExperienceVideoAudioSession.activePlayerCount, 0)
+            XCTAssertEqual(mockSession.setCategoryCalls.count, 0, "quiet script screen must never configure AVAudioSession")
+            XCTAssertEqual(mockSession.setActiveCalls.count, 0, "quiet script screen must never activate AVAudioSession")
 
             try await edge.close()
         } catch {
@@ -705,6 +745,7 @@ final class LuauAudioProcessorIntegrationTests: XCTestCase {
             await edge.assetsAnswered()
             await edge.frame(elapsedSeconds: 0, now: now)
             await edge.frame(elapsedSeconds: 1.0 / 60.0, now: now + 16)
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
 
             let currentScreen1Shown = await edge.shown
             let screen1Shown = try XCTUnwrap(currentScreen1Shown)
@@ -716,6 +757,7 @@ final class LuauAudioProcessorIntegrationTests: XCTestCase {
             await edge.assetsAnswered()
             await edge.frame(elapsedSeconds: 1.0 / 60.0, now: now + 100)
             await edge.frame(elapsedSeconds: 1.0 / 60.0, now: now + 116)
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
 
             let stackAfterPush = await edge.stack
             XCTAssertEqual(stackAfterPush.count, 2, "expected 2 screens on stack after push")
@@ -751,15 +793,10 @@ final class LuauAudioProcessorIntegrationTests: XCTestCase {
             "Linked Nux.xcframework predates NUX_AUDIO_PROCESSOR_CAPI"
         )
 
-        let mockSession = await MainActor.run { () -> MockAudioSessionBackend in
-            let mock = MockAudioSessionBackend()
-            ExperienceVideoAudioSession.setBackendForTesting(mock)
-            return mock
-        }
+        let mockSession = MockAudioSessionBackend()
+        ExperienceVideoAudioSession.setBackendForTesting(mockSession)
         defer {
-            Task { @MainActor in
-                ExperienceVideoAudioSession.setBackendForTesting(nil)
-            }
+            ExperienceVideoAudioSession.setBackendForTesting(nil)
         }
 
         let audioPlayer = Scene3dAudioPlayer(processorIdleHysteresis: 0.1)
@@ -778,6 +815,7 @@ final class LuauAudioProcessorIntegrationTests: XCTestCase {
             await edge.assetsAnswered()
             await edge.frame(elapsedSeconds: 0, now: now)
             await edge.frame(elapsedSeconds: 1.0 / 60.0, now: now + 16)
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
 
             let mountedScreen = await edge.screen()
             let screen = try XCTUnwrap(mountedScreen)
@@ -786,17 +824,11 @@ final class LuauAudioProcessorIntegrationTests: XCTestCase {
             XCTAssertEqual(mixer.activeCount, 1)
             XCTAssertEqual(audioPlayer.activeProcessorMixerCount, 1)
 
-            // Confirm .ambient (options: []) audio session claim landed on MainActor.
-            let (claimedCategory, claimedOptions, activePlayers) = await MainActor.run {
-                (
-                    mockSession.category,
-                    mockSession.categoryOptions,
-                    ExperienceVideoAudioSession.activePlayerCount
-                )
-            }
-            XCTAssertEqual(claimedCategory, .ambient)
-            XCTAssertEqual(claimedOptions, [])
-            XCTAssertEqual(activePlayers, 1)
+            // Confirm .ambient (options: []) audio session claim landed OFF MainActor.
+            XCTAssertEqual(mockSession.category, .ambient)
+            XCTAssertEqual(mockSession.categoryOptions, [])
+            XCTAssertEqual(ExperienceVideoAudioSession.activePlayerCount, 1)
+            XCTAssertFalse(mockSession.invokedOnMainThread, "AVAudioSession must never be configured on MainActor")
 
             // Exercise mute, background pause/resume, and rapid attach/detach/reconfigure
             // while a concurrent reader pulls planar PCM from a retained copy.
@@ -837,16 +869,15 @@ final class LuauAudioProcessorIntegrationTests: XCTestCase {
             try await edge.close()
             XCTAssertEqual(audioPlayer.activeProcessorMixerCount, 0)
 
-            // Allow the asynchronous @MainActor release task to settle and verify
+            // Allow the asynchronous serial audio-session release to settle and verify
             // ExperienceVideoAudioSession returned to 0 active claims.
             let deadline = Date().addingTimeInterval(1.0)
             while Date() < deadline {
-                let count = await MainActor.run { ExperienceVideoAudioSession.activePlayerCount }
-                if count == 0 { break }
+                if ExperienceVideoAudioSession.activePlayerCount == 0 { break }
                 try await Task.sleep(nanoseconds: 10_000_000)
             }
-            let finalActivePlayers = await MainActor.run { ExperienceVideoAudioSession.activePlayerCount }
-            XCTAssertEqual(finalActivePlayers, 0, "dispose must release ExperienceVideoAudioSession claim")
+            XCTAssertEqual(ExperienceVideoAudioSession.activePlayerCount, 0, "dispose must release ExperienceVideoAudioSession claim")
+            XCTAssertFalse(mockSession.invokedOnMainThread, "AVAudioSession disposal release must stay off MainActor")
         } catch {
             try? await edge.close()
             throw error
@@ -859,16 +890,11 @@ final class LuauAudioProcessorIntegrationTests: XCTestCase {
             "Linked Nux.xcframework predates NUX_AUDIO_PROCESSOR_CAPI"
         )
 
-        let mockSession = await MainActor.run { () -> MockAudioSessionBackend in
-            let mock = MockAudioSessionBackend()
-            mock.failActivation = true
-            ExperienceVideoAudioSession.setBackendForTesting(mock)
-            return mock
-        }
+        let mockSession = MockAudioSessionBackend()
+        mockSession.failActivation = true
+        ExperienceVideoAudioSession.setBackendForTesting(mockSession)
         defer {
-            Task { @MainActor in
-                ExperienceVideoAudioSession.setBackendForTesting(nil)
-            }
+            ExperienceVideoAudioSession.setBackendForTesting(nil)
         }
 
         let audioPlayer = Scene3dAudioPlayer(processorIdleHysteresis: 0.2)
@@ -887,23 +913,28 @@ final class LuauAudioProcessorIntegrationTests: XCTestCase {
             await edge.assetsAnswered()
             await edge.frame(elapsedSeconds: 0, now: now)
             await edge.frame(elapsedSeconds: 1.0 / 60.0, now: now + 16)
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
 
             // Preclaim threw: must not attach or start AVAudioEngine without .ambient,
             // and must not leak a stale registration.
             XCTAssertEqual(audioPlayer.activeProcessorMixerCount, 0)
             XCTAssertEqual(audioPlayer.registeredProcessorMixerCount, 0)
-            let activeWhileFailing = await MainActor.run { ExperienceVideoAudioSession.activePlayerCount }
-            XCTAssertEqual(activeWhileFailing, 0)
+            XCTAssertEqual(ExperienceVideoAudioSession.activePlayerCount, 0)
 
-            // Once activation succeeds again, the very next active frame must claim .ambient and attach.
-            await MainActor.run { mockSession.failActivation = false }
-            await edge.frame(elapsedSeconds: 1.0 / 60.0, now: now + 32)
-            XCTAssertEqual(audioPlayer.activeProcessorMixerCount, 1)
-            let (recoveredActive, recoveredCategory) = await MainActor.run {
-                (ExperienceVideoAudioSession.activePlayerCount, mockSession.category)
+            // Once activation succeeds again, the bounded backoff retry recovers,
+            // claims .ambient, and attaches the active processor cleanly.
+            mockSession.failActivation = false
+            let recoveryDeadline = Date().addingTimeInterval(1.5)
+            while Date() < recoveryDeadline {
+                await edge.frame(elapsedSeconds: 1.0 / 60.0, now: now + 32)
+                await audioPlayer.waitForPendingProcessorSyncsForTesting()
+                if audioPlayer.activeProcessorMixerCount == 1 { break }
+                try await Task.sleep(nanoseconds: 15_000_000)
             }
-            XCTAssertEqual(recoveredActive, 1)
-            XCTAssertEqual(recoveredCategory, .ambient)
+            XCTAssertEqual(audioPlayer.activeProcessorMixerCount, 1)
+            XCTAssertEqual(ExperienceVideoAudioSession.activePlayerCount, 1)
+            XCTAssertEqual(mockSession.category, .ambient)
+            XCTAssertFalse(mockSession.invokedOnMainThread)
 
             try await edge.close()
         } catch {
@@ -918,15 +949,10 @@ final class LuauAudioProcessorIntegrationTests: XCTestCase {
             "Linked Nux.xcframework predates NUX_AUDIO_PROCESSOR_CAPI"
         )
 
-        let mockSession = await MainActor.run { () -> MockAudioSessionBackend in
-            let mock = MockAudioSessionBackend()
-            ExperienceVideoAudioSession.setBackendForTesting(mock)
-            return mock
-        }
+        let mockSession = MockAudioSessionBackend()
+        ExperienceVideoAudioSession.setBackendForTesting(mockSession)
         defer {
-            Task { @MainActor in
-                ExperienceVideoAudioSession.setBackendForTesting(nil)
-            }
+            ExperienceVideoAudioSession.setBackendForTesting(nil)
         }
 
         let audioPlayer = Scene3dAudioPlayer(processorIdleHysteresis: 0.5)
@@ -945,29 +971,24 @@ final class LuauAudioProcessorIntegrationTests: XCTestCase {
             await edge.assetsAnswered()
             await edge.frame(elapsedSeconds: 0, now: now)
             await edge.frame(elapsedSeconds: 1.0 / 60.0, now: now + 16)
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
             XCTAssertEqual(audioPlayer.activeProcessorMixerCount, 1)
 
             // Background pauses engine and releases ambient audio session claim.
             await edge.presence(here: false, now: now + 50)
             let pauseDeadline = Date().addingTimeInterval(1.0)
             while Date() < pauseDeadline {
-                let count = await MainActor.run { ExperienceVideoAudioSession.activePlayerCount }
-                if count == 0 { break }
+                if ExperienceVideoAudioSession.activePlayerCount == 0 { break }
                 try await Task.sleep(nanoseconds: 10_000_000)
             }
-            let (pausedActive, pausedCategory) = await MainActor.run {
-                (ExperienceVideoAudioSession.activePlayerCount, mockSession.category)
-            }
-            XCTAssertEqual(pausedActive, 0)
-            XCTAssertEqual(pausedCategory, .soloAmbient)
+            XCTAssertEqual(ExperienceVideoAudioSession.activePlayerCount, 0)
+            XCTAssertEqual(mockSession.category, .soloAmbient)
 
             // Returning to foreground awaits ambient session claim BEFORE restarting engine.
             await edge.presence(here: true, now: now + 100)
-            let (resumedActive, resumedCategory) = await MainActor.run {
-                (ExperienceVideoAudioSession.activePlayerCount, mockSession.category)
-            }
-            XCTAssertEqual(resumedActive, 1, "ambient session must already be active when presence(here: true) resumes playback")
-            XCTAssertEqual(resumedCategory, .ambient)
+            XCTAssertEqual(ExperienceVideoAudioSession.activePlayerCount, 1, "ambient session must already be active when presence(here: true) resumes playback")
+            XCTAssertEqual(mockSession.category, .ambient)
+            XCTAssertFalse(mockSession.invokedOnMainThread)
 
             try await edge.close()
         } catch {
@@ -999,12 +1020,14 @@ final class LuauAudioProcessorIntegrationTests: XCTestCase {
             await edge.assetsAnswered()
             await edge.frame(elapsedSeconds: 0, now: now)
             await edge.frame(elapsedSeconds: 1.0 / 60.0, now: now + 16)
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
             XCTAssertEqual(backend.currentAttachedIds, [1])
             XCTAssertEqual(backend.currentPreclaimCount, 1)
 
             // Simulate engine.start() failing during a route configuration change.
             backend.setSimulatedNeedsRestart(true)
             await edge.frame(elapsedSeconds: 1.0 / 60.0, now: now + 32)
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
             XCTAssertEqual(backend.currentPreclaimCount, 2, "failed engine restart must re-preclaim ambient session")
             XCTAssertEqual(backend.currentAttachedIds, [1, 1], "failed engine restart must retry attach/start on next active sync")
             XCTAssertFalse(backend.needsEngineRestart)
@@ -1022,15 +1045,10 @@ final class LuauAudioProcessorIntegrationTests: XCTestCase {
             "Linked Nux.xcframework predates NUX_AUDIO_PROCESSOR_CAPI"
         )
 
-        let mockSession = await MainActor.run { () -> MockAudioSessionBackend in
-            let mock = MockAudioSessionBackend()
-            ExperienceVideoAudioSession.setBackendForTesting(mock)
-            return mock
-        }
+        let mockSession = MockAudioSessionBackend()
+        ExperienceVideoAudioSession.setBackendForTesting(mockSession)
         defer {
-            Task { @MainActor in
-                ExperienceVideoAudioSession.setBackendForTesting(nil)
-            }
+            ExperienceVideoAudioSession.setBackendForTesting(nil)
         }
 
         let audioPlayer = Scene3dAudioPlayer(processorIdleHysteresis: 0.5)
@@ -1049,6 +1067,7 @@ final class LuauAudioProcessorIntegrationTests: XCTestCase {
             await edge.assetsAnswered()
             await edge.frame(elapsedSeconds: 0, now: now)
             await edge.frame(elapsedSeconds: 1.0 / 60.0, now: now + 16)
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
             XCTAssertEqual(audioPlayer.activeProcessorMixerCount, 1)
 
             // Begin audio interruption -> must suppress restart retries and release claim.
@@ -1056,18 +1075,18 @@ final class LuauAudioProcessorIntegrationTests: XCTestCase {
             XCTAssertFalse(audioPlayer.needsPlaybackRetry, "active interruption must suppress engine restart retries")
             let releaseDeadline = Date().addingTimeInterval(1.0)
             while Date() < releaseDeadline {
-                let count = await MainActor.run { ExperienceVideoAudioSession.activePlayerCount }
-                if count == 0 { break }
+                if ExperienceVideoAudioSession.activePlayerCount == 0 { break }
                 try await Task.sleep(nanoseconds: 10_000_000)
             }
-            let activeCallsBeforeSteps = await MainActor.run { mockSession.setActiveCalls.filter { $0 }.count }
+            let activeCallsBeforeSteps = mockSession.setActiveCalls.filter { $0 }.count
 
             // Stepping while interrupted must not attempt to reactivate AVAudioSession or restart engine.
             for step in 1...4 {
                 await edge.frame(elapsedSeconds: 1.0 / 60.0, now: now + Int64(step) * 16 + 100)
             }
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
             XCTAssertFalse(audioPlayer.needsPlaybackRetry)
-            let activeCallsDuringInterruption = await MainActor.run { mockSession.setActiveCalls.filter { $0 }.count }
+            let activeCallsDuringInterruption = mockSession.setActiveCalls.filter { $0 }.count
             XCTAssertEqual(
                 activeCallsDuringInterruption,
                 activeCallsBeforeSteps,
@@ -1078,16 +1097,13 @@ final class LuauAudioProcessorIntegrationTests: XCTestCase {
             audioPlayer.triggerAudioInterruptionForTesting(began: false)
             let resumeDeadline = Date().addingTimeInterval(1.0)
             while Date() < resumeDeadline {
-                let count = await MainActor.run { ExperienceVideoAudioSession.activePlayerCount }
-                if count == 1 { break }
+                if ExperienceVideoAudioSession.activePlayerCount == 1 { break }
                 try await Task.sleep(nanoseconds: 10_000_000)
             }
-            let (resumedActive, resumedCategory) = await MainActor.run {
-                (ExperienceVideoAudioSession.activePlayerCount, mockSession.category)
-            }
-            XCTAssertEqual(resumedActive, 1)
-            XCTAssertEqual(resumedCategory, .ambient)
+            XCTAssertEqual(ExperienceVideoAudioSession.activePlayerCount, 1)
+            XCTAssertEqual(mockSession.category, .ambient)
             XCTAssertFalse(audioPlayer.needsPlaybackRetry)
+            XCTAssertFalse(mockSession.invokedOnMainThread)
 
             try await edge.close()
         } catch {
@@ -1097,15 +1113,10 @@ final class LuauAudioProcessorIntegrationTests: XCTestCase {
     }
 
     func test_failed_resume_preclaim_retries_paused_clip_voices_on_recovery() async throws {
-        let mockSession = await MainActor.run { () -> MockAudioSessionBackend in
-            let mock = MockAudioSessionBackend()
-            ExperienceVideoAudioSession.setBackendForTesting(mock)
-            return mock
-        }
+        let mockSession = MockAudioSessionBackend()
+        ExperienceVideoAudioSession.setBackendForTesting(mockSession)
         defer {
-            Task { @MainActor in
-                ExperienceVideoAudioSession.setBackendForTesting(nil)
-            }
+            ExperienceVideoAudioSession.setBackendForTesting(nil)
         }
 
         // Minimal 44.1 kHz mono 16-bit PCM WAV (~20 ms).
@@ -1151,28 +1162,998 @@ final class LuauAudioProcessorIntegrationTests: XCTestCase {
         await audioPlayer.setPausedAsync(true)
         let pauseDeadline = Date().addingTimeInterval(1.0)
         while Date() < pauseDeadline {
-            let count = await MainActor.run { ExperienceVideoAudioSession.activePlayerCount }
-            if count == 0 { break }
+            if ExperienceVideoAudioSession.activePlayerCount == 0 { break }
             try await Task.sleep(nanoseconds: 10_000_000)
         }
 
         // Transiently fail ambient activation during resume: engine must stay stopped
         // and flag `needsPlaybackRetry == true` so clip loops recover on retry.
-        await MainActor.run { mockSession.failActivation = true }
+        mockSession.failActivation = true
         await audioPlayer.setPausedAsync(false)
         XCTAssertTrue(audioPlayer.needsPlaybackRetry)
-        let failedResumeActive = await MainActor.run { ExperienceVideoAudioSession.activePlayerCount }
-        XCTAssertEqual(failedResumeActive, 0)
+        XCTAssertEqual(ExperienceVideoAudioSession.activePlayerCount, 0)
 
         // Clear activation failure and retry -> ambient session + engine + loop resume cleanly.
-        await MainActor.run { mockSession.failActivation = false }
+        mockSession.failActivation = false
         await audioPlayer.retryPlaybackIfNeeded()
         XCTAssertFalse(audioPlayer.needsPlaybackRetry)
-        let (recoveredActive, recoveredCategory) = await MainActor.run {
-            (ExperienceVideoAudioSession.activePlayerCount, mockSession.category)
+        XCTAssertEqual(ExperienceVideoAudioSession.activePlayerCount, 1)
+        XCTAssertEqual(mockSession.category, .ambient)
+        XCTAssertFalse(mockSession.invokedOnMainThread, "AVAudioSession must never be touched on MainActor")
+    }
+
+    func test_edge_step_player_does_not_block_on_cold_audio_startup_and_closing_mid_startup_leaks_nothing() async throws {
+        try XCTSkipUnless(
+            NuxAudioProcessorMixer.isSupported,
+            "Linked Nux.xcframework predates NUX_AUDIO_PROCESSOR_CAPI"
+        )
+
+        let preclaimEntered = DispatchSemaphore(value: 0)
+        let releasePreclaim = DispatchSemaphore(value: 0)
+        let backend = RecordingAudioBackend()
+        backend.setPreclaimGate(releasePreclaim) {
+            preclaimEntered.signal()
         }
-        XCTAssertEqual(recoveredActive, 1)
-        XCTAssertEqual(recoveredCategory, .ambient)
+
+        let audioPlayer = Scene3dAudioPlayer(backend: backend)
+        let session = try NuxMachineSession(plan: try SingingBowlBundle.planData())
+        let edge = NuxMachineEdge(
+            session: session,
+            store: NoopStore(),
+            bytes: try SingingBowlBundle.byteSource(),
+            scene3dAudio: audioPlayer,
+            onReport: { _ in }
+        )
+        let now: Int64 = 10_000_000
+
+        do {
+            await edge.start(event: "started", now: now)
+            await edge.assetsAnswered()
+            await edge.frame(elapsedSeconds: 0, now: now)
+
+            // Frame 1 triggers Audio.start("audio/bowl.luau") -> stepPlayer MUST return
+            // immediately while prepareAudioSessionForPlayback is still blocked!
+            let frameStart = Date()
+            await edge.frame(elapsedSeconds: 1.0 / 60.0, now: now + 16)
+            let frameElapsed = Date().timeIntervalSince(frameStart)
+            XCTAssertLessThan(
+                frameElapsed,
+                0.5,
+                "stepPlayer must not block on cold audio session/engine startup"
+            )
+            XCTAssertEqual(
+                preclaimEntered.wait(timeout: .now() + 2.0),
+                .success,
+                "background cold audio startup should have started preclaim"
+            )
+            // Repeat frames while cold startup is blocked must coalesce cleanly.
+            await edge.frame(elapsedSeconds: 1.0 / 60.0, now: now + 32)
+            XCTAssertEqual(backend.currentPreclaimCount, 1)
+            XCTAssertTrue(backend.currentAttachedIds.isEmpty)
+
+            // Close edge MID-STARTUP while preclaim is still blocked -> close() must
+            // return promptly without waiting, and releasing preclaim must NEVER attach.
+            let closeStart = Date()
+            try await edge.close()
+            XCTAssertLessThan(Date().timeIntervalSince(closeStart), 1.0)
+            XCTAssertEqual(audioPlayer.activeProcessorMixerCount, 0)
+
+            releasePreclaim.signal()
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
+            XCTAssertTrue(backend.isDisposed)
+            XCTAssertTrue(
+                backend.currentAttachedIds.isEmpty,
+                "closing edge mid-startup must never attach or start audio after close"
+            )
+            XCTAssertEqual(audioPlayer.activeProcessorMixerCount, 0)
+            XCTAssertEqual(audioPlayer.registeredProcessorMixerCount, 0)
+        } catch {
+            releasePreclaim.signal()
+            try? await edge.close()
+            throw error
+        }
+    }
+}
+
+/// Deterministic concurrency & teardown tests for `Scene3dAudioPlayer` and
+/// `ExperienceVideoAudioSession` that run unconditionally on every runtime
+/// (including runtimes built without `NUX_AUDIO_PROCESSOR_CAPI`).
+final class Scene3dAudioAsyncStartupTests: XCTestCase {
+    private final class LockedUInt32: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: UInt32
+        init(_ value: UInt32) { self.value = value }
+        func get() -> UInt32 { lock.withLock { value } }
+        func set(_ newValue: UInt32) { lock.withLock { value = newValue } }
+    }
+
+    private final class BlockingAudioSessionBackend: ExperienceVideoAudioSession.Backend, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _category: AVAudioSession.Category = .soloAmbient
+        private var _mode: AVAudioSession.Mode = .default
+        private var _categoryOptions: AVAudioSession.CategoryOptions = []
+        private var _invokedOnMainThread = false
+        private var _setActiveEntered: DispatchSemaphore?
+        private var _setActiveGate: DispatchSemaphore?
+        private var _setActiveTrueCount = 0
+
+        var category: AVAudioSession.Category { lock.withLock { _category } }
+        var mode: AVAudioSession.Mode { lock.withLock { _mode } }
+        var categoryOptions: AVAudioSession.CategoryOptions { lock.withLock { _categoryOptions } }
+        var invokedOnMainThread: Bool { lock.withLock { _invokedOnMainThread } }
+        var setActiveTrueCount: Int { lock.withLock { _setActiveTrueCount } }
+
+        func blockNextActivation(entered: DispatchSemaphore, release: DispatchSemaphore) {
+            lock.withLock {
+                _setActiveEntered = entered
+                _setActiveGate = release
+            }
+        }
+
+        func setCategory(
+            _ category: AVAudioSession.Category,
+            mode: AVAudioSession.Mode,
+            options: AVAudioSession.CategoryOptions
+        ) throws {
+            let onMain = Thread.isMainThread
+            lock.withLock {
+                if onMain { _invokedOnMainThread = true }
+                _category = category
+                _mode = mode
+                _categoryOptions = options
+            }
+        }
+
+        func setActive(_ active: Bool, options: AVAudioSession.SetActiveOptions) throws {
+            let onMain = Thread.isMainThread
+            let (entered, gate): (DispatchSemaphore?, DispatchSemaphore?) = lock.withLock {
+                if onMain { _invokedOnMainThread = true }
+                if active {
+                    _setActiveTrueCount += 1
+                    let e = _setActiveEntered
+                    let g = _setActiveGate
+                    _setActiveEntered = nil
+                    _setActiveGate = nil
+                    return (e, g)
+                }
+                return (nil, nil)
+            }
+            entered?.signal()
+            gate?.wait()
+        }
+    }
+
+    private final class GatedAudioBackend: Scene3dAudioBackend, @unchecked Sendable {
+        private let lock = NSLock()
+        /// Separate contention lock optionally held throughout `attachProcessorMixer`
+        /// AND read by `needsEngineRestart` to prove `syncProcessorMixerNonBlocking`
+        /// coalesces pending startups BEFORE consulting `backend.needsEngineRestart`.
+        private let attachContentionLock = NSLock()
+        private var _holdContentionLockDuringAttach = false
+        private var _attachedIds: [UInt64] = []
+        private var _liveIds: Set<UInt64> = []
+        private var _detachedIds: [UInt64] = []
+        private var _preclaimCount = 0
+        private var _resumePreclaimCount = 0
+        private var _reconcileCount = 0
+        private var _sessionClaimed = false
+        private var _disposed = false
+        private var _simulatedNeedsRestart = false
+        private var _failNextAttach = false
+        private var _preclaimEntered: DispatchSemaphore?
+        private var _preclaimGate: DispatchSemaphore?
+        private var _preclaimGateOneShot = false
+        private var _preclaimOneShotResult: Bool?
+        private var _attachEntered: DispatchSemaphore?
+        private var _attachGate: DispatchSemaphore?
+        private var _attachInvokedOnMainThread = false
+        private var _attachObservedEvents: [(id: UInt64, muted: Bool, paused: Bool, preclaimCountAtAttach: Int)] = []
+
+        var attachedIds: [UInt64] { lock.withLock { _attachedIds } }
+        var detachedIds: [UInt64] { lock.withLock { _detachedIds } }
+        var preclaimCount: Int { lock.withLock { _preclaimCount } }
+        var resumePreclaimCount: Int { lock.withLock { _resumePreclaimCount } }
+        var reconcileCount: Int { lock.withLock { _reconcileCount } }
+        var isDisposed: Bool { lock.withLock { _disposed } }
+        var hasActiveAudioSessionClaim: Bool { lock.withLock { _sessionClaimed } }
+        var attachInvokedOnMainThread: Bool { lock.withLock { _attachInvokedOnMainThread } }
+        var attachObservedEvents: [(id: UInt64, muted: Bool, paused: Bool, preclaimCountAtAttach: Int)] {
+            lock.withLock { _attachObservedEvents }
+        }
+
+        func setHoldContentionLockDuringAttach(_ value: Bool) {
+            lock.withLock { _holdContentionLockDuringAttach = value }
+        }
+
+        func setSimulatedNeedsRestart(_ value: Bool) {
+            lock.withLock { _simulatedNeedsRestart = value }
+        }
+
+        func setFailNextAttach(_ value: Bool) {
+            lock.withLock { _failNextAttach = value }
+        }
+
+        var needsEngineRestart: Bool {
+            let contend = lock.withLock { _holdContentionLockDuringAttach }
+            if contend {
+                return attachContentionLock.withLock {
+                    lock.withLock { _simulatedNeedsRestart }
+                }
+            }
+            return lock.withLock { _simulatedNeedsRestart }
+        }
+
+        func blockPreclaim(
+            entered: DispatchSemaphore?,
+            release: DispatchSemaphore?,
+            oneShot: Bool = false,
+            result: Bool? = nil
+        ) {
+            lock.withLock {
+                _preclaimEntered = entered
+                _preclaimGate = release
+                _preclaimGateOneShot = oneShot
+                _preclaimOneShotResult = result
+            }
+        }
+
+        func blockAttach(entered: DispatchSemaphore?, release: DispatchSemaphore?) {
+            lock.withLock {
+                _attachEntered = entered
+                _attachGate = release
+            }
+        }
+
+        func startVoice(
+            id: UInt64,
+            path: String,
+            bytes: Data,
+            volume: Float,
+            pitch: Float,
+            looping: Bool,
+            muted: Bool,
+            paused: Bool,
+            onEnded: @escaping @Sendable (UInt64) -> Void
+        ) -> Bool {
+            true
+        }
+
+        func stopVoice(id: UInt64) {}
+        func setMuted(_ muted: Bool) {}
+        func setPaused(_ paused: Bool) {
+            lock.withLock {
+                if paused {
+                    _sessionClaimed = false
+                }
+            }
+        }
+        func invalidateClip(path: String) {}
+
+        func prepareAudioSessionForPlayback(forResume: Bool) -> Bool {
+            let (entered, gate, overrideResult): (DispatchSemaphore?, DispatchSemaphore?, Bool?) = lock.withLock {
+                _preclaimCount += 1
+                if forResume { _resumePreclaimCount += 1 }
+                let e = _preclaimEntered
+                let g = _preclaimGate
+                let r = _preclaimOneShotResult
+                if _preclaimGateOneShot {
+                    _preclaimEntered = nil
+                    _preclaimGate = nil
+                    _preclaimGateOneShot = false
+                    _preclaimOneShotResult = nil
+                }
+                return (e, g, r)
+            }
+            entered?.signal()
+            gate?.wait()
+            let result = overrideResult ?? true
+            if result {
+                lock.withLock {
+                    if !_disposed {
+                        _sessionClaimed = true
+                    }
+                }
+            }
+            return result
+        }
+
+        func reconcileAudioSessionClaim() {
+            lock.withLock {
+                _reconcileCount += 1
+                if _liveIds.isEmpty {
+                    _sessionClaimed = false
+                }
+            }
+        }
+
+        func attachProcessorMixer(
+            id: UInt64,
+            mixer: NuxAudioProcessorMixer,
+            muted: Bool,
+            paused: Bool
+        ) -> Bool {
+            let onMain = Thread.isMainThread
+            let contend = lock.withLock { _holdContentionLockDuringAttach }
+            let execute: () -> Bool = {
+                let (entered, gate): (DispatchSemaphore?, DispatchSemaphore?) = self.lock.withLock {
+                    if onMain { self._attachInvokedOnMainThread = true }
+                    self._attachObservedEvents.append((id, muted, paused, self._preclaimCount))
+                    return (self._attachEntered, self._attachGate)
+                }
+                entered?.signal()
+                gate?.wait()
+                return self.lock.withLock {
+                    guard !self._disposed else { return false }
+                    if self._failNextAttach {
+                        self._failNextAttach = false
+                        return false
+                    }
+                    self._simulatedNeedsRestart = false
+                    self._attachedIds.append(id)
+                    self._liveIds.insert(id)
+                    return true
+                }
+            }
+            if contend {
+                return attachContentionLock.withLock(execute)
+            }
+            return execute()
+        }
+
+        func detachProcessorMixer(id: UInt64) {
+            lock.withLock {
+                _detachedIds.append(id)
+                _liveIds.remove(id)
+                if _liveIds.isEmpty {
+                    _sessionClaimed = false
+                }
+            }
+        }
+
+        func dispose() {
+            lock.withLock {
+                _disposed = true
+                _liveIds.removeAll()
+                _sessionClaimed = false
+            }
+        }
+    }
+
+    func test_audio_session_activation_runs_off_main_actor_and_never_blocks_main_thread() async throws {
+        let mockSession = BlockingAudioSessionBackend()
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        mockSession.blockNextActivation(entered: entered, release: release)
+        ExperienceVideoAudioSession.setBackendForTesting(mockSession)
+        defer {
+            release.signal()
+            ExperienceVideoAudioSession.setBackendForTesting(nil)
+        }
+
+        let claimID = UUID()
+        let updateTask = Task {
+            try await ExperienceVideoAudioSession.updateAsync(id: claimID, policy: 0, audible: true)
+        }
+        XCTAssertEqual(entered.wait(timeout: .now() + 2.0), .success)
+
+        // While AVAudioSession.setActive(true) is blocked on its serial queue,
+        // @MainActor MUST stay completely responsive and unblocked.
+        let mainStart = Date()
+        let ranOnMain = await MainActor.run { Thread.isMainThread }
+        let mainElapsed = Date().timeIntervalSince(mainStart)
+        XCTAssertTrue(ranOnMain)
+        XCTAssertLessThan(mainElapsed, 0.2, "MainActor must not block while AVAudioSession activates")
+
+        release.signal()
+        try await updateTask.value
+        XCTAssertFalse(
+            mockSession.invokedOnMainThread,
+            "AVAudioSession.setCategory/setActive must execute on the dedicated serial audio queue, never MainActor"
+        )
+        XCTAssertEqual(mockSession.setActiveTrueCount, 1)
+        XCTAssertEqual(mockSession.category, .ambient)
+
+        try await ExperienceVideoAudioSession.updateAsync(id: claimID, policy: 0, audible: false)
+        XCTAssertEqual(ExperienceVideoAudioSession.activePlayerCount, 0)
+        XCTAssertFalse(mockSession.invokedOnMainThread)
+    }
+
+    func test_sync_processor_mixer_nonblocking_returns_immediately_and_coalesces_startup() async throws {
+        let preclaimEntered = DispatchSemaphore(value: 0)
+        let releasePreclaim = DispatchSemaphore(value: 0)
+        let attachEntered = DispatchSemaphore(value: 0)
+        let releaseAttach = DispatchSemaphore(value: 0)
+        let backend = GatedAudioBackend()
+        backend.blockPreclaim(entered: preclaimEntered, release: releasePreclaim)
+        backend.blockAttach(entered: attachEntered, release: releaseAttach)
+
+        let player = Scene3dAudioPlayer(backend: backend)
+        defer {
+            releasePreclaim.signal()
+            releaseAttach.signal()
+            player.dispose()
+        }
+
+        let active = LockedUInt32(1)
+        let mixer = NuxAudioProcessorMixer.makeMockForTesting { active.get() }
+
+        // Even when called from MainActor, syncProcessorMixerNonBlocking must return
+        // immediately without waiting for AVAudioSession or AVAudioEngine.start().
+        let callElapsed: TimeInterval = await MainActor.run {
+            let start = Date()
+            for _ in 0..<5 {
+                player.syncProcessorMixerNonBlocking(id: 1, mixer: mixer)
+            }
+            return Date().timeIntervalSince(start)
+        }
+        XCTAssertLessThan(callElapsed, 0.05, "syncProcessorMixerNonBlocking must not stall caller")
+        XCTAssertEqual(player.pendingProcessorStartupCountForTesting, 1, "repeated calls must coalesce into one startup")
+        XCTAssertEqual(preclaimEntered.wait(timeout: .now() + 2.0), .success)
+        XCTAssertEqual(backend.preclaimCount, 1)
+        XCTAssertTrue(backend.attachedIds.isEmpty)
+
+        // Release preclaim -> attach runs on dedicated setup queue (NOT main thread).
+        releasePreclaim.signal()
+        XCTAssertEqual(attachEntered.wait(timeout: .now() + 2.0), .success)
+        XCTAssertFalse(backend.attachInvokedOnMainThread, "attachProcessorMixer must never run on MainActor")
+
+        releaseAttach.signal()
+        await player.waitForPendingProcessorSyncsForTesting()
+
+        XCTAssertEqual(player.activeProcessorMixerCount, 1)
+        XCTAssertEqual(player.pendingProcessorStartupCountForTesting, 0)
+        XCTAssertEqual(backend.attachedIds, [1])
+        XCTAssertEqual(backend.preclaimCount, 1)
+
+        // Steady-state call after attach takes fast path without spawning startup tasks.
+        player.syncProcessorMixerNonBlocking(id: 1, mixer: mixer)
+        XCTAssertEqual(player.pendingProcessorStartupCountForTesting, 0)
+        XCTAssertEqual(backend.preclaimCount, 1)
+        XCTAssertEqual(backend.attachedIds, [1])
+    }
+
+    func test_mid_startup_dispose_remove_idle_and_overlap_never_leak_engine_or_start_after_close() async throws {
+        // Case 1: dispose() called while prepareAudioSessionForPlayback is blocked.
+        do {
+            let preclaimEntered = DispatchSemaphore(value: 0)
+            let releasePreclaim = DispatchSemaphore(value: 0)
+            let backend = GatedAudioBackend()
+            backend.blockPreclaim(entered: preclaimEntered, release: releasePreclaim)
+            let player = Scene3dAudioPlayer(backend: backend)
+            let mixer = NuxAudioProcessorMixer.makeMockForTesting { 1 }
+
+            player.syncProcessorMixerNonBlocking(id: 1, mixer: mixer)
+            XCTAssertEqual(preclaimEntered.wait(timeout: .now() + 2.0), .success)
+
+            let disposeStart = Date()
+            player.dispose()
+            XCTAssertLessThan(Date().timeIntervalSince(disposeStart), 0.1)
+
+            releasePreclaim.signal()
+            await player.waitForPendingProcessorSyncsForTesting()
+            XCTAssertTrue(backend.isDisposed)
+            XCTAssertTrue(backend.attachedIds.isEmpty, "disposed player must never attach after close")
+            XCTAssertEqual(player.activeProcessorMixerCount, 0)
+            XCTAssertEqual(player.registeredProcessorMixerCount, 0)
+        }
+
+        // Case 2: removeProcessorMixer(id:) called while prepareAudioSessionForPlayback is blocked.
+        do {
+            let preclaimEntered = DispatchSemaphore(value: 0)
+            let releasePreclaim = DispatchSemaphore(value: 0)
+            let backend = GatedAudioBackend()
+            backend.blockPreclaim(entered: preclaimEntered, release: releasePreclaim)
+            let player = Scene3dAudioPlayer(backend: backend)
+            defer { player.dispose() }
+            let mixer = NuxAudioProcessorMixer.makeMockForTesting { 1 }
+
+            player.syncProcessorMixerNonBlocking(id: 7, mixer: mixer)
+            XCTAssertEqual(preclaimEntered.wait(timeout: .now() + 2.0), .success)
+
+            player.removeProcessorMixer(id: 7)
+            XCTAssertFalse(player.hasProcessorMixer(id: 7))
+
+            releasePreclaim.signal()
+            await player.waitForPendingProcessorSyncsForTesting()
+            XCTAssertTrue(backend.attachedIds.isEmpty, "removed screen must never attach after pop")
+            XCTAssertGreaterThanOrEqual(backend.reconcileCount, 1, "aborted sole preclaim must reconcile audio session claim")
+            XCTAssertEqual(player.activeProcessorMixerCount, 0)
+        }
+
+        // Case 3: dispose() called WHILE attachProcessorMixer is executing on setup queue.
+        // dispose() MUST return promptly without blocking the edge lane, invalidate startup
+        // immediately, and serialize rollback-detach + backend.dispose() behind the attach.
+        do {
+            let attachEntered = DispatchSemaphore(value: 0)
+            let releaseAttach = DispatchSemaphore(value: 0)
+            let backend = GatedAudioBackend()
+            backend.blockAttach(entered: attachEntered, release: releaseAttach)
+            let player = Scene3dAudioPlayer(backend: backend)
+            let mixer = NuxAudioProcessorMixer.makeMockForTesting { 1 }
+
+            player.syncProcessorMixerNonBlocking(id: 9, mixer: mixer)
+            XCTAssertEqual(attachEntered.wait(timeout: .now() + 2.0), .success)
+
+            let disposeStart = Date()
+            player.dispose()
+            XCTAssertLessThan(
+                Date().timeIntervalSince(disposeStart),
+                0.05,
+                "dispose() must not block caller on in-flight AVAudioEngine.start()"
+            )
+            XCTAssertEqual(player.activeProcessorMixerCount, 0)
+            XCTAssertEqual(player.registeredProcessorMixerCount, 0)
+
+            releaseAttach.signal()
+            await player.waitForPendingProcessorSyncsForTesting()
+
+            XCTAssertTrue(backend.isDisposed)
+            XCTAssertEqual(backend.detachedIds, [9], "in-flight attach must be deterministically detached on dispose")
+            XCTAssertEqual(player.activeProcessorMixerCount, 0)
+            XCTAssertEqual(player.registeredProcessorMixerCount, 0)
+        }
+
+        // Case 4: activeCount drops to 0 mid-startup -> cancels startup without attaching.
+        do {
+            let preclaimEntered = DispatchSemaphore(value: 0)
+            let releasePreclaim = DispatchSemaphore(value: 0)
+            let backend = GatedAudioBackend()
+            backend.blockPreclaim(entered: preclaimEntered, release: releasePreclaim)
+            let player = Scene3dAudioPlayer(backend: backend)
+            defer { player.dispose() }
+            let active = LockedUInt32(1)
+            let mixer = NuxAudioProcessorMixer.makeMockForTesting { active.get() }
+
+            player.syncProcessorMixerNonBlocking(id: 11, mixer: mixer)
+            XCTAssertEqual(preclaimEntered.wait(timeout: .now() + 2.0), .success)
+
+            active.set(0)
+            player.syncProcessorMixerNonBlocking(id: 11, mixer: mixer)
+            XCTAssertFalse(player.hasProcessorMixer(id: 11))
+
+            releasePreclaim.signal()
+            await player.waitForPendingProcessorSyncsForTesting()
+            XCTAssertTrue(backend.attachedIds.isEmpty, "stopped processor must not attach after activeCount hit 0")
+            XCTAssertGreaterThanOrEqual(backend.reconcileCount, 1)
+        }
+
+        // Case 5: overlapping Screen 1 + Screen 2 preclaims where Screen 1 is removed mid-startup.
+        // Screen 1 must NOT prematurely drop the shared session claim while Screen 2 is still starting.
+        do {
+            let preclaimEntered = DispatchSemaphore(value: 0)
+            let releasePreclaim = DispatchSemaphore(value: 0)
+            let backend = GatedAudioBackend()
+            backend.blockPreclaim(entered: preclaimEntered, release: releasePreclaim)
+            let player = Scene3dAudioPlayer(backend: backend)
+            defer { player.dispose() }
+            let mixer1 = NuxAudioProcessorMixer.makeMockForTesting { 1 }
+            let mixer2 = NuxAudioProcessorMixer.makeMockForTesting { 1 }
+
+            player.syncProcessorMixerNonBlocking(id: 1, mixer: mixer1)
+            XCTAssertEqual(preclaimEntered.wait(timeout: .now() + 2.0), .success)
+
+            // Queue Screen 2 and remove Screen 1 while Screen 1's preclaim is blocked.
+            // The single serial reconciler skips attaching Screen 1, preserves the
+            // active session claim (zero premature reconcile), and attaches Screen 2.
+            player.syncProcessorMixerNonBlocking(id: 2, mixer: mixer2)
+            player.removeProcessorMixer(id: 1)
+
+            backend.blockPreclaim(entered: nil, release: nil)
+            releasePreclaim.signal()
+            await player.waitForPendingProcessorSyncsForTesting()
+            XCTAssertEqual(backend.reconcileCount, 0, "aborted Screen 1 must preserve session claim for queued Screen 2")
+            XCTAssertEqual(backend.attachedIds, [2])
+            XCTAssertTrue(backend.hasActiveAudioSessionClaim)
+            XCTAssertEqual(player.activeProcessorMixerCount, 1)
+        }
+    }
+
+    func test_coalescing_does_not_contend_on_backend_lock_during_in_flight_engine_start() async throws {
+        let attachEntered = DispatchSemaphore(value: 0)
+        let releaseAttach = DispatchSemaphore(value: 0)
+        let backend = GatedAudioBackend()
+        backend.setHoldContentionLockDuringAttach(true)
+        backend.blockAttach(entered: attachEntered, release: releaseAttach)
+
+        let player = Scene3dAudioPlayer(backend: backend)
+        defer {
+            releaseAttach.signal()
+            player.dispose()
+        }
+        let mixer = NuxAudioProcessorMixer.makeMockForTesting { 1 }
+
+        // Frame 1 kicks off background startup -> enters attachProcessorMixer holding attachContentionLock.
+        player.syncProcessorMixerNonBlocking(id: 1, mixer: mixer)
+        XCTAssertEqual(attachEntered.wait(timeout: .now() + 2.0), .success)
+
+        // Frame 2 while attachProcessorMixer holds the backend lock MUST coalesce
+        // BEFORE consulting backend.needsEngineRestart and return immediately!
+        let frame2Start = Date()
+        player.syncProcessorMixerNonBlocking(id: 1, mixer: mixer)
+        player.triggerPlaybackRetryIfNeeded()
+        let frame2Elapsed = Date().timeIntervalSince(frame2Start)
+        XCTAssertLessThan(
+            frame2Elapsed,
+            0.05,
+            "Frame 2 must coalesce pending startup without contending on backend lock held during engine.start()"
+        )
+
+        releaseAttach.signal()
+        await player.waitForPendingProcessorSyncsForTesting()
+        XCTAssertEqual(backend.attachedIds, [1])
+        XCTAssertEqual(player.activeProcessorMixerCount, 1)
+    }
+
+    func test_startup_revalidates_and_repreclaims_ambient_when_pause_resume_races_before_attach() async throws {
+        let preclaimEntered = DispatchSemaphore(value: 0)
+        let releasePreclaim = DispatchSemaphore(value: 0)
+        let backend = GatedAudioBackend()
+        // One-shot gate blocks ONLY the initial startup preclaim so subsequent
+        // resume / revalidation preclaims execute without deadlocking the test.
+        backend.blockPreclaim(entered: preclaimEntered, release: releasePreclaim, oneShot: true)
+
+        let player = Scene3dAudioPlayer(backend: backend)
+        defer {
+            releasePreclaim.signal()
+            player.dispose()
+        }
+
+        let mixer = NuxAudioProcessorMixer.makeMockForTesting { 1 }
+        // Start Screen 2 audibly -> enters initial prepareAudioSessionForPlayback and blocks.
+        player.syncProcessorMixerNonBlocking(id: 2, mixer: mixer)
+        XCTAssertEqual(preclaimEntered.wait(timeout: .now() + 2.0), .success)
+        XCTAssertEqual(backend.preclaimCount, 1)
+
+        // While initial preclaim is in flight: pause then unpause. Because the
+        // single serial reconciler owns backend transitions, the session claim
+        // is never dropped mid-flight and audible attach proceeds with an active
+        // `.ambient` claim.
+        player.setPaused(true)
+        player.setPaused(false)
+        XCTAssertEqual(backend.resumePreclaimCount, 0)
+
+        // Unblock the initial preclaim.
+        releasePreclaim.signal()
+        await player.waitForPendingProcessorSyncsForTesting()
+
+        XCTAssertTrue(backend.hasActiveAudioSessionClaim, "active .ambient claim must hold before audible attach")
+        let screen2Attaches = backend.attachObservedEvents.filter { $0.id == 2 }
+        XCTAssertEqual(screen2Attaches.count, 1)
+        if let event = screen2Attaches.first {
+            XCTAssertFalse(event.paused)
+            XCTAssertFalse(event.muted)
+            XCTAssertGreaterThanOrEqual(
+                event.preclaimCountAtAttach,
+                1,
+                "audible attach must run only after .ambient preclaim"
+            )
+        }
+    }
+
+    func test_detaching_screen_a_while_screen_b_preclaims_keeps_or_reacquires_ambient_claim() async throws {
+        let backend = GatedAudioBackend()
+        let player = Scene3dAudioPlayer(backend: backend)
+        defer { player.dispose() }
+
+        let mixerA = NuxAudioProcessorMixer.makeMockForTesting { 1 }
+        let mixerB = NuxAudioProcessorMixer.makeMockForTesting { 1 }
+
+        // Screen A attaches first and establishes the session claim.
+        player.syncProcessorMixerNonBlocking(id: 1, mixer: mixerA)
+        await player.waitForPendingProcessorSyncsForTesting()
+        XCTAssertEqual(backend.attachedIds, [1])
+        XCTAssertTrue(backend.hasActiveAudioSessionClaim)
+
+        // Screen B enters preclaim and blocks while Screen A is removed.
+        let preclaimEntered = DispatchSemaphore(value: 0)
+        let releasePreclaim = DispatchSemaphore(value: 0)
+        backend.blockPreclaim(entered: preclaimEntered, release: releasePreclaim, oneShot: true)
+        player.syncProcessorMixerNonBlocking(id: 2, mixer: mixerB)
+        XCTAssertEqual(preclaimEntered.wait(timeout: .now() + 2.0), .success)
+
+        // Removing Screen A while Screen B is mid-preclaim returns immediately
+        // without blocking and serializes detach on the reconciler queue so the
+        // shared session claim stays valid across the transition.
+        let removeStart = Date()
+        player.removeProcessorMixer(id: 1)
+        XCTAssertLessThan(Date().timeIntervalSince(removeStart), 0.05)
+
+        releasePreclaim.signal()
+        await player.waitForPendingProcessorSyncsForTesting()
+        XCTAssertEqual(backend.detachedIds, [1])
+        XCTAssertEqual(backend.attachedIds, [1, 2])
+        XCTAssertTrue(backend.hasActiveAudioSessionClaim)
+        XCTAssertEqual(player.activeProcessorMixerCount, 1)
+    }
+
+    func test_cancelled_failed_engine_restart_detaches_existing_backend_source() async throws {
+        let backend = GatedAudioBackend()
+        let player = Scene3dAudioPlayer(processorIdleHysteresis: 5.0, backend: backend)
+        defer { player.dispose() }
+
+        let active = LockedUInt32(1)
+        let mixer = NuxAudioProcessorMixer.makeMockForTesting { active.get() }
+
+        // Initial cold attach succeeds.
+        player.syncProcessorMixerNonBlocking(id: 42, mixer: mixer)
+        await player.waitForPendingProcessorSyncsForTesting()
+        XCTAssertEqual(backend.attachedIds, [42])
+        XCTAssertEqual(player.activeProcessorMixerCount, 1)
+
+        // Simulate engine needing restart, and make the restart attempt fail while
+        // activeCount drops to 0 mid-restart (cancelling the startup token).
+        let restartEntered = DispatchSemaphore(value: 0)
+        let releaseRestart = DispatchSemaphore(value: 0)
+        backend.setSimulatedNeedsRestart(true)
+        backend.setFailNextAttach(true)
+        backend.blockAttach(entered: restartEntered, release: releaseRestart)
+
+        player.syncProcessorMixerNonBlocking(id: 42, mixer: mixer)
+        XCTAssertEqual(restartEntered.wait(timeout: .now() + 2.0), .success)
+
+        // Drop activeCount to 0 while the restart attempt is inside attachProcessorMixer.
+        active.set(0)
+        player.syncProcessorMixerNonBlocking(id: 42, mixer: mixer)
+
+        // Let the failed restart finish -> rollback MUST detach the pre-existing source
+        // from the backend so no source or raw handle is orphaned!
+        releaseRestart.signal()
+        await player.waitForPendingProcessorSyncsForTesting()
+
+        XCTAssertEqual(player.activeProcessorMixerCount, 0)
+        XCTAssertEqual(player.registeredProcessorMixerCount, 0)
+        XCTAssertEqual(
+            backend.detachedIds,
+            [42],
+            "failed cancelled restart of an already-attached source must detach it from the backend"
+        )
+    }
+
+    func test_remove_processor_mixer_during_in_flight_attach_returns_immediately_and_rolls_back() async throws {
+        let attachEntered = DispatchSemaphore(value: 0)
+        let releaseAttach = DispatchSemaphore(value: 0)
+        let backend = GatedAudioBackend()
+        backend.blockAttach(entered: attachEntered, release: releaseAttach)
+
+        let player = Scene3dAudioPlayer(backend: backend)
+        defer {
+            releaseAttach.signal()
+            player.dispose()
+        }
+        let mixer = NuxAudioProcessorMixer.makeMockForTesting { 1 }
+
+        player.syncProcessorMixerNonBlocking(id: 55, mixer: mixer)
+        XCTAssertEqual(attachEntered.wait(timeout: .now() + 2.0), .success)
+
+        // Popping the screen while AVAudioEngine.start() is blocked inside attachProcessorMixer
+        // MUST return immediately (without blocking NuxMachineEdge) and invalidate the token.
+        let removeStart = Date()
+        player.removeProcessorMixer(id: 55)
+        let removeElapsed = Date().timeIntervalSince(removeStart)
+        XCTAssertLessThan(
+            removeElapsed,
+            0.05,
+            "removeProcessorMixer must invalidate pending startup without blocking on in-flight engine start"
+        )
+        XCTAssertFalse(player.hasProcessorMixer(id: 55))
+
+        // Once the in-flight attach returns, rollback MUST detach it immediately and never commit it.
+        releaseAttach.signal()
+        await player.waitForPendingProcessorSyncsForTesting()
+        XCTAssertEqual(backend.detachedIds, [55], "popped screen must rollback-detach immediately after in-flight attach finishes")
+        XCTAssertEqual(player.activeProcessorMixerCount, 0)
+        XCTAssertEqual(player.registeredProcessorMixerCount, 0)
+    }
+
+    func test_set_paused_async_false_during_paused_attach_reclaims_ambient_before_starting_engine() async throws {
+        let attachEntered = DispatchSemaphore(value: 0)
+        let releaseAttach = DispatchSemaphore(value: 0)
+        let backend = GatedAudioBackend()
+        backend.blockAttach(entered: attachEntered, release: releaseAttach)
+
+        let player = Scene3dAudioPlayer(backend: backend)
+        defer {
+            releaseAttach.signal()
+            player.dispose()
+        }
+        let mixer = NuxAudioProcessorMixer.makeMockForTesting { 1 }
+
+        // Start paused -> attach enters backend.attachProcessorMixer(paused: true) with 0 preclaims.
+        player.setPaused(true)
+        player.syncProcessorMixerNonBlocking(id: 66, mixer: mixer)
+        XCTAssertEqual(attachEntered.wait(timeout: .now() + 2.0), .success)
+        XCTAssertEqual(backend.preclaimCount, 0)
+
+        // While id 66 is inside attachProcessorMixer (not yet committed to `processors`),
+        // resume via setPausedAsync(false). It MUST claim .ambient before unpausing backend!
+        let resumeTask = Task {
+            await player.setPausedAsync(false)
+        }
+        try await Task.sleep(nanoseconds: 25_000_000)
+        releaseAttach.signal()
+        await resumeTask.value
+        await player.waitForPendingProcessorSyncsForTesting()
+
+        XCTAssertGreaterThanOrEqual(
+            backend.resumePreclaimCount,
+            1,
+            "setPausedAsync(false) racing a paused attach must claim .ambient before starting the engine"
+        )
+        XCTAssertEqual(player.activeProcessorMixerCount, 1)
+    }
+
+    func test_set_paused_true_during_in_flight_attach_returns_immediately_and_pauses_after_attach() async throws {
+        let attachEntered = DispatchSemaphore(value: 0)
+        let releaseAttach = DispatchSemaphore(value: 0)
+        let backend = GatedAudioBackend()
+        backend.blockAttach(entered: attachEntered, release: releaseAttach)
+
+        let player = Scene3dAudioPlayer(backend: backend)
+        defer {
+            releaseAttach.signal()
+            player.dispose()
+        }
+        let mixer = NuxAudioProcessorMixer.makeMockForTesting { 1 }
+
+        player.syncProcessorMixerNonBlocking(id: 77, mixer: mixer)
+        XCTAssertEqual(attachEntered.wait(timeout: .now() + 2.0), .success)
+
+        // Pausing during an in-flight AVAudioEngine.start() must not block NuxMachineEdge.
+        let pauseStart = Date()
+        await player.setPausedAsync(true)
+        XCTAssertLessThan(
+            Date().timeIntervalSince(pauseStart),
+            0.05,
+            "setPausedAsync(true) must record pause intent without blocking on in-flight attach"
+        )
+        XCTAssertTrue(player.isPaused)
+
+        releaseAttach.signal()
+        await player.waitForPendingProcessorSyncsForTesting()
+        XCTAssertTrue(player.isPaused)
+        XCTAssertFalse(backend.hasActiveAudioSessionClaim, "deferred pause after attach must release session claim")
+    }
+
+    func test_set_paused_async_false_during_audio_interruption_preserves_unpaused_intent_until_interruption_ends() async throws {
+        let mockSession = BlockingAudioSessionBackend()
+        ExperienceVideoAudioSession.setBackendForTesting(mockSession)
+        defer { ExperienceVideoAudioSession.setBackendForTesting(nil) }
+
+        // Minimal 44.1 kHz mono 16-bit PCM WAV (~20 ms).
+        let sampleCount = 882
+        let dataByteCount = sampleCount * 2
+        var wav = Data(capacity: 44 + dataByteCount)
+        func appendLE<T: FixedWidthInteger>(_ value: T) {
+            var le = value.littleEndian
+            withUnsafeBytes(of: &le) { wav.append(contentsOf: $0) }
+        }
+        wav.append(contentsOf: "RIFF".utf8)
+        appendLE(UInt32(36 + dataByteCount))
+        wav.append(contentsOf: "WAVE".utf8)
+        wav.append(contentsOf: "fmt ".utf8)
+        appendLE(UInt32(16))
+        appendLE(UInt16(1))
+        appendLE(UInt16(1))
+        appendLE(UInt32(44_100))
+        appendLE(UInt32(44_100 * 2))
+        appendLE(UInt16(2))
+        appendLE(UInt16(16))
+        wav.append(contentsOf: "data".utf8)
+        appendLE(UInt32(dataByteCount))
+        for i in 0..<sampleCount {
+            appendLE(Int16(sin(Double(i) * 0.1) * 4000.0))
+        }
+
+        let player = Scene3dAudioPlayer()
+        defer { player.dispose() }
+        player.registerClip(path: "sfx/loop.wav", bytes: wav)
+        player.handle(Scene3dAudioCommand(
+            action: .play,
+            ownerId: 1,
+            path: "sfx/loop.wav",
+            volume: 0.7,
+            pitch: 1.0,
+            looping: true
+        ))
+        XCTAssertEqual(player.activeVoiceCount, 1)
+
+        // Pause (app backgrounded), then begin an iOS audio interruption.
+        await player.setPausedAsync(true)
+        player.triggerAudioInterruptionForTesting(began: true)
+
+        // Foreground resume while interruption is still active MUST record unpaused
+        // intent (`isPaused == false`) without spinning or leaving player stuck paused.
+        await player.setPausedAsync(false)
+        XCTAssertFalse(player.isPaused, "foreground resume during audio interruption must preserve unpaused intent")
+
+        // When interruption ends, playback reclaims .ambient and resumes cleanly.
+        player.triggerAudioInterruptionForTesting(began: false)
+        let deadline = Date().addingTimeInterval(1.5)
+        while Date() < deadline {
+            if ExperienceVideoAudioSession.activePlayerCount == 1 { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(ExperienceVideoAudioSession.activePlayerCount, 1)
+        XCTAssertEqual(mockSession.category, .ambient)
+        XCTAssertFalse(mockSession.invokedOnMainThread)
+    }
+
+    /// Regression: pausing playback while an initial processor startup's session
+    /// preclaim is queued must NOT discard the pending mixer; it must attach in
+    /// paused state so a subsequent `setPausedAsync(false)` resumes cleanly
+    /// without waiting for another active screen step.
+    func test_pausing_mid_preclaim_preserves_processor_for_subsequent_resume() async throws {
+        let backend = GatedAudioBackend()
+        let player = Scene3dAudioPlayer(backend: backend)
+        defer { player.dispose() }
+
+        let preclaimEntered = DispatchSemaphore(value: 0)
+        let preclaimRelease = DispatchSemaphore(value: 0)
+        backend.blockPreclaim(
+            entered: preclaimEntered,
+            release: preclaimRelease,
+            oneShot: true,
+            result: false
+        )
+
+        let mixer = NuxAudioProcessorMixer.makeMockForTesting { 1 }
+        player.syncProcessorMixerNonBlocking(id: 501, mixer: mixer)
+
+        // Wait until the background startup is blocked inside prepareAudioSessionForPlayback.
+        let enteredResult = await Task.detached {
+            preclaimEntered.wait(timeout: .now() + 2.0)
+        }.value
+        XCTAssertEqual(enteredResult, .success)
+
+        // Pause while preclaim is queued, then let the superseded preclaim return false.
+        player.setPaused(true)
+        preclaimRelease.signal()
+
+        await player.waitForPendingProcessorSyncsForTesting()
+
+        // Processor MUST have attached in paused state rather than being discarded.
+        XCTAssertTrue(player.hasProcessorMixer(id: 501),
+                      "paused startup must preserve processor attachment for subsequent resume")
+        XCTAssertEqual(backend.attachedIds, [501])
+        XCTAssertEqual(backend.attachObservedEvents.last?.paused, true)
+
+        // Resuming without another active screen step must preclaim and unpause it.
+        await player.setPausedAsync(false)
+        XCTAssertEqual(backend.attachedIds, [501])
+        XCTAssertGreaterThanOrEqual(backend.preclaimCount, 2)
+        XCTAssertFalse(player.isPaused)
+    }
+
+    /// Regression: when a cold processor startup fails transiently on a settled
+    /// screen (no further `syncProcessorMixerNonBlocking` calls), bounded retry
+    /// must automatically recover and attach the active mixer.
+    func test_failed_cold_startup_retries_automatically_on_settled_screen() async throws {
+        let backend = GatedAudioBackend()
+        let player = Scene3dAudioPlayer(backend: backend)
+        defer { player.dispose() }
+
+        // Fail ONLY the initial preclaim attempt; subsequent retry succeeds.
+        backend.blockPreclaim(
+            entered: nil,
+            release: nil,
+            oneShot: true,
+            result: false
+        )
+
+        let mixer = NuxAudioProcessorMixer.makeMockForTesting { 1 }
+        player.syncProcessorMixerNonBlocking(id: 601, mixer: mixer)
+
+        // Do NOT call syncProcessorMixerNonBlocking again (settled screen).
+        let deadline = Date().addingTimeInterval(2.0)
+        while Date() < deadline {
+            if backend.attachedIds == [601] { break }
+            try await Task.sleep(nanoseconds: 15_000_000)
+        }
+
+        XCTAssertEqual(backend.attachedIds, [601],
+                       "transient cold-startup failure must recover via bounded retry on a settled screen")
+        XCTAssertGreaterThanOrEqual(backend.preclaimCount, 2)
+        XCTAssertTrue(player.hasProcessorMixer(id: 601))
     }
 }
 #endif
