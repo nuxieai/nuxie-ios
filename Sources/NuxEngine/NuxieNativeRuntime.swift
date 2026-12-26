@@ -1737,6 +1737,19 @@ package actor NuxieNativeRuntime {
         }
     }
 
+    /// Registers and commits updated component artboard templates in order on
+    /// this runtime's live file (for example when viewport placement or
+    /// environment values change after opening).
+    package func materializeComponentArtboards(
+        _ componentArtboards: [EmptySurfaceComponentArtboard]
+    ) async throws {
+        guard !componentArtboards.isEmpty else { return }
+        let state = try requireState()
+        try await runOnExecutor {
+            try state.file.materializeComponentArtboards(componentArtboards)
+        }
+    }
+
     package func playerInfo() async throws -> NuxieNativePlayerInfo {
         let state = try requireState()
         return try await runOnExecutor { try state.player.info() }
@@ -3252,7 +3265,7 @@ private final class NuxieNativeFileHandle: @unchecked Sendable {
         }
     }
 
-    private func materializeComponentArtboards(
+    func materializeComponentArtboards(
         _ componentArtboards: [NuxieNativeRuntime.EmptySurfaceComponentArtboard]
     ) throws {
         let file = try owned.require()
@@ -3355,7 +3368,6 @@ private final class NuxieNativeFileHandle: @unchecked Sendable {
                     operation: "register component artboard \(descriptor.name)"
                 )
             }
-            guard !descriptor.commands.isEmpty else { continue }
 
             var rawArtboard: OpaquePointer?
             try requireOK(
@@ -3385,71 +3397,96 @@ private final class NuxieNativeFileHandle: @unchecked Sendable {
                 operation: "set component template layout size for \(descriptor.name)"
             )
 
-            try descriptor.commands.withUnsafeBytes { storage in
-                var state = OneShotComponentBatchState(
-                    bytes: storage.bindMemory(to: UInt8.self).baseAddress,
-                    count: storage.count
-                )
-                try withUnsafeMutablePointer(to: &state) { statePtr in
-                    var driver = NuxPlayerDriver()
-                    driver.struct_size = UInt32(MemoryLayout<NuxPlayerDriver>.size)
-                    driver.context = UnsafeMutableRawPointer(statePtr)
-                    driver.drive = oneShotDrive
-                    driver.release = nil
-                    try requireOK(
-                        nux_player_driver_set(rawPlayer, &driver),
-                        operation: "set component template driver for \(descriptor.name)"
+            if descriptor.commands.isEmpty {
+                var step = NuxPlayerStep()
+                step.struct_size = UInt32(MemoryLayout<NuxPlayerStep>.size)
+                step.elapsed_seconds = 0
+                var stepResult: OpaquePointer?
+                let stepStatus = nux_player_step(rawPlayer, &step, &stepResult)
+                defer {
+                    if let stepResult {
+                        _ = nux_player_step_result_free(stepResult)
+                    }
+                }
+                if stepStatus != NUX_STATUS_OK.rawValue {
+                    if let stepResult {
+                        var diagnostic = NuxCapiDiagnosticView()
+                        diagnostic.struct_size = UInt32(MemoryLayout<NuxCapiDiagnosticView>.size)
+                        if nux_player_step_result_diagnostic(stepResult, &diagnostic) == NUX_STATUS_OK.rawValue,
+                           let copied = try? copyDiagnostic(diagnostic)
+                        {
+                            throw NuxieNativeRuntimeError.callFailed(copied)
+                        }
+                    }
+                    try requireOK(stepStatus, operation: "step empty component template for \(descriptor.name)")
+                }
+            } else {
+                try descriptor.commands.withUnsafeBytes { storage in
+                    var state = OneShotComponentBatchState(
+                        bytes: storage.bindMemory(to: UInt8.self).baseAddress,
+                        count: storage.count
                     )
-                    var driverInstalled = true
-                    defer {
-                        if driverInstalled {
-                            _ = nux_player_driver_clear(rawPlayer)
-                            driverInstalled = false
-                        }
-                    }
-
-                    var step = NuxPlayerStep()
-                    step.struct_size = UInt32(MemoryLayout<NuxPlayerStep>.size)
-                    step.elapsed_seconds = 0
-                    var stepResult: OpaquePointer?
-                    let stepStatus = nux_player_step(rawPlayer, &step, &stepResult)
-                    defer {
-                        if let stepResult {
-                            _ = nux_player_step_result_free(stepResult)
-                        }
-                    }
-                    if stepStatus != NUX_STATUS_OK.rawValue {
-                        if statePtr.pointee.refusal != UInt32(NUX_SCENE_COMMAND_REFUSAL_NONE) {
-                            throw Self.componentBatchFailure(name: descriptor.name, state: statePtr.pointee)
-                        }
-                        if let stepResult {
-                            var diagnostic = NuxCapiDiagnosticView()
-                            diagnostic.struct_size = UInt32(MemoryLayout<NuxCapiDiagnosticView>.size)
-                            if nux_player_step_result_diagnostic(stepResult, &diagnostic) == NUX_STATUS_OK.rawValue,
-                               let copied = try? copyDiagnostic(diagnostic)
-                            {
-                                throw NuxieNativeRuntimeError.callFailed(copied)
+                    try withUnsafeMutablePointer(to: &state) { statePtr in
+                        var driver = NuxPlayerDriver()
+                        driver.struct_size = UInt32(MemoryLayout<NuxPlayerDriver>.size)
+                        driver.context = UnsafeMutableRawPointer(statePtr)
+                        driver.drive = oneShotDrive
+                        driver.release = nil
+                        try requireOK(
+                            nux_player_driver_set(rawPlayer, &driver),
+                            operation: "set component template driver for \(descriptor.name)"
+                        )
+                        var driverInstalled = true
+                        defer {
+                            if driverInstalled {
+                                _ = nux_player_driver_clear(rawPlayer)
+                                driverInstalled = false
                             }
                         }
-                        try requireOK(stepStatus, operation: "step component template for \(descriptor.name)")
+
+                        var step = NuxPlayerStep()
+                        step.struct_size = UInt32(MemoryLayout<NuxPlayerStep>.size)
+                        step.elapsed_seconds = 0
+                        var stepResult: OpaquePointer?
+                        let stepStatus = nux_player_step(rawPlayer, &step, &stepResult)
+                        defer {
+                            if let stepResult {
+                                _ = nux_player_step_result_free(stepResult)
+                            }
+                        }
+                        if stepStatus != NUX_STATUS_OK.rawValue {
+                            if statePtr.pointee.refusal != UInt32(NUX_SCENE_COMMAND_REFUSAL_NONE) {
+                                throw Self.componentBatchFailure(name: descriptor.name, state: statePtr.pointee)
+                            }
+                            if let stepResult {
+                                var diagnostic = NuxCapiDiagnosticView()
+                                diagnostic.struct_size = UInt32(MemoryLayout<NuxCapiDiagnosticView>.size)
+                                if nux_player_step_result_diagnostic(stepResult, &diagnostic) == NUX_STATUS_OK.rawValue,
+                                   let copied = try? copyDiagnostic(diagnostic)
+                                {
+                                    throw NuxieNativeRuntimeError.callFailed(copied)
+                                }
+                            }
+                            try requireOK(stepStatus, operation: "step component template for \(descriptor.name)")
+                        }
+
+                        try requireOK(
+                            nux_player_driver_clear(rawPlayer),
+                            operation: "clear component template driver for \(descriptor.name)"
+                        )
+                        driverInstalled = false
                     }
 
-                    try requireOK(
-                        nux_player_driver_clear(rawPlayer),
-                        operation: "clear component template driver for \(descriptor.name)"
-                    )
-                    driverInstalled = false
-                }
-
-                guard state.applied else {
-                    throw NuxieNativeRuntimeError.invalidNativeValue(
-                        "component template driver did not execute for \(descriptor.name)"
-                    )
-                }
-                if state.applyStatus != NUX_STATUS_OK.rawValue
-                    || state.refusal != UInt32(NUX_SCENE_COMMAND_REFUSAL_NONE)
-                {
-                    throw Self.componentBatchFailure(name: descriptor.name, state: state)
+                    guard state.applied else {
+                        throw NuxieNativeRuntimeError.invalidNativeValue(
+                            "component template driver did not execute for \(descriptor.name)"
+                        )
+                    }
+                    if state.applyStatus != NUX_STATUS_OK.rawValue
+                        || state.refusal != UInt32(NUX_SCENE_COMMAND_REFUSAL_NONE)
+                    {
+                        throw Self.componentBatchFailure(name: descriptor.name, state: state)
+                    }
                 }
             }
 

@@ -110,6 +110,22 @@ final class PrimerComponentArtboardsEngineTests: XCTestCase {
 /// and `NuxMachineEdge` materialize referenced `Input<Component>` artboards (`"nux:component:<id>"`)
 /// in topological order on empty `NuxFile` surfaces and render nested `<canvas>` component visuals.
 final class PrimerComponentArtboardsTests: XCTestCase {
+    private struct SyncMemoryByteSource: NuxMachineByteSource {
+        let files: [String: Data]
+
+        func bytes(for path: String) async throws -> Data {
+            guard let data = files[path] else {
+                throw NuxMachineByteSourceFault.noFile(path)
+            }
+            return data
+        }
+
+        func cachedBytesSync(for path: String, maxBytes: Int) -> Data? {
+            guard let data = files[path], data.count <= maxBytes else { return nil }
+            return data
+        }
+    }
+
     private struct MemoryByteSource: NuxMachineByteSource {
         let files: [String: Data]
 
@@ -290,6 +306,95 @@ final class PrimerComponentArtboardsTests: XCTestCase {
         AQ8CAKoAAAAABgQBABQCArQEAAAAFQIDARYAAQAFAwEDAgMDAwQDBQAIBQEYAAAAAAAAAAABAAAAAAAAAgAAAAEAAAAAAAEA
         AAAAAAIJAAAAAAIAAQAAAAU2AAEACQEAABABALQAAAAAFgACAAIDBQUBAAARAAEYAAEAAAASAAAAAAIAAAECAAVBAAAAQAAA
         AEABAQBGAAAAFgECAAIGAAYBAgABAQABGAAHCQAAAQAAAAAC
+        """
+
+        static let emptyPlanBase64 = """
+        UFJNUCQAAQAAAAAAAAABAAAAAAAAAAABCQAAAAEDCAEAAAAHAAAAAAQAAAAACAMAAAAHBAAAAAIAAAAAAgcGAAAAAAAAAAAH
+        BgAAAAMAAAAACQAAAAMAAAADAAAAAAAAAAADAAAABAAAAAAAAAAAAwAAAAUAAAACAAAAAAMAAAAGAAAAAQAAAAAFAAAABwAA
+        AAQAAAAABQAAAAgAAAAAAAAAAAgAAAAEAAAAAAAAAAAIAAAABQAAAAIAAAAACAAAAAYAAAABAAAAAAAAAAAAAAAAAAAAAAEA
+        AAACAAAABQAAAAAAAAACAAAAAAABAAAAAAAAAQAAAA4AAAAHAAAAAAAAAAEAAAAGAAAABgAAAAAAAQEAAAAAAAAAAAAAAAIA
+        AAAJAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAACAAAAAAAAAP//
+        //8BAQEAAAAAAAAAAAsAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        AAIAAAAAAAAA/////wEBAQAAAAAAAAAAAAAAAAEAAAAAAAAACgAAAAYAAAACAAAAAgAAAAAAAAAAAAAAAAABAAAAAAAAAAEB
+        BAAAAAIAAAAAAAAAAAAAAAEAAAAAAQAAAAEAAAAAAAEAAAAAAAAAAgEBAAAAAAAAAAAAAAAAAAAAAAMAAAAAAAAAAQAAAAAA
+        AAAABQAAAAEAAAACAAAAAAAAAAAABQAAAAMAAAABAAAAAwEAAAAAAAAACAAAAAUAAAANAAAAmQEAAAAAAAIAAAABAQAAAEju
+        AQAAAAACAAAACQAAAAAUAAEAAAAACwAAAAAAAAAAEgABAgAAAAsAAAABAAAAAKQBAQAAAAAMAAAAAAAAAACZAQAMAAAAAgAA
+        AABI7gEAAAAADgAAAAkAAAAApAEBAAAAABcAAAAAAAAAAJkBABcAAAACAAAAAQEAAABI7gEAAAAAGQAAAAoAAAAAWwIBAAAA
+        ACMAAAACAAAAAG0CAQIAAAAlAAAAAgAAAACkAQEAAAAAJwAAAAAAAAAAJwAAAAQABRAAAADuAQcEAAAASO4CAQAAAEnuAgEA
+        AABO7gICAAAAXe4CAQAAAF7uAQAAIEJf7gEAAAAAYO4CAQAAAGHuAQAAIEJi7gEAAAAAJQAE62Ml/wQABREAAADuAQcCAAAA
+        SO4CAQAAAEnuAgEAAABO7gICAAAAXe4CAQAAAF7uAQAA8EJf7gEAAAAAYO4CAQAAAGHuAQAAoEJi7gEAAAAABAAFEgAAAO4B
+        BwQAAABI7gIAAAAASe4CAQAAAEvuAgEAAABM7gIBAAAAXe4CAQAAAF7uAQAA8EJf7gEAAAAAYO4CAQAAAGHuAQAAoEJi7gEA
+        AAAABAAFEgAAAFADCBMAAAAEAAUUAAAAbAMIFQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAABCAAA
+        AAAAAQAAAAwAAAANAAAAAAAAAAAAAAABAAAAAQAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAA
+        AAAAAAAAAAAAAAAAAAEAAAABAQ8AAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        AAAAAAAAAAAAAAAAAAAAAAAAAQAAAAcAAABzdGFydGVkAAAAAAEAAAAFEgAAAHNjcmlwdHMvcHJvYmUubHVhdQAAAAAAAAAA
+        FgAAAAAAAAAPAAAAY29tcC1lbXB0eS10ZXN0AwAAAG5hdgIAAABpZAUAAAByb3V0ZQYAAABwYXJhbXMFAAAAcXVlcnkHAAAA
+        ZW50cmllcwQAAABuZXh0CQAAAEVtcHR5Q29tcAQAAABzaG93BAAAAEhvbWUEAAAAaG9tZQEAAAAvBQAAAGJlZ2luBwAAAHN0
+        YXJ0ZWQDAAAAYm94BgAAAGNvbHVtbgUAAABwcm9iZRIAAABzY3JpcHRzL3Byb2JlLmx1YXUJAAAAZW1wdHlDb21wDwAAAG51
+        eDpjb21wb25lbnQ6MAwAAAA1ATACADAYAAAwDAAAAAA1AgAAAAAAADUDNgAAAAAEMAAAAAA=
+        """
+        static let emptyProbeScriptBase64 = """
+        AAcDFwRQYXRoA25ldwRwYXRoBlZlY3RvcgJ4eQZtb3ZlVG8GbGluZVRvBWNsb3NlBVBhaW50BHdpdGgFc3R5bGUEZmlsbAVj
+        b2xvcgVDb2xvcgNyZ2IFZ3JlZW4DcmVkBGluaXQJZW1wdHlDb21wCGluc3RhbmNlB2FkdmFuY2UEZHJhdwhkcmF3UGF0aAAE
+        BwEAAAAAWAwBAgAABACAFQEBAhABAGEDAAAADwEAYQMAAAAEBAAASzYEBAQAAAAFBQQADAMHAAAYUIAVAwMAFAEBFwgAAAAV
+        AQABDwEAYQMAAAAEBHgASzYEBAQAAAAFBQQADAMHAAAYUIAVAwMAFAEBWQkAAAAVAQABDwEAYQMAAAAEBHgASzYEBAoAAAAF
+        BQoADAMHAAAYUIAVAwMAFAEBWQkAAAAVAQABDwEAYQMAAAAEBAAASzYEBAoAAAAFBQoADAMHAAAYUIAVAwMAFAEBWQkAAAAV
+        AQABDwEAYQMAAAAUAQGDCwAAABUBAgEMAQ4AADTAgDYCEgAMAxUAAFAwgQQEEAAEBbkABAaBABUDBAIQAwJEEQAAABUBAgIQ
+        AQC7FgAAAAwBDgAANMCANgISAAwDFQAAUDCBBAThAAQFHQAEBkgAFQMEAhADAkQRAAAAFQECAhABAE8XAAAAAwEBABYBAgAY
+        AwEDAgQABACAAwMCAAAAAAAAAAADBAMFBAAYUIADBgMHAgAAAAAAAFRAAwgDCQMKBAA0wIADCwMMAw0IAg8QAAAAEf////8D
+        DgMPBABQMIEDEAMRAAoSARgAAAAAAAEAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAEA
+        AAAAAQAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAEACwAAAAAHAgAAAAAlDwMAwQAAAABNAwcAAAAAAA8CAMEAAAAAFAIC
+        FAEAAAAVAgICFwABAAICAABNAhEAAAAAAAQFAAAUAwLSAgAAABUDAwEGBQEAFAMCtAMAAAAVAwMBDwUAYQQAAAAPBgC7BQAA
+        ABQDAccGAAAAFQMEARYAAQAPBQBhBAAAAA8GAE8HAAAAFAMBxwYAAAAVAwQBFgABAAgDEwMUAxUDFgMDAxADFwMRABUWARgA
+        AAAAAAAAAAAAAAEAAQAAAAEAAAABAAAAAAAAAAIAAAAAAAACFgAAAAACAAIAAAAINgACAAkBAAAQAQATAAAAAAkBAQAQAQC0
+        AQAAABYAAgADAxIDFgUCAAEAHwABGAABAAABAAAAIAAAAAADAAABAgAHQQAAAEAAAABAAQEAQAICAEYAAABGAAEAFgICAAMG
+        AAYBBgIDAAECAQABGAAJCwoAAAABAAAAAAM=
+        """
+
+        static let themedPlanBase64 = """
+        UFJNUCQAAQAAAAAAAAABAAAAAAAAAAABCwAAAAEDCAEAAAAHAAAAAAQAAAAACAMAAAAHBAAAAAIAAAAAAgcGAAAAAAAAAAAH
+        BgAAAAAAAAAABwYAAAAAAAAAAAcGAAAAAwAAAAAJAAAAAwAAAAMAAAAAAAAAAAMAAAAEAAAAAAAAAAADAAAABQAAAAIAAAAA
+        AwAAAAYAAAABAAAAAAUAAAAHAAAABAAAAAAFAAAACAAAAAAAAAAACgAAAAQAAAAAAAAAAAoAAAAFAAAAAgAAAAAKAAAABgAA
+        AAEAAAAAAAAAAAAAAAAAAAAAAgAAAAIAAAAFAAAAAAAAAAIAAAAAAAEAAAkAAAAGAAAAAgAAAAIAAAAAAAEBAAAAAAADAAAA
+        EgAAAAcAAAAAAAAAAgAAAAoAAAAIAAAAAAABEwAAAAgAAAACAAAAAgAAABIAAAAIAAAAAAABFgAAAAkAAAAEAAAAAAAAACAA
+        AAACAAAAAAADBAAAAAAAAAAAAAAAAAAAAAEAAAABAAAAAAAAAAEAAAABAAAAAwAAAAoAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        AAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAAAAAAAAA/////wEBAetjJf9IHeH/DAAAAAAAAAAAAAAA
+        AAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAD/////AQEBAAAAAAAAAAAN
+        AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAAAAAAAAP////8B
+        AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAQAAAAsAAAAEAAAABgAAAAAAAQAAAAAAAAAAAAAAAAUAAAAAAAAAAgAA
+        AAAAAAAAAAAAAAAFAAAAAQAAAAIAAAAAAAAAAAAFAAAAAwAAAAEAAAADAQAAAAAAAAAIAAAABQAAAAIAAAACAAAAAAAAAAAA
+        DQAAAAMAAAACAAAAAwMAAAAAAAAAEAAAAAUAAAAVAAAAmQEAAAAAAAIAAAABAQAAAEjuAQAAAAACAAAACQAAAAAUAAEAAAAA
+        CwAAAAAAAAAAEgABAgAAAAsAAAABAAAAAKQBAQAAAAAMAAAAAAAAAACZAQAMAAAAAgAAAABI7gEAAAAADgAAAAkAAAAApAEB
+        AAAAABcAAAAAAAAAAJkBABcAAAACAAAAAQEAAABI7gEAAAAAGQAAAAoAAAAAWwIBAAAAACMAAAACAAAAAG0CAQIAAAAlAAAA
+        AgAAAACkAQEAAAAAJwAAAAAAAAAAmQEAJwAAAAIAAAAASO4BAAAAACkAAAAJAAAAAKQBAQAAAAAyAAAAAAAAAACZAQAyAAAA
+        AgAAAAEBAAAASO4BAAAAADQAAAAKAAAAAFsCAQAAAAA+AAAAAgAAAABtAgECAAAAQAAAAAIAAAAApAEBAAAAAEIAAAAAAAAA
+        AEIAAAAEAAUXAAAA7gEHBAAAAEjuAgEAAABJ7gIBAAAATu4CAgAAAF3uAgEAAABe7gEAACBDX+4BAAAAAGDuAgEAAABh7gEA
+        AMhCYu4BAAAAACUABAAAAAAEAAUYAAAA7gEHAgAAAEjuAgEAAABJ7gIBAAAATu4CAgAAAF3uAgEAAABe7gEAACBDX+4BAAAA
+        AGDuAgEAAABh7gEAAMhCYu4BAAAAAAQABRkAAADuAQcEAAAASO4CAAAAAEnuAgEAAABL7gIBAAAATO4CAQAAAF3uAgEAAABe
+        7gEAACBDX+4BAAAAAGDuAgEAAABh7gEAAMhCYu4BAAAAAAQABRkAAABQAwgaAAAABAAFGwAAAGwDCBwAAAAEAAUYAAAA7gEH
+        AgAAAEjuAgEAAABJ7gIBAAAATu4CAgAAAF3uAgEAAABe7gEAACBDX+4BAAAAAGDuAgEAAABh7gEAAMhCYu4BAAAAAAQABR0A
+        AADuAQcEAAAASO4CAAAAAEnuAgEAAABL7gIBAAAATO4CAQAAAF3uAgEAAABe7gEAACBDX+4BAAAAAGDuAgEAAABh7gEAAMhC
+        Yu4BAAAAAAQABR0AAABQAwgaAAAABAAFGwAAAGwDCBwAAAABAAAAAAAAAAAAAAADAAAAJQAFAAAAAAAAAAAAAAAAAAAAAAAA
+        AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        AAAAAAAAAAAAAAEAAAAAAQoAAAAAAAIAAAAOAAAADwAAAAAAAAAAAAAAAQAAAAMAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAB
+        EAAAABEAAAAAAAAAAAAAAAIAAAAFAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        AAAAAAAAAgAAAAEBFQAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQUAAAECAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEA
+        AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAABQAAAAaAAAABgAAAAAAAAFkAAAAAAAAAAEAAAAAAQEA
+        AAABIgAAAAIAAAAAAAEAAAAHAAAAc3RhcnRlZAAAAAABAAAABRcAAABzY3JpcHRzL2ZyZXNoX2RyYXcubHVhdQAAAAAAAAAA
+        HgAAAAAAAAAQAAAAY29tcC10aGVtZWQtdGVzdAMAAABuYXYCAAAAaWQFAAAAcm91dGUGAAAAcGFyYW1zBQAAAHF1ZXJ5BwAA
+        AGVudHJpZXMEAAAAbmV4dAUAAABhcm1lZAoAAABUaGVtZWRDYXJkEAAAAGJhY2tncm91bmQtY29sb3IFAAAARmlyc3QGAAAA
+        U2Vjb25kBQAAAGZpcnN0AQAAAC8GAAAAc2Vjb25kBwAAAC9zZWNvbmQFAAAAYmVnaW4LAAAAc2hvd19zZWNvbmQHAAAAYWR2
+        YW5jZQcAAABzdGFydGVkBwAAAGF0IHJlc3QDAAAAYm94BgAAAGNvbHVtbgsAAABzdGFnZV9maXJzdBcAAABzY3JpcHRzL2Zy
+        ZXNoX2RyYXcubHVhdQQAAABjYXJkDwAAAG51eDpjb21wb25lbnQ6MAwAAABzdGFnZV9zZWNvbmQkAAAANQEwAgAwSwEtBAAA
+        AAcAAAAALAUAAAAHAQAAADAMAAAAADUCAAAAAAAANQM2AAAAAAIBNgEAAAAEMAwAAAAANQIBAAAAAAA1AzYAAAAAAgA2AQAA
+        AAQwDAEAAAAtBAAAAEQsBQAAAAIAMAQwDAEAAAAwAgAAAAMHAAAAI2UxMWQ0OAMHAAAAIzI1NjNlYg==
+        """
+        static let themedFreshDrawScriptBase64 = """
+        AAcDBARjYXJkCGluc3RhbmNlB2FkdmFuY2UEZHJhdwADBgIAAAAAFA8CAHsAAAAATQIQAAAAAAAPAgB7AAAAABQCAhQBAAAA
+        FQICAk0CCQAAAAAABAUAABQDAtICAAAAFQMDAQYFAQAUAwK0AwAAABUDAwEWAAEABAMBAwIDAwMEAAcEARgAAAAAAQAAAAAB
+        AAEAAAABAAAAAwgAAAAAAgABAAAABTYAAQAJAQAAEAEAtAAAAAAWAAIAAgMEBQEAABAAARgAAQAAABEAAAAAAgAAAQIABUEA
+        AABAAAAAQAEBAEYAAAAWAQIAAgYABgECAAEBAAEYAAYJAAABAAAAAAI=
         """
 
         static func decode(_ base64: String) throws -> Data {
@@ -642,6 +747,181 @@ final class PrimerComponentArtboardsTests: XCTestCase {
         // Outside FlexCard's 160px width (but inside default 350px width): x = 185, y = 80 must be clear!
         let outside = pixelRGBA(in: bgra, bytesPerRow: bytesPerRow, x: 185, y: 80)
         XCTAssertEqual(outside.a, 0, "Expected clear pixel at x=185 proving place(200x160) drove fallback size (width=160, not 350), got \(outside)")
+
+        try await edge.close()
+    }
+
+    func test_sync_cached_immediate_open_refreshes_component_artboard_on_first_place() async throws {
+        try XCTSkipUnless(
+            NuxMachineSession.supportsSceneComponentArtboards,
+            "Linked Nux.xcframework predates NUX_MACHINE_SCENE_COMPONENT_ARTBOARDS"
+        )
+
+        let plan = try Fixtures.decode(Fixtures.fallbackPlanBase64)
+        let bytes = SyncMemoryByteSource(files: [
+            "scripts/stage.luau": try Fixtures.decode(Fixtures.fallbackStageScriptBase64),
+        ])
+        let session = try NuxMachineSession(plan: plan)
+        let edge = NuxMachineEdge(
+            session: session,
+            store: NoopStore(),
+            bytes: bytes,
+            onReport: { _ in }
+        )
+        defer {
+            let target = edge
+            Task { try? await target.close() }
+        }
+
+        // Warm launch: synchronous cache hits open the player immediately inside `start(...)`
+        // BEFORE `place(...)` arrives (materializing initially at default 390 x 844).
+        await edge.start(event: "started", now: 1_000)
+        let shownOpt = await edge.shown
+        let shown = try XCTUnwrap(shownOpt)
+        let playerOpt = await edge.screen(for: shown)
+        let player = try XCTUnwrap(playerOpt, "Sync-cached screen must open immediately during start()")
+
+        // First `place(200 x 160)` arrives before Frame 0: must refresh the already-committed
+        // `FlexCard` template so `calc(env(width) - 40)` becomes 160 (NOT stale 350!).
+        await edge.place(
+            NuxMachineScreenPlace(top: 0, right: 0, bottom: 0, left: 0, width: 200, height: 160),
+            for: shown,
+            now: 1_016
+        )
+        let fault = await edge.fault
+        XCTAssertNil(fault, "Refreshing component artboard on first place must not fault: \(String(describing: fault))")
+
+        try await player.setLayoutSize(width: 300, height: 200)
+        _ = await edge.frame(elapsedSeconds: 1.0 / 60.0, now: 1_032)
+
+        let (bgra, bytesPerRow) = try await renderReadbackBGRA(player: player, width: 300, height: 200)
+        let inside = pixelRGBA(in: bgra, bytesPerRow: bytesPerRow, x: 80, y: 80)
+        XCTAssertEqual(Int(inside.r), 0x10, accuracy: 4, "FlexCard inside green mismatch: \(inside)")
+        XCTAssertEqual(Int(inside.g), 0xb9, accuracy: 4, "FlexCard inside green mismatch: \(inside)")
+        XCTAssertEqual(Int(inside.b), 0x81, accuracy: 4, "FlexCard inside green mismatch: \(inside)")
+        let outside = pixelRGBA(in: bgra, bytesPerRow: bytesPerRow, x: 185, y: 80)
+        XCTAssertEqual(
+            outside.a,
+            0,
+            "Expected clear pixel at x=185 proving immediate-open place(200x160) refreshed FlexCard from 350px to 160px, got \(outside)"
+        )
+
+        try await edge.close()
+    }
+
+    func test_empty_zero_byte_component_artboard_is_committed_and_instantiable_by_script() async throws {
+        try XCTSkipUnless(
+            NuxMachineSession.supportsSceneComponentArtboards,
+            "Linked Nux.xcframework predates NUX_MACHINE_SCENE_COMPONENT_ARTBOARDS"
+        )
+
+        let plan = try Fixtures.decode(Fixtures.emptyPlanBase64)
+        let session = try NuxMachineSession(plan: plan)
+        let artboards = try session.sceneComponentArtboards(fallbackWidth: 120, fallbackHeight: 80)
+        XCTAssertEqual(artboards.count, 1)
+        XCTAssertTrue(artboards[0].name.hasPrefix("nux:component:"))
+        XCTAssertTrue(
+            artboards[0].nxcb.isEmpty,
+            "Expected 0-byte NXCB batch for empty component, got \(artboards[0].nxcb.count) bytes"
+        )
+
+        let bytes = SyncMemoryByteSource(files: [
+            "scripts/probe.luau": try Fixtures.decode(Fixtures.emptyProbeScriptBase64),
+        ])
+        let edge = NuxMachineEdge(
+            session: session,
+            store: NoopStore(),
+            bytes: bytes,
+            onReport: { _ in }
+        )
+        defer {
+            let target = edge
+            Task { try? await target.close() }
+        }
+
+        await edge.start(event: "started", now: 1_000)
+        let fault = await edge.fault
+        XCTAssertNil(fault, "Opening empty 0-byte component artboard must not fault: \(String(describing: fault))")
+        let shownOpt = await edge.shown
+        let shown = try XCTUnwrap(shownOpt)
+        let playerOpt = await edge.screen(for: shown)
+        let player = try XCTUnwrap(playerOpt)
+
+        try await player.setLayoutSize(width: 120, height: 80)
+        _ = await edge.frame(elapsedSeconds: 1.0 / 60.0, now: 1_016)
+
+        let (bgra, bytesPerRow) = try await renderReadbackBGRA(player: player, width: 120, height: 80)
+        // `probe.luau` paints green (#10b981) iff `self.emptyComp:instance() ~= nil`, red (#e11d48) otherwise.
+        let center = pixelRGBA(in: bgra, bytesPerRow: bytesPerRow, x: 60, y: 40)
+        XCTAssertEqual(Int(center.r), 0x10, accuracy: 4, "Expected green proving 0-byte component artboard was committed & instantiable, got \(center)")
+        XCTAssertEqual(Int(center.g), 0xb9, accuracy: 4, "Expected green proving 0-byte component artboard was committed & instantiable, got \(center)")
+        XCTAssertEqual(Int(center.b), 0x81, accuracy: 4, "Expected green proving 0-byte component artboard was committed & instantiable, got \(center)")
+
+        try await edge.close()
+    }
+
+    func test_environment_change_refreshes_committed_component_artboards_on_open_page() async throws {
+        try XCTSkipUnless(
+            NuxMachineSession.supportsSceneComponentArtboards,
+            "Linked Nux.xcframework predates NUX_MACHINE_SCENE_COMPONENT_ARTBOARDS"
+        )
+
+        let plan = try Fixtures.decode(Fixtures.themedPlanBase64)
+        let bytes = SyncMemoryByteSource(files: [
+            "scripts/fresh_draw.luau": try Fixtures.decode(Fixtures.themedFreshDrawScriptBase64),
+        ])
+        let session = try NuxMachineSession(plan: plan)
+        let edge = NuxMachineEdge(
+            session: session,
+            store: NoopStore(),
+            bytes: bytes,
+            onReport: { _ in }
+        )
+        defer {
+            let target = edge
+            Task { try? await target.close() }
+        }
+
+        let lightEnv = NuxMachineEnvironment(dark: false, textSize: 17)
+        let darkEnv = NuxMachineEnvironment(dark: true, textSize: 17)
+
+        await edge.environment(lightEnv, now: 900)
+        await edge.start(event: "started", now: 1_000)
+        let shownOpt = await edge.shown
+        let shown = try XCTUnwrap(shownOpt)
+        let playerOpt = await edge.screen(for: shown)
+        let player = try XCTUnwrap(playerOpt)
+
+        try await player.setLayoutSize(width: 160, height: 100)
+        _ = await edge.frame(elapsedSeconds: 1.0 / 60.0, now: 1_016)
+        let (lightBgra, lightRow) = try await renderReadbackBGRA(player: player, width: 160, height: 100)
+        let lightPixel = pixelRGBA(in: lightBgra, bytesPerRow: lightRow, x: 80, y: 50)
+        XCTAssertEqual(Int(lightPixel.r), 0x25, accuracy: 4, "Expected light #2563eb before dark toggle, got \(lightPixel)")
+        XCTAssertEqual(Int(lightPixel.g), 0x63, accuracy: 4, "Expected light #2563eb before dark toggle, got \(lightPixel)")
+        XCTAssertEqual(Int(lightPixel.b), 0xeb, accuracy: 4, "Expected light #2563eb before dark toggle, got \(lightPixel)")
+
+        // Toggle dark mode on the ALREADY-OPEN page, then trigger an in-page `presentation="none"`
+        // transition (`second`) inside the SAME native page & `NuxFile` (`playerAfter === player`).
+        // The newly mounted row must clone the refreshed dark `#e11d48` template from the live file!
+        await edge.environment(darkEnv, now: 1_050)
+        let faultAfterDark = await edge.fault
+        XCTAssertNil(faultAfterDark, "Environment refresh must not fault: \(String(describing: faultAfterDark))")
+
+        await edge.wake(now: 1_100)
+        let pageAfterWakeOpt = await edge.shown
+        let pageAfterWake = try XCTUnwrap(pageAfterWakeOpt)
+        XCTAssertEqual(pageAfterWake, shown, "In-page 'none' row must remain on the same native page")
+        let playerAfterWakeOpt = await edge.screen(for: pageAfterWake)
+        let playerAfterWake = try XCTUnwrap(playerAfterWakeOpt)
+        XCTAssertTrue(playerAfterWake === player, "In-page transition must reuse the already-open NuxFile player")
+
+        _ = await edge.frame(elapsedSeconds: 1.0 / 60.0, now: 1_116)
+        _ = await edge.frame(elapsedSeconds: 1.0 / 60.0, now: 1_132)
+        let (darkBgra, darkRow) = try await renderReadbackBGRA(player: playerAfterWake, width: 160, height: 100)
+        let darkPixel = pixelRGBA(in: darkBgra, bytesPerRow: darkRow, x: 80, y: 50)
+        XCTAssertEqual(Int(darkPixel.r), 0xe1, accuracy: 4, "Expected dark #e11d48 on in-page row after dark toggle, got \(darkPixel)")
+        XCTAssertEqual(Int(darkPixel.g), 0x1d, accuracy: 4, "Expected dark #e11d48 on in-page row after dark toggle, got \(darkPixel)")
+        XCTAssertEqual(Int(darkPixel.b), 0x48, accuracy: 4, "Expected dark #e11d48 on in-page row after dark toggle, got \(darkPixel)")
 
         try await edge.close()
     }
