@@ -856,6 +856,10 @@ package actor NuxMachineEdge {
     /// Optional standalone client-call router invoked before built-in
     /// `open_link` / `store` handling when a client `call` row arrives.
     private let callHandler: (@Sendable (NuxMachineCall) -> Task<NuxMachineReply, any Error>?)?
+    /// Optional local server-call router invoked before `serverCall` / offline
+    /// fallback when a `call.place == .server` row arrives (for example, local
+    /// review/preview hosts mocking `nuxie/person:access`).
+    private let localServerCallHandler: (@Sendable (NuxMachineCall) -> Task<NuxMachineReply, any Error>?)?
     /// Optional override for `player.step(...)` used by tests verifying
     /// `HostFault::EngineDeadline`.
     private let stepDriver: (@Sendable (NuxieNativeRuntime, [NuxieNativePointerEvent], [NuxieNativeFocusInput], [NuxieNativeTextEdit], Float) async throws -> NuxieNativePlayerStepResult)?
@@ -1379,6 +1383,7 @@ package actor NuxMachineEdge {
         serverCall: (@Sendable (NuxMachineCallID, Data) async -> NuxMachineServerCallOutcome)? = nil,
         openLink: (@Sendable (URL) async -> Bool)? = nil,
         callHandler: (@Sendable (NuxMachineCall) -> Task<NuxMachineReply, any Error>?)? = nil,
+        localServerCallHandler: (@Sendable (NuxMachineCall) -> Task<NuxMachineReply, any Error>?)? = nil,
         prepareClientReads: (@Sendable ([UInt32]) async -> Void)? = nil,
         canStart: (@Sendable () async -> Bool)? = nil,
         clientReadHoldTimeout: TimeInterval = NuxMachineEdge.defaultClientReadHoldTimeout,
@@ -1402,6 +1407,7 @@ package actor NuxMachineEdge {
             serverCall: serverCall,
             openLink: openLink,
             callHandler: callHandler,
+            localServerCallHandler: localServerCallHandler,
             prepareClientReads: prepareClientReads,
             canStart: canStart,
             clientReadHoldTimeout: clientReadHoldTimeout,
@@ -1430,6 +1436,7 @@ package actor NuxMachineEdge {
         serverCall: (@Sendable (NuxMachineCallID, Data) async -> NuxMachineServerCallOutcome)? = nil,
         openLink: (@Sendable (URL) async -> Bool)? = nil,
         callHandler: (@Sendable (NuxMachineCall) -> Task<NuxMachineReply, any Error>?)? = nil,
+        localServerCallHandler: (@Sendable (NuxMachineCall) -> Task<NuxMachineReply, any Error>?)? = nil,
         prepareClientReads: (@Sendable ([UInt32]) async -> Void)? = nil,
         canStart: (@Sendable () async -> Bool)? = nil,
         clientReadHoldTimeout: TimeInterval = NuxMachineEdge.defaultClientReadHoldTimeout,
@@ -1458,6 +1465,7 @@ package actor NuxMachineEdge {
         self.serverCall = serverCall
         self.openLink = openLink ?? Self.defaultOpenLink
         self.callHandler = callHandler
+        self.localServerCallHandler = localServerCallHandler
         self.prepareClientReads = prepareClientReads
         self.canStart = canStart
         self.clientReadHoldTimeout = clientReadHoldTimeout
@@ -4532,6 +4540,7 @@ package actor NuxMachineEdge {
     /// task state without settling the call offline.
     private func serverCallFinished(_ id: NuxMachineCallID) {
         working[id] = nil
+        storeTasks[id] = nil
         serverTasks[id] = nil
         unanswered.remove(id)
     }
@@ -5590,6 +5599,8 @@ package actor NuxMachineEdge {
         }
         for (id, task) in serverTasks where !live.contains(id) {
             task.cancel()
+            storeTasks[id]?.cancel()
+            storeTasks[id] = nil
             serverTasks[id] = nil
             working[id] = nil
             unanswered.remove(id)
@@ -5609,6 +5620,40 @@ package actor NuxMachineEdge {
         log.append(.call(call))
         unanswered.insert(call.id)
         guard call.place == .client else {
+            if let localServerCallHandler, let work = localServerCallHandler(call) {
+                storeTasks[call.id] = work
+                if !call.awaited {
+                    unanswered.remove(call.id)
+                    working[call.id] = Task { [weak self] in
+                        _ = try? await work.value
+                        await self?.serverCallFinished(call.id)
+                    }
+                    return
+                }
+                // Only calls with arrival records appear in `session.callAsks()`;
+                // prepared server source reads (e.g. constant `access("pro")`) do
+                // not, so tracking only arrival-backed calls in `serverTasks`
+                // cancels superseded on-demand reads without cancelling prepared reads.
+                let tracksSupersession = (try? session.callArrival(for: call.id)) != nil
+                let task = Task { [weak self] in
+                    let reply: Result<NuxMachineReply, any Error>
+                    do {
+                        reply = .success(try await work.value)
+                    } catch {
+                        reply = .failure(error)
+                    }
+                    guard !Task.isCancelled else {
+                        await self?.serverCallFinished(call.id)
+                        return
+                    }
+                    await self?.arrived(call, .reply(reply))
+                }
+                working[call.id] = task
+                if tracksSupersession {
+                    serverTasks[call.id] = task
+                }
+                return
+            }
             // When `serverCall` is wired (e.g. `PrimerDevice`), delegate offline
             // decisions to it so `deliveryGate` and `.asking` admission govern
             // delivery. Only short-circuit `session.told.online == false` here
