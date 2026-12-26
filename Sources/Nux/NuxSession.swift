@@ -55,6 +55,8 @@ public final class NuxSession {
     package var supportsHapticsOverride: Bool?
     /// Test seam injecting a custom `NuxMachineHapticActuator` into the session's edge.
     package var hapticActuatorOverride: (any NuxMachineHapticActuator)?
+    /// Test seam injecting a custom `Scene3dAudioPlayer` into the session's edge.
+    package var scene3dAudioOverride: Scene3dAudioPlayer?
 
     private var activeEdge: NuxMachineEdge? {
         if case .running(let edge) = lifecycle {
@@ -259,8 +261,10 @@ public final class NuxSession {
                 keepDisk: keepDisk,
                 callHandler: router.makeMachineCallHandler(allowsHostExterns: bundle.allowsHostExterns),
                 engineStepDeadline: NuxMachineEdge.defaultEngineStepDeadline,
+                scene3dAudio: scene3dAudioOverride,
                 hapticActuator: hapticActuator,
                 trustsNativeShaders: bundle.trustsNativeShaders,
+                allowsAudioPlayback: bundle.trustsScripts || bundle.allowsHostExterns,
                 onReport: { [weak self] report in
                     Task { @MainActor [weak self] in
                         self?.handleEdgeReport(report)

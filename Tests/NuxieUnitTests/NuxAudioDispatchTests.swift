@@ -1,0 +1,1228 @@
+#if os(iOS) && !targetEnvironment(macCatalyst) && NUX_MACHINE_ENABLED && canImport(NuxMachine) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
+import AVFoundation
+import CryptoKit
+import Foundation
+import XCTest
+@testable import Nux
+@testable import NuxEngine
+@testable import NuxMachine
+
+/// End-to-end unit & integration tests proving declarative `"nux/audio"`
+/// (`play_audio` / `stop_audio`) parity across `Scene3dAudioPlayer`,
+/// `NuxMachineEdge`, and standalone `NuxSession` using real PRMP v36 plans
+/// compiled with `nux@33129b9c6` on plain Primer screens with zero `<scene3d>`.
+final class NuxAudioDispatchTests: XCTestCase {
+    // MARK: - Deterministic Mock Backend & Helpers
+
+    private final class MockAudioBackend: Scene3dAudioBackend, @unchecked Sendable {
+        struct StartedVoice: Equatable {
+            let id: UInt64
+            let path: String
+            let byteCount: Int
+            let volume: Float
+            let pitch: Float
+            let looping: Bool
+            let muted: Bool
+            let paused: Bool
+        }
+
+        private let lock = NSLock()
+        private let failStartPaths: Set<String>
+        private(set) var started: [StartedVoice] = []
+        private(set) var stoppedIds: [UInt64] = []
+        private(set) var disposed = false
+        private var endCallbacks: [UInt64: @Sendable (UInt64) -> Void] = [:]
+
+        init(failStartPaths: Set<String> = []) {
+            self.failStartPaths = failStartPaths
+        }
+
+        func startVoice(
+            id: UInt64,
+            path: String,
+            bytes: Data,
+            volume: Float,
+            pitch: Float,
+            looping: Bool,
+            muted: Bool,
+            paused: Bool,
+            onEnded: @escaping @Sendable (UInt64) -> Void
+        ) -> Bool {
+            lock.withLock {
+                if failStartPaths.contains(path) {
+                    return false
+                }
+                started.append(StartedVoice(
+                    id: id,
+                    path: path,
+                    byteCount: bytes.count,
+                    volume: volume,
+                    pitch: pitch,
+                    looping: looping,
+                    muted: muted,
+                    paused: paused
+                ))
+                endCallbacks[id] = onEnded
+                return true
+            }
+        }
+
+        func stopVoice(id: UInt64) {
+            lock.withLock {
+                stoppedIds.append(id)
+                endCallbacks.removeValue(forKey: id)
+            }
+        }
+
+        func setMuted(_ muted: Bool) {}
+        func setPaused(_ paused: Bool) {}
+        func invalidateClip(path: String) {}
+
+        func dispose() {
+            lock.withLock {
+                disposed = true
+                endCallbacks.removeAll()
+            }
+        }
+
+        func simulateEnded(id: UInt64) {
+            let callback: (@Sendable (UInt64) -> Void)? = lock.withLock {
+                endCallbacks.removeValue(forKey: id)
+            }
+            callback?(id)
+        }
+
+        func snapshotStarted() -> [StartedVoice] {
+            lock.withLock { started }
+        }
+
+        func snapshotStoppedIds() -> [UInt64] {
+            lock.withLock { stoppedIds }
+        }
+
+        var isDisposed: Bool {
+            lock.withLock { disposed }
+        }
+    }
+
+    private struct StaticByteSource: NuxMachineByteSource {
+        let payloads: [String: Data]
+        let allowSyncCache: Bool
+
+        init(payloads: [String: Data], allowSyncCache: Bool = false) {
+            self.payloads = payloads
+            self.allowSyncCache = allowSyncCache
+        }
+
+        func bytes(for path: String) async throws -> Data {
+            guard let data = payloads[path] else {
+                throw NuxMachineByteSourceFault.noFile(path)
+            }
+            return data
+        }
+
+        func cachedBytesSync(for path: String, maxBytes: Int) -> Data? {
+            guard allowSyncCache, let data = payloads[path], data.count <= maxBytes else {
+                return nil
+            }
+            return data
+        }
+    }
+
+    private final class GatedByteSource: NuxMachineByteSource, @unchecked Sendable {
+        private let lock = NSLock()
+        private let payloads: [String: Data]
+        private var waiters: [String: [CheckedContinuation<Data, any Error>]] = [:]
+        private var released = false
+
+        init(payloads: [String: Data]) {
+            self.payloads = payloads
+        }
+
+        func bytes(for path: String) async throws -> Data {
+            try await withCheckedThrowingContinuation { continuation in
+                let immediate: Result<Data, any Error>? = lock.withLock {
+                    if released {
+                        if let data = payloads[path] {
+                            return .success(data)
+                        }
+                        return .failure(NuxMachineByteSourceFault.noFile(path))
+                    }
+                    waiters[path, default: []].append(continuation)
+                    return nil
+                }
+                if let immediate {
+                    continuation.resume(with: immediate)
+                }
+            }
+        }
+
+        func releaseAll() {
+            let pending: [(String, [CheckedContinuation<Data, any Error>])] = lock.withLock {
+                released = true
+                let copy = Array(waiters)
+                waiters.removeAll()
+                return copy
+            }
+            for (path, list) in pending {
+                let result: Result<Data, any Error> = payloads[path].map { .success($0) }
+                    ?? .failure(NuxMachineByteSourceFault.noFile(path))
+                for cont in list {
+                    cont.resume(with: result)
+                }
+            }
+        }
+    }
+
+    private final class RejectingStore: NuxMachineStore, @unchecked Sendable {
+        private let lock = NSLock()
+        private(set) var receivedCalls: [NuxMachineCall] = []
+
+        func perform(_ call: NuxMachineCall) -> Task<NuxMachineReply, any Error> {
+            lock.withLock { receivedCalls.append(call) }
+            return Task {
+                throw NuxMachineStoreFault.unknownExtern(call.externName)
+            }
+        }
+
+        func snapshotCalls() -> [NuxMachineCall] {
+            lock.withLock { receivedCalls }
+        }
+    }
+
+    private final class CallRecorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private(set) var calls: [(library: String?, name: String)] = []
+
+        func record(library: String?, name: String) {
+            lock.withLock { calls.append((library, name)) }
+        }
+
+        func snapshot() -> [(library: String?, name: String)] {
+            lock.withLock { calls }
+        }
+    }
+
+    private static func makePCM16MonoWAV(
+        sampleRate: Int = 44_100,
+        sampleCount: Int = 2_205,
+        frequencyHz: Double = 440.0
+    ) -> Data {
+        let numChannels: UInt16 = 1
+        let bitsPerSample: UInt16 = 16
+        let bytesPerSample = Int(bitsPerSample / 8)
+        let dataByteCount = sampleCount * Int(numChannels) * bytesPerSample
+        let riffChunkSize = UInt32(36 + dataByteCount)
+        let byteRate = UInt32(sampleRate * Int(numChannels) * bytesPerSample)
+        let blockAlign = UInt16(Int(numChannels) * bytesPerSample)
+
+        var data = Data(capacity: 44 + dataByteCount)
+        func appendLE<T: FixedWidthInteger>(_ value: T) {
+            var le = value.littleEndian
+            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+        }
+
+        data.append(contentsOf: "RIFF".utf8)
+        appendLE(riffChunkSize)
+        data.append(contentsOf: "WAVE".utf8)
+        data.append(contentsOf: "fmt ".utf8)
+        appendLE(UInt32(16))
+        appendLE(UInt16(1))
+        appendLE(numChannels)
+        appendLE(UInt32(sampleRate))
+        appendLE(byteRate)
+        appendLE(blockAlign)
+        appendLE(bitsPerSample)
+        data.append(contentsOf: "data".utf8)
+        appendLE(UInt32(dataByteCount))
+
+        let angularStep = 2.0 * Double.pi * frequencyHz / Double(sampleRate)
+        for index in 0..<sampleCount {
+            let sample = Int16(sin(angularStep * Double(index)) * 8_000.0)
+            appendLE(sample)
+        }
+        return data
+    }
+
+    private static func makeMP3SyncStub(frames: Int = 4) -> Data {
+        var frame = Data([0xFF, 0xFB, 0x90, 0x00])
+        frame.append(Data(repeating: 0, count: 413))
+        var out = Data(capacity: frame.count * frames)
+        for _ in 0..<frames {
+            out.append(frame)
+        }
+        return out
+    }
+
+    private static func sha256Hex(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    // MARK: - Compiled PRMP v36 Fixtures (`nux@33129b9c6`, zero `<scene3d>`)
+
+    /// Standalone Primer plan compiled with `nux build --standalone`:
+    /// - `on opened`: `play_audio(src="sfx/bed.mp3", volume=0.35, loop=true)` + pushes plain `Home()`
+    /// - `cmd == "chime"`: `play_audio(src="sfx/chime.wav", volume=0.85, pitch=1.15)`
+    /// - `cmd == "ambience"`: `play_audio(src="sfx/ambience.wav", volume=0.5, pitch=1.0, loop=true)`
+    /// - `cmd == "stop_bed"`: `stop_audio(src="sfx/bed.mp3")`
+    /// - `cmd == "stop_all"`: `stop_audio()`
+    /// - `cmd == "finish"`: `play_audio(src="sfx/chime.wav", volume=0.9)` + `exit`
+    /// - `cmd == "close_stack"`: `play_audio(src="sfx/chime.wav", volume=0.9)` + `nav = back(nav)`
+    /// - `cmd == "ping"`: `custom_ping(tag="ok")`
+    private static let standaloneAudioPlanBase64: String = [
+        "UFJNUCQAAQAAAAAAAAABAAAAAAAAAAABEQAAAAEDCAEAAAAHAAAAAAQAAAAACAMAAAAHBAAAAAIAAAAACQAAAAACCQcAAAAH",
+        "BgAAAAQAAAAABwoAAAAAAAAAAAkBAAAABwoAAAABAAAAAAcLAAAAAQAAAAAHDAAAAAAAAAAABwwAAAAAAAAAAAcMAAAAAwAA",
+        "AAAPAAAAAwAAAAMAAAAAAAAAAAMAAAAEAAAAAAAAAAADAAAABQAAAAIAAAAAAwAAAAYAAAABAAAAAAUAAAAHAAAABAAAAAAF",
+        "AAAACAAAAAAAAAAACQAAAA4AAAABAAAAAAkAAAAPAAAABgAAAAAJAAAAEAAAAAYAAAAACQAAABEAAAAIAAAAAAwAAAAOAAAA",
+        "CwAAAAANAAAAGAAAAAEAAAAAEAAAAAQAAAAAAAAAABAAAAAFAAAAAgAAAAAQAAAABgAAAAEAAAAAAAAAAAAAAAAAAAAAAQAA",
+        "AAIAAAAFAAAAAAAAAAIAAAAAAAEAAAAAAAADAAAAEwAAAAoAAAAAAAAAAQAAAAYAAAAOAAAAAAABGQAAAA4AAAABAAAAAQAA",
+        "ABQAAABnAAAAAAABJgAAAA8AAAACAAAAAAAAAIsAAAACAAAAAAADAgAAAAAAAAAAAAAAAQAAAAAAAAABAAAACQAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAD/////AQEBAAAAAAAA",
+        "AAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAKAAAAAgAAAAQAAAAAAAEAAAAAAAAAAAAAAAACAAAAAAAAAAIAAAAAAAAAAAAA",
+        "AAAAAwAAAAAAAAADAAAAAAAAAAADAAAACwAAAA4AAACZAQAAAAAAAgAAAABI7gEAAAAAAgAAAAkAAAAApAEBAAAAAAsAAAAA",
+        "AAAAAJkBAAsAAAACAAAAAEjuAQAAAAANAAAAAgAAAACGAAEAAAAADwAAAAEAAAAAhwABAgAAABAAAAACAAAAAIkAAQIAAAAS",
+        "AAAABAAAAAAUAAEEAAAAFgAAAAAAAAAAEgABBQAAABYAAAABAAAAAJAAAQQAAAAXAAAAAgAAAACQAAEEAAAAGQAAAAIAAAAA",
+        "nAIBAgAAABsAAAAAAAAAAKQBAQAAAAAbAAAAAAAAAAAbAAAABAAFJwAAAO4BBwIAAABI7gIBAAAASe4CAQAAAE7uAgIAAABd",
+        "7gIBAAAAXu4BAADDQ1/uAQAAAABg7gIBAAAAYe4BAABTRGLuAQAAAAAEAAUoAAAA7gEHCgAAAEjuAgAAAABJ7gIBAAAAGQEC",
+        "AAAAABABBwQAAAAMAQUpAAAAFwEIKgAAABIBAQAAgEFyAQEAAIC/hgEBAAAAACUABAAAAP8hAQJ0aGd3IAEBAADIQyEBAnpz",
+        "cG8gAQEAAIBBAgAAAAAAAAABAAAABAAAABIBAgAAAAABAAAACAAAACABAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB",
+        "AAAAAAEQAAAAAAABAAAACwAAAAwAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAAEBJQAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQUAAAECAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAAAAEAAAAAAAAAAAADAAAADQAAAAkAAAABAAADEgAAABYAAAAMAAAAAQAAAxIAAAAXAAAADQAAAAEAAAEA",
+        "AAAAAAAAAAAAAAAAAAAAAQAAABUAAAABAAAAAQEBAAAAAAEAAAAkAAAAewAAAAsAAAAAAAGGAAAABQAAAAAABAEAAAABAQEA",
+        "AAAAAQAAAAYAAABvcGVuZWQAAAAABAAAAAEACAsAAABzZngvYmVkLm1wMwgNAAAAc2Z4L2NoaW1lLndhdggQAAAAc2Z4L2Ft",
+        "YmllbmNlLndhdgAAAAAAAAAAKwAAAAAAAAAXAAAAY29tLmFjbWUuYXVkaW8uZGlzcGF0Y2gDAAAAbmF2AgAAAGlkBQAAAHJv",
+        "dXRlBgAAAHBhcmFtcwUAAABxdWVyeQcAAABlbnRyaWVzBAAAAG5leHQEAAAASG9tZQkAAABmb250LXNpemUEAAAAaG9tZQEA",
+        "AAAvCgAAAHBsYXlfYXVkaW8DAAAAc3JjBgAAAHZvbHVtZQUAAABwaXRjaAQAAABsb29wCQAAAG51eC9hdWRpbwUAAABiZWdp",
+        "bgsAAABzZngvYmVkLm1wMwMAAABjbWQKAAAAc3RvcF9hdWRpbwsAAABjdXN0b21fcGluZwMAAAB0YWcHAAAAcnVuX2NtZAUA",
+        "AABjaGltZQ0AAABzZngvY2hpbWUud2F2CAAAAGFtYmllbmNlEAAAAHNmeC9hbWJpZW5jZS53YXYIAAAAc3RvcF9iZWQIAAAA",
+        "c3RvcF9hbGwGAAAAZmluaXNoCwAAAGNsb3NlX3N0YWNrBAAAAHBpbmcCAAAAb2sIAAAAZGlzcGF0Y2gGAAAAb3BlbmVkBwAA",
+        "AGF0IHJlc3QGAAAAY29sdW1uBAAAAHRleHQKAAAAQXVkaW8gVGVzdAYAAABTeXN0ZW2NAAAANQEwSwIBAAAAAAAA8D8gMAMU",
+        "AAAAAWZmZmZmZtY/CQQCAQkKBAA9AAAAAAwAAAAANQIAAAAAAAA1AzYAAAAABDBGAAAAAC4DAAAALAQAAAAHAAAAAAMaAAAA",
+        "JC0QAAAAAxsAAAABMzMzMzMz6z8JAWZmZmZmZvI/CQQKBAA9AAAAACxlAAAARgAAAAAuEwAAACwUAAAABwEAAAADHAAAACQt",
+        "IQAAAAMdAAAAAQAAAAAAAOA/CQEAAAAAAADwPwkCAQkKBAA9AAAAACxlAAAARgAAAAAuJAAAACwlAAAABwIAAAADHgAAACQt",
+        "LQAAAAMUAAAACQoBAD0BAAAALGUAAABGAAAAAC4wAAAALDEAAAAHAwAAAAMfAAAAJC04AAAABAoBAD0BAAAALGUAAABGAAAA",
+        "AC47AAAALDwAAAAHBAAAAAMgAAAAJC1IAAAAAxsAAAABzczMzMzM7D8JBAQKBAA9AAAAADssZQAAAEYAAAAALksAAAAsTAAA",
+        "AAcFAAAAAyEAAAAkLVoAAAADGwAAAAHNzMzMzMzsPwkEBAoEAD0AAAAADAAAAAA1BDYAAAAALGUAAABGAAAAAC5dAAAALF4A",
+        "AAAHBgAAAAMiAAAAJC1lAAAAAyMAAAAKAQA9AgAAACxlAAAABDBGAAAAAC4DAAAALAQAAAAHBwAAAAMAAAAAJS0JAAAARCwK",
+        "AAAAAgAwRgAAAAAuAwAAACwEAAAABwgAAAAwBDAJAAAAAwAAAAADAAAAAAMAAAAAAwAAAAADAAAAAAMAAAAAAwAAAAADAAAA",
+        "AAMAAAAA",
+    ].joined()
+
+    /// Nuxie delivery plan compiled with `nux build --platform nuxie` using
+    /// `use audio from "nuxie/media"` + `media.lock` resolving to
+    /// `.nuxie/media/ade453b6d5fc720acc24dd0602d5b5e086f56cb7c50190f4641a76d14014ce3a.mp3`:
+    /// - `on opened`: `play_audio(src=crack.address, volume=0.9, pitch=1.05)` + pushes plain `Home()`
+    /// - `cmd == "replay"`: `play_audio(src=crack.address, volume=0.75, loop=true)`
+    /// - `cmd == "stop"`: `stop_audio(src=crack.address)`
+    /// - `cmd == "finish"`: `play_audio(src=crack.address, volume=0.8)` + `exit`
+    private static let falMediaAudioPath = ".nuxie/media/ade453b6d5fc720acc24dd0602d5b5e086f56cb7c50190f4641a76d14014ce3a.mp3"
+    private static let falMediaAudioPlanBase64: String = [
+        "UFJNUCQAAQAAAAAAAAABAAAAAAAAAAABEQAAAAEDCAEAAAAHAAAAAAQAAAAACAMAAAAHBAAAAAIAAAAABwYAAAACAAAAAAkA",
+        "AAAAAgkIAAAABwgAAAAEAAAAAAcMAAAAAAAAAAAJAQAAAAcMAAAAAQAAAAAHDQAAAAAAAAAABw0AAAAAAAAAAAcNAAAAAwAA",
+        "AAAQAAAAAwAAAAMAAAAAAAAAAAMAAAAEAAAAAAAAAAADAAAABQAAAAIAAAAAAwAAAAYAAAABAAAAAAUAAAAHAAAABAAAAAAF",
+        "AAAACAAAAAAAAAAABgAAAA0AAAABAAAAAAYAAAAOAAAAAAAAAAAKAAAAEAAAAAEAAAAACgAAABEAAAAHAAAAAAoAAAASAAAA",
+        "BwAAAAAKAAAAEwAAAAkAAAAADQAAABAAAAAMAAAAABAAAAAEAAAAAAAAAAAQAAAABQAAAAIAAAAAEAAAAAYAAAABAAAAAAAA",
+        "AAAAAAAAAAAAAAEAAAACAAAABQAAAAAAAAACAAAAAAABAAAAAAAAAwAAABUAAAALAAAAAAAAAAEAAAAGAAAADwAAAAAAARgA",
+        "AAAOAAAAAQAAAAAAAAAVAAAAMQAAAAAAAR4AAAAPAAAAAQAAAAAAAABWAAAAAgAAAAAAAwEAAAAAAAAAAAAAAAEAAAAJAAAA",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAP////8BAQEA",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAoAAAACAAAABAAAAAAAAQAAAAAAAAAAAAAAAAIAAAAAAAAAAgAAAAAA",
+        "AAAAAAAAAAADAAAAAAAAAAMAAAAAAAAAAAMAAAALAAAADgAAAJkBAAAAAAACAAAAAEjuAQAAAAACAAAACQAAAACkAQEAAAAA",
+        "CwAAAAAAAAAAmQEACwAAAAIAAAAASO4BAAAAAA0AAAACAAAAAIYAAQAAAAAPAAAAAQAAAACHAAECAAAAEAAAAAIAAAAAiQAB",
+        "AgAAABIAAAAEAAAAABQAAQQAAAAWAAAAAAAAAAASAAEFAAAAFgAAAAEAAAAAkAABBAAAABcAAAACAAAAAJAAAQQAAAAZAAAA",
+        "AgAAAACcAgECAAAAGwAAAAAAAAAApAEBAAAAABsAAAAAAAAAABsAAAAEAAUfAAAA7gEHAgAAAEjuAgEAAABJ7gIBAAAATu4C",
+        "AgAAAF3uAgEAAABe7gEAAMNDX+4BAAAAAGDuAgEAAABh7gEAAFNEYu4BAAAAAAQABSAAAADuAQcKAAAASO4CAAAAAEnuAgEA",
+        "AAAZAQIAAAAAEAEHBAAAAAwBBSEAAAAXAQgiAAAAEgEBAACAQXIBAQAAgL+GAQEAAAAAJQAEAAAA/yEBAnRoZ3cgAQEAAMhD",
+        "IQECenNwbyABAQAAgEECAAAAAAAAAAEAAAAEAAAAEgECAAAAAAEAAAAIAAAAIAECAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "AAAAAAEAAAAAARAAAAAAAAEAAAALAAAADAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAA",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAAAAQEdAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBBQAAAQIAAAAA",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAIAAAAPAAAACgAAAAEAAAMUAAAAFwAAAA0AAAABAAADFAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAABAAAAFgAAAAEAAAABAQEAAAAAAQAAABwAAABGAAAACwAAAAAAAVEAAAAFAAAAAAAEAQAAAAEBAQAAAAABAAAA",
+        "BgAAAG9wZW5lZAAAAAACAAAAAQAIUQAAAC5udXhpZS9tZWRpYS9hZGU0NTNiNmQ1ZmM3MjBhY2MyNGRkMDYwMmQ1YjVlMDg2",
+        "ZjU2Y2I3YzUwMTkwZjQ2NDFhNzZkMTQwMTRjZTNhLm1wMwAAAAAAAAAAIwAAAAAAAAANAAAAZXhwX2ZhbF9hdWRpbwMAAABu",
+        "YXYCAAAAaWQFAAAAcm91dGUGAAAAcGFyYW1zBQAAAHF1ZXJ5BwAAAGVudHJpZXMEAAAAbmV4dAQAAABIb21lCQAAAGZvbnQt",
+        "c2l6ZQQAAABob21lAQAAAC8HAAAAYWRkcmVzcwcAAABzZWNvbmRzCgAAAHBsYXlfYXVkaW8DAAAAc3JjBgAAAHZvbHVtZQUA",
+        "AABwaXRjaAQAAABsb29wCQAAAG51eC9hdWRpbwUAAABiZWdpbgMAAABjbWQKAAAAc3RvcF9hdWRpbwcAAABydW5fY21kBgAA",
+        "AHJlcGxheQQAAABzdG9wBgAAAGZpbmlzaAgAAABkaXNwYXRjaAYAAABvcGVuZWQHAAAAYXQgcmVzdAYAAABjb2x1bW4EAAAA",
+        "dGV4dAkAAABGYWwgQXVkaW8GAAAAU3lzdGVtWAAAADUBMEsCAQAAAAAAAPA/IDAHAAAAABwAAAHNzMzMzMzsPwkBzczMzMzM",
+        "8D8JBAoEAD0AAAAADAAAAAA1AgAAAAAAADUDNgAAAAAEMEYAAAAALgMAAAAsBAAAAAcBAAAAAxkAAAAkLREAAAAHAgAAABwA",
+        "AAEAAAAAAADoPwkEAgEJCgQAPQAAAAAsLwAAAEYAAAAALhQAAAAsFQAAAAcDAAAAAxoAAAAkLR4AAAAHBAAAABwAAAkKAQA9",
+        "AQAAACwvAAAARgAAAAAuIQAAACwiAAAABwUAAAADGwAAACQtLwAAAAcGAAAAHAAAAZqZmZmZmek/CQQECgQAPQAAAAA7LC8A",
+        "AAAEMEYAAAAALgMAAAAsBAAAAAcHAAAAAwAAAAAlLQkAAABELAoAAAACADBGAAAAAC4DAAAALAQAAAAHCAAAADAEMAkAAAAG",
+        "AgAAAANRAAAALm51eGllL21lZGlhL2FkZTQ1M2I2ZDVmYzcyMGFjYzI0ZGQwNjAyZDViNWUwODZmNTZjYjdjNTAxOTBmNDY0",
+        "MWE3NmQxNDAxNGNlM2EubXAzATMzMzMzM+s/AwAAAAAGAgAAAANRAAAALm51eGllL21lZGlhL2FkZTQ1M2I2ZDVmYzcyMGFj",
+        "YzI0ZGQwNjAyZDViNWUwODZmNTZjYjdjNTAxOTBmNDY0MWE3NmQxNDAxNGNlM2EubXAzATMzMzMzM+s/AwAAAAAGAgAAAANR",
+        "AAAALm51eGllL21lZGlhL2FkZTQ1M2I2ZDVmYzcyMGFjYzI0ZGQwNjAyZDViNWUwODZmNTZjYjdjNTAxOTBmNDY0MWE3NmQx",
+        "NDAxNGNlM2EubXAzATMzMzMzM+s/AwAAAAAGAgAAAANRAAAALm51eGllL21lZGlhL2FkZTQ1M2I2ZDVmYzcyMGFjYzI0ZGQw",
+        "NjAyZDViNWUwODZmNTZjYjdjNTAxOTBmNDY0MWE3NmQxNDAxNGNlM2EubXAzATMzMzMzM+s/AwAAAAADAAAAAA==",
+    ].joined()
+
+    // MARK: - 1. Command Parsing & Owner ID Isolation
+
+    func testParseNuxAudioCallsDefaultsClampingAndWildcardStop() {
+        let callID = NuxMachineCallID(record: 1, generation: 1, counter: 1)
+
+        // Full play_audio with clamping.
+        let playCall = NuxMachineCall(
+            id: callID,
+            externName: "play_audio",
+            library: "nux/audio",
+            awaited: false,
+            place: .client,
+            arguments: [
+                NuxMachineField(name: "src", value: .text(".nuxie/media/chime.mp3")),
+                NuxMachineField(name: "volume", value: .number(4.0)),
+                NuxMachineField(name: "pitch", value: .number(0.01)),
+                NuxMachineField(name: "loop", value: .bool(true)),
+            ]
+        )
+        XCTAssertEqual(
+            Scene3dAudioCommand.parse(nuxAudioCall: playCall),
+            Scene3dAudioCommand(
+                action: .play,
+                ownerId: Scene3dAudioPlayer.sessionAudioOwnerId,
+                path: ".nuxie/media/chime.mp3",
+                volume: 2.0,
+                pitch: 0.1,
+                looping: true
+            )
+        )
+
+        // Defaults when optionals are `.nothing` or omitted.
+        let defaultPlay = NuxMachineCall(
+            id: callID,
+            externName: "play_audio",
+            library: "nux/audio",
+            awaited: false,
+            place: .client,
+            arguments: [
+                NuxMachineField(name: "src", value: .text("sfx/click.wav")),
+                NuxMachineField(name: "volume", value: .nothing),
+                NuxMachineField(name: "pitch", value: .number(.nan)),
+                NuxMachineField(name: "loop", value: .nothing),
+            ]
+        )
+        XCTAssertEqual(
+            Scene3dAudioCommand.parse(nuxAudioCall: defaultPlay),
+            Scene3dAudioCommand(
+                action: .play,
+                ownerId: 0,
+                path: "sfx/click.wav",
+                volume: 1.0,
+                pitch: 1.0,
+                looping: false
+            )
+        )
+
+        // Empty or missing src on play_audio fails soft (`nil`).
+        let emptySrcPlay = NuxMachineCall(
+            id: callID,
+            externName: "play_audio",
+            library: "nux/audio",
+            awaited: false,
+            place: .client,
+            arguments: [NuxMachineField(name: "src", value: .text(""))]
+        )
+        XCTAssertNil(Scene3dAudioCommand.parse(nuxAudioCall: emptySrcPlay))
+
+        let missingSrcPlay = NuxMachineCall(
+            id: callID,
+            externName: "play_audio",
+            library: "nux/audio",
+            awaited: false,
+            place: .client,
+            arguments: []
+        )
+        XCTAssertNil(Scene3dAudioCommand.parse(nuxAudioCall: missingSrcPlay))
+
+        // stop_audio(src) targets specific path; stop_audio() / none / "" produces wildcard (`path == ""`).
+        let targetedStop = NuxMachineCall(
+            id: callID,
+            externName: "stop_audio",
+            library: "nux/audio",
+            awaited: false,
+            place: .client,
+            arguments: [NuxMachineField(name: "src", value: .text("sfx/bed.mp3"))]
+        )
+        XCTAssertEqual(
+            Scene3dAudioCommand.parse(nuxAudioCall: targetedStop),
+            Scene3dAudioCommand(action: .stop, ownerId: 0, path: "sfx/bed.mp3", volume: 0.0, pitch: 1.0, looping: false)
+        )
+
+        for emptyArgs in [[], [NuxMachineField(name: "src", value: .nothing)], [NuxMachineField(name: "src", value: .text(""))]] {
+            let wildcardStop = NuxMachineCall(
+                id: callID,
+                externName: "stop_audio",
+                library: "nux/audio",
+                awaited: false,
+                place: .client,
+                arguments: emptyArgs
+            )
+            XCTAssertEqual(
+                Scene3dAudioCommand.parse(nuxAudioCall: wildcardStop),
+                Scene3dAudioCommand(action: .stop, ownerId: 0, path: "", volume: 0.0, pitch: 1.0, looping: false)
+            )
+        }
+
+        // Unrelated libraries, server place, or awaited calls are never hijacked.
+        XCTAssertNil(Scene3dAudioCommand.parse(nuxAudioCall: NuxMachineCall(
+            id: callID, externName: "play_audio", library: "acme/audio", awaited: false, place: .client,
+            arguments: [NuxMachineField(name: "src", value: .text("sfx/a.wav"))]
+        )))
+        XCTAssertNil(Scene3dAudioCommand.parse(nuxAudioCall: NuxMachineCall(
+            id: callID, externName: "play_audio", library: "nux/audio", awaited: true, place: .client,
+            arguments: [NuxMachineField(name: "src", value: .text("sfx/a.wav"))]
+        )))
+        XCTAssertNil(Scene3dAudioCommand.parse(nuxAudioCall: NuxMachineCall(
+            id: callID, externName: "play_audio", library: "nux/audio", awaited: false, place: .server,
+            arguments: [NuxMachineField(name: "src", value: .text("sfx/a.wav"))]
+        )))
+
+        // `<scene3d>` host commands MUST NOT spoof reserved `sessionAudioOwnerId == 0`.
+        let spoofedScene3d = NuxieNativeHostCommand(
+            name: "scene3d.audio",
+            value: .object([
+                NuxieNativeHostField(key: "action", value: .string("play")),
+                NuxieNativeHostField(key: "path", value: .string("sfx/a.wav")),
+                NuxieNativeHostField(key: "ownerId", value: .number(0)),
+            ])
+        )
+        XCTAssertNil(Scene3dAudioCommand.parse(spoofedScene3d))
+    }
+
+    // MARK: - 2. Player Owner Isolation, Path Normalization & Finished One-Shot Drain
+
+    func testPlayerOwnerIsolationWildcardStopAndNormalizedPaths() {
+        let backend = MockAudioBackend()
+        let player = Scene3dAudioPlayer(backend: backend)
+        defer { player.dispose() }
+
+        let bytes = Self.makePCM16MonoWAV(sampleCount: 128)
+        player.registerClip(path: ".nuxie/media/ambience.mp3", bytes: bytes)
+        player.registerClip(path: "sfx/chime.wav", bytes: bytes)
+
+        // Play session loop via `./` prefix (normalizes while preserving `.nuxie/`),
+        // session one-shot, and `<scene3d>` ownerId=1 voice on the same clip path.
+        player.handle(Scene3dAudioCommand(
+            action: .play, ownerId: Scene3dAudioPlayer.sessionAudioOwnerId,
+            path: "./.nuxie/media/ambience.mp3", volume: 0.4, pitch: 1.0, looping: true
+        ))
+        player.handle(Scene3dAudioCommand(
+            action: .play, ownerId: Scene3dAudioPlayer.sessionAudioOwnerId,
+            path: "/sfx/chime.wav", volume: 0.9, pitch: 1.1, looping: false
+        ))
+        player.handle(Scene3dAudioCommand(
+            action: .play, ownerId: 1,
+            path: "sfx/chime.wav", volume: 0.7, pitch: 1.0, looping: true
+        ))
+        XCTAssertEqual(player.activeVoiceCount, 3)
+        XCTAssertEqual(backend.snapshotStarted().map(\.path), [
+            ".nuxie/media/ambience.mp3",
+            "sfx/chime.wav",
+            "sfx/chime.wav",
+        ])
+
+        // Targeted stop on session ambience stops ONLY id=1.
+        player.handle(Scene3dAudioCommand(
+            action: .stop, ownerId: Scene3dAudioPlayer.sessionAudioOwnerId,
+            path: ".nuxie/media/ambience.mp3"
+        ))
+        XCTAssertEqual(backend.snapshotStoppedIds(), [1])
+        XCTAssertEqual(player.activeVoiceCount, 2)
+
+        // Wildcard stop on session owner stops remaining session voice (id=2)
+        // WITHOUT touching `<scene3d>` ownerId=1 (id=3).
+        player.handle(Scene3dAudioCommand(
+            action: .stop, ownerId: Scene3dAudioPlayer.sessionAudioOwnerId,
+            path: ""
+        ))
+        XCTAssertEqual(backend.snapshotStoppedIds(), [1, 2])
+        XCTAssertEqual(player.activeVoiceCount, 1)
+    }
+
+    func testFinishPreservingSessionOneShotsRetainsUntilCompletionThenDisposesWithoutLeak() {
+        let backend = MockAudioBackend()
+        weak var weakPlayer: Scene3dAudioPlayer?
+
+        do {
+            let player = Scene3dAudioPlayer(oneShotDrainSafetyTimeout: 5.0, backend: backend)
+            weakPlayer = player
+
+            let bytes = Self.makePCM16MonoWAV(sampleCount: 128)
+            player.registerClip(path: "sfx/loop.wav", bytes: bytes)
+            player.registerClip(path: "sfx/one_shot.wav", bytes: bytes)
+
+            // id=1: session loop, id=2: session one-shot, id=3: <scene3d> one-shot
+            player.handle(Scene3dAudioCommand(action: .play, ownerId: 0, path: "sfx/loop.wav", looping: true))
+            player.handle(Scene3dAudioCommand(action: .play, ownerId: 0, path: "sfx/one_shot.wav", looping: false))
+            player.handle(Scene3dAudioCommand(action: .play, ownerId: 1, path: "sfx/one_shot.wav", looping: false))
+            XCTAssertEqual(player.activeVoiceCount, 3)
+
+            player.finishPreservingSessionOneShots()
+
+            // Session loop (1) and <scene3d> voice (3) stop immediately; session one-shot (2) survives!
+            XCTAssertEqual(Set(backend.snapshotStoppedIds()), [1, 3])
+            XCTAssertFalse(backend.isDisposed)
+            XCTAssertEqual(player.activeVoiceCount, 1)
+            XCTAssertTrue(player.isRetainingForOneShotDrain)
+
+            // Late plays after finishing are rejected cleanly.
+            player.handle(Scene3dAudioCommand(action: .play, ownerId: 0, path: "sfx/one_shot.wav", looping: false))
+            XCTAssertEqual(backend.snapshotStarted().count, 3)
+        }
+
+        // Player stays self-retained after caller drops its reference until one-shot finishes.
+        XCTAssertNotNil(weakPlayer)
+        XCTAssertFalse(backend.isDisposed)
+
+        // Once the finishing one-shot completes naturally, backend disposes and player deallocates!
+        backend.simulateEnded(id: 2)
+        XCTAssertTrue(backend.isDisposed)
+        XCTAssertNil(weakPlayer)
+    }
+
+    func testFinishPreservingSessionOneShotsSafetyTimeoutDisposesWithoutLeak() async throws {
+        let backend = MockAudioBackend()
+        weak var weakPlayer: Scene3dAudioPlayer?
+
+        do {
+            let player = Scene3dAudioPlayer(oneShotDrainSafetyTimeout: 0.06, backend: backend)
+            weakPlayer = player
+            let bytes = Self.makePCM16MonoWAV(sampleCount: 128)
+            player.registerClip(path: "sfx/one_shot.wav", bytes: bytes)
+            player.handle(Scene3dAudioCommand(action: .play, ownerId: 0, path: "sfx/one_shot.wav", looping: false))
+            player.finishPreservingSessionOneShots()
+            XCTAssertTrue(player.isRetainingForOneShotDrain)
+        }
+
+        XCTAssertNotNil(weakPlayer)
+        let deadline = Date().addingTimeInterval(1.0)
+        while !backend.isDisposed && Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(backend.isDisposed)
+        XCTAssertNil(weakPlayer)
+    }
+
+    // MARK: - 3. Real Compiled Plan in NuxMachineEdge (Zero `<scene3d>`)
+
+    func testEdgeDispatchesCompiledNuxAudioWithoutScene3dIsolatesOwnersAndNeverLeaksExterns() async throws {
+        let planBytes = try XCTUnwrap(Data(base64Encoded: Self.standaloneAudioPlanBase64))
+        let session = try NuxMachineSession(standalonePlan: planBytes)
+        let sceneAssets = try session.sceneAssets()
+        XCTAssertTrue(sceneAssets.contains(.audio(path: "sfx/bed.mp3")))
+        XCTAssertTrue(sceneAssets.contains(.audio(path: "sfx/chime.wav")))
+        XCTAssertTrue(sceneAssets.contains(.audio(path: "sfx/ambience.wav")))
+        XCTAssertFalse(sceneAssets.contains(where: { if case .script = $0 { return true }; return false }))
+
+        let wav = Self.makePCM16MonoWAV(sampleCount: 512)
+        let mp3 = Self.makeMP3SyncStub()
+        let backend = MockAudioBackend()
+        let audioPlayer = Scene3dAudioPlayer(backend: backend)
+        let rejectingStore = RejectingStore()
+        let callRecorder = CallRecorder()
+
+        let edge = NuxMachineEdge(
+            session: session,
+            store: rejectingStore,
+            bytes: StaticByteSource(payloads: [
+                "sfx/bed.mp3": mp3,
+                "sfx/chime.wav": wav,
+                "sfx/ambience.wav": wav,
+            ]),
+            callHandler: { call in
+                callRecorder.record(library: call.library, name: call.externName)
+                return Task { .answer([]) }
+            },
+            scene3dAudio: audioPlayer,
+            onReport: { _ in }
+        )
+
+        var now: Int64 = 10_000
+        await edge.start(event: "opened", now: now)
+        // Cold async byte source: assets arrive and settle on the next frame,
+        // opening the plain Primer screen AND flushing the `on opened` play_audio!
+        await edge.assetsAnswered()
+        _ = await edge.frame(elapsedSeconds: 0, now: now)
+
+        let edgeFaultAfterOpen = await edge.fault
+        XCTAssertNil(edgeFaultAfterOpen)
+        let startedAfterOpen = backend.snapshotStarted()
+        XCTAssertEqual(startedAfterOpen.count, 1)
+        XCTAssertEqual(startedAfterOpen.first?.path, "sfx/bed.mp3")
+        XCTAssertEqual(startedAfterOpen.first?.volume ?? 0, 0.35, accuracy: 0.001)
+        XCTAssertEqual(startedAfterOpen.first?.looping, true)
+
+        // Start a concurrent `<scene3d>` voice on ownerId=1 to verify isolation.
+        audioPlayer.handle(Scene3dAudioCommand(
+            action: .play, ownerId: 1, path: "sfx/chime.wav", volume: 0.6, pitch: 1.0, looping: true
+        ))
+        XCTAssertEqual(audioPlayer.activeVoiceCount, 2) // id=1 (bed, owner 0), id=2 (scene3d, owner 1)
+
+        // Trigger one-shot `play_audio(src="sfx/chime.wav", volume=0.85, pitch=1.15)`.
+        now += 100
+        try await edge.setResourceJSON(name: "cmd", json: "\"chime\"", now: now)
+        XCTAssertEqual(backend.snapshotStarted().count, 3)
+        let chimeVoice = backend.snapshotStarted()[2]
+        XCTAssertEqual(chimeVoice.path, "sfx/chime.wav")
+        XCTAssertEqual(chimeVoice.volume, 0.85, accuracy: 0.001)
+        XCTAssertEqual(chimeVoice.pitch, 1.15, accuracy: 0.001)
+        XCTAssertFalse(chimeVoice.looping)
+
+        // Targeted `stop_audio(src="sfx/bed.mp3")` stops ONLY id=1 (leaving scene3d id=2 and chime id=3).
+        now += 100
+        try await edge.setResourceJSON(name: "cmd", json: "\"stop_bed\"", now: now)
+        XCTAssertEqual(backend.snapshotStoppedIds(), [1])
+        XCTAssertEqual(audioPlayer.activeVoiceCount, 2)
+
+        // Start another session loop and then wildcard `stop_audio()`:
+        // stops all session-owner voices (id=3 chime, id=4 ambience) while keeping `<scene3d>` id=2!
+        now += 100
+        try await edge.setResourceJSON(name: "cmd", json: "\"ambience\"", now: now)
+        XCTAssertEqual(audioPlayer.activeVoiceCount, 3)
+
+        now += 100
+        try await edge.setResourceJSON(name: "cmd", json: "\"stop_all\"", now: now)
+        XCTAssertEqual(Set(backend.snapshotStoppedIds()), [1, 3, 4])
+        XCTAssertEqual(audioPlayer.activeVoiceCount, 1, "<scene3d> ownerId=1 voice must survive session wildcard stop_audio()")
+
+        // Non-`nux/audio` client send (`custom_ping`) still reaches `callHandler`,
+        // while ZERO `nux/audio` calls ever leaked to `callHandler` or `store`.
+        now += 100
+        try await edge.setResourceJSON(name: "cmd", json: "\"ping\"", now: now)
+        let recorded = callRecorder.snapshot()
+        XCTAssertEqual(recorded.count, 1)
+        XCTAssertNil(recorded.first?.library)
+        XCTAssertEqual(recorded.first?.name, "custom_ping")
+        XCTAssertTrue(rejectingStore.snapshotCalls().isEmpty)
+        let finalFault = await edge.fault
+        XCTAssertNil(finalFault)
+
+        try await edge.close(reason: .cancelled)
+        XCTAssertTrue(backend.isDisposed)
+    }
+
+    func testFalMediaNuxAudioNormalExitPreservesOneShotWhileExplicitDismissStopsAll() async throws {
+        let planBytes = try XCTUnwrap(Data(base64Encoded: Self.falMediaAudioPlanBase64))
+        let mp3Bytes = Self.makeMP3SyncStub(frames: 2)
+
+        // Part 1: Normal `exit` stops looping Fal clip while preserving finishing one-shot across `close(reason: .finished)`.
+        do {
+            let backend = MockAudioBackend()
+            let audioPlayer = Scene3dAudioPlayer(oneShotDrainSafetyTimeout: 5.0, backend: backend)
+            let session = try NuxMachineSession(plan: planBytes)
+            let edge = NuxMachineEdge(
+                session: session,
+                store: RejectingStore(),
+                bytes: StaticByteSource(payloads: [Self.falMediaAudioPath: mp3Bytes], allowSyncCache: true),
+                scene3dAudio: audioPlayer,
+                onReport: { _ in }
+            )
+
+            var now: Int64 = 20_000
+            await edge.start(event: "opened", now: now)
+            _ = await edge.frame(elapsedSeconds: 0, now: now)
+
+            // Warm sync cache played the opening one-shot immediately on start (id=1).
+            XCTAssertEqual(backend.snapshotStarted().count, 1)
+            XCTAssertEqual(backend.snapshotStarted()[0].path, Self.falMediaAudioPath)
+            XCTAssertEqual(backend.snapshotStarted()[0].volume, 0.9, accuracy: 0.001)
+            XCTAssertEqual(backend.snapshotStarted()[0].pitch, 1.05, accuracy: 0.001)
+            XCTAssertFalse(backend.snapshotStarted()[0].looping)
+            backend.simulateEnded(id: 1)
+
+            // Start looping Fal clip (id=2).
+            now += 100
+            try await edge.setResourceJSON(name: "cmd", json: "\"replay\"", now: now)
+            XCTAssertEqual(backend.snapshotStarted().count, 2)
+            XCTAssertTrue(backend.snapshotStarted()[1].looping)
+
+            // Trigger `finish`: plays one-shot (id=3) then `exit` (synthesized dismiss + end(.exited)).
+            now += 100
+            try await edge.setResourceJSON(name: "cmd", json: "\"finish\"", now: now)
+            XCTAssertEqual(backend.snapshotStarted().count, 3)
+            XCTAssertFalse(backend.snapshotStarted()[2].looping)
+            // Loop (id=2) stopped immediately on exit; finishing one-shot (id=3) stays active!
+            XCTAssertEqual(backend.snapshotStoppedIds(), [2])
+            XCTAssertEqual(audioPlayer.activeVoiceCount, 1)
+
+            // Closing edge with `.finished` preserves finishing one-shot until natural completion.
+            try await edge.close(reason: .finished)
+            XCTAssertFalse(backend.isDisposed)
+            XCTAssertEqual(audioPlayer.activeVoiceCount, 1)
+            XCTAssertTrue(audioPlayer.isRetainingForOneShotDrain)
+
+            backend.simulateEnded(id: 3)
+            XCTAssertTrue(backend.isDisposed)
+            XCTAssertEqual(audioPlayer.activeVoiceCount, 0)
+        }
+
+        // Part 2: Explicit `close(reason: .dismissed)` stops BOTH loops and one-shots immediately.
+        do {
+            let backend = MockAudioBackend()
+            let audioPlayer = Scene3dAudioPlayer(backend: backend)
+            let session = try NuxMachineSession(plan: planBytes)
+            let edge = NuxMachineEdge(
+                session: session,
+                store: RejectingStore(),
+                bytes: StaticByteSource(payloads: [Self.falMediaAudioPath: mp3Bytes], allowSyncCache: true),
+                scene3dAudio: audioPlayer,
+                onReport: { _ in }
+            )
+
+            let now: Int64 = 30_000
+            await edge.start(event: "opened", now: now)
+            _ = await edge.frame(elapsedSeconds: 0, now: now)
+            try await edge.setResourceJSON(name: "cmd", json: "\"replay\"", now: now + 100)
+            XCTAssertEqual(audioPlayer.activeVoiceCount, 2) // id=1 one-shot, id=2 loop
+
+            try await edge.close(reason: .dismissed)
+            XCTAssertTrue(backend.isDisposed)
+            XCTAssertEqual(Set(backend.snapshotStoppedIds()), [1, 2])
+            XCTAssertEqual(audioPlayer.activeVoiceCount, 0)
+            XCTAssertFalse(audioPlayer.isRetainingForOneShotDrain)
+        }
+    }
+
+    func testStopAudioBeforeAsyncClipArrivesCancelsPendingOnOpenedPlayback() async throws {
+        let planBytes = try XCTUnwrap(Data(base64Encoded: Self.standaloneAudioPlanBase64))
+        let wav = Self.makePCM16MonoWAV(sampleCount: 256)
+        let mp3 = Self.makeMP3SyncStub()
+        let gatedBytes = GatedByteSource(payloads: [
+            "sfx/bed.mp3": mp3,
+            "sfx/chime.wav": wav,
+            "sfx/ambience.wav": wav,
+        ])
+        let backend = MockAudioBackend()
+        let audioPlayer = Scene3dAudioPlayer(backend: backend)
+        let session = try NuxMachineSession(standalonePlan: planBytes)
+        let edge = NuxMachineEdge(
+            session: session,
+            store: RejectingStore(),
+            bytes: gatedBytes,
+            scene3dAudio: audioPlayer,
+            onReport: { _ in }
+        )
+
+        let now: Int64 = 40_000
+        await edge.start(event: "opened", now: now)
+        // Before `sfx/bed.mp3` finishes downloading, issue `stop_audio(src="sfx/bed.mp3")`.
+        try await edge.setResourceJSON(name: "cmd", json: "\"stop_bed\"", now: now + 50)
+
+        gatedBytes.releaseAll()
+        await edge.assetsAnswered()
+        _ = await edge.frame(elapsedSeconds: 0, now: now + 100)
+
+        XCTAssertTrue(backend.snapshotStarted().isEmpty, "Cancelled pending on-opened play must never start once bytes arrive")
+        let fault = await edge.fault
+        XCTAssertNil(fault)
+        try await edge.close(reason: .cancelled)
+    }
+
+    func testEdgeFailsSoftOnCorruptAndMissingClipsAndDecodesRealWAV() async throws {
+        let planBytes = try XCTUnwrap(Data(base64Encoded: Self.standaloneAudioPlanBase64))
+        let wav = Self.makePCM16MonoWAV(sampleCount: 5_292)
+        // Corrupt MP3 bytes for `sfx/bed.mp3` MUST fail soft on real AVAudioFile decode without faulting the edge.
+        let corruptMp3 = Data([0x00, 0xFF, 0x13, 0x37, 0xDE, 0xAD, 0xBE, 0xEF])
+
+        // Verify our generated WAV fixture genuinely decodes via CoreAudio AVAudioFile.
+        let tempWav = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nux-audio-verify-\(UUID().uuidString).wav")
+        defer { try? FileManager.default.removeItem(at: tempWav) }
+        try wav.write(to: tempWav, options: .atomic)
+        let audioFile = try AVAudioFile(forReading: tempWav)
+        XCTAssertEqual(audioFile.length, 5_292)
+
+        // 1. Real default AVAudioEngine backend rejects corrupt `sfx/bed.mp3` and missing clips cleanly without faulting.
+        do {
+            let realPlayer = Scene3dAudioPlayer()
+            let session = try NuxMachineSession(standalonePlan: planBytes)
+            let edge = NuxMachineEdge(
+                session: session,
+                store: RejectingStore(),
+                bytes: StaticByteSource(payloads: [
+                    "sfx/bed.mp3": corruptMp3,
+                    "sfx/chime.wav": wav,
+                    "sfx/ambience.wav": wav,
+                ]),
+                scene3dAudio: realPlayer,
+                onReport: { _ in }
+            )
+
+            let now: Int64 = 50_000
+            await edge.start(event: "opened", now: now)
+            await edge.assetsAnswered()
+            _ = await edge.frame(elapsedSeconds: 0, now: now)
+
+            let faultAfterCorrupt = await edge.fault
+            XCTAssertNil(faultAfterCorrupt)
+            XCTAssertEqual(realPlayer.activeVoiceCount, 0)
+
+            // Missing clip directly on real backend also fails soft.
+            realPlayer.handle(Scene3dAudioCommand(
+                action: .play,
+                ownerId: Scene3dAudioPlayer.sessionAudioOwnerId,
+                path: "sfx/does_not_exist.wav"
+            ))
+            XCTAssertEqual(realPlayer.activeVoiceCount, 0)
+
+            try await edge.close(reason: .cancelled)
+            XCTAssertEqual(realPlayer.activeVoiceCount, 0)
+        }
+
+        // 2. When one clip fails backend decode (`sfx/bed.mp3`), subsequent valid clips still play cleanly without faulting.
+        do {
+            let backend = MockAudioBackend(failStartPaths: ["sfx/bed.mp3"])
+            let audioPlayer = Scene3dAudioPlayer(backend: backend)
+            let session = try NuxMachineSession(standalonePlan: planBytes)
+            let edge = NuxMachineEdge(
+                session: session,
+                store: RejectingStore(),
+                bytes: StaticByteSource(payloads: [
+                    "sfx/bed.mp3": corruptMp3,
+                    "sfx/chime.wav": wav,
+                    "sfx/ambience.wav": wav,
+                ]),
+                scene3dAudio: audioPlayer,
+                onReport: { _ in }
+            )
+
+            var now: Int64 = 55_000
+            await edge.start(event: "opened", now: now)
+            await edge.assetsAnswered()
+            _ = await edge.frame(elapsedSeconds: 0, now: now)
+            let faultAfterFail = await edge.fault
+            XCTAssertNil(faultAfterFail)
+            XCTAssertEqual(audioPlayer.activeVoiceCount, 0)
+
+            now += 100
+            try await edge.setResourceJSON(name: "cmd", json: "\"ambience\"", now: now)
+            XCTAssertEqual(audioPlayer.activeVoiceCount, 1)
+
+            now += 100
+            try await edge.setResourceJSON(name: "cmd", json: "\"chime\"", now: now)
+            XCTAssertEqual(audioPlayer.activeVoiceCount, 2)
+
+            now += 100
+            try await edge.setResourceJSON(name: "cmd", json: "\"stop_all\"", now: now)
+            XCTAssertEqual(audioPlayer.activeVoiceCount, 0)
+
+            try await edge.close(reason: .cancelled)
+            XCTAssertTrue(backend.isDisposed)
+        }
+    }
+
+    func testReconcilerActiveStopOwnerAndFinishPreservingOneShotsConvergeWithoutLeak() async throws {
+        final class BlockingResumeBackend: Scene3dAudioBackend, @unchecked Sendable {
+            private let lock = NSLock()
+            private var blockedOnce = false
+            let preclaimEntered = DispatchSemaphore(value: 0)
+            let allowPreclaimFinish = DispatchSemaphore(value: 0)
+            private(set) var startedIds: [UInt64] = []
+            private(set) var stoppedIds: [UInt64] = []
+            private(set) var disposed = false
+            private var callbacks: [UInt64: @Sendable (UInt64) -> Void] = [:]
+
+            func prepareAudioSessionForPlayback(forResume: Bool) -> Bool {
+                if forResume {
+                    let shouldBlock: Bool = lock.withLock {
+                        guard !blockedOnce else { return false }
+                        blockedOnce = true
+                        return true
+                    }
+                    if shouldBlock {
+                        preclaimEntered.signal()
+                        _ = allowPreclaimFinish.wait(timeout: .now() + 5.0)
+                    }
+                }
+                return true
+            }
+
+            func startVoice(
+                id: UInt64,
+                path: String,
+                bytes: Data,
+                volume: Float,
+                pitch: Float,
+                looping: Bool,
+                muted: Bool,
+                paused: Bool,
+                onEnded: @escaping @Sendable (UInt64) -> Void
+            ) -> Bool {
+                lock.withLock {
+                    startedIds.append(id)
+                    callbacks[id] = onEnded
+                    return true
+                }
+            }
+
+            func stopVoice(id: UInt64) {
+                lock.withLock {
+                    stoppedIds.append(id)
+                    callbacks.removeValue(forKey: id)
+                }
+            }
+
+            func setMuted(_ muted: Bool) {}
+            func setPaused(_ paused: Bool) {}
+            func invalidateClip(path: String) {}
+
+            func dispose() {
+                lock.withLock {
+                    disposed = true
+                    callbacks.removeAll()
+                }
+            }
+
+            func simulateEnded(id: UInt64) {
+                let cb: (@Sendable (UInt64) -> Void)? = lock.withLock {
+                    callbacks.removeValue(forKey: id)
+                }
+                cb?(id)
+            }
+
+            var isDisposed: Bool { lock.withLock { disposed } }
+            func snapshotStartedIds() -> [UInt64] { lock.withLock { startedIds } }
+            func snapshotStoppedIds() -> [UInt64] { lock.withLock { stoppedIds } }
+        }
+
+        let backend = BlockingResumeBackend()
+        weak var weakPlayer: Scene3dAudioPlayer?
+
+        do {
+            let player = Scene3dAudioPlayer(oneShotDrainSafetyTimeout: 5.0, backend: backend)
+            weakPlayer = player
+            let wav = Self.makePCM16MonoWAV(sampleCount: 128)
+            player.registerClip(path: "sfx/loop.wav", bytes: wav)
+            player.registerClip(path: "sfx/shot.wav", bytes: wav)
+
+            // Pause, start one loop while paused, then begin async resume so `reconcilerActive == true`.
+            player.setPaused(true)
+            player.handle(Scene3dAudioCommand(action: .play, ownerId: 0, path: "sfx/loop.wav", looping: true))
+            XCTAssertEqual(backend.snapshotStartedIds(), [1])
+
+            let resumeTask = Task {
+                await player.setPausedAsync(false)
+            }
+            XCTAssertEqual(backend.preclaimEntered.wait(timeout: .now() + 2.0), .success)
+
+            // While reconciler is blocked in `prepareAudioSessionForPlayback`, queue a session one-shot (id=2),
+            // a `<scene3d>` voice (id=3), and then call `finishPreservingSessionOneShots()`.
+            player.handle(Scene3dAudioCommand(action: .play, ownerId: 0, path: "sfx/shot.wav", looping: false))
+            player.handle(Scene3dAudioCommand(action: .play, ownerId: 1, path: "sfx/shot.wav", looping: false))
+            player.finishPreservingSessionOneShots()
+
+            backend.allowPreclaimFinish.signal()
+            await resumeTask.value
+            await player.waitForPendingProcessorSyncsForTesting()
+
+            // Loop (1) was stopped, `<scene3d>` (3) was never started, and surviving session one-shot (2) started cleanly!
+            XCTAssertTrue(backend.snapshotStoppedIds().contains(1))
+            XCTAssertEqual(backend.snapshotStartedIds(), [1, 2])
+            XCTAssertEqual(player.activeVoiceCount, 1)
+            XCTAssertFalse(backend.isDisposed)
+            XCTAssertTrue(player.isRetainingForOneShotDrain)
+        }
+
+        XCTAssertNotNil(weakPlayer)
+        backend.simulateEnded(id: 2)
+        let deadline = Date().addingTimeInterval(1.0)
+        while !backend.isDisposed && Date() < deadline {
+            try await Task.sleep(nanoseconds: 15_000_000)
+        }
+        XCTAssertTrue(backend.isDisposed)
+        XCTAssertNil(weakPlayer)
+    }
+
+    // MARK: - 4. Standalone NuxSession End-to-End & Trust Policy Parity
+
+    @MainActor
+    func testStandaloneNuxSessionRoutesNuxAudioAndEnforcesUnsignedRemoteUnsafeTrustPolicy() async throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nux-audio-session-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let planBytes = try XCTUnwrap(Data(base64Encoded: Self.standaloneAudioPlanBase64))
+        let wav = Self.makePCM16MonoWAV(sampleCount: 512)
+        let mp3 = Self.makeMP3SyncStub()
+        let bundleDir = try Self.writeStandaloneBundleDirectory(
+            to: tempRoot.appendingPathComponent("audio-bundle", isDirectory: true),
+            planBytes: planBytes,
+            assets: [
+                (path: "sfx/bed.mp3", contentType: "audio/mpeg", bytes: mp3),
+                (path: "sfx/chime.wav", contentType: "audio/wav", bytes: wav),
+                (path: "sfx/ambience.wav", contentType: "audio/wav", bytes: wav),
+            ]
+        )
+
+        // 1. Trusted `.development` bundle plays `nux/audio`, never leaks to custom `sendHandlers`,
+        //    preserves finishing one-shots on `exit`, and cancels everything on explicit `dismiss()`.
+        do {
+            let loaded = try await NuxLoader().load(.localDirectory(url: bundleDir, trust: .development))
+            let backend = MockAudioBackend()
+            let audioPlayer = Scene3dAudioPlayer(oneShotDrainSafetyTimeout: 5.0, backend: backend)
+            let leakedAudioCount = CallRecorder()
+            let customPingCount = CallRecorder()
+
+            let config = NuxConfiguration(
+                sendHandlers: [
+                    NuxExternKey(library: "nux/audio", name: "play_audio"): { _ in
+                        leakedAudioCount.record(library: "nux/audio", name: "play_audio")
+                        return .ok()
+                    },
+                    NuxExternKey(library: "nux/audio", name: "stop_audio"): { _ in
+                        leakedAudioCount.record(library: "nux/audio", name: "stop_audio")
+                        return .ok()
+                    },
+                    NuxExternKey(library: nil, name: "custom_ping"): { _ in
+                        customPingCount.record(library: nil, name: "custom_ping")
+                        return .ok()
+                    },
+                ]
+            )
+            let session = try NuxSession(bundle: loaded, configuration: config)
+            session.scene3dAudioOverride = audioPlayer
+            try await session.startForTesting(now: 60_000)
+
+            // Wait for background verified asset fetches & automatic mailbox drain to play `sfx/bed.mp3`.
+            let openDeadline = Date().addingTimeInterval(2.0)
+            while backend.snapshotStarted().isEmpty && Date() < openDeadline {
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            XCTAssertEqual(backend.snapshotStarted().first?.path, "sfx/bed.mp3")
+            XCTAssertEqual(backend.snapshotStarted().first?.looping, true)
+
+            try await session.setResource("cmd", value: .string("ping"), now: 60_100)
+            let pingDeadline = Date().addingTimeInterval(1.0)
+            while customPingCount.snapshot().isEmpty && Date() < pingDeadline {
+                try await Task.sleep(nanoseconds: 15_000_000)
+            }
+            XCTAssertEqual(customPingCount.snapshot().count, 1)
+            XCTAssertTrue(leakedAudioCount.snapshot().isEmpty, "nux/audio sends must never leak to NuxExternRouter custom handlers")
+
+            // Normal `exit` stops looping bed while preserving finishing one-shot until natural completion.
+            try await session.setResource("cmd", value: .string("finish"), now: 60_200)
+            let finishDeadline = Date().addingTimeInterval(2.0)
+            while session.outcome == nil && Date() < finishDeadline {
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            XCTAssertEqual(session.outcome, .exited)
+            XCTAssertEqual(backend.snapshotStoppedIds(), [1])
+            XCTAssertEqual(backend.snapshotStarted().count, 2)
+            XCTAssertFalse(backend.isDisposed)
+            XCTAssertEqual(audioPlayer.activeVoiceCount, 1)
+
+            backend.simulateEnded(id: 2)
+            let disposeDeadline = Date().addingTimeInterval(1.0)
+            while !backend.isDisposed && Date() < disposeDeadline {
+                try await Task.sleep(nanoseconds: 15_000_000)
+            }
+            XCTAssertTrue(backend.isDisposed)
+            await session.close()
+        }
+
+        // 2. Explicit `session.dismiss()` immediately stops ALL session audio (loops & one-shots).
+        do {
+            let loaded = try await NuxLoader().load(.localDirectory(url: bundleDir, trust: .development))
+            let backend = MockAudioBackend()
+            let audioPlayer = Scene3dAudioPlayer(backend: backend)
+            let session = try NuxSession(bundle: loaded, configuration: NuxConfiguration())
+            session.scene3dAudioOverride = audioPlayer
+            try await session.startForTesting(now: 70_000)
+
+            let openDeadline = Date().addingTimeInterval(2.0)
+            while backend.snapshotStarted().isEmpty && Date() < openDeadline {
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            try await session.setResource("cmd", value: .string("chime"), now: 70_100)
+            XCTAssertEqual(audioPlayer.activeVoiceCount, 2)
+
+            await session.dismiss(reason: "cancelled_by_user")
+            XCTAssertEqual(session.outcome, .dismissed(reason: "cancelled_by_user"))
+            XCTAssertTrue(backend.isDisposed)
+            XCTAssertEqual(audioPlayer.activeVoiceCount, 0)
+        }
+
+        // 3. `.unsignedRemoteUnsafe(allowHostExterns: false)` gates audio playback cleanly
+        //    without leaking to custom handlers or faulting the session.
+        do {
+            let loaded = try await NuxLoader().load(.localDirectory(
+                url: bundleDir,
+                trust: .unsignedRemoteUnsafe(allowHostExterns: false)
+            ))
+            let backend = MockAudioBackend()
+            let audioPlayer = Scene3dAudioPlayer(backend: backend)
+            let leakedCount = CallRecorder()
+            let config = NuxConfiguration(
+                sendHandlers: [
+                    NuxExternKey(library: "nux/audio", name: "play_audio"): { _ in
+                        leakedCount.record(library: "nux/audio", name: "play_audio")
+                        return .ok()
+                    },
+                ]
+            )
+            let session = try NuxSession(bundle: loaded, configuration: config)
+            session.scene3dAudioOverride = audioPlayer
+            try await session.startForTesting(now: 80_000)
+            try await session.setResource("cmd", value: .string("chime"), now: 80_100)
+            try await Task.sleep(nanoseconds: 120_000_000)
+
+            XCTAssertTrue(backend.snapshotStarted().isEmpty, "unsignedRemoteUnsafe(allowHostExterns: false) must block audio playback")
+            XCTAssertTrue(leakedCount.snapshot().isEmpty, "nux/audio must not leak even when blocked by trust policy")
+            XCTAssertTrue(session.isOpen, "Gating audio under unsignedRemoteUnsafe must not fault the session")
+            await session.close()
+        }
+    }
+
+    private static func writeStandaloneBundleDirectory(
+        to directory: URL,
+        planBytes: Data,
+        assets: [(path: String, contentType: String, bytes: Data)]
+    ) throws -> URL {
+        let fm = FileManager.default
+        let shaDir = directory.appendingPathComponent("sha256", isDirectory: true)
+        try fm.createDirectory(at: shaDir, withIntermediateDirectories: true)
+        try planBytes.write(to: directory.appendingPathComponent("plan.bin"))
+
+        var assetEntries: [[String: Any]] = []
+        for asset in assets {
+            let digest = sha256Hex(asset.bytes)
+            let key = "sha256/\(digest)"
+            try asset.bytes.write(to: shaDir.appendingPathComponent(digest))
+            assetEntries.append([
+                "path": asset.path,
+                "kind": "audio",
+                "key": key,
+                "sha256": digest,
+                "sizeBytes": asset.bytes.count,
+                "contentType": asset.contentType,
+            ])
+        }
+
+        let manifestObj: [String: Any] = [
+            "schema": "nux.bundle.v2",
+            "mode": "standalone",
+            "bundleId": "com.acme.audio.dispatch",
+            "version": 1,
+            "createdAt": "2026-12-26T19:00:00Z",
+            "minRuntime": [
+                "planFormat": 36,
+                "engineApi": 4,
+            ],
+            "program": [
+                "key": "plan.bin",
+                "sha256": sha256Hex(planBytes),
+                "sizeBytes": planBytes.count,
+                "contentType": "application/octet-stream",
+            ],
+            "assets": assetEntries,
+        ]
+        let manifestData = try JSONSerialization.data(withJSONObject: manifestObj, options: [.sortedKeys])
+        try manifestData.write(to: directory.appendingPathComponent("manifest.json"))
+        return directory
+    }
+}
+#endif
