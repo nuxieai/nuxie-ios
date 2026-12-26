@@ -1149,6 +1149,9 @@ package actor NuxMachineEdge {
     /// `on opened` before `sync()` / `settleAssets()` completes). Cancelled by
     /// matching `stop_audio`, explicit `dismiss`, `fail`, or `close`.
     private var pendingSessionAudioPlays: [Scene3dAudioCommand] = []
+    /// Remaining Tier-0 synchronous cache read byte budget for the current
+    /// delivery turn, shared across `handleNuxAudioCall` and `sync()`.
+    private var remainingSyncTurnBytes: Int = NuxMachineEdge.maxSyncTurnBytes
     /// Native haptic actuator consuming both `Row.haptic` (under `.sessionAction`)
     /// and `"nux.haptic"` host commands (under composite `.engine(playerId, ownerId)`).
     /// Lazily created on first haptic command unless injected.
@@ -3276,9 +3279,11 @@ package actor NuxMachineEdge {
         guard fault == nil, !closedScreen else { return stopped }
         cachingPresented = true
         presentedCache = nil
+        remainingSyncTurnBytes = Self.maxSyncTurnBytes
         defer {
             cachingPresented = false
             presentedCache = nil
+            remainingSyncTurnBytes = Self.maxSyncTurnBytes
         }
         var delivery = Delivery(turn, before: stack)
         let result = await body(&delivery)
@@ -3446,9 +3451,8 @@ package actor NuxMachineEdge {
             }
             openingScopes = arrivingWithScopes.map(\.scope)
             defer { openingScopes = [] }
-            var remainingSyncBytes = Self.maxSyncTurnBytes
             for entry in arrivingWithScopes {
-                populateCachedAssetsSync(for: entry.scope, remainingSyncBytes: &remainingSyncBytes)
+                populateCachedAssetsSync(for: entry.scope, remainingSyncBytes: &remainingSyncTurnBytes)
             }
             promoteInFlightAssets(for: arrivingWithScopes.map(\.scope))
             for entry in arrivingWithScopes {
@@ -6322,7 +6326,8 @@ package actor NuxMachineEdge {
 
     /// Routes declarative `"nux/audio"` `play_audio` / `stop_audio` client sends
     /// into `Scene3dAudioPlayer` under `Scene3dAudioPlayer.sessionAudioOwnerId`.
-    /// Fails soft on missing, empty, or failed clips without faulting the session.
+    /// Fails soft on missing, non-audio, empty, or failed clips without faulting
+    /// the session, and dispatches playback off-turn via `handleNonBlocking`.
     private func handleNuxAudioCall(_ call: NuxMachineCall) {
         guard allowsAudioPlayback else { return }
         guard let command = Scene3dAudioCommand.parse(nuxAudioCall: call) else {
@@ -6333,42 +6338,19 @@ package actor NuxMachineEdge {
         case .stop:
             if command.path.isEmpty {
                 pendingSessionAudioPlays.removeAll()
-                scene3dAudio?.stopOwner(Scene3dAudioPlayer.sessionAudioOwnerId, loopsOnly: false)
+                scene3dAudio?.stopOwnerNonBlocking(Scene3dAudioPlayer.sessionAudioOwnerId, loopsOnly: false)
             } else {
                 dropPendingSessionAudioPlays(forPath: command.path)
-                scene3dAudio?.handle(command)
+                scene3dAudio?.handleNonBlocking(command)
             }
         case .play:
             if let existing = scene3dAudio, existing.hasClip(path: command.path) {
-                existing.handle(command)
+                supersedePendingLoops(forPath: command.path, incomingLooping: command.looping)
+                existing.handleNonBlocking(command)
                 return
-            }
-            let directRequest = AssetRequest(path: command.path, kind: .file)
-            if let bytes = supplied[directRequest], !bytes.isEmpty {
-                let audio = ensureScene3dAudio()
-                audio.registerClip(path: command.path, bytes: bytes)
-                audio.handle(command)
-                return
-            }
-            let normalized = Scene3dAudioPlayer.normalizeClipPath(command.path)
-            if normalized != command.path {
-                let normalizedRequest = AssetRequest(path: normalized, kind: .file)
-                if let bytes = supplied[normalizedRequest], !bytes.isEmpty {
-                    let audio = ensureScene3dAudio()
-                    audio.registerClip(path: normalized, bytes: bytes)
-                    audio.handle(Scene3dAudioCommand(
-                        action: .play,
-                        ownerId: command.ownerId,
-                        path: normalized,
-                        volume: command.volume,
-                        pitch: command.pitch,
-                        looping: command.looping
-                    ))
-                    return
-                }
             }
             guard let declaredPath = declaredAudioPath(matching: command.path) else {
-                Self.logger.debug("nux/audio play_audio clip not found in plan assets: \(command.path, privacy: .public)")
+                Self.logger.debug("nux/audio play_audio clip not found in declared plan audio assets: \(command.path, privacy: .public)")
                 return
             }
             let canonicalCommand = Scene3dAudioCommand(
@@ -6383,24 +6365,70 @@ package actor NuxMachineEdge {
             if let bytes = supplied[request], !bytes.isEmpty {
                 let audio = ensureScene3dAudio()
                 audio.registerClip(path: declaredPath, bytes: bytes)
-                audio.handle(canonicalCommand)
+                supersedePendingLoops(forPath: declaredPath, incomingLooping: canonicalCommand.looping)
+                audio.handleNonBlocking(canonicalCommand)
                 return
             }
             guard failed[request] == nil else {
                 Self.logger.debug("nux/audio play_audio clip previously failed to load: \(declaredPath, privacy: .public)")
                 return
             }
-            let lookup = bytes.cachedBytesSyncWithCost(for: declaredPath, maxBytes: Self.maxSyncAssetBytes)
-            if let cached = lookup.data, !cached.isEmpty {
-                cancelFetch(for: request)
-                supplied[request] = cached
-                let audio = ensureScene3dAudio()
-                audio.registerClip(path: declaredPath, bytes: cached)
-                audio.handle(canonicalCommand)
-                return
+            let alreadyFetchingAtCritical = fetchingPriority[request].map { $0 <= .critical } ?? false
+            if !alreadyFetchingAtCritical, remainingSyncTurnBytes > 0 {
+                let limit = min(Self.maxSyncAssetBytes, remainingSyncTurnBytes)
+                let lookup = bytes.cachedBytesSyncWithCost(for: declaredPath, maxBytes: limit)
+                remainingSyncTurnBytes = max(0, remainingSyncTurnBytes - lookup.bytesRead)
+                if let cached = lookup.data, !cached.isEmpty {
+                    cancelFetch(for: request)
+                    supplied[request] = cached
+                    failed[request] = nil
+                    recomputeBlockingAssetFailures()
+                    if isActiveScreenAsset(request) {
+                        assetNews = true
+                        askIfWaiting()
+                    }
+                    let audio = ensureScene3dAudio()
+                    audio.registerClip(path: declaredPath, bytes: cached)
+                    supersedePendingLoops(forPath: declaredPath, incomingLooping: canonicalCommand.looping)
+                    audio.handleNonBlocking(canonicalCommand)
+                    return
+                }
             }
             enqueuePendingSessionAudioPlay(canonicalCommand)
             ask(request, priority: .critical)
+        }
+    }
+
+    private func supersedePendingLoops(forPath rawPath: String, incomingLooping: Bool) {
+        guard !pendingSessionAudioPlays.isEmpty else { return }
+        let normalized = Scene3dAudioPlayer.normalizeClipPath(rawPath)
+        func matches(_ path: String) -> Bool {
+            path == rawPath
+                || path == normalized
+                || Scene3dAudioPlayer.normalizeClipPath(path) == normalized
+        }
+        if incomingLooping {
+            pendingSessionAudioPlays.removeAll { existing in
+                existing.looping && matches(existing.path)
+            }
+        }
+        // Flush any remaining earlier non-superseded plays for this now-available
+        // path before dispatching the new command so chronological order is preserved.
+        var kept: [Scene3dAudioCommand] = []
+        kept.reserveCapacity(pendingSessionAudioPlays.count)
+        var toFlush: [Scene3dAudioCommand] = []
+        for existing in pendingSessionAudioPlays {
+            if matches(existing.path) {
+                toFlush.append(existing)
+            } else {
+                kept.append(existing)
+            }
+        }
+        pendingSessionAudioPlays = kept
+        guard !toFlush.isEmpty else { return }
+        let audio = ensureScene3dAudio()
+        for earlier in toFlush {
+            audio.handleNonBlocking(earlier)
         }
     }
 
@@ -6458,7 +6486,7 @@ package actor NuxMachineEdge {
         } else {
             pendingSessionAudioPlays.removeAll()
         }
-        scene3dAudio?.stopOwner(Scene3dAudioPlayer.sessionAudioOwnerId, loopsOnly: loopsOnly)
+        scene3dAudio?.stopOwnerNonBlocking(Scene3dAudioPlayer.sessionAudioOwnerId, loopsOnly: loopsOnly)
     }
 
     private func flushPendingSessionAudioPlays() {
@@ -6475,11 +6503,11 @@ package actor NuxMachineEdge {
                 continue
             }
             if let existing = scene3dAudio, existing.hasClip(path: command.path) {
-                existing.handle(command)
+                existing.handleNonBlocking(command)
             } else if let bytes = supplied[request], !bytes.isEmpty {
                 let audio = ensureScene3dAudio()
                 audio.registerClip(path: command.path, bytes: bytes)
-                audio.handle(command)
+                audio.handleNonBlocking(command)
             } else {
                 remaining.append(command)
             }
