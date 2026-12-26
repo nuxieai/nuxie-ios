@@ -646,6 +646,7 @@ final class NuxAudioDispatchTests: XCTestCase {
         // opening the plain Primer screen AND flushing the `on opened` play_audio!
         await edge.assetsAnswered()
         _ = await edge.frame(elapsedSeconds: 0, now: now)
+        await audioPlayer.waitForPendingProcessorSyncsForTesting()
 
         let edgeFaultAfterOpen = await edge.fault
         XCTAssertNil(edgeFaultAfterOpen)
@@ -664,6 +665,7 @@ final class NuxAudioDispatchTests: XCTestCase {
         // Trigger one-shot `play_audio(src="sfx/chime.wav", volume=0.85, pitch=1.15)`.
         now += 100
         try await edge.setResourceJSON(name: "cmd", json: "\"chime\"", now: now)
+        await audioPlayer.waitForPendingProcessorSyncsForTesting()
         XCTAssertEqual(backend.snapshotStarted().count, 3)
         let chimeVoice = backend.snapshotStarted()[2]
         XCTAssertEqual(chimeVoice.path, "sfx/chime.wav")
@@ -674,6 +676,7 @@ final class NuxAudioDispatchTests: XCTestCase {
         // Targeted `stop_audio(src="sfx/bed.mp3")` stops ONLY id=1 (leaving scene3d id=2 and chime id=3).
         now += 100
         try await edge.setResourceJSON(name: "cmd", json: "\"stop_bed\"", now: now)
+        await audioPlayer.waitForPendingProcessorSyncsForTesting()
         XCTAssertEqual(backend.snapshotStoppedIds(), [1])
         XCTAssertEqual(audioPlayer.activeVoiceCount, 2)
 
@@ -681,10 +684,12 @@ final class NuxAudioDispatchTests: XCTestCase {
         // stops all session-owner voices (id=3 chime, id=4 ambience) while keeping `<scene3d>` id=2!
         now += 100
         try await edge.setResourceJSON(name: "cmd", json: "\"ambience\"", now: now)
+        await audioPlayer.waitForPendingProcessorSyncsForTesting()
         XCTAssertEqual(audioPlayer.activeVoiceCount, 3)
 
         now += 100
         try await edge.setResourceJSON(name: "cmd", json: "\"stop_all\"", now: now)
+        await audioPlayer.waitForPendingProcessorSyncsForTesting()
         XCTAssertEqual(Set(backend.snapshotStoppedIds()), [1, 3, 4])
         XCTAssertEqual(audioPlayer.activeVoiceCount, 1, "<scene3d> ownerId=1 voice must survive session wildcard stop_audio()")
 
@@ -701,6 +706,7 @@ final class NuxAudioDispatchTests: XCTestCase {
         XCTAssertNil(finalFault)
 
         try await edge.close(reason: .cancelled)
+        await audioPlayer.waitForPendingProcessorSyncsForTesting()
         XCTAssertTrue(backend.isDisposed)
     }
 
@@ -724,6 +730,7 @@ final class NuxAudioDispatchTests: XCTestCase {
             var now: Int64 = 20_000
             await edge.start(event: "opened", now: now)
             _ = await edge.frame(elapsedSeconds: 0, now: now)
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
 
             // Warm sync cache played the opening one-shot immediately on start (id=1).
             XCTAssertEqual(backend.snapshotStarted().count, 1)
@@ -736,12 +743,14 @@ final class NuxAudioDispatchTests: XCTestCase {
             // Start looping Fal clip (id=2).
             now += 100
             try await edge.setResourceJSON(name: "cmd", json: "\"replay\"", now: now)
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
             XCTAssertEqual(backend.snapshotStarted().count, 2)
             XCTAssertTrue(backend.snapshotStarted()[1].looping)
 
             // Trigger `finish`: plays one-shot (id=3) then `exit` (synthesized dismiss + end(.exited)).
             now += 100
             try await edge.setResourceJSON(name: "cmd", json: "\"finish\"", now: now)
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
             XCTAssertEqual(backend.snapshotStarted().count, 3)
             XCTAssertFalse(backend.snapshotStarted()[2].looping)
             // Loop (id=2) stopped immediately on exit; finishing one-shot (id=3) stays active!
@@ -750,11 +759,13 @@ final class NuxAudioDispatchTests: XCTestCase {
 
             // Closing edge with `.finished` preserves finishing one-shot until natural completion.
             try await edge.close(reason: .finished)
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
             XCTAssertFalse(backend.isDisposed)
             XCTAssertEqual(audioPlayer.activeVoiceCount, 1)
             XCTAssertTrue(audioPlayer.isRetainingForOneShotDrain)
 
             backend.simulateEnded(id: 3)
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
             XCTAssertTrue(backend.isDisposed)
             XCTAssertEqual(audioPlayer.activeVoiceCount, 0)
         }
@@ -776,9 +787,11 @@ final class NuxAudioDispatchTests: XCTestCase {
             await edge.start(event: "opened", now: now)
             _ = await edge.frame(elapsedSeconds: 0, now: now)
             try await edge.setResourceJSON(name: "cmd", json: "\"replay\"", now: now + 100)
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
             XCTAssertEqual(audioPlayer.activeVoiceCount, 2) // id=1 one-shot, id=2 loop
 
             try await edge.close(reason: .dismissed)
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
             XCTAssertTrue(backend.isDisposed)
             XCTAssertEqual(Set(backend.snapshotStoppedIds()), [1, 2])
             XCTAssertEqual(audioPlayer.activeVoiceCount, 0)
@@ -814,11 +827,200 @@ final class NuxAudioDispatchTests: XCTestCase {
         gatedBytes.releaseAll()
         await edge.assetsAnswered()
         _ = await edge.frame(elapsedSeconds: 0, now: now + 100)
+        await audioPlayer.waitForPendingProcessorSyncsForTesting()
 
         XCTAssertTrue(backend.snapshotStarted().isEmpty, "Cancelled pending on-opened play must never start once bytes arrive")
         let fault = await edge.fault
         XCTAssertNil(fault)
         try await edge.close(reason: .cancelled)
+    }
+
+    func testNewerLoopSupersedesPendingLoopAfterAssetArrivalAndOffTurnStartupDoesNotBlockEdge() async throws {
+        // 1. Pending loop supersession: `on opened` queues looping `sfx/bed.mp3` (vol 0.35);
+        //    bytes arrive in `supplied`, then before the settle frame a newer loop for the
+        //    same path starts — `flushPendingSessionAudioPlays` must NOT overwrite it with
+        //    the stale pending loop!
+        do {
+            let planBytes = try XCTUnwrap(Data(base64Encoded: Self.falMediaAudioPlanBase64))
+            let mp3Bytes = Self.makeMP3SyncStub(frames: 2)
+            let gatedBytes = GatedByteSource(payloads: [Self.falMediaAudioPath: mp3Bytes])
+            let backend = MockAudioBackend()
+            let audioPlayer = Scene3dAudioPlayer(backend: backend)
+            let session = try NuxMachineSession(plan: planBytes)
+            let edge = NuxMachineEdge(
+                session: session,
+                store: RejectingStore(),
+                bytes: gatedBytes,
+                scene3dAudio: audioPlayer,
+                onReport: { _ in }
+            )
+
+            let now: Int64 = 45_000
+            await edge.start(event: "opened", now: now)
+            // Queue a looping play while bytes are still in flight (vol=0.75, loop=true),
+            // then reset the task key (`"noop"`) while bytes are still gated so both the
+            // opening one-shot and the pending loop remain queued in `pendingSessionAudioPlays`.
+            try await edge.setResourceJSON(name: "cmd", json: "\"replay\"", now: now + 10)
+            try await edge.setResourceJSON(name: "cmd", json: "\"noop\"", now: now + 20)
+            // Release bytes so `supplied` is populated via `assetArrived`, WITHOUT running `sync()` or `frame()` yet.
+            gatedBytes.releaseAll()
+            await edge.assetsAnswered()
+
+            // Before `settleAssets()` runs, trigger a newer `replay` (loop=true) WITHOUT
+            // calling `stop_audio`: it starts immediately via `supplied` and must supersede
+            // the stale pending loop so `sync()` does NOT replay it a second time (while
+            // preserving the earlier `on opened` one-shot in chronological order).
+            try await edge.setResourceJSON(name: "cmd", json: "\"replay\"", now: now + 30)
+            _ = await edge.frame(elapsedSeconds: 0, now: now + 40)
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
+
+            let startedAll = backend.snapshotStarted()
+            let startedLoops = startedAll.filter(\.looping)
+            let startedOneShots = startedAll.filter { !$0.looping }
+            XCTAssertEqual(startedOneShots.count, 1, "Earlier pending on-opened one-shot must still flush once")
+            XCTAssertEqual(startedLoops.count, 1, "Superseded pending loop must not overwrite or duplicate newer loop")
+            XCTAssertEqual(startedAll.first?.looping, false, "Earlier one-shot must precede newer loop")
+            XCTAssertEqual(audioPlayer.activeVoiceCount, 2)
+            try await edge.close(reason: .cancelled)
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
+        }
+
+        // 2. Non-blocking off-turn audio startup: a slow/blocking `backend.startVoice` on
+        //    `reconcilerQueue` must NOT block `NuxMachineEdge`'s serial actor turn!
+        do {
+            final class BlockingStartBackend: Scene3dAudioBackend, @unchecked Sendable {
+                let startEntered = DispatchSemaphore(value: 0)
+                let allowStartFinish = DispatchSemaphore(value: 0)
+                private let lock = NSLock()
+                private(set) var startedPaths: [String] = []
+                private(set) var disposed = false
+
+                func startVoice(
+                    id: UInt64,
+                    path: String,
+                    bytes: Data,
+                    volume: Float,
+                    pitch: Float,
+                    looping: Bool,
+                    muted: Bool,
+                    paused: Bool,
+                    onEnded: @escaping @Sendable (UInt64) -> Void
+                ) -> Bool {
+                    startEntered.signal()
+                    _ = allowStartFinish.wait(timeout: .now() + 5.0)
+                    lock.withLock { startedPaths.append(path) }
+                    return true
+                }
+
+                func stopVoice(id: UInt64) {}
+                func setMuted(_ muted: Bool) {}
+                func setPaused(_ paused: Bool) {}
+                func invalidateClip(path: String) {}
+                func dispose() { lock.withLock { disposed = true } }
+                var isDisposed: Bool { lock.withLock { disposed } }
+                func snapshotStartedPaths() -> [String] { lock.withLock { startedPaths } }
+            }
+
+            let planBytes = try XCTUnwrap(Data(base64Encoded: Self.falMediaAudioPlanBase64))
+            let mp3Bytes = Self.makeMP3SyncStub(frames: 2)
+            let blockingBackend = BlockingStartBackend()
+            let audioPlayer = Scene3dAudioPlayer(backend: blockingBackend)
+            let session = try NuxMachineSession(plan: planBytes)
+            let edge = NuxMachineEdge(
+                session: session,
+                store: RejectingStore(),
+                bytes: StaticByteSource(payloads: [Self.falMediaAudioPath: mp3Bytes], allowSyncCache: true),
+                scene3dAudio: audioPlayer,
+                onReport: { _ in }
+            )
+
+            let now: Int64 = 48_000
+            await edge.start(event: "opened", now: now)
+            // `edge.start` returned immediately while `backend.startVoice` is STILL blocked on `reconcilerQueue`!
+            XCTAssertEqual(blockingBackend.startEntered.wait(timeout: .now() + 2.0), .success)
+            let shownWhileBlocked = await edge.shown
+            XCTAssertNotNil(shownWhileBlocked, "Edge turns must remain responsive while cold audio decoding runs off-turn")
+            let faultWhileBlocked = await edge.fault
+            XCTAssertNil(faultWhileBlocked)
+
+            blockingBackend.allowStartFinish.signal()
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
+            XCTAssertEqual(blockingBackend.snapshotStartedPaths(), [Self.falMediaAudioPath])
+            try await edge.close(reason: .cancelled)
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
+            XCTAssertTrue(blockingBackend.isDisposed)
+        }
+    }
+
+    func testAudioCacheReadsShareSyncTurnByteBudgetWithSync() async throws {
+        final class CostTrackingByteSource: NuxMachineByteSource, @unchecked Sendable {
+            private let lock = NSLock()
+            let payloads: [String: Data]
+            let failedVerificationCost: Int
+            private(set) var syncLookups: [(path: String, maxBytes: Int)] = []
+
+            init(payloads: [String: Data], failedVerificationCost: Int) {
+                self.payloads = payloads
+                self.failedVerificationCost = failedVerificationCost
+            }
+
+            func bytes(for path: String) async throws -> Data {
+                guard let data = payloads[path] else {
+                    throw NuxMachineByteSourceFault.noFile(path)
+                }
+                return data
+            }
+
+            func cachedBytesSyncWithCost(for path: String, maxBytes: Int) -> (data: Data?, bytesRead: Int) {
+                lock.withLock {
+                    syncLookups.append((path, maxBytes))
+                }
+                // Simulate a failed verification consuming the full remaining turn budget!
+                return (nil, min(maxBytes, failedVerificationCost))
+            }
+
+            func snapshotSyncLookups() -> [(path: String, maxBytes: Int)] {
+                lock.withLock { syncLookups }
+            }
+        }
+
+        let planBytes = try XCTUnwrap(Data(base64Encoded: Self.standaloneAudioPlanBase64))
+        let wav = Self.makePCM16MonoWAV(sampleCount: 256)
+        let mp3 = Self.makeMP3SyncStub()
+        let source = CostTrackingByteSource(
+            payloads: [
+                "sfx/bed.mp3": mp3,
+                "sfx/chime.wav": wav,
+                "sfx/ambience.wav": wav,
+            ],
+            failedVerificationCost: NuxMachineEdge.maxSyncAssetBytes
+        )
+        let backend = MockAudioBackend()
+        let audioPlayer = Scene3dAudioPlayer(backend: backend)
+        let session = try NuxMachineSession(standalonePlan: planBytes)
+        let edge = NuxMachineEdge(
+            session: session,
+            store: RejectingStore(),
+            bytes: source,
+            scene3dAudio: audioPlayer,
+            onReport: { _ in }
+        )
+
+        await edge.start(event: "opened", now: 49_000)
+        // `on opened` audio lookup consumed 2 MiB (leaving 2 MiB for `sync()`), so across the
+        // entire delivery turn total synchronous budget reads must never exceed `maxSyncTurnBytes` (4 MiB).
+        let totalMaxRequested = source.snapshotSyncLookups().reduce(0) { $0 + $1.maxBytes }
+        XCTAssertLessThanOrEqual(
+            totalMaxRequested,
+            NuxMachineEdge.maxSyncTurnBytes,
+            "Combined audio + sync cache reads must share the 4 MiB turn cap: \(source.snapshotSyncLookups())"
+        )
+        await edge.assetsAnswered()
+        _ = await edge.frame(elapsedSeconds: 0, now: 49_016)
+        await audioPlayer.waitForPendingProcessorSyncsForTesting()
+        XCTAssertEqual(backend.snapshotStarted().count, 1)
+        try await edge.close(reason: .cancelled)
+        await audioPlayer.waitForPendingProcessorSyncsForTesting()
     }
 
     func testEdgeFailsSoftOnCorruptAndMissingClipsAndDecodesRealWAV() async throws {
@@ -855,6 +1057,7 @@ final class NuxAudioDispatchTests: XCTestCase {
             await edge.start(event: "opened", now: now)
             await edge.assetsAnswered()
             _ = await edge.frame(elapsedSeconds: 0, now: now)
+            await realPlayer.waitForPendingProcessorSyncsForTesting()
 
             let faultAfterCorrupt = await edge.fault
             XCTAssertNil(faultAfterCorrupt)
@@ -869,6 +1072,7 @@ final class NuxAudioDispatchTests: XCTestCase {
             XCTAssertEqual(realPlayer.activeVoiceCount, 0)
 
             try await edge.close(reason: .cancelled)
+            await realPlayer.waitForPendingProcessorSyncsForTesting()
             XCTAssertEqual(realPlayer.activeVoiceCount, 0)
         }
 
@@ -893,23 +1097,28 @@ final class NuxAudioDispatchTests: XCTestCase {
             await edge.start(event: "opened", now: now)
             await edge.assetsAnswered()
             _ = await edge.frame(elapsedSeconds: 0, now: now)
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
             let faultAfterFail = await edge.fault
             XCTAssertNil(faultAfterFail)
             XCTAssertEqual(audioPlayer.activeVoiceCount, 0)
 
             now += 100
             try await edge.setResourceJSON(name: "cmd", json: "\"ambience\"", now: now)
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
             XCTAssertEqual(audioPlayer.activeVoiceCount, 1)
 
             now += 100
             try await edge.setResourceJSON(name: "cmd", json: "\"chime\"", now: now)
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
             XCTAssertEqual(audioPlayer.activeVoiceCount, 2)
 
             now += 100
             try await edge.setResourceJSON(name: "cmd", json: "\"stop_all\"", now: now)
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
             XCTAssertEqual(audioPlayer.activeVoiceCount, 0)
 
             try await edge.close(reason: .cancelled)
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
             XCTAssertTrue(backend.isDisposed)
         }
     }
@@ -1087,11 +1296,14 @@ final class NuxAudioDispatchTests: XCTestCase {
             session.scene3dAudioOverride = audioPlayer
             try await session.startForTesting(now: 60_000)
 
-            // Wait for background verified asset fetches & automatic mailbox drain to play `sfx/bed.mp3`.
+            // Wait for background verified asset fetches & automatic mailbox drain to open the screen
+            // (registering `sfx/chime.wav`) and start `sfx/bed.mp3`.
             let openDeadline = Date().addingTimeInterval(2.0)
-            while backend.snapshotStarted().isEmpty && Date() < openDeadline {
+            while (backend.snapshotStarted().isEmpty || !audioPlayer.hasClip(path: "sfx/chime.wav")) && Date() < openDeadline {
                 try await Task.sleep(nanoseconds: 20_000_000)
             }
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
+            XCTAssertTrue(audioPlayer.hasClip(path: "sfx/chime.wav"))
             XCTAssertEqual(backend.snapshotStarted().first?.path, "sfx/bed.mp3")
             XCTAssertEqual(backend.snapshotStarted().first?.looping, true)
 
@@ -1109,6 +1321,7 @@ final class NuxAudioDispatchTests: XCTestCase {
             while session.outcome == nil && Date() < finishDeadline {
                 try await Task.sleep(nanoseconds: 20_000_000)
             }
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
             XCTAssertEqual(session.outcome, .exited)
             XCTAssertEqual(backend.snapshotStoppedIds(), [1])
             XCTAssertEqual(backend.snapshotStarted().count, 2)
@@ -1134,13 +1347,17 @@ final class NuxAudioDispatchTests: XCTestCase {
             try await session.startForTesting(now: 70_000)
 
             let openDeadline = Date().addingTimeInterval(2.0)
-            while backend.snapshotStarted().isEmpty && Date() < openDeadline {
+            while (backend.snapshotStarted().isEmpty || !audioPlayer.hasClip(path: "sfx/chime.wav")) && Date() < openDeadline {
                 try await Task.sleep(nanoseconds: 20_000_000)
             }
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
+            XCTAssertTrue(audioPlayer.hasClip(path: "sfx/chime.wav"))
             try await session.setResource("cmd", value: .string("chime"), now: 70_100)
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
             XCTAssertEqual(audioPlayer.activeVoiceCount, 2)
 
             await session.dismiss(reason: "cancelled_by_user")
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
             XCTAssertEqual(session.outcome, .dismissed(reason: "cancelled_by_user"))
             XCTAssertTrue(backend.isDisposed)
             XCTAssertEqual(audioPlayer.activeVoiceCount, 0)

@@ -649,6 +649,111 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
         }
     }
 
+    /// Non-blocking command dispatch for `NuxMachineEdge` so cold clip
+    /// decoding (`AVAudioFile`), voice stop, and `AVAudioEngine` startup always
+    /// execute on `reconcilerQueue` rather than holding the edge's serial turn.
+    package func handleNonBlocking(_ command: Scene3dAudioCommand) {
+        switch command.action {
+        case .stop:
+            if command.path.isEmpty {
+                stopOwnerNonBlocking(command.ownerId, loopsOnly: command.looping)
+            } else {
+                stopNonBlocking(key: command.voiceKey, loopsOnly: command.looping)
+            }
+        case .play:
+            playNonBlocking(command)
+        }
+    }
+
+    private func stopNonBlocking(key: Scene3dAudioVoiceKey, loopsOnly: Bool = false) {
+        lock.withLock {
+            var ids: [UInt64] = []
+            activeVoices.removeAll { voice in
+                if matchesVoiceKeyLocked(voice.key, target: key) && (!loopsOnly || voice.looping) {
+                    ids.append(voice.id)
+                    return true
+                }
+                return false
+            }
+            guard !ids.isEmpty else { return }
+            for id in ids {
+                pendingVoiceOps.append(.stopVoice(id: id))
+            }
+            stateVersion &+= 1
+            scheduleReconcileLocked()
+        }
+        maybeFinishDraining()
+    }
+
+    /// Non-blocking variant of `stopOwner(_:loopsOnly:)` for `NuxMachineEdge`
+    /// delivery turns. Updates desired voice state in O(1) under `lock` and
+    /// executes backend teardown on `reconcilerQueue`.
+    package func stopOwnerNonBlocking(_ ownerId: UInt64, loopsOnly: Bool = false) {
+        lock.withLock {
+            var ids: [UInt64] = []
+            activeVoices.removeAll { voice in
+                if voice.key.ownerId == ownerId && (!loopsOnly || voice.looping) {
+                    ids.append(voice.id)
+                    return true
+                }
+                return false
+            }
+            guard !ids.isEmpty else { return }
+            for id in ids {
+                pendingVoiceOps.append(.stopVoice(id: id))
+            }
+            stateVersion &+= 1
+            scheduleReconcileLocked()
+        }
+        maybeFinishDraining()
+    }
+
+    private func playNonBlocking(_ command: Scene3dAudioCommand) {
+        lock.withLock {
+            guard !desiredDisposed,
+                  !finishingPreservingOneShots,
+                  let resolvedPath = resolveClipPathLocked(command.path),
+                  let bytes = clips[resolvedPath],
+                  !bytes.isEmpty else {
+                return
+            }
+            let voiceKey = Scene3dAudioVoiceKey(ownerId: command.ownerId, path: resolvedPath)
+            var evicted: [UInt64] = []
+            if command.looping {
+                activeVoices.removeAll { voice in
+                    if voice.key == voiceKey && voice.looping {
+                        evicted.append(voice.id)
+                        return true
+                    }
+                    return false
+                }
+            }
+            while activeVoices.count >= maxVoices {
+                if let nonLoopIndex = activeVoices.firstIndex(where: { !$0.looping }) {
+                    evicted.append(activeVoices.remove(at: nonLoopIndex).id)
+                } else {
+                    evicted.append(activeVoices.removeFirst().id)
+                }
+            }
+            let voiceId = nextVoiceId
+            nextVoiceId &+= 1
+            activeVoices.append(ActiveVoice(id: voiceId, key: voiceKey, looping: command.looping))
+            for id in evicted {
+                pendingVoiceOps.append(.stopVoice(id: id))
+            }
+            pendingVoiceOps.append(.startVoice(
+                id: voiceId,
+                path: resolvedPath,
+                bytes: bytes,
+                volume: command.volume,
+                pitch: command.pitch,
+                looping: command.looping
+            ))
+            stateVersion &+= 1
+            scheduleReconcileLocked()
+        }
+    }
+
     package func stop(key: Scene3dAudioVoiceKey, loopsOnly: Bool = false) {
         enum Action {
             case none
