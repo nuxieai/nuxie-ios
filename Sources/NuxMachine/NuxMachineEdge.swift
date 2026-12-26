@@ -955,8 +955,19 @@ package actor NuxMachineEdge {
     package private(set) var fault: NuxMachineEdgeFault?
     /// Whether [`close`] has run.
     private var closedScreen = false
-    /// Active target presentation for engine-claimed interactive presentation drags.
+    /// Active target presentation (and its owning native page) for
+    /// engine-claimed interactive presentation drags.
     private var activeEngineDragShown: NuxMachineShown?
+    private var activeEngineDragPage: NuxMachineShown?
+
+    /// Active interactive drag target for unit tests verifying top in-scene row
+    /// resolution and lifecycle cleanup.
+    var activeEngineDragShownForTesting: NuxMachineShown? { activeEngineDragShown }
+
+    private func clearActiveEngineDrag() {
+        activeEngineDragShown = nil
+        activeEngineDragPage = nil
+    }
 
     /// Whether a turn is held, and the turns waiting for it in arrival
     /// order.
@@ -2492,6 +2503,24 @@ package actor NuxMachineEdge {
     package func presence(here: Bool, now: Int64) async {
         await inTurn { turn in
             await deliver(turn, stopped: ()) { delivery in
+                if !here, activeEngineDragShown != nil {
+                    clearActiveEngineDrag()
+                    do {
+                        try session.setNow(now)
+                        try session.presentationForceSettleInteractive()
+                        invalidatePresentedCache()
+                        let settleRows = try session.rows()
+                        if !settleRows.isEmpty {
+                            await apply(settleRows, now: now, &delivery)
+                            guard fault == nil else { return }
+                        }
+                    } catch NuxMachineError.ended, NuxMachineError.noRecord {
+                        // Nothing to settle if the session or record already ended.
+                    } catch {
+                        await refused(error, doing: "presentationForceSettleInteractive", now: now, &delivery)
+                        return
+                    }
+                }
                 let rows: [NuxMachineRow]
                 do {
                     rows = try session.presence(here: here, now: now)
@@ -2759,6 +2788,10 @@ package actor NuxMachineEdge {
         guard velocity.isFinite else { return false }
         return await inTurn { turn in
             await deliver(turn, stopped: false) { delivery in
+                let target = NuxMachineShown(journey: journey, instance: instance)
+                if activeEngineDragShown == target {
+                    clearActiveEngineDrag()
+                }
                 do {
                     try session.setNow(now)
                     try session.presentationRelease(
@@ -2785,6 +2818,7 @@ package actor NuxMachineEdge {
     package func presentationForceSettleInteractive(now: Int64) async {
         await inTurn { turn in
             await deliver(turn, stopped: ()) { delivery in
+                clearActiveEngineDrag()
                 do {
                     try session.setNow(now)
                     try session.presentationForceSettleInteractive()
@@ -3083,6 +3117,7 @@ package actor NuxMachineEdge {
         try await inTurn { _ in
             guard !closedScreen else { return }
             closedScreen = true
+            clearActiveEngineDrag()
             mailbox = []
             deferredRecoveryTextEdits.removeAll()
             deferredRecoveryFocusInputs.removeAll()
@@ -3299,6 +3334,10 @@ package actor NuxMachineEdge {
         }
         let closedAny = screens.count > keep
         await closeScreens(keeping: keep, &delivery)
+        if let active = activeEngineDragShown,
+           !allWanted.contains(where: { $0.shown == active }) {
+            clearActiveEngineDrag()
+        }
         guard fault == nil else {
             await closeScreens(keeping: 0, &delivery)
             return
@@ -3657,6 +3696,13 @@ package actor NuxMachineEdge {
     private func closeScreens(keeping keep: Int, _ delivery: inout Delivery) async {
         while screens.count > keep {
             let gone = screens.removeLast()
+            if let active = activeEngineDragShown,
+               activeEngineDragPage == gone.presented.shown
+                || active == gone.presented.shown
+                || gone.rows.contains(where: { $0.shown == active })
+            {
+                clearActiveEngineDrag()
+            }
             deferredRecoveryTextEdits.removeValue(forKey: gone.presented.shown)
             deferredRecoveryFocusInputs.removeValue(forKey: gone.presented.shown)
             deferredRecoveryPointerExits.removeValue(forKey: gone.presented.shown)
@@ -4228,6 +4274,18 @@ package actor NuxMachineEdge {
         return step
     }
 
+    private func interactiveDragTarget(
+        for page: NuxMachineShown,
+        in wanted: [NuxMachinePresented]
+    ) -> NuxMachineShown? {
+        if let screen = screens.first(where: { $0.presented.shown == page }),
+           let step = screen.step, !step.leaving.isEmpty
+        {
+            return nil
+        }
+        return Self.rows(of: page, in: wanted).last?.shown ?? page
+    }
+
     private func forwardPresentationDrags(
         _ drags: [NuxieNativePresentationDrag],
         on shown: NuxMachineShown,
@@ -4238,44 +4296,77 @@ package actor NuxMachineEdge {
             guard fault == nil else { return }
             switch drag.phase {
             case .begin:
-                guard isShowing(shown) else { return }
-                let startedBack = (try? session.presentationBeginInteractive(for: shown, gesture: .back)) ?? false
-                let started = startedBack || ((try? session.presentationBeginInteractive(for: shown, gesture: .down)) ?? false)
+                clearActiveEngineDrag()
+                let wanted = showing()
+                guard wanted.contains(where: { $0.shown == shown }) else { return }
+                guard let target = interactiveDragTarget(for: shown, in: wanted) else { continue }
+                let startedBack = (try? session.presentationBeginInteractive(for: target, gesture: .back)) ?? false
+                let started = startedBack || ((try? session.presentationBeginInteractive(for: target, gesture: .down)) ?? false)
                 invalidatePresentedCache()
                 if started {
-                    activeEngineDragShown = shown
-                    try? session.presentationScrub(for: shown, progress: drag.progress)
-                    invalidatePresentedCache()
-                    if let dragRows = try? session.rows(), !dragRows.isEmpty {
-                        await apply(dragRows, now: now, &delivery)
+                    activeEngineDragShown = target
+                    activeEngineDragPage = shown
+                    if let beginRows = try? session.rows(), !beginRows.isEmpty {
+                        await apply(beginRows, now: now, &delivery)
+                    }
+                    guard fault == nil, activeEngineDragShown == target, isShowing(target) else {
+                        if activeEngineDragShown == target { clearActiveEngineDrag() }
+                        continue
+                    }
+                    if drag.progress.isFinite {
+                        try? session.presentationScrub(for: target, progress: drag.progress)
+                        invalidatePresentedCache()
+                        if let dragRows = try? session.rows(), !dragRows.isEmpty {
+                            await apply(dragRows, now: now, &delivery)
+                        }
                     }
                 }
             case .scrub:
-                let target = activeEngineDragShown ?? shown
-                guard isShowing(target) else { continue }
+                guard activeEngineDragPage == shown, let target = activeEngineDragShown else { continue }
+                guard isShowing(target) else {
+                    clearActiveEngineDrag()
+                    continue
+                }
+                guard drag.progress.isFinite else { continue }
                 try? session.presentationScrub(for: target, progress: drag.progress)
                 invalidatePresentedCache()
                 if let dragRows = try? session.rows(), !dragRows.isEmpty {
                     await apply(dragRows, now: now, &delivery)
                 }
             case .release:
-                let target = activeEngineDragShown ?? shown
-                activeEngineDragShown = nil
+                guard activeEngineDragPage == shown, let target = activeEngineDragShown else { continue }
+                clearActiveEngineDrag()
                 guard isShowing(target) else { continue }
-                try? session.presentationRelease(for: target, commit: drag.commit, velocity: drag.velocity)
+                let velocity: Float = drag.velocity.isFinite ? drag.velocity : 0
+                try? session.presentationRelease(for: target, commit: drag.commit, velocity: velocity)
                 invalidatePresentedCache()
                 if let dragRows = try? session.rows(), !dragRows.isEmpty {
                     await apply(dragRows, now: now, &delivery)
                 }
             case .cancel:
-                let target = activeEngineDragShown ?? shown
-                activeEngineDragShown = nil
+                guard activeEngineDragPage == shown, let target = activeEngineDragShown else { continue }
+                clearActiveEngineDrag()
                 guard isShowing(target) else { continue }
                 try? session.presentationRelease(for: target, commit: false, velocity: 0)
                 invalidatePresentedCache()
                 if let dragRows = try? session.rows(), !dragRows.isEmpty {
                     await apply(dragRows, now: now, &delivery)
                 }
+            }
+        }
+    }
+
+    /// Test seam: forward synthetic step presentation drags through
+    /// `forwardPresentationDrags` in a delivery turn.
+    func forwardStepPresentationDrags(
+        _ drags: [NuxieNativePresentationDrag],
+        on shown: NuxMachineShown,
+        now: Int64
+    ) async {
+        await inTurn { turn in
+            await deliver(turn, stopped: ()) { delivery in
+                try? session.setNow(now)
+                await forwardPresentationDrags(drags, on: shown, now: now, &delivery)
             }
         }
     }
@@ -4698,11 +4789,35 @@ package actor NuxMachineEdge {
     private func back(from top: NuxMachineShown, to destination: NuxMachineShown,
                       leaving: [NuxMachineShown], in page: NuxMachineShown, rows: [NuxMachinePresented],
                       player: NuxieNativeRuntime, now: Int64, _ delivery: inout Delivery) async {
+        if let active = activeEngineDragShown, leaving.contains(active) {
+            clearActiveEngineDrag()
+        }
         guard let list = await pageList(now: now, &delivery),
               let key = await rowKey(of: destination, now: now, &delivery),
-              await sleep(destination, false, key: key, list: list, player: player, &delivery),
-              let held = await writePhase(.exiting, of: top, now: now, &delivery),
-              let played = await chosenStep(of: top, held: held, now: now, &delivery) else { return }
+              await sleep(destination, false, key: key, list: list, player: player, &delivery) else { return }
+        let held: Bool
+        do {
+            held = try session.rowPhase(.exiting, for: top)
+            invalidatePresentedCache()
+            log.append(.rowPhase(top, .exiting, held: held))
+        } catch NuxMachineError.unknownInstance {
+            // An interactive back/dismiss presentation already ran the row's
+            // exit animation and finalized removal inside the session; sync
+            // `screen.rows`, retire any remaining leaving rows, and redraw the
+            // woken destination with no duplicate exit step.
+            changeScreen(page) { screen in
+                screen.rows = rows
+                screen.undrawn = true
+            }
+            for row in leaving where row != top {
+                guard await left(row, now: now, &delivery) else { return }
+            }
+            return
+        } catch {
+            await refused(error, doing: "the exiting phase of row \(top.instance)", now: now, &delivery)
+            return
+        }
+        guard let played = await chosenStep(of: top, held: held, now: now, &delivery) else { return }
         let engine: RowStep.Engine
         var carriesAtOnce: RowStep.Engine?
         switch played {
@@ -4904,6 +5019,9 @@ package actor NuxMachineEdge {
     /// answers that the session does not know it, which is no fault: the
     /// page took it. False, with the edge stopped, for any other refusal.
     private func left(_ row: NuxMachineShown, now: Int64, _ delivery: inout Delivery) async -> Bool {
+        if activeEngineDragShown == row {
+            clearActiveEngineDrag()
+        }
         do {
             try session.rowLeft(row)
             invalidatePresentedCache()
@@ -5650,6 +5768,7 @@ package actor NuxMachineEdge {
     private func fail(_ fault: NuxMachineEdgeFault, _ delivery: inout Delivery) {
         guard self.fault == nil else { return }
         self.fault = fault
+        clearActiveEngineDrag()
         invalidatePresentedCache()
         mailbox = []
         deferredRecoveryTextEdits.removeAll()
