@@ -565,6 +565,7 @@ public final class NuxViewController: UIViewController {
         let callHandler = router.makeMachineCallHandler(allowsHostExterns: loadedBundle.allowsHostExterns)
         let byteSource = loadedBundle.makeMachineByteSource()
         let trustsNativeShaders = loadedBundle.trustsNativeShaders
+        let allowsAudioPlayback = loadedBundle.trustsScripts || loadedBundle.allowsHostExterns
         let hapticsEnabled = configuration.hapticsEnabled
         let hapticAdapter = configuration.hapticAdapter
 
@@ -583,6 +584,7 @@ public final class NuxViewController: UIViewController {
                     adapter: hapticAdapter
                 ),
                 trustsNativeShaders: trustsNativeShaders,
+                allowsAudioPlayback: allowsAudioPlayback,
                 onReport: onReport
             )
             return (edge: edge, addresses: addressSession)
@@ -1089,6 +1091,7 @@ public enum NuxPresenter {
         let callHandler = router.makeMachineCallHandler(allowsHostExterns: loadedBundle.allowsHostExterns)
             let byteSource = loadedBundle.makeMachineByteSource()
             let trustsNativeShaders = loadedBundle.trustsNativeShaders
+            let allowsAudioPlayback = loadedBundle.trustsScripts || loadedBundle.allowsHostExterns
             let hapticsEnabled = configuration.hapticsEnabled
             let hapticAdapter = configuration.hapticAdapter
 
@@ -1107,6 +1110,7 @@ public enum NuxPresenter {
                         adapter: hapticAdapter
                     ),
                     trustsNativeShaders: trustsNativeShaders,
+                    allowsAudioPlayback: allowsAudioPlayback,
                     onReport: onReport
                 )
                 return (edge: edge, addresses: addressSession)
