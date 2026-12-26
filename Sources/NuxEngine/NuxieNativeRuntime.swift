@@ -3216,6 +3216,8 @@ private final class NuxieNativeCapiResultHandle {
 private final class NuxieNativeFileHandle: @unchecked Sendable {
     private let executor: NuxPinnedThreadExecutor
     private let owned: NuxieNativeOwnedHandle
+    private var componentTemplateArtboardIndex: Int?
+    private var componentTemplateArtboardName: String?
 
     private struct OneShotComponentBatchState {
         let bytes: UnsafePointer<UInt8>?
@@ -3285,16 +3287,29 @@ private final class NuxieNativeFileHandle: @unchecked Sendable {
         }
 
         let declaredNames = Set(componentArtboards.map(\.name))
-        var templateName = "nux:component:template"
-        while declaredNames.contains(templateName) {
-            templateName += "_"
-        }
-        var templateIndex = 0
-        try withStringView(templateName) { nameView in
-            try requireOK(
-                nux_file_register_empty_artboard(file, nameView, 1, 1, &templateIndex),
-                operation: "register component template artboard"
-            )
+        let templateIndex: Int
+        if let existingIndex = componentTemplateArtboardIndex,
+           let existingName = componentTemplateArtboardName,
+           !declaredNames.contains(existingName)
+        {
+            templateIndex = existingIndex
+        } else {
+            let existingNames = try artboardNames()
+            let reservedNames = existingNames.union(declaredNames)
+            var templateName = "nux:component:template"
+            while reservedNames.contains(templateName) {
+                templateName += "_"
+            }
+            var newTemplateIndex = 0
+            try withStringView(templateName) { nameView in
+                try requireOK(
+                    nux_file_register_empty_artboard(file, nameView, 1, 1, &newTemplateIndex),
+                    operation: "register component template artboard"
+                )
+            }
+            componentTemplateArtboardIndex = newTemplateIndex
+            componentTemplateArtboardName = templateName
+            templateIndex = newTemplateIndex
         }
 
         let oneShotDrive: @convention(c) (
@@ -3624,6 +3639,20 @@ private final class NuxieNativeFileHandle: @unchecked Sendable {
                 }
             }
         }
+    }
+
+    private func artboardNames() throws -> Set<String> {
+        let file = try owned.require()
+        var count = 0
+        try requireOK(nux_file_artboard_count(file, &count), operation: "count artboards")
+        var names = Set<String>()
+        names.reserveCapacity(count)
+        for index in 0..<count {
+            var name = NuxStringView()
+            try requireOK(nux_file_artboard_name(file, index, &name), operation: "read artboard name")
+            names.insert(try copyString(name, label: "artboard name"))
+        }
+        return names
     }
 
     func artboards() throws -> [NuxieNativeArtboardInfo] {

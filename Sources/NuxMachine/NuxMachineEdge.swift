@@ -863,6 +863,9 @@ package actor NuxMachineEdge {
     /// Optional override for `player.step(...)` used by tests verifying
     /// `HostFault::EngineDeadline`.
     private let stepDriver: (@Sendable (NuxieNativeRuntime, [NuxieNativePointerEvent], [NuxieNativeFocusInput], [NuxieNativeTextEdit], Float) async throws -> NuxieNativePlayerStepResult)?
+    /// Optional override for `player.materializeComponentArtboards(...)` used
+    /// by tests verifying `HostFault::EngineDeadline` on template steps.
+    private let componentMaterializer: (@Sendable (NuxieNativeRuntime, [NuxieNativeRuntime.EmptySurfaceComponentArtboard]) async throws -> Void)?
 
     /// Where this edge asks its host for a frame ([`waitsForFrame`]).
     package nonisolated let frameAsks = NuxMachineFrameAsks()
@@ -1438,6 +1441,7 @@ package actor NuxMachineEdge {
             deliverPress: { try session.scenePress($0, on: $1, now: $2) },
             deliverSlide: { try session.sceneSlide($0, on: $1, now: $2) },
             stepDriver: nil,
+            componentMaterializer: nil,
             onReport: onReport
         )
     }
@@ -1467,6 +1471,7 @@ package actor NuxMachineEdge {
         deliverPress: @escaping @Sendable (NuxieNativePress, NuxMachineShown, Int64) throws -> [NuxMachineRow],
         deliverSlide: (@Sendable (NuxieNativePress, NuxMachineShown, Int64) throws -> [NuxMachineRow])? = nil,
         stepDriver: (@Sendable (NuxieNativeRuntime, [NuxieNativePointerEvent], [NuxieNativeFocusInput], [NuxieNativeTextEdit], Float) async throws -> NuxieNativePlayerStepResult)? = nil,
+        componentMaterializer: (@Sendable (NuxieNativeRuntime, [NuxieNativeRuntime.EmptySurfaceComponentArtboard]) async throws -> Void)? = nil,
         onReport: @escaping @Sendable (NuxMachineEdgeReport) -> Void
     ) {
         self.session = session
@@ -1493,6 +1498,7 @@ package actor NuxMachineEdge {
         self.deliverPress = deliverPress
         self.deliverSlide = deliverSlide ?? { try session.sceneSlide($0, on: $1, now: $2) }
         self.stepDriver = stepDriver
+        self.componentMaterializer = componentMaterializer
         self.owner = onReport
     }
 
@@ -2619,7 +2625,7 @@ package actor NuxMachineEdge {
                 log.append(.environment(environment))
                 await apply(rows, now: now, &delivery)
                 if environmentChanged, fault == nil, !screens.isEmpty {
-                    await refreshComponentArtboardsOnOpenScreens(&delivery)
+                    await refreshComponentArtboardsOnOpenScreens(now: now, &delivery)
                 }
             }
         }
@@ -2672,7 +2678,7 @@ package actor NuxMachineEdge {
                 {
                     let materialized = screens[index].materializedComponentArtboardsSize
                     if materialized?.width != size.width || materialized?.height != size.height {
-                        await refreshComponentArtboards(forScreenAt: index, fallback: size, &delivery)
+                        await refreshComponentArtboards(forScreenAt: index, fallback: size, now: now, &delivery)
                     }
                 }
             }
@@ -5473,8 +5479,15 @@ package actor NuxMachineEdge {
                 )
             }
         }
+        return try await runWithEngineDeadline(on: player, operation: performStep)
+    }
+
+    private func runWithEngineDeadline<Value: Sendable>(
+        on player: NuxieNativeRuntime,
+        operation: @escaping @Sendable () async throws -> Value
+    ) async throws -> Value {
         guard let deadline = engineStepDeadline, deadline > 0 else {
-            return try await performStep()
+            return try await operation()
         }
         guard isHere else {
             // Session `engine.deadline` faulting is suppressed while away, but a
@@ -5484,11 +5497,11 @@ package actor NuxMachineEdge {
             let watchdog = SharedLaneWatchdog()
             watchdog.arm(deadline: deadline, player: player)
             defer { watchdog.finish() }
-            return try await performStep()
+            return try await operation()
         }
         let sleep = self.sleep
         let presenceFlag = self.presenceFlag
-        let race = StepDeadlineRace()
+        let race = StepDeadlineRace<Value>()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 if let preSettled = race.install(continuation) {
@@ -5507,7 +5520,7 @@ package actor NuxMachineEdge {
                     watchdog.arm(deadline: deadline, player: player)
                     defer { watchdog.finish() }
                     do {
-                        let result = try await performStep()
+                        let result = try await operation()
                         race.settle(.success(result))
                     } catch {
                         race.settle(.failure(error))
@@ -5575,11 +5588,11 @@ package actor NuxMachineEdge {
         }
     }
 
-    private final class StepDeadlineRace: @unchecked Sendable {
+    private final class StepDeadlineRace<Value: Sendable>: @unchecked Sendable {
         private let lock = NSLock()
         private var settled = false
-        private var settledResult: Result<NuxieNativePlayerStepResult, any Error>?
-        private var continuation: CheckedContinuation<NuxieNativePlayerStepResult, any Error>?
+        private var settledResult: Result<Value, any Error>?
+        private var continuation: CheckedContinuation<Value, any Error>?
         private var stepTask: Task<Void, Never>?
         private var timerTask: Task<Void, Never>?
 
@@ -5588,8 +5601,8 @@ package actor NuxMachineEdge {
         /// already cancelled before `install`), returns that result so the
         /// caller resumes with it directly (e.g. `CancellationError`).
         func install(
-            _ continuation: CheckedContinuation<NuxieNativePlayerStepResult, any Error>
-        ) -> Result<NuxieNativePlayerStepResult, any Error>? {
+            _ continuation: CheckedContinuation<Value, any Error>
+        ) -> Result<Value, any Error>? {
             lock.withLock {
                 if settled {
                     return settledResult ?? .failure(CancellationError())
@@ -5612,8 +5625,8 @@ package actor NuxMachineEdge {
             }
         }
 
-        func settle(_ result: Result<NuxieNativePlayerStepResult, any Error>) {
-            let taken = lock.withLock { () -> (CheckedContinuation<NuxieNativePlayerStepResult, any Error>?, Task<Void, Never>?, Task<Void, Never>?) in
+        func settle(_ result: Result<Value, any Error>) {
+            let taken = lock.withLock { () -> (CheckedContinuation<Value, any Error>?, Task<Void, Never>?, Task<Void, Never>?) in
                 guard !settled else { return (nil, nil, nil) }
                 settled = true
                 settledResult = result
@@ -5894,9 +5907,51 @@ package actor NuxMachineEdge {
         return (width: 390, height: 844)
     }
 
+    private func materializeComponentArtboardsOnPlayer(
+        _ player: NuxieNativeRuntime,
+        descriptors: [NuxieNativeRuntime.EmptySurfaceComponentArtboard],
+        now: Int64,
+        doing: String,
+        _ delivery: inout Delivery
+    ) async -> Bool {
+        guard !descriptors.isEmpty else { return true }
+        let performMaterialize: @Sendable () async throws -> Void
+        if let componentMaterializer {
+            performMaterialize = { try await componentMaterializer(player, descriptors) }
+        } else {
+            performMaterialize = { try await player.materializeComponentArtboards(descriptors) }
+        }
+        do {
+            try await runWithEngineDeadline(on: player, operation: performMaterialize)
+            return true
+        } catch is CancellationError {
+            return false
+        } catch is EngineStepDeadlineExceeded {
+            wedgedPlayers.insert(ObjectIdentifier(player))
+            player.quarantineSharedExecutor()
+            do {
+                let faultRows = try session.hostFault(.engineDeadline)
+                await apply(faultRows, now: now, &delivery)
+            } catch {
+                fail(
+                    NuxMachineEdgeFault(
+                        code: "engine.deadline",
+                        detail: "engine step deadline expired while \(doing)"
+                    ),
+                    &delivery
+                )
+            }
+            return false
+        } catch {
+            fail(Self.openFault(error, doing: doing), &delivery)
+            return false
+        }
+    }
+
     private func refreshComponentArtboards(
         forScreenAt index: Int,
         fallback: (width: Float, height: Float),
+        now: Int64,
         _ delivery: inout Delivery
     ) async {
         guard index < screens.count, let player = screens[index].player else { return }
@@ -5929,18 +5984,20 @@ package actor NuxMachineEdge {
             fail(Self.openFault(error, doing: "materialize component artboards for \(route)"), &delivery)
             return
         }
-        do {
-            try await player.materializeComponentArtboards(descriptors)
-            if index < screens.count, screens[index].player === player {
-                screens[index].materializedComponentArtboardsSize = fallback
-                screens[index].undrawn = true
-            }
-        } catch {
-            fail(Self.openFault(error, doing: "refresh component artboards for \(route)"), &delivery)
+        let refreshed = await materializeComponentArtboardsOnPlayer(
+            player,
+            descriptors: descriptors,
+            now: now,
+            doing: "refresh component artboards for \(route)",
+            &delivery
+        )
+        if refreshed, index < screens.count, screens[index].player === player {
+            screens[index].materializedComponentArtboardsSize = fallback
+            screens[index].undrawn = true
         }
     }
 
-    private func refreshComponentArtboardsOnOpenScreens(_ delivery: inout Delivery) async {
+    private func refreshComponentArtboardsOnOpenScreens(now: Int64, _ delivery: inout Delivery) async {
         let count: Int
         do {
             count = try session.sceneComponentArtboardCount()
@@ -5953,7 +6010,7 @@ package actor NuxMachineEdge {
             guard fault == nil else { return }
             guard screens[index].player != nil, isShowing(screens[index].presented.shown) else { continue }
             let fallback = fallbackComponentArtboardSize(for: screens[index].presented.shown)
-            await refreshComponentArtboards(forScreenAt: index, fallback: fallback, &delivery)
+            await refreshComponentArtboards(forScreenAt: index, fallback: fallback, now: now, &delivery)
         }
     }
 
@@ -6004,7 +6061,6 @@ package actor NuxMachineEdge {
             let sharedRenderer: NuxieNativeSharedRenderer? = usesSharedRenderer ? .shared : nil
             let opened = try await Self.openRecords(
                 records, artboard: artboard, assets: catalog.assets, assetDimensions: catalog.dimensions,
-                componentArtboards: componentArtboards,
                 includedOrdinals: scope.ordinalSet,
                 supplied: supplied, suppliedVideoURLs: suppliedVideoURLs,
                 deferredPictureRequests: scope.deferredPictureRequests,
@@ -6020,6 +6076,31 @@ package actor NuxMachineEdge {
         } catch {
             fail(Self.openFault(error, doing: "open \(route)"), &delivery)
             return nil
+        }
+        if !componentArtboards.isEmpty {
+            let descriptors = componentArtboards.map {
+                NuxieNativeRuntime.EmptySurfaceComponentArtboard(
+                    name: $0.name,
+                    width: $0.width,
+                    height: $0.height,
+                    commands: $0.nxcb
+                )
+            }
+            let materialized = await materializeComponentArtboardsOnPlayer(
+                player,
+                descriptors: descriptors,
+                now: 0,
+                doing: "materialize component artboards for \(route)",
+                &delivery
+            )
+            guard materialized else {
+                if wedgedPlayers.remove(ObjectIdentifier(player)) != nil || player.isExecutorQuarantined {
+                    Task.detached { try? await player.close() }
+                } else {
+                    try? await player.close()
+                }
+                return nil
+            }
         }
         do {
             let driver = try session.sceneDriver(for: presented.shown, writers: writers)
@@ -6218,7 +6299,6 @@ package actor NuxMachineEdge {
     /// hold none is left out, and its field draws in the system font.
     private static func openRecords(_ records: Data, artboard: Int, assets: [NuxMachineSceneAsset],
                                     assetDimensions: [(width: UInt32, height: UInt32)],
-                                    componentArtboards: [NuxMachineComponentArtboard] = [],
                                     includedOrdinals: Set<Int>,
                                     supplied: [AssetRequest: Data],
                                     suppliedVideoURLs: [AssetRequest: URL],
@@ -6426,19 +6506,10 @@ package actor NuxMachineEdge {
                     return .image(name: slotName, bytes: Data(), width: 1, height: 1)
                 }
             }
-            let surfaceComponentArtboards = componentArtboards.map {
-                NuxieNativeRuntime.EmptySurfaceComponentArtboard(
-                    name: $0.name,
-                    width: $0.width,
-                    height: $0.height,
-                    commands: $0.nxcb
-                )
-            }
             let player = try await NuxieNativeRuntime.openEmptySurface(
                 width: 390,
                 height: 844,
                 assets: surfaceAssets,
-                componentArtboards: surfaceComponentArtboards,
                 artboardIndex: artboard,
                 player: .defaultScene,
                 pixelWidth: 390,
