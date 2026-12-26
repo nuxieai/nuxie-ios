@@ -1197,6 +1197,19 @@ package final class NuxMachineSession: @unchecked Sendable {
         #endif
     }
 
+    /// How many distinct `Input<Component>` artboards this session's plan
+    /// references (`nux_machine_scene_component_artboard_count`), or `0` on
+    /// runtimes predating `NUX_MACHINE_SCENE_COMPONENT_ARTBOARDS`.
+    package func sceneComponentArtboardCount() throws -> Int {
+        #if NUX_MACHINE_SCENE_COMPONENT_ARTBOARDS
+        var count = 0
+        try NuxMachineError.check(nux_machine_scene_component_artboard_count(handle, &count))
+        return count
+        #else
+        return 0
+        #endif
+    }
+
     /// Referenced `Input<Component>` artboards (`"nux:component:<id>"`) in
     /// deterministic topological dependency order, materialized in the session's
     /// current environment with `fallbackWidth` / `fallbackHeight` when a
