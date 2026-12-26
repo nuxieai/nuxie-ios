@@ -3254,7 +3254,9 @@ package actor NuxMachineEdge {
         } else {
             turnHeld = true
         }
+        remainingSyncTurnBytes = Self.maxSyncTurnBytes
         defer {
+            remainingSyncTurnBytes = Self.maxSyncTurnBytes
             // The next waiting turn takes it over still held, so no turn
             // asked for later can start in between.
             if waitingTurns.isEmpty {
@@ -3279,11 +3281,9 @@ package actor NuxMachineEdge {
         guard fault == nil, !closedScreen else { return stopped }
         cachingPresented = true
         presentedCache = nil
-        remainingSyncTurnBytes = Self.maxSyncTurnBytes
         defer {
             cachingPresented = false
             presentedCache = nil
-            remainingSyncTurnBytes = Self.maxSyncTurnBytes
         }
         var delivery = Delivery(turn, before: stack)
         let result = await body(&delivery)
