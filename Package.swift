@@ -92,6 +92,10 @@ func xcframeworkHeaderContains(_ root: URL, _ token: String) -> Bool {
         "ios-arm64-simulator/Headers/nux_machine.h",
         "ios-arm64_x86_64-simulator/Headers/nux_machine.h",
         "ios-x86_64-simulator/Headers/nux_machine.h",
+        "macos-arm64_x86_64/Headers/NuxMachineC/nux_machine.h",
+        "macos-arm64/Headers/NuxMachineC/nux_machine.h",
+        "macos-arm64_x86_64/Headers/nux_machine.h",
+        "macos-arm64/Headers/nux_machine.h",
     ]
     return candidates.contains { relative in
         let headerURL = root.appendingPathComponent(relative)
@@ -124,6 +128,10 @@ func xcframeworkDeclaresSceneSystemBars(_ root: URL) -> Bool {
     xcframeworkHeaderContains(root, "nux_machine_scene_system_bars")
 }
 
+func xcframeworkDeclaresSceneComponentArtboards(_ root: URL) -> Bool {
+    xcframeworkHeaderContains(root, "nux_machine_scene_component_artboard_count")
+}
+
 func xcframeworkDeclaresSwipePressesInteractive(_ root: URL) -> Bool {
     xcframeworkHeaderContains(root, "NUX_MACHINE_SWIPE_PRESSES_INTERACTIVE")
 }
@@ -148,6 +156,11 @@ func releaseTagVersion(_ url: String) -> (Int, Int, Int)? {
 func releaseTagSupportsSceneSystemBars(_ url: String) -> Bool {
     guard let version = releaseTagVersion(url) else { return false }
     return version > (0, 16, 0)
+}
+
+func releaseTagSupportsSceneComponentArtboards(_ url: String) -> Bool {
+    guard let version = releaseTagVersion(url) else { return false }
+    return version >= (0, 18, 0)
 }
 
 func releaseTagSupportsSwipePressesInteractive(_ url: String) -> Bool {
@@ -186,6 +199,17 @@ let machineHasSceneSystemBars: Bool = {
     return releaseTagSupportsSceneSystemBars(releasedRuntimeURL)
 }()
 
+let machineHasSceneComponentArtboards: Bool = {
+    if machineTestsOnly {
+        return xcframeworkDeclaresSceneComponentArtboards(localMachineURL)
+    }
+    let runtimeIsStaged = FileManager.default.fileExists(atPath: localRuntimeURL.path)
+    if localRuntimeSelection != "0" && runtimeIsStaged {
+        return xcframeworkDeclaresSceneComponentArtboards(localRuntimeURL)
+    }
+    return releaseTagSupportsSceneComponentArtboards(releasedRuntimeURL)
+}()
+
 let machineHasSwipePressesInteractiveHeader: Bool = {
     if machineTestsOnly {
         return xcframeworkDeclaresSwipePressesInteractive(localMachineURL)
@@ -206,6 +230,9 @@ let machineSwiftDefines: [SwiftSetting] = {
     }
     if machineHasSceneSystemBars {
         defines.append(.define("NUX_MACHINE_SCENE_SYSTEM_BARS", .when(platforms: [.iOS])))
+    }
+    if machineHasSceneComponentArtboards {
+        defines.append(.define("NUX_MACHINE_SCENE_COMPONENT_ARTBOARDS", .when(platforms: [.iOS, .macOS])))
     }
     if machineHasSwipePressesInteractiveHeader {
         defines.append(.define("NUX_MACHINE_SWIPE_PRESSES_INTERACTIVE_HEADER", .when(platforms: [.iOS])))

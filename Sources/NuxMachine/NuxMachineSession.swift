@@ -39,6 +39,22 @@ package struct NuxMachinePlanStart: Equatable, Sendable {
     }
 }
 
+/// One referenced `Input<Component>` artboard materialized from a session's
+/// plan in topological dependency order (`nux_machine_scene_component_artboard`).
+package struct NuxMachineComponentArtboard: Equatable, Sendable {
+    package let name: String
+    package let width: Float
+    package let height: Float
+    package let nxcb: Data
+
+    package init(name: String, width: Float, height: Float, nxcb: Data) {
+        self.name = name
+        self.width = width
+        self.height = height
+        self.nxcb = nxcb
+    }
+}
+
 /// An immutable, validated compiled `plan.bin` decoded once behind
 /// `NuxMachinePlan*` (`nux_machine_plan_open`) and safely shared across
 /// multiple [`NuxMachineSession`] instances without reparsing the binary plan.
@@ -1168,6 +1184,82 @@ package final class NuxMachineSession: @unchecked Sendable {
                 throw NuxMachineError.unknownAnswer(kind)
             }
         }
+    }
+
+    /// Whether the linked `NuxMachineC` ABI provides
+    /// `nux_machine_scene_component_artboard_count` and
+    /// `nux_machine_scene_component_artboard`.
+    package static var supportsSceneComponentArtboards: Bool {
+        #if NUX_MACHINE_SCENE_COMPONENT_ARTBOARDS
+        true
+        #else
+        false
+        #endif
+    }
+
+    /// Referenced `Input<Component>` artboards (`"nux:component:<id>"`) in
+    /// deterministic topological dependency order, materialized in the session's
+    /// current environment with `fallbackWidth` / `fallbackHeight` when a
+    /// component omits an authored root point size.
+    ///
+    /// Copies both borrowed C views (`out_name`, `out_nxcb`) before each
+    /// subsequent call on the session (`nux_machine.h`, Rule 3). Returns `[]`
+    /// on runtimes predating `NUX_MACHINE_SCENE_COMPONENT_ARTBOARDS`.
+    package func sceneComponentArtboards(
+        fallbackWidth: Float = 390,
+        fallbackHeight: Float = 844
+    ) throws -> [NuxMachineComponentArtboard] {
+        #if NUX_MACHINE_SCENE_COMPONENT_ARTBOARDS
+        var count = 0
+        try NuxMachineError.check(nux_machine_scene_component_artboard_count(handle, &count))
+        guard count > 0 else { return [] }
+        var artboards: [NuxMachineComponentArtboard] = []
+        artboards.reserveCapacity(count)
+        for index in 0..<count {
+            var rawName = NuxMachineC.NuxMachineStr(ptr: nil, len: 0)
+            var width: Float = 0
+            var height: Float = 0
+            var rawNxcb: UnsafePointer<UInt8>?
+            var nxcbLen = 0
+            try NuxMachineError.check(
+                nux_machine_scene_component_artboard(
+                    handle,
+                    index,
+                    fallbackWidth,
+                    fallbackHeight,
+                    &rawName,
+                    &width,
+                    &height,
+                    &rawNxcb,
+                    &nxcbLen
+                )
+            )
+            guard let name = NuxMachineStrings.copy(rawName), !name.isEmpty else {
+                throw NuxMachineError.noArtboard
+            }
+            let nxcb: Data
+            if nxcbLen > 0 {
+                guard let rawNxcb else {
+                    throw NuxMachineError.nullArgument
+                }
+                nxcb = Data(bytes: rawNxcb, count: nxcbLen)
+            } else {
+                nxcb = Data()
+            }
+            artboards.append(
+                NuxMachineComponentArtboard(
+                    name: name,
+                    width: width,
+                    height: height,
+                    nxcb: nxcb
+                )
+            )
+        }
+        return artboards
+        #else
+        _ = (fallbackWidth, fallbackHeight)
+        return []
+        #endif
     }
 
     /// Declared intrinsic pixel dimensions of the asset at `position` (`0, 0` when unset or non-media).

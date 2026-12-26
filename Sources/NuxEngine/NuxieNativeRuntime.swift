@@ -1632,9 +1632,26 @@ package actor NuxieNativeRuntime {
         case model3d(name: String, bytes: Data)
     }
 
+    /// Component artboard template registered and committed on an empty
+    /// command-built surface before opening its main artboard.
+    package struct EmptySurfaceComponentArtboard: Sendable, Equatable {
+        package let name: String
+        package let width: Float
+        package let height: Float
+        package let commands: Data
+
+        package init(name: String, width: Float, height: Float, commands: Data) {
+            self.name = name
+            self.width = width
+            self.height = height
+            self.commands = commands
+        }
+    }
+
     /// Open an empty command-built CSS-mode surface in `sharedRenderer`'s Metal
     /// domain (defaulting to `NuxieNativeSharedRenderer.shared`), registering
-    /// `assets` in order before opening `artboardIndex`.
+    /// `assets` in order and materializing `componentArtboards` before opening
+    /// `artboardIndex`.
     ///
     /// Pass `sharedRenderer: nil` only when an isolated test explicitly needs a
     /// dedicated pinned OS thread and Metal renderer.
@@ -1642,6 +1659,7 @@ package actor NuxieNativeRuntime {
         width: Float = 390,
         height: Float = 844,
         assets: [EmptySurfaceAsset],
+        componentArtboards: [EmptySurfaceComponentArtboard] = [],
         artboardIndex: Int = 0,
         player: NuxieNativePlayerSelection = .defaultScene,
         pixelWidth: UInt32,
@@ -1656,6 +1674,7 @@ package actor NuxieNativeRuntime {
                     emptyWidth: width,
                     emptyHeight: height,
                     assets: assets,
+                    componentArtboards: componentArtboards,
                     artboard: .index(artboardIndex),
                     selection: player,
                     pixelWidth: pixelWidth,
@@ -1678,6 +1697,7 @@ package actor NuxieNativeRuntime {
                     emptyWidth: width,
                     emptyHeight: height,
                     assets: assets,
+                    componentArtboards: componentArtboards,
                     artboard: .index(artboardIndex),
                     selection: player,
                     pixelWidth: pixelWidth,
@@ -2505,6 +2525,7 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
         emptyWidth: Float,
         emptyHeight: Float,
         assets: [NuxieNativeRuntime.EmptySurfaceAsset],
+        componentArtboards: [NuxieNativeRuntime.EmptySurfaceComponentArtboard] = [],
         artboard artboardChoice: NuxieNativeArtboardChoice,
         selection: NuxieNativePlayerSelection,
         pixelWidth: UInt32,
@@ -2526,7 +2547,8 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
                 renderer: renderer,
                 emptyWidth: emptyWidth,
                 emptyHeight: emptyHeight,
-                assets: assets
+                assets: assets,
+                componentArtboards: componentArtboards
             )
         } catch {
             try? renderer.close()
@@ -2564,6 +2586,7 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
         emptyWidth: Float,
         emptyHeight: Float,
         assets: [NuxieNativeRuntime.EmptySurfaceAsset],
+        componentArtboards: [NuxieNativeRuntime.EmptySurfaceComponentArtboard] = [],
         artboard artboardChoice: NuxieNativeArtboardChoice,
         selection: NuxieNativePlayerSelection,
         pixelWidth: UInt32,
@@ -2584,7 +2607,8 @@ private final class NuxieNativeRuntimeState: @unchecked Sendable {
             renderer: renderer,
             emptyWidth: emptyWidth,
             emptyHeight: emptyHeight,
-            assets: assets
+            assets: assets,
+            componentArtboards: componentArtboards
         )
         let artboard: NuxieNativeArtboardHandle
         do {
@@ -3180,12 +3204,27 @@ private final class NuxieNativeFileHandle: @unchecked Sendable {
     private let executor: NuxPinnedThreadExecutor
     private let owned: NuxieNativeOwnedHandle
 
+    private struct OneShotComponentBatchState {
+        let bytes: UnsafePointer<UInt8>?
+        let count: Int
+        var applied = false
+        var applyStatus: UInt32 = NUX_STATUS_OK.rawValue
+        var refusal: UInt32 = UInt32(NUX_SCENE_COMMAND_REFUSAL_NONE)
+        var problem: UInt32 = 0
+        var hasCommandIndex = false
+        var commandIndex = 0
+        var hasByteOffset = false
+        var byteOffset = 0
+        var refusalReason = ""
+    }
+
     init(
         executor: NuxPinnedThreadExecutor,
         renderer: NuxieNativeRendererHandle,
         emptyWidth: Float,
         emptyHeight: Float,
-        assets: [NuxieNativeRuntime.EmptySurfaceAsset]
+        assets: [NuxieNativeRuntime.EmptySurfaceAsset],
+        componentArtboards: [NuxieNativeRuntime.EmptySurfaceComponentArtboard] = []
     ) throws {
         let rendererPointer = try renderer.require()
         var file: OpaquePointer?
@@ -3204,10 +3243,246 @@ private final class NuxieNativeFileHandle: @unchecked Sendable {
             for asset in assets {
                 try registerEmptySurfaceAsset(asset)
             }
+            if !componentArtboards.isEmpty {
+                try materializeComponentArtboards(componentArtboards)
+            }
         } catch {
             try? owned.close()
             throw error
         }
+    }
+
+    private func materializeComponentArtboards(
+        _ componentArtboards: [NuxieNativeRuntime.EmptySurfaceComponentArtboard]
+    ) throws {
+        let file = try owned.require()
+        for descriptor in componentArtboards {
+            guard !descriptor.name.isEmpty else {
+                throw NuxieNativeRuntimeError.invalidNativeValue(
+                    "component artboard name must not be empty"
+                )
+            }
+            guard descriptor.width.isFinite, descriptor.width > 0,
+                  descriptor.height.isFinite, descriptor.height > 0
+            else {
+                throw NuxieNativeRuntimeError.invalidNativeValue(
+                    "component artboard \(descriptor.name) dimensions must be finite and positive"
+                )
+            }
+        }
+
+        let declaredNames = Set(componentArtboards.map(\.name))
+        var templateName = "nux:component:template"
+        while declaredNames.contains(templateName) {
+            templateName += "_"
+        }
+        var templateIndex = 0
+        try withStringView(templateName) { nameView in
+            try requireOK(
+                nux_file_register_empty_artboard(file, nameView, 1, 1, &templateIndex),
+                operation: "register component template artboard"
+            )
+        }
+
+        let oneShotDrive: @convention(c) (
+            UnsafeMutableRawPointer?,
+            UnsafePointer<NuxPlayerDriverRound>?,
+            OpaquePointer?
+        ) -> UInt32 = { context, round, writer in
+            guard let context, let round, let writer else {
+                return NUX_STATUS_NULL_ARGUMENT.rawValue
+            }
+            let state = context.assumingMemoryBound(to: OneShotComponentBatchState.self)
+            if round.pointee.index != 0 || state.pointee.applied || state.pointee.count == 0 {
+                return NUX_STATUS_OK.rawValue
+            }
+            state.pointee.applied = true
+            var root = NuxSceneObject()
+            root.struct_size = UInt32(MemoryLayout<NuxSceneObject>.size)
+            root.object_kind = UInt32(NUX_SCENE_COMMAND_OBJECT_LOADED)
+            root.local_id = 0
+            var outcome = NuxSceneCommandOutcome()
+            outcome.struct_size = UInt32(MemoryLayout<NuxSceneCommandOutcome>.size)
+            let status = nux_scene_writer_apply_commands(
+                writer,
+                &root,
+                state.pointee.bytes,
+                state.pointee.count,
+                &outcome
+            )
+            state.pointee.applyStatus = status
+            if status == NUX_STATUS_OK.rawValue
+                || status == NUX_STATUS_INVALID_ARGUMENT.rawValue
+                || status == NUX_STATUS_NOT_FOUND.rawValue
+            {
+                state.pointee.refusal = outcome.refusal
+                state.pointee.problem = outcome.problem
+                state.pointee.hasCommandIndex = outcome.has_command_index
+                state.pointee.commandIndex = outcome.command_index
+                state.pointee.hasByteOffset = outcome.has_byte_offset
+                state.pointee.byteOffset = outcome.byte_offset
+                if outcome.refusal != UInt32(NUX_SCENE_COMMAND_REFUSAL_NONE),
+                   let data = outcome.reason.data,
+                   outcome.reason.len > 0
+                {
+                    let bytes = UnsafeRawPointer(data).assumingMemoryBound(to: UInt8.self)
+                    state.pointee.refusalReason = String(
+                        decoding: UnsafeBufferPointer(start: bytes, count: outcome.reason.len),
+                        as: UTF8.self
+                    )
+                }
+            }
+            if status != NUX_STATUS_OK.rawValue {
+                return status
+            }
+            if outcome.refusal != UInt32(NUX_SCENE_COMMAND_REFUSAL_NONE) {
+                return NUX_STATUS_RUNTIME_ERROR.rawValue
+            }
+            return NUX_STATUS_OK.rawValue
+        }
+
+        for descriptor in componentArtboards {
+            var targetIndex = 0
+            try withStringView(descriptor.name) { nameView in
+                try requireOK(
+                    nux_file_register_empty_artboard(
+                        file,
+                        nameView,
+                        descriptor.width,
+                        descriptor.height,
+                        &targetIndex
+                    ),
+                    operation: "register component artboard \(descriptor.name)"
+                )
+            }
+            guard !descriptor.commands.isEmpty else { continue }
+
+            var rawArtboard: OpaquePointer?
+            try requireOK(
+                nux_artboard_instance_new(file, templateIndex, &rawArtboard),
+                operation: "instantiate component template artboard for \(descriptor.name)"
+            )
+            guard let rawArtboard else {
+                throw NuxieNativeRuntimeError.missingHandle("component template artboard")
+            }
+            defer {
+                _ = nux_artboard_instance_free(rawArtboard)
+            }
+
+            var rawPlayer: OpaquePointer?
+            var playerResult: OpaquePointer?
+            let playerStatus = nux_player_new_static_with_result(rawArtboard, &rawPlayer, &playerResult)
+            try NuxieNativeCapiResultHandle.consume(callStatus: playerStatus, result: &playerResult)
+            guard let rawPlayer else {
+                throw NuxieNativeRuntimeError.missingHandle("component template player")
+            }
+            defer {
+                _ = nux_player_free(rawPlayer)
+            }
+
+            try requireOK(
+                nux_player_layout_size_set(rawPlayer, descriptor.width, descriptor.height),
+                operation: "set component template layout size for \(descriptor.name)"
+            )
+
+            try descriptor.commands.withUnsafeBytes { storage in
+                var state = OneShotComponentBatchState(
+                    bytes: storage.bindMemory(to: UInt8.self).baseAddress,
+                    count: storage.count
+                )
+                try withUnsafeMutablePointer(to: &state) { statePtr in
+                    var driver = NuxPlayerDriver()
+                    driver.struct_size = UInt32(MemoryLayout<NuxPlayerDriver>.size)
+                    driver.context = UnsafeMutableRawPointer(statePtr)
+                    driver.drive = oneShotDrive
+                    driver.release = nil
+                    try requireOK(
+                        nux_player_driver_set(rawPlayer, &driver),
+                        operation: "set component template driver for \(descriptor.name)"
+                    )
+                    var driverInstalled = true
+                    defer {
+                        if driverInstalled {
+                            _ = nux_player_driver_clear(rawPlayer)
+                            driverInstalled = false
+                        }
+                    }
+
+                    var step = NuxPlayerStep()
+                    step.struct_size = UInt32(MemoryLayout<NuxPlayerStep>.size)
+                    step.elapsed_seconds = 0
+                    var stepResult: OpaquePointer?
+                    let stepStatus = nux_player_step(rawPlayer, &step, &stepResult)
+                    defer {
+                        if let stepResult {
+                            _ = nux_player_step_result_free(stepResult)
+                        }
+                    }
+                    if stepStatus != NUX_STATUS_OK.rawValue {
+                        if statePtr.pointee.refusal != UInt32(NUX_SCENE_COMMAND_REFUSAL_NONE) {
+                            throw Self.componentBatchFailure(name: descriptor.name, state: statePtr.pointee)
+                        }
+                        if let stepResult {
+                            var diagnostic = NuxCapiDiagnosticView()
+                            diagnostic.struct_size = UInt32(MemoryLayout<NuxCapiDiagnosticView>.size)
+                            if nux_player_step_result_diagnostic(stepResult, &diagnostic) == NUX_STATUS_OK.rawValue,
+                               let copied = try? copyDiagnostic(diagnostic)
+                            {
+                                throw NuxieNativeRuntimeError.callFailed(copied)
+                            }
+                        }
+                        try requireOK(stepStatus, operation: "step component template for \(descriptor.name)")
+                    }
+
+                    try requireOK(
+                        nux_player_driver_clear(rawPlayer),
+                        operation: "clear component template driver for \(descriptor.name)"
+                    )
+                    driverInstalled = false
+                }
+
+                guard state.applied else {
+                    throw NuxieNativeRuntimeError.invalidNativeValue(
+                        "component template driver did not execute for \(descriptor.name)"
+                    )
+                }
+                if state.applyStatus != NUX_STATUS_OK.rawValue
+                    || state.refusal != UInt32(NUX_SCENE_COMMAND_REFUSAL_NONE)
+                {
+                    throw Self.componentBatchFailure(name: descriptor.name, state: state)
+                }
+            }
+
+            try requireOK(
+                nux_file_commit_artboard_instance(file, targetIndex, rawArtboard),
+                operation: "commit component artboard \(descriptor.name)"
+            )
+        }
+    }
+
+    private static func componentBatchFailure(
+        name: String,
+        state: OneShotComponentBatchState
+    ) -> NuxieNativeRuntimeError {
+        var detail = "apply commands for component artboard \(name) failed"
+            + " (status=\(state.applyStatus), refusal=\(state.refusal), problem=\(state.problem)"
+        if state.hasCommandIndex {
+            detail += ", command_index=\(state.commandIndex)"
+        }
+        if state.hasByteOffset {
+            detail += ", byte_offset=\(state.byteOffset)"
+        }
+        detail += ")"
+        if !state.refusalReason.isEmpty {
+            detail += ": \(state.refusalReason)"
+        }
+        return .callFailed(
+            NuxieNativeDiagnostic(
+                status: NuxieNativeStatus(rawValue: state.applyStatus),
+                code: "component_artboard_commands_refused",
+                message: detail
+            )
+        )
     }
 
     func registerImage(name: String, bytes: Data, width: Float = 0, height: Float = 0) throws {
