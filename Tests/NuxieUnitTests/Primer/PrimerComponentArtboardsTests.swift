@@ -925,6 +925,154 @@ final class PrimerComponentArtboardsTests: XCTestCase {
 
         try await edge.close()
     }
+
+    func test_partial_live_update_preserves_dedicated_scratch_template_after_colliding_caller_artboard() async throws {
+        try XCTSkipUnless(
+            NuxMachineSession.supportsSceneComponentArtboards,
+            "Linked Nux.xcframework predates NUX_MACHINE_SCENE_COMPONENT_ARTBOARDS"
+        )
+
+        let session = try NuxMachineSession(plan: try Fixtures.decode(Fixtures.nestedPlanBase64))
+        let components = try session.sceneComponentArtboards(fallbackWidth: 390, fallbackHeight: 844)
+        let badge = try XCTUnwrap(components.first)
+        XCTAssertFalse(badge.nxcb.isEmpty)
+
+        // Batch 1 commits a non-empty caller artboard literally named `"nux:component:template"`,
+        // forcing the scratch template onto `"nux:component:template_"`.
+        let runtime = try await NuxieNativeRuntime.openEmptySurface(
+            width: 390,
+            height: 844,
+            assets: [],
+            componentArtboards: [
+                .init(name: "nux:component:template", width: badge.width, height: badge.height, commands: badge.nxcb),
+            ],
+            pixelWidth: 390,
+            pixelHeight: 844,
+            sharedRenderer: nil
+        )
+        defer {
+            let target = runtime
+            Task { try? await target.close() }
+        }
+
+        // Batch 2 performs a partial live update naming only `"nux:component:0"`: it MUST reuse
+        // the dedicated never-committed `"nux:component:template_"` scratch slot rather than
+        // instantiating the committed `"nux:component:template"` caller artboard (which would fail
+        // with `IdNotAboveMark`).
+        try await runtime.materializeComponentArtboards([
+            .init(name: "nux:component:0", width: badge.width, height: badge.height, commands: badge.nxcb),
+        ])
+
+        let artboardNames = try await runtime.artboards().map(\.name)
+        XCTAssertTrue(artboardNames.contains("nux:component:template"))
+        XCTAssertTrue(artboardNames.contains("nux:component:template_"))
+        XCTAssertTrue(artboardNames.contains("nux:component:0"))
+        try await runtime.close()
+    }
+
+    func test_component_artboard_materialization_enforces_engine_step_deadline_and_quarantines_shared_lane() async throws {
+        try XCTSkipUnless(
+            NuxMachineSession.supportsSceneComponentArtboards,
+            "Linked Nux.xcframework predates NUX_MACHINE_SCENE_COMPONENT_ARTBOARDS"
+        )
+
+        final class CapturedPlayer: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: NuxieNativeRuntime?
+            func set(_ runtime: NuxieNativeRuntime) { lock.withLock { value = runtime } }
+            func get() -> NuxieNativeRuntime? { lock.withLock { value } }
+        }
+
+        // 1. Stall during `openPlayer` component-artboard materialization -> must trip
+        //    `engine.deadline`, quarantine the shared executor lane, and not hang.
+        let plan = try Fixtures.decode(Fixtures.fallbackPlanBase64)
+        let bytes = SyncMemoryByteSource(files: [
+            "scripts/stage.luau": try Fixtures.decode(Fixtures.fallbackStageScriptBase64),
+        ])
+        let openGate = Gate()
+        let capturedOpenPlayer = CapturedPlayer()
+        let openSession = try NuxMachineSession(plan: plan)
+        let openEdge = NuxMachineEdge(
+            session: openSession,
+            store: NoopStore(),
+            bytes: bytes,
+            engineStepDeadline: 0.05,
+            deliverPress: { try openSession.scenePress($0, on: $1, now: $2) },
+            componentMaterializer: { player, _ in
+                capturedOpenPlayer.set(player)
+                await openGate.wait()
+            },
+            onReport: { _ in }
+        )
+        defer {
+            let target = openEdge
+            Task {
+                await openGate.open()
+                try? await target.close()
+            }
+        }
+
+        await openEdge.start(event: "started", now: 1_000)
+        let openFault = await openEdge.fault
+        XCTAssertEqual(openFault?.code, "engine.deadline", "Expected engine.deadline on stalled open materialization, got \(String(describing: openFault))")
+        let stalledOpenPlayer = try XCTUnwrap(capturedOpenPlayer.get())
+        XCTAssertTrue(stalledOpenPlayer.isExecutorQuarantined, "Stalled open materialization must quarantine the shared executor lane")
+        await openGate.open()
+        try await openEdge.close()
+
+        // 2. Stall during live `place` refresh materialization -> must also trip
+        //    `engine.deadline`, quarantine the shared lane, and recover cleanly.
+        let refreshGate = Gate()
+        let capturedRefreshPlayer = CapturedPlayer()
+        final class AtomicCount: @unchecked Sendable {
+            private let lock = NSLock()
+            private var count = 0
+            func next() -> Int { lock.withLock { count += 1; return count } }
+        }
+        let callCount = AtomicCount()
+        let refreshSession = try NuxMachineSession(plan: plan)
+        let refreshEdge = NuxMachineEdge(
+            session: refreshSession,
+            store: NoopStore(),
+            bytes: bytes,
+            engineStepDeadline: 0.05,
+            deliverPress: { try refreshSession.scenePress($0, on: $1, now: $2) },
+            componentMaterializer: { player, descriptors in
+                if callCount.next() == 1 {
+                    try await player.materializeComponentArtboards(descriptors)
+                } else {
+                    capturedRefreshPlayer.set(player)
+                    await refreshGate.wait()
+                }
+            },
+            onReport: { _ in }
+        )
+        defer {
+            let target = refreshEdge
+            Task {
+                await refreshGate.open()
+                try? await target.close()
+            }
+        }
+
+        await refreshEdge.start(event: "started", now: 2_000)
+        let initialFault = await refreshEdge.fault
+        XCTAssertNil(initialFault)
+        let shownOpt = await refreshEdge.shown
+        let shown = try XCTUnwrap(shownOpt)
+
+        await refreshEdge.place(
+            NuxMachineScreenPlace(top: 0, right: 0, bottom: 0, left: 0, width: 200, height: 160),
+            for: shown,
+            now: 2_016
+        )
+        let refreshFault = await refreshEdge.fault
+        XCTAssertEqual(refreshFault?.code, "engine.deadline", "Expected engine.deadline on stalled place refresh, got \(String(describing: refreshFault))")
+        let stalledRefreshPlayer = try XCTUnwrap(capturedRefreshPlayer.get())
+        XCTAssertTrue(stalledRefreshPlayer.isExecutorQuarantined, "Stalled refresh materialization must quarantine the shared executor lane")
+        await refreshGate.open()
+        try await refreshEdge.close()
+    }
 }
 #endif
 #endif
