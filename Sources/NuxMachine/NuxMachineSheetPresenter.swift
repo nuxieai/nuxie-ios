@@ -1702,6 +1702,11 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
                 [weak self] _ in MainActor.assumeIsolated { self?.environmentChanged() }
             },
         ])
+        scheduled.observeInternal(
+            center.addObserver(forName: NSLocale.currentLocaleDidChangeNotification, object: nil, queue: .main) {
+                [weak self] _ in MainActor.assumeIsolated { self?.environmentChanged() }
+            }
+        )
     }
 
     /// How many of UIKit's notices the presenter observes now, for checks:
@@ -1741,7 +1746,13 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
     /// short-circuit in O(1) when no trait, mode, segment, or notice changed.
     private func tellEnvironment(at now: Int64) async {
         guard let edge = loop?.edge else { return }
-        guard environmentDirty || environment == nil else { return }
+        let needsLegacyHostCheck: Bool
+        if #available(iOS 17.0, *) {
+            needsLegacyHostCheck = false
+        } else {
+            needsLegacyHostCheck = bottomSegment?.viewIfLoaded?.window == nil
+        }
+        guard environmentDirty || environment == nil || needsLegacyHostCheck else { return }
         environmentDirty = false
         refreshCachedColorScheme()
         environmentEvaluationCountForTesting += 1
@@ -2035,6 +2046,7 @@ private final class NuxMachineSheetSchedule {
     /// notification center keeps: every one the presenter registered,
     /// until it lets go of them all at once.
     private var observers: [NSObjectProtocol] = []
+    private var internalObservers: [NSObjectProtocol] = []
 
     /// Keep `added` with the observers already kept. It never removes one:
     /// only [`stopObserving()`] and the presenter's release do.
@@ -2042,12 +2054,18 @@ private final class NuxMachineSheetSchedule {
         observers += added
     }
 
+    func observeInternal(_ observer: NSObjectProtocol) {
+        internalObservers.append(observer)
+    }
+
     /// How many observers are kept.
     var observing: Int { observers.count }
 
     func stopObserving() {
         observers.forEach(NotificationCenter.default.removeObserver)
+        internalObservers.forEach(NotificationCenter.default.removeObserver)
         observers = []
+        internalObservers = []
     }
 
     /// Call `fire` on the main queue at `moment` (milliseconds since the
@@ -2076,6 +2094,7 @@ private final class NuxMachineSheetSchedule {
         // is safe from any thread.
         wake?.cancel()
         observers.forEach(NotificationCenter.default.removeObserver)
+        internalObservers.forEach(NotificationCenter.default.removeObserver)
         if let loop {
             Task { @MainActor in loop.stop() }
         }

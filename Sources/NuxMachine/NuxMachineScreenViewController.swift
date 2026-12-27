@@ -432,6 +432,10 @@ package final class NuxMachineScreenViewController: UIViewController {
                            name: UIApplication.didEnterBackgroundNotification, object: nil)
         center.addObserver(self, selector: #selector(applicationWillEnterForeground(_:)),
                            name: UIApplication.willEnterForegroundNotification, object: nil)
+        center.addObserver(self, selector: #selector(windowDidBecomeHidden(_:)),
+                           name: UIWindow.didBecomeHiddenNotification, object: nil)
+        center.addObserver(self, selector: #selector(windowDidBecomeVisible(_:)),
+                           name: UIWindow.didBecomeVisibleNotification, object: nil)
         if #available(iOS 17.0, *) {
             registerForTraitChanges(
                 [UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self, UITraitLegibilityWeight.self]
@@ -573,10 +577,12 @@ package final class NuxMachineScreenViewController: UIViewController {
         }
         surface.onGeometryChange = { [weak self] in
             guard let self else { return }
+            if surface.window == nil || surface.isHidden || surface.metalLayer.isHidden || measured != sized {
+                drawableGate.invalidate()
+            }
             // Out of its window the Screen is stepped no more: what the
             // screen reader asked of it goes, so nothing waits for frames.
             if surface.window == nil {
-                drawableGate.invalidate()
                 dropScreenReaderRequests()
                 cancelShimmerObservation()
                 cancelShellRevealObservation()
@@ -584,9 +590,6 @@ package final class NuxMachineScreenViewController: UIViewController {
                 cancelSimulatorDrawableObservation()
                 #endif
             } else {
-                if surface.isHidden || surface.metalLayer.isHidden {
-                    drawableGate.invalidate()
-                }
                 observeShimmerDisplayIfNeeded()
                 observeShellDismissalIfNeeded()
                 #if targetEnvironment(simulator)
@@ -1061,6 +1064,12 @@ package final class NuxMachineScreenViewController: UIViewController {
         drawableGate.setBackgrounded(false)
         loop?.requestFrame()
     }
+    @objc private func windowDidBecomeHidden(_ notification: Notification) {
+        if let window = notification.object as? UIWindow, window === surface.window { drawableGate.invalidate() }
+    }
+    @objc private func windowDidBecomeVisible(_ notification: Notification) {
+        if let window = notification.object as? UIWindow, window === surface.window { loop?.requestFrame() }
+    }
 
     /// The safe area changed with no change of size (the status bar came or
     /// went): the place is read again before the next frame, as a change of
@@ -1118,7 +1127,7 @@ package final class NuxMachineScreenViewController: UIViewController {
 
     private func canAcquireDrawable(for runtime: NuxieNativeRuntime, expectedSize: Size) -> Bool {
         guard loop?.stopped != true, isSurfacePresentable(requireWindowScene: false),
-              sized == expectedSize, sizedRuntime === runtime else { return false }
+              measured == expectedSize, sized == expectedSize, sizedRuntime === runtime else { return false }
         let layer = surface.metalLayer
         return !layer.isHidden && layer.device != nil && layer.drawableSize.width > 0 && layer.drawableSize.height > 0
     }
