@@ -285,7 +285,7 @@ final class PlanV29ParityTests: XCTestCase {
         shape OpenLinkResult
           opened: boolean
 
-        send client open_link(url: string): OpenLinkResult
+        send open_link(url: string): OpenLinkResult  needs client
 
         event client open_valid()
         event client open_invalid()
@@ -765,7 +765,7 @@ final class PlanV29ParityTests: XCTestCase {
         shape Lookup
           found: boolean
 
-        source server check_code(code: string): Lookup
+        source check_code(code: string): Lookup  needs server
 
         component App
           state code = "ALPHA"

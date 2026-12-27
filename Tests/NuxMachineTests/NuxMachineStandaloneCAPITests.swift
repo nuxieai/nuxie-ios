@@ -60,10 +60,10 @@ final class NuxMachineStandaloneCAPITests: XCTestCase {
           name: string
           pro: boolean
 
-        resource client user_profile: UserProfile
-        resource client greeting: string
+        resource user_profile: UserProfile  needs client
+        resource greeting: string  needs client
 
-        send client save_profile(name: string)
+        send save_profile(name: string)  needs client
 
         routes nav
           home "/"

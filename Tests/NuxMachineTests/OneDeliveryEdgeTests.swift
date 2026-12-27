@@ -382,7 +382,7 @@ final class OneDeliveryEdgeTests: XCTestCase {
           task at_noon  when up
             after(next 12:00, mark_noon)
 
-          task swap_now  when noon and here
+          task swap_now  when noon  needs ui
             change(swap)
 
           action mark_noon

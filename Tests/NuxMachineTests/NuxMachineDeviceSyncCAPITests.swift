@@ -103,7 +103,7 @@ final class NuxMachineDeviceSyncCAPITests: XCTestCase {
         shape Booking
           id: string
 
-        send server book(email: string, seats: number): Booking
+        send book(email: string, seats: number): Booking  needs server
 
         event client opened()
 

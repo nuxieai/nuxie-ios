@@ -561,7 +561,7 @@ final class Counter {
           task evening  when armed
             after(next 18:00, mark_ready)
 
-          task ring_now  when ready and here
+          task ring_now  when ready  needs ui
             change(ring)
 
           action mark_ready
