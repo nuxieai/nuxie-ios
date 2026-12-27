@@ -281,7 +281,7 @@
     "//scripts/bazel:runtime.bzl%runtime": {
       "general": {
         "bzlTransitiveDigest": "n3BU/1d4gkGN/1Z7zcxKqc1utVZW7ShQnI0oXfA9vVk=",
-        "usagesDigest": "4Qr+kFkyIzeAOtPQVWxq6Khu7hE7OrEJVaXBtxzAOFg=",
+        "usagesDigest": "IerVS4DTzdBb860a7+RJzE4vcm6e26P8zdvYyvsfMuY=",
         "recordedInputs": [],
         "generatedRepoSpecs": {
           "nux_runtime_release": {
@@ -607,7 +607,7 @@
     "@@rules_swift_package_manager+//:extensions.bzl%swift_deps": {
       "general": {
         "bzlTransitiveDigest": "rGypP5nrTI9oaJIH2p4vvfzarcXFntsjmKbWV4stK2I=",
-        "usagesDigest": "YsBiYVk0RwySXPPMLWr0ivIIxFZWl93Kd0fiqfNDSnQ=",
+        "usagesDigest": "ByB92V3ug1K8vIEOHRIDh5E7hx7D1eqvqHC2/XT7UYU=",
         "recordedInputs": [
           "REPO_MAPPING:rules_swift_package_manager+,bazel_skylib bazel_skylib+",
           "REPO_MAPPING:rules_swift_package_manager+,bazel_tools bazel_tools",

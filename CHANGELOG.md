@@ -1,10 +1,13 @@
 # Changelog
 
-## 0.15.2
-
-- **Breaking standalone bundle format change (`PRMP` v36 → v37, wire v7):** `NuxBundleManifest.minSupportedPlanFormat` and `supportedPlanFormat` enforce a strict `PRMP` v37 floor to match `nux-apple-v0.18.0` (adding unified `needs` capabilities, `app.open` / `AppOpen`, and finite owed timed tasks `within <dur> [else <action>]`). Standalone `.nux` bundles built for `0.15.x` (`planFormat: 36`) or earlier pre-v37 plans are rejected by manifest and binary-header validation. Rebuild standalone bundles with a PRMP v37-compatible `nux` compiler (`0.18.0+`), re-sign signed bundles, and increment the bundle `version` when anti-rollback protection is enabled.
+## 0.16.0
 
 Updates the embedded runtime to [nux-apple-v0.18.0](https://github.com/nuxieai/nux/releases/tag/nux-apple-v0.18.0).
+
+- **Breaking standalone bundle format change (`PRMP` v36 → v37, wire v7):** `NuxBundleManifest.minSupportedPlanFormat` and `supportedPlanFormat` enforce a strict `PRMP` v37 floor to match `nux-apple-v0.18.0` (adding unified `needs` capabilities, `app.open` / `AppOpen`, and finite owed timed tasks `within <dur> [else <action>]`). Standalone `.nux` bundles built for `0.15.x` (`planFormat: 36`) or earlier pre-v37 plans are rejected by manifest and binary-header validation. Rebuild standalone bundles with a PRMP v37-compatible `nux` compiler (`0.18.0+`), re-sign signed bundles, and increment the bundle `version` when anti-rollback protection is enabled.
+- **SDK custom data & signed customer identity proofs:** Adds cached public custom data accessors (`getPublishedCustomData()`, `getPublicCustomRecords(filter:)`, `getPublishedCustomTypeDefinitions(filter:)`), live authenticated customer custom data fetching (`fetchCustomData(filter:proof:)` via `GET /v1/custom-data`), and in-memory-only signed identity proof binding (`identify(_:userProperties:userPropertiesSetOnce:proof:)`, `setIdentityProof(_:)`, `identityProof`) sent as `X-Nuxie-Identity-Proof`.
+- **Scene3d & Luau audio routing and lifecycle:** Routes `nux/audio` `play_audio` and `stop_audio` sends to `Scene3dAudioPlayer`, wires `AVAudioSourceNode` host pull for Luau audio processors, makes Scene3d audio startup non-blocking, and hardens audio session preclaim, interruption, and restart recovery.
+- **Component artboard materialization & NuxMachine runtime improvements:** Fixes `Input<Component>` artboard materialization on empty surfaces, 0-byte component artboard commits, live template refresh isolation with step-deadline guards, and pre-first-step deferral to avoid `settleAssets` stalls; enables 1:1 native UIKit interactive pop/dismiss transitions, prevents black transition flashes with the shared Metal renderer, optimizes idle semantics capture, recovers non-fatally from `HandleMismatch` semantics errors, and adds optional `localServerCallHandler` support for local review hosts.
 
 Nux Apple 0.18.0
 
