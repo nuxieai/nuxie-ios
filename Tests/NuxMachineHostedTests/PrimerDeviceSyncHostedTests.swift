@@ -477,7 +477,7 @@ final class PrimerDeviceSyncHostedTests: XCTestCase {
         shape Booking
           id: string
 
-        send server book(email: string): Booking
+        send book(email: string): Booking  needs server
 
         event client opened()
 
@@ -768,7 +768,7 @@ final class PrimerDeviceSyncHostedTests: XCTestCase {
         shape Booking
           id: string
 
-        send server book(email: string): Booking
+        send book(email: string): Booking  needs server
 
         event client opened()
 
@@ -1130,7 +1130,7 @@ final class PrimerDeviceSyncHostedTests: XCTestCase {
         shape Booking
           id: string
 
-        send server book(email: string): Booking
+        send book(email: string): Booking  needs server
 
         event client opened()
 
@@ -1153,7 +1153,7 @@ final class PrimerDeviceSyncHostedTests: XCTestCase {
               case none
                 booked_id = ""
 
-          task missed  when failed(booked) and here
+          task missed  when failed(booked)  needs ui
             change(say_why)
 
           action say_why

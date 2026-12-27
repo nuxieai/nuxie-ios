@@ -192,7 +192,7 @@ final class PrimerStoreTests: XCTestCase {
           action ask
             asked = true
 
-          task begin  when asked and not pending(plan) and here
+          task begin  when asked and not pending(plan)  needs ui
             change(read_plan)
 
           action read_plan
@@ -380,7 +380,7 @@ final class PrimerStoreTests: XCTestCase {
           action ask
             asked = true
 
-          task begin  when asked and not pending(plan) and here
+          task begin  when asked and not pending(plan)  needs ui
             change(decide)\(earlyExit)
 
           action decide

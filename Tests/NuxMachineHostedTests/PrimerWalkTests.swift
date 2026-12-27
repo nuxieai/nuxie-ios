@@ -2273,7 +2273,7 @@ final class PrimerWalkTests: XCTestCase {
             shape Booking
               id: string
 
-            send server book(email: string): Booking
+            send book(email: string): Booking  needs server
 
             event client opened()
 
@@ -2297,7 +2297,7 @@ final class PrimerWalkTests: XCTestCase {
                   case none
                     booked_id = ""
 
-              task missed  when failed(booked) and here
+              task missed  when failed(booked)  needs ui
                 change(mark_missed)
 
               action mark_missed
@@ -2330,7 +2330,7 @@ final class PrimerWalkTests: XCTestCase {
             shape Booking
               id: string
 
-            send server book(email: string): Booking
+            send book(email: string): Booking  needs server
 
             event client opened()
 

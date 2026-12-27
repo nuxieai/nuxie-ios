@@ -217,6 +217,8 @@ final class NuxMachineSheetPresenterTests: XCTestCase {
     /// it is taken at once (`taken`); with her away it waits six hours for
     /// her, and is then given up, which ends the record.
     private static let theEveningOffer = """
+        use app from "nux/app"
+
         event client started()
 
         component App
@@ -229,9 +231,9 @@ final class NuxMachineSheetPresenterTests: XCTestCase {
             offer_due = true
           task offer_time  when offer_due
             after(next 18:00, offer_ready)
-          task evening_offer  when ready and here
+          task evening_offer  when ready  needs ui
             change(show_offer)
-          task offer_lapses  when ready and not here
+          task offer_lapses  when ready and not app.open
             after(6h, give_up)
           action offer_ready
             offer_due = false
@@ -1811,7 +1813,7 @@ final class NuxMachineSheetPresenterTests: XCTestCase {
                   task evening  when later
                     after(next 18:00, mark_ready)
 
-                  task show  when ready and here
+                  task show  when ready  needs ui
                     change(show_again)
 
                   action mark_ready
