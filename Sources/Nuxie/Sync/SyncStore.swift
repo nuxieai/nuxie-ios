@@ -61,10 +61,32 @@ package struct PreparedSyncBatch: Equatable, Sendable {
     package let install: SyncInstallState
     package let state: SyncStateSnapshot
     package let items: [SyncItem]
+    /// Maps each item's `wire_n` (`SyncItem.n`) to its durable `outbox_log.seq`.
+    package let itemOutboxSequences: [Int64: Int64]
     package let targetDistinctId: String
     package let containsIdentityChange: Bool
     package let containsNux: Bool
     package let hasIdentityChangeAfterBatch: Bool
+
+    package init(
+        install: SyncInstallState,
+        state: SyncStateSnapshot,
+        items: [SyncItem],
+        itemOutboxSequences: [Int64: Int64] = [:],
+        targetDistinctId: String,
+        containsIdentityChange: Bool,
+        containsNux: Bool,
+        hasIdentityChangeAfterBatch: Bool
+    ) {
+        self.install = install
+        self.state = state
+        self.items = items
+        self.itemOutboxSequences = itemOutboxSequences
+        self.targetDistinctId = targetDistinctId
+        self.containsIdentityChange = containsIdentityChange
+        self.containsNux = containsNux
+        self.hasIdentityChangeAfterBatch = hasIdentityChangeAfterBatch
+    }
 }
 
 // MARK: - SQLite Handle
@@ -265,6 +287,40 @@ package actor SyncStore {
             db,
             sql: "SELECT 1 FROM outbox_log WHERE needs_sync = 1 AND kind IN ('identify', 'reset') LIMIT 1;"
         )
+    }
+
+    /// Returns the `outbox_log.seq` of the latest pending identity mutation ONLY when that
+    /// latest mutation is an `.identify` whose `id` matches `distinctId` byte-for-byte.
+    package func latestPendingIdentifySequence(for distinctId: String) throws -> Int64? {
+        let db = try requireDB()
+        var stmt: OpaquePointer?
+        try prepare(
+            db,
+            sql: """
+                SELECT seq, kind, sync_payload_json
+                FROM outbox_log
+                WHERE needs_sync = 1 AND kind IN ('identify', 'reset')
+                ORDER BY seq DESC
+                LIMIT 1;
+                """,
+            stmt: &stmt
+        )
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_ROW else {
+            return nil
+        }
+        let seq = sqlite3_column_int64(stmt, 0)
+        let kind = readText(stmt, column: 1)
+        guard kind == "identify" else {
+            return nil
+        }
+        let data = readBlob(stmt, column: 2)
+        guard let payload = try? decode(SyncItemPayload.self, from: data),
+              case .identify(let id, _) = payload,
+              IdentityService.utf8Equal(id, distinctId) else {
+            return nil
+        }
+        return seq
     }
 
     package func pendingEdgeEvents(
@@ -885,6 +941,8 @@ package actor SyncStore {
             var nextN = cachedInstall.nextSequenceNumber
             var items: [SyncItem] = []
             items.reserveCapacity(selectedRows.count)
+            var itemOutboxSequences: [Int64: Int64] = [:]
+            itemOutboxSequences.reserveCapacity(selectedRows.count)
 
             var assignStmt: OpaquePointer?
             try prepare(
@@ -912,6 +970,7 @@ package actor SyncStore {
                     }
                 }
                 items.append(SyncItem(n: n, payload: payload))
+                itemOutboxSequences[n] = row.seq
             }
 
             var nextInstall = cachedInstall
@@ -938,6 +997,7 @@ package actor SyncStore {
                 install: nextInstall,
                 state: cachedState,
                 items: items,
+                itemOutboxSequences: itemOutboxSequences,
                 targetDistinctId: targetDistinctId,
                 containsIdentityChange: containsIdentity,
                 containsNux: containsNux,
@@ -1017,7 +1077,7 @@ package actor SyncStore {
             var next = cachedState
             next.installId = installId
             let previousDistinct = cachedState.distinctId ?? cachedInstall.initialDistinctId
-            let identityChanged = previousDistinct != response.id
+            let identityChanged = !IdentityService.utf8Equal(previousDistinct, response.id)
             next.distinctId = response.id
             next.revision = response.revision
             next.heard = response.heard
@@ -1169,6 +1229,7 @@ package actor SyncStore {
                     next.answersPublishedTag = nil
                 }
                 next.published = mergedPublished
+                next.publishedSchemaVersion = SyncStateSnapshot.currentPublishedSchemaVersion
                 next.verifiedTrustRootFingerprint = trustRootFingerprint
                 next.preserveCachedDisksUntilSync = false
             } else if let sentTag = sentPublishedTag,
@@ -1311,7 +1372,7 @@ package actor SyncStore {
 
             var updatedState: SyncStateSnapshot?
             var updatedRecordsSeq = nextRecordsSyncSequence
-            if let retiredIdentityTarget, retiredIdentityTarget != cachedState.distinctId {
+            if let retiredIdentityTarget, !IdentityService.utf8Equal(retiredIdentityTarget, cachedState.distinctId) {
                 var next = cachedState
                 next.distinctId = retiredIdentityTarget
                 next.revision = nil
@@ -1454,7 +1515,7 @@ package actor SyncStore {
                     seq: seq,
                     timeline: identityTimeline
                 )
-                if counted.contains(eventName), captureDistinctId == expectedAtSeq {
+                if counted.contains(eventName), IdentityService.utf8Equal(captureDistinctId, expectedAtSeq) {
                     promoteSeqs.append(seq)
                 } else if !classified {
                     markClassifiedSeqs.append(seq)
@@ -1539,7 +1600,7 @@ package actor SyncStore {
                         seq: seq,
                         timeline: identityTimeline
                     )
-                    if captureDistinctId == expectedAtSeq {
+                    if IdentityService.utf8Equal(captureDistinctId, expectedAtSeq) {
                         promoteSeqs.append(seq)
                     } else {
                         dropEdgeSeqs.append(seq)
@@ -1786,7 +1847,7 @@ package actor SyncStore {
                 tag: verifiedPublished.tag,
                 experiences: verifiedPublished.experiences,
                 countedEvents: mergedCounted,
-                sdkCustomData: verifiedPublished.sdkCustomData ?? cachedState.published?.sdkCustomData,
+                sdkCustomData: verifiedPublished.sdkCustomData,
                 assetBaseUrl: verifiedPublished.assetBaseUrl,
                 hasDroppedEntries: true,
                 isProvisional: true,
@@ -1800,6 +1861,7 @@ package actor SyncStore {
             var next = cachedState
             next.installId = installId
             next.published = finalPublished
+            next.publishedSchemaVersion = SyncStateSnapshot.currentPublishedSchemaVersion
             next.verifiedTrustRootFingerprint = trustRootFingerprint
             next.publishedETag = finalPublished.hasDroppedEntries ? nil : (etag ?? finalPublished.tag)
             if finalPublished.hasDroppedEntries, next.answersPublishedTag == finalPublished.tag {
@@ -1848,7 +1910,7 @@ package actor SyncStore {
                 tag: verifiedPublished.tag,
                 experiences: verifiedPublished.experiences,
                 countedEvents: mergedCounted,
-                sdkCustomData: verifiedPublished.sdkCustomData ?? cachedState.published?.sdkCustomData,
+                sdkCustomData: verifiedPublished.sdkCustomData,
                 assetBaseUrl: verifiedPublished.assetBaseUrl,
                 hasDroppedEntries: true,
                 isProvisional: true,
@@ -1862,6 +1924,7 @@ package actor SyncStore {
             var next = cachedState
             next.installId = installId
             next.published = finalPublished
+            next.publishedSchemaVersion = SyncStateSnapshot.currentPublishedSchemaVersion
             next.verifiedTrustRootFingerprint = trustRootFingerprint
             next.publishedETag = finalPublished.hasDroppedEntries ? nil : (etag ?? finalPublished.tag)
             if finalPublished.hasDroppedEntries, next.answersPublishedTag == finalPublished.tag {
@@ -2028,6 +2091,7 @@ package actor SyncStore {
         var sanitized = rawState
         let trustRootRotated = rawState.verifiedTrustRootFingerprint != nil
             && rawState.verifiedTrustRootFingerprint != trustRootFingerprint
+        let legacyPublishedSchema = rawState.publishedSchemaVersion < SyncStateSnapshot.currentPublishedSchemaVersion
         let finalPublished: SyncPublished
         if trustRootRotated && !verified.hasDroppedEntries && verified.experiences.isEmpty {
             finalPublished = SyncPublished(
@@ -2046,9 +2110,10 @@ package actor SyncStore {
         }
         sanitized.published = finalPublished
         sanitized.verifiedTrustRootFingerprint = trustRootFingerprint
-        if finalPublished.hasDroppedEntries || trustRootRotated {
+        if finalPublished.hasDroppedEntries || trustRootRotated || legacyPublishedSchema {
             sanitized.publishedETag = nil
-            if sanitized.answersPublishedTag == cachedPublished.tag || trustRootRotated {
+            if (finalPublished.hasDroppedEntries || trustRootRotated),
+               (sanitized.answersPublishedTag == cachedPublished.tag || trustRootRotated) {
                 sanitized.answersPublishedTag = nil
             }
             if finalPublished.hasDroppedEntries {
@@ -2102,7 +2167,7 @@ package actor SyncStore {
         guard !cachedInstall.isTombstoned else {
             throw SyncStoreError.tombstoned
         }
-        if let expectedDistinctIds, !expectedDistinctIds.contains(cachedInstall.currentDistinctId) {
+        if let expectedDistinctIds, !IdentityService.utf8Contains(expectedDistinctIds, cachedInstall.currentDistinctId) {
             throw SyncStoreError.identityMismatch
         }
     }
@@ -2275,9 +2340,9 @@ package actor SyncStore {
     private func updateCurrentDistinctIdLocked(db: OpaquePointer, distinctId: String) throws -> SyncInstallState {
         // Preserve personGeneration through an anonymous user's first sign-in (matching PrimerExperienceRunner contract);
         // only advance when switching from one already-identified person to a different distinct ID.
-        let wasAlreadyIdentified = (cachedInstall.currentDistinctId != cachedInstall.initialDistinctId)
+        let wasAlreadyIdentified = !IdentityService.utf8Equal(cachedInstall.currentDistinctId, cachedInstall.initialDistinctId)
             && !cachedInstall.currentDistinctId.hasPrefix("$anon_")
-        let nextGeneration = (wasAlreadyIdentified && cachedInstall.currentDistinctId != distinctId)
+        let nextGeneration = (wasAlreadyIdentified && !IdentityService.utf8Equal(cachedInstall.currentDistinctId, distinctId))
             ? (cachedInstall.personGeneration &+ 1)
             : cachedInstall.personGeneration
         var stmt: OpaquePointer?
@@ -2656,6 +2721,7 @@ package actor SyncStore {
 
             let trustRootRotated = rawState.verifiedTrustRootFingerprint != nil
                 && rawState.verifiedTrustRootFingerprint != trustRootFingerprint
+            let legacyPublishedSchema = rawState.publishedSchemaVersion < SyncStateSnapshot.currentPublishedSchemaVersion
 
             var eagerPrefix: [SyncPublishedExperience] = []
             eagerPrefix.reserveCapacity(min(cachedPublished.experiences.count, syncHydrationVerifyLimit))
@@ -2698,9 +2764,10 @@ package actor SyncStore {
                 var sanitized = rawState
                 sanitized.published = finalPublished
                 sanitized.verifiedTrustRootFingerprint = trustRootFingerprint
-                if finalPublished.hasDroppedEntries || trustRootRotated {
+                if finalPublished.hasDroppedEntries || trustRootRotated || legacyPublishedSchema {
                     sanitized.publishedETag = nil
-                    if sanitized.answersPublishedTag == cachedPublished.tag || trustRootRotated {
+                    if (finalPublished.hasDroppedEntries || trustRootRotated),
+                       (sanitized.answersPublishedTag == cachedPublished.tag || trustRootRotated) {
                         sanitized.answersPublishedTag = nil
                     }
                     if finalPublished.hasDroppedEntries {

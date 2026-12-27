@@ -1,4 +1,6 @@
+import CryptoKit
 import Foundation
+import SQLite3
 import XCTest
 @_spi(Testing) @testable import Nuxie
 
@@ -1273,7 +1275,708 @@ final class CustomDataAndIdentityProofTests: XCTestCase {
         XCTAssertNil(NuxieSDK.shared.identityProof, "Per-request proof override must not overwrite stored identityProof")
     }
 
+    // MARK: - 6. Retroactive Codex Review Regressions
+
+    func testQueuedIdentifiesPreservePerAccountProofsAcrossAccountSwitchesAndPruneOnAck() async throws {
+        struct CapturedSyncBatch: Sendable {
+            let headerProof: String?
+            let identifyId: String?
+            let identifyProof: String?
+        }
+
+        let capturedBatches = LockedBox<[CapturedSyncBatch]>([])
+        let expectedProofsByUser: [String: String] = [
+            "user_alice": sampleProofAlice,
+            "user_bob": sampleProofBob,
+            "user_carol": sampleProofOverride,
+            "user_dave": sampleProofBob,
+        ]
+
+        CustomDataMockURLProtocol.setHandler { request in
+            guard request.url?.path == "/v1/sync" else {
+                return (HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!, Data())
+            }
+            let headerProof = request.value(forHTTPHeaderField: "X-Nuxie-Identity-Proof")
+            let bodyObj = (try? JSONSerialization.jsonObject(with: Self.readBody(request)) as? [String: Any]) ?? [:]
+            let items = (bodyObj["items"] as? [[String: Any]]) ?? []
+            let identifyItem = items.first { ($0["kind"] as? String) == "identify" }
+            let identifyId = identifyItem?["id"] as? String
+            let identifyProof = identifyItem?["proof"] as? String
+            capturedBatches.mutate {
+                $0.append(CapturedSyncBatch(
+                    headerProof: headerProof,
+                    identifyId: identifyId,
+                    identifyProof: identifyProof
+                ))
+            }
+
+            // Enforce strict server-side identity_verification_mode = required:
+            if let identifyId {
+                guard let supplied = identifyProof ?? headerProof else {
+                    return (
+                        HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!,
+                        Data(#"{"error":"identity_proof_required"}"#.utf8)
+                    )
+                }
+                guard expectedProofsByUser[identifyId] == supplied else {
+                    return (
+                        HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!,
+                        Data(#"{"error":"invalid_identity_proof"}"#.utf8)
+                    )
+                }
+            }
+
+            let taken = (items.last?["n"] as? NSNumber)?.int64Value ?? 0
+            let respId = identifyId ?? (bodyObj["person"] as? [String: Any])?["id"] as? String ?? "anon"
+            let respJSON = """
+            {"taken":\(taken),"now":"2026-12-27T00:00:00Z","id":"\(respId)","heard":null,"revision":1,"records":[],"answers":{}}
+            """
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(respJSON.utf8))
+        }
+
+        try NuxieSDK.shared.setup(with: makeSDKConfig())
+
+        // 1. Offline back-to-back account switch: Alice -> Bob before either identify syncs.
+        NuxieSDK.shared.identify("user_alice", proof: sampleProofAlice)
+        NuxieSDK.shared.identify("user_bob", proof: sampleProofBob)
+        XCTAssertEqual(NuxieSDK.shared.getDistinctId(), "user_bob")
+        XCTAssertEqual(NuxieSDK.shared.identityProof, sampleProofBob)
+
+        // Both queued identifies must drain cleanly in order without Bob's proof leaking onto Alice's batch.
+        try await NuxieSDK.shared.syncForTesting()
+
+        let batches1 = capturedBatches.get()
+        XCTAssertEqual(batches1.count, 2)
+        XCTAssertEqual(batches1[0].identifyId, "user_alice")
+        XCTAssertEqual(batches1[0].identifyProof, sampleProofAlice)
+        XCTAssertNil(batches1[0].headerProof, "Bob's active proof must not be attached as header on Alice's queued batch")
+        XCTAssertEqual(batches1[1].identifyId, "user_bob")
+        XCTAssertEqual(batches1[1].identifyProof, sampleProofBob)
+        XCTAssertEqual(batches1[1].headerProof, sampleProofBob)
+
+        // 2. Identify Carol without proof, attach proof via setIdentityProof, then switch to Dave before sync.
+        capturedBatches.set([])
+        NuxieSDK.shared.identify("user_carol")
+        NuxieSDK.shared.setIdentityProof(sampleProofOverride)
+        NuxieSDK.shared.identify("user_dave", proof: sampleProofBob)
+        try await NuxieSDK.shared.syncForTesting()
+
+        let batches2 = capturedBatches.get()
+        XCTAssertEqual(batches2.count, 2)
+        XCTAssertEqual(batches2[0].identifyId, "user_carol")
+        XCTAssertEqual(batches2[0].identifyProof, sampleProofOverride)
+        XCTAssertNil(batches2[0].headerProof)
+        XCTAssertEqual(batches2[1].identifyId, "user_dave")
+        XCTAssertEqual(batches2[1].identifyProof, sampleProofBob)
+        XCTAssertEqual(batches2[1].headerProof, sampleProofBob)
+
+        // Proofs must remain strictly in-memory across the entire sequence.
+        try assertProofNotPersistedAnywhere(proof: sampleProofAlice)
+        try assertProofNotPersistedAnywhere(proof: sampleProofBob)
+        try assertProofNotPersistedAnywhere(proof: sampleProofOverride)
+    }
+
+    func testCanonicallyEquivalentUnicodeDistinctIdsAreTreatedAsDistinctCustomers() async throws {
+        let nfcId = "caf\u{00E9}" // UTF-8: 63 61 66 c3 a9
+        let nfdId = "cafe\u{0301}" // UTF-8: 63 61 66 65 cc 81
+        XCTAssertEqual(nfcId, nfdId, "Precondition: Swift String equality aliases NFC and NFD")
+        XCTAssertFalse(IdentityService.utf8Equal(nfcId, nfdId))
+
+        // 1. IdentityService unit checks
+        let identity = IdentityService(initialDistinctId: "$anon_unicode", currentDistinctId: "$anon_unicode")
+        let first = identity.applyIdentify(nfcId, proof: sampleProofAlice)
+        XCTAssertTrue(first.changed)
+        XCTAssertEqual(identity.identityProof(for: nfcId), sampleProofAlice)
+        XCTAssertNil(identity.identityProof(for: nfdId), "NFC proof must not match NFD distinctId")
+
+        let second = identity.applyIdentify(nfdId, proof: nil)
+        XCTAssertTrue(second.changed, "Switching NFC -> NFD must trigger an identity change")
+        XCTAssertTrue(second.personChanged, "Switching NFC -> NFD must bump personGeneration")
+        XCTAssertEqual(second.snapshot.personGeneration, first.snapshot.personGeneration + 1)
+        XCTAssertNil(identity.getIdentityProof(), "Switching NFC -> NFD without a proof must clear prior proof")
+
+        // 2. SdkCustomerCustomData defense-in-depth rejects NFC-owned records for an NFD customer
+        let def = SdkExposedCustomTypeDefinition(
+            id: "def_unicode",
+            kind: .metafield,
+            targetEntityKind: .customer,
+            namespace: "prefs",
+            handle: "bio",
+            schemaVersion: 1,
+            fieldsSchema: [
+                SdkCustomFieldDefinition(key: "text", label: "Text", required: true, type: .scalar(.string)),
+            ],
+            accessPolicy: .sdkCustomerRead
+        )
+        let nfcOwnedRecord = SdkExposedCustomRecord(
+            id: "rec_nfc",
+            definitionId: "def_unicode",
+            definitionSchemaVersion: 1,
+            namespace: "prefs",
+            handle: "bio",
+            recordKind: .metafield,
+            targetEntityKind: .customer,
+            targetEntityId: nfcId,
+            recordHandle: nil,
+            values: ["text": .string("nfc secret")],
+            revision: 1
+        )
+        let customerProjection = SdkCustomerCustomData(
+            customerId: nfdId,
+            definitions: [def],
+            records: [nfcOwnedRecord]
+        )
+        XCTAssertTrue(customerProjection.records.isEmpty)
+
+        // 3. End-to-end SDK flow: switching NFC -> NFD without a proof must enqueue identify(nfd) without
+        //    NFC's proof and fail closed instead of fetching NFC's custom data.
+        let seenSyncIdentifyIds = LockedBox<[(id: String, proof: String?, header: String?)]>([])
+        let customDataCalls = LockedBox<Int>(0)
+        CustomDataMockURLProtocol.setHandler { request in
+            let path = request.url?.path ?? ""
+            if path == "/v1/sync" {
+                let header = request.value(forHTTPHeaderField: "X-Nuxie-Identity-Proof")
+                let bodyObj = (try? JSONSerialization.jsonObject(with: Self.readBody(request)) as? [String: Any]) ?? [:]
+                let items = (bodyObj["items"] as? [[String: Any]]) ?? []
+                if let item = items.first(where: { ($0["kind"] as? String) == "identify" }),
+                   let id = item["id"] as? String {
+                    let proof = item["proof"] as? String
+                    seenSyncIdentifyIds.mutate { $0.append((id, proof, header)) }
+                    if !IdentityService.utf8Equal(id, nfcId) && (proof == nil && header == nil) {
+                        return (
+                            HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!,
+                            Data(#"{"error":"identity_proof_required"}"#.utf8)
+                        )
+                    }
+                    let taken = (items.last?["n"] as? NSNumber)?.int64Value ?? 0
+                    let respJSON = """
+                    {"taken":\(taken),"now":"2026-12-27T00:00:00Z","id":"\(id)","heard":null,"revision":1,"records":[],"answers":{}}
+                    """
+                    return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(respJSON.utf8))
+                }
+                let respJSON = """
+                {"taken":0,"now":"2026-12-27T00:00:00Z","id":"\(nfcId)","heard":null,"revision":1,"records":[],"answers":{}}
+                """
+                return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(respJSON.utf8))
+            }
+            if path == "/v1/custom-data" {
+                customDataCalls.mutate { $0 += 1 }
+                return (
+                    HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+                    Data(#"{"customerId":"cust_nfc","definitions":[],"records":[]}"#.utf8)
+                )
+            }
+            return (HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!, Data())
+        }
+
+        try NuxieSDK.shared.setup(with: makeSDKConfig())
+        NuxieSDK.shared.identify(nfcId, proof: sampleProofAlice)
+        try await NuxieSDK.shared.syncForTesting()
+
+        NuxieSDK.shared.identify(nfdId)
+        XCTAssertNil(NuxieSDK.shared.identityProof)
+
+        do {
+            _ = try await NuxieSDK.shared.fetchCustomData()
+            XCTFail("Expected identityProofRequired after switching from NFC to NFD without a proof")
+        } catch let err as SdkCustomDataError {
+            XCTAssertEqual(err, .identityProofRequired)
+        }
+        XCTAssertEqual(customDataCalls.get(), 0, "GET /v1/custom-data must not execute when NFD identify was rejected")
+        let identifies = seenSyncIdentifyIds.get()
+        XCTAssertEqual(identifies.count, 2)
+        XCTAssertTrue(IdentityService.utf8Equal(identifies[0].id, nfcId))
+        XCTAssertEqual(identifies[0].proof, sampleProofAlice)
+        XCTAssertTrue(IdentityService.utf8Equal(identifies[1].id, nfdId))
+        XCTAssertNil(identifies[1].proof)
+        XCTAssertNil(identifies[1].header)
+
+        // 4. In-flight NFC -> NFD switch during GET /v1/custom-data aborts with identityChangedInFlight
+        await NuxieSDK.shared.shutdown()
+        let getStarted = AsyncGate()
+        let allowGetFinish = AsyncGate()
+        let blockingApi = BlockingCustomDataSyncApi {
+            await getStarted.signal()
+            await allowGetFinish.wait()
+            return SdkCustomerCustomData(customerId: "cust_nfc", definitions: [], records: [])
+        }
+        var overrides = NuxieCoreOverrides()
+        overrides.api = blockingApi
+        try NuxieSDK.shared.setup(with: makeSDKConfig(), overrides: overrides)
+        NuxieSDK.shared.identify(nfcId, proof: sampleProofAlice)
+        try await NuxieSDK.shared.syncForTesting()
+
+        let inFlightFetch = Task { try await NuxieSDK.shared.fetchCustomData() }
+        await getStarted.wait()
+        NuxieSDK.shared.identify(nfdId, proof: sampleProofBob)
+        await allowGetFinish.signal()
+
+        do {
+            _ = try await inFlightFetch.value
+            XCTFail("Expected identityChangedInFlight when NFC switched to NFD while GET was in flight")
+        } catch let err as SdkCustomDataError {
+            XCTAssertEqual(err, .identityChangedInFlight)
+        }
+    }
+
+    func testCustomDataProofOverrideIsIsolatedFromConcurrentWaitAndCustomDataRequests() async throws {
+        let store = try SyncStore(
+            databaseURL: tempDir.appendingPathComponent("override-isolation-sync.db"),
+            initialDistinctId: "$anon_iso"
+        )
+        let identity = IdentityService(initialDistinctId: "$anon_iso", currentDistinctId: "$anon_iso")
+
+        let firstWaitEntered = AsyncGate()
+        let allowFirstWaitFinish = AsyncGate()
+        let secondWaitObservedGate = AsyncGate()
+        let secondWaitObservedProof = LockedBox<IdentityProofHeader?>(nil)
+        let waitCallCount = LockedBox<Int>(0)
+        let round2Started = AsyncGate()
+        let allowRound2Finish = AsyncGate()
+        let customDataProofs = LockedBox<[IdentityProofHeader]>([])
+
+        let api = ConcurrentOverrideIsolationSyncApi(
+            onSync: { roundIndex, request, headerProof in
+                let taken = request.items.last?.n ?? 0
+                if roundIndex == 1 {
+                    // Initial foreground bootstrap sync while anonymous.
+                    return SyncResponse(
+                        taken: taken,
+                        now: Date(),
+                        id: "$anon_iso",
+                        heard: Date(),
+                        revision: 1,
+                        records: [],
+                        answers: [:]
+                    )
+                }
+                if roundIndex == 2 {
+                    XCTAssertEqual(headerProof, .proof(self.sampleProofOverride))
+                    if case .identify(let id, let proof) = request.items.first?.payload {
+                        XCTAssertEqual(id, "user_alice")
+                        XCTAssertEqual(proof, self.sampleProofOverride)
+                    } else {
+                        XCTFail("Expected identify(user_alice) batch")
+                    }
+                    return SyncResponse(
+                        taken: taken,
+                        now: Date(),
+                        id: "user_alice",
+                        heard: Date(),
+                        revision: 10,
+                        records: [],
+                        answers: [:]
+                    )
+                }
+                // Round 3 drains the trailing set item while Request A holds its local override.
+                XCTAssertEqual(headerProof, .proof(self.sampleProofOverride))
+                await round2Started.signal()
+                await allowRound2Finish.wait()
+                return SyncResponse(
+                    taken: taken,
+                    now: Date(),
+                    id: "user_alice",
+                    heard: Date(),
+                    revision: 11,
+                    records: [],
+                    answers: [:]
+                )
+            },
+            onWait: { headerProof in
+                let call = waitCallCount.mutate { count -> Int in
+                    count += 1
+                    return count
+                }
+                if call == 1 {
+                    await firstWaitEntered.signal()
+                    await allowFirstWaitFinish.wait()
+                    return SyncWaitResponse(changed: false)
+                }
+                secondWaitObservedProof.set(headerProof)
+                await secondWaitObservedGate.signal()
+                try await Task.sleep(nanoseconds: 5_000_000_000)
+                return SyncWaitResponse(changed: false)
+            },
+            onFetchCustomData: { headerProof in
+                customDataProofs.mutate { $0.append(headerProof) }
+                return SdkCustomerCustomData(customerId: "cust_alice", definitions: [], records: [])
+            }
+        )
+
+        let coordinator = SyncCoordinator(
+            api: api,
+            store: store,
+            configuration: SyncCoordinatorConfiguration(
+                heartbeatInterval: 60,
+                initialRetryBackoff: 0.05,
+                maxRetryBackoff: 0.1,
+                maxSyncBatchSize: 1
+            ),
+            identityProofProvider: { distinctId in
+                identity.identityProof(for: distinctId)
+            }
+        )
+
+        // Establish foreground wait loop so subsequent wait polls run concurrently without requiring an open sync.
+        await coordinator.startForeground()
+        await firstWaitEntered.wait()
+
+        identity.applyIdentify("user_alice", proof: sampleProofAlice)
+        _ = try await coordinator.identify(distinctId: "user_alice")
+        _ = try await coordinator.setProperties(set: ["plan": AnyCodable("pro")], expectedDistinctId: "user_alice")
+
+        // Request A runs preflight sync with an explicit per-request override across 2 batches.
+        let requestATask = Task {
+            try await coordinator.fetchCustomData(proof: sampleProofOverride)
+        }
+        await round2Started.wait()
+
+        // While Request A is suspended in Round 3 (after identify has been acknowledged),
+        // BOTH a concurrent fetchCustomData(proof: nil) AND the next foreground /v1/wait poll
+        // must see ONLY Alice's active stored proof (sampleProofAlice), NEVER Request A's override.
+        let requestBResult = try await coordinator.fetchCustomData(proof: nil)
+        XCTAssertEqual(requestBResult.customerId, "cust_alice")
+
+        await allowFirstWaitFinish.signal()
+        await secondWaitObservedGate.wait()
+        XCTAssertEqual(
+            secondWaitObservedProof.get(),
+            .proof(sampleProofAlice),
+            "/v1/wait must not observe another request's per-request proof override"
+        )
+
+        await allowRound2Finish.signal()
+        let requestAResult = try await requestATask.value
+        XCTAssertEqual(requestAResult.customerId, "cust_alice")
+        await coordinator.shutdown()
+        await store.close()
+
+        let observedCustomDataProofs = customDataProofs.get()
+        XCTAssertEqual(observedCustomDataProofs.count, 2)
+        XCTAssertEqual(
+            observedCustomDataProofs[0],
+            .proof(sampleProofAlice),
+            "Concurrent fetchCustomData(proof: nil) must use active stored proof, not Request A's override"
+        )
+        XCTAssertEqual(
+            observedCustomDataProofs[1],
+            .proof(sampleProofOverride),
+            "Request A must still send its own per-request override proof"
+        )
+    }
+
+    func testLegacyPersistedPublishedCacheWithoutSchemaVersionWithholdsValidatorsOnceAndRefreshesSdkCustomData() async throws {
+        let dbURL = tempDir.appendingPathComponent("legacy-upgrade-sync.db")
+        let initialStore = try SyncStore(databaseURL: dbURL, initialDistinctId: "$anon_legacy")
+        let installId = await initialStore.installState().installId
+        await initialStore.close()
+
+        // Inject a legacy pre-#738 state_json directly into SQLite: has published.tag + publishedETag,
+        // NO sdk_custom_data, and NO publishedSchemaVersion key.
+        let legacyStateJSON = """
+        {
+            "installId": "\(installId.uuidString)",
+            "distinctId": "$anon_legacy",
+            "revision": 3,
+            "published": {
+                "tag": "pub-legacy-tag",
+                "experiences": [],
+                "counted_events": ["app_opened"],
+                "is_from_origin": true
+            },
+            "records": [],
+            "answers": {},
+            "answersHave": {},
+            "answersOmittedHave": false,
+            "answersWereOpen": false,
+            "isTombstoned": false,
+            "pendingRegionFactsReset": false,
+            "publishedETag": "\\"pub-legacy-tag\\"",
+            "preserveCachedDisksUntilSync": false
+        }
+        """
+        try Self.writeRawStateJSON(Data(legacyStateJSON.utf8), toDatabaseAt: dbURL)
+
+        // 1. Re-open SyncStore: warm publication stays intact, but legacy validators are withheld.
+        let upgradedStore = try SyncStore(databaseURL: dbURL, initialDistinctId: "$anon_legacy")
+        XCTAssertEqual(upgradedStore.initialSynchronousState.published?.tag, "pub-legacy-tag")
+        XCTAssertEqual(upgradedStore.initialSynchronousState.countedEvents, Set(["app_opened"]))
+        XCTAssertNil(upgradedStore.initialSynchronousState.published?.sdkCustomData)
+        XCTAssertNil(upgradedStore.initialSynchronousState.publishedTag, "Legacy cache must withhold publishedTag until refreshed")
+        XCTAssertNil(upgradedStore.initialSynchronousState.publishedETag, "Legacy cache must clear publishedETag until refreshed")
+
+        // 2. First sync sends `published: nil` and receives full publication with sdk_custom_data.
+        let sentPublishedTags = LockedBox<[String?]>([])
+        let recoveredCustomData = SdkPublicCustomData(
+            definitions: [
+                SdkExposedCustomTypeDefinition(
+                    id: "def_banner",
+                    kind: .metaobject,
+                    targetEntityKind: nil,
+                    namespace: "marketing",
+                    handle: "banner",
+                    schemaVersion: 1,
+                    fieldsSchema: [
+                        SdkCustomFieldDefinition(key: "title", label: "Title", required: true, type: .scalar(.string)),
+                    ],
+                    accessPolicy: .sdkPublicRead
+                ),
+            ],
+            publicRecords: [
+                SdkExposedCustomRecord(
+                    id: "rec_banner_1",
+                    definitionId: "def_banner",
+                    definitionSchemaVersion: 1,
+                    namespace: "marketing",
+                    handle: "banner",
+                    recordKind: .metaobject,
+                    targetEntityKind: nil,
+                    targetEntityId: nil,
+                    recordHandle: "hero",
+                    values: ["title": .string("Recovered after upgrade")],
+                    revision: 1
+                ),
+            ]
+        )
+
+        let syncApi = LegacyUpgradeSyncApi { request in
+            sentPublishedTags.mutate { $0.append(request.published) }
+            let returnedPublished: SyncPublished? = (request.published == "pub-legacy-tag")
+                ? nil
+                : SyncPublished(
+                    tag: "pub-legacy-tag",
+                    experiences: [],
+                    countedEvents: ["app_opened"],
+                    sdkCustomData: recoveredCustomData,
+                    isFromOrigin: true
+                )
+            return SyncResponse(
+                taken: request.items.last?.n ?? 0,
+                now: Date(),
+                id: "$anon_legacy",
+                heard: Date(),
+                revision: 3,
+                records: [],
+                answers: [:],
+                published: returnedPublished
+            )
+        }
+
+        let coordinator = SyncCoordinator(api: syncApi, store: upgradedStore)
+        let afterFirstSync = try await coordinator.sync(open: false)
+        XCTAssertEqual(afterFirstSync.publishedTag, "pub-legacy-tag")
+        XCTAssertEqual(afterFirstSync.published?.sdkCustomData, recoveredCustomData)
+
+        // Second sync now sends the upgraded validator normally.
+        _ = try await coordinator.sync(open: false)
+        XCTAssertEqual(sentPublishedTags.get(), [nil, "pub-legacy-tag"])
+        await coordinator.shutdown()
+        await upgradedStore.close()
+
+        // 3. Relaunch from disk preserves versioned validator AND recovered sdk_custom_data.
+        let relaunchedStore = try SyncStore(databaseURL: dbURL, initialDistinctId: "$anon_legacy")
+        XCTAssertEqual(relaunchedStore.initialSynchronousState.publishedTag, "pub-legacy-tag")
+        XCTAssertEqual(relaunchedStore.initialSynchronousState.published?.sdkCustomData, recoveredCustomData)
+        await relaunchedStore.close()
+
+        // 4. Genuine empty sdk_custom_data on a new SDK persists schema version 1 and retains its tag across restarts.
+        let emptyDbURL = tempDir.appendingPathComponent("empty-v1-sync.db")
+        let emptyStore = try SyncStore(databaseURL: emptyDbURL, initialDistinctId: "$anon_empty")
+        let emptyInstallId = await emptyStore.installState().installId
+        _ = try await emptyStore.applyPublished(
+            SyncPublished(tag: "pub-genuinely-empty", experiences: [], countedEvents: [], sdkCustomData: nil),
+            etag: "\"pub-genuinely-empty\"",
+            installId: emptyInstallId
+        )
+        await emptyStore.close()
+
+        let emptyReopened = try SyncStore(databaseURL: emptyDbURL, initialDistinctId: "$anon_empty")
+        XCTAssertEqual(emptyReopened.initialSynchronousState.publishedTag, "pub-genuinely-empty")
+        XCTAssertNil(emptyReopened.initialSynchronousState.published?.sdkCustomData)
+        await emptyReopened.close()
+    }
+
+    func testIncompleteCatalogEdgeFallbackDoesNotCarryOverRemovedSdkPublicCustomData() async throws {
+        let signingKey = Curve25519.Signing.PrivateKey()
+        let keyId = "test-edge-fallback-key"
+        let trustRoot = try XCTUnwrap(
+            PrimerPinnedPublicKey(
+                keyId: keyId,
+                publicKeyString: signingKey.publicKey.rawRepresentation.base64EncodedString()
+            )
+        )
+        let validEntry = try Self.makeSignedExperience(
+            experienceId: "exp_keep",
+            versionId: "ver_1",
+            keyId: keyId,
+            signingKey: signingKey
+        )
+        let tamperedEntry = try Self.makeSignedExperience(
+            experienceId: "exp_drop",
+            versionId: "ver_1",
+            keyId: keyId,
+            signingKey: signingKey,
+            tamperManifest: true
+        )
+
+        let oldPublicData = SdkPublicCustomData(
+            definitions: [
+                SdkExposedCustomTypeDefinition(
+                    id: "def_old_promo",
+                    kind: .metaobject,
+                    targetEntityKind: nil,
+                    namespace: "marketing",
+                    handle: "old_promo",
+                    schemaVersion: 1,
+                    fieldsSchema: [
+                        SdkCustomFieldDefinition(key: "headline", label: "Headline", required: true, type: .scalar(.string)),
+                    ],
+                    accessPolicy: .sdkPublicRead
+                ),
+            ],
+            publicRecords: [
+                SdkExposedCustomRecord(
+                    id: "rec_old_promo",
+                    definitionId: "def_old_promo",
+                    definitionSchemaVersion: 1,
+                    namespace: "marketing",
+                    handle: "old_promo",
+                    recordKind: .metaobject,
+                    targetEntityKind: nil,
+                    targetEntityId: nil,
+                    recordHandle: "promo_1",
+                    values: ["headline": .string("Retired Promo")],
+                    revision: 1
+                ),
+            ]
+        )
+
+        // 1. Test applyPublishedIfEmpty replacing an incomplete catalog when the newer publication removed sdk_custom_data.
+        let dbURL1 = tempDir.appendingPathComponent("edge-removal-if-empty.db")
+        let store1 = try SyncStore(
+            databaseURL: dbURL1,
+            initialDistinctId: "$anon_rm1",
+            publicationTrustRoots: [trustRoot]
+        )
+        let installId1 = await store1.installState().installId
+
+        // Seed incomplete catalog (`hasDroppedEntries == true`) with old public custom data.
+        let incompleteSeed = SyncPublished(
+            tag: "tag-old",
+            experiences: [tamperedEntry],
+            countedEvents: ["evt_old"],
+            sdkCustomData: oldPublicData
+        )
+        let seeded1 = try await store1.applyPublished(incompleteSeed, etag: nil, installId: installId1)
+        XCTAssertEqual(seeded1.published?.hasDroppedEntries, true)
+        XCTAssertEqual(seeded1.published?.sdkCustomData, oldPublicData)
+
+        // Newer Edge publication has valid experience and OMITS sdk_custom_data (last public definition retired).
+        let replacement = SyncPublished(
+            tag: "tag-new",
+            experiences: [validEntry],
+            countedEvents: ["evt_new"],
+            sdkCustomData: nil
+        )
+        let (afterIfEmpty, didApply) = try await store1.applyPublishedIfEmpty(
+            replacement,
+            etag: "\"tag-new\"",
+            installId: installId1
+        )
+        XCTAssertTrue(didApply)
+        XCTAssertEqual(afterIfEmpty.published?.tag, "tag-new")
+        XCTAssertEqual(Set(afterIfEmpty.published?.countedEvents ?? []), Set(["evt_old", "evt_new"]))
+        XCTAssertNil(
+            afterIfEmpty.published?.sdkCustomData,
+            "applyPublishedIfEmpty must not carry removed sdk_custom_data into a replacement publication"
+        )
+        await store1.close()
+
+        let reopened1 = try SyncStore(
+            databaseURL: dbURL1,
+            initialDistinctId: "$anon_rm1",
+            publicationTrustRoots: [trustRoot]
+        )
+        XCTAssertNil(reopened1.initialSynchronousState.published?.sdkCustomData)
+        await reopened1.close()
+
+        // 2. Test applyPublished(preserveIncompleteIfEmpty: true) with the same retirement scenario.
+        let dbURL2 = tempDir.appendingPathComponent("edge-removal-apply.db")
+        let store2 = try SyncStore(
+            databaseURL: dbURL2,
+            initialDistinctId: "$anon_rm2",
+            publicationTrustRoots: [trustRoot]
+        )
+        let installId2 = await store2.installState().installId
+        _ = try await store2.applyPublished(incompleteSeed, etag: nil, installId: installId2)
+
+        let afterApply = try await store2.applyPublished(
+            replacement,
+            etag: "\"tag-new\"",
+            installId: installId2,
+            preserveIncompleteIfEmpty: true
+        )
+        XCTAssertEqual(afterApply.published?.tag, "tag-new")
+        XCTAssertEqual(Set(afterApply.published?.countedEvents ?? []), Set(["evt_old", "evt_new"]))
+        XCTAssertNil(
+            afterApply.published?.sdkCustomData,
+            "applyPublished(preserveIncompleteIfEmpty: true) must not carry removed sdk_custom_data into a replacement publication"
+        )
+        await store2.close()
+    }
+
     // MARK: - Helpers
+
+    private static func makeSignedExperience(
+        experienceId: String,
+        versionId: String,
+        keyId: String,
+        signingKey: Curve25519.Signing.PrivateKey,
+        tamperManifest: Bool = false
+    ) throws -> SyncPublishedExperience {
+        let planHash = String(repeating: "d", count: 64)
+        let manifestBytes = Data(
+            "{\"assets\":[],\"experienceId\":\"\(experienceId)\",\"experienceVersionId\":\"\(versionId)\",\"plan\":{\"key\":\"nux/plan.bin\",\"sha256\":\"\(planHash)\",\"sizeBytes\":32},\"schema\":\"nuxie.nux-publication.v1\"}".utf8
+        )
+        let payload = PrimerBundleSignatureVerifier.buildSigningPayload(manifestBytes: manifestBytes)
+        let sig = try signingKey.signature(for: payload)
+        var wireManifest = manifestBytes
+        if tamperManifest {
+            wireManifest[0] ^= 0x01
+        }
+        return SyncPublishedExperience(
+            experience: experienceId,
+            version: versionId,
+            manifestBytesBase64: wireManifest.base64EncodedString(),
+            signature: PrimerSignatureEnvelope(
+                manifestSha256: PrimerBundleSignatureVerifier.sha256Hex(manifestBytes),
+                signatures: [
+                    PrimerSignatureEntry(
+                        keyId: keyId,
+                        signedAt: "2026-12-27T00:00:00Z",
+                        signature: sig.base64EncodedString()
+                    ),
+                ]
+            )
+        )
+    }
+
+    private static func writeRawStateJSON(_ data: Data, toDatabaseAt url: URL) throws {
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        var stmt: OpaquePointer?
+        XCTAssertEqual(
+            sqlite3_prepare_v2(db, "UPDATE install_meta SET state_json = ? WHERE id = 1;", -1, &stmt, nil),
+            SQLITE_OK
+        )
+        defer { sqlite3_finalize(stmt) }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        data.withUnsafeBytes { raw in
+            _ = sqlite3_bind_blob(stmt, 1, raw.baseAddress, Int32(raw.count), transient)
+        }
+        XCTAssertEqual(sqlite3_step(stmt), SQLITE_DONE)
+    }
 
     private func makeSDKConfig(apiKey: String = "pk_test_custom_data") -> NuxieConfiguration {
         let config = NuxieConfiguration(apiKey: apiKey)
@@ -1423,6 +2126,111 @@ private actor BlockingCustomDataSyncApi: NuxieSyncApiProtocol {
 
     func fetchPublished(ifNoneMatch: String?) async throws -> SyncPublishedFetchResult {
         .modified(SyncPublished(tag: "t1", experiences: [], countedEvents: []), etag: "\"t1\"")
+    }
+}
+
+private actor ConcurrentOverrideIsolationSyncApi: NuxieSyncApiProtocol {
+    nonisolated let apiKey = "pk_test_override_isolation"
+    nonisolated let baseURL = SyncEndpoints.staging
+
+    private var syncRound = 0
+    private let onSync: @Sendable (Int, SyncRequest, IdentityProofHeader) async throws -> SyncResponse
+    private let onWait: @Sendable (IdentityProofHeader) async throws -> SyncWaitResponse
+    private let onFetchCustomData: @Sendable (IdentityProofHeader) async throws -> SdkCustomerCustomData
+
+    init(
+        onSync: @escaping @Sendable (Int, SyncRequest, IdentityProofHeader) async throws -> SyncResponse,
+        onWait: @escaping @Sendable (IdentityProofHeader) async throws -> SyncWaitResponse,
+        onFetchCustomData: @escaping @Sendable (IdentityProofHeader) async throws -> SdkCustomerCustomData
+    ) {
+        self.onSync = onSync
+        self.onWait = onWait
+        self.onFetchCustomData = onFetchCustomData
+    }
+
+    func sync(_ request: SyncRequest, baseURL: URL?) async throws -> SyncResponse {
+        try await sync(request, baseURL: baseURL, identityProof: .automatic)
+    }
+
+    func sync(_ request: SyncRequest, baseURL: URL?, identityProof: IdentityProofHeader) async throws -> SyncResponse {
+        syncRound += 1
+        return try await onSync(syncRound, request, identityProof)
+    }
+
+    func purchase(_ request: SyncPurchaseRequest, baseURL: URL?) async throws -> SyncPurchaseResponse {
+        SyncPurchaseResponse(now: Date())
+    }
+
+    func spend(_ request: SyncSpendRequest, baseURL: URL?) async throws -> SyncSpendResponse {
+        SyncSpendResponse(now: Date(), operation: request.operation, feature: request.feature, amount: request.amount, spent: true, balance: 0, unlimited: false)
+    }
+
+    func call(_ request: SyncCallRequest, baseURL: URL?) async throws -> SyncCallResponse {
+        SyncCallResponse(now: Date(), asked: "aa", statusCode: 200)
+    }
+
+    func wait(install: UUID, revision: Int64, baseURL: URL?) async throws -> SyncWaitResponse {
+        try await wait(install: install, revision: revision, baseURL: baseURL, identityProof: .automatic)
+    }
+
+    func wait(install: UUID, revision: Int64, baseURL: URL?, identityProof: IdentityProofHeader) async throws -> SyncWaitResponse {
+        try await onWait(identityProof)
+    }
+
+    func fetchCustomData(
+        install: UUID,
+        filter: SdkCustomDataFilter?,
+        identityProof: IdentityProofHeader,
+        baseURL: URL?
+    ) async throws -> SdkCustomerCustomData {
+        try await onFetchCustomData(identityProof)
+    }
+
+    func sendEvents(_ request: SyncEventsBatchRequest) async throws -> SyncEventsBatchResponse {
+        SyncEventsBatchResponse(accepted: request.events.count, now: Date())
+    }
+
+    func fetchPublished(ifNoneMatch: String?) async throws -> SyncPublishedFetchResult {
+        .notModified(etag: nil)
+    }
+}
+
+private actor LegacyUpgradeSyncApi: NuxieSyncApiProtocol {
+    nonisolated let apiKey = "pk_test_legacy_upgrade"
+    nonisolated let baseURL = SyncEndpoints.staging
+
+    private let onSync: @Sendable (SyncRequest) async throws -> SyncResponse
+
+    init(onSync: @escaping @Sendable (SyncRequest) async throws -> SyncResponse) {
+        self.onSync = onSync
+    }
+
+    func sync(_ request: SyncRequest, baseURL: URL?) async throws -> SyncResponse {
+        try await onSync(request)
+    }
+
+    func purchase(_ request: SyncPurchaseRequest, baseURL: URL?) async throws -> SyncPurchaseResponse {
+        SyncPurchaseResponse(now: Date())
+    }
+
+    func spend(_ request: SyncSpendRequest, baseURL: URL?) async throws -> SyncSpendResponse {
+        SyncSpendResponse(now: Date(), operation: request.operation, feature: request.feature, amount: request.amount, spent: true, balance: 0, unlimited: false)
+    }
+
+    func call(_ request: SyncCallRequest, baseURL: URL?) async throws -> SyncCallResponse {
+        SyncCallResponse(now: Date(), asked: "aa", statusCode: 200)
+    }
+
+    func wait(install: UUID, revision: Int64, baseURL: URL?) async throws -> SyncWaitResponse {
+        SyncWaitResponse(changed: false)
+    }
+
+    func sendEvents(_ request: SyncEventsBatchRequest) async throws -> SyncEventsBatchResponse {
+        SyncEventsBatchResponse(accepted: request.events.count, now: Date())
+    }
+
+    func fetchPublished(ifNoneMatch: String?) async throws -> SyncPublishedFetchResult {
+        .notModified(etag: nil)
     }
 }
 

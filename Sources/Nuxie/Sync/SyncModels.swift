@@ -287,7 +287,7 @@ package struct HeldCopies: Equatable, Sendable {
         if let installId, installId != activeInstallId {
             return false
         }
-        if let distinctIds, !distinctIds.contains(distinctId) {
+        if let distinctIds, !IdentityService.utf8Contains(distinctIds, distinctId) {
             return false
         }
         return true
@@ -1648,6 +1648,14 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
     /// when persisted to disk, allowing synchronous warm hydration to detect
     /// trust-root rotations immediately.
     package var verifiedTrustRootFingerprint: String?
+    /// Persisted schema version of `published` in `state_json`.
+    /// - `0`: legacy pre-`sdk_custom_data` cache that may have discarded `sdk_custom_data`
+    ///   while persisting `published.tag` / `publishedETag`; validators are withheld once
+    ///   until a live `/v1/sync` or `/v1/published` response refreshes the complete catalog.
+    /// - `1`: cache written by an SDK that preserves `sdk_custom_data` (including genuine `nil`).
+    package var publishedSchemaVersion: Int
+
+    package static let currentPublishedSchemaVersion: Int = 1
 
     package init(
         installId: UUID? = nil,
@@ -1673,7 +1681,8 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
         pendingRegionFactsReset: Bool = false,
         publishedETag: String? = nil,
         preserveCachedDisksUntilSync: Bool = false,
-        verifiedTrustRootFingerprint: String? = nil
+        verifiedTrustRootFingerprint: String? = nil,
+        publishedSchemaVersion: Int = SyncStateSnapshot.currentPublishedSchemaVersion
     ) {
         self.installId = installId
         self.distinctId = distinctId
@@ -1699,6 +1708,7 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
         self.publishedETag = publishedETag
         self.preserveCachedDisksUntilSync = preserveCachedDisksUntilSync
         self.verifiedTrustRootFingerprint = verifiedTrustRootFingerprint
+        self.publishedSchemaVersion = publishedSchemaVersion
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -1709,6 +1719,7 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
         case publishedETag
         case preserveCachedDisksUntilSync
         case verifiedTrustRootFingerprint
+        case publishedSchemaVersion
     }
 
     package init(from decoder: Decoder) throws {
@@ -1742,6 +1753,7 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
         self.publishedETag = try container.decodeIfPresent(String.self, forKey: .publishedETag)
         self.preserveCachedDisksUntilSync = try container.decodeIfPresent(Bool.self, forKey: .preserveCachedDisksUntilSync) ?? false
         self.verifiedTrustRootFingerprint = try container.decodeIfPresent(String.self, forKey: .verifiedTrustRootFingerprint)
+        self.publishedSchemaVersion = try container.decodeIfPresent(Int.self, forKey: .publishedSchemaVersion) ?? 0
     }
 
     package var requestFactsRevision: Int64? {
@@ -1749,7 +1761,11 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
     }
 
     package var publishedTag: String? {
-        guard let published, !published.hasDroppedEntries else { return nil }
+        guard let published,
+              !published.hasDroppedEntries,
+              publishedSchemaVersion >= Self.currentPublishedSchemaVersion else {
+            return nil
+        }
         return published.tag
     }
 

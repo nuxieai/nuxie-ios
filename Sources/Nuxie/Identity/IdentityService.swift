@@ -8,6 +8,13 @@ struct IdentitySnapshot: Equatable, Sendable {
     /// Monotonic local generation bumped on every `identify` and `reset`, used by `PrimerExperienceRunner`
     /// and `TransactionService` to reject work belonging to a previous person.
     let personGeneration: UInt64
+
+    static func == (lhs: IdentitySnapshot, rhs: IdentitySnapshot) -> Bool {
+        IdentityService.utf8Equal(lhs.distinctId, rhs.distinctId)
+            && IdentityService.utf8Equal(lhs.anonymousId, rhs.anonymousId)
+            && lhs.isIdentified == rhs.isIdentified
+            && lhs.personGeneration == rhs.personGeneration
+    }
 }
 
 /// Lightweight, thread-safe customer identity state synchronized with `SyncStore` (`sync.db`).
@@ -29,8 +36,30 @@ final class IdentityService: @unchecked Sendable {
     init(initialDistinctId: String, currentDistinctId: String, personGeneration: UInt64 = 1) {
         self.anonymousId = initialDistinctId
         self.distinctId = currentDistinctId
-        self.identified = (currentDistinctId != initialDistinctId) && !Self.isAnonymousFormat(currentDistinctId)
+        self.identified = !Self.utf8Equal(currentDistinctId, initialDistinctId) && !Self.isAnonymousFormat(currentDistinctId)
         self.personGeneration = max(1, personGeneration)
+    }
+
+    /// Byte-exact UTF-8 string comparison matching `apps/nuxie-device` customer ID and
+    /// HMAC-SHA256 identity proof semantics (never aliasing canonically equivalent Unicode forms
+    /// such as `"é"` vs `"e\u{301}"`).
+    static func utf8Equal(_ lhs: String, _ rhs: String) -> Bool {
+        lhs.utf8.elementsEqual(rhs.utf8)
+    }
+
+    static func utf8Equal(_ lhs: String?, _ rhs: String?) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil):
+            return true
+        case let (l?, r?):
+            return utf8Equal(l, r)
+        default:
+            return false
+        }
+    }
+
+    static func utf8Contains(_ values: [String], _ target: String) -> Bool {
+        values.contains { utf8Equal($0, target) }
     }
 
     static func generateAnonymousId() -> String {
@@ -92,7 +121,7 @@ final class IdentityService: @unchecked Sendable {
     /// queued sync batch or in-flight request.
     func identityProof(for targetDistinctId: String) -> String? {
         lock.withLock {
-            guard distinctId == targetDistinctId else { return nil }
+            guard Self.utf8Equal(distinctId, targetDistinctId) else { return nil }
             return identityProof
         }
     }
@@ -113,7 +142,7 @@ final class IdentityService: @unchecked Sendable {
     ) -> (changed: Bool, personChanged: Bool, snapshot: IdentitySnapshot) {
         let normalizedProof = Self.normalizeIdentityProof(proof)
         return lock.withLock {
-            let distinctChanged = (distinctId != newDistinctId)
+            let distinctChanged = !Self.utf8Equal(distinctId, newDistinctId)
             let wasIdentified = identified
             let changed = distinctChanged || !wasIdentified
             let personChanged = wasIdentified && distinctChanged
