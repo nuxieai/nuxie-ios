@@ -92,9 +92,24 @@ package final class NuxMachineSurfaceView: UIView {
         layer as! CAMetalLayer
     }
 
-    /// The display scale the Screen is drawn at.
+    private var cachedDisplayScale: CGFloat = 0
+
+    /// The display scale the Screen is drawn at, cached across frames.
     var displayScale: CGFloat {
-        window?.traitCollection.displayScale ?? traitCollection.displayScale
+        (cachedDisplayScale.isFinite && cachedDisplayScale > 0)
+            ? cachedDisplayScale
+            : (window?.traitCollection.displayScale ?? traitCollection.displayScale)
+    }
+
+    private func refreshDisplayScale(notifyOnChange: Bool = false) {
+        let previous = cachedDisplayScale
+        let scale = window?.traitCollection.displayScale ?? traitCollection.displayScale
+        cachedDisplayScale = (scale.isFinite && scale > 0) ? scale : 0
+        if cachedDisplayScale > 0 {
+            contentScaleFactor = cachedDisplayScale
+            metalLayer.contentsScale = cachedDisplayScale
+        }
+        if notifyOnChange && cachedDisplayScale != previous { onGeometryChange?() }
     }
 
     override package init(frame: CGRect) {
@@ -104,24 +119,33 @@ package final class NuxMachineSurfaceView: UIView {
         isMultipleTouchEnabled = true
         metalLayer.isOpaque = false
         metalLayer.backgroundColor = UIColor.clear.cgColor
+        refreshDisplayScale()
+        if #available(iOS 17.0, *) {
+            registerForTraitChanges([UITraitDisplayScale.self]) { (self: NuxMachineSurfaceView, _) in
+                self.refreshDisplayScale(notifyOnChange: true)
+            }
+        }
     }
 
     package required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override package func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if #available(iOS 17.0, *) { return }
+        if traitCollection.displayScale != previousTraitCollection?.displayScale { refreshDisplayScale(notifyOnChange: true) }
+    }
+
     override package func layoutSubviews() {
         super.layoutSubviews()
-        let scale = displayScale
-        if scale.isFinite, scale > 0 {
-            contentScaleFactor = scale
-            metalLayer.contentsScale = scale
-        }
+        refreshDisplayScale()
         onGeometryChange?()
     }
 
     override package func didMoveToWindow() {
         super.didMoveToWindow()
+        refreshDisplayScale()
         if window == nil {
             pointerIDs.removeAll()
             gestureZero = nil
