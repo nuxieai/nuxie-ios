@@ -29,9 +29,21 @@ final class IdentityService: @unchecked Sendable {
     private var anonymousId: String
     private var identified: Bool
     private var personGeneration: UInt64
+    private var identitySessionId: UInt64 = 1
     /// In-memory ONLY signed customer identity proof (`v1.<expires>.<hmac>`).
     /// Never persisted to `UserDefaults`, SQLite, or disk files.
     private var identityProof: String?
+
+    private struct PendingSessionProof {
+        let distinctId: String
+        var proof: String?
+    }
+
+    /// In-memory ONLY transient proofs keyed by `identitySessionId` for unacknowledged
+    /// `identify` transitions. Updated synchronously by `setIdentityProof(_:)` and
+    /// `applyIdentify(_:proof:)` so explicit revocations and refreshed proofs are visible
+    /// immediately to concurrent sync preparation, and pruned on acknowledgement or reset.
+    private var sessionProofs: [UInt64: PendingSessionProof] = [:]
 
     init(initialDistinctId: String, currentDistinctId: String, personGeneration: UInt64 = 1) {
         self.anonymousId = initialDistinctId
@@ -109,11 +121,22 @@ final class IdentityService: @unchecked Sendable {
         let normalized = Self.normalizeIdentityProof(proof)
         lock.withLock {
             identityProof = normalized
+            for (sessionId, entry) in sessionProofs where Self.utf8Equal(entry.distinctId, distinctId) {
+                sessionProofs[sessionId] = PendingSessionProof(distinctId: entry.distinctId, proof: normalized)
+            }
         }
     }
 
     func getIdentityProof() -> String? {
         lock.withLock { identityProof }
+    }
+
+    func currentSessionId() -> UInt64 {
+        lock.withLock { identitySessionId }
+    }
+
+    func isActiveCustomer(_ targetDistinctId: String) -> Bool {
+        lock.withLock { Self.utf8Equal(distinctId, targetDistinctId) }
     }
 
     /// Returns the active in-memory proof only when it belongs to `targetDistinctId`,
@@ -126,13 +149,33 @@ final class IdentityService: @unchecked Sendable {
         }
     }
 
+    /// Returns the live in-memory proof for an unacknowledged identify `sessionId` when its
+    /// customer matches `targetDistinctId` byte-for-byte.
+    func sessionProof(for sessionId: UInt64, distinctId targetDistinctId: String) -> String? {
+        lock.withLock {
+            guard let entry = sessionProofs[sessionId],
+                  Self.utf8Equal(entry.distinctId, targetDistinctId) else {
+                return nil
+            }
+            return entry.proof
+        }
+    }
+
+    /// Releases transient queued-identify proof storage once the server acknowledges the row.
+    func releaseSessionProof(_ sessionId: UInt64) {
+        lock.withLock {
+            _ = sessionProofs.removeValue(forKey: sessionId)
+        }
+    }
+
     /// Switches to `newDistinctId` with an optional signed `proof`.
     /// Returns `(changed, personChanged, snapshot)`.
     ///
     /// - Preserves `personGeneration` through an anonymous user's first sign-in so an active
     ///   Nux Experience continues uninterrupted; bumps `personGeneration` when switching between
     ///   two distinct identified accounts.
-    /// - When a non-empty `proof` is supplied, stores it in memory for `newDistinctId`.
+    /// - When a non-empty `proof` is supplied, stores it in memory for `newDistinctId` and
+    ///   refreshes any pending queued identify sessions for that exact byte-for-byte customer.
     /// - When switching to a different `distinctId` without supplying a new `proof`, clears
     ///   any stale previous user's proof immediately.
     @discardableResult
@@ -140,6 +183,17 @@ final class IdentityService: @unchecked Sendable {
         _ newDistinctId: String,
         proof: String? = nil
     ) -> (changed: Bool, personChanged: Bool, snapshot: IdentitySnapshot) {
+        let result = applyIdentifyWithSession(newDistinctId, proof: proof)
+        return (result.changed, result.personChanged, result.snapshot)
+    }
+
+    /// Same as `applyIdentify(_:proof:)`, also returning the monotonic in-memory `sessionId`
+    /// associated with this identity state for synchronous queued-proof tracking.
+    @discardableResult
+    func applyIdentifyWithSession(
+        _ newDistinctId: String,
+        proof: String? = nil
+    ) -> (changed: Bool, personChanged: Bool, snapshot: IdentitySnapshot, sessionId: UInt64) {
         let normalizedProof = Self.normalizeIdentityProof(proof)
         return lock.withLock {
             let distinctChanged = !Self.utf8Equal(distinctId, newDistinctId)
@@ -156,6 +210,21 @@ final class IdentityService: @unchecked Sendable {
             } else if distinctChanged {
                 identityProof = nil
             }
+            if changed {
+                identitySessionId &+= 1
+                sessionProofs[identitySessionId] = PendingSessionProof(
+                    distinctId: newDistinctId,
+                    proof: identityProof
+                )
+            }
+            if let normalizedProof {
+                for (sessionId, entry) in sessionProofs where Self.utf8Equal(entry.distinctId, newDistinctId) {
+                    sessionProofs[sessionId] = PendingSessionProof(
+                        distinctId: entry.distinctId,
+                        proof: normalizedProof
+                    )
+                }
+            }
             return (
                 changed,
                 personChanged,
@@ -164,13 +233,14 @@ final class IdentityService: @unchecked Sendable {
                     anonymousId: anonymousId,
                     isIdentified: identified,
                     personGeneration: personGeneration
-                )
+                ),
+                identitySessionId
             )
         }
     }
 
     /// Resets to a fresh anonymous ID after `SyncCoordinator.resetInstall`, always clearing
-    /// any in-memory `identityProof`.
+    /// any in-memory `identityProof` and pending queued identify proofs.
     @discardableResult
     func applyReset(newAnonymousId: String) -> IdentitySnapshot {
         lock.withLock {
@@ -178,6 +248,8 @@ final class IdentityService: @unchecked Sendable {
             distinctId = newAnonymousId
             identified = false
             identityProof = nil
+            sessionProofs.removeAll()
+            identitySessionId &+= 1
             personGeneration &+= 1
             return IdentitySnapshot(
                 distinctId: distinctId,

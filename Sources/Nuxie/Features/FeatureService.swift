@@ -122,7 +122,8 @@ actor FeatureService {
         self.identityGeneration = identityGeneration
         self.deadlineTimerTask?.cancel()
         self.deadlineTimerTask = nil
-        let snapshotMatchesNewPerson = latestSnapshot?.distinctId == distinctId && latestSnapshot?.facts != nil
+        let snapshotMatchesNewPerson = IdentityService.utf8Equal(latestSnapshot?.distinctId, distinctId)
+            && latestSnapshot?.facts != nil
         if !snapshotMatchesNewPerson {
             let info = featureInfo
             let previous = activePublishTask
@@ -164,7 +165,8 @@ actor FeatureService {
 
         let current = await loadLatestSnapshot()
         let now = adjustedNow(for: current)
-        let hasValidFacts = current.facts != nil && (current.distinctId == nil || current.distinctId == startDistinctId)
+        let hasValidFacts = current.facts != nil
+            && (current.distinctId == nil || IdentityService.utf8Equal(current.distinctId, startDistinctId))
         let cachedEntry = hasValidFacts ? current.facts?.access[featureId] : nil
         let entryIsStale = cachedEntry?.stale.map { $0 <= now } ?? false
 
@@ -179,7 +181,7 @@ actor FeatureService {
 
         let refreshed = try await syncCoordinator.sync()
         guard identityGeneration == startGeneration,
-              refreshed.distinctId == nil || refreshed.distinctId == startDistinctId
+              refreshed.distinctId == nil || IdentityService.utf8Equal(refreshed.distinctId, startDistinctId)
         else {
             throw CancellationError()
         }
@@ -225,7 +227,7 @@ actor FeatureService {
             await flushPendingPurchases()
         }
 
-        guard activeDistinctId == startDistinctId, identityGeneration == startGeneration else {
+        guard IdentityService.utf8Equal(activeDistinctId, startDistinctId), identityGeneration == startGeneration else {
             throw CancellationError()
         }
 
@@ -247,7 +249,7 @@ actor FeatureService {
         let startDistinctId = activeDistinctId
         let refreshed = try await syncCoordinator.sync(forceFullSync: forceFullSync)
         guard identityGeneration == startGeneration,
-              refreshed.distinctId == nil || refreshed.distinctId == startDistinctId
+              refreshed.distinctId == nil || IdentityService.utf8Equal(refreshed.distinctId, startDistinctId)
         else {
             throw CancellationError()
         }
@@ -280,7 +282,7 @@ actor FeatureService {
         fallback: SyncStateSnapshot
     ) -> SyncStateSnapshot {
         guard let latestSnapshot,
-              latestSnapshot.distinctId == nil || latestSnapshot.distinctId == distinctId,
+              latestSnapshot.distinctId == nil || IdentityService.utf8Equal(latestSnapshot.distinctId, distinctId),
               SnapshotVersion(latestSnapshot) >= minimumVersion
         else {
             return fallback
@@ -356,7 +358,7 @@ actor FeatureService {
         if let snapshot,
            !snapshot.isTombstoned,
            let facts = snapshot.facts,
-           snapshot.distinctId == nil || snapshot.distinctId == activeDistinctId {
+           snapshot.distinctId == nil || IdentityService.utf8Equal(snapshot.distinctId, activeDistinctId) {
             let now = adjustedNow(for: snapshot)
             let evaluated = evaluateAll(from: facts, at: now)
             let state: FeatureInfo.State = isReconcilingPurchases ? .reconciling : .ready
@@ -417,7 +419,7 @@ actor FeatureService {
 
         guard !snapshot.isTombstoned,
               let facts = snapshot.facts,
-              snapshot.distinctId == nil || snapshot.distinctId == activeDistinctId
+              snapshot.distinctId == nil || IdentityService.utf8Equal(snapshot.distinctId, activeDistinctId)
         else {
             return
         }

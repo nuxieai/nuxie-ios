@@ -289,15 +289,15 @@ package actor SyncStore {
         )
     }
 
-    /// Returns the `outbox_log.seq` of the latest pending identity mutation ONLY when that
+    /// Returns `(seq, wireN)` of the latest pending identity mutation ONLY when that
     /// latest mutation is an `.identify` whose `id` matches `distinctId` byte-for-byte.
-    package func latestPendingIdentifySequence(for distinctId: String) throws -> Int64? {
+    package func latestPendingIdentifySequence(for distinctId: String) throws -> (seq: Int64, wireN: Int64?)? {
         let db = try requireDB()
         var stmt: OpaquePointer?
         try prepare(
             db,
             sql: """
-                SELECT seq, kind, sync_payload_json
+                SELECT seq, kind, sync_payload_json, wire_n
                 FROM outbox_log
                 WHERE needs_sync = 1 AND kind IN ('identify', 'reset')
                 ORDER BY seq DESC
@@ -320,7 +320,10 @@ package actor SyncStore {
               IdentityService.utf8Equal(id, distinctId) else {
             return nil
         }
-        return seq
+        let wireN: Int64? = sqlite3_column_type(stmt, 3) == SQLITE_NULL
+            ? nil
+            : sqlite3_column_int64(stmt, 3)
+        return (seq, wireN)
     }
 
     package func pendingEdgeEvents(
