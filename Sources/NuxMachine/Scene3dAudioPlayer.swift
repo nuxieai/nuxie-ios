@@ -239,6 +239,9 @@ package protocol Scene3dAudioBackend: AnyObject, Sendable {
     /// caller's dedicated audio queue (never on `@MainActor`).
     func prepareAudioSessionForPlayback(forResume: Bool) -> Bool
     func reconcileAudioSessionClaim()
+    /// Ends any post-clip idle grace window and immediately stops the engine
+    /// and releases `AVAudioSession` if no voices or processors are active.
+    func deactivateIdleSession()
     func triggerConfigurationChangeForTesting()
     func triggerAudioInterruptionForTesting(began: Bool)
     func dispose()
@@ -278,6 +281,8 @@ extension Scene3dAudioBackend {
 
     package func reconcileAudioSessionClaim() {}
 
+    package func deactivateIdleSession() {}
+
     package func triggerConfigurationChangeForTesting() {}
 
     package func triggerAudioInterruptionForTesting(began: Bool) {}
@@ -306,6 +311,11 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
     package static let defaultMaxVoices = 16
     package static let defaultProcessorIdleHysteresis: TimeInterval = 0.5
     package static let defaultOneShotDrainSafetyTimeout: TimeInterval = 15.0
+    /// Debounced idle grace window keeping `AVAudioEngine` and `AVAudioSession`
+    /// warm across brief inter-clip gaps after a voice finishes naturally,
+    /// avoiding repeated teardown/reactivation stalls while still releasing
+    /// `AVAudioSession` promptly once playback goes idle.
+    package static let defaultIdleSessionGraceInterval: TimeInterval = 2.5
     /// Reserved audio owner ID for declarative `"nux/audio"` session commands
     /// (`play_audio` / `stop_audio`). `<scene3d>` engines allocate `ownerId >= 1`,
     /// keeping session-scoped audio strictly isolated from per-scene clips.
@@ -393,6 +403,7 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
     private enum PendingVoiceOp {
         case invalidateClip(path: String)
         case stopVoice(id: UInt64)
+        case deactivateIdleSession
         case startVoice(
             id: UInt64,
             path: String,
@@ -468,6 +479,7 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
         maxVoices: Int = Scene3dAudioPlayer.defaultMaxVoices,
         processorIdleHysteresis: TimeInterval = Scene3dAudioPlayer.defaultProcessorIdleHysteresis,
         oneShotDrainSafetyTimeout: TimeInterval = Scene3dAudioPlayer.defaultOneShotDrainSafetyTimeout,
+        idleSessionGraceInterval: TimeInterval = Scene3dAudioPlayer.defaultIdleSessionGraceInterval,
         backend: (any Scene3dAudioBackend)? = nil
     ) {
         self.maxVoices = max(1, min(64, maxVoices))
@@ -475,7 +487,8 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
         self.processorIdleHysteresisNanos = UInt64((clampedHysteresis * 1_000_000_000.0).rounded())
         let clampedDrainTimeout = max(0.02, min(120.0, oneShotDrainSafetyTimeout))
         self.oneShotDrainSafetyTimeoutNanos = UInt64((clampedDrainTimeout * 1_000_000_000.0).rounded())
-        self.backend = backend ?? AVAudioEngineScene3dBackend()
+        let clampedIdleGrace = max(0.0, min(30.0, idleSessionGraceInterval))
+        self.backend = backend ?? AVAudioEngineScene3dBackend(idleSessionGraceInterval: clampedIdleGrace)
     }
 
     deinit {
@@ -827,6 +840,40 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
         if case .syncNow(let ids) = action {
             for id in ids { backend.stopVoice(id: id) }
             finishExclusiveSyncOwnership()
+        }
+        maybeFinishDraining()
+    }
+
+    /// Non-blocking `stop(keys:)` for `NuxMachineEdge` screen teardown.
+    /// When `deactivateIfIdle` is `true` and no voices or processors remain,
+    /// also ends any post-clip idle session grace immediately on `reconcilerQueue`.
+    package func stopNonBlocking(
+        keys: some Sequence<Scene3dAudioVoiceKey>,
+        deactivateIfIdle: Bool = false
+    ) {
+        let keySet = Set(keys)
+        guard !keySet.isEmpty || deactivateIfIdle else { return }
+        lock.withLock {
+            guard !desiredDisposed else { return }
+            var ids: [UInt64] = []
+            if !keySet.isEmpty {
+                activeVoices.removeAll { voice in
+                    let matched = keySet.contains(voice.key)
+                        || keySet.contains(where: { matchesVoiceKeyLocked(voice.key, target: $0) })
+                    if matched {
+                        ids.append(voice.id)
+                        return true
+                    }
+                    return false
+                }
+            }
+            let shouldDeactivate = deactivateIfIdle
+                && activeVoices.isEmpty && desiredProcessors.isEmpty && attachedProcessors.isEmpty
+            guard !ids.isEmpty || shouldDeactivate else { return }
+            enqueueVoiceStopsLocked(ids)
+            if shouldDeactivate { enqueueDeactivateIdleSessionLocked() }
+            stateVersion &+= 1
+            scheduleReconcileLocked()
         }
         maybeFinishDraining()
     }
@@ -1426,8 +1473,16 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
         }
     }
 
+    private func enqueueDeactivateIdleSessionLocked() {
+        if hasPendingVoiceOpsLocked, case .deactivateIdleSession = pendingVoiceOps.last {
+            return
+        }
+        pendingVoiceOps.append(.deactivateIdleSession)
+    }
+
     package func stopAll() {
         let syncCleanup: (voiceIds: [UInt64], processorIds: [UInt64])? = lock.withLock {
+            guard !desiredDisposed else { return nil }
             let activeIds = activeVoices.map(\.id)
             activeVoices.removeAll()
             desiredProcessors.removeAll()
@@ -1457,11 +1512,11 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
                 backendVoiceIds.removeAll()
                 let processors = Array(attachedProcessors.keys)
                 attachedProcessors.removeAll()
-                guard !voices.isEmpty || !processors.isEmpty else { return nil }
                 reconcilerActive = true
                 return (voices, processors)
             }
             enqueueVoiceStopsLocked(Array(stopTargets))
+            enqueueDeactivateIdleSessionLocked()
             return nil
         }
         guard let syncCleanup else {
@@ -1474,6 +1529,7 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
         for id in syncCleanup.processorIds {
             backend.detachProcessorMixer(id: id)
         }
+        backend.deactivateIdleSession()
         finishExclusiveSyncOwnership()
         maybeFinishDraining()
     }
@@ -1860,6 +1916,8 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
                 case .stopVoice(let id):
                     backend.stopVoice(id: id)
                     lock.withLock { _ = backendVoiceIds.remove(id) }
+                case .deactivateIdleSession:
+                    backend.deactivateIdleSession()
                 case .startVoice(let id, let path, let bytes, let volume, let pitch, let looping):
                     reconcileStartVoice(
                         id: id,
@@ -2235,7 +2293,14 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
             backend.stopVoice(id: id)
         }
         if needsPreclaim && (!started || rollbackStop) {
-            backend.reconcileAudioSessionClaim()
+            let hasOtherWork: Bool = lock.withLock {
+                !desiredDisposed && (!activeVoices.isEmpty || !attachedProcessors.isEmpty)
+            }
+            if hasOtherWork {
+                backend.reconcileAudioSessionClaim()
+            } else {
+                backend.deactivateIdleSession()
+            }
         }
     }
 
@@ -2813,6 +2878,11 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
         label: "com.nuxie.scene3d.audio.recovery",
         qos: .userInitiated
     )
+    private let idleGraceQueue = DispatchQueue(
+        label: "com.nuxie.scene3d.audio.idle-grace",
+        qos: .utility
+    )
+    private let idleSessionGraceNanos: UInt64
     private let sessionClaimID = UUID()
     private let sessionClaimState = AudioSessionClaimState()
     private let tempDirectory: URL
@@ -2828,10 +2898,15 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
     private var interrupted = false
     private var audioSessionClaimed = false
     private var audioSessionConfirmed = false
+    private var idleGraceActive = false
+    private var idleGraceGeneration: UInt64 = 0
+    private var idleGraceTimer: DispatchSourceTimer?
     private var tempDirectoryCreated = false
     private var disposed = false
 
-    init() {
+    init(idleSessionGraceInterval: TimeInterval = Scene3dAudioPlayer.defaultIdleSessionGraceInterval) {
+        let clamped = max(0.0, min(30.0, idleSessionGraceInterval))
+        self.idleSessionGraceNanos = UInt64((clamped * 1_000_000_000.0).rounded())
         self.tempDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("nuxie-scene3d-audio-\(UUID().uuidString)", isDirectory: true)
     }
@@ -2856,10 +2931,13 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
         }
         return lock.withLock {
             guard !disposed else { return false }
+            cancelIdleSessionGraceLocked()
             self.muted = muted
             self.paused = paused
 
             guard let (engine, masterMixer) = ensureEngineLocked() else {
+                updateAudioSessionClaimLocked()
+                refreshNeedsRestartFlagLocked()
                 return false
             }
             masterMixer.outputVolume = muted ? 0.0 : 1.0
@@ -2886,6 +2964,8 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
                 } catch {
                     engine.detach(player)
                     engine.detach(varispeed)
+                    updateAudioSessionClaimLocked()
+                    refreshNeedsRestartFlagLocked()
                     return false
                 }
             }
@@ -2913,10 +2993,8 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
 
     func stopVoice(id: UInt64) {
         lock.withLock {
-            teardownVoiceLocked(id: id)
-            stopEngineIfIdleLocked()
-            updateAudioSessionClaimLocked()
-            refreshNeedsRestartFlagLocked()
+            guard !disposed else { return }
+            finishVoiceTeardownLocked(removed: teardownVoiceLocked(id: id))
         }
     }
 
@@ -2944,7 +3022,14 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
             guard !disposed, !muted, !interrupted, (forResume || !paused) else {
                 return (false, false, sessionClaimID)
             }
-            return (audioSessionConfirmed, !audioSessionConfirmed, sessionClaimID)
+            if audioSessionConfirmed {
+                // Cancel any pending idle grace timer atomically before handing
+                // the warm session back to the caller so an expiring timer can
+                // never race and deactivate the session mid-start.
+                cancelIdleSessionGraceLocked()
+                return (true, false, sessionClaimID)
+            }
+            return (false, true, sessionClaimID)
         }
         if check.alreadyConfirmed { return true }
         guard check.shouldAttempt else { return false }
@@ -2960,7 +3045,9 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
                     guard let self else { return false }
                     let (callerWants, latestBackendDemand): (Bool, Bool) = self.lock.withLock {
                         let canPlay = !self.disposed && !self.muted && !self.interrupted
-                        let hasLiveWork = !self.voices.isEmpty || !self.processorSources.isEmpty
+                        let hasLiveWork = !self.voices.isEmpty
+                            || !self.processorSources.isEmpty
+                            || self.idleGraceActive
                         let backendWants = canPlay && (
                             (!self.paused && hasLiveWork)
                                 || (self.audioSessionClaimed && self.sessionClaimState.desired)
@@ -2983,13 +3070,14 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
         let (kept, shouldRelease): (Bool, Bool) = lock.withLock {
             let canPlay = !disposed && !muted && !interrupted
             if canPlay && (forResume || !paused) {
+                cancelIdleSessionGraceLocked()
                 audioSessionClaimed = true
                 audioSessionConfirmed = true
                 sessionClaimedFlag.set(true)
                 sessionClaimState.setDesired(true)
                 return (true, false)
             }
-            let hasLiveWork = !voices.isEmpty || !processorSources.isEmpty
+            let hasLiveWork = !voices.isEmpty || !processorSources.isEmpty || idleGraceActive
             let backendStillWants = canPlay && (
                 (!paused && hasLiveWork)
                     || (audioSessionClaimed && sessionClaimState.desired)
@@ -3021,6 +3109,16 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
     func reconcileAudioSessionClaim() {
         lock.withLock {
             updateAudioSessionClaimLocked()
+        }
+    }
+
+    func deactivateIdleSession() {
+        lock.withLock {
+            guard !disposed else { return }
+            cancelIdleSessionGraceLocked()
+            stopEngineIfIdleLocked()
+            updateAudioSessionClaimLocked()
+            refreshNeedsRestartFlagLocked()
         }
     }
 
@@ -3070,6 +3168,7 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
                 refreshNeedsRestartFlagLocked()
                 return false
             }
+            cancelIdleSessionGraceLocked()
             self.muted = muted
             self.paused = paused
 
@@ -3164,6 +3263,7 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
 
     func detachProcessorMixer(id: UInt64) {
         lock.withLock {
+            cancelIdleSessionGraceLocked()
             teardownProcessorSourceLocked(id: id)
             stopEngineIfIdleLocked()
             updateAudioSessionClaimLocked()
@@ -3175,7 +3275,12 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
         lock.withLock {
             self.muted = muted
             masterMixer?.outputVolume = muted ? 0.0 : 1.0
+            if muted {
+                cancelIdleSessionGraceLocked()
+                stopEngineIfIdleLocked()
+            }
             updateAudioSessionClaimLocked()
+            refreshNeedsRestartFlagLocked()
         }
     }
 
@@ -3190,10 +3295,15 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
             self.paused = paused
             let hasActiveWork = !voices.isEmpty || !processorSources.isEmpty
             if paused {
+                cancelIdleSessionGraceLocked()
                 for voice in voices.values {
                     voice.player.pause()
                 }
-                engine?.pause()
+                if hasActiveWork {
+                    engine?.pause()
+                } else {
+                    engine?.stop()
+                }
             } else if allowEngineStart && !interrupted && hasActiveWork, let engine {
                 do {
                     try startEngineAndResumeVoicesLocked(engine)
@@ -3236,6 +3346,7 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
         let (shouldReleaseSession, shouldRemoveTempDir, observers): (Bool, Bool, [NSObjectProtocol]) = lock.withLock {
             guard !disposed else { return (false, false, []) }
             disposed = true
+            cancelIdleSessionGraceLocked()
             let savedObservers = notificationObservers
             notificationObservers.removeAll()
             // Stop the engine FIRST so CoreAudio's IO thread is guaranteed
@@ -3296,11 +3407,7 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
         lock.withLock {
             guard !disposed else { return false }
             let removed = teardownVoiceLocked(id: id)
-            if removed {
-                stopEngineIfIdleLocked()
-                updateAudioSessionClaimLocked()
-                refreshNeedsRestartFlagLocked()
-            }
+            if removed { finishVoiceTeardownLocked(removed: true) }
             return removed
         }
     }
@@ -3353,6 +3460,7 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
     private func handleEngineConfigurationChange() {
         lock.withLock {
             guard !disposed, let engine, let masterMixer else { return }
+            cancelIdleSessionGraceLocked()
             // CoreAudio halts the IO unit before posting AVAudioEngineConfigurationChange;
             // call stop() defensively before mutating source nodes and releasing raw handles.
             engine.stop()
@@ -3414,10 +3522,15 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
             case .began:
                 interrupted = true
                 interruptedFlag.set(true)
+                cancelIdleSessionGraceLocked()
                 for voice in voices.values {
                     voice.player.pause()
                 }
-                engine.pause()
+                if voices.isEmpty && processorSources.isEmpty {
+                    engine.stop()
+                } else {
+                    engine.pause()
+                }
                 updateAudioSessionClaimLocked()
                 refreshNeedsRestartFlagLocked()
                 return (false, false)
@@ -3512,17 +3625,67 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
         return true
     }
 
-    private func stopEngineIfIdleLocked() {
-        guard voices.isEmpty && processorSources.isEmpty else { return }
-        if let engine, engine.isRunning {
-            engine.stop()
+    private func finishVoiceTeardownLocked(removed: Bool) {
+        if removed && voices.isEmpty && processorSources.isEmpty {
+            armIdleSessionGraceOrTeardownLocked()
+        } else {
+            stopEngineIfIdleLocked()
+            updateAudioSessionClaimLocked()
         }
+        refreshNeedsRestartFlagLocked()
+    }
+
+    private func armIdleSessionGraceOrTeardownLocked() {
+        guard voices.isEmpty && processorSources.isEmpty else { return }
+        let canKeepWarm = !disposed && !paused && !interrupted && !muted
+            && idleSessionGraceNanos > 0 && (engine?.isRunning ?? false)
+        guard canKeepWarm else {
+            cancelIdleSessionGraceLocked()
+            stopEngineIfIdleLocked()
+            updateAudioSessionClaimLocked()
+            return
+        }
+        idleGraceTimer?.cancel()
+        idleGraceActive = true
+        idleGraceGeneration &+= 1
+        let expectedGeneration = idleGraceGeneration
+        let timer = DispatchSource.makeTimerSource(queue: idleGraceQueue)
+        timer.schedule(deadline: .now() + .nanoseconds(Int(min(idleSessionGraceNanos, UInt64(Int.max)))))
+        timer.setEventHandler { [weak self] in
+            self?.handleIdleSessionGraceExpired(generation: expectedGeneration)
+        }
+        idleGraceTimer = timer
+        timer.resume()
+        updateAudioSessionClaimLocked()
+    }
+
+    private func cancelIdleSessionGraceLocked() {
+        idleGraceGeneration &+= 1
+        idleGraceActive = false
+        idleGraceTimer?.cancel()
+        idleGraceTimer = nil
+    }
+
+    private func handleIdleSessionGraceExpired(generation: UInt64) {
+        lock.withLock {
+            guard !disposed, idleGraceGeneration == generation else { return }
+            cancelIdleSessionGraceLocked()
+            stopEngineIfIdleLocked()
+            updateAudioSessionClaimLocked()
+            refreshNeedsRestartFlagLocked()
+        }
+    }
+
+    private func stopEngineIfIdleLocked() {
+        guard voices.isEmpty && processorSources.isEmpty && !idleGraceActive else { return }
+        if let engine, engine.isRunning { engine.stop() }
     }
 
     private func updateAudioSessionClaimLocked() {
         let hasActiveWork = !voices.isEmpty || !processorSources.isEmpty
         let engineActive = engine?.isRunning ?? false
-        let shouldClaim = !disposed && !paused && !interrupted && !muted && hasActiveWork && engineActive
+        let shouldClaim = !disposed && !paused && !interrupted && !muted
+            && engineActive && (hasActiveWork || idleGraceActive)
         guard shouldClaim != audioSessionClaimed else { return }
         audioSessionClaimed = shouldClaim
         if !shouldClaim {

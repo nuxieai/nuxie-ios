@@ -1,7 +1,9 @@
 #if os(iOS) && !targetEnvironment(macCatalyst) && NUX_MACHINE_ENABLED && canImport(NuxMachine) && (!targetEnvironment(simulator) || arch(arm64) || NUX_MACHINE_SIM_X86_64)
+import AVFoundation
 import Foundation
 import XCTest
-import NuxMachine
+@testable import NuxEngine
+@testable import NuxMachine
 
 /// Integration proof exercising `Scene3dAudioPlayer` against the real default
 /// `AVAudioEngine`-backed backend on iOS Simulator (UNIV-8615).
@@ -149,6 +151,462 @@ final class Scene3dAudioRealBackendTests: XCTestCase {
 
         player.dispose()
         XCTAssertEqual(player.activeVoiceCount, 0)
+    }
+
+    // MARK: - Non-Blocking <scene3d> Dispatch & Warm Session Idle Grace
+
+    private final class MockAudioSessionBackend: ExperienceVideoAudioSession.Backend, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _category: AVAudioSession.Category = .soloAmbient
+        private var _mode: AVAudioSession.Mode = .default
+        private var _categoryOptions: AVAudioSession.CategoryOptions = []
+        private var _setActiveCalls: [Bool] = []
+        private var _invokedOnMainThread = false
+
+        var category: AVAudioSession.Category { lock.withLock { _category } }
+        var mode: AVAudioSession.Mode { lock.withLock { _mode } }
+        var categoryOptions: AVAudioSession.CategoryOptions { lock.withLock { _categoryOptions } }
+        var setActiveCalls: [Bool] { lock.withLock { _setActiveCalls } }
+        var invokedOnMainThread: Bool { lock.withLock { _invokedOnMainThread } }
+
+        func setCategory(
+            _ category: AVAudioSession.Category,
+            mode: AVAudioSession.Mode,
+            options: AVAudioSession.CategoryOptions
+        ) throws {
+            let onMain = Thread.isMainThread
+            lock.withLock {
+                if onMain { _invokedOnMainThread = true }
+                _category = category
+                _mode = mode
+                _categoryOptions = options
+            }
+        }
+
+        func setActive(_ active: Bool, options: AVAudioSession.SetActiveOptions) throws {
+            let onMain = Thread.isMainThread
+            lock.withLock {
+                if onMain { _invokedOnMainThread = true }
+                _setActiveCalls.append(active)
+            }
+        }
+    }
+
+    private final class BlockingScene3dAudioBackend: Scene3dAudioBackend, @unchecked Sendable {
+        let preclaimEntered = DispatchSemaphore(value: 0)
+        let allowPreclaimFinish = DispatchSemaphore(value: 0)
+        private let lock = NSLock()
+        private var blockFirstPreclaim = true
+        private(set) var events: [String] = []
+        private(set) var ranOnMainThread = false
+        private(set) var deactivatedIdleCount = 0
+        private(set) var disposed = false
+
+        func predecodeClip(path: String, bytes: Data) -> Bool {
+            let onMain = Thread.isMainThread
+            lock.withLock {
+                if onMain { ranOnMainThread = true }
+                events.append("predecode:\(path)")
+            }
+            return true
+        }
+
+        func prepareAudioSessionForPlayback(forResume: Bool) -> Bool {
+            let onMain = Thread.isMainThread
+            let shouldBlock: Bool = lock.withLock {
+                if onMain { ranOnMainThread = true }
+                events.append("preclaim")
+                guard blockFirstPreclaim else { return false }
+                blockFirstPreclaim = false
+                return true
+            }
+            if shouldBlock {
+                preclaimEntered.signal()
+                _ = allowPreclaimFinish.wait(timeout: .now() + 5.0)
+            }
+            return true
+        }
+
+        func startVoice(
+            id: UInt64,
+            path: String,
+            bytes: Data,
+            volume: Float,
+            pitch: Float,
+            looping: Bool,
+            muted: Bool,
+            paused: Bool,
+            onEnded: @escaping @Sendable (UInt64) -> Void
+        ) -> Bool {
+            let onMain = Thread.isMainThread
+            lock.withLock {
+                if onMain { ranOnMainThread = true }
+                events.append("start:\(id):\(path)")
+            }
+            return true
+        }
+
+        func stopVoice(id: UInt64) {
+            let onMain = Thread.isMainThread
+            lock.withLock {
+                if onMain { ranOnMainThread = true }
+                events.append("stop:\(id)")
+            }
+        }
+
+        func setMuted(_ muted: Bool) {}
+        func setPaused(_ paused: Bool) {}
+        func invalidateClip(path: String) {}
+
+        func deactivateIdleSession() {
+            let onMain = Thread.isMainThread
+            lock.withLock {
+                if onMain { ranOnMainThread = true }
+                deactivatedIdleCount += 1
+                events.append("deactivateIdle")
+            }
+        }
+
+        func dispose() {
+            lock.withLock { disposed = true }
+        }
+
+        func snapshot() -> (events: [String], ranOnMain: Bool, deactivatedIdleCount: Int, disposed: Bool) {
+            lock.withLock { (events, ranOnMainThread, deactivatedIdleCount, disposed) }
+        }
+    }
+
+    private struct EmptyByteSource: NuxMachineByteSource {
+        func bytes(for path: String) async throws -> Data {
+            throw NuxMachineByteSourceFault.noFile(path)
+        }
+    }
+
+    private struct NoopStore: NuxMachineStore {
+        func perform(_ call: NuxMachineCall) -> Task<NuxMachineReply, any Error> {
+            Task { throw NuxMachineStoreFault.unknownExtern(call.externName) }
+        }
+    }
+
+    /// Minimal standalone Primer plan (`nux build --standalone`) with one plain screen so
+    /// `NuxMachineEdge.handleScene3dAudioCommands` can be exercised end-to-end on a live edge.
+    private static let minimalPlanBase64: String = [
+        "UFJNUCUAAQAAAAAAAAABAAAAAAAAAAABEQAAAAEDCAEAAAAHAAAAAAQAAAAACAMAAAAHBAAAAAIAAAAACQAAAAACCQcAAAAH",
+        "BgAAAAQAAAAABwoAAAAAAAAAAAkBAAAABwoAAAABAAAAAAcLAAAAAQAAAAAHDAAAAAAAAAAABwwAAAAAAAAAAAcMAAAAAwAA",
+        "AAAPAAAAAwAAAAMAAAAAAAAAAAMAAAAEAAAAAAAAAAADAAAABQAAAAIAAAAAAwAAAAYAAAABAAAAAAUAAAAHAAAABAAAAAAF",
+        "AAAACAAAAAAAAAAACQAAAA4AAAABAAAAAAkAAAAPAAAABgAAAAAJAAAAEAAAAAYAAAAACQAAABEAAAAIAAAAAAwAAAAOAAAA",
+        "CwAAAAANAAAAGAAAAAEAAAAAEAAAAAQAAAAAAAAAABAAAAAFAAAAAgAAAAAQAAAABgAAAAEAAAAAAAAAAAAAAAAAAAAAAQAA",
+        "AAIAAAAFAAAAAAAAAAIAAAAAAAEAAAAAAAADAAAAEwAAAAoAAAAAAAAAAQAAAAYAAAAOAAAAAAABGQAAAA4AAAABAAAAAQAA",
+        "ABQAAABnAAAAAAABJgAAAA8AAAACAAAAAAAAAIsAAAACAAAAAAADAgAAAAAAAAAAAAAAAQAAAAAAAAABAAAACQAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAD/////AQEBAAAAAAAA",
+        "AAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAKAAAAAgAAAAQAAAAAAAEAAAAAAAAAAAAAAAACAAAAAAAAAAIAAAAAAAAAAAAA",
+        "AAAAAwAAAAAAAAADAAAAAAAAAAADAAAACwAAAA4AAACZAQAAAAAAAgAAAABI7gEAAAAAAgAAAAkAAAAApAEBAAAAAAsAAAAA",
+        "AAAAAJkBAAsAAAACAAAAAEjuAQAAAAANAAAAAgAAAACGAAEAAAAADwAAAAEAAAAAhwABAgAAABAAAAACAAAAAIkAAQIAAAAS",
+        "AAAABAAAAAAUAAEEAAAAFgAAAAAAAAAAEgABBQAAABYAAAABAAAAAJAAAQQAAAAXAAAAAgAAAACQAAEEAAAAGQAAAAIAAAAA",
+        "nAIBAgAAABsAAAAAAAAAAKQBAQAAAAAbAAAAAAAAAAAbAAAABAAFJwAAAO4BBwIAAABI7gIBAAAASe4CAQAAAE7uAgIAAABd",
+        "7gIBAAAAXu4BAADDQ1/uAQAAAABg7gIBAAAAYe4BAABTRGLuAQAAAAAEAAUoAAAA7gEHCgAAAEjuAgAAAABJ7gIBAAAAGQEC",
+        "AAAAABABBwQAAAAMAQUpAAAAFwEIKgAAABIBAQAAgEFyAQEAAIC/hgEBAAAAACUABAAAAP8hAQJ0aGd3IAEBAADIQyEBAnpz",
+        "cG8gAQEAAIBBAgAAAAAAAAABAAAABAAAABIBAgAAAAABAAAACAAAACABAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB",
+        "AAAAAAEQAAAAAAABAAAACwAAAAwAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAAEBJQAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQUAAAECAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAAAAEAAAAAAAAAAAADAAAADQAAAAkAAAABAAADEgAAABYAAAAMAAAAAQAAAxIAAAAXAAAADQAAAAEAAAEA",
+        "AAAAAAAAAAAAAAAAAAAAAQAAABUAAAABAAAAAQEBAAAAAAEAAAAkAAAAewAAAAsAAAAAAAGGAAAABQAAAAAABAEAAAABAQEA",
+        "AAAAAAABAAAABgAAAG9wZW5lZAAAAAAEAAAAAQAICwAAAHNmeC9iZWQubXAzCA0AAABzZngvY2hpbWUud2F2CBAAAABzZngv",
+        "YW1iaWVuY2Uud2F2AAAAAAAAAAArAAAAAAAAABcAAABjb20uYWNtZS5hdWRpby5kaXNwYXRjaAMAAABuYXYCAAAAaWQFAAAA",
+        "cm91dGUGAAAAcGFyYW1zBQAAAHF1ZXJ5BwAAAGVudHJpZXMEAAAAbmV4dAQAAABIb21lCQAAAGZvbnQtc2l6ZQQAAABob21l",
+        "AQAAAC8KAAAAcGxheV9hdWRpbwMAAABzcmMGAAAAdm9sdW1lBQAAAHBpdGNoBAAAAGxvb3AJAAAAbnV4L2F1ZGlvBQAAAGJl",
+        "Z2luCwAAAHNmeC9iZWQubXAzAwAAAGNtZAoAAABzdG9wX2F1ZGlvCwAAAGN1c3RvbV9waW5nAwAAAHRhZwcAAABydW5fY21k",
+        "BQAAAGNoaW1lDQAAAHNmeC9jaGltZS53YXYIAAAAYW1iaWVuY2UQAAAAc2Z4L2FtYmllbmNlLndhdggAAABzdG9wX2JlZAgA",
+        "AABzdG9wX2FsbAYAAABmaW5pc2gLAAAAY2xvc2Vfc3RhY2sEAAAAcGluZwIAAABvawgAAABkaXNwYXRjaAYAAABvcGVuZWQH",
+        "AAAAYXQgcmVzdAYAAABjb2x1bW4EAAAAdGV4dAoAAABBdWRpbyBUZXN0BgAAAFN5c3RlbY0AAAA1ATBLAgEAAAAAAADwPyAw",
+        "AxQAAAABZmZmZmZm1j8JBAIBCQoEAD0AAAAADAAAAAA1AgAAAAAAADUDNgAAAAAEMEYAAAAALgMAAAAsBAAAAAcAAAAAAxoA",
+        "AAAkLRAAAAADGwAAAAEzMzMzMzPrPwkBZmZmZmZm8j8JBAoEAD0AAAAALGUAAABGAAAAAC4TAAAALBQAAAAHAQAAAAMcAAAA",
+        "JC0hAAAAAx0AAAABAAAAAAAA4D8JAQAAAAAAAPA/CQIBCQoEAD0AAAAALGUAAABGAAAAAC4kAAAALCUAAAAHAgAAAAMeAAAA",
+        "JC0tAAAAAxQAAAAJCgEAPQEAAAAsZQAAAEYAAAAALjAAAAAsMQAAAAcDAAAAAx8AAAAkLTgAAAAECgEAPQEAAAAsZQAAAEYA",
+        "AAAALjsAAAAsPAAAAAcEAAAAAyAAAAAkLUgAAAADGwAAAAHNzMzMzMzsPwkEBAoEAD0AAAAAOyxlAAAARgAAAAAuSwAAACxM",
+        "AAAABwUAAAADIQAAACQtWgAAAAMbAAAAAc3MzMzMzOw/CQQECgQAPQAAAAAMAAAAADUENgAAAAAsZQAAAEYAAAAALl0AAAAs",
+        "XgAAAAcGAAAAAyIAAAAkLWUAAAADIwAAAAoBAD0CAAAALGUAAAAEMEYAAAAALgMAAAAsBAAAAAcHAAAAAwAAAAAlLQkAAABE",
+        "LAoAAAACADBGAAAAAC4DAAAALAQAAAAHCAAAADAEMAkAAAADAAAAAAMAAAAAAwAAAAADAAAAAAMAAAAAAwAAAAADAAAAAAMA",
+        "AAAAAwAAAAA=",
+    ].joined()
+
+    private static func makeScene3dCommand(
+        action: String,
+        path: String,
+        ownerId: Double = 1,
+        looping: Bool = false
+    ) -> NuxieNativeHostCommand {
+        NuxieNativeHostCommand(
+            name: "scene3d.audio",
+            value: .object([
+                NuxieNativeHostField(key: "action", value: .string(action)),
+                NuxieNativeHostField(key: "path", value: .string(path)),
+                NuxieNativeHostField(key: "volume", value: .number(0.8)),
+                NuxieNativeHostField(key: "pitch", value: .number(1.0)),
+                NuxieNativeHostField(key: "looping", value: .bool(looping)),
+                NuxieNativeHostField(key: "ownerId", value: .number(ownerId)),
+            ])
+        )
+    }
+
+    private func waitUntil(
+        timeout: TimeInterval = 1.5,
+        pollNanos: UInt64 = 10_000_000,
+        _ condition: () -> Bool
+    ) async throws -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            try await Task.sleep(nanoseconds: pollNanos)
+        }
+        return condition()
+    }
+
+    func test_scene3d_audio_commands_dispatch_non_blocking_off_caller_and_preserve_ordering() async throws {
+        let planBytes = try XCTUnwrap(Data(base64Encoded: Self.minimalPlanBase64))
+        let wav = Self.makePCM16MonoWAV(sampleCount: 512)
+        let backend = BlockingScene3dAudioBackend()
+        let audioPlayer = Scene3dAudioPlayer(backend: backend)
+        audioPlayer.registerClip(path: "sfx/breeze.wav", bytes: wav)
+        audioPlayer.registerClip(path: "sfx/shimmer.wav", bytes: wav)
+
+        let session = try NuxMachineSession(standalonePlan: planBytes)
+        let edge = NuxMachineEdge(
+            session: session,
+            store: NoopStore(),
+            bytes: EmptyByteSource(),
+            scene3dAudio: audioPlayer,
+            onReport: { _ in }
+        )
+        defer {
+            backend.allowPreclaimFinish.signal()
+            audioPlayer.dispose()
+        }
+
+        let shown = NuxMachineShown(journey: 1, instance: 1)
+        let playBreeze = Self.makeScene3dCommand(action: "play", path: "sfx/breeze.wav", ownerId: 1)
+        let stopBreeze = Self.makeScene3dCommand(action: "stop", path: "sfx/breeze.wav", ownerId: 1)
+        let playShimmer = Self.makeScene3dCommand(action: "play", path: "sfx/shimmer.wav", ownerId: 1)
+
+        // Dispatching cold <scene3d> play MUST return immediately without blocking on
+        // AVAudioSession activation / AVAudioEngine.start().
+        let dispatchStart = Date()
+        await edge.handleScene3dAudioCommands([playBreeze], on: shown)
+        let dispatchElapsed = Date().timeIntervalSince(dispatchStart)
+        XCTAssertLessThan(dispatchElapsed, 0.1, "<scene3d> audio dispatch must never block NuxMachineEdge")
+
+        // Confirm reconcilerQueue entered prepareAudioSessionForPlayback while edge remained free.
+        XCTAssertEqual(backend.preclaimEntered.wait(timeout: .now() + 2.0), .success)
+        let edgeFault = await edge.fault
+        XCTAssertNil(edgeFault)
+
+        // Queue stop(breeze) + play(shimmer) while voice 1 is still blocked in preclaim.
+        // Voice 1 must be cancelled post-preclaim without starting, and voice 2 (shimmer)
+        // must start cleanly in FIFO order.
+        await edge.handleScene3dAudioCommands([stopBreeze, playShimmer], on: shown)
+        backend.allowPreclaimFinish.signal()
+        await audioPlayer.waitForPendingProcessorSyncsForTesting()
+
+        let snap = backend.snapshot()
+        XCTAssertFalse(snap.ranOnMain, "All AVAudioSession/AVAudioEngine work must run off the main thread")
+        XCTAssertTrue(
+            snap.events.contains("start:2:sfx/shimmer.wav"),
+            "Second clip must start in order after first clip was cancelled: \(snap.events)"
+        )
+        XCTAssertFalse(
+            snap.events.contains("start:1:sfx/breeze.wav"),
+            "Cancelled first clip must not start after stop command: \(snap.events)"
+        )
+        XCTAssertEqual(audioPlayer.activeVoiceCount, 1)
+
+        // Explicit stopAll while active must trigger idle-session deactivation cleanly.
+        audioPlayer.stopAll()
+        await audioPlayer.waitForPendingProcessorSyncsForTesting()
+        let afterStop = backend.snapshot()
+        XCTAssertGreaterThanOrEqual(afterStop.deactivatedIdleCount, 1)
+        XCTAssertEqual(audioPlayer.activeVoiceCount, 0)
+
+        try await edge.close(reason: .cancelled)
+        await audioPlayer.waitForPendingProcessorSyncsForTesting()
+        XCTAssertTrue(backend.snapshot().disposed)
+    }
+
+    func test_sequential_one_shot_clips_within_idle_grace_reuse_warm_audio_session_then_deactivate_on_timeout() async throws {
+        let mockSession = MockAudioSessionBackend()
+        ExperienceVideoAudioSession.setBackendForTesting(mockSession)
+        defer { ExperienceVideoAudioSession.setBackendForTesting(nil) }
+
+        // Short ~30 ms real 44.1 kHz mono PCM WAV clips so natural completion runs fast.
+        let breezeWav = Self.makePCM16MonoWAV(sampleRate: 44_100, sampleCount: 1_323, frequencyHz: 440.0)
+        let shimmerWav = Self.makePCM16MonoWAV(sampleRate: 44_100, sampleCount: 1_323, frequencyHz: 660.0)
+
+        let player = Scene3dAudioPlayer(idleSessionGraceInterval: 0.25)
+        defer { player.dispose() }
+        player.registerClip(path: "sfx/breeze.wav", bytes: breezeWav)
+        player.registerClip(path: "sfx/shimmer.wav", bytes: shimmerWav)
+
+        // 1. Play first one-shot clip non-blocking -> activates .ambient ONCE off main thread.
+        player.handleNonBlocking(Scene3dAudioCommand(
+            action: .play, ownerId: 1, path: "sfx/breeze.wav", volume: 0.7, pitch: 1.0, looping: false
+        ))
+        await player.waitForPendingProcessorSyncsForTesting()
+        XCTAssertEqual(ExperienceVideoAudioSession.activePlayerCount, 1)
+        XCTAssertEqual(mockSession.category, .ambient)
+        XCTAssertEqual(mockSession.setActiveCalls, [true])
+        XCTAssertFalse(mockSession.invokedOnMainThread)
+
+        // 2. Wait for first clip to finish naturally (`cleanupFinishedVoice`), or stop it if
+        //    running on a headless host whose audio graph never drains buffers.
+        let firstFinishedNaturally = try await waitUntil(timeout: 0.8) { player.activeVoiceCount == 0 }
+        if !firstFinishedNaturally {
+            player.handleNonBlocking(Scene3dAudioCommand(action: .stop, ownerId: 1, path: "sfx/breeze.wav"))
+            await player.waitForPendingProcessorSyncsForTesting()
+        }
+        XCTAssertEqual(player.activeVoiceCount, 0)
+
+        // 3. Stay idle for 60 ms (well inside the 250 ms grace window): session MUST remain warm
+        //    with zero deactivation calls!
+        try await Task.sleep(nanoseconds: 60_000_000)
+        XCTAssertEqual(
+            ExperienceVideoAudioSession.activePlayerCount,
+            1,
+            "AVAudioSession must remain warm during the post-clip idle grace window"
+        )
+        XCTAssertEqual(
+            mockSession.setActiveCalls,
+            [true],
+            "cleanupFinishedVoice must not deactivate AVAudioSession before grace window expires"
+        )
+
+        // 4. Play second clip within the idle grace window -> reuses warm session with ZERO
+        //    deactivation/re-activation churn!
+        player.handleNonBlocking(Scene3dAudioCommand(
+            action: .play, ownerId: 1, path: "sfx/shimmer.wav", volume: 0.7, pitch: 1.0, looping: false
+        ))
+        await player.waitForPendingProcessorSyncsForTesting()
+        XCTAssertEqual(player.activeVoiceCount, 1)
+        XCTAssertEqual(
+            mockSession.setActiveCalls,
+            [true],
+            "Second sequential clip within grace window must reuse warm AVAudioSession without re-activating"
+        )
+
+        // 5. Let second clip finish, then verify the idle grace timer deactivates AVAudioSession
+        //    cleanly after ~250 ms with zero leaks.
+        let secondFinishedNaturally = try await waitUntil(timeout: 0.8) { player.activeVoiceCount == 0 }
+        if !secondFinishedNaturally {
+            player.handleNonBlocking(Scene3dAudioCommand(action: .stop, ownerId: 1, path: "sfx/shimmer.wav"))
+            await player.waitForPendingProcessorSyncsForTesting()
+        }
+        XCTAssertEqual(player.activeVoiceCount, 0)
+
+        let deactivatedAfterTimeout = try await waitUntil(timeout: 1.5) {
+            ExperienceVideoAudioSession.activePlayerCount == 0
+        }
+        XCTAssertTrue(deactivatedAfterTimeout, "Idle grace timeout must deactivate AVAudioSession cleanly")
+        XCTAssertEqual(mockSession.setActiveCalls, [true, false])
+        XCTAssertEqual(mockSession.category, .soloAmbient)
+        XCTAssertFalse(mockSession.invokedOnMainThread)
+    }
+
+    func test_explicit_teardown_stopAll_deinit_pause_and_screen_stop_immediately_deactivate_warm_session() async throws {
+        let wav = Self.makePCM16MonoWAV(sampleRate: 44_100, sampleCount: 1_323, frequencyHz: 520.0)
+
+        func enterWarmIdleGrace(player: Scene3dAudioPlayer) async throws {
+            player.registerClip(path: "sfx/clip.wav", bytes: wav)
+            player.handleNonBlocking(Scene3dAudioCommand(
+                action: .play, ownerId: 1, path: "sfx/clip.wav", volume: 0.6, pitch: 1.0, looping: false
+            ))
+            await player.waitForPendingProcessorSyncsForTesting()
+            let finished = try await waitUntil(timeout: 0.8) { player.activeVoiceCount == 0 }
+            if !finished {
+                player.handleNonBlocking(Scene3dAudioCommand(action: .stop, ownerId: 1, path: "sfx/clip.wav"))
+                await player.waitForPendingProcessorSyncsForTesting()
+            }
+            XCTAssertEqual(player.activeVoiceCount, 0)
+            XCTAssertEqual(ExperienceVideoAudioSession.activePlayerCount, 1)
+        }
+
+        // Case 1: stopAll() during a 10s grace window deactivates immediately.
+        do {
+            let mockSession = MockAudioSessionBackend()
+            ExperienceVideoAudioSession.setBackendForTesting(mockSession)
+            defer { ExperienceVideoAudioSession.setBackendForTesting(nil) }
+
+            let player = Scene3dAudioPlayer(idleSessionGraceInterval: 10.0)
+            defer { player.dispose() }
+            try await enterWarmIdleGrace(player: player)
+
+            player.stopAll()
+            let deactivated = try await waitUntil(timeout: 0.8) {
+                ExperienceVideoAudioSession.activePlayerCount == 0
+            }
+            XCTAssertTrue(deactivated, "stopAll() must immediately deactivate warm idle AVAudioSession")
+            XCTAssertEqual(mockSession.setActiveCalls, [true, false])
+            XCTAssertFalse(mockSession.invokedOnMainThread)
+        }
+
+        // Case 2: deinit during a 10s grace window deallocates with zero retain cycle and deactivates immediately.
+        do {
+            let mockSession = MockAudioSessionBackend()
+            ExperienceVideoAudioSession.setBackendForTesting(mockSession)
+            defer { ExperienceVideoAudioSession.setBackendForTesting(nil) }
+
+            weak var weakPlayer: Scene3dAudioPlayer?
+            do {
+                let player = Scene3dAudioPlayer(idleSessionGraceInterval: 10.0)
+                weakPlayer = player
+                try await enterWarmIdleGrace(player: player)
+            }
+            XCTAssertNil(weakPlayer, "Idle grace timer must not retain Scene3dAudioPlayer")
+            let deactivated = try await waitUntil(timeout: 0.8) {
+                ExperienceVideoAudioSession.activePlayerCount == 0
+            }
+            XCTAssertTrue(deactivated, "deinit must immediately deactivate warm idle AVAudioSession")
+            XCTAssertEqual(mockSession.setActiveCalls, [true, false])
+        }
+
+        // Case 3: app backgrounding (`setPausedAsync(true)`) during a 10s grace window deactivates immediately.
+        do {
+            let mockSession = MockAudioSessionBackend()
+            ExperienceVideoAudioSession.setBackendForTesting(mockSession)
+            defer { ExperienceVideoAudioSession.setBackendForTesting(nil) }
+
+            let player = Scene3dAudioPlayer(idleSessionGraceInterval: 10.0)
+            defer { player.dispose() }
+            try await enterWarmIdleGrace(player: player)
+
+            await player.setPausedAsync(true)
+            let deactivated = try await waitUntil(timeout: 0.8) {
+                ExperienceVideoAudioSession.activePlayerCount == 0
+            }
+            XCTAssertTrue(deactivated, "setPausedAsync(true) must immediately deactivate warm idle AVAudioSession")
+            XCTAssertEqual(mockSession.setActiveCalls, [true, false])
+        }
+
+        // Case 4: scene teardown (`stopNonBlocking(keys:deactivateIfIdle: true)`) during a 10s grace window
+        // deactivates immediately without waiting for timer expiry.
+        do {
+            let mockSession = MockAudioSessionBackend()
+            ExperienceVideoAudioSession.setBackendForTesting(mockSession)
+            defer { ExperienceVideoAudioSession.setBackendForTesting(nil) }
+
+            let player = Scene3dAudioPlayer(idleSessionGraceInterval: 10.0)
+            defer { player.dispose() }
+            try await enterWarmIdleGrace(player: player)
+
+            player.stopNonBlocking(
+                keys: [Scene3dAudioVoiceKey(ownerId: 1, path: "sfx/clip.wav")],
+                deactivateIfIdle: true
+            )
+            await player.waitForPendingProcessorSyncsForTesting()
+            let deactivated = try await waitUntil(timeout: 0.8) {
+                ExperienceVideoAudioSession.activePlayerCount == 0
+            }
+            XCTAssertTrue(deactivated, "Screen teardown stopNonBlocking(deactivateIfIdle: true) must immediately deactivate warm idle AVAudioSession")
+            XCTAssertEqual(mockSession.setActiveCalls, [true, false])
+        }
     }
 }
 #endif
