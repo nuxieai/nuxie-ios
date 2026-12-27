@@ -311,10 +311,7 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
     package static let defaultMaxVoices = 16
     package static let defaultProcessorIdleHysteresis: TimeInterval = 0.5
     package static let defaultOneShotDrainSafetyTimeout: TimeInterval = 15.0
-    /// Debounced idle grace window keeping `AVAudioEngine` and `AVAudioSession`
-    /// warm across brief inter-clip gaps after a voice finishes naturally,
-    /// avoiding repeated teardown/reactivation stalls while still releasing
-    /// `AVAudioSession` promptly once playback goes idle.
+    /// Debounced idle grace keeping `AVAudioEngine`/`AVAudioSession` warm across inter-clip gaps.
     package static let defaultIdleSessionGraceInterval: TimeInterval = 2.5
     /// Reserved audio owner ID for declarative `"nux/audio"` session commands
     /// (`play_audio` / `stop_audio`). `<scene3d>` engines allocate `ownerId >= 1`,
@@ -403,6 +400,7 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
     private enum PendingVoiceOp {
         case invalidateClip(path: String)
         case stopVoice(id: UInt64)
+        case detachProcessor(id: UInt64, generation: UInt64)
         case deactivateIdleSession
         case startVoice(
             id: UInt64,
@@ -844,12 +842,8 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
         maybeFinishDraining()
     }
 
-    /// Non-blocking `stop(keys:)` for `NuxMachineEdge` screen teardown.
-    /// Optionally queues `removingProcessorId` atomically behind the voice stops
-    /// on `reconcilerQueue` so departing voices stop before detaching the
-    /// processor (avoiding synchronous `engine.start()` bounce), and when
-    /// `deactivateIfIdle` is `true` with no remaining work, ends any post-clip
-    /// idle session grace immediately.
+    /// Non-blocking screen teardown: stops `keys`, queues `removingProcessorId`
+    /// detach behind those stops, and ends idle session grace when unused.
     package func stopNonBlocking(
         keys: some Sequence<Scene3dAudioVoiceKey>,
         removingProcessorId: UInt64? = nil,
@@ -862,26 +856,27 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
             var ids: [UInt64] = []
             if !keySet.isEmpty {
                 activeVoices.removeAll { voice in
-                    let matched = keySet.contains(voice.key)
-                        || keySet.contains(where: { matchesVoiceKeyLocked(voice.key, target: $0) })
-                    if matched {
-                        ids.append(voice.id)
-                        return true
-                    }
-                    return false
+                    guard keySet.contains(voice.key)
+                        || keySet.contains(where: { matchesVoiceKeyLocked(voice.key, target: $0) }) else { return false }
+                    ids.append(voice.id)
+                    return true
                 }
             }
+            var detachTarget: (id: UInt64, generation: UInt64)?
             var processorChanged = false
             if let processorId = removingProcessorId {
                 let hadDesired = desiredProcessors.removeValue(forKey: processorId) != nil
                 processorRetryBackoff.removeValue(forKey: processorId)
-                processorChanged = hadDesired || attachedProcessors[processorId] != nil
+                detachTarget = attachedProcessors[processorId].map { (processorId, $0.generation) }
+                processorChanged = hadDesired || detachTarget != nil
             }
-            let hasOtherAttachedProcessors = attachedProcessors.contains { $0.key != removingProcessorId }
-            let shouldDeactivate = deactivateIfIdle
-                && activeVoices.isEmpty && desiredProcessors.isEmpty && !hasOtherAttachedProcessors
+            let shouldDeactivate = deactivateIfIdle && activeVoices.isEmpty && desiredProcessors.isEmpty
+                && !attachedProcessors.contains { $0.key != removingProcessorId }
             guard !ids.isEmpty || processorChanged || shouldDeactivate else { return }
             enqueueVoiceStopsLocked(ids)
+            if let target = detachTarget {
+                pendingVoiceOps.append(.detachProcessor(id: target.id, generation: target.generation))
+            }
             if shouldDeactivate { enqueueDeactivateIdleSessionLocked() }
             stateVersion &+= 1
             scheduleReconcileLocked()
@@ -1927,6 +1922,15 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
                 case .stopVoice(let id):
                     backend.stopVoice(id: id)
                     lock.withLock { _ = backendVoiceIds.remove(id) }
+                case .detachProcessor(let id, let generation):
+                    let shouldDetach: Bool = lock.withLock {
+                        guard attachedProcessors[id]?.generation == generation,
+                              desiredProcessors[id]?.generation != generation else { return false }
+                        attachedProcessors.removeValue(forKey: id)
+                        cancelIdleMonitorIfUnusedLocked()
+                        return true
+                    }
+                    if shouldDetach { backend.detachProcessorMixer(id: id) }
                 case .deactivateIdleSession:
                     backend.deactivateIdleSession()
                 case .startVoice(let id, let path, let bytes, let volume, let pitch, let looping):
@@ -2304,14 +2308,8 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
             backend.stopVoice(id: id)
         }
         if needsPreclaim && (!started || rollbackStop) {
-            let hasOtherWork: Bool = lock.withLock {
-                !desiredDisposed && (!activeVoices.isEmpty || !attachedProcessors.isEmpty)
-            }
-            if hasOtherWork {
-                backend.reconcileAudioSessionClaim()
-            } else {
-                backend.deactivateIdleSession()
-            }
+            let hasOtherWork: Bool = lock.withLock { !desiredDisposed && (!activeVoices.isEmpty || !attachedProcessors.isEmpty) }
+            hasOtherWork ? backend.reconcileAudioSessionClaim() : backend.deactivateIdleSession()
         }
     }
 
@@ -2889,10 +2887,7 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
         label: "com.nuxie.scene3d.audio.recovery",
         qos: .userInitiated
     )
-    private let idleGraceQueue = DispatchQueue(
-        label: "com.nuxie.scene3d.audio.idle-grace",
-        qos: .utility
-    )
+    private let idleGraceQueue = DispatchQueue(label: "com.nuxie.scene3d.audio.idle-grace", qos: .utility)
     private let idleSessionGraceNanos: UInt64
     private let sessionClaimID = UUID()
     private let sessionClaimState = AudioSessionClaimState()
@@ -3004,8 +2999,8 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
 
     func stopVoice(id: UInt64) {
         lock.withLock {
-            guard !disposed else { return }
-            finishVoiceTeardownLocked(removed: teardownVoiceLocked(id: id))
+            guard !disposed, teardownVoiceLocked(id: id) else { return }
+            finishVoiceTeardownLocked()
         }
     }
 
@@ -3422,10 +3417,9 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
     @discardableResult
     private func cleanupFinishedVoice(id: UInt64) -> Bool {
         lock.withLock {
-            guard !disposed else { return false }
-            let removed = teardownVoiceLocked(id: id)
-            if removed { finishVoiceTeardownLocked(removed: true) }
-            return removed
+            guard !disposed, teardownVoiceLocked(id: id) else { return false }
+            finishVoiceTeardownLocked()
+            return true
         }
     }
 
@@ -3642,11 +3636,10 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
         return true
     }
 
-    private func finishVoiceTeardownLocked(removed: Bool) {
-        if removed && voices.isEmpty && processorSources.isEmpty {
+    private func finishVoiceTeardownLocked() {
+        if voices.isEmpty && processorSources.isEmpty {
             armIdleSessionGraceOrTeardownLocked()
         } else {
-            stopEngineIfIdleLocked()
             updateAudioSessionClaimLocked()
         }
         refreshNeedsRestartFlagLocked()
