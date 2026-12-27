@@ -183,7 +183,7 @@ final class Primer120HzMainThreadPacingTests: XCTestCase {
         XCTAssertTrue(drewAfterFg)
         XCTAssertEqual(screenVC.framesDrawn, 2)
 
-        // 1d. Hidden window or detached view must never call nextDrawable().
+        // 1d. Hidden window must never call nextDrawable(), and unhiding requests a frame.
         let hiddenCalls = LockedState(0)
         screenVC.acquireDrawableForTesting = { acquireReal in
             hiddenCalls.mutate { $0 += 1 }
@@ -193,16 +193,41 @@ final class Primer120HzMainThreadPacingTests: XCTestCase {
         let drewHidden = try await screenVC.applySizeAndDrawForTesting(runtime)
         XCTAssertFalse(drewHidden)
         XCTAssertEqual(hiddenCalls.get(), 0, "nextDrawable() must not be called when window is hidden")
+        loop.clearFrameRequestedForTesting()
         window.isHidden = false
+        XCTAssertTrue(
+            loop.hasFrameRequestedForTesting,
+            "Showing a previously hidden window must request a frame so rendering resumes"
+        )
 
-        // 1e. Resize updates drawableSize exclusively on @MainActor after draining in-flight frames.
+        // 1e. Resize mid-acquisition cancels the stale-size frame, then draws cleanly at the new size.
+        let resizeEntered = DispatchSemaphore(value: 0)
+        let resizeRelease = DispatchSemaphore(value: 0)
+        let framesBeforeMidResize = screenVC.framesDrawn
         screenVC.acquireDrawableForTesting = { acquireReal in
-            XCTAssertFalse(Thread.isMainThread)
+            resizeEntered.signal()
+            _ = resizeRelease.wait(timeout: .now() + 5)
             return acquireReal()
+        }
+        let midResizeTask = Task { @MainActor in
+            try await screenVC.applySizeAndDrawForTesting(runtime)
+        }
+        try await waitUntil("mid-resize test enters off-main drawable hook") {
+            resizeEntered.wait(timeout: .now()) == .success
         }
         window.frame = CGRect(x: 0, y: 0, width: 430, height: 932)
         screenVC.view.setNeedsLayout()
         window.layoutIfNeeded()
+        resizeRelease.signal()
+        let drewStaleSize = try await midResizeTask.value
+        XCTAssertFalse(drewStaleSize, "Geometry change during nextDrawable() must discard the stale-size drawable")
+        XCTAssertEqual(screenVC.framesDrawn, framesBeforeMidResize)
+        XCTAssertEqual(screenVC.inFlightFrameCountForTesting, 0)
+
+        screenVC.acquireDrawableForTesting = { acquireReal in
+            XCTAssertFalse(Thread.isMainThread)
+            return acquireReal()
+        }
         let drewResized = try await screenVC.applySizeAndDrawForTesting(runtime)
         XCTAssertTrue(drewResized)
         let expectedWidth = ceil(430.0 * screenVC.surfaceFacts.contentsScale)
@@ -331,6 +356,25 @@ final class Primer120HzMainThreadPacingTests: XCTestCase {
         loop.tick(at: 3.1)
         await loop.lane.inLane {}
         XCTAssertEqual(presenter.environment?.dark, true)
+
+        // Locale change invalidates the environment cache without widening noticesObserved.
+        XCTAssertEqual(presenter.noticesObserved, 2)
+        let evalsBeforeLocale = presenter.environmentEvaluationCountForTesting
+        NotificationCenter.default.post(name: NSLocale.currentLocaleDidChangeNotification, object: nil)
+        loop.tick(at: 3.2)
+        await loop.lane.inLane {}
+        XCTAssertEqual(
+            presenter.environmentEvaluationCountForTesting,
+            evalsBeforeLocale + 1,
+            "currentLocaleDidChangeNotification must trigger exactly one environment re-evaluation"
+        )
+        loop.tick(at: 3.3)
+        await loop.lane.inLane {}
+        XCTAssertEqual(
+            presenter.environmentEvaluationCountForTesting,
+            evalsBeforeLocale + 1,
+            "Ticks after locale refresh must return to zero environment evaluations"
+        )
     }
 
     // MARK: - 3. 120 Hz Tick Coalescing Without Dropped Frames or Concurrent Renders
