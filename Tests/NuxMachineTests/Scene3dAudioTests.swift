@@ -81,6 +81,14 @@ final class Scene3dAudioTests: XCTestCase {
             }
         }
 
+        func snapshotStarted() -> [StartedVoice] {
+            lock.withLock { started }
+        }
+
+        var isDisposed: Bool {
+            lock.withLock { disposed }
+        }
+
         func simulateEnded(id: UInt64) {
             let callback: (@Sendable (UInt64) -> Void)? = lock.withLock {
                 endCallbacks.removeValue(forKey: id)
@@ -366,12 +374,14 @@ final class Scene3dAudioTests: XCTestCase {
             for step in 1...3 {
                 await edge.frame(elapsedSeconds: 1.0 / 60.0, now: now + Int64(step) * 16)
             }
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
             let fault = await edge.fault
             XCTAssertNil(fault, "scene3d edge faulted: \(String(describing: fault))")
 
             // Verify `"scene3d.audio"` command flowed end-to-end from Luau -> nux-capi -> NuxMachineEdge -> Scene3dAudioPlayer.
-            XCTAssertEqual(backend.started.count, 1, "expected 1 audio playback started, got \(backend.started)")
-            if let started = backend.started.first {
+            let startedVoices = backend.snapshotStarted()
+            XCTAssertEqual(startedVoices.count, 1, "expected 1 audio playback started, got \(startedVoices)")
+            if let started = startedVoices.first {
                 XCTAssertEqual(started.path, "audio/chime.wav")
                 XCTAssertEqual(started.byteCount, wav.count)
                 XCTAssertEqual(started.volume, 0.8, accuracy: 0.001)
@@ -406,12 +416,140 @@ final class Scene3dAudioTests: XCTestCase {
             XCTAssertGreaterThan(litPixels, 50, "expected lit 3D box pixels in Metal render, got \(litPixels)")
 
             try await edge.close()
-            XCTAssertTrue(backend.disposed)
+            await audioPlayer.waitForPendingProcessorSyncsForTesting()
+            XCTAssertTrue(backend.isDisposed)
             XCTAssertEqual(audioPlayer.activeVoiceCount, 0)
         } catch {
             try? await edge.close()
             throw error
         }
+    }
+
+    func test_scene3d_edge_frame_does_not_block_on_slow_audio_start() async throws {
+        final class BlockingStartBackend: Scene3dAudioBackend, @unchecked Sendable {
+            let startEntered = DispatchSemaphore(value: 0)
+            let allowStartFinish = DispatchSemaphore(value: 0)
+            private let lock = NSLock()
+            private(set) var startedPaths: [String] = []
+            private(set) var disposed = false
+
+            func startVoice(
+                id: UInt64,
+                path: String,
+                bytes: Data,
+                volume: Float,
+                pitch: Float,
+                looping: Bool,
+                muted: Bool,
+                paused: Bool,
+                onEnded: @escaping @Sendable (UInt64) -> Void
+            ) -> Bool {
+                startEntered.signal()
+                _ = allowStartFinish.wait(timeout: .now() + 5.0)
+                lock.withLock { startedPaths.append(path) }
+                return true
+            }
+
+            func stopVoice(id: UInt64) {}
+            func setMuted(_ muted: Bool) {}
+            func setPaused(_ paused: Bool) {}
+            func invalidateClip(path: String) {}
+            func dispose() { lock.withLock { disposed = true } }
+            var isDisposed: Bool { lock.withLock { disposed } }
+            func snapshotStartedPaths() -> [String] { lock.withLock { startedPaths } }
+        }
+
+        let wav = Data([
+            0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00,
+            0x57, 0x41, 0x56, 0x45, 0x66, 0x6D, 0x74, 0x20,
+            0x10, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00,
+            0x44, 0xAC, 0x00, 0x00, 0x88, 0x58, 0x01, 0x00,
+            0x02, 0x00, 0x10, 0x00, 0x64, 0x61, 0x74, 0x61,
+            0x00, 0x00, 0x00, 0x00,
+        ])
+        let script = """
+        type Inputs = {}
+        return function(scene: Scene3D<Inputs>)
+          local chime = scene:audio("audio/chime.wav")
+          local box = Mesh3D.box(1.5, 1.5, 1.5)
+          local node = scene:spawn(box, { color = Color.rgb(240, 110, 40) })
+          local played = false
+          return {
+            advance = function(self: Inputs, dt: number): boolean
+              node:setEuler(0.3, 0.6, 0)
+              if not played then
+                played = true
+                chime:play({ volume = 0.8, pitch = 1.1 })
+              end
+              return false
+            end,
+          }
+        end
+        """
+        let program = """
+        use scene3d from "nux/graphics"
+        routes nav
+          home "/"
+        event client opened()
+        component App
+          on opened
+            begin
+          action begin
+            nav = push(nav, path("home"))
+          view
+            for e in stack(nav) key=e.id
+              Home()
+        component Home
+          view
+            column width=390 height=844 background-color=#080c10 padding=16
+              scene3d "scripts/audio.luau" id="arena" width=240 height=240
+        """
+        let scriptBytecodeBase64 = """
+        AAcDEghzZXRFdWxlcgZ2b2x1bWUFcGl0Y2gEcGxheQdhZHZhbmNlBmNhbWVyYQtzZXRQb3NpdGlvbgZsb29rQXQGc3R1ZGlvDnNldEVudmlyb25tZW50D2F1ZGlvL2NoaW1lLndhdgVhdWRpbwZNZXNoM0QDYm94BWNvbG9yBUNvbG9yA3JnYgVzcGF3bgADBwIDAAAAEgkCAAAFBAAABQUBAAQGAAAUAgJHAgAAABUCBQEJAgEAGQIHAAMCAQAKAgEACQICADYEBwAUAgKOCAAAABUCAwEDAgAAFgICAAkCMzMzMzMz0z8CMzMzMzMz4z8DAQMCApqZmZmZmek/AwMCmpmZmZmZ8T8IAgMEAAAABQYAAAADBAAMBQEYAAAAAAAAAAEAAQABAAAAAAIADQAAAAALAQAAAAA1DwEAeQAAAAAEAwAABQQBAAUFAgAUAQHIAwAAABUBBQEPAQB5AAAAAAQDAAAEBAAABAUAABQBAS0EAAAAFQEFAQUDBQAUAQALBgAAABUBAwEFAwcAFAEA8ggAAAAVAQMCDAILAAAokIAFAwwABQQMAAUFDAAVAgQCBgUCADYGDgAMBxEAAEDwgAQI8AAECW4ABAooABUHBAIQBwZEDQAAABQDAD8SAAAAFQMEAgMEAAA2BRQAEwYAAEYAAwBGAQQARgABABAGBdITAAAACwQAABYFAgAVAwYCmpmZmZmZ6T8CmpmZmZmZCUADBwMIAwkDCgMLAwwDDQMOBAAokIACAAAAAAAA+D8DDwUBDQMQAxEEAEDwgAMSAwUFARMBAAMAARgAAAAAAAAAAAEAAAAAAAAAAQAAAAEAAAABAAAAAAABAAAAAAAAAAAAAAAAAQEBAAAAAAAAAAQAAAAAAQAAAQIAA0EAAABAAAAAFgACAAEGAQEBAQABGAACAAEAAAAAAg==
+        """.replacingOccurrences(of: "\n", with: "").replacingOccurrences(of: " ", with: "")
+        let scriptBytecode = try XCTUnwrap(Data(base64Encoded: scriptBytecodeBase64))
+        let plan = NuxMachinePlanSource(
+            files: [
+                NuxMachineSourceFile(path: "main.pr", text: program),
+                NuxMachineSourceFile(path: "scripts/audio.luau", text: script),
+            ],
+            assets: [
+                NuxMachineAsset(path: "audio/chime.wav", kind: .audio, byteCount: UInt64(wav.count)),
+            ],
+            root: "main",
+            app: "app",
+            experience: "scene3d-audio-nonblocking",
+            version: 1
+        )
+        let backend = BlockingStartBackend()
+        let audioPlayer = Scene3dAudioPlayer(backend: backend)
+        let owner = CounterOwner()
+        let session = try NuxMachineSession(compiling: plan)
+        let edge = NuxMachineEdge(
+            session: session,
+            store: NuxMachineStandInStore(),
+            bytes: StaticByteSource(payloads: [
+                "scripts/audio.luau": scriptBytecode,
+                "audio/chime.wav": wav,
+            ]),
+            scene3dAudio: audioPlayer,
+            onReport: { owner.heard($0) }
+        )
+        defer { backend.allowStartFinish.signal() }
+        let now: Int64 = 10 * 3_600_000
+        await edge.start(event: "opened", now: now)
+        await edge.assetsAnswered()
+        let frameStart = Date()
+        await edge.frame(elapsedSeconds: 0, now: now)
+        await edge.frame(elapsedSeconds: 1.0 / 60.0, now: now + 16)
+        XCTAssertLessThan(Date().timeIntervalSince(frameStart), 0.5, "frame() must not block on cold <scene3d> audio startup")
+        XCTAssertEqual(backend.startEntered.wait(timeout: .now() + 2.0), .success)
+        backend.allowStartFinish.signal()
+        await audioPlayer.waitForPendingProcessorSyncsForTesting()
+        XCTAssertEqual(backend.snapshotStartedPaths(), ["audio/chime.wav"])
+        try await edge.close()
+        await audioPlayer.waitForPendingProcessorSyncsForTesting()
+        XCTAssertTrue(backend.isDisposed)
     }
 }
 #endif

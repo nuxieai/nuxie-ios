@@ -921,6 +921,9 @@ package actor NuxMachineEdge {
         /// Active `<scene3d>` `(ownerId, path)` voices started by this page so
         /// popping or dismissing the page stops its voices cleanly.
         var activeAudioKeys: Set<Scene3dAudioVoiceKey> = []
+        /// Whether this page ever played `<scene3d>` clip audio, so tearing
+        /// the page down can immediately end any post-clip idle session grace.
+        var usedScene3dAudio = false
         /// Retained Luau audio processor mixer for this page's player when it
         /// carries `.script` assets and the runtime supports audio processors.
         var audioProcessorMixer: NuxAudioProcessorMixer?
@@ -3838,8 +3841,8 @@ package actor NuxMachineEdge {
             deferredRecoveryFocusInputs.removeValue(forKey: gone.presented.shown)
             deferredRecoveryPointerExits.removeValue(forKey: gone.presented.shown)
             log.append(.gone(gone.presented.shown))
-            if !gone.activeAudioKeys.isEmpty {
-                scene3dAudio?.stop(keys: gone.activeAudioKeys)
+            if !gone.activeAudioKeys.isEmpty || gone.usedScene3dAudio {
+                scene3dAudio?.stopNonBlocking(keys: gone.activeAudioKeys, deactivateIfIdle: true)
             }
             if gone.audioProcessorId != 0 {
                 scene3dAudio?.removeProcessorMixer(id: gone.audioProcessorId)
@@ -6339,7 +6342,7 @@ package actor NuxMachineEdge {
         return created
     }
 
-    private func handleScene3dAudioCommands(
+    package func handleScene3dAudioCommands(
         _ commands: [NuxieNativeHostCommand],
         on shown: NuxMachineShown
     ) {
@@ -6351,11 +6354,12 @@ package actor NuxMachineEdge {
                 switch command.action {
                 case .play:
                     screens[index].activeAudioKeys.insert(command.voiceKey)
+                    screens[index].usedScene3dAudio = true
                 case .stop:
                     screens[index].activeAudioKeys.remove(command.voiceKey)
                 }
             }
-            ensureScene3dAudio().handle(command)
+            ensureScene3dAudio().handleNonBlocking(command)
         }
     }
 
