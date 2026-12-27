@@ -762,12 +762,13 @@ public struct SdkCustomerCustomData: Codable, Equatable, Hashable, Sendable {
             }
             switch record.recordKind {
             case .metafield:
-                return record.targetEntityKind == .customer && record.targetEntityId == customerId
+                return record.targetEntityKind == .customer
+                    && IdentityService.utf8Equal(record.targetEntityId, customerId)
             case .metaobject:
                 guard let ownerKey = def.uniqueRequiredCustomerOwnerFieldKey else {
                     return false
                 }
-                return record.values[ownerKey]?.stringValue == customerId
+                return IdentityService.utf8Equal(record.values[ownerKey]?.stringValue, customerId)
             }
         }
         self.customerId = customerId

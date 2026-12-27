@@ -264,7 +264,7 @@ final class NuxieCore: @unchecked Sendable {
                 }
                 let install = await syncStore.installState()
                 let currentDistinct = identity.snapshot().distinctId
-                guard install.currentDistinctId == currentDistinct else {
+                guard IdentityService.utf8Equal(install.currentDistinctId, currentDistinct) else {
                     return HeldCopies(installId: install.installId, distinctIds: [], copies: [])
                 }
                 return HeldCopies(
@@ -640,7 +640,8 @@ final class NuxieCore: @unchecked Sendable {
                         }
                         guard let pub = snap.published else { continue }
                         let activeSnapshot = self.identity.snapshot()
-                        if let snapDistinct = snap.distinctId, snapDistinct != activeSnapshot.distinctId {
+                        if let snapDistinct = snap.distinctId,
+                           !IdentityService.utf8Equal(snapDistinct, activeSnapshot.distinctId) {
                             continue
                         }
                         let person = activeSnapshot.personGeneration
@@ -890,7 +891,7 @@ final class NuxieCore: @unchecked Sendable {
     private func hydrateFeatureInfoSynchronously(from snapshot: SyncStateSnapshot, identityGeneration: UInt64) {
         guard !snapshot.isTombstoned,
               let facts = snapshot.facts,
-              snapshot.distinctId == nil || snapshot.distinctId == identity.getDistinctId()
+              snapshot.distinctId == nil || IdentityService.utf8Equal(snapshot.distinctId, identity.getDistinctId())
         else {
             return
         }

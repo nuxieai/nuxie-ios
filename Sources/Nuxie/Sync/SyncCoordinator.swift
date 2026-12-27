@@ -81,9 +81,17 @@ package actor SyncCoordinator {
     private let onPreviewCommandMetadata: (@Sendable (PreviewCommandMetadata) async -> Void)?
     private let onPreviewSessionEnded: (@Sendable (PreviewSessionEndedReason) async -> Void)?
     private let onPlatformRuntimeIdentifier: (@Sendable (String?) async -> Void)?
-    /// Transient per-request identity proof override scoped to one `distinctId` during
-    /// a pre-flight `/v1/sync` initiated by `fetchCustomData(proof:)`. Never persisted.
-    private var scopedSyncProofOverride: (distinctId: String, proof: String)?
+
+    private struct PendingIdentifyProof: Sendable {
+        let distinctId: String
+        var proof: String
+        var wireN: Int64?
+    }
+
+    /// In-memory ONLY transient proofs keyed by outbox `seq` for pending `.identify` items.
+    /// Never persisted to SQLite, `UserDefaults`, or disk. Cleared on acknowledgement, gap ack,
+    /// `resetInstall`, `410 Gone`, or `shutdown`.
+    private var pendingIdentifyProofs: [Int64: PendingIdentifyProof] = [:]
 
     /// Default environment for `PrimerPublication` manifests that omit `environment`.
     package nonisolated var defaultPublicationEnvironment: String {
@@ -349,9 +357,6 @@ package actor SyncCoordinator {
         if let overrideProof = IdentityService.normalizeIdentityProof(overrideProof) {
             return .proof(overrideProof)
         }
-        if let scoped = scopedSyncProofOverride, scoped.distinctId == distinctId {
-            return .proof(scoped.proof)
-        }
         guard let identityProofProvider else {
             return .automatic
         }
@@ -362,17 +367,42 @@ package actor SyncCoordinator {
         return .proof(active)
     }
 
-    private func resolveIdentifyItemProof(for distinctId: String, existing: String?) -> String? {
+    private func resolveIdentifyItemProof(
+        for distinctId: String,
+        outboxSeq: Int64?,
+        existing: String?,
+        hasIdentityChangeAfterBatch: Bool,
+        proofOverride: (distinctId: String, proof: String)?
+    ) -> String? {
         if let existing = IdentityService.normalizeIdentityProof(existing) {
             return existing
         }
-        if let scoped = scopedSyncProofOverride, scoped.distinctId == distinctId {
-            return scoped.proof
+        if let proofOverride,
+           IdentityService.utf8Equal(proofOverride.distinctId, distinctId) {
+            return proofOverride.proof
         }
-        if let identityProofProvider {
-            return IdentityService.normalizeIdentityProof(identityProofProvider(distinctId))
+        let pendingProof: String? = outboxSeq.flatMap { seq in
+            guard let entry = pendingIdentifyProofs[seq],
+                  IdentityService.utf8Equal(entry.distinctId, distinctId) else {
+                return nil
+            }
+            return entry.proof
         }
-        return nil
+        let activeProof: String? = identityProofProvider.flatMap {
+            IdentityService.normalizeIdentityProof($0(distinctId))
+        }
+        if hasIdentityChangeAfterBatch {
+            return pendingProof ?? activeProof
+        }
+        return activeProof ?? pendingProof
+    }
+
+    private func prunePendingIdentifyProofs(takenThrough taken: Int64) {
+        guard !pendingIdentifyProofs.isEmpty else { return }
+        pendingIdentifyProofs = pendingIdentifyProofs.filter { _, entry in
+            guard let wireN = entry.wireN else { return true }
+            return wireN > taken
+        }
     }
 
     // MARK: - Enqueueing (Events, Properties, Identity, Nux Reports)
@@ -456,17 +486,61 @@ package actor SyncCoordinator {
     }
 
     @discardableResult
-    package func identify(distinctId: String) async throws -> Int64 {
+    package func identify(
+        distinctId: String,
+        proof: String? = nil,
+        captureActiveProofIfNil: Bool = true
+    ) async throws -> Int64 {
         try await ensureOperationAllowed()
+        let generation = installGeneration
+        let capturedProof: String?
+        if let explicitProof = IdentityService.normalizeIdentityProof(proof) {
+            capturedProof = explicitProof
+        } else if captureActiveProofIfNil, let identityProofProvider {
+            capturedProof = IdentityService.normalizeIdentityProof(identityProofProvider(distinctId))
+        } else {
+            capturedProof = nil
+        }
         let seq = try await mapStoreError {
             try await store.enqueueSyncItem(
                 .identify(id: distinctId),
                 maxBytes: config.maxSyncBatchBytes
             )
         }
+        if generation == installGeneration, !locallyTombstoned, !isShutDown, let capturedProof {
+            pendingIdentifyProofs[seq] = PendingIdentifyProof(
+                distinctId: distinctId,
+                proof: capturedProof,
+                wireN: nil
+            )
+        }
         outboxVersion &+= 1
         answersPendingReconciliation = true
         return seq
+    }
+
+    /// Updates or clears the transient in-memory proof associated with the latest pending
+    /// `.identify` outbox row for `distinctId` (for example after `setIdentityProof(_:)` or
+    /// re-identifying the same customer with a refreshed proof before switching accounts).
+    package func updatePendingIdentifyProof(for distinctId: String, proof: String?) async {
+        guard !isShutDown, !locallyTombstoned, activeResetCount == 0 else { return }
+        let generation = installGeneration
+        guard let seq = try? await store.latestPendingIdentifySequence(for: distinctId) else {
+            return
+        }
+        guard generation == installGeneration, !isShutDown, !locallyTombstoned, activeResetCount == 0 else {
+            return
+        }
+        if let normalized = IdentityService.normalizeIdentityProof(proof) {
+            let existingWireN = pendingIdentifyProofs[seq]?.wireN
+            pendingIdentifyProofs[seq] = PendingIdentifyProof(
+                distinctId: distinctId,
+                proof: normalized,
+                wireN: existingWireN
+            )
+        } else {
+            pendingIdentifyProofs.removeValue(forKey: seq)
+        }
     }
 
     @discardableResult
@@ -648,7 +722,8 @@ package actor SyncCoordinator {
         forceFullSync: Bool,
         emptyBootstrapOnly: Bool,
         generation: UInt64,
-        expectedForegroundGeneration: UInt64? = nil
+        expectedForegroundGeneration: UInt64? = nil,
+        proofOverride: (distinctId: String, proof: String)? = nil
     ) async throws -> SyncRunResult {
         var gapRetries = 0
         var redirectRetries = 0
@@ -769,6 +844,7 @@ package actor SyncCoordinator {
                     isEmptyBootstrapOnly: false,
                     isBootstrapEmptySync: false,
                     generation: generation,
+                    proofOverride: proofOverride,
                     gapRetries: &gapRetries,
                     redirectRetries: &redirectRetries,
                     batchLimit: &batchLimit,
@@ -830,6 +906,7 @@ package actor SyncCoordinator {
                     isEmptyBootstrapOnly: emptyBootstrapOnly,
                     isBootstrapEmptySync: isBootstrapEmptySync,
                     generation: generation,
+                    proofOverride: proofOverride,
                     gapRetries: &gapRetries,
                     redirectRetries: &redirectRetries,
                     batchLimit: &batchLimit,
@@ -870,6 +947,7 @@ package actor SyncCoordinator {
         isEmptyBootstrapOnly: Bool,
         isBootstrapEmptySync: Bool,
         generation: UInt64,
+        proofOverride: (distinctId: String, proof: String)?,
         gapRetries: inout Int,
         redirectRetries: inout Int,
         batchLimit: inout Int,
@@ -919,12 +997,28 @@ package actor SyncCoordinator {
 
         let wireItems: [SyncItem] = batch.items.map { item in
             if case .identify(let id, let existingProof) = item.payload {
-                let proof = resolveIdentifyItemProof(for: id, existing: existingProof)
+                let outboxSeq = batch.itemOutboxSequences[item.n]
+                if let outboxSeq, pendingIdentifyProofs[outboxSeq] != nil {
+                    pendingIdentifyProofs[outboxSeq]?.wireN = item.n
+                }
+                let proof = resolveIdentifyItemProof(
+                    for: id,
+                    outboxSeq: outboxSeq,
+                    existing: existingProof,
+                    hasIdentityChangeAfterBatch: batch.hasIdentityChangeAfterBatch,
+                    proofOverride: proofOverride
+                )
                 return SyncItem(n: item.n, payload: .identify(id: id, proof: proof))
             }
             return item
         }
-        let wireIdentityProof = identityProofHeader(for: batch.targetDistinctId)
+        let scopedHeaderOverride: String? = proofOverride.flatMap { override in
+            IdentityService.utf8Equal(override.distinctId, batch.targetDistinctId) ? override.proof : nil
+        }
+        let wireIdentityProof = identityProofHeader(
+            for: batch.targetDistinctId,
+            override: scopedHeaderOverride
+        )
 
         let request = SyncRequest(
             key: api.apiKey,
@@ -971,6 +1065,7 @@ package actor SyncCoordinator {
                 sentPublishedTag: request.published,
                 wasOpen: effectiveOpen
             )
+            prunePendingIdentifyProofs(takenThrough: response.taken)
             totalAcknowledgedEvents += ackedEvents
             let reconciled = try await store.reconcileEdgeEventsWithPublished()
             if let (blobs, handler) = blobsToIngest {
@@ -1041,6 +1136,7 @@ package actor SyncCoordinator {
                     through: taken,
                     installId: batch.install.installId
                 )
+                prunePendingIdentifyProofs(takenThrough: taken)
                 if isContiguous && gapRetries < config.maxGapRetries {
                     gapRetries += 1
                     return .continueLoop
@@ -1348,7 +1444,7 @@ package actor SyncCoordinator {
         try await ensureOperationAllowed()
         let generation = installGeneration
         let currentInstall = await store.installState()
-        if let expectedDistinctId, currentInstall.currentDistinctId != expectedDistinctId {
+        if let expectedDistinctId, !IdentityService.utf8Equal(currentInstall.currentDistinctId, expectedDistinctId) {
             throw SyncCoordinatorError.identityChangedInFlight
         }
         let pinnedDistinctId = expectedDistinctId ?? currentInstall.currentDistinctId
@@ -1394,7 +1490,7 @@ package actor SyncCoordinator {
         if let expectedInstallId, currentInstall.installId != expectedInstallId {
             throw SyncCoordinatorError.installResetInFlight
         }
-        if let expectedDistinctId, currentInstall.currentDistinctId != expectedDistinctId {
+        if let expectedDistinctId, !IdentityService.utf8Equal(currentInstall.currentDistinctId, expectedDistinctId) {
             throw SyncCoordinatorError.identityChangedInFlight
         }
         let pinnedDistinctId = expectedDistinctId ?? currentInstall.currentDistinctId
@@ -1441,7 +1537,7 @@ package actor SyncCoordinator {
         if let expectedInstallId, currentInstall.installId != expectedInstallId {
             throw SyncCoordinatorError.installResetInFlight
         }
-        if let expectedDistinctId, currentInstall.currentDistinctId != expectedDistinctId {
+        if let expectedDistinctId, !IdentityService.utf8Equal(currentInstall.currentDistinctId, expectedDistinctId) {
             throw SyncCoordinatorError.identityChangedInFlight
         }
         let pinnedDistinctId = expectedDistinctId ?? currentInstall.currentDistinctId
@@ -1541,10 +1637,10 @@ package actor SyncCoordinator {
             expectedInstallId: expectedInstallId,
             expectedDistinctIds: expectedDistinctIds
         )
-        guard initialInstall.currentDistinctId == pinnedDistinctId else {
+        guard IdentityService.utf8Equal(initialInstall.currentDistinctId, pinnedDistinctId) else {
             throw SyncCoordinatorError.identityChangedInFlight
         }
-        let hasIdentityDesync = initialState.distinctId.map { $0 != pinnedDistinctId } ?? false
+        let hasIdentityDesync = initialState.distinctId.map { !IdentityService.utf8Equal($0, pinnedDistinctId) } ?? false
         let hasPendingIdentity = try await store.hasPendingIdentityMutation()
         if hasPendingIdentity || hasIdentityDesync {
             _ = try await runSyncLocked(
@@ -1571,16 +1667,16 @@ package actor SyncCoordinator {
                 expectedInstallId: expectedInstallId,
                 expectedDistinctIds: expectedDistinctIds
             )
-            guard install.currentDistinctId == pinnedDistinctId else {
+            guard IdentityService.utf8Equal(install.currentDistinctId, pinnedDistinctId) else {
                 throw SyncCoordinatorError.identityChangedInFlight
             }
             if try await store.hasPendingIdentityMutation() {
                 throw SyncCoordinatorError.identityChangedInFlight
             }
-            if let syncedDistinctId = state.distinctId, syncedDistinctId != pinnedDistinctId {
+            if let syncedDistinctId = state.distinctId, !IdentityService.utf8Equal(syncedDistinctId, pinnedDistinctId) {
                 throw SyncCoordinatorError.identityChangedInFlight
             }
-            if syncedFirst && state.distinctId != pinnedDistinctId {
+            if syncedFirst && !IdentityService.utf8Equal(state.distinctId, pinnedDistinctId) {
                 throw SyncCoordinatorError.identityChangedInFlight
             }
 
@@ -1647,7 +1743,7 @@ package actor SyncCoordinator {
         if let expectedInstallId, currentInstall.installId != expectedInstallId {
             throw SyncCoordinatorError.installResetInFlight
         }
-        if let expectedDistinctId, currentInstall.currentDistinctId != expectedDistinctId {
+        if let expectedDistinctId, !IdentityService.utf8Equal(currentInstall.currentDistinctId, expectedDistinctId) {
             throw SyncCoordinatorError.identityChangedInFlight
         }
         let pinnedDistinctId = expectedDistinctId ?? currentInstall.currentDistinctId
@@ -1710,31 +1806,30 @@ package actor SyncCoordinator {
         guard !initialInstall.isTombstoned else {
             throw SdkCustomDataError.installDeleted
         }
-        if let expectedDistinctId, initialInstall.currentDistinctId != expectedDistinctId {
+        if let expectedDistinctId, !IdentityService.utf8Equal(initialInstall.currentDistinctId, expectedDistinctId) {
             throw SdkCustomDataError.identityChangedInFlight
         }
         let pinnedDistinctId = expectedDistinctId ?? initialInstall.currentDistinctId
         let pinnedInstallId = initialInstall.installId
         let normalizedOverrideProof = IdentityService.normalizeIdentityProof(proof)
+        let syncProofOverride: (distinctId: String, proof: String)? = normalizedOverrideProof.map {
+            (pinnedDistinctId, $0)
+        }
 
         let initialState = await store.snapshot()
         let hasPendingIdentity = (try? await store.hasPendingIdentityMutation()) ?? false
-        let hasIdentityDesync = initialState.distinctId.map { $0 != pinnedDistinctId } ?? false
+        let hasIdentityDesync = initialState.distinctId.map { !IdentityService.utf8Equal($0, pinnedDistinctId) } ?? false
         if hasPendingIdentity || hasIdentityDesync {
             do {
                 _ = try await runSerialized(entryGeneration: entryGeneration) { coordinator in
                     try await coordinator.ensureOperationAllowed()
-                    let prevOverride = coordinator.scopedSyncProofOverride
-                    if let normalizedOverrideProof {
-                        coordinator.scopedSyncProofOverride = (pinnedDistinctId, normalizedOverrideProof)
-                    }
-                    defer { coordinator.scopedSyncProofOverride = prevOverride }
                     return try await coordinator.runSyncLocked(
                         open: coordinator.isForeground,
                         explicitHaveProvider: nil,
                         forceFullSync: false,
                         emptyBootstrapOnly: false,
-                        generation: entryGeneration
+                        generation: entryGeneration,
+                        proofOverride: syncProofOverride
                     )
                 }
             } catch is CancellationError {
@@ -1809,7 +1904,7 @@ package actor SyncCoordinator {
                     _ = try? await runSerialized(entryGeneration: entryGeneration) { coordinator in
                         let currentInstall = await coordinator.store.installState()
                         guard currentInstall.installId == pinnedInstallId,
-                              currentInstall.currentDistinctId == pinnedDistinctId else {
+                              IdentityService.utf8Equal(currentInstall.currentDistinctId, pinnedDistinctId) else {
                             return
                         }
                         let (updated, changed) = try await coordinator.store.setHome(home, installId: pinnedInstallId)
@@ -1860,7 +1955,7 @@ package actor SyncCoordinator {
             throw SdkCustomDataError.installDeleted
         }
         guard currentInstall.installId == expectedInstallId,
-              currentInstall.currentDistinctId == expectedDistinctId else {
+              IdentityService.utf8Equal(currentInstall.currentDistinctId, expectedDistinctId) else {
             throw SdkCustomDataError.identityChangedInFlight
         }
         if (try? await store.hasPendingIdentityMutation()) == true {
@@ -2076,6 +2171,7 @@ package actor SyncCoordinator {
     package func shutdown() async {
         isShutDown = true
         pendingSerializedPreviewCommandMetadata = nil
+        pendingIdentifyProofs.removeAll()
         stopForeground()
         let fallback = originOutageFallbackTask
         originOutageFallbackTask = nil
@@ -2143,7 +2239,7 @@ package actor SyncCoordinator {
         case .moved(_, let home, _):
             _ = try? await runSerialized(entryGeneration: generation) { coordinator in
                 let currentState = await coordinator.store.snapshot()
-                guard currentState.distinctId == pollDistinctId && currentState.home == pollHome else {
+                guard IdentityService.utf8Equal(currentState.distinctId, pollDistinctId) && currentState.home == pollHome else {
                     return
                 }
                 let (updated, changed) = try await coordinator.store.setHome(home, installId: installId)
@@ -2355,6 +2451,7 @@ package actor SyncCoordinator {
         installGeneration &+= 1
         syncRetryNotBefore = nil
         pendingSerializedPreviewCommandMetadata = nil
+        pendingIdentifyProofs.removeAll()
         answersPendingReconciliation = false
         lastAnswersForegroundGeneration = nil
         originOutageFallbackTask?.cancel()
@@ -2389,6 +2486,7 @@ package actor SyncCoordinator {
         let resetGeneration = installGeneration
         syncRetryNotBefore = nil
         pendingSerializedPreviewCommandMetadata = nil
+        pendingIdentifyProofs.removeAll()
         needsBootstrapInventory = true
         answersPendingReconciliation = false
         lastAnswersForegroundGeneration = nil
@@ -2547,7 +2645,7 @@ package actor SyncCoordinator {
         if let expectedInstallId, install.installId != expectedInstallId {
             throw SyncCoordinatorError.installResetInFlight
         }
-        if let expectedDistinctIds, !expectedDistinctIds.contains(install.currentDistinctId) {
+        if let expectedDistinctIds, !IdentityService.utf8Contains(expectedDistinctIds, install.currentDistinctId) {
             throw SyncCoordinatorError.identityChangedInFlight
         }
     }

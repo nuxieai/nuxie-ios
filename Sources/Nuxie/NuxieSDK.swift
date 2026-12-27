@@ -352,8 +352,16 @@ public final class NuxieSDK: @unchecked Sendable {
     /// `shutdown()`, or when switching to a different `distinctId` without a new proof.
     public func setIdentityProof(_ proof: String?) {
         guard let activeCore = requireCore(logging: "setIdentityProof") else { return }
+        let normalized = IdentityService.normalizeIdentityProof(proof)
         identityAdmissionLock.withLock {
-            activeCore.identity.setIdentityProof(proof)
+            activeCore.identity.setIdentityProof(normalized)
+            let activeDistinctId = activeCore.identity.getDistinctId()
+            activeCore.enqueueFacadeOperation {
+                await activeCore.syncCoordinator.updatePendingIdentifyProof(
+                    for: activeDistinctId,
+                    proof: normalized
+                )
+            }
         }
     }
 
@@ -380,8 +388,10 @@ public final class NuxieSDK: @unchecked Sendable {
         let sanitizedSetOnce = EventSanitizer.sanitize(userPropertiesSetOnce).mapValues(AnyCodable.init)
 
         // Atomically pair the in-memory identity transition with its FIFO SQLite admission entry.
+        let normalizedProof = IdentityService.normalizeIdentityProof(proof)
         let (changed, personChanged, idSnapshot): (Bool, Bool, IdentitySnapshot) = identityAdmissionLock.withLock {
-            let result = activeCore.identity.applyIdentify(trimmed, proof: proof)
+            let result = activeCore.identity.applyIdentify(trimmed, proof: normalizedProof)
+            let capturedProof = activeCore.identity.identityProof(for: trimmed)
             activeCore.enqueueFacadeOperation {
                 if result.changed, let runner = activeCore.nuxExperiences {
                     let person = result.snapshot.personGeneration
@@ -395,10 +405,19 @@ public final class NuxieSDK: @unchecked Sendable {
                 }
                 if result.changed {
                     await activeCore.webFunnel.handleIdentityChanged()
-                    _ = try? await activeCore.syncCoordinator.identify(distinctId: trimmed)
+                    _ = try? await activeCore.syncCoordinator.identify(
+                        distinctId: trimmed,
+                        proof: capturedProof,
+                        captureActiveProofIfNil: false
+                    )
                     await activeCore.features.handleIdentityChanged(
                         distinctId: trimmed,
                         identityGeneration: result.snapshot.personGeneration
+                    )
+                } else if let normalizedProof {
+                    await activeCore.syncCoordinator.updatePendingIdentifyProof(
+                        for: trimmed,
+                        proof: normalizedProof
                     )
                 }
                 if !sanitizedSet.isEmpty || !sanitizedSetOnce.isEmpty {
@@ -1483,7 +1502,7 @@ public final class NuxieSDK: @unchecked Sendable {
         }
         guard let currentSnapshot,
               currentSnapshot.personGeneration == expectedIdentity.personGeneration,
-              currentSnapshot.distinctId == expectedIdentity.distinctId,
+              IdentityService.utf8Equal(currentSnapshot.distinctId, expectedIdentity.distinctId),
               currentSnapshot.isIdentified == expectedIdentity.isIdentified else {
             throw SdkCustomDataError.identityChangedInFlight
         }
