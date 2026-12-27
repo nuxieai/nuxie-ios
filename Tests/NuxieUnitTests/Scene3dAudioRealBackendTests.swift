@@ -254,6 +254,28 @@ final class Scene3dAudioRealBackendTests: XCTestCase {
             }
         }
 
+        func attachProcessorMixer(
+            id: UInt64,
+            mixer: NuxAudioProcessorMixer,
+            muted: Bool,
+            paused: Bool
+        ) -> Bool {
+            let onMain = Thread.isMainThread
+            return lock.withLock {
+                if onMain { ranOnMainThread = true }
+                events.append("attachProc:\(id)")
+                return true
+            }
+        }
+
+        func detachProcessorMixer(id: UInt64) {
+            let onMain = Thread.isMainThread
+            lock.withLock {
+                if onMain { ranOnMainThread = true }
+                events.append("detachProc:\(id)")
+            }
+        }
+
         func setMuted(_ muted: Bool) {}
         func setPaused(_ paused: Bool) {}
         func invalidateClip(path: String) {}
@@ -638,6 +660,42 @@ final class Scene3dAudioRealBackendTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(activeCountdown.calls, 3, "Expected activeCount drop inside reconcileAttachProcessor post-preclaim validation")
             XCTAssertEqual(player.activeProcessorMixerCount, 0)
             XCTAssertEqual(mockSession.setActiveCalls, [true, false])
+        }
+
+        // Case 6: Mixed-audio screen teardown stops departing voices BEFORE detaching
+        // the departing screen's processor on `reconcilerQueue` (never restarting voices).
+        do {
+            let backend = BlockingScene3dAudioBackend()
+            backend.allowPreclaimFinish.signal()
+            let player = Scene3dAudioPlayer(backend: backend)
+            defer { player.dispose() }
+            player.registerClip(path: "sfx/loop.wav", bytes: wav)
+            let mixer = NuxAudioProcessorMixer.makeMockForTesting { 1 }
+
+            player.handleNonBlocking(Scene3dAudioCommand(
+                action: .play, ownerId: 1, path: "sfx/loop.wav", looping: true
+            ))
+            player.syncProcessorMixerNonBlocking(id: 77, mixer: mixer)
+            await player.waitForPendingProcessorSyncsForTesting()
+
+            player.stopNonBlocking(
+                keys: [Scene3dAudioVoiceKey(ownerId: 1, path: "sfx/loop.wav")],
+                removingProcessorId: 77,
+                deactivateIfIdle: true
+            )
+            await player.waitForPendingProcessorSyncsForTesting()
+
+            let snap = backend.snapshot()
+            let stopIndex = try XCTUnwrap(snap.events.firstIndex(of: "stop:1"))
+            let detachIndex = try XCTUnwrap(snap.events.firstIndex(of: "detachProc:77"))
+            XCTAssertLessThan(
+                stopIndex,
+                detachIndex,
+                "Departing screen voices must stop before processor detach: \(snap.events)"
+            )
+            XCTAssertFalse(snap.ranOnMain)
+            XCTAssertEqual(player.activeVoiceCount, 0)
+            XCTAssertEqual(player.activeProcessorMixerCount, 0)
         }
     }
 

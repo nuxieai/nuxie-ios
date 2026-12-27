@@ -845,14 +845,18 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
     }
 
     /// Non-blocking `stop(keys:)` for `NuxMachineEdge` screen teardown.
-    /// When `deactivateIfIdle` is `true` and no voices or processors remain,
-    /// also ends any post-clip idle session grace immediately on `reconcilerQueue`.
+    /// Optionally queues `removingProcessorId` atomically behind the voice stops
+    /// on `reconcilerQueue` so departing voices stop before detaching the
+    /// processor (avoiding synchronous `engine.start()` bounce), and when
+    /// `deactivateIfIdle` is `true` with no remaining work, ends any post-clip
+    /// idle session grace immediately.
     package func stopNonBlocking(
         keys: some Sequence<Scene3dAudioVoiceKey>,
+        removingProcessorId: UInt64? = nil,
         deactivateIfIdle: Bool = false
     ) {
         let keySet = Set(keys)
-        guard !keySet.isEmpty || deactivateIfIdle else { return }
+        guard !keySet.isEmpty || removingProcessorId != nil || deactivateIfIdle else { return }
         lock.withLock {
             guard !desiredDisposed else { return }
             var ids: [UInt64] = []
@@ -867,9 +871,16 @@ package final class Scene3dAudioPlayer: @unchecked Sendable {
                     return false
                 }
             }
+            var processorChanged = false
+            if let processorId = removingProcessorId {
+                let hadDesired = desiredProcessors.removeValue(forKey: processorId) != nil
+                processorRetryBackoff.removeValue(forKey: processorId)
+                processorChanged = hadDesired || attachedProcessors[processorId] != nil
+            }
+            let hasOtherAttachedProcessors = attachedProcessors.contains { $0.key != removingProcessorId }
             let shouldDeactivate = deactivateIfIdle
-                && activeVoices.isEmpty && desiredProcessors.isEmpty && attachedProcessors.isEmpty
-            guard !ids.isEmpty || shouldDeactivate else { return }
+                && activeVoices.isEmpty && desiredProcessors.isEmpty && !hasOtherAttachedProcessors
+            guard !ids.isEmpty || processorChanged || shouldDeactivate else { return }
             enqueueVoiceStopsLocked(ids)
             if shouldDeactivate { enqueueDeactivateIdleSessionLocked() }
             stateVersion &+= 1
@@ -3128,6 +3139,7 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
         lock.withLock {
             let hasActiveWork = !voices.isEmpty || !processorSources.isEmpty
             guard !disposed, !paused, !interrupted, hasActiveWork, let engine else {
+                stopEngineIfIdleLocked()
                 updateAudioSessionClaimLocked()
                 refreshNeedsRestartFlagLocked()
                 return
@@ -3199,6 +3211,7 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
             }
 
             guard let (engine, masterMixer) = ensureEngineLocked() else {
+                stopEngineIfIdleLocked()
                 updateAudioSessionClaimLocked()
                 refreshNeedsRestartFlagLocked()
                 return false
@@ -3212,6 +3225,7 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
                 channels: 2,
                 interleaved: false
             ) else {
+                stopEngineIfIdleLocked()
                 updateAudioSessionClaimLocked()
                 refreshNeedsRestartFlagLocked()
                 return false
@@ -3220,6 +3234,7 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
             // Retain a dedicated C NuxAudioMixer reference BEFORE attaching the
             // AVAudioSourceNode; it is released ONLY after engine stop/pause + detach.
             guard let rawHandle = mixer.retainRawHandle() else {
+                stopEngineIfIdleLocked()
                 updateAudioSessionClaimLocked()
                 refreshNeedsRestartFlagLocked()
                 return false
