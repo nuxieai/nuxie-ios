@@ -3108,7 +3108,9 @@ private final class AVAudioEngineScene3dBackend: Scene3dAudioBackend, @unchecked
 
     func reconcileAudioSessionClaim() {
         lock.withLock {
+            stopEngineIfIdleLocked()
             updateAudioSessionClaimLocked()
+            refreshNeedsRestartFlagLocked()
         }
     }
 
