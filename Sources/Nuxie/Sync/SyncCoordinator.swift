@@ -77,7 +77,6 @@ package actor SyncCoordinator {
     private let startupMetrics: PrimerStartupMetrics?
     private let isPreviewSession: Bool
     private let identityProofProvider: (@Sendable (String) -> String?)?
-    private let isActiveCustomerProvider: (@Sendable (String) -> Bool)?
     private let sessionProofProvider: (@Sendable (UInt64, String) -> String?)?
     private let onReleaseSessionProof: (@Sendable (UInt64) -> Void)?
     private let onPublishedCustomDataChanged: (@Sendable (SdkPublicCustomData?) -> Void)?
@@ -171,7 +170,6 @@ package actor SyncCoordinator {
         startupMetrics: PrimerStartupMetrics? = nil,
         isPreviewSession: Bool = false,
         identityProofProvider: (@Sendable (String) -> String?)? = nil,
-        isActiveCustomerProvider: (@Sendable (String) -> Bool)? = nil,
         sessionProofProvider: (@Sendable (UInt64, String) -> String?)? = nil,
         onReleaseSessionProof: (@Sendable (UInt64) -> Void)? = nil,
         onPublishedCustomDataChanged: (@Sendable (SdkPublicCustomData?) -> Void)? = nil,
@@ -188,7 +186,6 @@ package actor SyncCoordinator {
         self.startupMetrics = startupMetrics
         self.isPreviewSession = isPreviewSession
         self.identityProofProvider = identityProofProvider
-        self.isActiveCustomerProvider = isActiveCustomerProvider
         self.sessionProofProvider = sessionProofProvider
         self.onReleaseSessionProof = onReleaseSessionProof
         self.onPublishedCustomDataChanged = onPublishedCustomDataChanged
@@ -385,7 +382,6 @@ package actor SyncCoordinator {
         for distinctId: String,
         outboxSeq: Int64?,
         existing: String?,
-        hasIdentityChangeAfterBatch: Bool,
         proofOverride: (distinctId: String, proof: String)?
     ) -> String? {
         if let existing = IdentityService.normalizeIdentityProof(existing) {
@@ -407,11 +403,6 @@ package actor SyncCoordinator {
         }
         if let sessionId = entry.sessionId, let sessionProofProvider {
             return IdentityService.normalizeIdentityProof(sessionProofProvider(sessionId, distinctId))
-        }
-        // For non-session-backed entries (e.g. post-relaunch rows updated via setIdentityProof),
-        // honor synchronous revocation immediately when this row belongs to the active customer.
-        if !hasIdentityChangeAfterBatch, isActiveCustomerProvider?(distinctId) == true {
-            return nil
         }
         return entry.staticProof
     }
@@ -557,6 +548,17 @@ package actor SyncCoordinator {
         }
         if generation == installGeneration, !locallyTombstoned, !isShutDown {
             if let sessionId {
+                // If any older static (non-session-backed) entry exists for the same byte-exact
+                // customer, bind it to this live session too so refreshed proofs/revocations apply uniformly.
+                let liveSessionProof = sessionProofProvider.flatMap {
+                    IdentityService.normalizeIdentityProof($0(sessionId, distinctId))
+                }
+                for (existingSeq, entry) in pendingIdentifyProofs
+                where entry.sessionId == nil && IdentityService.utf8Equal(entry.distinctId, distinctId) {
+                    if let liveSessionProof {
+                        pendingIdentifyProofs[existingSeq]?.staticProof = liveSessionProof
+                    }
+                }
                 pendingIdentifyProofs[seq] = PendingIdentifyProof(
                     distinctId: distinctId,
                     sessionId: sessionId,
@@ -585,14 +587,27 @@ package actor SyncCoordinator {
     }
 
     /// Updates or clears transient in-memory proof associations for pending `.identify` rows
-    /// matching `distinctId` byte-for-byte (handling both direct callers and post-relaunch rows
-    /// that predate this process's `IdentityService` sessions).
-    package func updatePendingIdentifyProof(for distinctId: String, proof: String?) async {
-        guard !isShutDown, !locallyTombstoned, activeResetCount == 0 else { return }
+    /// matching `distinctId` byte-for-byte. When `sessionId` is supplied alongside a live
+    /// `sessionProofProvider`, restored post-relaunch rows are bound directly to that session
+    /// so synchronous revocations and returning-customer refreshes apply uniformly.
+    package func updatePendingIdentifyProof(
+        for distinctId: String,
+        proof: String?,
+        sessionId: UInt64? = nil
+    ) async {
+        guard !isShutDown, !locallyTombstoned, activeResetCount == 0 else {
+            if let sessionId, !pendingIdentifyProofs.values.contains(where: { $0.sessionId == sessionId }) {
+                onReleaseSessionProof?(sessionId)
+            }
+            return
+        }
         let generation = installGeneration
         let normalized = IdentityService.normalizeIdentityProof(proof)
         let latestPending = try? await store.latestPendingIdentifySequence(for: distinctId)
         guard generation == installGeneration, !isShutDown, !locallyTombstoned, activeResetCount == 0 else {
+            if let sessionId, !pendingIdentifyProofs.values.contains(where: { $0.sessionId == sessionId }) {
+                onReleaseSessionProof?(sessionId)
+            }
             return
         }
 
@@ -606,7 +621,41 @@ package actor SyncCoordinator {
             }
         }
 
-        guard let latestPending else { return }
+        guard let latestPending else {
+            if let sessionId, !pendingIdentifyProofs.values.contains(where: { $0.sessionId == sessionId }) {
+                onReleaseSessionProof?(sessionId)
+            }
+            return
+        }
+
+        if let sessionId, sessionProofProvider != nil {
+            let existing = pendingIdentifyProofs[latestPending.seq]
+            let resolvedWireN = existing?.wireN ?? latestPending.wireN
+            let previousSessionId = existing?.sessionId
+            // Keep existing session binding if already session-backed (IdentityService already
+            // updated all matching sessions synchronously); otherwise bind restored row to `sessionId`.
+            if let previousSessionId {
+                pendingIdentifyProofs[latestPending.seq] = PendingIdentifyProof(
+                    distinctId: distinctId,
+                    sessionId: previousSessionId,
+                    staticProof: nil,
+                    wireN: resolvedWireN
+                )
+                if previousSessionId != sessionId,
+                   !pendingIdentifyProofs.values.contains(where: { $0.sessionId == sessionId }) {
+                    onReleaseSessionProof?(sessionId)
+                }
+            } else {
+                pendingIdentifyProofs[latestPending.seq] = PendingIdentifyProof(
+                    distinctId: distinctId,
+                    sessionId: sessionId,
+                    staticProof: nil,
+                    wireN: resolvedWireN
+                )
+            }
+            return
+        }
+
         if var existing = pendingIdentifyProofs[latestPending.seq] {
             if existing.wireN == nil, let wireN = latestPending.wireN {
                 existing.wireN = wireN
@@ -1091,7 +1140,6 @@ package actor SyncCoordinator {
                     for: id,
                     outboxSeq: outboxSeq,
                     existing: existingProof,
-                    hasIdentityChangeAfterBatch: batch.hasIdentityChangeAfterBatch,
                     proofOverride: proofOverride
                 )
                 return SyncItem(n: item.n, payload: .identify(id: id, proof: proof))

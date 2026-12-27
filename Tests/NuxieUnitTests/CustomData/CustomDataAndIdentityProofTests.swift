@@ -2185,9 +2185,6 @@ final class CustomDataAndIdentityProofTests: XCTestCase {
             identityProofProvider: { distinctId in
                 identity.identityProof(for: distinctId)
             },
-            isActiveCustomerProvider: { distinctId in
-                identity.isActiveCustomer(distinctId)
-            },
             sessionProofProvider: { sessionId, distinctId in
                 identity.sessionProof(for: sessionId, distinctId: distinctId)
             },
@@ -2304,6 +2301,131 @@ final class CustomDataAndIdentityProofTests: XCTestCase {
 
         await coordinator.shutdown()
         await store.close()
+    }
+
+    func testRestoredIdentifyRowHonorsSynchronousRevocationAndReturningCustomerRefresh() async throws {
+        // Part 1: Relaunch with an unacknowledged Alice identify row on disk; attach A1 via
+        // setIdentityProof, then synchronously revoke A1 and switch to Bob BEFORE any async
+        // revocation op runs on SyncCoordinator -> Alice's restored row must NOT send revoked A1.
+        let dbURL1 = tempDir.appendingPathComponent("restored-revoke-sync.db")
+        let preCrashStore1 = try SyncStore(databaseURL: dbURL1, initialDistinctId: "$anon_restored_1")
+        _ = try await preCrashStore1.enqueueSyncItem(.identify(id: "user_alice"))
+        await preCrashStore1.close()
+
+        let restoredStore1 = try SyncStore(databaseURL: dbURL1, initialDistinctId: "$anon_restored_1")
+        let restoredInstall1 = await restoredStore1.installState()
+        let restoredIdentity1 = IdentityService(
+            initialDistinctId: restoredInstall1.initialDistinctId,
+            currentDistinctId: restoredInstall1.currentDistinctId,
+            personGeneration: restoredInstall1.personGeneration
+        )
+        let observed1 = LockedBox<[(id: String, itemProof: String?, headerProof: IdentityProofHeader)]>([])
+        let api1 = ConcurrentOverrideIsolationSyncApi(
+            onSync: { _, request, headerProof in
+                if case .identify(let id, let itemProof) = request.items.first?.payload {
+                    observed1.mutate { $0.append((id, itemProof, headerProof)) }
+                }
+                let taken = request.items.last?.n ?? 0
+                let targetId = request.items.first?.payload.identityTarget ?? request.person.id
+                return SyncResponse(taken: taken, now: Date(), id: targetId, heard: Date(), revision: 1, records: [], answers: [:])
+            },
+            onWait: { _ in SyncWaitResponse(changed: false) },
+            onFetchCustomData: { _ in SdkCustomerCustomData(customerId: "c", definitions: [], records: []) }
+        )
+        let coord1 = SyncCoordinator(
+            api: api1,
+            store: restoredStore1,
+            identityProofProvider: { restoredIdentity1.identityProof(for: $0) },
+            sessionProofProvider: { restoredIdentity1.sessionProof(for: $0, distinctId: $1) },
+            onReleaseSessionProof: { restoredIdentity1.releaseSessionProof($0) }
+        )
+
+        // Bind restored Alice row via setIdentityProof(A1).
+        let boundAlice = restoredIdentity1.setIdentityProofWithSession(sampleProofAlice, registerInitialSession: true)
+        await coord1.updatePendingIdentifyProof(
+            for: boundAlice.distinctId,
+            proof: sampleProofAlice,
+            sessionId: boundAlice.sessionId
+        )
+        // Synchronously revoke Alice's proof and switch to Bob WITHOUT running updatePendingIdentifyProof(nil).
+        _ = restoredIdentity1.setIdentityProofWithSession(nil, registerInitialSession: true)
+        let bob1 = restoredIdentity1.applyIdentifyWithSession("user_bob", proof: sampleProofBob)
+        _ = try await coord1.identify(distinctId: "user_bob", sessionId: bob1.sessionId, captureActiveProofIfNil: false)
+
+        _ = try await coord1.sync(open: false)
+        let batches1 = observed1.get()
+        XCTAssertEqual(batches1.count, 2)
+        guard batches1.count == 2 else { return }
+        XCTAssertEqual(batches1[0].id, "user_alice")
+        XCTAssertNil(batches1[0].itemProof, "Restored Alice row must observe synchronous setIdentityProof(nil) even after switching to Bob")
+        XCTAssertEqual(batches1[0].headerProof, .none)
+        XCTAssertEqual(batches1[1].id, "user_bob")
+        XCTAssertEqual(batches1[1].itemProof, sampleProofBob)
+        XCTAssertEqual(batches1[1].headerProof, .proof(sampleProofBob))
+        let remaining1 = await coord1.pendingIdentifyProofCountForTesting
+        XCTAssertEqual(remaining1, 0)
+        await coord1.shutdown()
+        await restoredStore1.close()
+
+        // Part 2: Relaunch with an unacknowledged Alice identify row, attach expired A1 via
+        // setIdentityProof, then offline Bob(B1) -> Alice(fresh A2) -> Carol(C1).
+        // The restored Alice row MUST be refreshed to A2 even while Carol is active.
+        let proofCarol = "v1.1800000240." + String(repeating: "d", count: 64)
+        let captured2 = LockedBox<[(id: String?, itemProof: String?, headerProof: String?)]>([])
+
+        // Persist an unacknowledged Alice identify before relaunching NuxieSDK.
+        let preLaunchConfig = makeSDKConfig()
+        try NuxieSDK.shared.setup(with: preLaunchConfig)
+        NuxieSDK.shared.identify("user_alice")
+        // Ensure the identify facade op persists to sync.db before shutdown (no network sync).
+        await NuxieSDK.shared.shutdown()
+
+        CustomDataMockURLProtocol.setHandler { request in
+            guard request.url?.path == "/v1/sync" else {
+                return (HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!, Data())
+            }
+            let header = request.value(forHTTPHeaderField: "X-Nuxie-Identity-Proof")
+            let bodyObj = (try? JSONSerialization.jsonObject(with: Self.readBody(request)) as? [String: Any]) ?? [:]
+            let items = (bodyObj["items"] as? [[String: Any]]) ?? []
+            let identify = items.first { ($0["kind"] as? String) == "identify" }
+            let id = identify?["id"] as? String
+            let itemProof = identify?["proof"] as? String
+            captured2.mutate { $0.append((id, itemProof, header)) }
+
+            if id == "user_alice", itemProof != self.sampleProofOverride {
+                return (
+                    HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!,
+                    Data(#"{"error":"invalid_identity_proof"}"#.utf8)
+                )
+            }
+            let taken = (items.last?["n"] as? NSNumber)?.int64Value ?? 0
+            let respJSON = """
+            {"taken":\(taken),"now":"2026-12-27T00:00:00Z","id":"\(id ?? "anon")","heard":null,"revision":1,"records":[],"answers":{}}
+            """
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(respJSON.utf8))
+        }
+
+        // Relaunch SDK against the same tempDir containing the unacknowledged Alice row.
+        try NuxieSDK.shared.setup(with: makeSDKConfig())
+        NuxieSDK.shared.setIdentityProof(sampleProofAlice) // expired A1 on restored Alice row
+        NuxieSDK.shared.identify("user_bob", proof: sampleProofBob)
+        NuxieSDK.shared.identify("user_alice", proof: sampleProofOverride) // fresh A2
+        NuxieSDK.shared.identify("user_carol", proof: proofCarol)
+
+        try await NuxieSDK.shared.syncForTesting()
+        let batches2 = captured2.get()
+        XCTAssertEqual(batches2.count, 4)
+        guard batches2.count == 4 else { return }
+        XCTAssertEqual(batches2[0].id, "user_alice")
+        XCTAssertEqual(batches2[0].itemProof, sampleProofOverride, "Restored Alice row must be refreshed to A2")
+        XCTAssertNil(batches2[0].headerProof)
+        XCTAssertEqual(batches2[1].id, "user_bob")
+        XCTAssertEqual(batches2[1].itemProof, sampleProofBob)
+        XCTAssertEqual(batches2[2].id, "user_alice")
+        XCTAssertEqual(batches2[2].itemProof, sampleProofOverride)
+        XCTAssertEqual(batches2[3].id, "user_carol")
+        XCTAssertEqual(batches2[3].itemProof, proofCarol)
+        XCTAssertEqual(batches2[3].headerProof, proofCarol)
     }
 
     // MARK: - Helpers

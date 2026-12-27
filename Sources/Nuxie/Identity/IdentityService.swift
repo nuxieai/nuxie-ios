@@ -118,12 +118,34 @@ final class IdentityService: @unchecked Sendable {
     }
 
     func setIdentityProof(_ proof: String?) {
+        _ = setIdentityProofWithSession(proof, registerInitialSession: false)
+    }
+
+    /// Sets or clears the active in-memory proof and synchronously updates all pending
+    /// queued identify sessions for the current byte-exact customer.
+    ///
+    /// When `registerInitialSession` is `true` and this process is still on its initial
+    /// restored session (`identitySessionId == 1`), registers `sessionProofs[1]` so a restored
+    /// unacknowledged `.identify` row from `sync.db` shares the exact same synchronous
+    /// session-backed lifecycle as same-process identifies.
+    @discardableResult
+    func setIdentityProofWithSession(
+        _ proof: String?,
+        registerInitialSession: Bool = true
+    ) -> (distinctId: String, sessionId: UInt64) {
         let normalized = Self.normalizeIdentityProof(proof)
-        lock.withLock {
+        return lock.withLock {
             identityProof = normalized
+            if registerInitialSession,
+               identitySessionId == 1,
+               sessionProofs[1] == nil,
+               normalized != nil {
+                sessionProofs[1] = PendingSessionProof(distinctId: distinctId, proof: normalized)
+            }
             for (sessionId, entry) in sessionProofs where Self.utf8Equal(entry.distinctId, distinctId) {
                 sessionProofs[sessionId] = PendingSessionProof(distinctId: entry.distinctId, proof: normalized)
             }
+            return (distinctId, identitySessionId)
         }
     }
 
@@ -133,10 +155,6 @@ final class IdentityService: @unchecked Sendable {
 
     func currentSessionId() -> UInt64 {
         lock.withLock { identitySessionId }
-    }
-
-    func isActiveCustomer(_ targetDistinctId: String) -> Bool {
-        lock.withLock { Self.utf8Equal(distinctId, targetDistinctId) }
     }
 
     /// Returns the active in-memory proof only when it belongs to `targetDistinctId`,
@@ -215,6 +233,11 @@ final class IdentityService: @unchecked Sendable {
                 sessionProofs[identitySessionId] = PendingSessionProof(
                     distinctId: newDistinctId,
                     proof: identityProof
+                )
+            } else if identitySessionId == 1, sessionProofs[1] == nil, let normalizedProof {
+                sessionProofs[1] = PendingSessionProof(
+                    distinctId: newDistinctId,
+                    proof: normalizedProof
                 )
             }
             if let normalizedProof {
