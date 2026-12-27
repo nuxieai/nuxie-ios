@@ -1280,6 +1280,42 @@ actor WebFunnelService {
                 statusCode: 401,
                 isRetryable: false
             )
+        case .signedInCustomerRequired(let message):
+            return WebFunnelError(
+                code: "signed_in_customer_required",
+                message: message,
+                statusCode: 401,
+                isRetryable: false
+            )
+        case .identityProofRequired(let message):
+            return WebFunnelError(
+                code: "identity_proof_required",
+                message: message,
+                statusCode: 401,
+                isRetryable: false
+            )
+        case .invalidIdentityProof(let message):
+            return WebFunnelError(
+                code: "invalid_identity_proof",
+                message: message,
+                statusCode: 401,
+                isRetryable: false
+            )
+        case .customDataAccessDenied(let message):
+            return WebFunnelError(
+                code: "sdk_custom_record_access_denied",
+                message: message,
+                statusCode: 403,
+                isRetryable: false
+            )
+        case .draftSnapshotUnavailable(let retryAfter, let message):
+            return WebFunnelError(
+                code: "draft_snapshot_sdk_custom_data_unavailable",
+                message: message,
+                statusCode: 503,
+                retryAfter: retryAfter,
+                isRetryable: true
+            )
         case .badRequest(let message):
             return WebFunnelError(
                 code: "bad_request",

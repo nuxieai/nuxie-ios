@@ -2,12 +2,25 @@ import Foundation
 
 // MARK: - Sync API Errors
 
+package enum IdentityProofHeader: Equatable, Sendable {
+    /// Attach the active in-memory proof from `identityProofProvider`, if present.
+    case automatic
+    /// Explicitly omit `X-Nuxie-Identity-Proof` (for example on an anonymous or prior-user batch).
+    case none
+    /// Attach this exact proof string as `X-Nuxie-Identity-Proof`.
+    case proof(String)
+}
+
 package enum NuxieSyncApiError: LocalizedError, Equatable, Sendable {
     case invalidURL
     case invalidResponse
     case timeout
     case badRequest(message: String)
     case unauthorized(message: String)
+    case signedInCustomerRequired(message: String)
+    case identityProofRequired(message: String)
+    case invalidIdentityProof(message: String)
+    case customDataAccessDenied(message: String)
     case notFound(message: String)
     case syncGap(taken: Int64, message: String)
     case syncFirstRequired(message: String)
@@ -20,6 +33,7 @@ package enum NuxieSyncApiError: LocalizedError, Equatable, Sendable {
     case payloadTooLarge(message: String)
     case moved(region: Int, home: URL, message: String)
     case rateLimited(retryAfter: TimeInterval?, message: String)
+    case draftSnapshotUnavailable(retryAfter: TimeInterval?, message: String)
     case serviceUnavailable(retryAfter: TimeInterval?, message: String)
     case httpError(statusCode: Int, message: String, retryAfter: TimeInterval?)
     case decodingError(String)
@@ -37,6 +51,14 @@ package enum NuxieSyncApiError: LocalizedError, Equatable, Sendable {
             return "Bad request (400): \(message)"
         case .unauthorized(let message):
             return "Unauthorized (401): \(message)"
+        case .signedInCustomerRequired(let message):
+            return "Signed-in customer required (401): \(message)"
+        case .identityProofRequired(let message):
+            return "Identity proof required (401): \(message)"
+        case .invalidIdentityProof(let message):
+            return "Invalid identity proof (401): \(message)"
+        case .customDataAccessDenied(let message):
+            return "Custom data access denied (403): \(message)"
         case .notFound(let message):
             return "Not found (404): \(message)"
         case .syncGap(let taken, let message):
@@ -61,6 +83,8 @@ package enum NuxieSyncApiError: LocalizedError, Equatable, Sendable {
             return "Moved to region \(region) at \(home.absoluteString) (421): \(message)"
         case .rateLimited(_, let message):
             return "Rate limited (429): \(message)"
+        case .draftSnapshotUnavailable(_, let message):
+            return "Draft snapshot unavailable (503): \(message)"
         case .serviceUnavailable(_, let message):
             return "Service unavailable (503): \(message)"
         case .httpError(let statusCode, let message, _):
@@ -75,6 +99,7 @@ package enum NuxieSyncApiError: LocalizedError, Equatable, Sendable {
     package var retryAfter: TimeInterval? {
         switch self {
         case .rateLimited(let retryAfter, _),
+             .draftSnapshotUnavailable(let retryAfter, _),
              .serviceUnavailable(let retryAfter, _),
              .httpError(_, _, let retryAfter):
             return retryAfter
@@ -91,11 +116,13 @@ package enum NuxieSyncApiError: LocalizedError, Equatable, Sendable {
         switch self {
         case .invalidURL, .invalidResponse, .timeout, .transportError:
             return false
-        case .badRequest, .unauthorized, .notFound, .syncGap,
+        case .badRequest, .unauthorized, .signedInCustomerRequired,
+             .identityProofRequired, .invalidIdentityProof, .customDataAccessDenied,
+             .notFound, .syncGap,
              .syncFirstRequired, .conflict, .gone, .previewSessionEnded,
              .previewOverrideDisabled, .previewSessionRequired, .draftBuildRequired,
              .payloadTooLarge, .moved,
-             .rateLimited, .serviceUnavailable, .httpError, .decodingError:
+             .rateLimited, .draftSnapshotUnavailable, .serviceUnavailable, .httpError, .decodingError:
             return true
         }
     }
@@ -178,11 +205,21 @@ package protocol NuxieSyncApiProtocol: Sendable {
     var baseURL: URL { get }
 
     func sync(_ request: SyncRequest, baseURL: URL?) async throws -> SyncResponse
+    func sync(_ request: SyncRequest, baseURL: URL?, identityProof: IdentityProofHeader) async throws -> SyncResponse
     func purchase(_ request: SyncPurchaseRequest, baseURL: URL?) async throws -> SyncPurchaseResponse
     func testStorePurchase(_ request: SyncTestStorePurchaseRequest, baseURL: URL?) async throws -> SyncPurchaseResponse
     func spend(_ request: SyncSpendRequest, baseURL: URL?) async throws -> SyncSpendResponse
+    func spend(_ request: SyncSpendRequest, baseURL: URL?, identityProof: IdentityProofHeader) async throws -> SyncSpendResponse
     func call(_ request: SyncCallRequest, baseURL: URL?) async throws -> SyncCallResponse
+    func call(_ request: SyncCallRequest, baseURL: URL?, identityProof: IdentityProofHeader) async throws -> SyncCallResponse
     func wait(install: UUID, revision: Int64, baseURL: URL?) async throws -> SyncWaitResponse
+    func wait(install: UUID, revision: Int64, baseURL: URL?, identityProof: IdentityProofHeader) async throws -> SyncWaitResponse
+    func fetchCustomData(
+        install: UUID,
+        filter: SdkCustomDataFilter?,
+        identityProof: IdentityProofHeader,
+        baseURL: URL?
+    ) async throws -> SdkCustomerCustomData
     func sendEvents(_ request: SyncEventsBatchRequest) async throws -> SyncEventsBatchResponse
     func fetchPublished(ifNoneMatch: String?) async throws -> SyncPublishedFetchResult
     func redeemPreviewSession(_ request: PreviewRedeemRequest) async throws -> PreviewRedeemResponse
@@ -193,7 +230,11 @@ package protocol NuxieSyncApiProtocol: Sendable {
 
 package extension NuxieSyncApiProtocol {
     func sync(_ request: SyncRequest) async throws -> SyncResponse {
-        try await sync(request, baseURL: nil)
+        try await sync(request, baseURL: nil, identityProof: .automatic)
+    }
+
+    func sync(_ request: SyncRequest, baseURL: URL?, identityProof: IdentityProofHeader) async throws -> SyncResponse {
+        try await sync(request, baseURL: baseURL)
     }
 
     func purchase(_ request: SyncPurchaseRequest) async throws -> SyncPurchaseResponse {
@@ -209,15 +250,51 @@ package extension NuxieSyncApiProtocol {
     }
 
     func spend(_ request: SyncSpendRequest) async throws -> SyncSpendResponse {
-        try await spend(request, baseURL: nil)
+        try await spend(request, baseURL: nil, identityProof: .automatic)
+    }
+
+    func spend(_ request: SyncSpendRequest, baseURL: URL?, identityProof: IdentityProofHeader) async throws -> SyncSpendResponse {
+        try await spend(request, baseURL: baseURL)
     }
 
     func call(_ request: SyncCallRequest) async throws -> SyncCallResponse {
-        try await call(request, baseURL: nil)
+        try await call(request, baseURL: nil, identityProof: .automatic)
+    }
+
+    func call(_ request: SyncCallRequest, baseURL: URL?, identityProof: IdentityProofHeader) async throws -> SyncCallResponse {
+        try await call(request, baseURL: baseURL)
     }
 
     func wait(install: UUID, revision: Int64) async throws -> SyncWaitResponse {
-        try await wait(install: install, revision: revision, baseURL: nil)
+        try await wait(install: install, revision: revision, baseURL: nil, identityProof: .automatic)
+    }
+
+    func wait(install: UUID, revision: Int64, baseURL: URL?, identityProof: IdentityProofHeader) async throws -> SyncWaitResponse {
+        try await wait(install: install, revision: revision, baseURL: baseURL)
+    }
+
+    func fetchCustomData(
+        install: UUID,
+        filter: SdkCustomDataFilter?,
+        identityProof: IdentityProofHeader,
+        baseURL: URL?
+    ) async throws -> SdkCustomerCustomData {
+        throw NuxieSyncApiError.notFound(message: "Custom data endpoint not implemented")
+    }
+
+    func fetchCustomData(
+        install: UUID,
+        filter: SdkCustomDataFilter? = nil,
+        proof: String? = nil,
+        baseURL: URL? = nil
+    ) async throws -> SdkCustomerCustomData {
+        let header: IdentityProofHeader = IdentityService.normalizeIdentityProof(proof).map { .proof($0) } ?? .automatic
+        return try await fetchCustomData(
+            install: install,
+            filter: filter,
+            identityProof: header,
+            baseURL: baseURL
+        )
     }
 
     func redeemPreviewSession(_ request: PreviewRedeemRequest) async throws -> PreviewRedeemResponse {
@@ -269,6 +346,8 @@ private struct SyncCallWireResponse: Decodable {
 ///   and `key=<apiKey>` query param on `GET /v1/wait` so direct `apps/nuxie-device` works without Edge.
 /// - Gzips ONLY `POST /v1/events` (`Content-Encoding: gzip`), where Edge decompresses.
 package actor NuxieSyncApi: NuxieSyncApiProtocol {
+    package static let identityProofHeaderName = "X-Nuxie-Identity-Proof"
+
     package nonisolated let apiKey: String
     package nonisolated let baseURL: URL
 
@@ -279,6 +358,7 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
     private let waitTimeout: TimeInterval
     private let compressSyncRequests: Bool
     private let previewTransport: PreviewTransportController?
+    private let identityProofProvider: (@Sendable () -> String?)?
     private let detectedURLSchemesHeader: String?
 
     package init(
@@ -289,6 +369,7 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
         waitTimeout: TimeInterval = 35,
         compressSyncRequests: Bool = false,
         previewTransport: PreviewTransportController? = nil,
+        identityProofProvider: (@Sendable () -> String?)? = nil,
         detectedURLSchemesHeader: String? = PreviewURLSchemeCollector.collectHeaderValue(from: Bundle.main.infoDictionary)
     ) {
         self.apiKey = apiKey
@@ -297,6 +378,7 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
         self.waitTimeout = waitTimeout
         self.compressSyncRequests = compressSyncRequests
         self.previewTransport = previewTransport
+        self.identityProofProvider = identityProofProvider
         self.detectedURLSchemesHeader = detectedURLSchemesHeader
 
         if let urlSession {
@@ -315,13 +397,22 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
     // MARK: - Stateful Routes
 
     package func sync(_ request: SyncRequest, baseURL override: URL? = nil) async throws -> SyncResponse {
+        try await sync(request, baseURL: override, identityProof: .automatic)
+    }
+
+    package func sync(
+        _ request: SyncRequest,
+        baseURL override: URL? = nil,
+        identityProof: IdentityProofHeader
+    ) async throws -> SyncResponse {
         let (data, response) = try await performPOST(
             path: "/v1/sync",
             body: request,
             baseURL: override ?? baseURL,
             compressGzip: compressSyncRequests,
             timeout: requestTimeout,
-            includeDetectedURLSchemes: true
+            includeDetectedURLSchemes: true,
+            identityProof: identityProof
         )
         try validateStatus(response, data: data, route: .sync)
         switch StrictJSONDuplicateKeyChecker.scanCatalog(in: data, insidePublishedObject: true) {
@@ -361,24 +452,42 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
     }
 
     package func spend(_ request: SyncSpendRequest, baseURL override: URL? = nil) async throws -> SyncSpendResponse {
+        try await spend(request, baseURL: override, identityProof: .automatic)
+    }
+
+    package func spend(
+        _ request: SyncSpendRequest,
+        baseURL override: URL? = nil,
+        identityProof: IdentityProofHeader
+    ) async throws -> SyncSpendResponse {
         let (data, response) = try await performPOST(
             path: "/v1/spend",
             body: request,
             baseURL: override ?? baseURL,
             compressGzip: false,
-            timeout: requestTimeout
+            timeout: requestTimeout,
+            identityProof: identityProof
         )
         try validateStatus(response, data: data, route: .spend)
         return try decode(SyncSpendResponse.self, from: data)
     }
 
     package func call(_ request: SyncCallRequest, baseURL override: URL? = nil) async throws -> SyncCallResponse {
+        try await call(request, baseURL: override, identityProof: .automatic)
+    }
+
+    package func call(
+        _ request: SyncCallRequest,
+        baseURL override: URL? = nil,
+        identityProof: IdentityProofHeader
+    ) async throws -> SyncCallResponse {
         let (data, response) = try await performPOST(
             path: "/v1/call",
             body: request,
             baseURL: override ?? baseURL,
             compressGzip: false,
-            timeout: requestTimeout
+            timeout: requestTimeout,
+            identityProof: identityProof
         )
         guard response.statusCode == 200 || response.statusCode == 202 else {
             throw mapHTTPError(response: response, data: data, route: .call)
@@ -394,6 +503,15 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
     }
 
     package func wait(install: UUID, revision: Int64, baseURL override: URL? = nil) async throws -> SyncWaitResponse {
+        try await wait(install: install, revision: revision, baseURL: override, identityProof: .automatic)
+    }
+
+    package func wait(
+        install: UUID,
+        revision: Int64,
+        baseURL override: URL? = nil,
+        identityProof: IdentityProofHeader
+    ) async throws -> SyncWaitResponse {
         let directive = try resolvePreviewDirective()
         var queryItems = [
             URLQueryItem(name: "key", value: apiKey),
@@ -410,12 +528,68 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
         ) else {
             throw NuxieSyncApiError.invalidURL
         }
-        var request = makeBaseRequest(url: url, method: "GET", timeout: waitTimeout, previewDirective: directive)
+        var request = makeBaseRequest(
+            url: url,
+            method: "GET",
+            timeout: waitTimeout,
+            previewDirective: directive,
+            identityProof: identityProof
+        )
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         let (data, response) = try await send(request)
         try validateStatus(response, data: data, route: .wait)
         let decoded = try decode(SyncWaitResponse.self, from: data)
         return decoded.mergingPreviewHeaders(Self.extractPreviewHeaderMetadata(from: response))
+    }
+
+    package func fetchCustomData(
+        install: UUID,
+        filter: SdkCustomDataFilter? = nil,
+        identityProof: IdentityProofHeader = .automatic,
+        baseURL override: URL? = nil
+    ) async throws -> SdkCustomerCustomData {
+        if let filter {
+            do {
+                try filter.validateForServerRequest()
+            } catch let error as SdkCustomDataError {
+                if case .badRequest(let message) = error {
+                    throw NuxieSyncApiError.badRequest(message: message)
+                }
+                throw error
+            }
+        }
+        let directive = try resolvePreviewDirective()
+        var queryItems = [
+            URLQueryItem(name: "install", value: install.uuidString.lowercased()),
+        ]
+        if let definitionId = filter?.definitionId {
+            queryItems.append(URLQueryItem(name: "definition_id", value: definitionId))
+        }
+        if let namespace = filter?.namespace {
+            queryItems.append(URLQueryItem(name: "namespace", value: namespace))
+        }
+        if let handle = filter?.handle {
+            queryItems.append(URLQueryItem(name: "handle", value: handle))
+        }
+        guard let url = buildURL(
+            base: override ?? baseURL,
+            path: "/v1/custom-data",
+            queryItems: queryItems
+        ) else {
+            throw NuxieSyncApiError.invalidURL
+        }
+        var request = makeBaseRequest(
+            url: url,
+            method: "GET",
+            timeout: requestTimeout,
+            previewDirective: directive,
+            identityProof: identityProof
+        )
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await send(request)
+        try validateStatus(response, data: data, route: .customData)
+        return try decode(SdkCustomerCustomData.self, from: data)
     }
 
     // MARK: - Edge Routes
@@ -516,7 +690,7 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
     // MARK: - Request Mechanics
 
     private enum RouteKind {
-        case sync, purchase, spend, call, wait, events, published
+        case sync, purchase, spend, call, wait, customData, events, published
         case previewRedeem, previewHeartbeat, previewReset, previewSimulatePurchase
     }
 
@@ -534,6 +708,17 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
         return directive
     }
 
+    private func resolveIdentityProof(_ directive: IdentityProofHeader) -> String? {
+        switch directive {
+        case .none:
+            return nil
+        case .proof(let proof):
+            return IdentityService.normalizeIdentityProof(proof)
+        case .automatic:
+            return IdentityService.normalizeIdentityProof(identityProofProvider?())
+        }
+    }
+
     private func performPOST<Body: Encodable>(
         path: String,
         body: Body,
@@ -541,13 +726,20 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
         compressGzip: Bool,
         timeout: TimeInterval,
         bypassPreviewSession: Bool = false,
-        includeDetectedURLSchemes: Bool = false
+        includeDetectedURLSchemes: Bool = false,
+        identityProof: IdentityProofHeader = .none
     ) async throws -> (Data, HTTPURLResponse) {
         let directive = try resolvePreviewDirective(bypassPreviewSession: bypassPreviewSession)
         guard let url = buildURL(base: baseURL, path: path, queryItems: nil) else {
             throw NuxieSyncApiError.invalidURL
         }
-        var request = makeBaseRequest(url: url, method: "POST", timeout: timeout, previewDirective: directive)
+        var request = makeBaseRequest(
+            url: url,
+            method: "POST",
+            timeout: timeout,
+            previewDirective: directive,
+            identityProof: identityProof
+        )
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if includeDetectedURLSchemes,
@@ -581,7 +773,8 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
         url: URL,
         method: String,
         timeout: TimeInterval,
-        previewDirective: PreviewTransportDirective
+        previewDirective: PreviewTransportDirective,
+        identityProof: IdentityProofHeader = .none
     ) -> URLRequest {
         var request = URLRequest(url: url)
         request.httpMethod = method
@@ -592,6 +785,9 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         if case .active(let sessionToken, _) = previewDirective {
             request.setValue(sessionToken, forHTTPHeaderField: PreviewWireHeaders.previewSession)
+        }
+        if let proof = resolveIdentityProof(identityProof) {
+            request.setValue(proof, forHTTPHeaderField: Self.identityProofHeaderName)
         }
         request.setValue("gzip", forHTTPHeaderField: "Accept-Encoding")
         request.setValue("Nuxie-iOS-SDK/\(SDKVersion.current)", forHTTPHeaderField: "User-Agent")
@@ -670,6 +866,15 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
         case 400:
             return .badRequest(message: message)
         case 401:
+            if wire?.error == "signed_in_customer_required" {
+                return .signedInCustomerRequired(message: message)
+            }
+            if wire?.error == "identity_proof_required" {
+                return .identityProofRequired(message: message)
+            }
+            if wire?.error == "invalid_identity_proof" {
+                return .invalidIdentityProof(message: message)
+            }
             return .unauthorized(message: message)
         case 403:
             if wire?.error == "preview_override_disabled" {
@@ -677,6 +882,9 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
             }
             if wire?.error == "preview_session_required" {
                 return .previewSessionRequired(message: message)
+            }
+            if route == .customData || wire?.error == "sdk_custom_record_access_denied" {
+                return .customDataAccessDenied(message: message)
             }
             return .httpError(statusCode: status, message: message, retryAfter: retryAfter)
         case 404:
@@ -709,6 +917,9 @@ package actor NuxieSyncApi: NuxieSyncApiProtocol {
         case 429:
             return .rateLimited(retryAfter: retryAfter, message: message)
         case 503:
+            if wire?.error == "draft_snapshot_sdk_custom_data_unavailable" {
+                return .draftSnapshotUnavailable(retryAfter: retryAfter, message: message)
+            }
             return .serviceUnavailable(retryAfter: retryAfter, message: message)
         default:
             return .httpError(statusCode: status, message: message, retryAfter: retryAfter)

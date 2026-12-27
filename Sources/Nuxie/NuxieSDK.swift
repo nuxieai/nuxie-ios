@@ -317,6 +317,58 @@ public final class NuxieSDK: @unchecked Sendable {
         userProperties: [String: Any]? = nil,
         userPropertiesSetOnce: [String: Any]? = nil
     ) {
+        performIdentify(
+            distinctId,
+            userProperties: userProperties,
+            userPropertiesSetOnce: userPropertiesSetOnce,
+            proof: nil
+        )
+    }
+
+    /// Associates this install with a known user ID, optional properties, and an optional
+    /// in-memory signed customer identity proof (`v1.<expires>.<hmac>`).
+    ///
+    /// Proofs are held in memory only and are never persisted to disk or `UserDefaults`.
+    /// Switching to a different `distinctId` without supplying a new `proof` clears any
+    /// stale previous user's proof.
+    public func identify(
+        _ distinctId: String,
+        userProperties: [String: Any]? = nil,
+        userPropertiesSetOnce: [String: Any]? = nil,
+        proof: String?
+    ) {
+        performIdentify(
+            distinctId,
+            userProperties: userProperties,
+            userPropertiesSetOnce: userPropertiesSetOnce,
+            proof: proof
+        )
+    }
+
+    /// Sets or clears the in-memory signed customer identity proof (`v1.<expires>.<hmac>`)
+    /// attached as `X-Nuxie-Identity-Proof` on authenticated device requests.
+    ///
+    /// Proofs are stored strictly in memory and are cleared automatically on `reset()`,
+    /// `shutdown()`, or when switching to a different `distinctId` without a new proof.
+    public func setIdentityProof(_ proof: String?) {
+        guard let activeCore = requireCore(logging: "setIdentityProof") else { return }
+        identityAdmissionLock.withLock {
+            activeCore.identity.setIdentityProof(proof)
+        }
+    }
+
+    /// Currently active in-memory signed customer identity proof, if any.
+    public var identityProof: String? {
+        guard let activeCore = lock.withLock({ core }) else { return nil }
+        return activeCore.identity.getIdentityProof()
+    }
+
+    private func performIdentify(
+        _ distinctId: String,
+        userProperties: [String: Any]? = nil,
+        userPropertiesSetOnce: [String: Any]? = nil,
+        proof: String?
+    ) {
         guard let activeCore = requireCore(logging: "identify") else { return }
         let trimmed = distinctId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -329,7 +381,7 @@ public final class NuxieSDK: @unchecked Sendable {
 
         // Atomically pair the in-memory identity transition with its FIFO SQLite admission entry.
         let (changed, personChanged, idSnapshot): (Bool, Bool, IdentitySnapshot) = identityAdmissionLock.withLock {
-            let result = activeCore.identity.applyIdentify(trimmed)
+            let result = activeCore.identity.applyIdentify(trimmed, proof: proof)
             activeCore.enqueueFacadeOperation {
                 if result.changed, let runner = activeCore.nuxExperiences {
                     let person = result.snapshot.personGeneration
@@ -1336,6 +1388,107 @@ public final class NuxieSDK: @unchecked Sendable {
         await activeCore.webFunnel.reconcilePendingWebSession(waitForGrace: false)
     }
 
+    // MARK: - Custom Data (`sdk_public_read` & `sdk_customer_read`)
+
+    /// Returns the currently cached public SDK custom data projection (`sdk_custom_data`)
+    /// delivered via `GET /v1/published` or `POST /v1/sync`, or `nil` when none is cached.
+    public func getPublishedCustomData() -> SdkPublicCustomData? {
+        guard activeEndedPreviewReason() == nil else { return nil }
+        guard let activeCore = lock.withLock({ core }) else { return nil }
+        return activeCore.getPublishedCustomData()
+    }
+
+    /// Returns cached `sdk_public_read` custom records matching `filter`, or all cached
+    /// public records when `filter` is `nil`.
+    public func getPublicCustomRecords(
+        filter: SdkCustomDataFilter? = nil
+    ) -> [SdkExposedCustomRecord] {
+        guard let data = getPublishedCustomData() else { return [] }
+        return data.filteredPublicRecords(filter)
+    }
+
+    /// Returns cached SDK-exposed custom type definitions (`sdk_public_read` and
+    /// `sdk_customer_read`) matching `filter`, or all cached definitions when `filter` is `nil`.
+    public func getPublishedCustomTypeDefinitions(
+        filter: SdkCustomDataFilter? = nil
+    ) -> [SdkExposedCustomTypeDefinition] {
+        guard let data = getPublishedCustomData() else { return [] }
+        return data.filteredDefinitions(filter)
+    }
+
+    /// Fetches authenticated customer-scoped custom data (`sdk_customer_read` ONLY) live from
+    /// `GET /v1/custom-data` without local caching.
+    ///
+    /// - Parameters:
+    ///   - filter: Optional `definitionId`, `namespace`, and/or `handle` filter. Specifying
+    ///     `handle` without `namespace` fails closed with `SdkCustomDataError.badRequest`.
+    ///   - proof: Optional per-request signed customer identity proof overriding the active
+    ///     in-memory `identityProof` for this request only.
+    public func fetchCustomData(
+        filter: SdkCustomDataFilter? = nil,
+        proof: String? = nil
+    ) async throws -> SdkCustomerCustomData {
+        if let endedReason = activeEndedPreviewReason() {
+            throw PreviewSessionError.sessionEnded(endedReason)
+        }
+        guard let activeCore = lock.withLock({ core }) else {
+            throw NuxieError.notConfigured
+        }
+        try filter?.validateForServerRequest()
+
+        let startCoreId = activeCore.instanceId
+        let startIdentity = activeCore.identity.snapshot()
+
+        await activeCore.runFacadeOperation {}
+
+        try verifyIdentityUnchangedForCustomData(
+            expectedCoreId: startCoreId,
+            expectedIdentity: startIdentity
+        )
+
+        let result: SdkCustomerCustomData
+        do {
+            result = try await activeCore.syncCoordinator.fetchCustomData(
+                filter: filter,
+                proof: proof,
+                expectedDistinctId: startIdentity.distinctId
+            )
+        } catch {
+            if (try? verifyIdentityUnchangedForCustomData(
+                expectedCoreId: startCoreId,
+                expectedIdentity: startIdentity
+            )) == nil {
+                throw SdkCustomDataError.identityChangedInFlight
+            }
+            throw error
+        }
+
+        try verifyIdentityUnchangedForCustomData(
+            expectedCoreId: startCoreId,
+            expectedIdentity: startIdentity
+        )
+
+        return result
+    }
+
+    private func verifyIdentityUnchangedForCustomData(
+        expectedCoreId: UUID,
+        expectedIdentity: IdentitySnapshot
+    ) throws {
+        let currentSnapshot: IdentitySnapshot? = lock.withLock {
+            guard let active = core, active.instanceId == expectedCoreId else {
+                return nil
+            }
+            return active.identity.snapshot()
+        }
+        guard let currentSnapshot,
+              currentSnapshot.personGeneration == expectedIdentity.personGeneration,
+              currentSnapshot.distinctId == expectedIdentity.distinctId,
+              currentSnapshot.isIdentified == expectedIdentity.isIdentified else {
+            throw SdkCustomDataError.identityChangedInFlight
+        }
+    }
+
     // MARK: - Features & Metering
 
     /// Checks whether the user currently has access to `featureId`.
@@ -1442,6 +1595,7 @@ public final class NuxieSDK: @unchecked Sendable {
         guard let activeCore = lock.withLock({ core }) else {
             throw NuxieError.notConfigured
         }
+        await activeCore.runFacadeOperation {}
         _ = try await activeCore.syncCoordinator.sync()
     }
 
@@ -1850,6 +2004,7 @@ public final class NuxieSDK: @unchecked Sendable {
         guard let transition else { return }
 
         if let activeCore = transition.activeCore {
+            activeCore.clearPublishedCustomData()
             await activeCore.syncCoordinator.stopForeground()
             if let runner = activeCore.nuxExperiences {
                 await runner.dismiss()

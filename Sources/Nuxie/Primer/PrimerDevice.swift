@@ -1962,6 +1962,16 @@ final class PrimerDevice {
         case .unauthorized:
             refusal.refuse("unauthorized")
             return .refused("unauthorized")
+        case .signedInCustomerRequired(let message):
+            return .faulted("signed_in_customer_required: \(message)")
+        case .identityProofRequired(let message):
+            return .later("identity_proof_required: \(message)")
+        case .invalidIdentityProof(let message):
+            return .later("invalid_identity_proof: \(message)")
+        case .customDataAccessDenied(let message):
+            return .faulted("sdk_custom_record_access_denied: \(message)")
+        case .draftSnapshotUnavailable(_, let message):
+            return .later("draft_snapshot_unavailable: \(message)")
         case .gone:
             refusal.refuse("gone")
             return .refused("gone")

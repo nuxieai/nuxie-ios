@@ -99,6 +99,7 @@ final class NuxieCore: @unchecked Sendable {
     let initialInstallId: UUID
     let initialSnapshot: SyncStateSnapshot
 
+    private let publishedCustomDataCache: PublishedCustomDataCache
     private let runnerStateLock = NSLock()
     private var startupTasks: [Task<Void, Never>] = []
     private var facadeStreamContinuation: AsyncStream<@Sendable () async -> Void>.Continuation?
@@ -201,11 +202,19 @@ final class NuxieCore: @unchecked Sendable {
         )
         self.identity = identity
 
+        let publishedCustomDataCache = PublishedCustomDataCache(
+            initialData: previewRuntime?.isEnded == true ? nil : initialSnapshot.published?.sdkCustomData
+        )
+        self.publishedCustomDataCache = publishedCustomDataCache
+
         let api: any NuxieSyncApiProtocol = overrides.api ?? NuxieSyncApi(
             apiKey: configuration.apiKey,
             baseURL: configuration.apiEndpoint,
             urlSession: internalConfig.urlSession,
             previewTransport: effectiveTransport,
+            identityProofProvider: { [weak identity] in
+                identity?.getIdentityProof()
+            },
             detectedURLSchemesHeader: overrides.detectedURLSchemesHeader
                 ?? PreviewURLSchemeCollector.collectHeaderValue(from: Bundle.main.infoDictionary)
         )
@@ -317,6 +326,12 @@ final class NuxieCore: @unchecked Sendable {
             inlineProtectionEpochProvider: inlineProtectionEpochProvider,
             startupMetrics: startupMetrics,
             isPreviewSession: previewRuntime != nil,
+            identityProofProvider: { [weak identity] distinctId in
+                identity?.identityProof(for: distinctId)
+            },
+            onPublishedCustomDataChanged: { [weak publishedCustomDataCache] customData in
+                publishedCustomDataCache?.update(customData)
+            },
             onPreviewCommandMetadata: previewRuntime?.onCommandMetadata,
             onPreviewSessionEnded: previewRuntime?.onSessionEnded,
             onPlatformRuntimeIdentifier: onPlatformRuntimeIdentifier
@@ -760,6 +775,14 @@ final class NuxieCore: @unchecked Sendable {
         await syncStore.close()
     }
 
+    func getPublishedCustomData() -> SdkPublicCustomData? {
+        publishedCustomDataCache.get()
+    }
+
+    func clearPublishedCustomData() {
+        publishedCustomDataCache.update(nil)
+    }
+
     func nextNuxAdmission() -> UInt64 {
         runnerStateLock.withLock {
             nuxAdmissionCounter &+= 1
@@ -889,6 +912,23 @@ final class NuxieCore: @unchecked Sendable {
                 }
             }
         }
+    }
+}
+
+private final class PublishedCustomDataCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var data: SdkPublicCustomData?
+
+    init(initialData: SdkPublicCustomData?) {
+        self.data = initialData
+    }
+
+    func get() -> SdkPublicCustomData? {
+        lock.withLock { data }
+    }
+
+    func update(_ newData: SdkPublicCustomData?) {
+        lock.withLock { data = newData }
     }
 }
 

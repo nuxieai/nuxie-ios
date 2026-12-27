@@ -322,7 +322,8 @@ package actor SyncStore {
         let db = try requireDB()
         let (seq, updatedInstall): (Int64, SyncInstallState?) = try inTransaction(db) {
             try assertActive(expectedInstallId: expectedInstallId, expectedDistinctIds: expectedDistinctIds)
-            let data = try encodeCheckedSyncPayload(payload, maxBytes: maxBytes)
+            let persistedPayload = payload.withoutSensitiveProof
+            let data = try encodeCheckedSyncPayload(persistedPayload, maxBytes: maxBytes)
             let seq = try insertOutboxRowLocked(
                 db: db,
                 kind: payload.kindName,
@@ -900,7 +901,7 @@ package actor SyncStore {
                 } else {
                     n = nextN
                     nextN += 1
-                    let frozenData = try encodeJSON(payload)
+                    let frozenData = try encodeJSON(payload.withoutSensitiveProof)
                     sqlite3_reset(assignStmt)
                     sqlite3_clear_bindings(assignStmt)
                     sqlite3_bind_int64(assignStmt, 1, n)
@@ -1141,6 +1142,7 @@ package actor SyncStore {
                         tag: mergedPublished.tag,
                         experiences: mergedExperiences,
                         countedEvents: mergedPublished.countedEvents,
+                        sdkCustomData: mergedPublished.sdkCustomData,
                         assetBaseUrl: mergedPublished.assetBaseUrl,
                         hasDroppedEntries: true,
                         isProvisional: existing.isProvisional && carriedOverFromExisting,
@@ -1152,6 +1154,7 @@ package actor SyncStore {
                         tag: mergedPublished.tag,
                         experiences: mergedPublished.experiences,
                         countedEvents: mergedPublished.countedEvents,
+                        sdkCustomData: mergedPublished.sdkCustomData,
                         assetBaseUrl: mergedPublished.assetBaseUrl,
                         hasDroppedEntries: mergedPublished.hasDroppedEntries,
                         isProvisional: false,
@@ -1179,6 +1182,7 @@ package actor SyncStore {
                     tag: existing.tag,
                     experiences: existing.experiences,
                     countedEvents: existing.countedEvents,
+                    sdkCustomData: existing.sdkCustomData,
                     assetBaseUrl: existing.assetBaseUrl,
                     hasDroppedEntries: existing.hasDroppedEntries,
                     isProvisional: false,
@@ -1697,6 +1701,7 @@ package actor SyncStore {
             tag: existing.tag,
             experiences: existing.experiences,
             countedEvents: mergedCounted,
+            sdkCustomData: existing.sdkCustomData,
             assetBaseUrl: existing.assetBaseUrl,
             hasDroppedEntries: true,
             isProvisional: true,
@@ -1730,6 +1735,7 @@ package actor SyncStore {
         let existingUnconfirmedEmptyEdge = (cachedState.published?.isFromOrigin == false)
             && cachedState.published?.experiences.isEmpty == true
             && cachedState.published?.countedEvents.isEmpty == true
+            && cachedState.published?.sdkCustomData == nil
         if cachedState.published?.hasUsableCatalog == true && !existingUnconfirmedEmptyEdge {
             // Startup overwrite protection: keep the installed catalog, but when both
             // responses came from Edge (`!existing.isFromOrigin`), atomically union any
@@ -1754,7 +1760,8 @@ package actor SyncStore {
         )
         if existingUnconfirmedEmptyEdge
             && verifiedPublished.experiences.isEmpty
-            && verifiedPublished.countedEvents.isEmpty {
+            && verifiedPublished.countedEvents.isEmpty
+            && verifiedPublished.sdkCustomData == nil {
             return (cachedState, false)
         }
         let finalPublished: SyncPublished
@@ -1779,6 +1786,7 @@ package actor SyncStore {
                 tag: verifiedPublished.tag,
                 experiences: verifiedPublished.experiences,
                 countedEvents: mergedCounted,
+                sdkCustomData: verifiedPublished.sdkCustomData ?? cachedState.published?.sdkCustomData,
                 assetBaseUrl: verifiedPublished.assetBaseUrl,
                 hasDroppedEntries: true,
                 isProvisional: true,
@@ -1840,6 +1848,7 @@ package actor SyncStore {
                 tag: verifiedPublished.tag,
                 experiences: verifiedPublished.experiences,
                 countedEvents: mergedCounted,
+                sdkCustomData: verifiedPublished.sdkCustomData ?? cachedState.published?.sdkCustomData,
                 assetBaseUrl: verifiedPublished.assetBaseUrl,
                 hasDroppedEntries: true,
                 isProvisional: true,
@@ -2025,6 +2034,7 @@ package actor SyncStore {
                 tag: verified.tag,
                 experiences: verified.experiences,
                 countedEvents: verified.countedEvents,
+                sdkCustomData: verified.sdkCustomData,
                 assetBaseUrl: verified.assetBaseUrl,
                 hasDroppedEntries: true,
                 isProvisional: verified.isProvisional,
@@ -2465,6 +2475,7 @@ package actor SyncStore {
             tag: published.tag,
             experiences: verifiedEntries,
             countedEvents: published.countedEvents,
+            sdkCustomData: published.sdkCustomData,
             assetBaseUrl: published.assetBaseUrl,
             hasDroppedEntries: dropped || published.isProvisional,
             isProvisional: published.isProvisional,
@@ -2673,6 +2684,7 @@ package actor SyncStore {
                         tag: verified.tag,
                         experiences: verified.experiences,
                         countedEvents: verified.countedEvents,
+                        sdkCustomData: verified.sdkCustomData,
                         assetBaseUrl: verified.assetBaseUrl,
                         hasDroppedEntries: true,
                         isProvisional: verified.isProvisional,
@@ -2716,6 +2728,7 @@ package actor SyncStore {
                 tag: cachedPublished.tag,
                 experiences: eagerPrefix,
                 countedEvents: cachedPublished.countedEvents,
+                sdkCustomData: cachedPublished.sdkCustomData,
                 assetBaseUrl: cachedPublished.assetBaseUrl,
                 hasDroppedEntries: true,
                 droppedDuringDecode: cachedPublished.droppedDuringDecode,
