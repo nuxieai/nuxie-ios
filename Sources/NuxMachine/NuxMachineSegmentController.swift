@@ -87,6 +87,9 @@ package final class NuxMachineSegmentController: UINavigationController {
     /// Told when the person's swipe back of that page ends: whether UIKit
     /// popped it, or the swipe was let go and the page is back.
     package var onPopEnded: (@MainActor (NuxMachineShown, Bool) -> Void)?
+    /// Told when this segment's environment traits or window attachment changes.
+    package var onEnvironmentChange: (@MainActor () -> Void)?
+    private var wasInWindow = false
 
     /// How UIKit animated the last change of pages, as it said when it
     /// asked for the animation: a push when the new top page is new, a pop
@@ -154,6 +157,34 @@ package final class NuxMachineSegmentController: UINavigationController {
             applyDetents()
             sheet.prefersGrabberVisible = false
         }
+        if #available(iOS 17.0, *) {
+            registerForTraitChanges(
+                [UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self, UITraitLegibilityWeight.self]
+            ) { (self: NuxMachineSegmentController, previous: UITraitCollection) in
+                self.handleEnvironmentTraitChange(from: previous)
+            }
+        }
+    }
+
+    override package func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if #available(iOS 17.0, *) { return }
+        handleEnvironmentTraitChange(from: previousTraitCollection)
+    }
+
+    private func handleEnvironmentTraitChange(from previousTraitCollection: UITraitCollection?) {
+        if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection)
+            || traitCollection.preferredContentSizeCategory != previousTraitCollection?.preferredContentSizeCategory
+            || traitCollection.legibilityWeight != previousTraitCollection?.legibilityWeight {
+            onEnvironmentChange?()
+        }
+    }
+
+    override package func viewDidAppear(_ animated: Bool) { super.viewDidAppear(animated); notifyWindowAttachmentIfChanged() }
+    override package func viewDidDisappear(_ animated: Bool) { super.viewDidDisappear(animated); notifyWindowAttachmentIfChanged() }
+    private func notifyWindowAttachmentIfChanged() {
+        let inWindow = viewIfLoaded?.window != nil
+        if inWindow != wasInWindow { wasInWindow = inWindow; onEnvironmentChange?() }
     }
 
     required init?(coder: NSCoder) {

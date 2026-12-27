@@ -246,7 +246,21 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
     /// one presenter moves it to what is on top when it unblocks one that
     /// shows no page, since what was on top when the record started may be
     /// another record's page, gone by then.
-    package weak var host: UIViewController?
+    package weak var host: UIViewController? {
+        didSet {
+            guard host !== oldValue else { return }
+            updateHostTraitObserver(active: !ended)
+            refreshCachedColorScheme()
+            environmentDirty = true
+            loop?.requestFrame()
+        }
+    }
+    private weak var observedHost: UIViewController?
+    private var hostTraitRegistration: AnyObject?
+    private var cachedColorScheme: ExperienceColorScheme = .light
+    private var environmentDirty = true
+    package private(set) var environmentEvaluationCountForTesting = 0
+    package var cachedColorSchemeForTesting: ExperienceColorScheme { cachedColorScheme }
     private let onStatus: @MainActor (NuxMachineSheetStatus) -> Void
     private var state = NuxMachineSheetState()
     /// The root slot `plan` as last read from the edge, for the host to show.
@@ -349,6 +363,8 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
             guard oldValue != colorSchemeMode else { return }
             for controller in controllers.values { applyColorSchemeMode(to: controller) }
             for segment in segments.values { applyColorSchemeMode(to: segment) }
+            refreshCachedColorScheme()
+            environmentDirty = true
             loop?.requestFrame()
         }
     }
@@ -362,6 +378,7 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
     package var reducesMotion: Bool? {
         didSet {
             guard oldValue != reducesMotion else { return }
+            environmentDirty = true
             loop?.requestFrame()
         }
     }
@@ -375,12 +392,15 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
     /// The phone's Reduce Motion setting as the presenter reads it, which a
     /// check replaces to change it the way the phone does, with only the
     /// notice to say so.
-    package var phoneReducesMotion: () -> Bool = { UIAccessibility.isReduceMotionEnabled }
+    package var phoneReducesMotion: () -> Bool = { UIAccessibility.isReduceMotionEnabled } {
+        didSet { environmentDirty = true }
+    }
 
     /// Optional stand-in for Reduce Transparency (tests); `nil` follows the phone setting.
     package var reducesTransparency: Bool? {
         didSet {
             guard oldValue != reducesTransparency else { return }
+            environmentDirty = true
             loop?.requestFrame()
         }
     }
@@ -391,13 +411,16 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
     }
 
     /// The phone's Reduce Transparency setting as the presenter reads it.
-    package var phoneReducesTransparency: () -> Bool = { UIAccessibility.isReduceTransparencyEnabled }
+    package var phoneReducesTransparency: () -> Bool = { UIAccessibility.isReduceTransparencyEnabled } {
+        didSet { environmentDirty = true }
+    }
 
     /// Optional stand-in for hardware haptic capability (tests); `nil` reads
     /// `CHHapticEngine.capabilitiesForHardware().supportsHaptics`.
     package var supportsHapticsOverride: Bool? {
         didSet {
             guard oldValue != supportsHapticsOverride else { return }
+            environmentDirty = true
             loop?.requestFrame()
         }
     }
@@ -408,7 +431,9 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
     }
 
     /// Hardware haptic capability reader, replaceable in tests.
-    package var phoneSupportsHaptics: () -> Bool = { NuxDefaultHapticEngine.hardwareSupportsHaptics }
+    package var phoneSupportsHaptics: () -> Bool = { NuxDefaultHapticEngine.hardwareSupportsHaptics } {
+        didSet { environmentDirty = true }
+    }
 
     /// Close reason recorded when this presenter stopped its edge, so concurrent
     /// host cleanup (`PrimerDevice.recordOver`) preserves `.finished` semantics.
@@ -531,6 +556,8 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
         self.host = host
         self.onStatus = onStatus
         super.init()
+        refreshCachedColorScheme()
+        updateHostTraitObserver(active: true)
     }
 
     /// A presenter that embeds its root segment directly inside `inlineContainer`
@@ -874,6 +901,7 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
         events.append(event)
         guard !sending else { return }
         sending = true
+        let previousBottomSegment = bottomSegment
         while !events.isEmpty {
             let next = events.removeFirst()
             switch next {
@@ -913,6 +941,10 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
         controllers = controllers.filter { held.contains($0.key) }
         let kept = state.segments.map(\.id)
         segments = segments.filter { kept.contains($0.key) }
+        if bottomSegment !== previousBottomSegment {
+            refreshCachedColorScheme()
+            environmentDirty = true
+        }
         if !retiringInlineSegments.isEmpty {
             let waitingActive = awaitingInlineReplacement.map { seg in
                 inlineSegmentIDs.contains(seg.id) && segments[seg.id] === seg && seg.parent != nil
@@ -1008,6 +1040,7 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
             // The lane's own work keeps what it uses until it is over; the
             // presenter keeps nothing.
             logger.info("machine.release")
+            updateHostTraitObserver(active: false)
             scheduled.cancelWake()
             scheduled.stopObserving()
             scheduled.loop = nil
@@ -1018,6 +1051,7 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
             revealAwaitingInlineReplacement()
             toldPlaces = NuxMachineToldPlaces()
             addressSession = nil
+            environmentDirty = true
         }
     }
 
@@ -1093,6 +1127,7 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
             }
             segment.onPopBegan = { [weak self] page in self?.send(.edgeSwipeBegan(page)) }
             segment.onPopEnded = { [weak self] page, completed in self?.send(.edgeSwipeEnded(page, completed: completed)) }
+            segment.onEnvironmentChange = { [weak self] in self?.environmentChanged() }
             applyColorSchemeMode(to: segment)
             segments[id] = segment
             inlineSegmentIDs.insert(id)
@@ -1167,6 +1202,7 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
         }
         segment.onPopBegan = { [weak self] page in self?.send(.edgeSwipeBegan(page)) }
         segment.onPopEnded = { [weak self] page, completed in self?.send(.edgeSwipeEnded(page, completed: completed)) }
+        segment.onEnvironmentChange = { [weak self] in self?.environmentChanged() }
         applyColorSchemeMode(to: segment)
         segment.presentationController?.delegate = self
         segments[id] = segment
@@ -1680,22 +1716,35 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
     /// Screen calls this when UIKit says so; the environment is read again,
     /// and told if it changed, before the next frame.
     package func environmentChanged() {
+        refreshCachedColorScheme()
+        environmentDirty = true
         loop?.requestFrame()
+    }
+
+    private func updateHostTraitObserver(active: Bool) {
+        if #available(iOS 17.0, *), let host = observedHost,
+           let registration = hostTraitRegistration as? any UITraitChangeRegistration {
+            host.unregisterForTraitChanges(registration)
+        }
+        observedHost = nil
+        hostTraitRegistration = nil
+        guard active, #available(iOS 17.0, *), !ended, let host else { return }
+        observedHost = host
+        hostTraitRegistration = host.registerForTraitChanges(
+            [UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self, UITraitLegibilityWeight.self]
+        ) { [weak self] (_: UIViewController, _) in self?.environmentChanged() }
     }
 
     /// Tell the session the client's environment at `now`, when it is not
     /// the one it was last told. Runs inside the loop's lane, so it reaches
-    /// the edge between frames, never inside a step.
-    ///
-    /// The same environment is told once. It is read before every frame,
-    /// and UIKit says a Screen's traits changed for each Screen of the
-    /// session (a sheet over a sheet hears the change twice); the machine
-    /// would write nothing for a repeat, but each would still take a turn of
-    /// the edge and a call into the session. A change and its return (iOS
-    /// draws both schemes for the app switcher as the app goes to the
-    /// background) are two environments, and each is told.
+    /// the edge between frames, never inside a step. Steady-state frames
+    /// short-circuit in O(1) when no trait, mode, segment, or notice changed.
     private func tellEnvironment(at now: Int64) async {
         guard let edge = loop?.edge else { return }
+        guard environmentDirty || environment == nil else { return }
+        environmentDirty = false
+        refreshCachedColorScheme()
+        environmentEvaluationCountForTesting += 1
         let current = Self.environment(
             dark: colorScheme == .dark,
             in: textTraits,
@@ -1722,19 +1771,16 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
         state.segments.first.flatMap { segments[$0.id] }
     }
 
-    /// The scheme the session draws in, read from one place: the bottom
-    /// segment, as the SDK's experience screens read their own
-    /// ([`ExperienceColorScheme.init(drawnBy:host:)`]); every one above it
-    /// is presented over it, and every page is inside one, and has the
-    /// same. With none presented, the scheme one presented now would draw
-    /// in: the app's fixed scheme, or with `system` the host's.
-    private var colorScheme: ExperienceColorScheme {
+    private var colorScheme: ExperienceColorScheme { cachedColorScheme }
+
+    private func refreshCachedColorScheme() {
         let hostStyle = self.host?.traitCollection.userInterfaceStyle
         if let bottom = bottomSegment {
-            return ExperienceColorScheme(drawnBy: bottom, host: hostStyle)
+            cachedColorScheme = ExperienceColorScheme(drawnBy: bottom, host: hostStyle)
+            return
         }
         let forced = colorSchemeMode.userInterfaceStyle
-        return ExperienceColorScheme(own: forced, forced: forced, inWindow: false, host: hostStyle)
+        cachedColorScheme = ExperienceColorScheme(own: forced, forced: forced, inWindow: false, host: hostStyle)
     }
 
     /// The traits the session's text sizes are read from, the ones the

@@ -94,6 +94,8 @@ package final class NuxMachineScreenViewController: UIViewController {
     /// Current number of uncompleted Metal frames in flight on this surface,
     /// for unit tests verifying bounded 3-deep submission and drain behavior.
     package var inFlightFrameCountForTesting: Int { inFlightFrames.inFlightCount }
+    /// Test seam invoked on `drawableQueue` to observe/override off-main drawable acquisition.
+    package var acquireDrawableForTesting: (@Sendable (@Sendable () -> NuxieNativeDrawable?) -> NuxieNativeDrawable?)?
     /// Whether this Screen currently needs pre-step size preparation, for unit tests.
     package var needsSizePreparationForTesting: Bool { needsSizePreparation }
     /// Whether this Screen currently needs `trustPointerTimes` before stepping pointers, for unit tests.
@@ -195,6 +197,9 @@ package final class NuxMachineScreenViewController: UIViewController {
     /// buffers. Eliminates per-frame `await completion.wait()` stalls on steady-
     /// state 120 Hz frames while bounding GPU queue depth and draining on resize.
     private let inFlightFrames = NuxMachineInFlightFrameGate(maxInFlight: 3)
+    /// Dedicated `.userInteractive` serial queue for off-main `CAMetalLayer.nextDrawable()`.
+    private let drawableQueue = DispatchQueue(label: "com.nuxie.machine.drawable", qos: .userInteractive)
+    fileprivate let drawableGate: DrawableAcquisitionGate
     /// The size the last frame that reached the screen was drawn at.
     private var drawnAt: Size?
     /// The color the surface is cleared to before each draw: the
@@ -417,10 +422,31 @@ package final class NuxMachineScreenViewController: UIViewController {
         self.systemBars = presented.systemBars
         self.islands = NuxMachineIslandsView()
         self.delivery = loop.delivery
+        self.drawableGate = DrawableAcquisitionGate(
+            backgrounded: UIApplication.shared.applicationState == .background,
+            loopStopSignal: loop.stopSignal
+        )
         super.init(nibName: nil, bundle: nil)
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(applicationDidEnterBackground(_:)),
+                           name: UIApplication.didEnterBackgroundNotification, object: nil)
+        center.addObserver(self, selector: #selector(applicationWillEnterForeground(_:)),
+                           name: UIApplication.willEnterForegroundNotification, object: nil)
+        if #available(iOS 17.0, *) {
+            registerForTraitChanges(
+                [UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self, UITraitLegibilityWeight.self]
+            ) { (self: NuxMachineScreenViewController, previous: UITraitCollection) in
+                self.handleEnvironmentTraitChange(from: previous)
+            }
+        }
         self.islands.onUnplaced = { [weak self] event in
             self?.onIslandUnplaced?(event)
         }
+    }
+
+    deinit {
+        drawableGate.setStopped(true)
+        NotificationCenter.default.removeObserver(self)
     }
 
     /// Take what the session shows of this presentation now: what a swipe
@@ -550,6 +576,7 @@ package final class NuxMachineScreenViewController: UIViewController {
             // Out of its window the Screen is stepped no more: what the
             // screen reader asked of it goes, so nothing waits for frames.
             if surface.window == nil {
+                drawableGate.invalidate()
                 dropScreenReaderRequests()
                 cancelShimmerObservation()
                 cancelShellRevealObservation()
@@ -557,6 +584,9 @@ package final class NuxMachineScreenViewController: UIViewController {
                 cancelSimulatorDrawableObservation()
                 #endif
             } else {
+                if surface.isHidden || surface.metalLayer.isHidden {
+                    drawableGate.invalidate()
+                }
                 observeShimmerDisplayIfNeeded()
                 observeShellDismissalIfNeeded()
                 #if targetEnvironment(simulator)
@@ -1011,6 +1041,11 @@ package final class NuxMachineScreenViewController: UIViewController {
 
     override package func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
+        if #available(iOS 17.0, *) { return }
+        handleEnvironmentTraitChange(from: previousTraitCollection)
+    }
+
+    private func handleEnvironmentTraitChange(from previousTraitCollection: UITraitCollection?) {
         let colors = traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection)
         let textSize = traitCollection.preferredContentSizeCategory
             != previousTraitCollection?.preferredContentSizeCategory
@@ -1019,6 +1054,12 @@ package final class NuxMachineScreenViewController: UIViewController {
         if colors, isViewLoaded { applyPalette() }
         guard colors || textSize || boldText else { return }
         onEnvironmentChange?()
+    }
+
+    @objc private func applicationDidEnterBackground(_ notification: Notification) { drawableGate.setBackgrounded(true) }
+    @objc private func applicationWillEnterForeground(_ notification: Notification) {
+        drawableGate.setBackgrounded(false)
+        loop?.requestFrame()
     }
 
     /// The safe area changed with no change of size (the status bar came or
@@ -1062,10 +1103,24 @@ package final class NuxMachineScreenViewController: UIViewController {
     /// Whether this Screen is in a window of a scene in the foreground,
     /// with a size: whether it is drawn.
     fileprivate var isDrawable: Bool {
-        guard hasSize, let scene = surface.window?.windowScene,
-              scene.activationState == .foregroundActive || scene.activationState == .foregroundInactive
-        else { return false }
-        return true
+        guard hasSize, isSurfacePresentable(requireWindowScene: true) else { return false }
+        return !surface.metalLayer.isHidden
+    }
+
+    private func isSurfacePresentable(requireWindowScene: Bool) -> Bool {
+        guard !drawableGate.isBackgrounded, UIApplication.shared.applicationState != .background,
+              let window = surface.window, !window.isHidden, !surface.isHidden, !view.isHidden else { return false }
+        if let state = window.windowScene?.activationState {
+            return state == .foregroundActive || state == .foregroundInactive
+        }
+        return !requireWindowScene
+    }
+
+    private func canAcquireDrawable(for runtime: NuxieNativeRuntime, expectedSize: Size) -> Bool {
+        guard loop?.stopped != true, isSurfacePresentable(requireWindowScene: false),
+              sized == expectedSize, sizedRuntime === runtime else { return false }
+        let layer = surface.metalLayer
+        return !layer.isHidden && layer.device != nil && layer.drawableSize.width > 0 && layer.drawableSize.height > 0
     }
 
     /// The surface's size in pixels and the scale it is drawn at, while it
@@ -1132,6 +1187,7 @@ package final class NuxMachineScreenViewController: UIViewController {
     fileprivate func applySize(_ runtime: NuxieNativeRuntime) async throws {
         guard let initialSize = measured, sized != initialSize || sizedRuntime !== runtime else { return }
         if sized != nil {
+            drawableGate.invalidate()
             await inFlightFrames.drain()
         }
         guard let size = measured, sized != size || sizedRuntime !== runtime else { return }
@@ -1418,58 +1474,85 @@ package final class NuxMachineScreenViewController: UIViewController {
         }
     }
 
+    private nonisolated static func acquireDrawableAndRender(
+        runtime: NuxieNativeRuntime, layerBox: UncheckedMetalLayerBox, queue: DispatchQueue,
+        gate: DrawableAcquisitionGate, generation: UInt64, scale: Float, clearColor: UInt32,
+        semanticsMode: NuxieNativeSemanticsCaptureMode, islands: [NuxieNativeSceneObject],
+        inFlightGate: NuxMachineInFlightFrameGate, firstFrameCompletion: NuxMachineFrameCompletion?,
+        testHook: (@Sendable (@Sendable () -> NuxieNativeDrawable?) -> NuxieNativeDrawable?)?,
+        onFirstPresented: (@Sendable (UInt64) -> Void)?
+    ) async throws -> NuxieNativeRenderedFrame? {
+        let acquired: NuxieNativeDrawable? = await withCheckedContinuation { continuation in
+            queue.async {
+                guard gate.isAllowed(generation: generation) else { return continuation.resume(returning: nil) }
+                let acquireRaw: @Sendable () -> NuxieNativeDrawable? = {
+                    guard let raw = layerBox.layer.nextDrawable(), gate.isAllowed(generation: generation) else { return nil }
+                    #if !targetEnvironment(simulator)
+                    if let onFirstPresented {
+                        raw.addPresentedHandler { presented in
+                            if presented.presentedTime.isFinite, presented.presentedTime > 0 {
+                                onFirstPresented(UInt64((presented.presentedTime * 1_000_000_000.0).rounded()))
+                            }
+                        }
+                    }
+                    #else
+                    _ = onFirstPresented
+                    #endif
+                    return NuxieNativeDrawable(raw)
+                }
+                let candidate: NuxieNativeDrawable? = if let testHook { testHook(acquireRaw) } else { acquireRaw() }
+                continuation.resume(returning: gate.isAllowed(generation: generation) ? candidate : nil)
+            }
+        }
+        guard let drawable = acquired, gate.isAllowed(generation: generation) else {
+            inFlightGate.release(); return nil
+        }
+        let frame = try await runtime.renderFrame(
+            layoutScaleFactor: scale, drawable: .available(drawable), clearColor: clearColor,
+            semanticsMode: semanticsMode, islands: islands,
+            completion: { inFlightGate.release(); firstFrameCompletion?.fire() }
+        )
+        if let firstFrameCompletion { await firstFrameCompletion.wait() }
+        return frame
+    }
+
     fileprivate func draw(_ runtime: NuxieNativeRuntime, islands reads: [NuxMachineIslandRead],
                           drawnFields drawnReads: [NuxMachineDrawnFieldRead] = [],
                           completedTextEdits: [NuxieNativeSceneObject: Int] = [:],
                           covered: Set<NuxMachineShown>, stepping: Bool) async throws -> NuxMachineDrawn {
         currentRuntime = runtime
         guard let size = sized else { return .unsized }
+        guard canAcquireDrawable(for: runtime, expectedSize: size),
+              drawableGate.currentGenerationIfAllowed() != nil else { return .again }
         await inFlightFrames.acquire()
-        var completionTransferred = false
-        defer {
-            if !completionTransferred {
-                inFlightFrames.release()
-            }
+        guard canAcquireDrawable(for: runtime, expectedSize: size),
+              let generation = drawableGate.currentGenerationIfAllowed() else {
+            inFlightFrames.release()
+            return .again
         }
-        guard let drawable = surface.metalLayer.nextDrawable() else { return .again }
-        #if !targetEnvironment(simulator)
-        if !firstVisibleFrameReported {
-            drawable.addPresentedHandler { [weak self] presentedDrawable in
-                // Metal sets `presentedTime == 0` for dropped/unpresented drawables;
-                // ignore those and keep observing until a frame actually presents.
-                let presentedTime = presentedDrawable.presentedTime
-                guard presentedTime.isFinite, presentedTime > 0 else { return }
-                let presentedUptimeNanos = UInt64((presentedTime * 1_000_000_000.0).rounded())
-                Task { @MainActor [weak self] in
-                    self?.markDrawablePresented(uptimeNanos: presentedUptimeNanos)
-                }
-            }
-        }
-        #endif
         let islandBoxes = reads.isEmpty && drawnReads.isEmpty
-            ? []
-            : (reads.map(\.island.box) + drawnReads.map(\.field.box))
+            ? [] : (reads.map(\.island.box) + drawnReads.map(\.field.box))
         lastIslandBoxes = islandBoxes
         let hasIslands = !islandBoxes.isEmpty
         let semanticsMode = semanticsCaptureMode(hasIslands: hasIslands, stepping: stepping)
-        let awaitsCompletion = framesDrawn == 0 || needsFreshDrawAfterRecovery
-        let firstFrameCompletion = awaitsCompletion ? NuxMachineFrameCompletion() : nil
-        let gate = inFlightFrames
-        completionTransferred = true
-        let frame = try await runtime.renderFrame(
-            layoutScaleFactor: size.scale,
-            drawable: .available(NuxieNativeDrawable(drawable)),
-            clearColor: canvas,
-            semanticsMode: semanticsMode,
-            islands: semanticsMode == .full ? islandBoxes : [],
-            completion: {
-                gate.release()
-                firstFrameCompletion?.fire()
+        let firstFrameCompletion = (framesDrawn == 0 || needsFreshDrawAfterRecovery)
+            ? NuxMachineFrameCompletion() : nil
+        var onFirstPresented: (@Sendable (UInt64) -> Void)?
+        #if !targetEnvironment(simulator)
+        if !firstVisibleFrameReported {
+            onFirstPresented = { [weak self] nanos in
+                Task { @MainActor in if let self { self.markDrawablePresented(uptimeNanos: nanos) } }
             }
-        )
-        if let firstFrameCompletion {
-            await firstFrameCompletion.wait()
         }
+        #endif
+        guard let frame = try await Self.acquireDrawableAndRender(
+            runtime: runtime, layerBox: UncheckedMetalLayerBox(layer: surface.metalLayer),
+            queue: drawableQueue, gate: drawableGate, generation: generation,
+            scale: size.scale, clearColor: canvas, semanticsMode: semanticsMode,
+            islands: semanticsMode == .full ? islandBoxes : [], inFlightGate: inFlightFrames,
+            firstFrameCompletion: firstFrameCompletion, testHook: acquireDrawableForTesting,
+            onFirstPresented: onFirstPresented
+        ) else { return .again }
         try Self.requireHealthy(frame.outcome, doing: "render")
         guard frame.outcome.disposition == .presented else { return .again }
         framesDrawn += 1
@@ -2467,6 +2550,7 @@ package final class NuxMachineScreenLoop {
     package var screens: [NuxMachineScreenViewController] = [] {
         didSet {
             for screen in oldValue where !screens.contains(where: { $0 === screen }) {
+                screen.drawableGate.invalidate()
                 screen.dropScreenReaderRequests()
             }
             updateDisplayLinkFrameRate()
@@ -2480,10 +2564,12 @@ package final class NuxMachineScreenLoop {
     package var inputWaits: Bool { screens.contains { $0.hasInput } }
 
     package private(set) var stopped = false
+    fileprivate let stopSignal = LoopStopSignal()
     // Touched off the main actor only by `deinit`, after every other use.
     private nonisolated(unsafe) var displayLink: CADisplayLink?
     private var appliedMaxFramesPerSecond: Int = 0
     private var frameInFlight = false
+    private var pendingTickTimestamp: CFTimeInterval?
     private var frameRequested = true
     /// The display time of the last frame; none after a rest, so the frame
     /// that wakes the loop advances by zero, not by the time it rested.
@@ -2512,6 +2598,7 @@ package final class NuxMachineScreenLoop {
     }
 
     deinit {
+        stopSignal.markStopped()
         displayLink?.invalidate()
         notificationTokens.forEach(NotificationCenter.default.removeObserver)
     }
@@ -2572,6 +2659,8 @@ package final class NuxMachineScreenLoop {
     }
 
     package var hasFrameRequestedForTesting: Bool { frameRequested }
+    package var isFrameInFlightForTesting: Bool { frameInFlight }
+    package var hasPendingTickForTesting: Bool { pendingTickTimestamp != nil }
 
     package func clearFrameRequestedForTesting() {
         frameRequested = false
@@ -2584,6 +2673,8 @@ package final class NuxMachineScreenLoop {
     /// and a frame waiting there finds the loop stopped and does nothing.
     package func stop() {
         stopped = true
+        stopSignal.markStopped()
+        pendingTickTimestamp = nil
         displayLink?.invalidate()
         displayLink = nil
         appliedMaxFramesPerSecond = 0
@@ -2605,14 +2696,23 @@ package final class NuxMachineScreenLoop {
     /// One display tick: the frame takes the input waiting now and its
     /// place in the lane at once ([`NuxMachineLane.post(_:)`]), after
     /// every edit made before the tick and before every edit made after it.
-    /// The display link calls it; checks call it by hand.
+    /// When a frame is already in flight, coalesces at most one pending tick to
+    /// dispatch immediately on completion. The display link calls it; checks call it by hand.
     package func tick(at timestamp: CFTimeInterval) {
-        guard !stopped, !frameInFlight else { return }
+        guard !stopped else { return }
+        if frameInFlight {
+            pendingTickTimestamp = pendingTickTimestamp.map { max($0, timestamp) } ?? timestamp
+            return
+        }
+        startFrame(at: timestamp)
+    }
+
+    private func startFrame(at timestamp: CFTimeInterval) {
         frameRequested = false
         frameInFlight = true
         let input = takeInput()
         let elapsed = lastTimestamp.map { Float(max(0, timestamp - $0)) } ?? 0
-        lastTimestamp = timestamp
+        lastTimestamp = lastTimestamp.map { max($0, timestamp) } ?? timestamp
         lane.post { [weak self] in
             await self?.runFrame(pointers: input.pointers, semanticTaps: input.semanticTaps,
                                  scrolls: input.scrolls, focusInputs: input.focusInputs,
@@ -2670,6 +2770,7 @@ package final class NuxMachineScreenLoop {
                     touching.completePendingTextEdits(deferred)
                 }
             }
+            pendingTickTimestamp = nil
             frameInFlight = false
             return
         }
@@ -2791,6 +2892,7 @@ package final class NuxMachineScreenLoop {
                     touching.completePendingTextEdits(deferred)
                 }
             }
+            pendingTickTimestamp = nil
             frameInFlight = false
             let fault = error as? NuxMachineEdgeFault
                 ?? NuxMachineEdgeFault(code: "engine.\(doing)", detail: "\(error)")
@@ -2798,7 +2900,6 @@ package final class NuxMachineScreenLoop {
             onFault?(fault)
             return
         }
-        frameInFlight = false
         await after()
         // The Screen whose pointers the frame carried hears which of them
         // a scroll took once the whole frame has landed: its fields placed,
@@ -2813,7 +2914,20 @@ package final class NuxMachineScreenLoop {
             touching.heard(pointers, taken: frame.takenPointers, placed: touchingPlaced,
                            forwarded: frame.touchesForwarded)
         }
+        let pending = pendingTickTimestamp
+        pendingTickTimestamp = nil
+        frameInFlight = false
+        guard !stopped else { return }
+        if let pending, shouldContinue(after: frame, drawing: drawing) {
+            displayLink?.isPaused = false
+            startFrame(at: pending)
+            return
+        }
         rest(after: frame, drawing: drawing)
+    }
+
+    private func shouldContinue(after frame: NuxMachineFrame, drawing: Bool) -> Bool {
+        frameRequested || inputWaits || (drawing && frame.keepGoing)
     }
 
     /// Rest unless something asks for another frame: an ask since this
@@ -2821,9 +2935,9 @@ package final class NuxMachineScreenLoop {
     /// reader's tap waiting, or on screen the engine's step.
     private func rest(after frame: NuxMachineFrame, drawing: Bool) {
         guard !stopped else { return }
-        let another = frameRequested || inputWaits || (drawing && frame.keepGoing)
+        let another = shouldContinue(after: frame, drawing: drawing)
         displayLink?.isPaused = !another
-        if !another { lastTimestamp = nil }
+        if !another && !frameInFlight { lastTimestamp = nil }
     }
 }
 
@@ -3189,6 +3303,39 @@ package final class NuxMachineInFlightFrameGate: @unchecked Sendable {
                 continuation.resume()
             }
         }
+    }
+}
+
+private struct UncheckedMetalLayerBox: @unchecked Sendable { let layer: CAMetalLayer }
+
+private final class LoopStopSignal: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stopped = false
+    var isStopped: Bool { lock.withLock { stopped } }
+    func markStopped() { lock.withLock { stopped = true } }
+}
+
+private final class DrawableAcquisitionGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private let loopStopSignal: LoopStopSignal
+    private var backgrounded: Bool
+    private var stopped = false
+    private var generation: UInt64 = 0
+
+    init(backgrounded: Bool, loopStopSignal: LoopStopSignal) {
+        self.backgrounded = backgrounded
+        self.loopStopSignal = loopStopSignal
+    }
+
+    var isBackgrounded: Bool { lock.withLock { backgrounded } }
+    func setBackgrounded(_ value: Bool) { lock.withLock { if backgrounded != value { backgrounded = value; generation &+= 1 } } }
+    func setStopped(_ value: Bool) { lock.withLock { if stopped != value { stopped = value; generation &+= 1 } } }
+    func invalidate() { lock.withLock { generation &+= 1 } }
+    func currentGenerationIfAllowed() -> UInt64? {
+        loopStopSignal.isStopped ? nil : lock.withLock { (!backgrounded && !stopped) ? generation : nil }
+    }
+    func isAllowed(generation expected: UInt64) -> Bool {
+        !loopStopSignal.isStopped && lock.withLock { !backgrounded && !stopped && generation == expected }
     }
 }
 
