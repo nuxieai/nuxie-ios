@@ -663,13 +663,14 @@ final class Scene3dAudioRealBackendTests: XCTestCase {
         }
 
         // Case 6: Mixed-audio screen teardown stops departing voices BEFORE detaching
-        // the departing screen's processor on `reconcilerQueue` (never restarting voices).
+        // the departing screen's processor AND BEFORE any subsequent screen's voice starts.
         do {
             let backend = BlockingScene3dAudioBackend()
             backend.allowPreclaimFinish.signal()
             let player = Scene3dAudioPlayer(backend: backend)
             defer { player.dispose() }
             player.registerClip(path: "sfx/loop.wav", bytes: wav)
+            player.registerClip(path: "sfx/next.wav", bytes: wav)
             let mixer = NuxAudioProcessorMixer.makeMockForTesting { 1 }
 
             player.handleNonBlocking(Scene3dAudioCommand(
@@ -683,18 +684,29 @@ final class Scene3dAudioRealBackendTests: XCTestCase {
                 removingProcessorId: 77,
                 deactivateIfIdle: true
             )
+            // Next screen starts a clip immediately after teardown; it must wait until
+            // departing voice 1 stops AND departing processor 77 detaches.
+            player.handleNonBlocking(Scene3dAudioCommand(
+                action: .play, ownerId: 2, path: "sfx/next.wav", looping: false
+            ))
             await player.waitForPendingProcessorSyncsForTesting()
 
             let snap = backend.snapshot()
             let stopIndex = try XCTUnwrap(snap.events.firstIndex(of: "stop:1"))
             let detachIndex = try XCTUnwrap(snap.events.firstIndex(of: "detachProc:77"))
+            let nextStartIndex = try XCTUnwrap(snap.events.firstIndex(of: "start:2:sfx/next.wav"))
             XCTAssertLessThan(
                 stopIndex,
                 detachIndex,
                 "Departing screen voices must stop before processor detach: \(snap.events)"
             )
+            XCTAssertLessThan(
+                detachIndex,
+                nextStartIndex,
+                "Departing screen processor must detach before next screen's voice starts: \(snap.events)"
+            )
             XCTAssertFalse(snap.ranOnMain)
-            XCTAssertEqual(player.activeVoiceCount, 0)
+            XCTAssertEqual(player.activeVoiceCount, 1)
             XCTAssertEqual(player.activeProcessorMixerCount, 0)
         }
     }
