@@ -481,7 +481,7 @@ let package = Package(
             ],
             path: "Tests/NuxieUnitTests",
             resources: [
-                .process("Fixtures")
+                .copy("Fixtures")
             ],
             swiftSettings: machineSwiftDefines + engineSwiftDefines
         ),
