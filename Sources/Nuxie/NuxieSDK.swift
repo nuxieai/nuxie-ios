@@ -390,8 +390,7 @@ public final class NuxieSDK: @unchecked Sendable {
         // Atomically pair the in-memory identity transition with its FIFO SQLite admission entry.
         let normalizedProof = IdentityService.normalizeIdentityProof(proof)
         let (changed, personChanged, idSnapshot): (Bool, Bool, IdentitySnapshot) = identityAdmissionLock.withLock {
-            let result = activeCore.identity.applyIdentify(trimmed, proof: normalizedProof)
-            let capturedProof = activeCore.identity.identityProof(for: trimmed)
+            let result = activeCore.identity.applyIdentifyWithSession(trimmed, proof: normalizedProof)
             activeCore.enqueueFacadeOperation {
                 if result.changed, let runner = activeCore.nuxExperiences {
                     let person = result.snapshot.personGeneration
@@ -405,11 +404,15 @@ public final class NuxieSDK: @unchecked Sendable {
                 }
                 if result.changed {
                     await activeCore.webFunnel.handleIdentityChanged()
-                    _ = try? await activeCore.syncCoordinator.identify(
-                        distinctId: trimmed,
-                        proof: capturedProof,
-                        captureActiveProofIfNil: false
-                    )
+                    do {
+                        _ = try await activeCore.syncCoordinator.identify(
+                            distinctId: trimmed,
+                            sessionId: result.sessionId,
+                            captureActiveProofIfNil: false
+                        )
+                    } catch {
+                        activeCore.identity.releaseSessionProof(result.sessionId)
+                    }
                     await activeCore.features.handleIdentityChanged(
                         distinctId: trimmed,
                         identityGeneration: result.snapshot.personGeneration
@@ -436,7 +439,7 @@ public final class NuxieSDK: @unchecked Sendable {
                     }
                 }
             }
-            return result
+            return (result.changed, result.personChanged, result.snapshot)
         }
 
         // Immediately invalidate visible FeatureInfo when switching to a different customer so

@@ -77,6 +77,9 @@ package actor SyncCoordinator {
     private let startupMetrics: PrimerStartupMetrics?
     private let isPreviewSession: Bool
     private let identityProofProvider: (@Sendable (String) -> String?)?
+    private let isActiveCustomerProvider: (@Sendable (String) -> Bool)?
+    private let sessionProofProvider: (@Sendable (UInt64, String) -> String?)?
+    private let onReleaseSessionProof: (@Sendable (UInt64) -> Void)?
     private let onPublishedCustomDataChanged: (@Sendable (SdkPublicCustomData?) -> Void)?
     private let onPreviewCommandMetadata: (@Sendable (PreviewCommandMetadata) async -> Void)?
     private let onPreviewSessionEnded: (@Sendable (PreviewSessionEndedReason) async -> Void)?
@@ -84,11 +87,12 @@ package actor SyncCoordinator {
 
     private struct PendingIdentifyProof: Sendable {
         let distinctId: String
-        var proof: String
+        let sessionId: UInt64?
+        var staticProof: String?
         var wireN: Int64?
     }
 
-    /// In-memory ONLY transient proofs keyed by outbox `seq` for pending `.identify` items.
+    /// In-memory ONLY transient proof bindings keyed by outbox `seq` for pending `.identify` items.
     /// Never persisted to SQLite, `UserDefaults`, or disk. Cleared on acknowledgement, gap ack,
     /// `resetInstall`, `410 Gone`, or `shutdown`.
     private var pendingIdentifyProofs: [Int64: PendingIdentifyProof] = [:]
@@ -167,6 +171,9 @@ package actor SyncCoordinator {
         startupMetrics: PrimerStartupMetrics? = nil,
         isPreviewSession: Bool = false,
         identityProofProvider: (@Sendable (String) -> String?)? = nil,
+        isActiveCustomerProvider: (@Sendable (String) -> Bool)? = nil,
+        sessionProofProvider: (@Sendable (UInt64, String) -> String?)? = nil,
+        onReleaseSessionProof: (@Sendable (UInt64) -> Void)? = nil,
         onPublishedCustomDataChanged: (@Sendable (SdkPublicCustomData?) -> Void)? = nil,
         onPreviewCommandMetadata: (@Sendable (PreviewCommandMetadata) async -> Void)? = nil,
         onPreviewSessionEnded: (@Sendable (PreviewSessionEndedReason) async -> Void)? = nil,
@@ -181,6 +188,9 @@ package actor SyncCoordinator {
         self.startupMetrics = startupMetrics
         self.isPreviewSession = isPreviewSession
         self.identityProofProvider = identityProofProvider
+        self.isActiveCustomerProvider = isActiveCustomerProvider
+        self.sessionProofProvider = sessionProofProvider
+        self.onReleaseSessionProof = onReleaseSessionProof
         self.onPublishedCustomDataChanged = onPublishedCustomDataChanged
         self.onPreviewCommandMetadata = onPreviewCommandMetadata
         self.onPreviewSessionEnded = onPreviewSessionEnded
@@ -367,6 +377,10 @@ package actor SyncCoordinator {
         return .proof(active)
     }
 
+    package var pendingIdentifyProofCountForTesting: Int {
+        pendingIdentifyProofs.count
+    }
+
     private func resolveIdentifyItemProof(
         for distinctId: String,
         outboxSeq: Int64?,
@@ -381,27 +395,58 @@ package actor SyncCoordinator {
            IdentityService.utf8Equal(proofOverride.distinctId, distinctId) {
             return proofOverride.proof
         }
-        let pendingProof: String? = outboxSeq.flatMap { seq in
-            guard let entry = pendingIdentifyProofs[seq],
-                  IdentityService.utf8Equal(entry.distinctId, distinctId) else {
-                return nil
-            }
-            return entry.proof
+        // Always prefer a live matching proof for the exact byte-for-byte customer when available
+        // so returning customers never send an expired historical proof on an earlier queued row.
+        if let activeProof = identityProofProvider.flatMap({ IdentityService.normalizeIdentityProof($0(distinctId)) }) {
+            return activeProof
         }
-        let activeProof: String? = identityProofProvider.flatMap {
-            IdentityService.normalizeIdentityProof($0(distinctId))
+        guard let outboxSeq,
+              let entry = pendingIdentifyProofs[outboxSeq],
+              IdentityService.utf8Equal(entry.distinctId, distinctId) else {
+            return nil
         }
-        if hasIdentityChangeAfterBatch {
-            return pendingProof ?? activeProof
+        if let sessionId = entry.sessionId, let sessionProofProvider {
+            return IdentityService.normalizeIdentityProof(sessionProofProvider(sessionId, distinctId))
         }
-        return activeProof ?? pendingProof
+        // For non-session-backed entries (e.g. post-relaunch rows updated via setIdentityProof),
+        // honor synchronous revocation immediately when this row belongs to the active customer.
+        if !hasIdentityChangeAfterBatch, isActiveCustomerProvider?(distinctId) == true {
+            return nil
+        }
+        return entry.staticProof
     }
 
-    private func prunePendingIdentifyProofs(takenThrough taken: Int64) {
+    private func prunePendingIdentifyProofs(
+        takenThrough taken: Int64,
+        batchOutboxSequences: [Int64: Int64] = [:]
+    ) {
         guard !pendingIdentifyProofs.isEmpty else { return }
-        pendingIdentifyProofs = pendingIdentifyProofs.filter { _, entry in
-            guard let wireN = entry.wireN else { return true }
-            return wireN > taken
+        var ackedOutboxSeqs = Set<Int64>()
+        for (wireN, seq) in batchOutboxSequences where wireN <= taken {
+            ackedOutboxSeqs.insert(seq)
+        }
+        var releasedSessions: [UInt64] = []
+        pendingIdentifyProofs = pendingIdentifyProofs.filter { seq, entry in
+            let acknowledgedByBatch = ackedOutboxSeqs.contains(seq)
+            let acknowledgedByWireN = entry.wireN.map { $0 <= taken } ?? false
+            if acknowledgedByBatch || acknowledgedByWireN {
+                if let sessionId = entry.sessionId {
+                    releasedSessions.append(sessionId)
+                }
+                return false
+            }
+            return true
+        }
+        for sessionId in releasedSessions {
+            onReleaseSessionProof?(sessionId)
+        }
+    }
+
+    private func clearAllPendingIdentifyProofs() {
+        let releasedSessions = pendingIdentifyProofs.values.compactMap(\.sessionId)
+        pendingIdentifyProofs.removeAll()
+        for sessionId in releasedSessions {
+            onReleaseSessionProof?(sessionId)
         }
     }
 
@@ -489,12 +534,15 @@ package actor SyncCoordinator {
     package func identify(
         distinctId: String,
         proof: String? = nil,
+        sessionId: UInt64? = nil,
         captureActiveProofIfNil: Bool = true
     ) async throws -> Int64 {
         try await ensureOperationAllowed()
         let generation = installGeneration
         let capturedProof: String?
-        if let explicitProof = IdentityService.normalizeIdentityProof(proof) {
+        if sessionId != nil {
+            capturedProof = nil
+        } else if let explicitProof = IdentityService.normalizeIdentityProof(proof) {
             capturedProof = explicitProof
         } else if captureActiveProofIfNil, let identityProofProvider {
             capturedProof = IdentityService.normalizeIdentityProof(identityProofProvider(distinctId))
@@ -507,39 +555,77 @@ package actor SyncCoordinator {
                 maxBytes: config.maxSyncBatchBytes
             )
         }
-        if generation == installGeneration, !locallyTombstoned, !isShutDown, let capturedProof {
-            pendingIdentifyProofs[seq] = PendingIdentifyProof(
-                distinctId: distinctId,
-                proof: capturedProof,
-                wireN: nil
-            )
+        if generation == installGeneration, !locallyTombstoned, !isShutDown {
+            if let sessionId {
+                pendingIdentifyProofs[seq] = PendingIdentifyProof(
+                    distinctId: distinctId,
+                    sessionId: sessionId,
+                    staticProof: nil,
+                    wireN: nil
+                )
+            } else if let capturedProof {
+                // Refresh any older unacked static entries for the same byte-exact customer too.
+                for (existingSeq, entry) in pendingIdentifyProofs
+                where entry.sessionId == nil && IdentityService.utf8Equal(entry.distinctId, distinctId) {
+                    pendingIdentifyProofs[existingSeq]?.staticProof = capturedProof
+                }
+                pendingIdentifyProofs[seq] = PendingIdentifyProof(
+                    distinctId: distinctId,
+                    sessionId: nil,
+                    staticProof: capturedProof,
+                    wireN: nil
+                )
+            }
+        } else if let sessionId {
+            onReleaseSessionProof?(sessionId)
         }
         outboxVersion &+= 1
         answersPendingReconciliation = true
         return seq
     }
 
-    /// Updates or clears the transient in-memory proof associated with the latest pending
-    /// `.identify` outbox row for `distinctId` (for example after `setIdentityProof(_:)` or
-    /// re-identifying the same customer with a refreshed proof before switching accounts).
+    /// Updates or clears transient in-memory proof associations for pending `.identify` rows
+    /// matching `distinctId` byte-for-byte (handling both direct callers and post-relaunch rows
+    /// that predate this process's `IdentityService` sessions).
     package func updatePendingIdentifyProof(for distinctId: String, proof: String?) async {
         guard !isShutDown, !locallyTombstoned, activeResetCount == 0 else { return }
         let generation = installGeneration
-        guard let seq = try? await store.latestPendingIdentifySequence(for: distinctId) else {
-            return
-        }
+        let normalized = IdentityService.normalizeIdentityProof(proof)
+        let latestPending = try? await store.latestPendingIdentifySequence(for: distinctId)
         guard generation == installGeneration, !isShutDown, !locallyTombstoned, activeResetCount == 0 else {
             return
         }
-        if let normalized = IdentityService.normalizeIdentityProof(proof) {
-            let existingWireN = pendingIdentifyProofs[seq]?.wireN
-            pendingIdentifyProofs[seq] = PendingIdentifyProof(
+
+        // Update or clear any static (non-session-backed) pending entries for this exact customer.
+        for (seq, entry) in pendingIdentifyProofs
+        where entry.sessionId == nil && IdentityService.utf8Equal(entry.distinctId, distinctId) {
+            if let normalized {
+                pendingIdentifyProofs[seq]?.staticProof = normalized
+            } else {
+                pendingIdentifyProofs.removeValue(forKey: seq)
+            }
+        }
+
+        guard let latestPending else { return }
+        if var existing = pendingIdentifyProofs[latestPending.seq] {
+            if existing.wireN == nil, let wireN = latestPending.wireN {
+                existing.wireN = wireN
+                pendingIdentifyProofs[latestPending.seq] = existing
+            }
+            if existing.sessionId == nil {
+                if let normalized {
+                    pendingIdentifyProofs[latestPending.seq]?.staticProof = normalized
+                } else {
+                    pendingIdentifyProofs.removeValue(forKey: latestPending.seq)
+                }
+            }
+        } else if let normalized {
+            pendingIdentifyProofs[latestPending.seq] = PendingIdentifyProof(
                 distinctId: distinctId,
-                proof: normalized,
-                wireN: existingWireN
+                sessionId: nil,
+                staticProof: normalized,
+                wireN: latestPending.wireN
             )
-        } else {
-            pendingIdentifyProofs.removeValue(forKey: seq)
         }
     }
 
@@ -1065,7 +1151,10 @@ package actor SyncCoordinator {
                 sentPublishedTag: request.published,
                 wasOpen: effectiveOpen
             )
-            prunePendingIdentifyProofs(takenThrough: response.taken)
+            prunePendingIdentifyProofs(
+                takenThrough: response.taken,
+                batchOutboxSequences: batch.itemOutboxSequences
+            )
             totalAcknowledgedEvents += ackedEvents
             let reconciled = try await store.reconcileEdgeEventsWithPublished()
             if let (blobs, handler) = blobsToIngest {
@@ -1136,7 +1225,10 @@ package actor SyncCoordinator {
                     through: taken,
                     installId: batch.install.installId
                 )
-                prunePendingIdentifyProofs(takenThrough: taken)
+                prunePendingIdentifyProofs(
+                    takenThrough: taken,
+                    batchOutboxSequences: batch.itemOutboxSequences
+                )
                 if isContiguous && gapRetries < config.maxGapRetries {
                     gapRetries += 1
                     return .continueLoop
@@ -2171,7 +2263,7 @@ package actor SyncCoordinator {
     package func shutdown() async {
         isShutDown = true
         pendingSerializedPreviewCommandMetadata = nil
-        pendingIdentifyProofs.removeAll()
+        clearAllPendingIdentifyProofs()
         stopForeground()
         let fallback = originOutageFallbackTask
         originOutageFallbackTask = nil
@@ -2451,7 +2543,7 @@ package actor SyncCoordinator {
         installGeneration &+= 1
         syncRetryNotBefore = nil
         pendingSerializedPreviewCommandMetadata = nil
-        pendingIdentifyProofs.removeAll()
+        clearAllPendingIdentifyProofs()
         answersPendingReconciliation = false
         lastAnswersForegroundGeneration = nil
         originOutageFallbackTask?.cancel()
@@ -2486,7 +2578,7 @@ package actor SyncCoordinator {
         let resetGeneration = installGeneration
         syncRetryNotBefore = nil
         pendingSerializedPreviewCommandMetadata = nil
-        pendingIdentifyProofs.removeAll()
+        clearAllPendingIdentifyProofs()
         needsBootstrapInventory = true
         answersPendingReconciliation = false
         lastAnswersForegroundGeneration = nil

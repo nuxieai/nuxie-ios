@@ -1925,6 +1925,387 @@ final class CustomDataAndIdentityProofTests: XCTestCase {
         await store2.close()
     }
 
+    func testFeatureServiceByteExactCustomerIsolationAcrossUnicodeCanonicalEquivalents() async throws {
+        let nfcId = "caf\u{00E9}" // UTF-8: c3 a9
+        let nfdId = "cafe\u{0301}" // UTF-8: 65 cc 81
+        XCTAssertEqual(nfcId, nfdId)
+        XCTAssertFalse(IdentityService.utf8Equal(nfcId, nfdId))
+
+        let dbURL = tempDir.appendingPathComponent("feature-unicode-sync.db")
+        let store = try SyncStore(databaseURL: dbURL, initialDistinctId: "$anon_feat")
+        let syncCalls = LockedBox<Int>(0)
+        let nfcFacts = SyncFacts(
+            revision: 5,
+            properties: [:],
+            access: [
+                "pro": SyncFactAccess(
+                    ends: nil,
+                    changed: Date(),
+                    balance: nil,
+                    unlimited: true,
+                    stale: nil
+                ),
+            ]
+        )
+        let api = LegacyUpgradeSyncApi { request in
+            let count = syncCalls.mutate { c -> Int in
+                c += 1
+                return c
+            }
+            let taken = request.items.last?.n ?? 0
+            if count == 1 {
+                return SyncResponse(
+                    taken: taken,
+                    now: Date(),
+                    id: nfcId,
+                    heard: Date(),
+                    revision: 1,
+                    records: [],
+                    answers: [:],
+                    facts: nfcFacts
+                )
+            }
+            // Second sync simulates offline / denied NFD account with NO pro access.
+            return SyncResponse(
+                taken: taken,
+                now: Date(),
+                id: nfdId,
+                heard: Date(),
+                revision: 2,
+                records: [],
+                answers: [:],
+                facts: SyncFacts(revision: 6, properties: [:], access: [:])
+            )
+        }
+        let coordinator = SyncCoordinator(api: api, store: store)
+        let featureInfo = await MainActor.run { FeatureInfo() }
+        let featureService = FeatureService(
+            syncCoordinator: coordinator,
+            featureInfo: featureInfo,
+            initialDistinctId: nfcId,
+            initialIdentityGeneration: 1
+        )
+
+        _ = try await coordinator.identify(distinctId: nfcId)
+        _ = try await coordinator.sync(open: false)
+        await featureService.start()
+
+        let nfcAccess = try await featureService.hasFeature("pro", refresh: false)
+        XCTAssertTrue(nfcAccess.allowed)
+        XCTAssertEqual(syncCalls.get(), 1, "NFC customer should hit cached facts without resyncing")
+        let nfcProjectedAllowed = await MainActor.run { featureInfo.feature("pro")?.allowed }
+        XCTAssertEqual(nfcProjectedAllowed, true)
+
+        // Switch to canonically equivalent NFD customer offline: FeatureService must NOT
+        // treat NFC's cached facts as matching NFD or republish NFC's pro entitlement.
+        await featureService.handleIdentityChanged(distinctId: nfdId, identityGeneration: 2)
+        let (nfdStateAfterSwitch, nfdFeatureAfterSwitch) = await MainActor.run {
+            (featureInfo.state, featureInfo.feature("pro"))
+        }
+        XCTAssertEqual(nfdStateAfterSwitch, .unknown)
+        XCTAssertNil(nfdFeatureAfterSwitch, "Switching NFC -> NFD must clear NFC's cached feature entitlements")
+
+        // Cached hasFeature(refresh: false) for NFD must NOT reuse NFC's facts; it must sync.
+        _ = try await coordinator.identify(distinctId: nfdId)
+        let nfdAccess = try await featureService.hasFeature("pro", refresh: false)
+        XCTAssertFalse(nfdAccess.allowed, "NFD customer must never inherit NFC customer's pro entitlement")
+        XCTAssertEqual(syncCalls.get(), 2)
+
+        await featureService.stop()
+        await coordinator.shutdown()
+
+        // Also verify startup hydration via FeatureService.start() when store holds NFC facts
+        // while active identity is NFD does not publish NFC's facts.
+        let store2 = try SyncStore(
+            databaseURL: tempDir.appendingPathComponent("feature-unicode-start.db"),
+            initialDistinctId: "$anon_feat2"
+        )
+        let api2 = LegacyUpgradeSyncApi { request in
+            SyncResponse(
+                taken: request.items.last?.n ?? 0,
+                now: Date(),
+                id: nfcId,
+                heard: Date(),
+                revision: 1,
+                records: [],
+                answers: [:],
+                facts: nfcFacts
+            )
+        }
+        let coordinator2 = SyncCoordinator(api: api2, store: store2)
+        _ = try await coordinator2.sync(open: false)
+        let info2 = await MainActor.run { FeatureInfo() }
+        let service2 = FeatureService(
+            syncCoordinator: coordinator2,
+            featureInfo: info2,
+            initialDistinctId: nfdId,
+            initialIdentityGeneration: 1
+        )
+        await service2.start()
+        let (startState, startPro) = await MainActor.run { (info2.state, info2.feature("pro")) }
+        XCTAssertEqual(startState, .unknown)
+        XCTAssertNil(startPro, "FeatureService.start() must not project NFC facts onto NFD customer")
+        await service2.stop()
+        await coordinator2.shutdown()
+        await store2.close()
+        await store.close()
+    }
+
+    func testReturningOfflineCustomerPrefersRefreshedProofAcrossAllQueuedRows() async throws {
+        struct CapturedBatch: Sendable {
+            let id: String?
+            let itemProof: String?
+            let headerProof: String?
+        }
+
+        let proofAliceExpired = sampleProofAlice
+        let proofAliceFresh = sampleProofOverride
+        let proofCarol = "v1.1800000240." + String(repeating: "d", count: 64)
+        let captured = LockedBox<[CapturedBatch]>([])
+
+        CustomDataMockURLProtocol.setHandler { request in
+            guard request.url?.path == "/v1/sync" else {
+                return (HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!, Data())
+            }
+            let header = request.value(forHTTPHeaderField: "X-Nuxie-Identity-Proof")
+            let bodyObj = (try? JSONSerialization.jsonObject(with: Self.readBody(request)) as? [String: Any]) ?? [:]
+            let items = (bodyObj["items"] as? [[String: Any]]) ?? []
+            let identify = items.first { ($0["kind"] as? String) == "identify" }
+            let id = identify?["id"] as? String
+            let itemProof = identify?["proof"] as? String
+            captured.mutate { $0.append(CapturedBatch(id: id, itemProof: itemProof, headerProof: header)) }
+
+            // Reject expired Alice proof to mirror server-side item-proof verification.
+            if id == "user_alice", itemProof != proofAliceFresh {
+                return (
+                    HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!,
+                    Data(#"{"error":"invalid_identity_proof"}"#.utf8)
+                )
+            }
+            if id == "user_bob", itemProof != self.sampleProofBob {
+                return (
+                    HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!,
+                    Data(#"{"error":"invalid_identity_proof"}"#.utf8)
+                )
+            }
+            if id == "user_carol", itemProof != proofCarol {
+                return (
+                    HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!,
+                    Data(#"{"error":"invalid_identity_proof"}"#.utf8)
+                )
+            }
+
+            let taken = (items.last?["n"] as? NSNumber)?.int64Value ?? 0
+            let respJSON = """
+            {"taken":\(taken),"now":"2026-12-27T00:00:00Z","id":"\(id ?? "anon")","heard":null,"revision":1,"records":[],"answers":{}}
+            """
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(respJSON.utf8))
+        }
+
+        try NuxieSDK.shared.setup(with: makeSDKConfig())
+
+        // 1. Alice (expired A1) -> Bob (B1) -> Alice (fresh A2): all Alice rows must use A2.
+        NuxieSDK.shared.identify("user_alice", proof: proofAliceExpired)
+        NuxieSDK.shared.identify("user_bob", proof: sampleProofBob)
+        NuxieSDK.shared.identify("user_alice", proof: proofAliceFresh)
+        try await NuxieSDK.shared.syncForTesting()
+
+        let firstRun = captured.get()
+        XCTAssertEqual(firstRun.count, 3)
+        guard firstRun.count == 3 else { return }
+        XCTAssertEqual(firstRun[0].id, "user_alice")
+        XCTAssertEqual(firstRun[0].itemProof, proofAliceFresh)
+        XCTAssertEqual(firstRun[0].headerProof, proofAliceFresh)
+        XCTAssertEqual(firstRun[1].id, "user_bob")
+        XCTAssertEqual(firstRun[1].itemProof, sampleProofBob)
+        XCTAssertNil(firstRun[1].headerProof)
+        XCTAssertEqual(firstRun[2].id, "user_alice")
+        XCTAssertEqual(firstRun[2].itemProof, proofAliceFresh)
+        XCTAssertEqual(firstRun[2].headerProof, proofAliceFresh)
+
+        // 2. Reset to a fresh anonymous install, then Alice (expired A1) -> Bob (B1) -> Alice (fresh A2) -> Carol (C1):
+        //    even after switching away to Carol, Alice's earlier queued rows must keep A2.
+        await NuxieSDK.shared.reset()
+        captured.set([])
+        NuxieSDK.shared.identify("user_alice", proof: proofAliceExpired)
+        NuxieSDK.shared.identify("user_bob", proof: sampleProofBob)
+        NuxieSDK.shared.identify("user_alice", proof: proofAliceFresh)
+        NuxieSDK.shared.identify("user_carol", proof: proofCarol)
+        try await NuxieSDK.shared.syncForTesting()
+
+        let secondRun = captured.get()
+        XCTAssertEqual(secondRun.count, 4)
+        guard secondRun.count == 4 else { return }
+        XCTAssertEqual(secondRun[0].id, "user_alice")
+        XCTAssertEqual(secondRun[0].itemProof, proofAliceFresh)
+        XCTAssertNil(secondRun[0].headerProof)
+        XCTAssertEqual(secondRun[1].id, "user_bob")
+        XCTAssertEqual(secondRun[1].itemProof, sampleProofBob)
+        XCTAssertNil(secondRun[1].headerProof)
+        XCTAssertEqual(secondRun[2].id, "user_alice")
+        XCTAssertEqual(secondRun[2].itemProof, proofAliceFresh)
+        XCTAssertNil(secondRun[2].headerProof)
+        XCTAssertEqual(secondRun[3].id, "user_carol")
+        XCTAssertEqual(secondRun[3].itemProof, proofCarol)
+        XCTAssertEqual(secondRun[3].headerProof, proofCarol)
+    }
+
+    func testSetIdentityProofNilSynchronouslyPreventsBackgroundSyncFromSendingRevokedProof() async throws {
+        let store = try SyncStore(
+            databaseURL: tempDir.appendingPathComponent("sync-revoke-race.db"),
+            initialDistinctId: "$anon_revoke"
+        )
+        let identity = IdentityService(initialDistinctId: "$anon_revoke", currentDistinctId: "$anon_revoke")
+
+        let observedIdentifies = LockedBox<[(id: String, itemProof: String?, headerProof: IdentityProofHeader)]>([])
+        let api = ConcurrentOverrideIsolationSyncApi(
+            onSync: { _, request, headerProof in
+                if case .identify(let id, let itemProof) = request.items.first?.payload {
+                    observedIdentifies.mutate { $0.append((id, itemProof, headerProof)) }
+                }
+                let taken = request.items.last?.n ?? 0
+                let targetId = request.items.first?.payload.identityTarget ?? request.person.id
+                return SyncResponse(
+                    taken: taken,
+                    now: Date(),
+                    id: targetId,
+                    heard: Date(),
+                    revision: 1,
+                    records: [],
+                    answers: [:]
+                )
+            },
+            onWait: { _ in SyncWaitResponse(changed: false) },
+            onFetchCustomData: { _ in SdkCustomerCustomData(customerId: "c", definitions: [], records: []) }
+        )
+
+        let coordinator = SyncCoordinator(
+            api: api,
+            store: store,
+            identityProofProvider: { distinctId in
+                identity.identityProof(for: distinctId)
+            },
+            isActiveCustomerProvider: { distinctId in
+                identity.isActiveCustomer(distinctId)
+            },
+            sessionProofProvider: { sessionId, distinctId in
+                identity.sessionProof(for: sessionId, distinctId: distinctId)
+            },
+            onReleaseSessionProof: { sessionId in
+                identity.releaseSessionProof(sessionId)
+            }
+        )
+
+        // 1. Identify Alice with proof, queue identify, then synchronously revoke via setIdentityProof(nil)
+        //    WITHOUT calling coordinator.updatePendingIdentifyProof (simulating busy facade lane).
+        let aliceResult = identity.applyIdentifyWithSession("user_alice", proof: sampleProofAlice)
+        _ = try await coordinator.identify(
+            distinctId: "user_alice",
+            sessionId: aliceResult.sessionId,
+            captureActiveProofIfNil: false
+        )
+        identity.setIdentityProof(nil)
+
+        // Background sync immediately prepares the identify wire request.
+        _ = try await coordinator.sync(open: false)
+
+        let firstObserved = observedIdentifies.get()
+        XCTAssertEqual(firstObserved.count, 1)
+        XCTAssertEqual(firstObserved[0].id, "user_alice")
+        XCTAssertNil(firstObserved[0].itemProof, "Synchronously cleared proof must not be sent on queued identify")
+        XCTAssertEqual(firstObserved[0].headerProof, .none)
+
+        // 2. Also verify Alice(proofA) -> setIdentityProof(nil) -> Bob(proofB) before sync:
+        //    Alice's revoked proof stays nil while Bob's proof is sent.
+        observedIdentifies.set([])
+        let alice2 = identity.applyIdentifyWithSession("user_alice_2", proof: sampleProofAlice)
+        identity.setIdentityProof(nil)
+        let bob = identity.applyIdentifyWithSession("user_bob", proof: sampleProofBob)
+
+        _ = try await coordinator.identify(
+            distinctId: "user_alice_2",
+            sessionId: alice2.sessionId,
+            captureActiveProofIfNil: false
+        )
+        _ = try await coordinator.identify(
+            distinctId: "user_bob",
+            sessionId: bob.sessionId,
+            captureActiveProofIfNil: false
+        )
+        _ = try await coordinator.sync(open: false)
+
+        let secondObserved = observedIdentifies.get()
+        XCTAssertEqual(secondObserved.count, 2)
+        XCTAssertEqual(secondObserved[0].id, "user_alice_2")
+        XCTAssertNil(secondObserved[0].itemProof)
+        XCTAssertEqual(secondObserved[0].headerProof, .none)
+        XCTAssertEqual(secondObserved[1].id, "user_bob")
+        XCTAssertEqual(secondObserved[1].itemProof, sampleProofBob)
+        XCTAssertEqual(secondObserved[1].headerProof, .proof(sampleProofBob))
+        let remaining = await coordinator.pendingIdentifyProofCountForTesting
+        XCTAssertEqual(remaining, 0)
+
+        await coordinator.shutdown()
+        await store.close()
+    }
+
+    func testProofAttachedMidFlightToProoflessIdentifyIsPrunedOnAcknowledgement() async throws {
+        let store = try SyncStore(
+            databaseURL: tempDir.appendingPathComponent("midflight-prune.db"),
+            initialDistinctId: "$anon_midflight"
+        )
+        let syncStarted = AsyncGate()
+        let allowSyncFinish = AsyncGate()
+
+        let api = ConcurrentOverrideIsolationSyncApi(
+            onSync: { _, request, headerProof in
+                XCTAssertEqual(headerProof, .proof(self.sampleProofOverride))
+                await syncStarted.signal()
+                await allowSyncFinish.wait()
+                let taken = request.items.last?.n ?? 0
+                return SyncResponse(
+                    taken: taken,
+                    now: Date(),
+                    id: "user_alice",
+                    heard: Date(),
+                    revision: 1,
+                    records: [],
+                    answers: [:]
+                )
+            },
+            onWait: { _ in SyncWaitResponse(changed: false) },
+            onFetchCustomData: { _ in
+                SdkCustomerCustomData(customerId: "cust_alice", definitions: [], records: [])
+            }
+        )
+
+        let coordinator = SyncCoordinator(api: api, store: store)
+        // Queue an initially proofless identify (no entry in pendingIdentifyProofs yet).
+        _ = try await coordinator.identify(distinctId: "user_alice", proof: nil, captureActiveProofIfNil: false)
+        let countBefore = await coordinator.pendingIdentifyProofCountForTesting
+        XCTAssertEqual(countBefore, 0)
+
+        // Start fetchCustomData(proof: override), which sends the proofless identify in flight.
+        let fetchTask = Task {
+            try await coordinator.fetchCustomData(proof: sampleProofOverride)
+        }
+        await syncStarted.wait()
+
+        // While the identify request is already in flight with wire_n assigned, attach a proof.
+        await coordinator.updatePendingIdentifyProof(for: "user_alice", proof: sampleProofAlice)
+        let countMidFlight = await coordinator.pendingIdentifyProofCountForTesting
+        XCTAssertEqual(countMidFlight, 1)
+
+        // Once the in-flight sync succeeds and acknowledges the row, the mid-flight proof entry MUST be pruned.
+        await allowSyncFinish.signal()
+        _ = try await fetchTask.value
+        let countAfterAck = await coordinator.pendingIdentifyProofCountForTesting
+        XCTAssertEqual(countAfterAck, 0, "Mid-flight attached pending identify proof must be pruned upon acknowledgement")
+
+        await coordinator.shutdown()
+        await store.close()
+    }
+
     // MARK: - Helpers
 
     private static func makeSignedExperience(

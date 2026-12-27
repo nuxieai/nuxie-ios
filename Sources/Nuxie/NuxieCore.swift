@@ -329,6 +329,15 @@ final class NuxieCore: @unchecked Sendable {
             identityProofProvider: { [weak identity] distinctId in
                 identity?.identityProof(for: distinctId)
             },
+            isActiveCustomerProvider: { [weak identity] distinctId in
+                identity?.isActiveCustomer(distinctId) ?? false
+            },
+            sessionProofProvider: { [weak identity] sessionId, distinctId in
+                identity?.sessionProof(for: sessionId, distinctId: distinctId)
+            },
+            onReleaseSessionProof: { [weak identity] sessionId in
+                identity?.releaseSessionProof(sessionId)
+            },
             onPublishedCustomDataChanged: { [weak publishedCustomDataCache] customData in
                 publishedCustomDataCache?.update(customData)
             },
