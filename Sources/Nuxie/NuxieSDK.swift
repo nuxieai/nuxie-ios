@@ -354,12 +354,15 @@ public final class NuxieSDK: @unchecked Sendable {
         guard let activeCore = requireCore(logging: "setIdentityProof") else { return }
         let normalized = IdentityService.normalizeIdentityProof(proof)
         identityAdmissionLock.withLock {
-            activeCore.identity.setIdentityProof(normalized)
-            let activeDistinctId = activeCore.identity.getDistinctId()
+            let bound = activeCore.identity.setIdentityProofWithSession(
+                normalized,
+                registerInitialSession: true
+            )
             activeCore.enqueueFacadeOperation {
                 await activeCore.syncCoordinator.updatePendingIdentifyProof(
-                    for: activeDistinctId,
-                    proof: normalized
+                    for: bound.distinctId,
+                    proof: normalized,
+                    sessionId: bound.sessionId
                 )
             }
         }
@@ -420,7 +423,8 @@ public final class NuxieSDK: @unchecked Sendable {
                 } else if let normalizedProof {
                     await activeCore.syncCoordinator.updatePendingIdentifyProof(
                         for: trimmed,
-                        proof: normalizedProof
+                        proof: normalizedProof,
+                        sessionId: result.sessionId
                     )
                 }
                 if !sanitizedSet.isEmpty || !sanitizedSetOnce.isEmpty {
