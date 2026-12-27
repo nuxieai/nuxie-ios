@@ -47,9 +47,19 @@ lives in `fixtures/events/catalog.json`.
 
 | Entry point | Semantics |
 | --- | --- |
-| `identify(_:userProperties:userPropertiesSetOnce:)` | Transitions the install to a known user and optionally sets user properties (`$set` / `$set_once`) in FIFO order in `sync.db`. |
-| `reset() async` | Resets the install, mints a fresh install UUID and anonymous distinct ID, clears cached features, and withdraws active Experiences. |
+| `identify(_:userProperties:userPropertiesSetOnce:)` / `identify(_:userProperties:userPropertiesSetOnce:proof:)` | Transitions the install to a known user, optionally sets user properties (`$set` / `$set_once`) in FIFO order in `sync.db`, and optionally binds an in-memory signed identity proof (`v1.<expires>.<hmac>`). Switching to a different `distinctId` without a new proof clears any stale previous proof. |
+| `setIdentityProof(_:)` / `identityProof` | Sets, replaces, or clears the in-memory-only signed customer identity proof attached as `X-Nuxie-Identity-Proof` on authenticated device requests (`/v1/sync`, `/v1/custom-data`, `/v1/call`, `/v1/spend`, `/v1/wait`). Never persisted to disk or `UserDefaults`. |
+| `reset() async` | Resets the install, clears any in-memory `identityProof`, mints a fresh install UUID and anonymous distinct ID, clears cached features, and withdraws active Experiences. |
 | `getDistinctId()` / `getAnonymousId()` / `isIdentified` | Read the current identity. |
+
+## Custom Data
+
+| Entry point | Semantics |
+| --- | --- |
+| `getPublishedCustomData()` | Synchronously returns the cached `SdkPublicCustomData` projection (`sdk_custom_data`) delivered via `GET /v1/published` or `POST /v1/sync` (hydrated on frame 0 from `sync.db`), or `nil` when none is cached. |
+| `getPublicCustomRecords(filter:)` | Synchronously returns cached `sdk_public_read` records optionally filtered by `SdkCustomDataFilter` (`definitionId`, `namespace`, `handle`). |
+| `getPublishedCustomTypeDefinitions(filter:)` | Synchronously returns cached SDK-exposed custom type definitions (`sdk_public_read` and `sdk_customer_read` metadata only) optionally filtered by `SdkCustomDataFilter`. |
+| `fetchCustomData(filter:proof:)` | Fetches authenticated customer-scoped custom data (`sdk_customer_read` ONLY) live from `GET /v1/custom-data` with `.reloadIgnoringLocalCacheData`, `X-Nuxie-Identity-Proof`, cross-user race protection, and typed `SdkCustomDataError` mapping. |
 
 ## Features & SwiftUI
 

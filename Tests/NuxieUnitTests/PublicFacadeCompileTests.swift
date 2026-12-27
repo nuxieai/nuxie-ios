@@ -35,10 +35,31 @@ final class PublicFacadeCompileTests: XCTestCase {
         _ = PreviewSessionEndedReason.self
         _ = SimulatedPurchaseResult.self
         _ = NuxieFeatureState.self
+        _ = SdkCustomRecordAccessPolicy.self
+        _ = SdkCustomTypeKind.self
+        _ = SdkCustomTargetEntityKind.self
+        _ = SdkCustomFieldDefinition.self
+        _ = SdkCustomDataValue.self
+        _ = SdkExposedCustomTypeDefinition.self
+        _ = SdkExposedCustomRecord.self
+        _ = SdkCustomDataFilter.self
+        _ = SdkPublicCustomData.self
+        _ = SdkCustomerCustomData.self
+        _ = SdkCustomDataError.self
     }
 
     private func applicationUsageExample(_ sdk: NuxieSDK) async throws {
         sdk.identify("user_123", userProperties: ["plan": "pro"])
+        sdk.identify("user_123", userProperties: ["plan": "pro"], proof: "v1.1800000060." + String(repeating: "a", count: 64))
+        sdk.setIdentityProof(nil)
+        let _: String? = sdk.identityProof
+        let _: SdkPublicCustomData? = sdk.getPublishedCustomData()
+        let _: [SdkExposedCustomRecord] = sdk.getPublicCustomRecords(filter: SdkCustomDataFilter(namespace: "app", handle: "banner"))
+        let _: [SdkExposedCustomTypeDefinition] = sdk.getPublishedCustomTypeDefinitions()
+        let _: SdkCustomerCustomData = try await sdk.fetchCustomData(
+            filter: SdkCustomDataFilter(namespace: "prefs", handle: "theme"),
+            proof: nil
+        )
         sdk.trigger("checkout_started", properties: ["source": "paywall"])
         let _: FeatureAccess = try await sdk.hasFeature("premium")
         let _: FeatureAccess = try await sdk.hasFeature("credits", requiredBalance: 5, refresh: true)

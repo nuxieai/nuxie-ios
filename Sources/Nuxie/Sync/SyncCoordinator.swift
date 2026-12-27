@@ -76,9 +76,14 @@ package actor SyncCoordinator {
     private let config: SyncCoordinatorConfiguration
     private let startupMetrics: PrimerStartupMetrics?
     private let isPreviewSession: Bool
+    private let identityProofProvider: (@Sendable (String) -> String?)?
+    private let onPublishedCustomDataChanged: (@Sendable (SdkPublicCustomData?) -> Void)?
     private let onPreviewCommandMetadata: (@Sendable (PreviewCommandMetadata) async -> Void)?
     private let onPreviewSessionEnded: (@Sendable (PreviewSessionEndedReason) async -> Void)?
     private let onPlatformRuntimeIdentifier: (@Sendable (String?) async -> Void)?
+    /// Transient per-request identity proof override scoped to one `distinctId` during
+    /// a pre-flight `/v1/sync` initiated by `fetchCustomData(proof:)`. Never persisted.
+    private var scopedSyncProofOverride: (distinctId: String, proof: String)?
 
     /// Default environment for `PrimerPublication` manifests that omit `environment`.
     package nonisolated var defaultPublicationEnvironment: String {
@@ -153,6 +158,8 @@ package actor SyncCoordinator {
         inlineProtectionEpochProvider: InlineProtectionEpochProvider? = nil,
         startupMetrics: PrimerStartupMetrics? = nil,
         isPreviewSession: Bool = false,
+        identityProofProvider: (@Sendable (String) -> String?)? = nil,
+        onPublishedCustomDataChanged: (@Sendable (SdkPublicCustomData?) -> Void)? = nil,
         onPreviewCommandMetadata: (@Sendable (PreviewCommandMetadata) async -> Void)? = nil,
         onPreviewSessionEnded: (@Sendable (PreviewSessionEndedReason) async -> Void)? = nil,
         onPlatformRuntimeIdentifier: (@Sendable (String?) async -> Void)? = nil
@@ -165,6 +172,8 @@ package actor SyncCoordinator {
         self.inlineProtectionEpochProvider = inlineProtectionEpochProvider
         self.startupMetrics = startupMetrics
         self.isPreviewSession = isPreviewSession
+        self.identityProofProvider = identityProofProvider
+        self.onPublishedCustomDataChanged = onPublishedCustomDataChanged
         self.onPreviewCommandMetadata = onPreviewCommandMetadata
         self.onPreviewSessionEnded = onPreviewSessionEnded
         self.onPlatformRuntimeIdentifier = onPlatformRuntimeIdentifier
@@ -326,10 +335,44 @@ package actor SyncCoordinator {
         stamped.inlineProtectionEpoch = .init(inlineProtectionEpochProvider?() ?? 0)
         stamped = stampRuntimeFlags(stamped)
         lastPublishedSnapshot = stamped
+        onPublishedCustomDataChanged?(stamped.isTombstoned ? nil : stamped.published?.sdkCustomData)
         for continuation in subscribers.values {
             continuation.yield(stamped)
         }
         return stamped
+    }
+
+    private func identityProofHeader(
+        for distinctId: String?,
+        override overrideProof: String? = nil
+    ) -> IdentityProofHeader {
+        if let overrideProof = IdentityService.normalizeIdentityProof(overrideProof) {
+            return .proof(overrideProof)
+        }
+        if let scoped = scopedSyncProofOverride, scoped.distinctId == distinctId {
+            return .proof(scoped.proof)
+        }
+        guard let identityProofProvider else {
+            return .automatic
+        }
+        guard let distinctId,
+              let active = IdentityService.normalizeIdentityProof(identityProofProvider(distinctId)) else {
+            return .none
+        }
+        return .proof(active)
+    }
+
+    private func resolveIdentifyItemProof(for distinctId: String, existing: String?) -> String? {
+        if let existing = IdentityService.normalizeIdentityProof(existing) {
+            return existing
+        }
+        if let scoped = scopedSyncProofOverride, scoped.distinctId == distinctId {
+            return scoped.proof
+        }
+        if let identityProofProvider {
+            return IdentityService.normalizeIdentityProof(identityProofProvider(distinctId))
+        }
+        return nil
     }
 
     // MARK: - Enqueueing (Events, Properties, Identity, Nux Reports)
@@ -874,11 +917,20 @@ package actor SyncCoordinator {
             bootstrapPayload = nil
         }
 
+        let wireItems: [SyncItem] = batch.items.map { item in
+            if case .identify(let id, let existingProof) = item.payload {
+                let proof = resolveIdentifyItemProof(for: id, existing: existingProof)
+                return SyncItem(n: item.n, payload: .identify(id: id, proof: proof))
+            }
+            return item
+        }
+        let wireIdentityProof = identityProofHeader(for: batch.targetDistinctId)
+
         let request = SyncRequest(
             key: api.apiKey,
             install: batch.install.installId,
             personId: batch.install.initialDistinctId,
-            items: batch.items,
+            items: wireItems,
             open: effectiveOpen,
             have: wireHave,
             published: batch.state.publishedTag,
@@ -889,7 +941,11 @@ package actor SyncCoordinator {
 
         do {
             let response = try await recordSyncRoundTrip {
-                try await api.sync(request, baseURL: batch.state.home)
+                try await api.sync(
+                    request,
+                    baseURL: batch.state.home,
+                    identityProof: wireIdentityProof
+                )
             }
             try checkGeneration(generation)
             syncRetryNotBefore = nil
@@ -1405,7 +1461,11 @@ package actor SyncCoordinator {
                     operation: operation,
                     facts: state.requestFactsRevision
                 )
-                let response = try await coordinator.api.spend(request, baseURL: state.home)
+                let response = try await coordinator.api.spend(
+                    request,
+                    baseURL: state.home,
+                    identityProof: coordinator.identityProofHeader(for: pinnedDistinctId)
+                )
                 try coordinator.checkGeneration(generation)
                 let (updated, didUpdate) = try await coordinator.store.applyFacts(
                     response.facts,
@@ -1447,7 +1507,11 @@ package actor SyncCoordinator {
                     send: send,
                     arguments: arguments
                 )
-                let response = try await coordinator.api.call(request, baseURL: state.home)
+                let response = try await coordinator.api.call(
+                    request,
+                    baseURL: state.home,
+                    identityProof: coordinator.identityProofHeader(for: pinnedDistinctId)
+                )
                 try coordinator.checkGeneration(generation)
                 return response
             }
@@ -1613,6 +1677,194 @@ package actor SyncCoordinator {
                 }
                 return response
             }
+        }
+    }
+
+    /// Fetches authenticated customer-scoped custom data (`sdk_customer_read` ONLY) live
+    /// from `GET /v1/custom-data` without local caching.
+    ///
+    /// - Flushes any pending `identify`/`reset` outbox mutation before calling `/v1/custom-data`.
+    /// - Runs the HTTP `GET` off the serialized mutation lane so a concurrent `reset()` or
+    ///   `identify(otherUser)` never deadlocks, and rejects the response fail-closed with
+    ///   `SdkCustomDataError.identityChangedInFlight` if the install or active identity changed.
+    package func fetchCustomData(
+        filter: SdkCustomDataFilter? = nil,
+        proof: String? = nil,
+        expectedDistinctId: String? = nil
+    ) async throws -> SdkCustomerCustomData {
+        try filter?.validateForServerRequest()
+
+        do {
+            try await ensureOperationAllowed()
+        } catch let apiError as NuxieSyncApiError {
+            if case .previewSessionEnded(let reason, _) = apiError {
+                throw PreviewSessionError.sessionEnded(reason)
+            }
+            throw SdkCustomDataError.from(apiError)
+        } catch {
+            throw SdkCustomDataError.from(error)
+        }
+
+        let entryGeneration = installGeneration
+        let initialInstall = await store.installState()
+        guard !initialInstall.isTombstoned else {
+            throw SdkCustomDataError.installDeleted
+        }
+        if let expectedDistinctId, initialInstall.currentDistinctId != expectedDistinctId {
+            throw SdkCustomDataError.identityChangedInFlight
+        }
+        let pinnedDistinctId = expectedDistinctId ?? initialInstall.currentDistinctId
+        let pinnedInstallId = initialInstall.installId
+        let normalizedOverrideProof = IdentityService.normalizeIdentityProof(proof)
+
+        let initialState = await store.snapshot()
+        let hasPendingIdentity = (try? await store.hasPendingIdentityMutation()) ?? false
+        let hasIdentityDesync = initialState.distinctId.map { $0 != pinnedDistinctId } ?? false
+        if hasPendingIdentity || hasIdentityDesync {
+            do {
+                _ = try await runSerialized(entryGeneration: entryGeneration) { coordinator in
+                    try await coordinator.ensureOperationAllowed()
+                    let prevOverride = coordinator.scopedSyncProofOverride
+                    if let normalizedOverrideProof {
+                        coordinator.scopedSyncProofOverride = (pinnedDistinctId, normalizedOverrideProof)
+                    }
+                    defer { coordinator.scopedSyncProofOverride = prevOverride }
+                    return try await coordinator.runSyncLocked(
+                        open: coordinator.isForeground,
+                        explicitHaveProvider: nil,
+                        forceFullSync: false,
+                        emptyBootstrapOnly: false,
+                        generation: entryGeneration
+                    )
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let apiError as NuxieSyncApiError {
+                if case .previewSessionEnded(let reason, _) = apiError {
+                    throw PreviewSessionError.sessionEnded(reason)
+                }
+                throw SdkCustomDataError.from(apiError)
+            } catch {
+                throw SdkCustomDataError.from(error)
+            }
+        }
+
+        try await verifyCustomDataContextUnchanged(
+            expectedGeneration: entryGeneration,
+            expectedInstallId: pinnedInstallId,
+            expectedDistinctId: pinnedDistinctId
+        )
+
+        let proofHeader = identityProofHeader(
+            for: pinnedDistinctId,
+            override: normalizedOverrideProof
+        )
+        var currentBaseURL = (await store.snapshot()).home
+        var redirected = false
+
+        while true {
+            try Task.checkCancellation()
+            try await verifyCustomDataContextUnchanged(
+                expectedGeneration: entryGeneration,
+                expectedInstallId: pinnedInstallId,
+                expectedDistinctId: pinnedDistinctId
+            )
+
+            do {
+                let data = try await api.fetchCustomData(
+                    install: pinnedInstallId,
+                    filter: filter,
+                    identityProof: proofHeader,
+                    baseURL: currentBaseURL
+                )
+                try await verifyCustomDataContextUnchanged(
+                    expectedGeneration: entryGeneration,
+                    expectedInstallId: pinnedInstallId,
+                    expectedDistinctId: pinnedDistinctId
+                )
+                return data
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let apiError as NuxieSyncApiError {
+                // If identity or install already moved on while this GET was in flight,
+                // fail closed without mutating the new install's state.
+                if (try? await verifyCustomDataContextUnchanged(
+                    expectedGeneration: entryGeneration,
+                    expectedInstallId: pinnedInstallId,
+                    expectedDistinctId: pinnedDistinctId
+                )) == nil {
+                    throw SdkCustomDataError.identityChangedInFlight
+                }
+                switch apiError {
+                case .gone:
+                    _ = try? await runSerialized(entryGeneration: entryGeneration) { coordinator in
+                        await coordinator.handleGoneLocked(installId: pinnedInstallId)
+                    }
+                    throw SdkCustomDataError.installDeleted
+                case .previewSessionEnded(let reason, _):
+                    await handlePreviewSessionEndedLocked(reason: reason)
+                    throw PreviewSessionError.sessionEnded(reason)
+                case .moved(let region, let home, _):
+                    let activeOrigin = currentBaseURL ?? api.baseURL
+                    _ = try? await runSerialized(entryGeneration: entryGeneration) { coordinator in
+                        let currentInstall = await coordinator.store.installState()
+                        guard currentInstall.installId == pinnedInstallId,
+                              currentInstall.currentDistinctId == pinnedDistinctId else {
+                            return
+                        }
+                        let (updated, changed) = try await coordinator.store.setHome(home, installId: pinnedInstallId)
+                        if changed {
+                            coordinator.publish(updated)
+                        }
+                    }
+                    if !redirected && home != activeOrigin {
+                        redirected = true
+                        currentBaseURL = home
+                        continue
+                    }
+                    throw SdkCustomDataError.regionMoved(region: region, home: home)
+                default:
+                    throw SdkCustomDataError.from(apiError)
+                }
+            } catch {
+                if (try? await verifyCustomDataContextUnchanged(
+                    expectedGeneration: entryGeneration,
+                    expectedInstallId: pinnedInstallId,
+                    expectedDistinctId: pinnedDistinctId
+                )) == nil {
+                    throw SdkCustomDataError.identityChangedInFlight
+                }
+                throw SdkCustomDataError.from(error)
+            }
+        }
+    }
+
+    private func verifyCustomDataContextUnchanged(
+        expectedGeneration: UInt64,
+        expectedInstallId: UUID,
+        expectedDistinctId: String
+    ) async throws {
+        if let endedReason = previewSessionEndedReason {
+            throw PreviewSessionError.sessionEnded(endedReason)
+        }
+        guard !isShutDown,
+              activeResetCount == 0,
+              expectedGeneration == installGeneration else {
+            throw SdkCustomDataError.identityChangedInFlight
+        }
+        guard !locallyTombstoned else {
+            throw SdkCustomDataError.installDeleted
+        }
+        let currentInstall = await store.installState()
+        guard !currentInstall.isTombstoned else {
+            throw SdkCustomDataError.installDeleted
+        }
+        guard currentInstall.installId == expectedInstallId,
+              currentInstall.currentDistinctId == expectedDistinctId else {
+            throw SdkCustomDataError.identityChangedInFlight
+        }
+        if (try? await store.hasPendingIdentityMutation()) == true {
+            throw SdkCustomDataError.identityChangedInFlight
         }
     }
 
@@ -1842,7 +2094,8 @@ package actor SyncCoordinator {
             install: UUID,
             revision: Int64,
             distinctId: String?,
-            baseURL: URL?
+            baseURL: URL?,
+            identityProof: IdentityProofHeader
         )
     }
 
@@ -1865,7 +2118,8 @@ package actor SyncCoordinator {
             install: install.installId,
             revision: revision,
             distinctId: state.distinctId,
-            baseURL: state.home
+            baseURL: state.home,
+            identityProof: identityProofHeader(for: state.distinctId)
         )
     }
 
@@ -1974,9 +2228,14 @@ package actor SyncCoordinator {
                     backoff = min(maxBackoff, backoff * 2)
                     if !(await sleepCancellable(seconds: retryDelay)) { return }
                 }
-            case .poll(let api, let installId, let revision, let pollDistinctId, let pollHome):
+            case .poll(let api, let installId, let revision, let pollDistinctId, let pollHome, let identityProof):
                 do {
-                    let result = try await api.wait(install: installId, revision: revision, baseURL: pollHome)
+                    let result = try await api.wait(
+                        install: installId,
+                        revision: revision,
+                        baseURL: pollHome,
+                        identityProof: identityProof
+                    )
                     backoff = initialBackoff
                     if result.changed {
                         if let metadata = result.previewCommandMetadata {

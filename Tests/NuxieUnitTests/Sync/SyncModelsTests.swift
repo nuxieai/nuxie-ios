@@ -49,20 +49,22 @@ final class SyncModelsTests: XCTestCase {
             SyncItem(n: 1, payload: .event(name: "purchase_tap", at: at, properties: ["plan": AnyCodable("pro")], edgeSent: true)),
             SyncItem(n: 2, payload: .set(set: ["tier": AnyCodable("gold")], setOnce: ["first": AnyCodable(true)])),
             SyncItem(n: 3, payload: .identify(id: "user_42")),
-            SyncItem(n: 4, payload: .reset(id: "$anon_99")),
-            SyncItem(n: 5, payload: .nux(kind: .start, experience: "exp_1", plan: "plan_sha", said: startSaid)),
-            SyncItem(n: 6, payload: .nux(kind: .word, experience: nil, plan: nil, said: wordSaid)),
-            SyncItem(n: 7, payload: .nux(kind: .told, experience: "exp_1", plan: "plan_sha", said: toldSaid)),
+            SyncItem(n: 4, payload: .identify(id: "user_43", proof: "v1.1800000060." + String(repeating: "a", count: 64))),
+            SyncItem(n: 5, payload: .reset(id: "$anon_99")),
+            SyncItem(n: 6, payload: .nux(kind: .start, experience: "exp_1", plan: "plan_sha", said: startSaid)),
+            SyncItem(n: 7, payload: .nux(kind: .word, experience: nil, plan: nil, said: wordSaid)),
+            SyncItem(n: 8, payload: .nux(kind: .told, experience: "exp_1", plan: "plan_sha", said: toldSaid)),
         ]
         let data = try encoder.encode(items)
         let decoded = try decoder.decode([SyncItem].self, from: data)
         XCTAssertEqual(decoded.count, items.count)
         XCTAssertEqual(decoded[0].n, 1)
         XCTAssertEqual(decoded[2].payload, .identify(id: "user_42"))
-        XCTAssertEqual(decoded[3].payload, .reset(id: "$anon_99"))
-        XCTAssertEqual(decoded[4].payload, .nux(kind: .start, experience: "exp_1", plan: "plan_sha", said: startSaid))
-        XCTAssertEqual(decoded[5].payload, .nux(kind: .word, experience: nil, plan: nil, said: wordSaid))
-        XCTAssertEqual(decoded[6].payload, .nux(kind: .told, experience: "exp_1", plan: "plan_sha", said: toldSaid))
+        XCTAssertEqual(decoded[3].payload, .identify(id: "user_43", proof: "v1.1800000060." + String(repeating: "a", count: 64)))
+        XCTAssertEqual(decoded[4].payload, .reset(id: "$anon_99"))
+        XCTAssertEqual(decoded[5].payload, .nux(kind: .start, experience: "exp_1", plan: "plan_sha", said: startSaid))
+        XCTAssertEqual(decoded[6].payload, .nux(kind: .word, experience: nil, plan: nil, said: wordSaid))
+        XCTAssertEqual(decoded[7].payload, .nux(kind: .told, experience: "exp_1", plan: "plan_sha", said: toldSaid))
     }
 
     func testSyncNuxSaidKindMatchesV5ConversationWireTags() {

@@ -326,7 +326,7 @@ package enum SyncPrimerSaidKind: String, Codable, Equatable, Sendable {
 package enum SyncItemPayload: Codable, Equatable, Sendable {
     case event(name: String, at: Date, properties: [String: AnyCodable], edgeSent: Bool)
     case set(set: [String: AnyCodable], setOnce: [String: AnyCodable])
-    case identify(id: String)
+    case identify(id: String, proof: String? = nil)
     case reset(id: String)
     case nux(kind: SyncPrimerSaidKind, experience: String?, plan: String?, said: Data)
 
@@ -354,8 +354,18 @@ package enum SyncItemPayload: Codable, Equatable, Sendable {
 
     package var identityTarget: String? {
         switch self {
-        case .identify(let id), .reset(let id): return id
+        case .identify(let id, _), .reset(let id): return id
         default: return nil
+        }
+    }
+
+    /// Strips any transient in-memory signing proof before persisting to `sync.db`.
+    package var withoutSensitiveProof: SyncItemPayload {
+        switch self {
+        case .identify(let id, _):
+            return .identify(id: id, proof: nil)
+        default:
+            return self
         }
     }
 
@@ -368,6 +378,7 @@ package enum SyncItemPayload: Codable, Equatable, Sendable {
         case set
         case setOnce = "set_once"
         case id
+        case proof
         case experience
         case plan
         case said
@@ -393,8 +404,11 @@ package enum SyncItemPayload: Codable, Equatable, Sendable {
             if !setOnce.isEmpty {
                 try container.encode(setOnce, forKey: .setOnce)
             }
-        case .identify(let id):
+        case .identify(let id, let proof):
             try container.encode(id, forKey: .id)
+            if let proof, !proof.isEmpty {
+                try container.encode(proof, forKey: .proof)
+            }
         case .reset(let id):
             try container.encode(id, forKey: .id)
         case .nux(_, let experience, let plan, let said):
@@ -430,7 +444,9 @@ package enum SyncItemPayload: Codable, Equatable, Sendable {
             let setOnce = try container.decodeIfPresent([String: AnyCodable].self, forKey: .setOnce) ?? [:]
             self = .set(set: set, setOnce: setOnce)
         case "identify":
-            self = .identify(id: try container.decode(String.self, forKey: .id))
+            let id = try container.decode(String.self, forKey: .id)
+            let proof = try container.decodeIfPresent(String.self, forKey: .proof)
+            self = .identify(id: id, proof: proof)
         case "reset":
             self = .reset(id: try container.decode(String.self, forKey: .id))
         default:
@@ -755,6 +771,7 @@ package struct SyncPublished: Codable, Equatable, Sendable {
     package let tag: String
     package let experiences: [SyncPublishedExperience]
     package let countedEvents: [String]
+    package let sdkCustomData: SdkPublicCustomData?
     package let assetBaseUrl: String?
     /// `true` when one or more raw entries were dropped during decoding or
     /// Ed25519 verification; suppresses caching/sending `tag` or `ETag` so
@@ -785,6 +802,7 @@ package struct SyncPublished: Codable, Equatable, Sendable {
         tag: String,
         experiences: [SyncPublishedExperience] = [],
         countedEvents: [String] = [],
+        sdkCustomData: SdkPublicCustomData? = nil,
         assetBaseUrl: String? = nil,
         hasDroppedEntries: Bool = false,
         droppedDuringDecode: Bool = false,
@@ -795,6 +813,7 @@ package struct SyncPublished: Codable, Equatable, Sendable {
         self.tag = tag
         self.experiences = experiences
         self.countedEvents = countedEvents
+        self.sdkCustomData = sdkCustomData
         self.assetBaseUrl = assetBaseUrl
         self.hasDroppedEntries = hasDroppedEntries
         self.droppedDuringDecode = droppedDuringDecode
@@ -807,6 +826,7 @@ package struct SyncPublished: Codable, Equatable, Sendable {
         lhs.tag == rhs.tag
             && lhs.experiences == rhs.experiences
             && lhs.countedEvents == rhs.countedEvents
+            && lhs.sdkCustomData == rhs.sdkCustomData
             && lhs.assetBaseUrl == rhs.assetBaseUrl
             && lhs.hasDroppedEntries == rhs.hasDroppedEntries
             && lhs.isProvisional == rhs.isProvisional
@@ -817,6 +837,7 @@ package struct SyncPublished: Codable, Equatable, Sendable {
         case tag
         case experiences
         case countedEvents = "counted_events"
+        case sdkCustomData = "sdk_custom_data"
         case assetBaseUrl = "asset_base_url"
         case hasDroppedEntries = "has_dropped_entries"
         case isProvisional = "is_provisional"
@@ -848,6 +869,18 @@ package struct SyncPublished: Codable, Equatable, Sendable {
         }
         self.experiences = decodedExperiences
         self.countedEvents = try container.decodeIfPresent([String].self, forKey: .countedEvents) ?? []
+        if container.contains(.sdkCustomData) {
+            if let isNil = try? container.decodeNil(forKey: .sdkCustomData), isNil {
+                self.sdkCustomData = nil
+            } else if let decoded = try? container.decode(SdkPublicCustomData.self, forKey: .sdkCustomData) {
+                self.sdkCustomData = decoded
+            } else {
+                LogWarning("SyncPublished ignored unreadable sdk_custom_data payload")
+                self.sdkCustomData = nil
+            }
+        } else {
+            self.sdkCustomData = nil
+        }
         let rawAssetBase = try container.decodeIfPresent(String.self, forKey: .assetBaseUrl)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         self.assetBaseUrl = (rawAssetBase?.isEmpty == false) ? rawAssetBase : nil
@@ -866,6 +899,7 @@ package struct SyncPublished: Codable, Equatable, Sendable {
         try container.encode(tag, forKey: .tag)
         try container.encode(experiences, forKey: .experiences)
         try container.encode(countedEvents, forKey: .countedEvents)
+        try container.encodeIfPresent(sdkCustomData, forKey: .sdkCustomData)
         try container.encodeIfPresent(assetBaseUrl, forKey: .assetBaseUrl)
         if hasDroppedEntries {
             try container.encode(true, forKey: .hasDroppedEntries)
@@ -882,6 +916,7 @@ package struct SyncPublished: Codable, Equatable, Sendable {
     package func isByteEqual(to other: SyncPublished) -> Bool {
         guard PrimerBundleSignatureVerifier.utf8Equal(tag, other.tag),
               PrimerBundleSignatureVerifier.utf8Equal(assetBaseUrl, other.assetBaseUrl),
+              sdkCustomData == other.sdkCustomData,
               hasDroppedEntries == other.hasDroppedEntries,
               isProvisional == other.isProvisional,
               isFromOrigin == other.isFromOrigin,
