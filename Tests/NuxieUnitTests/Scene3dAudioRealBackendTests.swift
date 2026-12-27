@@ -437,9 +437,11 @@ final class Scene3dAudioRealBackendTests: XCTestCase {
         ExperienceVideoAudioSession.setBackendForTesting(mockSession)
         defer { ExperienceVideoAudioSession.setBackendForTesting(nil) }
 
-        // Short ~30 ms real 44.1 kHz mono PCM WAV clips so natural completion runs fast.
+        // Short ~30 ms first clip so natural completion fires quickly, and a ~180 ms
+        // second clip so it remains reliably active across test-task resumption even on
+        // loaded simulators while still finishing naturally well within the timeout.
         let breezeWav = Self.makePCM16MonoWAV(sampleRate: 44_100, sampleCount: 1_323, frequencyHz: 440.0)
-        let shimmerWav = Self.makePCM16MonoWAV(sampleRate: 44_100, sampleCount: 1_323, frequencyHz: 660.0)
+        let shimmerWav = Self.makePCM16MonoWAV(sampleRate: 44_100, sampleCount: 7_938, frequencyHz: 660.0)
 
         let player = Scene3dAudioPlayer(idleSessionGraceInterval: 0.25)
         defer { player.dispose() }
@@ -606,6 +608,52 @@ final class Scene3dAudioRealBackendTests: XCTestCase {
             }
             XCTAssertTrue(deactivated, "Screen teardown stopNonBlocking(deactivateIfIdle: true) must immediately deactivate warm idle AVAudioSession")
             XCTAssertEqual(mockSession.setActiveCalls, [true, false])
+        }
+
+        // Case 5: Abandoned processor start during a 10s clip idle grace window must stop
+        // the previously warm engine and release AVAudioSession rather than stranding it.
+        do {
+            let mockSession = MockAudioSessionBackend()
+            ExperienceVideoAudioSession.setBackendForTesting(mockSession)
+            defer { ExperienceVideoAudioSession.setBackendForTesting(nil) }
+
+            let player = Scene3dAudioPlayer(idleSessionGraceInterval: 10.0)
+            defer { player.dispose() }
+            try await enterWarmIdleGrace(player: player)
+
+            // Start a processor whose activeCount returns 1 for dispatch + step selection,
+            // then drops to 0 right after `prepareAudioSessionForPlayback` cancels the clip
+            // grace timer so `reconcileAttachProcessor` abandons via `reconcileAudioSessionClaim()`.
+            let activeCountdown = LockedCountdown(2)
+            let mixer = NuxAudioProcessorMixer.makeMockForTesting {
+                activeCountdown.nextActiveCount()
+            }
+            player.syncProcessorMixerNonBlocking(id: 99, mixer: mixer)
+            await player.waitForPendingProcessorSyncsForTesting()
+
+            let deactivated = try await waitUntil(timeout: 0.8) {
+                ExperienceVideoAudioSession.activePlayerCount == 0
+            }
+            XCTAssertTrue(deactivated, "Abandoned processor start during idle grace must stop engine and release AVAudioSession")
+            XCTAssertGreaterThanOrEqual(activeCountdown.calls, 3, "Expected activeCount drop inside reconcileAttachProcessor post-preclaim validation")
+            XCTAssertEqual(player.activeProcessorMixerCount, 0)
+            XCTAssertEqual(mockSession.setActiveCalls, [true, false])
+        }
+    }
+
+    private final class LockedCountdown: @unchecked Sendable {
+        private let lock = NSLock()
+        private var remaining: Int
+        private var totalCalls = 0
+        init(_ count: Int) { self.remaining = count }
+        var calls: Int { lock.withLock { totalCalls } }
+        func nextActiveCount() -> UInt32 {
+            lock.withLock {
+                totalCalls += 1
+                guard remaining > 0 else { return 0 }
+                remaining -= 1
+                return 1
+            }
         }
     }
 }

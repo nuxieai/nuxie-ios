@@ -3841,11 +3841,11 @@ package actor NuxMachineEdge {
             deferredRecoveryFocusInputs.removeValue(forKey: gone.presented.shown)
             deferredRecoveryPointerExits.removeValue(forKey: gone.presented.shown)
             log.append(.gone(gone.presented.shown))
-            if !gone.activeAudioKeys.isEmpty || gone.usedScene3dAudio {
-                scene3dAudio?.stopNonBlocking(keys: gone.activeAudioKeys, deactivateIfIdle: true)
-            }
             if gone.audioProcessorId != 0 {
                 scene3dAudio?.removeProcessorMixer(id: gone.audioProcessorId)
+            }
+            if !gone.activeAudioKeys.isEmpty || gone.usedScene3dAudio {
+                scene3dAudio?.stopNonBlocking(keys: gone.activeAudioKeys, deactivateIfIdle: true)
             }
             if gone.hapticPlayerId != 0 {
                 hapticActuator?.stop(playerInstanceId: gone.hapticPlayerId)
