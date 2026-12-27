@@ -1,1 +1,9 @@
-{"schema":"nuxie.nux-publication.v1","plan":{"key":"plan.bin","sha256":"1111e6336507d39ab5c1df7b0ce91d77064aa4ace65582cfedd95234734cf286","sizeBytes":29354},"assets":[]}
+{
+  "schema": "nuxie.nux-publication.v1",
+  "plan": {
+    "key": "plan.bin",
+    "sha256": "96ce6e247ed01896511f6c7ea5c4b290692f9027c01ca4b097bb825ff880eca6",
+    "sizeBytes": 29368
+  },
+  "assets": []
+}

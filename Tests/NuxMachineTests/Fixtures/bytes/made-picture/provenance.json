@@ -13,11 +13,11 @@
   },
   "files": {
     "manifest.json": {
-      "sha256": "8ccbb1bd0af60ffe3f20541ca54c47afcb52a0e985576e142c84eafeee2a3846",
-      "sizeBytes": 486
+      "sha256": "3aaca7c48499455b416a633ad606f843ca5af17b4eed582bfea06cde23a81900",
+      "sizeBytes": 582
     },
     "plan.bin": {
-      "sha256": "11fa9e4e3cd27fe0d6b38080f3f0c517ed84ff4ac03827c8a651c5772327d7de",
+      "sha256": "8696e97bab4e626df0a3c4e71e4fe6141d8075f531897b183ee21ccd04f7b949",
       "sizeBytes": 2237
     },
     "nux/assets/sha256/bbd19cd88f82bd05a2d5b1f9f0e414f0ae0099eed91b335e25446cadffbb0a1f": {
@@ -25,5 +25,5 @@
       "sizeBytes": 197
     }
   },
-  "nuxRuntimeCommit": "a9f419961e97c3181dd49ce5e6e725c03d7400d9"
+  "nuxRuntimeCommit": "f8ddd659a0dbf21eb2e18356ce8a972ceed98eec"
 }

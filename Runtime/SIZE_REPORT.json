@@ -37,61 +37,61 @@
   },
   "artifacts": {
     "full-apple": {
-      "compressedBytes": 16784099,
-      "expandedBytes": 36537374,
+      "compressedBytes": 18141684,
+      "expandedBytes": 39503479,
       "representativeLinkedBytes": {
-        "c-macos-arm64": 4609312,
-        "swift-macos-arm64": 4693656
+        "c-macos-arm64": 4960880,
+        "swift-macos-arm64": 5045256
       },
       "sliceBytes": {
-        "aarch64-apple-darwin": 6776400,
-        "aarch64-apple-ios": 6732096,
-        "aarch64-apple-ios-sim": 6733448,
-        "x86_64-apple-darwin": 7013904,
-        "x86_64-apple-ios": 6962464
+        "aarch64-apple-darwin": 7360704,
+        "aarch64-apple-ios": 7313952,
+        "aarch64-apple-ios-sim": 7314776,
+        "x86_64-apple-darwin": 7607104,
+        "x86_64-apple-ios": 7553104
       }
     },
     "ios-only": {
-      "compressedBytes": 10165313,
-      "expandedBytes": 22401768,
+      "compressedBytes": 10974529,
+      "expandedBytes": 24179776,
       "representativeLinkedBytes": {
-        "c-ios-arm64": 4540712,
-        "swift-ios-arm64": 4607880
+        "c-ios-arm64": 4889568,
+        "swift-ios-arm64": 4973128
       },
       "sliceBytes": {
-        "aarch64-apple-ios": 6732096,
-        "aarch64-apple-ios-sim": 6733448,
-        "x86_64-apple-ios": 6962464
+        "aarch64-apple-ios": 7313952,
+        "aarch64-apple-ios-sim": 7314776,
+        "x86_64-apple-ios": 7553104
       }
     }
   },
   "deltasFromBaseline": {
     "full-apple": {
-      "compressedBytes": -65294855,
-      "expandedBytes": -215501924,
+      "compressedBytes": -63937270,
+      "expandedBytes": -212535819,
       "representativeLinkedBytes": {
-        "c-macos-arm64": -27053808,
-        "swift-macos-arm64": -27081488
+        "c-macos-arm64": -26702240,
+        "swift-macos-arm64": -26729888
       },
       "sliceBytes": {
-        "aarch64-apple-darwin": -43002856,
-        "aarch64-apple-ios": -43274976,
-        "aarch64-apple-ios-sim": -43151432,
-        "x86_64-apple-darwin": -44184592,
-        "x86_64-apple-ios": -42874576
+        "aarch64-apple-darwin": -42418552,
+        "aarch64-apple-ios": -42693120,
+        "aarch64-apple-ios-sim": -42570104,
+        "x86_64-apple-darwin": -43591392,
+        "x86_64-apple-ios": -42283936
       }
     },
     "ios-only": {
-      "compressedBytes": -39011312,
-      "expandedBytes": -128524491,
+      "compressedBytes": -38202096,
+      "expandedBytes": -126746483,
       "representativeLinkedBytes": {
-        "c-ios-arm64": -26862128,
-        "swift-ios-arm64": -26889296
+        "c-ios-arm64": -26513272,
+        "swift-ios-arm64": -26524048
       },
       "sliceBytes": {
-        "aarch64-apple-ios": -43274976,
-        "aarch64-apple-ios-sim": -43151432,
-        "x86_64-apple-ios": -42874576
+        "aarch64-apple-ios": -42693120,
+        "aarch64-apple-ios-sim": -42570104,
+        "x86_64-apple-ios": -42283936
       }
     }
   }

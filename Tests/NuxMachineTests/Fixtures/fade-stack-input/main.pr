@@ -25,12 +25,12 @@ component Checkout
 
   // This season's code applies itself a moment after it is typed, and
   // the promo code closes, keyboard and all.
-  task season_code  when code == "SPRING" and applied != code and here
+  task season_code  when code == "SPRING" and applied != code  needs ui
     after(800ms, apply_code)
 
   // Ada's team at Mossbank is on Stillwater: a moment after her work
   // address is typed, the team's offer fades in over the paywall.
-  task team_offer  when email == "ada@mossbank.com" and not offered and here
+  task team_offer  when email == "ada@mossbank.com" and not offered  needs ui
     after(800ms, offer_team)
 
   action open

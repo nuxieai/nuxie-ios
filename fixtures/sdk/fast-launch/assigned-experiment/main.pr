@@ -15,7 +15,7 @@ component Root
   action request
     asked = true
 
-  task show  when asked and not pending(headline) and here
+  task show  when asked and not pending(headline)  needs ui
     change(present)
 
   action present
