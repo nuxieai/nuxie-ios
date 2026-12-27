@@ -17,10 +17,10 @@ component Onboarding
   on onboarding_completed
     open
 
-  task follow  when noting and here
+  task follow  when noting  needs ui
     after(60ms, show_note)
 
-  task unfollow  when unnoting and here
+  task unfollow  when unnoting  needs ui
     after(120ms, hide_note)
 
   action open

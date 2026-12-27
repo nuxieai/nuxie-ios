@@ -15,8 +15,8 @@
       "from": "stillwater-walk.plan.bin",
       "upgradedFromParentBlob": "e9086d188fc033edaa6fb6c9214f5e489dd1e059",
       "blob": "caa336422addc9eac2fe5e30284c3518060cf340",
-      "sha256": "1111e6336507d39ab5c1df7b0ce91d77064aa4ace65582cfedd95234734cf286",
-      "sizeBytes": 29354,
+      "sha256": "96ce6e247ed01896511f6c7ea5c4b290692f9027c01ca4b097bb825ff880eca6",
+      "sizeBytes": 29368,
       "holds": "Stillwater's plan (PRMP v36 ComponentSystemBars upgrade)"
     },
     "01.ask-if-current.bin": {
@@ -35,10 +35,10 @@
     },
     "25.take-copy-ipad.reply.bin": {
       "from": "stillwater-walk.24.take-copy-ipad.reply.bin",
-      "sha256": "302fdd26a0a2c278c7ca10ed281c4e878525265a774c0438c7d76512a3071fd0",
-      "sizeBytes": 998,
+      "sha256": "e0445d7bc60a177579310fd6293b09e805f6e0945ee987760f484e39a4a5c2a5",
+      "sizeBytes": 1002,
       "parentBlob": "d7619d5da037f1e3966c587d1827e680717bcc9d"
     }
   },
-  "nuxRuntimeCommit": "a9f419961e97c3181dd49ce5e6e725c03d7400d9"
+  "nuxRuntimeCommit": "f8ddd659a0dbf21eb2e18356ce8a972ceed98eec"
 }

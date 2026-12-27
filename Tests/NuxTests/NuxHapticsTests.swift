@@ -7,8 +7,8 @@ import UIKit
 #endif
 
 /// End-to-end standalone `Nux` haptics integration tests using real compiled
-/// PRMP v36 Primer plans (`nux build`), verifying:
-/// - `nux.bundle.v2` manifest `"hasHaptics": true` and strict `planFormat == 36` admission (v33/v34/v35 rejected)
+/// PRMP v37 Primer plans (`nux build`), verifying:
+/// - `nux.bundle.v2` manifest `"hasHaptics": true` and strict `planFormat == 37` admission (v33/v34/v35/v36 rejected)
 /// - Pre-start `device.supportsHaptics` branching in `NuxSession`
 /// - `NuxSession` normal `.exited` completion preserving `SessionActionOwner` `"buzz"`
 /// - `NuxSession.dismiss()` cancelling `SessionActionOwner` `"buzz"` immediately
@@ -29,7 +29,34 @@ final class NuxHapticsTests: XCTestCase {
         }
     }
 
-    // MARK: - Compiled Primer v36 Haptic Fixtures (plus legacy v35 rejection fixture)
+    // MARK: - Compiled Primer v37 Haptic Fixtures (plus legacy v36/v35 rejection fixtures)
+
+    private static let immediateFinishV37Base64: String = [
+        "UFJNUCUAAQAAAAAAAAABAAAAAAAAAAABCwAAAAEDCAEAAAAHAAAAAAQAAAAACAMAAAAHBAAAAAIAAAAAAgcGAAAABAAAAAAH",
+        "CgAAAAEAAAAABwsAAAAAAAAAAAcLAAAAAwAAAAAOAAAAAwAAAAMAAAAAAAAAAAMAAAAEAAAAAAAAAAADAAAABQAAAAIAAAAA",
+        "AwAAAAYAAAABAAAAAAUAAAAHAAAABAAAAAAFAAAACAAAAAAAAAAABwAAAA0AAAAGAAAAAAcAAAAOAAAABgAAAAAHAAAADwAA",
+        "AAEAAAAABwAAABAAAAAGAAAAAAgAAAATAAAABgAAAAAKAAAABAAAAAAAAAAACgAAAAUAAAACAAAAAAoAAAAGAAAAAQAAAAAA",
+        "AAAAAAAAAAAAAAABAAAAAgAAAAUAAAAAAAAAAgAAAAAAAQAAAAAAAAEAAAAUAAAACQAAAAAAAAAAAAAABgAAAA0AAAAAAAEA",
+        "AAAAAQAAAAkAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAA",
+        "AAAA/////wEBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAACgAAAAIAAAAEAAAAAAABAAAAAAAAAAAAAAAAAgAA",
+        "AAAAAAACAAAAAAAAAAAAAAAAAAMAAAAAAAAAAwAAAAAAAAAAAwAAAAsAAAAOAAAAmQEAAAAAAAIAAAAASO4BAAAAAAIAAAAD",
+        "AAAAAKQBAQAAAAAFAAAAAAAAAACZAQAFAAAAAgAAAABI7gEAAAAABwAAAAIAAAAAhgABAAAAAAkAAAABAAAAAIcAAQIAAAAK",
+        "AAAAAgAAAACJAAECAAAADAAAAAQAAAAAFAABBAAAABAAAAAAAAAAABIAAQUAAAAQAAAAAQAAAACQAAEEAAAAEQAAAAIAAAAA",
+        "kAABBAAAABMAAAACAAAAAJwCAQIAAAAVAAAAAAAAAACkAQEAAAAAFQAAAAAAAAAAFQAAAAQABRcAAADuAQcCAAAASO4CAQAA",
+        "AEnuAgEAAABO7gICAAAABAAFGAAAAO4BBwoAAABI7gIAAAAASe4CAQAAABkBAgAAAAAQAQcEAAAADAEFGQAAABcBCBoAAAAS",
+        "AQEAAIBBcgEBAACAv4YBAQAAAAAlAAQAAAD/IQECdGhndyABAQAAyEMhAQJ6c3BvIAEBAACAQQIAAAAAAAAAAQAAAAQAAAAS",
+        "AQIAAAAAAQAAAAgAAAAgAQIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAABCgAAAAAAAQAAAAsAAAAMAAAAAAAA",
+        "AAAAAAAAAAAAAQAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAB",
+        "ARYAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAEAAAASAAAACAAAAAEAAAEAAAAAAAAAAAAAAAAAAAAA",
+        "AQAAABEAAAAHAAAAAQEBAAAAAAAAAAABAAAABgAAAG9wZW5lZAAAAAABAAAAAQAAAAAAAAAAABsAAAAAAAAAIQAAAGNvbS5h",
+        "Y21lLmhhcHRpY3MuaW1tZWRpYXRlX2ZpbmlzaAMAAABuYXYCAAAAaWQFAAAAcm91dGUGAAAAcGFyYW1zBQAAAHF1ZXJ5BwAA",
+        "AGVudHJpZXMEAAAAbmV4dAQAAABIb21lCQAAAGZvbnQtc2l6ZQQAAABob21lAQAAAC8GAAAAb25MaW5lFAAAAHByZWZlcnNS",
+        "ZWR1Y2VkTW90aW9uCAAAAHBsYXRmb3JtDwAAAHN1cHBvcnRzSGFwdGljcwYAAABkZXZpY2UGAAAAcmVwb3J0CQAAAHN1cHBv",
+        "cnRlZAIAAABnbwQAAABidXp6BgAAAG9wZW5lZAYAAABjb2x1bW4EAAAAdGV4dAQAAABEb25lBgAAAFN5c3RlbRMAAAA1ATBL",
+        "AgEAAAAAAADwPyAwRgAAAAAuAwAAACwEAAAABwAAAAAcAwAKAQA9AAAAAAMVAAAAAc3MzMzMzOw/TgE7BDABAAAABgQAAAAC",
+        "AAIAAwAAAAACAA=="
+    ].joined()
 
     private static let immediateFinishV36Base64: String = [
         "UFJNUCQAAQAAAAAAAAABAAAAAAAAAAABCwAAAAEDCAEAAAAHAAAAAAQAAAAACAMAAAAHBAAAAAIAAAAAAgcGAAAABAAAAAAH",
@@ -84,8 +111,8 @@ final class NuxHapticsTests: XCTestCase {
         "MEYAAAAALgMAAAAsBAAAAAcAAAAAHAMACgEAPQAAAAADFQAAAAHNzMzMzMzsP04BOwQwAQAAAAYEAAAAAgACAAMAAAAAAgA="
     ].joined()
 
-    private static let openBuzzV36Base64: String = [
-        "UFJNUCQAAQAAAAAAAAABAAAAAAAAAAABDgAAAAEDCAEAAAAHAAAAAAQAAAAACAMAAAAHBAAAAAIAAAAABwYAAAAAAAAAAAcG",
+    private static let openBuzzV37Base64: String = [
+        "UFJNUCUAAQAAAAAAAAABAAAAAAAAAAABDgAAAAEDCAEAAAAHAAAAAAQAAAAACAMAAAAHBAAAAAIAAAAABwYAAAAAAAAAAAcG",
         "AAAAAAAAAAACBwYAAAAEAAAAAAcKAAAAAQAAAAAHCwAAAAAAAAAABwsAAAAAAAAAAAcLAAAAAwAAAAAOAAAAAwAAAAMAAAAA",
         "AAAAAAMAAAAEAAAAAAAAAAADAAAABQAAAAIAAAAAAwAAAAYAAAABAAAAAAUAAAAHAAAABAAAAAAFAAAACAAAAAAAAAAACQAA",
         "AA8AAAAIAAAAAAkAAAAQAAAACAAAAAAJAAAAEQAAAAEAAAAACQAAABIAAAAIAAAAAAoAAAAVAAAACAAAAAANAAAABAAAAAAA",
@@ -120,8 +147,8 @@ final class NuxHapticsTests: XCTestCase {
         "Ac3MzMzMzOw/TgE7BDABAAAABgQAAAACAAIAAwAAAAACAA=="
     ].joined()
 
-    private static let keyframesAndButtonsV36Base64: String = [
-        "UFJNUCQAAQAAAAAAAAABAAAAAAAAAAABDgAAAAEDCAEAAAAHAAAAAAQAAAAACAMAAAAHBAAAAAIAAAAABwYAAAAAAAAAAAcG",
+    private static let keyframesAndButtonsV37Base64: String = [
+        "UFJNUCUAAQAAAAAAAAABAAAAAAAAAAABDgAAAAEDCAEAAAAHAAAAAAQAAAAACAMAAAAHBAAAAAIAAAAABwYAAAAAAAAAAAcG",
         "AAAAAAAAAAACBwYAAAAEAAAAAAcKAAAAAQAAAAAHCwAAAAAAAAAABwsAAAAAAAAAAAcLAAAAAwAAAAAOAAAAAwAAAAMAAAAA",
         "AAAAAAMAAAAEAAAAAAAAAAADAAAABQAAAAIAAAAAAwAAAAYAAAABAAAAAAUAAAAHAAAABAAAAAAFAAAACAAAAAAAAAAACQAA",
         "AA8AAAAIAAAAAAkAAAAQAAAACAAAAAAJAAAAEQAAAAEAAAAACQAAABIAAAAIAAAAAAoAAAAVAAAACAAAAAANAAAABAAAAAAA",
@@ -167,35 +194,39 @@ final class NuxHapticsTests: XCTestCase {
         "AAA1AgAAAAAAADUDNgAAAAAEMAMYAAAAAc3MzMzMzOw/TgE7BDABAAAABgQAAAACAAIAAwAAAAACAA=="
     ].joined()
 
-    private static let compiledManifestJSON: String = "{\"assets\":[],\"bundleId\":\"com.acme.haptics.immediate_finish\",\"capabilities\":{\"clientExterns\":[{\"kind\":\"send\",\"library\":null,\"name\":\"report\"}],\"entryEvents\":[{\"name\":\"opened\",\"params\":[]}],\"hasHaptics\":true,\"hasModel3d\":false,\"hasNativeShaders\":false,\"hasScripts\":false,\"libraries\":[\"nux/app\"],\"requiredClientResources\":[]},\"compiler\":{\"name\":\"nux\",\"shaderTargets\":[\"wgsl\",\"glsl\",\"metal\",\"spirv\"],\"version\":\"0.17.0\"},\"createdAt\":\"2026-12-23T20:00:00Z\",\"expiresAt\":null,\"minRuntime\":{\"engineApi\":4,\"planFormat\":36},\"mode\":\"standalone\",\"program\":{\"contentType\":\"application/octet-stream\",\"key\":\"plan.bin\",\"sha256\":\"c771cf9983010a468c048176b484fbbbe496865535d01b4ebd182870e005e0ca\",\"sizeBytes\":1666},\"schema\":\"nux.bundle.v2\",\"version\":1}"
+    private static let compiledManifestJSON: String = "{\"assets\":[],\"bundleId\":\"com.acme.haptics.immediate_finish\",\"capabilities\":{\"clientExterns\":[{\"kind\":\"send\",\"library\":null,\"name\":\"report\"}],\"entryEvents\":[{\"name\":\"opened\",\"params\":[]}],\"hasHaptics\":true,\"hasModel3d\":false,\"hasNativeShaders\":false,\"hasScripts\":false,\"libraries\":[\"nux/app\"],\"requiredClientResources\":[]},\"compiler\":{\"name\":\"nux\",\"shaderTargets\":[\"wgsl\",\"glsl\",\"metal\",\"spirv\"],\"version\":\"0.18.0\"},\"createdAt\":\"2026-12-23T20:00:00Z\",\"expiresAt\":null,\"minRuntime\":{\"engineApi\":4,\"planFormat\":37},\"mode\":\"standalone\",\"program\":{\"contentType\":\"application/octet-stream\",\"key\":\"plan.bin\",\"sha256\":\"fd210e3ae0cb09fc67795082e908e927e054f8589646d83a20e475349223fde5\",\"sizeBytes\":1666},\"schema\":\"nux.bundle.v2\",\"version\":1}"
 
     // MARK: - Cross-Platform Manifest & Public API Checks (iOS + macOS)
 
-    func testCompiledManifestParsesHasHapticsCapabilityAndEnforcesStrictV36() throws {
+    func testCompiledManifestParsesHasHapticsCapabilityAndEnforcesStrictV37() throws {
         let manifest = try NuxBundleManifest.parse(from: Data(Self.compiledManifestJSON.utf8))
         XCTAssertEqual(manifest.capabilities?.hasHaptics, true)
-        XCTAssertEqual(manifest.minRuntime?.planFormat, 36)
+        XCTAssertEqual(manifest.minRuntime?.planFormat, 37)
         XCTAssertNoThrow(try manifest.validatePolicy(expectedBundleId: "com.acme.haptics.immediate_finish", minimumVersion: 1))
 
         let v35Plan = try XCTUnwrap(Data(base64Encoded: Self.immediateFinishV35Base64))
         let v36Plan = try XCTUnwrap(Data(base64Encoded: Self.immediateFinishV36Base64))
-        XCTAssertNoThrow(try NuxBundleManifest.validatePlanBinaryHeader(v36Plan))
+        let v37Plan = try XCTUnwrap(Data(base64Encoded: Self.immediateFinishV37Base64))
+        XCTAssertNoThrow(try NuxBundleManifest.validatePlanBinaryHeader(v37Plan))
+        XCTAssertThrowsError(try NuxBundleManifest.validatePlanBinaryHeader(v36Plan)) { error in
+            XCTAssertEqual(error as? NuxError, .unsupportedPlanFormat(required: 36, supported: 37))
+        }
         XCTAssertThrowsError(try NuxBundleManifest.validatePlanBinaryHeader(v35Plan)) { error in
-            XCTAssertEqual(error as? NuxError, .unsupportedPlanFormat(required: 35, supported: 36))
+            XCTAssertEqual(error as? NuxError, .unsupportedPlanFormat(required: 35, supported: 37))
         }
 
-        for retiredFormat in [33, 34, 35] {
+        for retiredFormat in [33, 34, 35, 36] {
             let retiredManifestBytes = try NuxTestFixtures.makeManifestBytes(
                 bundleId: "com.acme.haptics.v\(retiredFormat)",
                 version: 1,
                 planFormat: retiredFormat,
-                planBytes: v36Plan
+                planBytes: v37Plan
             )
             let retiredManifest = try NuxBundleManifest.parse(from: retiredManifestBytes)
             XCTAssertThrowsError(
                 try retiredManifest.validatePolicy(expectedBundleId: "com.acme.haptics.v\(retiredFormat)", minimumVersion: 1)
             ) { error in
-                XCTAssertEqual(error as? NuxError, .unsupportedPlanFormat(required: retiredFormat, supported: 36))
+                XCTAssertEqual(error as? NuxError, .unsupportedPlanFormat(required: retiredFormat, supported: 37))
             }
         }
     }
@@ -267,8 +298,28 @@ final class NuxHapticsTests: XCTestCase {
     }
 
     @MainActor
-    func testStandaloneSessionAdmitsV36RejectsV35AndPreservesBuzzOnExit() async throws {
-        // Legacy PRMP v35 archive (both manifest and binary header) must be rejected fail-closed.
+    func testStandaloneSessionAdmitsV37RejectsV36AndV35AndPreservesBuzzOnExit() async throws {
+        // Legacy PRMP v36 and v35 archives (both manifest and binary header) must be rejected fail-closed.
+        do {
+            _ = try await loadSignedArchiveBundle(
+                planBase64: Self.immediateFinishV36Base64,
+                bundleId: "com.acme.haptics.immediate_finish",
+                planFormat: 36
+            )
+            XCTFail("Expected PRMP v36 manifest to fail with unsupportedPlanFormat")
+        } catch let error as NuxError {
+            XCTAssertEqual(error, .unsupportedPlanFormat(required: 36, supported: 37))
+        }
+        do {
+            _ = try await loadSignedArchiveBundle(
+                planBase64: Self.immediateFinishV36Base64,
+                bundleId: "com.acme.haptics.immediate_finish",
+                planFormat: 37
+            )
+            XCTFail("Expected PRMP v36 plan.bin header inside v37 manifest to fail with unsupportedPlanFormat")
+        } catch let error as NuxError {
+            XCTAssertEqual(error, .unsupportedPlanFormat(required: 36, supported: 37))
+        }
         do {
             _ = try await loadSignedArchiveBundle(
                 planBase64: Self.immediateFinishV35Base64,
@@ -277,24 +328,14 @@ final class NuxHapticsTests: XCTestCase {
             )
             XCTFail("Expected PRMP v35 manifest to fail with unsupportedPlanFormat")
         } catch let error as NuxError {
-            XCTAssertEqual(error, .unsupportedPlanFormat(required: 35, supported: 36))
-        }
-        do {
-            _ = try await loadSignedArchiveBundle(
-                planBase64: Self.immediateFinishV35Base64,
-                bundleId: "com.acme.haptics.immediate_finish",
-                planFormat: 36
-            )
-            XCTFail("Expected PRMP v35 plan.bin header inside v36 manifest to fail with unsupportedPlanFormat")
-        } catch let error as NuxError {
-            XCTAssertEqual(error, .unsupportedPlanFormat(required: 35, supported: 36))
+            XCTAssertEqual(error, .unsupportedPlanFormat(required: 35, supported: 37))
         }
 
         for expectedSupported in [true, false] {
             let loaded = try await loadSignedArchiveBundle(
-                planBase64: Self.immediateFinishV36Base64,
+                planBase64: Self.immediateFinishV37Base64,
                 bundleId: "com.acme.haptics.immediate_finish",
-                planFormat: 36
+                planFormat: 37
             )
             let reported = AtomicBox<[Bool]>([])
             let outcomes = AtomicBox<[NuxOutcome]>([])
@@ -321,7 +362,7 @@ final class NuxHapticsTests: XCTestCase {
             session.supportsHapticsOverride = expectedSupported
             try await session.start()
 
-            try await waitUntil("v36 immediate_finish reaches exited outcome") {
+            try await waitUntil("v37 immediate_finish reaches exited outcome") {
                 !outcomes.value.isEmpty
             }
             // Immediately calling close() after .exited must await the committed `.finished`
@@ -331,7 +372,7 @@ final class NuxHapticsTests: XCTestCase {
             XCTAssertEqual(
                 reported.value,
                 [expectedSupported],
-                "Pre-start device.supportsHaptics must match \(expectedSupported) for PRMP v36"
+                "Pre-start device.supportsHaptics must match \(expectedSupported) for PRMP v37"
             )
             XCTAssertEqual(outcomes.value, [.exited])
             XCTAssertEqual(adapter.playedPresets.count, 1)
@@ -340,7 +381,7 @@ final class NuxHapticsTests: XCTestCase {
             XCTAssertEqual(
                 adapter.stopCount,
                 0,
-                "Normal .exited completion + immediate close() must preserve SessionActionOwner buzz (v36)"
+                "Normal .exited completion + immediate close() must preserve SessionActionOwner buzz (v37)"
             )
         }
     }
@@ -348,9 +389,9 @@ final class NuxHapticsTests: XCTestCase {
     @MainActor
     func testStandaloneSessionDismissCancelsActiveBuzzImmediately() async throws {
         let loaded = try await loadSignedArchiveBundle(
-            planBase64: Self.openBuzzV36Base64,
+            planBase64: Self.openBuzzV37Base64,
             bundleId: "com.acme.haptics.open_buzz",
-            planFormat: 36
+            planFormat: 37
         )
         let outcomes = AtomicBox<[NuxOutcome]>([])
         let adapter = RecordingNuxHapticAdapter()
@@ -390,9 +431,9 @@ final class NuxHapticsTests: XCTestCase {
     @MainActor
     func testHapticsEnabledFalseSuppressesAllPlayback() async throws {
         let loaded = try await loadSignedArchiveBundle(
-            planBase64: Self.immediateFinishV36Base64,
+            planBase64: Self.immediateFinishV37Base64,
             bundleId: "com.acme.haptics.immediate_finish",
-            planFormat: 36
+            planFormat: 37
         )
         let outcomes = AtomicBox<[NuxOutcome]>([])
         let adapter = RecordingNuxHapticAdapter()
@@ -422,9 +463,9 @@ final class NuxHapticsTests: XCTestCase {
     @MainActor
     func testKeyframesHapticTrackEmitsPulsesAndSelectionPresetInRenderedViewController() async throws {
         let loaded = try await loadSignedArchiveBundle(
-            planBase64: Self.keyframesAndButtonsV36Base64,
+            planBase64: Self.keyframesAndButtonsV37Base64,
             bundleId: "com.acme.haptics.keyframes_and_buttons",
-            planFormat: 36
+            planFormat: 37
         )
         let adapter = RecordingNuxHapticAdapter()
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
@@ -440,7 +481,7 @@ final class NuxHapticsTests: XCTestCase {
         window.makeKeyAndVisible()
         vc.view.layoutIfNeeded()
 
-        try await waitUntil("v36 keyframes haptic track emits selection preset and pulses", timeout: 6.0) {
+        try await waitUntil("v37 keyframes haptic track emits selection preset and pulses", timeout: 6.0) {
             adapter.playedPresets.contains(where: { $0.preset == .selection })
                 && !adapter.playedPulses.isEmpty
         }
@@ -448,7 +489,7 @@ final class NuxHapticsTests: XCTestCase {
         let allPulses = adapter.playedPulses.flatMap { $0 }
         XCTAssertTrue(
             allPulses.contains(where: { $0.durationMs == 30 && abs($0.intensity - 0.8) < 0.01 }),
-            "Expected 30ms@0.8 pulse from keyframes celebrate haptic track (v36), got \(allPulses)"
+            "Expected 30ms@0.8 pulse from keyframes celebrate haptic track (v37), got \(allPulses)"
         )
 
         await vc.dismissExperience()

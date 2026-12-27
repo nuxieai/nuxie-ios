@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.15.2
+
+- **Breaking standalone bundle format change (`PRMP` v36 → v37, wire v7):** `NuxBundleManifest.minSupportedPlanFormat` and `supportedPlanFormat` enforce a strict `PRMP` v37 floor to match `nux-apple-v0.18.0` (adding unified `needs` capabilities, `app.open` / `AppOpen`, and finite owed timed tasks `within <dur> [else <action>]`). Standalone `.nux` bundles built for `0.15.x` (`planFormat: 36`) or earlier pre-v37 plans are rejected by manifest and binary-header validation. Rebuild standalone bundles with a PRMP v37-compatible `nux` compiler (`0.18.0+`), re-sign signed bundles, and increment the bundle `version` when anti-rollback protection is enabled.
+
+Updates the embedded runtime to [nux-apple-v0.18.0](https://github.com/nuxieai/nux/releases/tag/nux-apple-v0.18.0).
+
+Nux Apple 0.18.0
+
+Source: `f8ddd659a0dbf21eb2e18356ce8a972ceed98eec`
+
+Slim-runtime size comparison against immutable `apple-runtime-v0.4.0` (`e2c8ecff2cd80f47b07909888a5fb3699593348d`; SIZE_REPORT SHA-256 `992a2a852993ab5e550bdd218184fae9dd1d3cdb129e96d0a8d19ecc092198af`):
+
+| Artifact | Metric | Before (bytes) | After (bytes) | Delta (bytes) |
+| --- | --- | ---: | ---: | ---: |
+| full-apple | compressedBytes | 82078954 | 18141684 | -63937270 |
+| full-apple | expandedBytes | 252039298 | 39503479 | -212535819 |
+| ios-only | compressedBytes | 49176625 | 10974529 | -38202096 |
+| ios-only | expandedBytes | 150926259 | 24179776 | -126746483 |
+
 ## 0.15.1
 
 Fixes preview `Show` live-swap timing and UIKit modal teardown serialization while keeping the embedded runtime at [nux-apple-v0.17.0](https://github.com/nuxieai/nux/releases/tag/nux-apple-v0.17.0) (C-API ABI v5, `PRMP` v36).
