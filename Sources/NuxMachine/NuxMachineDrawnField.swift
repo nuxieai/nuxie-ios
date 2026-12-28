@@ -167,7 +167,8 @@ package final class NuxMachineDrawnField: UIView, UITextInput, UITextInteraction
     private var readerFocused: ExperienceSemanticAccessibilityElement.Focused?
     private var readerScrolled: ExperienceSemanticAccessibilityElement.Scroll?
     private var lastEngineFocused: Bool?
-    private var pendingEngineFocus = false
+    package private(set) var hasPendingEngineFocus = false
+    package var hadEngineFocus: Bool { lastEngineFocused == true }
     private var suppressFocusEditEmission = false
 
     package init(
@@ -330,7 +331,7 @@ package final class NuxMachineDrawnField: UIView, UITextInput, UITextInteraction
         guard !focused else { return false }
         let wasFocused = lastEngineFocused == true
         lastEngineFocused = false
-        pendingEngineFocus = false
+        hasPendingEngineFocus = false
         if wasFocused && isFirstResponder {
             resignFirstResponderWithoutBlur()
         }
@@ -350,13 +351,13 @@ package final class NuxMachineDrawnField: UIView, UITextInput, UITextInteraction
         guard pendingEdits == 0, focused else { return false }
         if lastEngineFocused != true {
             lastEngineFocused = true
-            pendingEngineFocus = true
+            hasPendingEngineFocus = true
         }
-        guard pendingEngineFocus else { return false }
+        guard hasPendingEngineFocus else { return false }
         guard window != nil && presentationFocus == .open && canAcquireFocus else {
             return false
         }
-        pendingEngineFocus = false
+        hasPendingEngineFocus = false
         guard !isDisabled && !coveredByOverlay else { return false }
         if !isFirstResponder {
             beforeBecomingFirstResponder?()
