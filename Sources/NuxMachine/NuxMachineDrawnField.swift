@@ -167,6 +167,7 @@ package final class NuxMachineDrawnField: UIView, UITextInput, UITextInteraction
     private var readerFocused: ExperienceSemanticAccessibilityElement.Focused?
     private var readerScrolled: ExperienceSemanticAccessibilityElement.Scroll?
     private var lastEngineFocused: Bool?
+    private var pendingEngineFocus = false
     private var suppressFocusEditEmission = false
 
     package init(
@@ -321,26 +322,64 @@ package final class NuxMachineDrawnField: UIView, UITextInput, UITextInteraction
         _ = resignFirstResponder()
     }
 
+    /// Phase 1 of engine-focus reconciliation: resign on `true -> false` before
+    /// any rising focus acquisition runs. Returns `true` on a falling edge.
+    @discardableResult
+    package func applyEngineBlur(focused: Bool) -> Bool {
+        guard pendingEdits == 0 else { return false }
+        guard !focused else { return false }
+        let wasFocused = lastEngineFocused == true
+        lastEngineFocused = false
+        pendingEngineFocus = false
+        if wasFocused && isFirstResponder {
+            resignFirstResponderWithoutBlur()
+        }
+        return wasFocused
+    }
+
+    /// Phase 2 of engine-focus reconciliation: acquire UIKit first responder on
+    /// `nil/false -> true` without echoing `.focus`, deferring while blocked by
+    /// presentation transitions or unreachable/unplaced frames.
+    @discardableResult
+    package func applyEngineFocusAcquisition(
+        focused: Bool,
+        coveredByOverlay: Bool = false,
+        canAcquireFocus: Bool = true,
+        beforeBecomingFirstResponder: (() -> Void)? = nil
+    ) -> Bool {
+        guard pendingEdits == 0, focused else { return false }
+        if lastEngineFocused != true {
+            lastEngineFocused = true
+            pendingEngineFocus = true
+        }
+        guard pendingEngineFocus else { return false }
+        guard window != nil && presentationFocus == .open && canAcquireFocus else {
+            return false
+        }
+        pendingEngineFocus = false
+        guard !isDisabled && !coveredByOverlay else { return false }
+        if !isFirstResponder {
+            beforeBecomingFirstResponder?()
+            suppressFocusEditEmission = true
+            defer { suppressFocusEditEmission = false }
+            _ = becomeFirstResponder()
+        }
+        return isFirstResponder
+    }
+
     /// Synchronize UIKit first responder with engine-side declarative focus on
     /// edge transitions without echoing duplicate `.focus`/`.blur` edits.
-    package func applyEngineFocus(focused: Bool, coveredByOverlay: Bool = false) {
-        guard pendingEdits == 0 else { return }
-        guard focused != lastEngineFocused else { return }
-        if focused {
-            guard window != nil else { return }
-            lastEngineFocused = true
-            if !isDisabled && !coveredByOverlay && presentationFocus == .open && !isFirstResponder {
-                suppressFocusEditEmission = true
-                defer { suppressFocusEditEmission = false }
-                _ = becomeFirstResponder()
-            }
-        } else {
-            let wasFocused = lastEngineFocused == true
-            lastEngineFocused = false
-            if wasFocused && isFirstResponder {
-                resignFirstResponderWithoutBlur()
-            }
-        }
+    package func applyEngineFocus(
+        focused: Bool,
+        coveredByOverlay: Bool = false,
+        canAcquireFocus: Bool = true
+    ) {
+        _ = applyEngineBlur(focused: focused)
+        _ = applyEngineFocusAcquisition(
+            focused: focused,
+            coveredByOverlay: coveredByOverlay,
+            canAcquireFocus: canAcquireFocus
+        )
     }
 
     /// Suppress ancestor scroll/sheet pan gestures while focused so selection
