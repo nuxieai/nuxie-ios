@@ -307,16 +307,18 @@ package final class NuxMachineSegmentController: UINavigationController {
     }
 
     /// Set the pages to `pages`, bottom first, in one change of UIKit's,
-    /// animated while the segment is on screen: a push when the new top
-    /// page is new, a pop when it is a kept one. `completion` is told whether
-    /// UIKit cancelled the transition when the change is over (`false` when
-    /// nothing animates).
+    /// animated while the segment is on screen (unless `animated` is `false`,
+    /// e.g. when reconciling after a cancelled transition): a push when the new
+    /// top page is new, a pop when it is a kept one. `completion` is told
+    /// whether UIKit cancelled the transition when the change is over (`false`
+    /// when nothing animates).
     package func setPages(_ pages: [NuxMachineScreenViewController],
+                          animated allowAnimation: Bool = true,
                           completion: @escaping @MainActor (Bool) -> Void) {
         guard let first = pages.first else { return completion(false) }
         bottom = first.presented
         self.pages = pages
-        let animated = viewIfLoaded?.window != nil
+        let animated = allowAnimation && viewIfLoaded?.window != nil
         setViewControllers(pages, animated: animated)
         pageLoadingChanged()
         if !isSheet {
