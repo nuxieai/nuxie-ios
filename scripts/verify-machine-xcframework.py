@@ -41,7 +41,6 @@ REQUIRED_MACHINE_SYMBOLS = (
     "nux_machine_presentation_force_settle_interactive",
     "nux_machine_presentation_begin_native_interactive",
     "nux_machine_presentation_end_native_interactive",
-    "nux_machine_presentation_settled",
     "nux_machine_start_entry_surface",
     "nux_machine_is_waiting_web_surface",
     "nux_machine_effect_open_web_surface_route",

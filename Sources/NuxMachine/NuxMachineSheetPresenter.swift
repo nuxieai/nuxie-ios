@@ -523,9 +523,7 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
     /// the 180ms `UIView.animate` fade, flushed once the fade completes (or on
     /// early reveal while still mounted) and dropped if dismissed/ended first.
     private var pendingInlineFadeSettlement: (segment: NuxMachineSegmentController, pages: [NuxMachineShown])?
-    /// Native page settlements forwarded to the edge, oldest first, for tests.
-    package private(set) var presentationSettlementsDeliveredForTesting: [NuxMachineShown] = []
-    /// Optional hook invoked whenever native page settlements are posted to the edge, for tests.
+    /// Optional hook invoked whenever native page settlements are emitted, for tests.
     package var onPresentationSettledForTesting: (@MainActor ([NuxMachineShown]) -> Void)?
     /// Active UIKit native interactive transitions fenced via `presentationBeginNativeInteractive`.
     private var activeNativeInteractive: Set<NuxMachineShown> = []
@@ -1279,7 +1277,9 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
     /// the change is followed to its end through its coordinator.
     private func setPages(_ id: NuxMachineShown, _ pages: [NuxMachinePresented]) {
         guard let loop, let segment = segments[id] else {
-            send(.pagesChanged(id, cancelled: true))
+            if loop == nil {
+                send(.pagesChanged(id, cancelled: true))
+            }
             return
         }
         if awaitingInlineReplacement === segment {
@@ -1407,9 +1407,9 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
 
     private func deliverPresentationSettled(_ pages: [NuxMachineShown]) {
         guard !ended, !pages.isEmpty, let loop else { return }
-        let edge = loop.edge
-        presentationSettlementsDeliveredForTesting.append(contentsOf: pages)
         onPresentationSettledForTesting?(pages)
+        guard NuxMachineSession.supportsPresentationSettled else { return }
+        let edge = loop.edge
         for shown in pages {
             logger.info("machine.presentation-settled \(shown.journey).\(shown.instance)")
             loop.delivery.post({ now in
