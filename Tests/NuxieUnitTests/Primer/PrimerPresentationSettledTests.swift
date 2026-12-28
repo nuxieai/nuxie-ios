@@ -1088,5 +1088,63 @@ final class PrimerPresentationSettledTests: XCTestCase {
         try await assertSlot("step_settled_count", equals: .number(1), on: edge)
         XCTAssertEqual(recorder.settled.count, 2)
     }
+
+    @MainActor
+    func testQueuedSettlementSkipsEdgeDispatchIfPresenterEndsWhileLaneIsBusy() async throws {
+        try XCTSkipUnless(
+            NuxMachineSession.supportsPresentationSettled,
+            "Linked Nux.xcframework predates NUX_MACHINE_PRESENTATION_SETTLED"
+        )
+
+        let plan = try Self.decodePRMPV40Plan()
+        let host = GatedPresentationViewController()
+        host.holdNextPresentation = true
+        let window = makeTestWindow(root: host)
+        let presenter = NuxMachineSheetPresenter(host: host, onStatus: { _ in })
+        defer {
+            presenter.end()
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        await presenter.start(event: "started") { onReport in
+            let session = try NuxMachineSession(plan: plan)
+            let addresses = try NuxMachineSession(plan: plan)
+            let edge = NuxMachineEdge(
+                session: session,
+                store: EmptyStore(),
+                bytes: EmptyByteSource(),
+                engineStepDeadline: NuxMachineEdge.defaultEngineStepDeadline,
+                onReport: onReport
+            )
+            return (edge: edge, addresses: addresses)
+        }
+
+        let edge = try XCTUnwrap(presenter.edge)
+        let loop = try XCTUnwrap(presenter.screenLoop)
+        XCTAssertTrue(host.hasPendingPresentation)
+
+        // Hold the delivery lane busy, complete UIKit present (queueing presentationSettled behind
+        // the gate), then call presenter.end() BEFORE releasing the lane. The queued settlement
+        // must see `ended == true` and skip dispatching to `edge` before `edge.close()` runs.
+        let gate = RenderGate()
+        let laneBlocked = RenderGate()
+        let holder = Task { @MainActor in
+            await loop.lane.inLane {
+                await laneBlocked.open()
+                await gate.wait()
+            }
+        }
+        await laneBlocked.wait()
+
+        host.finishPendingPresentation()
+        presenter.end()
+        await gate.open()
+        await holder.value
+
+        // Wait for the lane's queued close to finish; pack_settled_count must remain 0.
+        await loop.lane.inLane {}
+        try await assertSlot("pack_settled_count", equals: .number(0), on: edge)
+    }
 }
 #endif
