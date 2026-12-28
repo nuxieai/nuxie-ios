@@ -235,11 +235,12 @@ package final class NuxMachineSegmentController: UINavigationController {
 
     /// Set the pages to `pages`, bottom first, in one change of UIKit's,
     /// animated while the segment is on screen: a push when the new top
-    /// page is new, a pop when it is a kept one. `completion` is told when
-    /// the change is over, at once when nothing animates.
+    /// page is new, a pop when it is a kept one. `completion` is told whether
+    /// UIKit cancelled the transition when the change is over (`false` when
+    /// nothing animates).
     package func setPages(_ pages: [NuxMachineScreenViewController],
-                          completion: @escaping @MainActor () -> Void) {
-        guard let first = pages.first else { return completion() }
+                          completion: @escaping @MainActor (Bool) -> Void) {
+        guard let first = pages.first else { return completion(false) }
         bottom = first.presented
         self.pages = pages
         let animated = viewIfLoaded?.window != nil
@@ -249,9 +250,24 @@ package final class NuxMachineSegmentController: UINavigationController {
             setNeedsStatusBarAppearanceUpdate()
         }
         setNeedsUpdateOfHomeIndicatorAutoHidden()
-        guard animated, let coordinator = transitionCoordinator else { return completion() }
-        coordinator.animate(alongsideTransition: nil) { _ in
-            MainActor.assumeIsolated { completion() }
+        guard animated, let coordinator = transitionCoordinator else { return completion(false) }
+        coordinator.animate(alongsideTransition: nil) { [weak self] context in
+            let cancelled = context.isCancelled
+            MainActor.assumeIsolated {
+                if cancelled, let self {
+                    let live = self.viewControllers.compactMap { $0 as? NuxMachineScreenViewController }
+                    if let liveFirst = live.first {
+                        self.bottom = liveFirst.presented
+                        self.pages = live
+                        self.pageLoadingChanged()
+                        if !self.isSheet {
+                            self.setNeedsStatusBarAppearanceUpdate()
+                        }
+                        self.setNeedsUpdateOfHomeIndicatorAutoHidden()
+                    }
+                }
+                completion(cancelled)
+            }
         }
     }
 

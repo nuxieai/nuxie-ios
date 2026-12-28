@@ -132,6 +132,10 @@ func xcframeworkDeclaresSceneComponentArtboards(_ root: URL) -> Bool {
     xcframeworkHeaderContains(root, "nux_machine_scene_component_artboard_count")
 }
 
+func xcframeworkDeclaresPresentationSettled(_ root: URL) -> Bool {
+    xcframeworkHeaderContains(root, "nux_machine_presentation_settled")
+}
+
 func xcframeworkDeclaresSwipePressesInteractive(_ root: URL) -> Bool {
     xcframeworkHeaderContains(root, "NUX_MACHINE_SWIPE_PRESSES_INTERACTIVE")
 }
@@ -161,6 +165,11 @@ func releaseTagSupportsSceneSystemBars(_ url: String) -> Bool {
 func releaseTagSupportsSceneComponentArtboards(_ url: String) -> Bool {
     guard let version = releaseTagVersion(url) else { return false }
     return version >= (0, 18, 0)
+}
+
+func releaseTagSupportsPresentationSettled(_ url: String) -> Bool {
+    guard let version = releaseTagVersion(url) else { return false }
+    return version >= (0, 19, 0)
 }
 
 func releaseTagSupportsSwipePressesInteractive(_ url: String) -> Bool {
@@ -210,6 +219,17 @@ let machineHasSceneComponentArtboards: Bool = {
     return releaseTagSupportsSceneComponentArtboards(releasedRuntimeURL)
 }()
 
+let machineHasPresentationSettled: Bool = {
+    if machineTestsOnly {
+        return xcframeworkDeclaresPresentationSettled(localMachineURL)
+    }
+    let runtimeIsStaged = FileManager.default.fileExists(atPath: localRuntimeURL.path)
+    if localRuntimeSelection != "0" && runtimeIsStaged {
+        return xcframeworkDeclaresPresentationSettled(localRuntimeURL)
+    }
+    return releaseTagSupportsPresentationSettled(releasedRuntimeURL)
+}()
+
 let machineHasSwipePressesInteractiveHeader: Bool = {
     if machineTestsOnly {
         return xcframeworkDeclaresSwipePressesInteractive(localMachineURL)
@@ -233,6 +253,9 @@ let machineSwiftDefines: [SwiftSetting] = {
     }
     if machineHasSceneComponentArtboards {
         defines.append(.define("NUX_MACHINE_SCENE_COMPONENT_ARTBOARDS", .when(platforms: [.iOS, .macOS])))
+    }
+    if machineHasPresentationSettled {
+        defines.append(.define("NUX_MACHINE_PRESENTATION_SETTLED", .when(platforms: [.iOS])))
     }
     if machineHasSwipePressesInteractiveHeader {
         defines.append(.define("NUX_MACHINE_SWIPE_PRESSES_INTERACTIVE_HEADER", .when(platforms: [.iOS])))

@@ -79,6 +79,7 @@ def _runtime_repository_impl(ctx):
 
     runtime_has_system_bars = _bundle_has_scene_system_bars(ctx, raw_runtime)
     runtime_has_component_artboards = _bundle_has_scene_component_artboards(ctx, raw_runtime)
+    runtime_has_presentation_settled = _bundle_has_presentation_settled(ctx, raw_runtime)
     runtime_has_audio_processor_capi = _bundle_has_audio_processor_capi(ctx, raw_runtime)
     ctx.file("BUILD.bazel", _BUILD)
     ctx.file(
@@ -86,6 +87,7 @@ def _runtime_repository_impl(ctx):
         "SDK_SOURCE_ROOT = " + repr(str(repo_root)) + "\n" +
         "RUNTIME_HAS_SCENE_SYSTEM_BARS = " + repr(runtime_has_system_bars) + "\n" +
         "RUNTIME_HAS_SCENE_COMPONENT_ARTBOARDS = " + repr(runtime_has_component_artboards) + "\n" +
+        "RUNTIME_HAS_PRESENTATION_SETTLED = " + repr(runtime_has_presentation_settled) + "\n" +
         "RUNTIME_HAS_AUDIO_PROCESSOR_CAPI = " + repr(runtime_has_audio_processor_capi) + "\n",
     )
 
@@ -165,6 +167,14 @@ def _bundle_has_scene_component_artboards(ctx, bundle):
             return True
     return False
 
+def _bundle_has_presentation_settled(ctx, bundle):
+    """Return True if any slice's nux_machine.h declares nux_machine_presentation_settled."""
+    for rel in _MACHINE_HEADER_PATHS:
+        header = bundle.get_child(rel)
+        if header.exists and "nux_machine_presentation_settled" in ctx.read(header):
+            return True
+    return False
+
 def _bundle_carries_compiler(ctx, bundle):
     """Return True if any slice in bundle carries nux_machine_compile.h."""
     for rel in _COMPILER_HEADER_PATHS:
@@ -211,6 +221,7 @@ def _machine_repository_impl(ctx):
     simulator_archs = []
     has_system_bars = False
     has_component_artboards = False
+    has_presentation_settled = False
     if local == "1":
         if not staged.exists:
             fail(_UNSTAGED_MACHINE_MESSAGE)
@@ -231,6 +242,7 @@ def _machine_repository_impl(ctx):
         simulator_archs = _detect_machine_simulator_archs(ctx, staged)
         has_system_bars = _bundle_has_scene_system_bars(ctx, staged)
         has_component_artboards = _bundle_has_scene_component_artboards(ctx, staged)
+        has_presentation_settled = _bundle_has_presentation_settled(ctx, staged)
         if purpose == "tests-only":
             ctx.symlink(staged, "NuxMachine.xcframework")
             ctx.file("BUILD.bazel", _MACHINE_BUILD.format(testonly = "True"))
@@ -238,6 +250,7 @@ def _machine_repository_impl(ctx):
             purpose = None
             has_system_bars = False
             has_component_artboards = False
+            has_presentation_settled = False
             ctx.file("BUILD.bazel", "")
     else:
         ctx.file("BUILD.bazel", "")
@@ -245,7 +258,8 @@ def _machine_repository_impl(ctx):
              "MACHINE_PURPOSE = " + repr(purpose) + "\n" +
              "MACHINE_SIMULATOR_ARCHS = " + repr(simulator_archs) + "\n" +
              "MACHINE_HAS_SCENE_SYSTEM_BARS = " + repr(has_system_bars) + "\n" +
-             "MACHINE_HAS_SCENE_COMPONENT_ARTBOARDS = " + repr(has_component_artboards) + "\n")
+             "MACHINE_HAS_SCENE_COMPONENT_ARTBOARDS = " + repr(has_component_artboards) + "\n" +
+             "MACHINE_HAS_PRESENTATION_SETTLED = " + repr(has_presentation_settled) + "\n")
 
 _machine_repository = repository_rule(
     implementation = _machine_repository_impl,

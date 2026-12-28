@@ -1794,6 +1794,45 @@ package final class NuxMachineSession: @unchecked Sendable {
         try presentationEndNativeInteractive(journey: shown.journey, instance: shown.instance)
     }
 
+    /// Whether the linked `NuxMachineC` binary exports `nux_machine_presentation_settled`.
+    package static var supportsPresentationSettled: Bool {
+        #if NUX_MACHINE_PRESENTATION_SETTLED
+        true
+        #else
+        false
+        #endif
+    }
+
+    /// Report that the native presentation for `(journey, instance)` has settled
+    /// on screen (`nux_machine_presentation_settled`). Flips `e.presented` to
+    /// `true` and dispatches the route's `presentationend=` action at most once
+    /// per mounted instance; stale, non-native, or duplicate calls are no-ops.
+    ///
+    /// Returns any host rows produced by `presentationend=` (and any drained
+    /// descendants). No-op returning `[]` on runtimes predating
+    /// `NUX_MACHINE_PRESENTATION_SETTLED`.
+    @discardableResult
+    package func presentationSettled(
+        journey: UInt64,
+        instance: UInt64,
+        now: Int64
+    ) throws -> [NuxMachineRow] {
+        #if NUX_MACHINE_PRESENTATION_SETTLED
+        return try delivered(nux_machine_presentation_settled(handle, journey, instance, now))
+        #else
+        _ = (journey, instance, now)
+        return []
+        #endif
+    }
+
+    @discardableResult
+    package func presentationSettled(
+        for shown: NuxMachineShown,
+        now: Int64
+    ) throws -> [NuxMachineRow] {
+        try presentationSettled(journey: shown.journey, instance: shown.instance, now: now)
+    }
+
     // MARK: Rows
 
     /// The rows of a call that delivered something. A call that ended the

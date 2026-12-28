@@ -101,16 +101,30 @@ package struct NuxMachineSheetState: Equatable, Sendable {
         package let id: NuxMachineShown
         package var pages: [NuxMachinePresented]
         package var phase: Phase
+        /// Newly arriving pages in the in-flight `.present` or `.setPages`
+        /// transition, bottom first, awaiting settlement once UIKit completes
+        /// the transition without cancellation.
+        package var arrivingPages: [NuxMachineShown]
 
-        package init(pages: [NuxMachinePresented], phase: Phase) {
-            self.init(id: pages[0].shown, pages: pages, phase: phase)
+        package init(
+            pages: [NuxMachinePresented],
+            phase: Phase,
+            arrivingPages: [NuxMachineShown] = []
+        ) {
+            self.init(id: pages[0].shown, pages: pages, phase: phase, arrivingPages: arrivingPages)
         }
 
-        package init(id: NuxMachineShown, pages: [NuxMachinePresented], phase: Phase) {
+        package init(
+            id: NuxMachineShown,
+            pages: [NuxMachinePresented],
+            phase: Phase,
+            arrivingPages: [NuxMachineShown] = []
+        ) {
             precondition(!pages.isEmpty, "a segment holds a page")
             self.id = id
             self.pages = pages
             self.phase = phase
+            self.arrivingPages = arrivingPages
         }
 
         /// The entry that starts the segment: the sheet or the cover, or
@@ -134,8 +148,8 @@ package struct NuxMachineSheetState: Equatable, Sendable {
         /// as the sync asked.
         case dismissed(NuxMachineShown)
         /// UIKit finished changing the pages of this segment, as the sync
-        /// asked.
-        case pagesChanged(NuxMachineShown)
+        /// asked (`cancelled` is true when UIKit cancelled the transition).
+        case pagesChanged(NuxMachineShown, cancelled: Bool)
         /// The person began swiping this segment, a sheet, down.
         case swipeBegan(NuxMachineShown)
         /// The person's swipe of this segment ended: it took the sheet, or
@@ -189,6 +203,9 @@ package struct NuxMachineSheetState: Equatable, Sendable {
         /// change: a push when the new top page is new, a pop when it is
         /// a kept one.
         case setPages(NuxMachineShown, [NuxMachinePresented])
+        /// Report to the edge that these newly arrived native pages have
+        /// settled on screen, bottom first.
+        case presentationSettled([NuxMachineShown])
         /// Deliver this swipe on this presentation to the edge: down on a
         /// sheet's own entry, back on a pushed page.
         case swipe(NuxMachineShown, NuxMachineSwipeGesture)
@@ -238,6 +255,10 @@ package struct NuxMachineSheetState: Equatable, Sendable {
     /// invoked `dismissPresented()`, so a resulting `end(.finished)` closes
     /// with `.dismissed` and immediately cancels `SessionActionOwner` haptics.
     private var explicitDismiss = false
+    /// Live native page instances whose presentation settlement has already
+    /// been emitted, ensuring at-most-once settlement per mounted instance
+    /// across swipe-kept re-presentations and late callbacks.
+    private var settled: Set<NuxMachineShown> = []
 
     /// Whether the record is open and shows a native page, up or not.
     package var wantsPage: Bool {
@@ -310,9 +331,11 @@ package struct NuxMachineSheetState: Equatable, Sendable {
             switch record {
             case .notStarted:
                 record = .declined
+                settled.removeAll()
                 return [.stop(nil, reason: .cancelled)]
             case .open(wakeAt: nil) where wanted.isEmpty && segments.isEmpty:
                 record = .declined
+                settled.removeAll()
                 return [.stop(nil, reason: .cancelled)]
             case .open, .ended, .faulted, .declined:
                 return []
@@ -321,6 +344,7 @@ package struct NuxMachineSheetState: Equatable, Sendable {
             guard case .open = record else { return [] }
             let wasWantedEmpty = wanted.isEmpty
             wanted = shown
+            settled.formIntersection(shown.map(\.shown))
             closing.removeAll { gone in !shown.contains { $0.shown == gone } }
             let deliveryEnding: NuxMachineEnding? = rows.compactMap { row in
                 if case .end(let ending) = row { return ending }
@@ -362,15 +386,20 @@ package struct NuxMachineSheetState: Equatable, Sendable {
         case .presented(let id):
             guard let index = index(of: id), segments[index].phase == .arriving else { return [] }
             segments[index].phase = .up
-            return []
+            let arriving = segments[index].arrivingPages
+            segments[index].arrivingPages = []
+            return settle(arriving)
         case .dismissed(let id):
             guard let index = index(of: id), segments[index].phase == .leaving else { return [] }
             segments.removeSubrange(index...)
             return []
-        case .pagesChanged(let id):
+        case .pagesChanged(let id, let cancelled):
             guard let index = index(of: id), segments[index].phase == .changing else { return [] }
             segments[index].phase = .up
-            return []
+            let arriving = segments[index].arrivingPages
+            segments[index].arrivingPages = []
+            guard !cancelled else { return [] }
+            return settle(arriving)
         case .swipeBegan(let id):
             guard let index = index(of: id), segments[index].phase == .up else { return [] }
             segments[index].phase = .swiping
@@ -447,6 +476,18 @@ package struct NuxMachineSheetState: Equatable, Sendable {
         segments.firstIndex { $0.id == id }
     }
 
+    /// Emit `.presentationSettled` for any `arriving` pages that are still
+    /// live in `wanted` while the record is open and have not already settled.
+    private mutating func settle(_ arriving: [NuxMachineShown]) -> [Effect] {
+        guard case .open = record, !arriving.isEmpty else { return [] }
+        let live = arriving.filter { shown in
+            !settled.contains(shown) && wanted.contains(where: { $0.shown == shown })
+        }
+        guard !live.isEmpty else { return [] }
+        settled.formUnion(live)
+        return [.presentationSettled(live)]
+    }
+
     /// A swipe UIKit ran natively took `shown`: while the edge still shows
     /// it and the record is open, the machine hears it once, and `shown` is
     /// not shown again until it has answered.
@@ -498,8 +539,10 @@ package struct NuxMachineSheetState: Equatable, Sendable {
             guard !pages.contains(where: { !had.contains($0.shown) && closing.contains($0.shown) }) else {
                 return []
             }
+            let arriving = pages.map(\.shown).filter { !had.contains($0) && !settled.contains($0) }
             segments[index].pages = pages
             segments[index].phase = .changing
+            segments[index].arrivingPages = arriving
             return [.setPages(segments[index].id, pages)]
         }
         guard keep < cut.count else { return [] }
@@ -519,7 +562,8 @@ package struct NuxMachineSheetState: Equatable, Sendable {
                     + "drawn inside a page are presented"))
                 + sync()
         }
-        segments.append(Segment(pages: next, phase: .arriving))
+        let arriving = next.map(\.shown).filter { !settled.contains($0) }
+        segments.append(Segment(pages: next, phase: .arriving, arrivingPages: arriving))
         return [.present(next, over: keep > 0 ? segments[keep - 1].id : nil)]
     }
 
@@ -547,6 +591,7 @@ package struct NuxMachineSheetState: Equatable, Sendable {
         case .end:
             record = .ended
             wanted = []
+            settled.removeAll()
             let closeReason: NuxMachineCloseReason = (explicitDismiss || receivedDismiss) ? .dismissed : .finished
             return [.schedule(nil), .stop(nil, reason: closeReason)]
         case .assets(let now):
@@ -566,6 +611,7 @@ package struct NuxMachineSheetState: Equatable, Sendable {
         case .notStarted, .open:
             record = .faulted(fault)
             wanted = []
+            settled.removeAll()
             return [.schedule(nil), .stop(fault, reason: .fault)]
         }
     }

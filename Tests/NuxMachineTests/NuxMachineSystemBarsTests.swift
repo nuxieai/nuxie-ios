@@ -92,7 +92,7 @@ final class NuxMachineSystemBarsTests: XCTestCase {
         XCTAssertTrue(coverSegment.childForHomeIndicatorAutoHidden === firstPage)
 
         // Pushing a second page updates delegation to the new top page.
-        coverSegment.setPages([firstPage, secondPage]) {}
+        coverSegment.setPages([firstPage, secondPage]) { _ in }
         XCTAssertTrue(coverSegment.childForStatusBarStyle === secondPage)
         XCTAssertTrue(coverSegment.childForStatusBarHidden === secondPage)
         XCTAssertTrue(coverSegment.childForHomeIndicatorAutoHidden === secondPage)
