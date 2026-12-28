@@ -173,7 +173,7 @@ package final class NuxMachineIslandField: UITextField, UITextFieldDelegate, Nux
     private var lastDesiredFocus: Bool?
     /// Whether a rising `focus=true` edge is still waiting for presentation
     /// transitions/attachment/layout to allow focus acquisition.
-    private var pendingDeclarativeFocus = false
+    package private(set) var hasPendingDeclarativeFocus = false
     /// Suppresses dispatching `.blur` during programmatic `focus=false` or
     /// host cover/unmount resignation.
     private var suppressBlurEvent = false
@@ -226,14 +226,14 @@ package final class NuxMachineIslandField: UITextField, UITextFieldDelegate, Nux
         case .some(false):
             let wasTrue = lastDesiredFocus == true
             lastDesiredFocus = false
-            pendingDeclarativeFocus = false
+            hasPendingDeclarativeFocus = false
             if wasTrue && isFirstResponder {
                 resignFirstResponderWithoutBlur()
             }
             return wasTrue
         case .none:
             lastDesiredFocus = nil
-            pendingDeclarativeFocus = false
+            hasPendingDeclarativeFocus = false
             return false
         case .some(true):
             return false
@@ -254,13 +254,13 @@ package final class NuxMachineIslandField: UITextField, UITextFieldDelegate, Nux
         guard desired == true else { return false }
         if lastDesiredFocus != true {
             lastDesiredFocus = true
-            pendingDeclarativeFocus = true
+            hasPendingDeclarativeFocus = true
         }
-        guard pendingDeclarativeFocus else { return false }
+        guard hasPendingDeclarativeFocus else { return false }
         guard window != nil && presentationFocus == .open && canAcquireFocus else {
             return false
         }
-        pendingDeclarativeFocus = false
+        hasPendingDeclarativeFocus = false
         guard isEnabled && !coveredByOverlay else { return false }
         if !isFirstResponder {
             beforeBecomingFirstResponder?()

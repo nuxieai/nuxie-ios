@@ -69,10 +69,12 @@ package final class NuxMachineScreenViewController: UIViewController {
             if !reachable {
                 owedWaitsForCover = false
                 if let field = focusedField, let shown = fieldOwners[field.box] {
-                    owed = (box: field.box, shown: shown)
+                    let hadEngineFocus = (field as? NuxMachineDrawnField)?.hadEngineFocus ?? false
+                    owed = (box: field.box, shown: shown, hadEngineFocus: hadEngineFocus)
                     field.resignFirstResponderWithoutBlur()
                 }
             } else {
+                retryPendingDeclarativeFocus()
                 payOwed()
             }
         }
@@ -352,7 +354,7 @@ package final class NuxMachineScreenViewController: UIViewController {
     /// lapses when a field begins editing, and when a frame reads no island
     /// on its box while no row is over its presentation: the input is gone,
     /// or its own row was popped.
-    private var owed: (box: NuxieNativeSceneObject, shown: NuxMachineShown)?
+    private var owed: (box: NuxieNativeSceneObject, shown: NuxMachineShown, hadEngineFocus: Bool)?
     /// A cover's leaving was cancelled (a swipe down let go, the sheet
     /// staying): the claim waits for the cover to come and go again.
     private var owedWaitsForCover = false
@@ -794,7 +796,8 @@ package final class NuxMachineScreenViewController: UIViewController {
         retirePublishedAccessibilityTree(clearLatest: true, suppressSubviews: true)
         owedWaitsForCover = false
         if let field = focusedField, let shown = fieldOwners[field.box] {
-            owed = (box: field.box, shown: shown)
+            let hadEngineFocus = (field as? NuxMachineDrawnField)?.hadEngineFocus ?? false
+            owed = (box: field.box, shown: shown, hadEngineFocus: hadEngineFocus)
             field.resignFirstResponderWithoutBlur()
         } else {
             content.endEditing(true)
@@ -880,6 +883,7 @@ package final class NuxMachineScreenViewController: UIViewController {
         recovery.isHidden = true
         closeControl.isHidden = true
         if reachable {
+            retryPendingDeclarativeFocus()
             payOwed()
         }
         if !deferredPointerExits.isEmpty {
@@ -2003,7 +2007,8 @@ package final class NuxMachineScreenViewController: UIViewController {
 
         if let focused = focusedField, focused.isFirstResponder, !editableBoxes.contains(focused.box),
            let owner = fieldOwners[focused.box], covered.contains(owner) {
-            owed = (box: focused.box, shown: owner)
+            let hadEngineFocus = (focused as? NuxMachineDrawnField)?.hadEngineFocus ?? false
+            owed = (box: focused.box, shown: owner, hadEngineFocus: hadEngineFocus)
         }
         if let claim = owed, !editableBoxes.contains(claim.box), !covered.contains(claim.shown) {
             owed = nil
@@ -2080,19 +2085,23 @@ package final class NuxMachineScreenViewController: UIViewController {
 
         islands.place(placed)
         // Phase 1: process outgoing declarative blurs first (suppressing user `.blur`
-        // and canceling any owed keyboard restoration on covered screens).
+        // and canceling any owed keyboard restoration on covered screens, including
+        // remounted replacement fields whose binding turned `false` while covered).
         for read in reads where read.island.controlKind == .input {
-            if let field = fields[read.island.box],
-               field.applyDeclarativeBlur(read.state?.focusDesired),
-               owed?.box == read.island.box {
-                owed = nil
+            if let field = fields[read.island.box] {
+                let blurred = field.applyDeclarativeBlur(read.state?.focusDesired)
+                if (blurred || read.state?.focusDesired == false), owed?.box == read.island.box {
+                    owed = nil
+                }
             }
         }
         for read in drawnReads {
-            if let drawn = drawnFields[read.field.box],
-               drawn.applyEngineBlur(focused: read.state.focused),
-               owed?.box == read.field.box {
-                owed = nil
+            if let drawn = drawnFields[read.field.box] {
+                let blurred = drawn.applyEngineBlur(focused: read.state.focused)
+                if (blurred || (!read.state.focused && owed?.hadEngineFocus == true)),
+                   owed?.box == read.field.box {
+                    owed = nil
+                }
             }
         }
         // Phase 2: acquire rising declarative focus only when the screen is
@@ -2135,6 +2144,37 @@ package final class NuxMachineScreenViewController: UIViewController {
         }
         riseInputs.boxes = boxesForRise
         payOwed()
+    }
+
+    /// Re-attempts any declarative/engine focus acquisitions that were deferred
+    /// while the screen was covered by a loading/recovery shell or native sheet.
+    private func retryPendingDeclarativeFocus() {
+        guard reachable && shell == .none else { return }
+        let resignOutgoingWithoutBlur: () -> Void = { [weak self] in
+            self?.focusedField?.resignFirstResponderWithoutBlur()
+        }
+        for (box, field) in fields where field.hasPendingDeclarativeFocus {
+            guard let frame = islandFrames[box], frame.visible, frame.placeable else { continue }
+            if field.applyDeclarativeFocusAcquisition(
+                true,
+                coveredByOverlay: frame.coveredByOverlay,
+                canAcquireFocus: true,
+                beforeBecomingFirstResponder: resignOutgoingWithoutBlur
+            ) {
+                islands.noteDeclarativeFocusApplied()
+            }
+        }
+        for (box, drawn) in drawnFields where drawn.hasPendingEngineFocus {
+            guard let frame = islandFrames[box], frame.visible, frame.placeable else { continue }
+            if drawn.applyEngineFocusAcquisition(
+                focused: true,
+                coveredByOverlay: frame.coveredByOverlay,
+                canAcquireFocus: true,
+                beforeBecomingFirstResponder: resignOutgoingWithoutBlur
+            ) {
+                islands.noteDeclarativeFocusApplied()
+            }
+        }
     }
 
     /// A frame carried `pointers` from this Screen to the engine, a scroll

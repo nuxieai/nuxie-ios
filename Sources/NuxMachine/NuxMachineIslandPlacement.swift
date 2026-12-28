@@ -303,9 +303,10 @@ package final class NuxMachineIslandsView: UIView, UIGestureRecognizerDelegate {
     }
 
     /// Whether `point` lies inside an otherwise visible/interactive island that
-    /// is currently covered by an active top-layer overlay.
+    /// is currently covered by an active top-layer overlay and NOT underneath
+    /// an uncovered foreground editable field (such as an input inside the overlay).
     private func hasCoveredIsland(at point: CGPoint) -> Bool {
-        guard reach(), bounds.contains(point) else { return false }
+        guard reach(), bounds.contains(point), focusTarget(at: point) == nil else { return false }
         for top in subviews.reversed() {
             guard let entry = placed.values.first(where: { ($0.holders.first ?? $0.transformWrapper) === top }),
                   entry.coveredByOverlay,
@@ -349,6 +350,8 @@ package final class NuxMachineIslandsView: UIView, UIGestureRecognizerDelegate {
             let accept = takesTap(at: location)
             if accept {
                 tap?.startedCovered = hasCoveredIsland(at: location)
+                tap?.focusedAtDown = focusedField
+                tap?.focusEpochAtDown = declarativeFocusEpoch
             }
             return accept
         }
@@ -401,7 +404,13 @@ package final class NuxMachineIslandsView: UIView, UIGestureRecognizerDelegate {
 
     @objc private func recognized(_ tap: NuxMachineFieldTap) {
         guard tap.state == .ended, let pointer = tap.pointer else { return }
-        tapped(pointer: pointer, at: tap.location(in: self), startedCovered: tap.startedCovered)
+        tapped(
+            pointer: pointer,
+            at: tap.location(in: self),
+            startedCovered: tap.startedCovered,
+            focusedAtTap: tap.focusedAtDown,
+            focusEpochAtTap: tap.focusEpochAtDown
+        )
     }
 
     @objc private func recognizedFollowUp(_ tap: UITapGestureRecognizer) {
@@ -432,7 +441,13 @@ package final class NuxMachineIslandsView: UIView, UIGestureRecognizerDelegate {
     /// carries the lift decides ([`heard(_:taken:placed:forwarded:)`]).
     /// The action UIKit sends for the tap runs as it hears the lift, before
     /// the surface's next frame, so no frame has carried the lift yet.
-    package func tapped(pointer: Int32, at point: CGPoint, startedCovered: Bool? = nil) {
+    package func tapped(
+        pointer: Int32,
+        at point: CGPoint,
+        startedCovered: Bool? = nil,
+        focusedAtTap: UIView? = nil,
+        focusEpochAtTap: UInt64? = nil
+    ) {
         held.removeAll { $0.pointer == pointer }
         let covered = startedCovered ?? hasCoveredIsland(at: point)
         held.append(HeldTap(
@@ -440,8 +455,8 @@ package final class NuxMachineIslandsView: UIView, UIGestureRecognizerDelegate {
             point: point,
             timestamp: now(),
             startedCovered: covered,
-            focusedAtTap: focusedField,
-            focusEpochAtTap: declarativeFocusEpoch
+            focusedAtTap: focusedAtTap ?? focusedField,
+            focusEpochAtTap: focusEpochAtTap ?? declarativeFocusEpoch
         ))
     }
 
@@ -831,6 +846,9 @@ package final class NuxMachineFieldTap: UITapGestureRecognizer {
     package private(set) var pointer: Int32?
     /// Whether this touch began over an island covered by an active top-layer overlay.
     package var startedCovered = false
+    /// Focused field and declarative focus epoch snapshotted when the touch began.
+    package weak var focusedAtDown: UIView?
+    package var focusEpochAtDown: UInt64?
     /// The surface's pointer for a touch ([`NuxMachineSurfaceView.pointer(of:)`]).
     var pointerOf: ((UITouch) -> Int32?)?
 
@@ -843,6 +861,8 @@ package final class NuxMachineFieldTap: UITapGestureRecognizer {
         super.reset()
         pointer = nil
         startedCovered = false
+        focusedAtDown = nil
+        focusEpochAtDown = nil
     }
 
     override package func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
