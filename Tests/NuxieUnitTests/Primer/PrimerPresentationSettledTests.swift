@@ -251,10 +251,21 @@ final class PrimerPresentationSettledTests: XCTestCase {
     }
 
     @MainActor
+    private final class SettlementRecorder {
+        private(set) var settled: [NuxMachineShown] = []
+
+        func attach(to presenter: NuxMachineSheetPresenter) {
+            presenter.onPresentationSettledForTesting = { [weak self] pages in
+                self?.settled.append(contentsOf: pages)
+            }
+        }
+    }
+
+    @MainActor
     private func makeStartedInlinePresenter(
         presentationMode: NuxMachinePresentationMode = .automatic,
         reducesMotion: Bool = false
-    ) async throws -> (container: UIViewController, presenter: NuxMachineSheetPresenter, initialSegment: NuxMachineSegmentController) {
+    ) async throws -> (container: UIViewController, presenter: NuxMachineSheetPresenter, initialSegment: NuxMachineSegmentController, recorder: SettlementRecorder) {
         let compat = try Self.loadCompatiblePlan()
         let container = UIViewController()
         container.loadViewIfNeeded()
@@ -264,6 +275,8 @@ final class PrimerPresentationSettledTests: XCTestCase {
             presentationMode: presentationMode,
             onStatus: { _ in }
         )
+        let recorder = SettlementRecorder()
+        recorder.attach(to: presenter)
         presenter.reducesMotion = reducesMotion
         await presenter.start(event: compat.startEvent) { onReport in
             let session = try NuxMachineSession(plan: compat.data)
@@ -281,7 +294,7 @@ final class PrimerPresentationSettledTests: XCTestCase {
             container.children.first as? NuxMachineSegmentController,
             "inline presenter must mount initial root segment"
         )
-        return (container, presenter, initialSegment)
+        return (container, presenter, initialSegment, recorder)
     }
 
     @MainActor
@@ -457,10 +470,33 @@ final class PrimerPresentationSettledTests: XCTestCase {
         XCTAssertEqual(state.handle(.blocked(false)), [.present([home], over: nil)])
         XCTAssertEqual(state.handle(.presented(home.shown)), [.presentationSettled([home.shown])])
 
-        // 2. Cancelled push transition (`cancelled: true`) never reports settlement.
+        // 2. Cancelled push transition (`cancelled: true`) never reports settlement,
+        //    restores the pre-transition stack, and reconciles with `wanted`.
         XCTAssertEqual(state.handle(shows([home, step])), [.setPages(home.shown, [home, step])])
-        XCTAssertEqual(state.handle(.pagesChanged(home.shown, cancelled: true)), [])
+        XCTAssertEqual(
+            state.handle(.pagesChanged(home.shown, cancelled: true)),
+            [.setPages(home.shown, [home, step])],
+            "Cancelled push while still wanted must emit no settlement and retry setPages"
+        )
+        XCTAssertEqual(state.segments.first?.arrivingPages, [step.shown])
+        // Once the retry completes without cancellation, `step` settles once.
+        XCTAssertEqual(
+            state.handle(.pagesChanged(home.shown, cancelled: false)),
+            [.presentationSettled([step.shown])]
+        )
         XCTAssertEqual(state.segments.first?.arrivingPages, [])
+
+        // 2b. Cancelled push when `wanted` already reverted back to `[home]` restores `[home]`
+        //     with no settlement and no retry.
+        var cancelledReverted = State()
+        _ = cancelledReverted.handle(.started)
+        _ = cancelledReverted.handle(shows([home]))
+        XCTAssertEqual(cancelledReverted.handle(.presented(home.shown)), [.presentationSettled([home.shown])])
+        XCTAssertEqual(cancelledReverted.handle(shows([home, step])), [.setPages(home.shown, [home, step])])
+        XCTAssertEqual(cancelledReverted.handle(shows([home])), [])
+        XCTAssertEqual(cancelledReverted.handle(.pagesChanged(home.shown, cancelled: true)), [])
+        XCTAssertEqual(cancelledReverted.segments.first?.pages.map(\.shown), [home.shown])
+        XCTAssertEqual(cancelledReverted.reachable, home.shown)
 
         // 3. Cancelled interactive edge pop never reports settlement.
         XCTAssertEqual(state.handle(.edgeSwipeBegan(step.shown)), [])
@@ -553,7 +589,7 @@ final class PrimerPresentationSettledTests: XCTestCase {
 
     @MainActor
     func testInlineReplacementFadeDefersPresentationSettledUntilFadeCompletion() async throws {
-        let (container, presenter, outgoing) = try await makeStartedInlinePresenter(reducesMotion: false)
+        let (container, presenter, outgoing, recorder) = try await makeStartedInlinePresenter(reducesMotion: false)
         let (drawEdge, runtime) = try await openDrawableRuntime()
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         defer {
@@ -564,7 +600,7 @@ final class PrimerPresentationSettledTests: XCTestCase {
         }
 
         // Initial root settled once on embed.
-        XCTAssertEqual(presenter.presentationSettlementsDeliveredForTesting, [outgoing.id])
+        XCTAssertEqual(recorder.settled, [outgoing.id])
 
         let fadeReplacement = NuxMachinePresented(
             shown: NuxMachineShown(journey: outgoing.id.journey, instance: outgoing.id.instance + 501),
@@ -579,7 +615,7 @@ final class PrimerPresentationSettledTests: XCTestCase {
         XCTAssertEqual(incoming.view.alpha, 0, accuracy: 0.001)
         // Before frame 1 draws, settlement MUST still be deferred.
         XCTAssertFalse(
-            presenter.presentationSettlementsDeliveredForTesting.contains(fadeReplacement.shown),
+            recorder.settled.contains(fadeReplacement.shown),
             "Inline fade replacement must not settle before frame 1 and fade completion"
         )
 
@@ -594,17 +630,17 @@ final class PrimerPresentationSettledTests: XCTestCase {
         // settlement must still be deferred.
         if outgoing.parent != nil {
             XCTAssertFalse(
-                presenter.presentationSettlementsDeliveredForTesting.contains(fadeReplacement.shown),
+                recorder.settled.contains(fadeReplacement.shown),
                 "Inline fade replacement must defer settlement until fade animation completion"
             )
         }
 
         try await waitUntil("fade cross-dissolve finishes and delivers presentationSettled") {
             outgoing.parent == nil
-                && presenter.presentationSettlementsDeliveredForTesting.contains(fadeReplacement.shown)
+                && recorder.settled.contains(fadeReplacement.shown)
         }
         XCTAssertEqual(
-            presenter.presentationSettlementsDeliveredForTesting.filter { $0 == fadeReplacement.shown }.count,
+            recorder.settled.filter { $0 == fadeReplacement.shown }.count,
             1,
             "Inline fade replacement must settle exactly once"
         )
@@ -614,7 +650,7 @@ final class PrimerPresentationSettledTests: XCTestCase {
     func testInlineReplacementFadeEarlyRevealFlushesOnceAndDismissBeforeFadeNeverSettles() async throws {
         // Subcase 1: Early reveal via assets waiting flushes deferred settlement once.
         do {
-            let (container, presenter, outgoing) = try await makeStartedInlinePresenter(reducesMotion: false)
+            let (container, presenter, outgoing, recorder) = try await makeStartedInlinePresenter(reducesMotion: false)
             defer { presenter.end() }
 
             let fadeReplacement = NuxMachinePresented(
@@ -624,13 +660,13 @@ final class PrimerPresentationSettledTests: XCTestCase {
                 canvas: 0xFF10_2030
             )
             presenter.deliverReportForTesting(.delivered(shown: [fadeReplacement], rows: []))
-            XCTAssertFalse(presenter.presentationSettlementsDeliveredForTesting.contains(fadeReplacement.shown))
+            XCTAssertFalse(recorder.settled.contains(fadeReplacement.shown))
 
             presenter.deliverReportForTesting(
                 .delivered(shown: [fadeReplacement], rows: [.assets(.waiting(["assets/hero.png"]))])
             )
             XCTAssertEqual(
-                presenter.presentationSettlementsDeliveredForTesting.filter { $0 == fadeReplacement.shown }.count,
+                recorder.settled.filter { $0 == fadeReplacement.shown }.count,
                 1,
                 "Early reveal must flush deferred inline fade settlement once"
             )
@@ -639,7 +675,7 @@ final class PrimerPresentationSettledTests: XCTestCase {
 
         // Subcase 2: Rapid replacement before fade starts drops the replaced segment's deferred settlement.
         do {
-            let (container, presenter, outgoing) = try await makeStartedInlinePresenter(reducesMotion: false)
+            let (container, presenter, outgoing, recorder) = try await makeStartedInlinePresenter(reducesMotion: false)
             defer { presenter.end() }
 
             let abandonedFade = NuxMachinePresented(
@@ -655,15 +691,15 @@ final class PrimerPresentationSettledTests: XCTestCase {
                 canvas: 0xFF20_3040
             )
             presenter.deliverReportForTesting(.delivered(shown: [abandonedFade], rows: []))
-            XCTAssertFalse(presenter.presentationSettlementsDeliveredForTesting.contains(abandonedFade.shown))
+            XCTAssertFalse(recorder.settled.contains(abandonedFade.shown))
 
             presenter.deliverReportForTesting(.delivered(shown: [replacementCover], rows: []))
             XCTAssertFalse(
-                presenter.presentationSettlementsDeliveredForTesting.contains(abandonedFade.shown),
+                recorder.settled.contains(abandonedFade.shown),
                 "Dismissed/replaced awaiting inline fade must never settle"
             )
             XCTAssertEqual(
-                presenter.presentationSettlementsDeliveredForTesting.filter { $0 == replacementCover.shown }.count,
+                recorder.settled.filter { $0 == replacementCover.shown }.count,
                 1
             )
             withExtendedLifetime(container) {}
@@ -671,7 +707,7 @@ final class PrimerPresentationSettledTests: XCTestCase {
 
         // Subcase 3: Stacking second inline segment over awaiting fade flushes parent before child.
         do {
-            let (container, presenter, outgoing) = try await makeStartedInlinePresenter(
+            let (container, presenter, outgoing, recorder) = try await makeStartedInlinePresenter(
                 presentationMode: .inlineOnly,
                 reducesMotion: false
             )
@@ -690,7 +726,7 @@ final class PrimerPresentationSettledTests: XCTestCase {
                 canvas: 0xFF20_3040
             )
             presenter.deliverReportForTesting(.delivered(shown: [fadeParent, sheetChild], rows: []))
-            let tail = Array(presenter.presentationSettlementsDeliveredForTesting.suffix(2))
+            let tail = Array(recorder.settled.suffix(2))
             XCTAssertEqual(
                 tail,
                 [fadeParent.shown, sheetChild.shown],
@@ -701,7 +737,7 @@ final class PrimerPresentationSettledTests: XCTestCase {
 
         // Subcase 4: Reduce Motion skips the 180ms fade and settles immediately.
         do {
-            let (container, presenter, outgoing) = try await makeStartedInlinePresenter(reducesMotion: true)
+            let (container, presenter, outgoing, recorder) = try await makeStartedInlinePresenter(reducesMotion: true)
             defer { presenter.end() }
 
             let fadeReduced = NuxMachinePresented(
@@ -712,7 +748,7 @@ final class PrimerPresentationSettledTests: XCTestCase {
             )
             presenter.deliverReportForTesting(.delivered(shown: [fadeReduced], rows: []))
             XCTAssertEqual(
-                presenter.presentationSettlementsDeliveredForTesting.filter { $0 == fadeReduced.shown }.count,
+                recorder.settled.filter { $0 == fadeReduced.shown }.count,
                 1,
                 "Reduce Motion inline fade must settle without waiting for a 180ms animation"
             )
@@ -726,6 +762,8 @@ final class PrimerPresentationSettledTests: XCTestCase {
         let host = GatedPresentationViewController()
         let window = makeTestWindow(root: host)
         let presenter = NuxMachineSheetPresenter(host: host, onStatus: { _ in })
+        let recorder = SettlementRecorder()
+        recorder.attach(to: presenter)
         presenter.blocked = true
         defer {
             presenter.end()
@@ -748,22 +786,22 @@ final class PrimerPresentationSettledTests: XCTestCase {
 
         // Blocked host must not present or settle yet.
         XCTAssertNil(host.presentedViewController)
-        XCTAssertTrue(presenter.presentationSettlementsDeliveredForTesting.isEmpty)
+        XCTAssertTrue(recorder.settled.isEmpty)
 
         // Hold UIKit present completion to prove settlement waits for modal completion.
         host.holdNextPresentation = true
         presenter.blocked = false
         XCTAssertTrue(host.hasPendingPresentation, "Unblocking must initiate modal presentation")
         XCTAssertTrue(
-            presenter.presentationSettlementsDeliveredForTesting.isEmpty,
+            recorder.settled.isEmpty,
             "Settlement must not fire before UIKit present completion"
         )
 
         host.finishPendingPresentation()
         try await waitUntil("modal presentation completes and settles") {
-            !presenter.presentationSettlementsDeliveredForTesting.isEmpty
+            !recorder.settled.isEmpty
         }
-        let initialSettled = presenter.presentationSettlementsDeliveredForTesting
+        let initialSettled = recorder.settled
         XCTAssertEqual(initialSettled.count, 1)
         let rootShown = try XCTUnwrap(initialSettled.first)
 
@@ -778,7 +816,7 @@ final class PrimerPresentationSettledTests: XCTestCase {
         await presenter.presence(here: false)
         await presenter.presence(here: true)
         XCTAssertEqual(
-            presenter.presentationSettlementsDeliveredForTesting,
+            recorder.settled,
             initialSettled,
             "Detent changes and foregrounding must never re-fire presentationSettled"
         )
@@ -910,6 +948,8 @@ final class PrimerPresentationSettledTests: XCTestCase {
         host.holdNextPresentation = true
         let window = makeTestWindow(root: host)
         let presenter = NuxMachineSheetPresenter(host: host, onStatus: { _ in })
+        let recorder = SettlementRecorder()
+        recorder.attach(to: presenter)
         defer {
             presenter.end()
             window.isHidden = true
@@ -938,7 +978,7 @@ final class PrimerPresentationSettledTests: XCTestCase {
         try await waitUntilAsync("UIKit cover presentation settles into Rust machine") {
             try await edge.slot("pack_settled_count") == .number(1)
         }
-        XCTAssertEqual(presenter.presentationSettlementsDeliveredForTesting.count, 1)
+        XCTAssertEqual(recorder.settled.count, 1)
 
         // Push `/step` through the live presenter and wait for UIKit push settlement.
         XCTAssertTrue(presenter.navigate(to: "/step"))
@@ -946,7 +986,7 @@ final class PrimerPresentationSettledTests: XCTestCase {
             try await edge.slot("step_settled_count") == .number(1)
         }
         try await assertSlot("pack_settled_count", equals: .number(1), on: edge)
-        XCTAssertEqual(presenter.presentationSettlementsDeliveredForTesting.count, 2)
+        XCTAssertEqual(recorder.settled.count, 2)
 
         // Pop back to `/` and verify parent never re-fires and stays settled.
         XCTAssertTrue(presenter.navigate(to: "/"))
@@ -955,7 +995,7 @@ final class PrimerPresentationSettledTests: XCTestCase {
         }
         try await assertSlot("pack_settled_count", equals: .number(1), on: edge)
         try await assertSlot("step_settled_count", equals: .number(1), on: edge)
-        XCTAssertEqual(presenter.presentationSettlementsDeliveredForTesting.count, 2)
+        XCTAssertEqual(recorder.settled.count, 2)
     }
 }
 #endif

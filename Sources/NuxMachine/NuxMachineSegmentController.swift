@@ -254,19 +254,25 @@ package final class NuxMachineSegmentController: UINavigationController {
         coordinator.animate(alongsideTransition: nil) { [weak self] context in
             let cancelled = context.isCancelled
             MainActor.assumeIsolated {
-                if cancelled, let self {
-                    let live = self.viewControllers.compactMap { $0 as? NuxMachineScreenViewController }
-                    if let liveFirst = live.first {
-                        self.bottom = liveFirst.presented
-                        self.pages = live
-                        self.pageLoadingChanged()
-                        if !self.isSheet {
-                            self.setNeedsStatusBarAppearanceUpdate()
+                if cancelled {
+                    if let self {
+                        let live = self.viewControllers.compactMap { $0 as? NuxMachineScreenViewController }
+                        if let liveFirst = live.first {
+                            self.bottom = liveFirst.presented
+                            self.pages = live
+                            self.pageLoadingChanged()
+                            if !self.isSheet {
+                                self.setNeedsStatusBarAppearanceUpdate()
+                            }
+                            self.setNeedsUpdateOfHomeIndicatorAutoHidden()
                         }
-                        self.setNeedsUpdateOfHomeIndicatorAutoHidden()
                     }
+                    // Defer cancelled completion by one main-queue turn so UIKit finishes
+                    // unwinding the cancelled transitionCoordinator before any retry runs.
+                    DispatchQueue.main.async { completion(true) }
+                    return
                 }
-                completion(cancelled)
+                completion(false)
             }
         }
     }

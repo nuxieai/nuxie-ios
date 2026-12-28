@@ -259,6 +259,10 @@ package struct NuxMachineSheetState: Equatable, Sendable {
     /// been emitted, ensuring at-most-once settlement per mounted instance
     /// across swipe-kept re-presentations and late callbacks.
     private var settled: Set<NuxMachineShown> = []
+    /// Each segment's page stack immediately before an in-flight `.setPages`
+    /// transition began, so a cancelled transition restores the pre-transition
+    /// stack and lets `sync()` reconcile against `wanted`.
+    private var previousPagesBySegment: [NuxMachineShown: [NuxMachinePresented]] = [:]
 
     /// Whether the record is open and shows a native page, up or not.
     package var wantsPage: Bool {
@@ -332,10 +336,12 @@ package struct NuxMachineSheetState: Equatable, Sendable {
             case .notStarted:
                 record = .declined
                 settled.removeAll()
+                previousPagesBySegment.removeAll()
                 return [.stop(nil, reason: .cancelled)]
             case .open(wakeAt: nil) where wanted.isEmpty && segments.isEmpty:
                 record = .declined
                 settled.removeAll()
+                previousPagesBySegment.removeAll()
                 return [.stop(nil, reason: .cancelled)]
             case .open, .ended, .faulted, .declined:
                 return []
@@ -391,14 +397,23 @@ package struct NuxMachineSheetState: Equatable, Sendable {
             return settle(arriving)
         case .dismissed(let id):
             guard let index = index(of: id), segments[index].phase == .leaving else { return [] }
+            for segment in segments[index...] {
+                previousPagesBySegment.removeValue(forKey: segment.id)
+            }
             segments.removeSubrange(index...)
             return []
         case .pagesChanged(let id, let cancelled):
             guard let index = index(of: id), segments[index].phase == .changing else { return [] }
+            let previous = previousPagesBySegment.removeValue(forKey: id)
             segments[index].phase = .up
             let arriving = segments[index].arrivingPages
             segments[index].arrivingPages = []
-            guard !cancelled else { return [] }
+            if cancelled {
+                if let previous, !previous.isEmpty {
+                    segments[index].pages = previous
+                }
+                return []
+            }
             return settle(arriving)
         case .swipeBegan(let id):
             guard let index = index(of: id), segments[index].phase == .up else { return [] }
@@ -413,6 +428,9 @@ package struct NuxMachineSheetState: Equatable, Sendable {
             let sheet = segments[index].bottom.shown
             if index == 0 {
                 explicitDismiss = true
+            }
+            for segment in segments[index...] {
+                previousPagesBySegment.removeValue(forKey: segment.id)
             }
             segments.removeSubrange(index...)
             // A swipe that took a sheet the edge still shows is the
@@ -540,6 +558,7 @@ package struct NuxMachineSheetState: Equatable, Sendable {
                 return []
             }
             let arriving = pages.map(\.shown).filter { !had.contains($0) && !settled.contains($0) }
+            previousPagesBySegment[segments[index].id] = segments[index].pages
             segments[index].pages = pages
             segments[index].phase = .changing
             segments[index].arrivingPages = arriving
@@ -592,6 +611,7 @@ package struct NuxMachineSheetState: Equatable, Sendable {
             record = .ended
             wanted = []
             settled.removeAll()
+            previousPagesBySegment.removeAll()
             let closeReason: NuxMachineCloseReason = (explicitDismiss || receivedDismiss) ? .dismissed : .finished
             return [.schedule(nil), .stop(nil, reason: closeReason)]
         case .assets(let now):
@@ -612,6 +632,7 @@ package struct NuxMachineSheetState: Equatable, Sendable {
             record = .faulted(fault)
             wanted = []
             settled.removeAll()
+            previousPagesBySegment.removeAll()
             return [.schedule(nil), .stop(fault, reason: .fault)]
         }
     }
