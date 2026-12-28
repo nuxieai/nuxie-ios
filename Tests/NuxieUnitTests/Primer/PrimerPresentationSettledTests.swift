@@ -264,12 +264,20 @@ final class PrimerPresentationSettledTests: XCTestCase {
     @MainActor
     private func makeStartedInlinePresenter(
         presentationMode: NuxMachinePresentationMode = .automatic,
-        reducesMotion: Bool = false
-    ) async throws -> (container: UIViewController, presenter: NuxMachineSheetPresenter, initialSegment: NuxMachineSegmentController, recorder: SettlementRecorder) {
+        reducesMotion: Bool = false,
+        attachToWindow: Bool = true
+    ) async throws -> (
+        container: UIViewController,
+        window: UIWindow?,
+        presenter: NuxMachineSheetPresenter,
+        initialSegment: NuxMachineSegmentController,
+        recorder: SettlementRecorder
+    ) {
         let compat = try Self.loadCompatiblePlan()
         let container = UIViewController()
         container.loadViewIfNeeded()
         container.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let window: UIWindow? = attachToWindow ? makeTestWindow(root: container) : nil
         let presenter = NuxMachineSheetPresenter(
             inlineContainer: container,
             presentationMode: presentationMode,
@@ -294,7 +302,7 @@ final class PrimerPresentationSettledTests: XCTestCase {
             container.children.first as? NuxMachineSegmentController,
             "inline presenter must mount initial root segment"
         )
-        return (container, presenter, initialSegment, recorder)
+        return (container, window, presenter, initialSegment, recorder)
     }
 
     @MainActor
@@ -589,13 +597,12 @@ final class PrimerPresentationSettledTests: XCTestCase {
 
     @MainActor
     func testInlineReplacementFadeDefersPresentationSettledUntilFadeCompletion() async throws {
-        let (container, presenter, outgoing, recorder) = try await makeStartedInlinePresenter(reducesMotion: false)
+        let (container, window, presenter, outgoing, recorder) = try await makeStartedInlinePresenter(reducesMotion: false)
         let (drawEdge, runtime) = try await openDrawableRuntime()
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         defer {
             presenter.end()
-            window.isHidden = true
-            window.rootViewController = nil
+            window?.isHidden = true
+            window?.rootViewController = nil
             Task { try? await drawEdge.close() }
         }
 
@@ -619,10 +626,9 @@ final class PrimerPresentationSettledTests: XCTestCase {
             "Inline fade replacement must not settle before frame 1 and fade completion"
         )
 
-        window.rootViewController = container
-        window.isHidden = false
         container.view.setNeedsLayout()
-        window.layoutIfNeeded()
+        window?.layoutIfNeeded()
+        incoming.view.layoutIfNeeded()
 
         let drew = try await incomingPage.applySizeAndDrawForTesting(runtime)
         XCTAssertTrue(drew)
@@ -650,8 +656,12 @@ final class PrimerPresentationSettledTests: XCTestCase {
     func testInlineReplacementFadeEarlyRevealFlushesOnceAndDismissBeforeFadeNeverSettles() async throws {
         // Subcase 1: Early reveal via assets waiting flushes deferred settlement once.
         do {
-            let (container, presenter, outgoing, recorder) = try await makeStartedInlinePresenter(reducesMotion: false)
-            defer { presenter.end() }
+            let (container, window, presenter, outgoing, recorder) = try await makeStartedInlinePresenter(reducesMotion: false)
+            defer {
+                presenter.end()
+                window?.isHidden = true
+                window?.rootViewController = nil
+            }
 
             let fadeReplacement = NuxMachinePresented(
                 shown: NuxMachineShown(journey: outgoing.id.journey, instance: outgoing.id.instance + 502),
@@ -673,10 +683,15 @@ final class PrimerPresentationSettledTests: XCTestCase {
             withExtendedLifetime(container) {}
         }
 
-        // Subcase 2: Rapid replacement before fade starts drops the replaced segment's deferred settlement.
+        // Subcase 2: Rapid replacement before fade starts drops the replaced segment's deferred settlement,
+        // even when the replacement delivery also carries `.assets(.waiting(...))`.
         do {
-            let (container, presenter, outgoing, recorder) = try await makeStartedInlinePresenter(reducesMotion: false)
-            defer { presenter.end() }
+            let (container, window, presenter, outgoing, recorder) = try await makeStartedInlinePresenter(reducesMotion: false)
+            defer {
+                presenter.end()
+                window?.isHidden = true
+                window?.rootViewController = nil
+            }
 
             let abandonedFade = NuxMachinePresented(
                 shown: NuxMachineShown(journey: outgoing.id.journey, instance: outgoing.id.instance + 503),
@@ -693,10 +708,12 @@ final class PrimerPresentationSettledTests: XCTestCase {
             presenter.deliverReportForTesting(.delivered(shown: [abandonedFade], rows: []))
             XCTAssertFalse(recorder.settled.contains(abandonedFade.shown))
 
-            presenter.deliverReportForTesting(.delivered(shown: [replacementCover], rows: []))
+            presenter.deliverReportForTesting(
+                .delivered(shown: [replacementCover], rows: [.assets(.waiting(["assets/next.png"]))])
+            )
             XCTAssertFalse(
                 recorder.settled.contains(abandonedFade.shown),
-                "Dismissed/replaced awaiting inline fade must never settle"
+                "Dismissed/replaced awaiting inline fade must never settle, even when the replacement report carries .assets(.waiting)"
             )
             XCTAssertEqual(
                 recorder.settled.filter { $0 == replacementCover.shown }.count,
@@ -707,11 +724,15 @@ final class PrimerPresentationSettledTests: XCTestCase {
 
         // Subcase 3: Stacking second inline segment over awaiting fade flushes parent before child.
         do {
-            let (container, presenter, outgoing, recorder) = try await makeStartedInlinePresenter(
+            let (container, window, presenter, outgoing, recorder) = try await makeStartedInlinePresenter(
                 presentationMode: .inlineOnly,
                 reducesMotion: false
             )
-            defer { presenter.end() }
+            defer {
+                presenter.end()
+                window?.isHidden = true
+                window?.rootViewController = nil
+            }
 
             let fadeParent = NuxMachinePresented(
                 shown: NuxMachineShown(journey: outgoing.id.journey, instance: outgoing.id.instance + 505),
@@ -737,8 +758,12 @@ final class PrimerPresentationSettledTests: XCTestCase {
 
         // Subcase 4: Reduce Motion skips the 180ms fade and settles immediately.
         do {
-            let (container, presenter, outgoing, recorder) = try await makeStartedInlinePresenter(reducesMotion: true)
-            defer { presenter.end() }
+            let (container, window, presenter, outgoing, recorder) = try await makeStartedInlinePresenter(reducesMotion: true)
+            defer {
+                presenter.end()
+                window?.isHidden = true
+                window?.rootViewController = nil
+            }
 
             let fadeReduced = NuxMachinePresented(
                 shown: NuxMachineShown(journey: outgoing.id.journey, instance: outgoing.id.instance + 507),
@@ -753,6 +778,63 @@ final class PrimerPresentationSettledTests: XCTestCase {
                 "Reduce Motion inline fade must settle without waiting for a 180ms animation"
             )
             withExtendedLifetime(container) {}
+        }
+    }
+
+    @MainActor
+    func testDetachedInlineContainerDefersSettlementUntilWindowAttachmentAndDiscardsIfRemoved() async throws {
+        // Subcase 1: Preloaded inline controller (no window yet) defers settlement until attached to a window.
+        do {
+            let (container, _, presenter, initialSegment, recorder) = try await makeStartedInlinePresenter(
+                attachToWindow: false
+            )
+            defer { presenter.end() }
+
+            XCTAssertNil(container.view.window)
+            XCTAssertTrue(
+                recorder.settled.isEmpty,
+                "Detached inline container must not emit presentationSettled before window attachment"
+            )
+
+            let window = makeTestWindow(root: container)
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+            XCTAssertEqual(
+                recorder.settled,
+                [initialSegment.id],
+                "Attaching inline container to a window must flush deferred settlement once"
+            )
+        }
+
+        // Subcase 2: Replacing an inline root while still detached discards the abandoned root's deferred settlement.
+        do {
+            let (container, _, presenter, initialSegment, recorder) = try await makeStartedInlinePresenter(
+                attachToWindow: false
+            )
+            defer { presenter.end() }
+
+            XCTAssertTrue(recorder.settled.isEmpty)
+            let replacement = NuxMachinePresented(
+                shown: NuxMachineShown(journey: initialSegment.id.journey, instance: initialSegment.id.instance + 601),
+                route: "replacement-detached",
+                presentation: .cover,
+                canvas: 0xFF10_2030
+            )
+            presenter.deliverReportForTesting(.delivered(shown: [replacement], rows: []))
+            XCTAssertTrue(recorder.settled.isEmpty)
+
+            let window = makeTestWindow(root: container)
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+            XCTAssertEqual(
+                recorder.settled,
+                [replacement.shown],
+                "Only the live replacement may settle on window attachment; abandoned root must be discarded"
+            )
         }
     }
 
@@ -988,11 +1070,20 @@ final class PrimerPresentationSettledTests: XCTestCase {
         try await assertSlot("pack_settled_count", equals: .number(1), on: edge)
         XCTAssertEqual(recorder.settled.count, 2)
 
-        // Pop back to `/` and verify parent never re-fires and stays settled.
+        // Pop back to `/` and wait for UIKit navigation transition + delivery lane to complete
+        // before verifying parent never re-fires and stays settled.
+        let segmentController = try XCTUnwrap(host.presentedViewController as? NuxMachineSegmentController)
         XCTAssertTrue(presenter.navigate(to: "/"))
-        try await waitUntilAsync("UIKit pop returns to root pack route") {
-            try await edge.topRoute()?.route == "pack"
+        try await waitUntilAsync("UIKit pop returns to root pack route with no active transition") {
+            let routeIsPack = try await edge.topRoute()?.route == "pack"
+            let navSettled = await MainActor.run {
+                segmentController.viewControllers.count == 1
+                    && segmentController.pages.count == 1
+                    && segmentController.transitionCoordinator == nil
+            }
+            return routeIsPack && navSettled
         }
+        await presenter.screenLoop?.lane.inLane {}
         try await assertSlot("pack_settled_count", equals: .number(1), on: edge)
         try await assertSlot("step_settled_count", equals: .number(1), on: edge)
         XCTAssertEqual(recorder.settled.count, 2)

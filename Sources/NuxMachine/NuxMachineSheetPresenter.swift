@@ -521,8 +521,14 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
     private weak var awaitingInlineReplacement: NuxMachineSegmentController?
     /// Deferred `presentationSettled` pages for an inline replacement running
     /// the 180ms `UIView.animate` fade, flushed once the fade completes (or on
-    /// early reveal while still mounted) and dropped if dismissed/ended first.
+    /// early reveal while still mounted and on screen) and dropped if
+    /// dismissed/replaced/ended first.
     private var pendingInlineFadeSettlement: (segment: NuxMachineSegmentController, pages: [NuxMachineShown])?
+    /// Deferred `presentationSettled` pages for inline segments mounted into a
+    /// detached container (`window == nil`, e.g. `NuxViewController.viewDidLoad`),
+    /// flushed in bottom-to-top order once attached to a `UIWindow` and pruned
+    /// if dismissed, replaced, or ended first.
+    private var pendingInlineWindowSettlements: [(segment: NuxMachineSegmentController, pages: [NuxMachineShown])] = []
     /// Optional hook invoked whenever native page settlements are emitted, for tests.
     package var onPresentationSettledForTesting: (@MainActor ([NuxMachineShown]) -> Void)?
     /// Active UIKit native interactive transitions fenced via `presentationBeginNativeInteractive`.
@@ -847,6 +853,7 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
             replacement.pages.last?.onFirstFrameDrawn = nil
         }
         pendingInlineFadeSettlement = nil
+        pendingInlineWindowSettlements.removeAll()
         let inlineSegments = inlineIDs.compactMap { segments[$0] } + retiringInlineSegments
         retiringInlineSegments.removeAll()
         let detachInline = {
@@ -948,6 +955,7 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
         controllers = controllers.filter { held.contains($0.key) }
         let kept = state.segments.map(\.id)
         segments = segments.filter { kept.contains($0.key) }
+        prunePendingInlineWindowSettlements()
         if bottomSegment !== previousBottomSegment {
             refreshCachedColorScheme()
             environmentDirty = true
@@ -1015,6 +1023,8 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
                settledPages.allSatisfy({ shown in awaiting.pages.contains(where: { $0.shown == shown }) })
             {
                 pendingInlineFadeSettlement = (segment: awaiting, pages: pending.pages + settledPages)
+            } else if let detached = detachedInlineSegment(owning: settledPages) {
+                enqueuePendingInlineWindowSettlement(for: detached, pages: settledPages)
             } else {
                 deliverPresentationSettled(settledPages)
             }
@@ -1067,6 +1077,7 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
             inlineSegmentIDs.removeAll()
             revealAwaitingInlineReplacement(flushSettlement: false)
             pendingInlineFadeSettlement = nil
+            pendingInlineWindowSettlements.removeAll()
             toldPlaces = NuxMachineToldPlaces()
             addressSession = nil
             environmentDirty = true
@@ -1146,6 +1157,7 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
             segment.onPopBegan = { [weak self] page in self?.send(.edgeSwipeBegan(page)) }
             segment.onPopEnded = { [weak self] page, completed in self?.send(.edgeSwipeEnded(page, completed: completed)) }
             segment.onEnvironmentChange = { [weak self] in self?.environmentChanged() }
+            segment.onWindowAttached = { [weak self] in self?.flushPendingInlineWindowSettlements() }
             applyColorSchemeMode(to: segment)
             segments[id] = segment
             inlineSegmentIDs.insert(id)
@@ -1326,6 +1338,7 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
                 } else {
                     clearedAwaiting = nil
                 }
+                self.pendingInlineWindowSettlements.removeAll { targetIDs.contains($0.segment.id) }
                 if keepUntilReplacementDraws {
                     for segID in targetIDs.reversed() {
                         self.inlineSegmentIDs.remove(segID)
@@ -1401,8 +1414,79 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
     private func flushPendingInlineFadeSettlement(for segment: NuxMachineSegmentController) {
         guard let pending = pendingInlineFadeSettlement, pending.segment === segment else { return }
         pendingInlineFadeSettlement = nil
-        guard !ended, state.segments.contains(where: { $0.id == segment.id }) else { return }
-        deliverPresentationSettled(pending.pages)
+        let livePages = liveWantedSettlementPages(pending.pages, for: segment)
+        guard !livePages.isEmpty else { return }
+        if inlineSegmentIDs.contains(segment.id) && segment.viewIfLoaded?.window == nil {
+            enqueuePendingInlineWindowSettlement(for: segment, pages: livePages)
+            return
+        }
+        deliverPresentationSettled(livePages)
+    }
+
+    private func liveWantedSettlementPages(
+        _ pages: [NuxMachineShown],
+        for segment: NuxMachineSegmentController
+    ) -> [NuxMachineShown] {
+        guard !ended, case .open = state.record else { return [] }
+        guard let stateSegment = state.segments.first(where: { $0.id == segment.id }),
+              stateSegment.phase != .leaving,
+              segments[segment.id] === segment else { return [] }
+        let wantedPages = Set(NuxMachineSheetState.cut(state.wanted).flatMap { $0.map(\.shown) })
+        return pages.filter { wantedPages.contains($0) }
+    }
+
+    private func detachedInlineSegment(owning pages: [NuxMachineShown]) -> NuxMachineSegmentController? {
+        guard !pages.isEmpty else { return nil }
+        for stateSegment in state.segments where inlineSegmentIDs.contains(stateSegment.id) {
+            guard let segment = segments[stateSegment.id], segment.viewIfLoaded?.window == nil else { continue }
+            if pages.allSatisfy({ shown in segment.pages.contains(where: { $0.shown == shown }) }) {
+                return segment
+            }
+        }
+        return nil
+    }
+
+    private func enqueuePendingInlineWindowSettlement(
+        for segment: NuxMachineSegmentController,
+        pages: [NuxMachineShown]
+    ) {
+        guard !pages.isEmpty else { return }
+        if let index = pendingInlineWindowSettlements.firstIndex(where: { $0.segment === segment }) {
+            let existing = pendingInlineWindowSettlements[index].pages
+            let appended = pages.filter { !existing.contains($0) }
+            pendingInlineWindowSettlements[index].pages = existing + appended
+        } else {
+            pendingInlineWindowSettlements.append((segment: segment, pages: pages))
+        }
+    }
+
+    private func prunePendingInlineWindowSettlements() {
+        guard !pendingInlineWindowSettlements.isEmpty else { return }
+        pendingInlineWindowSettlements = pendingInlineWindowSettlements.compactMap { entry in
+            let live = liveWantedSettlementPages(entry.pages, for: entry.segment)
+            return live.isEmpty ? nil : (segment: entry.segment, pages: live)
+        }
+    }
+
+    private func flushPendingInlineWindowSettlements() {
+        guard !ended, !pendingInlineWindowSettlements.isEmpty else { return }
+        prunePendingInlineWindowSettlements()
+        guard !pendingInlineWindowSettlements.isEmpty else { return }
+        var remaining: [(segment: NuxMachineSegmentController, pages: [NuxMachineShown])] = []
+        var readyBySegmentID: [NuxMachineShown: [NuxMachineShown]] = [:]
+        for entry in pendingInlineWindowSettlements {
+            if entry.segment.viewIfLoaded?.window != nil {
+                readyBySegmentID[entry.segment.id, default: []].append(contentsOf: entry.pages)
+            } else {
+                remaining.append(entry)
+            }
+        }
+        pendingInlineWindowSettlements = remaining
+        guard !readyBySegmentID.isEmpty else { return }
+        let ordered = state.segments.compactMap { readyBySegmentID[$0.id] }.filter { !$0.isEmpty }
+        for pages in ordered {
+            deliverPresentationSettled(pages)
+        }
     }
 
     private func deliverPresentationSettled(_ pages: [NuxMachineShown]) {

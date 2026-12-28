@@ -89,6 +89,8 @@ package final class NuxMachineSegmentController: UINavigationController {
     package var onPopEnded: (@MainActor (NuxMachineShown, Bool) -> Void)?
     /// Told when this segment's environment traits or window attachment changes.
     package var onEnvironmentChange: (@MainActor () -> Void)?
+    /// Told when this segment becomes attached to a `UIWindow`.
+    package var onWindowAttached: (@MainActor () -> Void)?
     private var wasInWindow = false
 
     /// How UIKit animated the last change of pages, as it said when it
@@ -184,7 +186,22 @@ package final class NuxMachineSegmentController: UINavigationController {
     override package func viewDidDisappear(_ animated: Bool) { super.viewDidDisappear(animated); notifyWindowAttachmentIfChanged() }
     private func notifyWindowAttachmentIfChanged() {
         let inWindow = viewIfLoaded?.window != nil
-        if inWindow != wasInWindow { wasInWindow = inWindow; onEnvironmentChange?() }
+        if inWindow != wasInWindow {
+            wasInWindow = inWindow
+            onEnvironmentChange?()
+            if inWindow {
+                onWindowAttached?()
+            }
+        }
+    }
+
+    private final class WindowAttachmentObserverView: UIView {
+        var onWindowChange: (@MainActor () -> Void)?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            onWindowChange?()
+        }
     }
 
     required init?(coder: NSCoder) {
@@ -194,6 +211,11 @@ package final class NuxMachineSegmentController: UINavigationController {
     override package func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .clear
+        let observer = WindowAttachmentObserverView(frame: .zero)
+        observer.isHidden = true
+        observer.isUserInteractionEnabled = false
+        observer.onWindowChange = { [weak self] in self?.notifyWindowAttachmentIfChanged() }
+        view.addSubview(observer)
         // With the bar hidden, the pop recognizer works only while it has a
         // delegate that lets it.
         interactivePopGestureRecognizer?.delegate = watcher
