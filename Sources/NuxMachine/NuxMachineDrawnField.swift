@@ -166,6 +166,8 @@ package final class NuxMachineDrawnField: UIView, UITextInput, UITextInteraction
     private var readerNode: NuxieNativeSemanticNode?
     private var readerFocused: ExperienceSemanticAccessibilityElement.Focused?
     private var readerScrolled: ExperienceSemanticAccessibilityElement.Scroll?
+    private var lastEngineFocused: Bool?
+    private var suppressFocusEditEmission = false
 
     package init(
         field: NuxMachineDrawnFieldDescriptor,
@@ -288,7 +290,9 @@ package final class NuxMachineDrawnField: UIView, UITextInput, UITextInteraction
         let wasFirst = isFirstResponder
         guard super.becomeFirstResponder() else { return false }
         if !wasFirst {
-            emitTextEdit(.focus(field.field))
+            if !suppressFocusEditEmission {
+                emitTextEdit(.focus(field.field))
+            }
             onEditing?(true)
         }
         return true
@@ -302,10 +306,41 @@ package final class NuxMachineDrawnField: UIView, UITextInput, UITextInteraction
         }
         let resigned = super.resignFirstResponder()
         if wasFirst && resigned {
-            emitTextEdit(.blur(field.field))
+            if !suppressFocusEditEmission {
+                emitTextEdit(.blur(field.field))
+            }
             onEditing?(false)
         }
         return resigned
+    }
+
+    package func resignFirstResponderWithoutBlur() {
+        guard isFirstResponder else { return }
+        suppressFocusEditEmission = true
+        defer { suppressFocusEditEmission = false }
+        _ = resignFirstResponder()
+    }
+
+    /// Synchronize UIKit first responder with engine-side declarative focus on
+    /// edge transitions without echoing duplicate `.focus`/`.blur` edits.
+    package func applyEngineFocus(focused: Bool, coveredByOverlay: Bool = false) {
+        guard pendingEdits == 0 else { return }
+        guard focused != lastEngineFocused else { return }
+        if focused {
+            guard window != nil else { return }
+            lastEngineFocused = true
+            if !isDisabled && !coveredByOverlay && presentationFocus == .open && !isFirstResponder {
+                suppressFocusEditEmission = true
+                defer { suppressFocusEditEmission = false }
+                _ = becomeFirstResponder()
+            }
+        } else {
+            let wasFocused = lastEngineFocused == true
+            lastEngineFocused = false
+            if wasFocused && isFirstResponder {
+                resignFirstResponderWithoutBlur()
+            }
+        }
     }
 
     /// Suppress ancestor scroll/sheet pan gestures while focused so selection

@@ -214,7 +214,15 @@ generate: check-staged-runtime-xcframework check-xcodegen check-privacy-manifest
 	if grep -Rqs "nux_audio_mixer_render_planar" "$$RUNTIME_XCFRAMEWORK" --include="nux_capi.generated.h" 2>/dev/null; then \
 		AUDIO_PROC_COND="NUX_AUDIO_PROCESSOR_CAPI"; \
 	fi; \
-	CURRENT_HASH=$$( (echo "machine_sdk=$$MACHINE_SDK machine=$$MACHINE runtime=$$RUNTIME_XCFRAMEWORK sim_h=$$SIM_HEADERS sim_l=$$SIM_LIB dev_h=$$DEV_HEADERS dev_l=$$DEV_LIB x86=$$SIM_X86_64_COND sysbars=$$SYSBARS_COND compartboards=$$COMP_ARTBOARDS_COND presentationsettled=$$PRESENTATION_SETTLED_COND audioproc=$$AUDIO_PROC_COND"; cat project.yml project-machine-sdk.yml project-machine.yml; find Sources Tests Examples -type f -print | sort) | shasum -a 256 | awk '{print $$1}' ); \
+	COVERED_OVERLAY_COND=""; \
+	if grep -Rqs "covered_by_overlay" "$$RUNTIME_XCFRAMEWORK" --include="nux_capi.generated.h" 2>/dev/null; then \
+		COVERED_OVERLAY_COND="NUX_ISLAND_FRAME_COVERED_BY_OVERLAY"; \
+	fi; \
+	CONTROL_BLUR_COND=""; \
+	if grep -Rqs "NUX_MACHINE_CONTROL_BLUR" "$$SYSBARS_HEADER_ROOT" --include="nux_machine.h" 2>/dev/null; then \
+		CONTROL_BLUR_COND="NUX_MACHINE_CONTROL_BLUR"; \
+	fi; \
+	CURRENT_HASH=$$( (echo "machine_sdk=$$MACHINE_SDK machine=$$MACHINE runtime=$$RUNTIME_XCFRAMEWORK sim_h=$$SIM_HEADERS sim_l=$$SIM_LIB dev_h=$$DEV_HEADERS dev_l=$$DEV_LIB x86=$$SIM_X86_64_COND sysbars=$$SYSBARS_COND compartboards=$$COMP_ARTBOARDS_COND presentationsettled=$$PRESENTATION_SETTLED_COND audioproc=$$AUDIO_PROC_COND coveredoverlay=$$COVERED_OVERLAY_COND controlblur=$$CONTROL_BLUR_COND"; cat project.yml project-machine-sdk.yml project-machine.yml; find Sources Tests Examples -type f -print | sort) | shasum -a 256 | awk '{print $$1}' ); \
 	STORED_HASH=$$(cat "$(XCODEGEN_INPUTS)" 2>/dev/null || true); \
 	if [ -d "$(XCODEPROJ)" ] && [ "$$CURRENT_HASH" = "$$STORED_HASH" ]; then \
 		echo "Xcode project is up to date."; \
@@ -232,7 +240,9 @@ generate: check-staged-runtime-xcframework check-xcodegen check-privacy-manifest
 		NUX_MACHINE_SYSTEM_BARS_CONDITION=$$SYSBARS_COND \
 		NUX_MACHINE_COMPONENT_ARTBOARDS_CONDITION=$$COMP_ARTBOARDS_COND \
 		NUX_MACHINE_PRESENTATION_SETTLED_CONDITION=$$PRESENTATION_SETTLED_COND \
+		NUX_MACHINE_CONTROL_BLUR_CONDITION=$$CONTROL_BLUR_COND \
 		NUX_AUDIO_PROCESSOR_CAPI_CONDITION=$$AUDIO_PROC_COND \
+		NUX_ISLAND_FRAME_COVERED_BY_OVERLAY_CONDITION=$$COVERED_OVERLAY_COND \
 		xcodegen generate; \
 		echo "$$CURRENT_HASH" > "$(XCODEGEN_INPUTS)"; \
 		touch "$(XCODEGEN_STAMP)"; \

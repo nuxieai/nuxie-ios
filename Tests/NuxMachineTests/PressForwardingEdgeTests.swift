@@ -296,12 +296,20 @@ final class PressForwardingEdgeTests: XCTestCase {
                 object: NuxieNativeCommandObject(kind: NuxieNativeCommandObject.loaded, value: 30),
                 text: "abc"
             )
+            let controlBlur = NuxieNativePress(
+                kind: .blur,
+                object: NuxieNativeCommandObject(kind: NuxieNativeCommandObject.createdID, value: 35)
+            )
+            let overlayDismiss = NuxieNativePress(
+                kind: .dismiss,
+                object: NuxieNativeCommandObject(kind: NuxieNativeCommandObject.createdID, value: 36)
+            )
             let createdTap = NuxieNativePress(
                 kind: .tap,
                 object: NuxieNativeCommandObject(kind: NuxieNativeCommandObject.createdID, value: 40)
             )
 
-            await edge.forwardStepPresses([loadedTap, fieldChange, fieldSubmit, createdTap], on: page, now: 1000)
+            await edge.forwardStepPresses([loadedTap, fieldChange, fieldSubmit, controlBlur, overlayDismiss, createdTap], on: page, now: 1000)
             let fault1 = await edge.fault
             XCTAssertNil(fault1)
 

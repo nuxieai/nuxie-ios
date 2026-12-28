@@ -70,7 +70,7 @@ package final class NuxMachineScreenViewController: UIViewController {
                 owedWaitsForCover = false
                 if let field = focusedField, let shown = fieldOwners[field.box] {
                     owed = (box: field.box, shown: shown)
-                    field.resignFirstResponder()
+                    field.resignFirstResponderWithoutBlur()
                 }
             } else {
                 payOwed()
@@ -795,7 +795,7 @@ package final class NuxMachineScreenViewController: UIViewController {
         owedWaitsForCover = false
         if let field = focusedField, let shown = fieldOwners[field.box] {
             owed = (box: field.box, shown: shown)
-            field.resignFirstResponder()
+            field.resignFirstResponderWithoutBlur()
         } else {
             content.endEditing(true)
         }
@@ -2079,6 +2079,16 @@ package final class NuxMachineScreenViewController: UIViewController {
         }
 
         islands.place(placed)
+        for read in reads where read.island.controlKind == .input {
+            if let field = fields[read.island.box] {
+                field.applyDeclarativeFocus(read.state?.focusDesired, coveredByOverlay: read.frame.coveredByOverlay)
+            }
+        }
+        for read in drawnReads {
+            if let drawn = drawnFields[read.field.box] {
+                drawn.applyEngineFocus(focused: read.state.focused, coveredByOverlay: read.frame.coveredByOverlay)
+            }
+        }
         var boxesForRise: [NuxieNativeSceneObject: CGRect] = [:]
         for (box, field) in fields {
             boxesForRise[box] = field.convert(field.bounds, to: content)

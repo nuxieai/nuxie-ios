@@ -140,6 +140,7 @@ package enum NuxMachineControlEvent: Equatable, Sendable {
     case toggle
     case slide
     case select
+    case blur
 }
 
 /// Whether a presentation's fields may take the keyboard's focus, as a
@@ -3074,6 +3075,7 @@ package actor NuxMachineEdge {
                 case .toggle: event = .toggle
                 case .slide: event = .slide
                 case .select: event = .select
+                case .blur: event = .blur
                 }
                 let rows: [NuxMachineRow]
                 do {
@@ -4208,9 +4210,7 @@ package actor NuxMachineEdge {
             let count = try session.islandCount(for: shown)
             held = try (0..<count).map { index in
                 let island = try session.island(at: index, for: shown)
-                if island.controlKind != .input {
-                    statesByIndex[index] = try session.islandState(at: index, for: shown)
-                }
+                statesByIndex[index] = try session.islandState(at: index, for: shown)
                 return island
             }
         } catch NuxMachineError.unknownInstance where shown != page {
@@ -4245,7 +4245,7 @@ package actor NuxMachineEdge {
                     }
                     read.append(NuxMachineIslandRead(shown: shown, focus: fieldFocus, island: island,
                                                        frame: frames[index], look: look, text: text,
-                                                       placeholder: placeholder))
+                                                       placeholder: placeholder, state: statesByIndex[index]))
                 } else if let state = statesByIndex[index] {
                     read.append(NuxMachineIslandRead(shown: shown, focus: fieldFocus, island: island,
                                                        frame: frames[index], state: state))
@@ -4553,15 +4553,16 @@ package actor NuxMachineEdge {
         switch kind {
         case .tap: return "tap"
         case .slide: return "slide"
-        case .change, .submit: return nil
+        case .change, .submit, .blur, .dismiss: return nil
         }
     }
 
     /// Forward each tap press (`nux_machine_scene_press`) and slider drag
     /// press (`nux_machine_scene_slide`) from a step result, handling each
-    /// call's effect rows before the next. Field change and submit kinds are
-    /// left for the field islands / driver path. A press on a page that has
-    /// ended (`unknownInstance`) is passed over with no fault.
+    /// call's effect rows before the next. Field change, submit, blur, and
+    /// overlay dismiss kinds are delivered through the driver round. A press
+    /// on a page that has ended (`unknownInstance`) is passed over with no
+    /// fault.
     private func forwardPresses(
         _ presses: [NuxieNativePress],
         on shown: NuxMachineShown,
@@ -4577,7 +4578,7 @@ package actor NuxMachineEdge {
                     rows = try deliverPress(press, shown, now)
                 case .slide:
                     rows = try deliverSlide(press, shown, now)
-                case .change, .submit:
+                case .change, .submit, .blur, .dismiss:
                     continue
                 }
             } catch NuxMachineError.unknownInstance {

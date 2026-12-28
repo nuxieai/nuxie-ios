@@ -144,6 +144,14 @@ func xcframeworkDeclaresAudioProcessorCAPI(_ root: URL) -> Bool {
     xcframeworkCapiHeaderContains(root, "nux_audio_mixer_render_planar")
 }
 
+func xcframeworkDeclaresIslandFrameCoveredByOverlay(_ root: URL) -> Bool {
+    xcframeworkCapiHeaderContains(root, "covered_by_overlay")
+}
+
+func xcframeworkDeclaresControlBlur(_ root: URL) -> Bool {
+    xcframeworkHeaderContains(root, "NUX_MACHINE_CONTROL_BLUR")
+}
+
 func releaseTagVersion(_ url: String) -> (Int, Int, Int)? {
     guard let marker = url.range(of: "/nux-apple-v") else { return nil }
     let tail = url[marker.upperBound...]
@@ -182,6 +190,16 @@ func releaseTagSupportsAudioProcessorCAPI(_ url: String) -> Bool {
     return version >= (0, 18, 0)
 }
 
+func releaseTagSupportsIslandFrameCoveredByOverlay(_ url: String) -> Bool {
+    guard let version = releaseTagVersion(url) else { return false }
+    return version >= (0, 19, 0)
+}
+
+func releaseTagSupportsControlBlur(_ url: String) -> Bool {
+    guard let version = releaseTagVersion(url) else { return false }
+    return version >= (0, 19, 0)
+}
+
 let runtimeHasAudioProcessorCAPI: Bool = {
     let runtimeIsStaged = FileManager.default.fileExists(atPath: localRuntimeURL.path)
     if localRuntimeSelection != "0" && runtimeIsStaged {
@@ -193,9 +211,27 @@ let runtimeHasAudioProcessorCAPI: Bool = {
     return releaseTagSupportsAudioProcessorCAPI(releasedRuntimeURL)
 }()
 
-let engineSwiftDefines: [SwiftSetting] = runtimeHasAudioProcessorCAPI
-    ? [.define("NUX_AUDIO_PROCESSOR_CAPI", .when(platforms: [.iOS, .macOS]))]
-    : []
+let runtimeHasIslandFrameCoveredByOverlay: Bool = {
+    let runtimeIsStaged = FileManager.default.fileExists(atPath: localRuntimeURL.path)
+    if localRuntimeSelection != "0" && runtimeIsStaged {
+        if machineTestsOnly && FileManager.default.fileExists(atPath: localTestsOnlyRuntimeURL.path) {
+            return xcframeworkDeclaresIslandFrameCoveredByOverlay(localTestsOnlyRuntimeURL)
+        }
+        return xcframeworkDeclaresIslandFrameCoveredByOverlay(localRuntimeURL)
+    }
+    return releaseTagSupportsIslandFrameCoveredByOverlay(releasedRuntimeURL)
+}()
+
+let engineSwiftDefines: [SwiftSetting] = {
+    var defines: [SwiftSetting] = []
+    if runtimeHasAudioProcessorCAPI {
+        defines.append(.define("NUX_AUDIO_PROCESSOR_CAPI", .when(platforms: [.iOS, .macOS])))
+    }
+    if runtimeHasIslandFrameCoveredByOverlay {
+        defines.append(.define("NUX_ISLAND_FRAME_COVERED_BY_OVERLAY", .when(platforms: [.iOS, .macOS])))
+    }
+    return defines
+}()
 
 let machineHasSceneSystemBars: Bool = {
     if machineTestsOnly {
@@ -241,6 +277,17 @@ let machineHasSwipePressesInteractiveHeader: Bool = {
     return releaseTagSupportsSwipePressesInteractive(releasedRuntimeURL)
 }()
 
+let machineHasControlBlur: Bool = {
+    if machineTestsOnly {
+        return xcframeworkDeclaresControlBlur(localMachineURL)
+    }
+    let runtimeIsStaged = FileManager.default.fileExists(atPath: localRuntimeURL.path)
+    if localRuntimeSelection != "0" && runtimeIsStaged {
+        return xcframeworkDeclaresControlBlur(localRuntimeURL)
+    }
+    return releaseTagSupportsControlBlur(releasedRuntimeURL)
+}()
+
 let machineSwiftDefines: [SwiftSetting] = {
     var defines: [SwiftSetting] = [
         .define("NUX_MACHINE_ENABLED", .when(platforms: [.iOS])),
@@ -259,6 +306,9 @@ let machineSwiftDefines: [SwiftSetting] = {
     }
     if machineHasSwipePressesInteractiveHeader {
         defines.append(.define("NUX_MACHINE_SWIPE_PRESSES_INTERACTIVE_HEADER", .when(platforms: [.iOS])))
+    }
+    if machineHasControlBlur {
+        defines.append(.define("NUX_MACHINE_CONTROL_BLUR", .when(platforms: [.iOS])))
     }
     return defines
 }()

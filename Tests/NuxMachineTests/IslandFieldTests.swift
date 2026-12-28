@@ -472,7 +472,7 @@ final class IslandFieldTests: XCTestCase {
             XCTAssertFalse(field.textFieldShouldReturn(field))
             await field.editsDelivered()
             let controls = await door.run.controls(on: door.shown)
-            XCTAssertEqual(controls, [.change, .submit])
+            XCTAssertEqual(controls, [.change, .submit, .blur])
             let name = try await door.run.edge.slot("name")
             XCTAssertEqual(name, .text("hi"))
             let sent = try await door.run.edge.slot("sent")

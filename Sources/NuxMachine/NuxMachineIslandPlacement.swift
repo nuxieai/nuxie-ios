@@ -43,6 +43,8 @@ package protocol NuxMachineEditableFieldView: NuxMachineIslandView {
     var onEditing: (@MainActor (Bool) -> Void)? { get set }
     /// Focus the field at `point` in the field's local bounds.
     func focus(at point: CGPoint, selectWord: Bool)
+    /// Resign first responder programmatically without emitting a user blur event.
+    func resignFirstResponderWithoutBlur()
     /// Select the word at `point` in the field's local bounds while focused.
     @discardableResult
     func selectWord(at point: CGPoint) -> Bool
@@ -146,12 +148,13 @@ package final class NuxMachineIslandsView: UIView, UIGestureRecognizerDelegate {
     /// Overridable by tests for deterministic timing.
     package var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 
-    /// One island's view, its transform wrapper, and the clip holders it draws
-    /// under, outermost first.
+    /// One island's view, its transform wrapper, the clip holders it draws
+    /// under (outermost first), and whether an active top-layer overlay covers it.
     private struct Placed {
         let field: UIView
         let transformWrapper: UIView
         var holders: [NuxMachineIslandHolder]
+        var coveredByOverlay: Bool = false
     }
 
     /// Deduplication key for unplaced islands: once per `(shown, box)`.
@@ -273,6 +276,8 @@ package final class NuxMachineIslandsView: UIView, UIGestureRecognizerDelegate {
         // is one of the islands view's own; the last of those is in front.
         for top in subviews.reversed() {
             guard let entry = placed.values.first(where: { ($0.holders.first ?? $0.transformWrapper) === top }),
+                  !entry.coveredByOverlay,
+                  entry.transformWrapper.isUserInteractionEnabled,
                   let field = entry.field as? any NuxMachineEditableFieldView, field.superview != nil,
                   !field.isHidden, !entry.transformWrapper.isHidden,
                   field.alpha >= 0.01, field.isEnabledForFocus,
@@ -522,7 +527,13 @@ package final class NuxMachineIslandsView: UIView, UIGestureRecognizerDelegate {
         let boxes = Set(islands.map { $0.box })
         for (box, gone) in placed where !boxes.contains(box) {
             if gone.field === lastFocusGrant?.field { lastFocusGrant = nil }
-            if gone.field.isFirstResponder { gone.field.resignFirstResponder() }
+            if gone.field.isFirstResponder {
+                if let editable = gone.field as? any NuxMachineEditableFieldView {
+                    editable.resignFirstResponderWithoutBlur()
+                } else {
+                    gone.field.resignFirstResponder()
+                }
+            }
             gone.field.removeFromSuperview()
             gone.transformWrapper.removeFromSuperview()
             for holder in gone.holders.reversed() { holder.removeFromSuperview() }
@@ -560,11 +571,15 @@ package final class NuxMachineIslandsView: UIView, UIGestureRecognizerDelegate {
         if field.superview !== entry.transformWrapper { entry.transformWrapper.addSubview(field) }
         // Drawn nowhere: hidden, and nothing else of the frame is read.
         guard frame.visible else {
+            entry.coveredByOverlay = false
+            entry.transformWrapper.isUserInteractionEnabled = false
             field.isHidden = true
             entry.transformWrapper.isHidden = true
             return
         }
         guard frame.placeable else {
+            entry.coveredByOverlay = false
+            entry.transformWrapper.isUserInteractionEnabled = false
             field.isHidden = true
             entry.transformWrapper.isHidden = true
             if reported.insert(UnplacedKey(shown: shown, box: box)).inserted {
@@ -576,6 +591,8 @@ package final class NuxMachineIslandsView: UIView, UIGestureRecognizerDelegate {
         }
         let world = frame.worldTransform
         guard world.a * world.d - world.b * world.c != 0 else {
+            entry.coveredByOverlay = false
+            entry.transformWrapper.isUserInteractionEnabled = false
             field.isHidden = true
             entry.transformWrapper.isHidden = true
             return
@@ -608,6 +625,8 @@ package final class NuxMachineIslandsView: UIView, UIGestureRecognizerDelegate {
         entry.transformWrapper.layer.position = CGPoint(x: placement.tx, y: placement.ty)
         entry.transformWrapper.transform = CGAffineTransform(
             a: placement.a, b: placement.b, c: placement.c, d: placement.d, tx: 0, ty: 0)
+        entry.coveredByOverlay = frame.coveredByOverlay
+        entry.transformWrapper.isUserInteractionEnabled = !frame.coveredByOverlay
         entry.transformWrapper.isHidden = false
         if field.transform != .identity { field.transform = .identity }
         field.frame = CGRect(origin: .zero, size: size)
