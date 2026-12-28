@@ -1416,8 +1416,9 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
         pendingInlineFadeSettlement = nil
         let livePages = liveWantedSettlementPages(pending.pages, for: segment)
         guard !livePages.isEmpty else { return }
-        if inlineSegmentIDs.contains(segment.id) && segment.viewIfLoaded?.window == nil {
+        if inlineSegmentIDs.contains(segment.id) && !segment.isSettledInWindow {
             enqueuePendingInlineWindowSettlement(for: segment, pages: livePages)
+            segment.notifyWhenAppearanceSettles()
             return
         }
         deliverPresentationSettled(livePages)
@@ -1438,7 +1439,7 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
     private func detachedInlineSegment(owning pages: [NuxMachineShown]) -> NuxMachineSegmentController? {
         guard !pages.isEmpty else { return nil }
         for stateSegment in state.segments where inlineSegmentIDs.contains(stateSegment.id) {
-            guard let segment = segments[stateSegment.id], segment.viewIfLoaded?.window == nil else { continue }
+            guard let segment = segments[stateSegment.id], !segment.isSettledInWindow else { continue }
             if pages.allSatisfy({ shown in segment.pages.contains(where: { $0.shown == shown }) }) {
                 return segment
             }
@@ -1458,6 +1459,9 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
         } else {
             pendingInlineWindowSettlements.append((segment: segment, pages: pages))
         }
+        if segment.viewIfLoaded?.window != nil {
+            segment.notifyWhenAppearanceSettles()
+        }
     }
 
     private func prunePendingInlineWindowSettlements() {
@@ -1475,10 +1479,13 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
         var remaining: [(segment: NuxMachineSegmentController, pages: [NuxMachineShown])] = []
         var readyBySegmentID: [NuxMachineShown: [NuxMachineShown]] = [:]
         for entry in pendingInlineWindowSettlements {
-            if entry.segment.viewIfLoaded?.window != nil {
+            if entry.segment.isSettledInWindow {
                 readyBySegmentID[entry.segment.id, default: []].append(contentsOf: entry.pages)
             } else {
                 remaining.append(entry)
+                if entry.segment.viewIfLoaded?.window != nil {
+                    entry.segment.notifyWhenAppearanceSettles()
+                }
             }
         }
         pendingInlineWindowSettlements = remaining
@@ -1493,13 +1500,15 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
         guard !ended, !pages.isEmpty, let loop else { return }
         onPresentationSettledForTesting?(pages)
         guard NuxMachineSession.supportsPresentationSettled else { return }
+        let expectedLoop = loop
         let edge = loop.edge
         for shown in pages {
             logger.info("machine.presentation-settled \(shown.journey).\(shown.instance)")
-            loop.delivery.post({ now in
+            loop.delivery.post({ [weak self] now in
+                guard let self, !self.ended, self.loop === expectedLoop else { return }
                 await edge.presentationSettled(for: shown, now: now)
             }, then: { [weak self] _ in
-                guard let self, !self.ended else { return }
+                guard let self, !self.ended, self.loop === expectedLoop else { return }
                 self.takeReports()
                 self.loop?.requestFrame()
             })

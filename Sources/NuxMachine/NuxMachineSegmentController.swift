@@ -89,9 +89,52 @@ package final class NuxMachineSegmentController: UINavigationController {
     package var onPopEnded: (@MainActor (NuxMachineShown, Bool) -> Void)?
     /// Told when this segment's environment traits or window attachment changes.
     package var onEnvironmentChange: (@MainActor () -> Void)?
-    /// Told when this segment becomes attached to a `UIWindow`.
+    /// Told when this segment becomes attached to a `UIWindow` and any
+    /// enclosing appearance transition has completed without cancellation.
     package var onWindowAttached: (@MainActor () -> Void)?
     private var wasInWindow = false
+    private var observingAppearanceCoordinator: ObjectIdentifier?
+
+    /// Whether this segment is attached to a `UIWindow` with no active
+    /// enclosing appearance/presentation transition coordinator in flight.
+    package var isSettledInWindow: Bool {
+        viewIfLoaded?.window != nil && activeAppearanceTransitionCoordinator == nil
+    }
+
+    /// Observe any active enclosing transition coordinator so `onWindowAttached`
+    /// fires once the host transition completes without cancellation.
+    package func notifyWhenAppearanceSettles() {
+        guard viewIfLoaded?.window != nil else { return }
+        guard let coordinator = activeAppearanceTransitionCoordinator else {
+            onWindowAttached?()
+            return
+        }
+        let token = ObjectIdentifier(coordinator as AnyObject)
+        guard observingAppearanceCoordinator != token else { return }
+        observingAppearanceCoordinator = token
+        coordinator.animate(alongsideTransition: nil) { [weak self] context in
+            let cancelled = context.isCancelled
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.observingAppearanceCoordinator == token {
+                    self.observingAppearanceCoordinator = nil
+                }
+                guard !cancelled, self.isSettledInWindow else { return }
+                self.onWindowAttached?()
+            }
+        }
+    }
+
+    private var activeAppearanceTransitionCoordinator: (any UIViewControllerTransitionCoordinator)? {
+        var cursor: UIViewController? = self
+        while let current = cursor {
+            if let coordinator = current.transitionCoordinator {
+                return coordinator
+            }
+            cursor = current.parent
+        }
+        return nil
+    }
 
     /// How UIKit animated the last change of pages, as it said when it
     /// asked for the animation: a push when the new top page is new, a pop
@@ -182,7 +225,13 @@ package final class NuxMachineSegmentController: UINavigationController {
         }
     }
 
-    override package func viewDidAppear(_ animated: Bool) { super.viewDidAppear(animated); notifyWindowAttachmentIfChanged() }
+    override package func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        notifyWindowAttachmentIfChanged()
+        if isSettledInWindow {
+            onWindowAttached?()
+        }
+    }
     override package func viewDidDisappear(_ animated: Bool) { super.viewDidDisappear(animated); notifyWindowAttachmentIfChanged() }
     private func notifyWindowAttachmentIfChanged() {
         let inWindow = viewIfLoaded?.window != nil
@@ -190,7 +239,9 @@ package final class NuxMachineSegmentController: UINavigationController {
             wasInWindow = inWindow
             onEnvironmentChange?()
             if inWindow {
-                onWindowAttached?()
+                notifyWhenAppearanceSettles()
+            } else {
+                observingAppearanceCoordinator = nil
             }
         }
     }
