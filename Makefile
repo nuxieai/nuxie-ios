@@ -206,11 +206,15 @@ generate: check-staged-runtime-xcframework check-xcodegen check-privacy-manifest
 	if grep -Rqs "nux_machine_scene_component_artboard_count" "$$SYSBARS_HEADER_ROOT" --include="nux_machine.h" 2>/dev/null; then \
 		COMP_ARTBOARDS_COND="NUX_MACHINE_SCENE_COMPONENT_ARTBOARDS"; \
 	fi; \
+	PRESENTATION_SETTLED_COND=""; \
+	if grep -Rqs "nux_machine_presentation_settled" "$$SYSBARS_HEADER_ROOT" --include="nux_machine.h" 2>/dev/null; then \
+		PRESENTATION_SETTLED_COND="NUX_MACHINE_PRESENTATION_SETTLED"; \
+	fi; \
 	AUDIO_PROC_COND=""; \
 	if grep -Rqs "nux_audio_mixer_render_planar" "$$RUNTIME_XCFRAMEWORK" --include="nux_capi.generated.h" 2>/dev/null; then \
 		AUDIO_PROC_COND="NUX_AUDIO_PROCESSOR_CAPI"; \
 	fi; \
-	CURRENT_HASH=$$( (echo "machine_sdk=$$MACHINE_SDK machine=$$MACHINE runtime=$$RUNTIME_XCFRAMEWORK sim_h=$$SIM_HEADERS sim_l=$$SIM_LIB dev_h=$$DEV_HEADERS dev_l=$$DEV_LIB x86=$$SIM_X86_64_COND sysbars=$$SYSBARS_COND compartboards=$$COMP_ARTBOARDS_COND audioproc=$$AUDIO_PROC_COND"; cat project.yml project-machine-sdk.yml project-machine.yml; find Sources Tests Examples -type f -print | sort) | shasum -a 256 | awk '{print $$1}' ); \
+	CURRENT_HASH=$$( (echo "machine_sdk=$$MACHINE_SDK machine=$$MACHINE runtime=$$RUNTIME_XCFRAMEWORK sim_h=$$SIM_HEADERS sim_l=$$SIM_LIB dev_h=$$DEV_HEADERS dev_l=$$DEV_LIB x86=$$SIM_X86_64_COND sysbars=$$SYSBARS_COND compartboards=$$COMP_ARTBOARDS_COND presentationsettled=$$PRESENTATION_SETTLED_COND audioproc=$$AUDIO_PROC_COND"; cat project.yml project-machine-sdk.yml project-machine.yml; find Sources Tests Examples -type f -print | sort) | shasum -a 256 | awk '{print $$1}' ); \
 	STORED_HASH=$$(cat "$(XCODEGEN_INPUTS)" 2>/dev/null || true); \
 	if [ -d "$(XCODEPROJ)" ] && [ "$$CURRENT_HASH" = "$$STORED_HASH" ]; then \
 		echo "Xcode project is up to date."; \
@@ -227,6 +231,7 @@ generate: check-staged-runtime-xcframework check-xcodegen check-privacy-manifest
 		NUX_MACHINE_SIM_X86_64_LDFLAG=$$SIM_X86_64_LDFLAG \
 		NUX_MACHINE_SYSTEM_BARS_CONDITION=$$SYSBARS_COND \
 		NUX_MACHINE_COMPONENT_ARTBOARDS_CONDITION=$$COMP_ARTBOARDS_COND \
+		NUX_MACHINE_PRESENTATION_SETTLED_CONDITION=$$PRESENTATION_SETTLED_COND \
 		NUX_AUDIO_PROCESSOR_CAPI_CONDITION=$$AUDIO_PROC_COND \
 		xcodegen generate; \
 		echo "$$CURRENT_HASH" > "$(XCODEGEN_INPUTS)"; \

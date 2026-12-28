@@ -31,8 +31,8 @@ final class NuxMachineSheetStateTests: XCTestCase {
         var state = State()
         XCTAssertEqual(state.handle(.started), [])
         XCTAssertEqual(state.handle(shows([paywall])), [.present([paywall], over: nil)])
-        XCTAssertEqual(state.segments, [State.Segment(pages: [paywall], phase: .arriving)])
-        XCTAssertEqual(state.handle(.presented(paywall.shown)), [])
+        XCTAssertEqual(state.segments, [State.Segment(pages: [paywall], phase: .arriving, arrivingPages: [paywall.shown])])
+        XCTAssertEqual(state.handle(.presented(paywall.shown)), [.presentationSettled([paywall.shown])])
         XCTAssertEqual(state.segments, [State.Segment(pages: [paywall], phase: .up)])
         XCTAssertEqual(state.record, .open(wakeAt: nil))
         return state
@@ -54,9 +54,9 @@ final class NuxMachineSheetStateTests: XCTestCase {
         var state = State()
         _ = state.handle(.started)
         XCTAssertEqual(state.handle(shows([cover])), [.present([cover], over: nil)])
-        XCTAssertEqual(state.handle(.presented(cover.shown)), [])
+        XCTAssertEqual(state.handle(.presented(cover.shown)), [.presentationSettled([cover.shown])])
         XCTAssertEqual(state.handle(shows([cover, sheet])), [.present([sheet], over: cover.shown)])
-        XCTAssertEqual(state.handle(.presented(sheet.shown)), [])
+        XCTAssertEqual(state.handle(.presented(sheet.shown)), [.presentationSettled([sheet.shown])])
         XCTAssertEqual(state.segments.map(\.id), [cover.shown, sheet.shown])
         return state
     }
@@ -409,7 +409,7 @@ final class NuxMachineSheetStateTests: XCTestCase {
         var state = State()
         _ = state.handle(.started)
         XCTAssertEqual(state.handle(shows([offer])), [.present([offer], over: nil)])
-        XCTAssertEqual(state.handle(.presented(offer.shown)), [])
+        XCTAssertEqual(state.handle(.presented(offer.shown)), [.presentationSettled([offer.shown])])
         XCTAssertEqual(state.handle(shows([], [.dismiss(reason: "closed"), .end(.exited)])),
                        [.schedule(nil), .stop(nil, reason: .dismissed), .dismiss(offer.shown)])
         XCTAssertEqual(state.handle(.dismissed(offer.shown)), [.release])
@@ -427,7 +427,7 @@ final class NuxMachineSheetStateTests: XCTestCase {
         _ = state.handle(.started)
         let alone = NuxMachinePresented(shown: paywall.shown, route: "paywall", presentation: .custom)
         XCTAssertEqual(state.handle(shows([alone])), [.present([alone], over: nil)])
-        XCTAssertEqual(state.handle(.presented(alone.shown)), [])
+        XCTAssertEqual(state.handle(.presented(alone.shown)), [.presentationSettled([alone.shown])])
         XCTAssertEqual(state.segments, [State.Segment(pages: [alone], phase: .up)])
         XCTAssertEqual(state.record, .open(wakeAt: nil))
     }
@@ -465,7 +465,7 @@ final class NuxMachineSheetStateTests: XCTestCase {
         _ = state.handle(.started)
         let first = NuxMachinePresented(shown: offer.shown, route: "offer", presentation: .fade)
         XCTAssertEqual(state.handle(shows([first])), [.present([first], over: nil)])
-        XCTAssertEqual(state.handle(.presented(first.shown)), [])
+        XCTAssertEqual(state.handle(.presented(first.shown)), [.presentationSettled([first.shown])])
         XCTAssertEqual(state.segments, [State.Segment(pages: [first], phase: .up)])
     }
 
@@ -487,8 +487,8 @@ final class NuxMachineSheetStateTests: XCTestCase {
         var state = State()
         _ = state.handle(.started)
         XCTAssertEqual(state.handle(shows([cover, sheet])), [.present([cover], over: nil)])
-        XCTAssertEqual(state.handle(.presented(cover.shown)), [.present([sheet], over: cover.shown)])
-        XCTAssertEqual(state.handle(.presented(sheet.shown)), [])
+        XCTAssertEqual(state.handle(.presented(cover.shown)), [.presentationSettled([cover.shown]), .present([sheet], over: cover.shown)])
+        XCTAssertEqual(state.handle(.presented(sheet.shown)), [.presentationSettled([sheet.shown])])
         XCTAssertEqual(state.segments.map(\.phase), [.up, .up])
     }
 
@@ -501,8 +501,8 @@ final class NuxMachineSheetStateTests: XCTestCase {
         XCTAssertEqual(state.handle(.dismissed(paywall.shown)), [.present([offer], over: nil)])
         XCTAssertEqual(state.handle(.dismissed(paywall.shown)), [], "the late completion moved something")
         XCTAssertEqual(state.handle(.swipeEnded(paywall.shown, completed: true)), [])
-        XCTAssertEqual(state.segments, [State.Segment(pages: [offer], phase: .arriving)])
-        XCTAssertEqual(state.handle(.presented(offer.shown)), [])
+        XCTAssertEqual(state.segments, [State.Segment(pages: [offer], phase: .arriving, arrivingPages: [offer.shown])])
+        XCTAssertEqual(state.handle(.presented(offer.shown)), [.presentationSettled([offer.shown])])
         XCTAssertEqual(state.segments, [State.Segment(pages: [offer], phase: .up)])
     }
 
@@ -525,10 +525,10 @@ final class NuxMachineSheetStateTests: XCTestCase {
         var state = State()
         _ = state.handle(.started)
         XCTAssertEqual(state.handle(shows([home])), [.present([home], over: nil)])
-        XCTAssertEqual(state.handle(.presented(home.shown)), [])
+        XCTAssertEqual(state.handle(.presented(home.shown)), [.presentationSettled([home.shown])])
         XCTAssertEqual(state.handle(shows([home, step])), [.setPages(home.shown, [home, step])])
-        XCTAssertEqual(state.segments, [State.Segment(pages: [home, step], phase: .changing)])
-        XCTAssertEqual(state.handle(.pagesChanged(home.shown)), [])
+        XCTAssertEqual(state.segments, [State.Segment(pages: [home, step], phase: .changing, arrivingPages: [step.shown])])
+        XCTAssertEqual(state.handle(.pagesChanged(home.shown, cancelled: false)), [.presentationSettled([step.shown])])
         XCTAssertEqual(state.segments, [State.Segment(pages: [home, step], phase: .up)])
         XCTAssertEqual(state.reachable, step.shown)
         return state
@@ -542,7 +542,7 @@ final class NuxMachineSheetStateTests: XCTestCase {
             switch effect {
             case .present(let pages, _): effects += state.handle(.presented(pages[0].shown))
             case .dismiss(let id): effects += state.handle(.dismissed(id))
-            case .setPages(let id, _): effects += state.handle(.pagesChanged(id))
+            case .setPages(let id, _): effects += state.handle(.pagesChanged(id, cancelled: false))
             default: break
             }
         }
@@ -577,7 +577,7 @@ final class NuxMachineSheetStateTests: XCTestCase {
     func testAReplaceIsOneChangeOfPages() {
         var state = pushedOnce()
         XCTAssertEqual(state.handle(shows([home, stuck])), [.setPages(home.shown, [home, stuck])])
-        XCTAssertEqual(state.handle(.pagesChanged(home.shown)), [])
+        XCTAssertEqual(state.handle(.pagesChanged(home.shown, cancelled: false)), [.presentationSettled([stuck.shown])])
         XCTAssertEqual(state.segments, [State.Segment(pages: [home, stuck], phase: .up)])
     }
 
@@ -587,7 +587,7 @@ final class NuxMachineSheetStateTests: XCTestCase {
         var state = pushedOnce()
         settle(&state, state.handle(shows([home, step, detail])))
         XCTAssertEqual(state.handle(shows([home])), [.setPages(home.shown, [home])])
-        XCTAssertEqual(state.handle(.pagesChanged(home.shown)), [])
+        XCTAssertEqual(state.handle(.pagesChanged(home.shown, cancelled: false)), [])
         XCTAssertEqual(state.segments, [State.Segment(pages: [home], phase: .up)])
     }
 
@@ -596,7 +596,7 @@ final class NuxMachineSheetStateTests: XCTestCase {
     func testAClearAndAPushOfTheFirstPageKeepsTheCover() {
         var state = pushedOnce()
         XCTAssertEqual(state.handle(shows([stuck])), [.setPages(home.shown, [stuck])])
-        XCTAssertEqual(state.handle(.pagesChanged(home.shown)), [])
+        XCTAssertEqual(state.handle(.pagesChanged(home.shown, cancelled: false)), [.presentationSettled([stuck.shown])])
         XCTAssertEqual(state.segments, [State.Segment(id: home.shown, pages: [stuck], phase: .up)])
         XCTAssertEqual(state.handle(shows([])), [.dismiss(home.shown)], "a clear of everything takes the cover")
     }
@@ -619,7 +619,7 @@ final class NuxMachineSheetStateTests: XCTestCase {
         XCTAssertEqual(state.segments.map(\.pages), [[home, step], [plans, detail]])
         XCTAssertEqual(state.handle(shows([home])), [.dismiss(plans.shown)])
         XCTAssertEqual(state.handle(.dismissed(plans.shown)), [.setPages(home.shown, [home])])
-        XCTAssertEqual(state.handle(.pagesChanged(home.shown)), [])
+        XCTAssertEqual(state.handle(.pagesChanged(home.shown, cancelled: false)), [])
         XCTAssertEqual(state.segments, [State.Segment(pages: [home], phase: .up)])
     }
 
@@ -702,7 +702,7 @@ final class NuxMachineSheetStateTests: XCTestCase {
                        "must wait for swipeDelivered before pushing step back")
         XCTAssertEqual(changed.handle(.swipeDelivered(interactiveStep.shown)),
                        [.setPages(home.shown, [home, nonInteractiveStep])])
-        XCTAssertEqual(changed.handle(.pagesChanged(home.shown)),
+        XCTAssertEqual(changed.handle(.pagesChanged(home.shown, cancelled: false)),
                        [.present([plans], over: home.shown)])
     }
 
@@ -724,9 +724,9 @@ final class NuxMachineSheetStateTests: XCTestCase {
         var state = pushedOnce()
         settle(&state, state.handle(shows([home, step, plans])))
         XCTAssertEqual(state.handle(shows([home, step, plans, detail])), [.setPages(plans.shown, [plans, detail])])
-        XCTAssertEqual(state.handle(.pagesChanged(home.shown)), [], "the late change moved something")
+        XCTAssertEqual(state.handle(.pagesChanged(home.shown, cancelled: false)), [], "the late change moved something")
         XCTAssertEqual(state.segments.map(\.phase), [.up, .changing])
-        XCTAssertEqual(state.handle(.pagesChanged(plans.shown)), [])
+        XCTAssertEqual(state.handle(.pagesChanged(plans.shown, cancelled: false)), [.presentationSettled([detail.shown])])
         XCTAssertEqual(state.segments.map(\.phase), [.up, .up])
     }
 
@@ -752,8 +752,8 @@ final class NuxMachineSheetStateTests: XCTestCase {
         XCTAssertEqual(state.segments, [State.Segment(pages: [paywall], phase: .leaving)])
         XCTAssertEqual(state.record, .open(wakeAt: nil))
         XCTAssertEqual(state.handle(.dismissed(paywall.shown)), [.present([offer], over: nil)])
-        XCTAssertEqual(state.segments, [State.Segment(pages: [offer], phase: .arriving)])
-        XCTAssertEqual(state.handle(.presented(offer.shown)), [])
+        XCTAssertEqual(state.segments, [State.Segment(pages: [offer], phase: .arriving, arrivingPages: [offer.shown])])
+        XCTAssertEqual(state.handle(.presented(offer.shown)), [.presentationSettled([offer.shown])])
         XCTAssertEqual(state.segments, [State.Segment(pages: [offer], phase: .up)])
     }
 
@@ -765,7 +765,7 @@ final class NuxMachineSheetStateTests: XCTestCase {
         _ = taken.handle(.swipeBegan(paywall.shown))
         XCTAssertEqual(taken.handle(shows([offer])), [])
         XCTAssertEqual(taken.handle(.swipeEnded(paywall.shown, completed: true)), [.present([offer], over: nil)])
-        XCTAssertEqual(taken.segments, [State.Segment(pages: [offer], phase: .arriving)])
+        XCTAssertEqual(taken.segments, [State.Segment(pages: [offer], phase: .arriving, arrivingPages: [offer.shown])])
 
         var kept = sheetUp()
         _ = kept.handle(.swipeBegan(paywall.shown))
@@ -830,7 +830,7 @@ final class NuxMachineSheetStateTests: XCTestCase {
          shows([paywall], [.dismiss(reason: nil), .wakeAt(evening), .end(.finished)]),
          .report(.fault(noView)), .hostFault(noView), .wakeTaken(evening), .started,
          .presentFailed(paywall.shown, noView), .report(.notStarted(reason: "once")),
-         .pagesChanged(paywall.shown), .swipeRefused(paywall.shown),
+         .pagesChanged(paywall.shown, cancelled: false), .pagesChanged(paywall.shown, cancelled: true), .swipeRefused(paywall.shown),
          .edgeSwipeBegan(paywall.shown), .edgeSwipeEnded(paywall.shown, completed: true),
          .edgeSwipeEnded(paywall.shown, completed: false), .edgeSwipeRefused(paywall.shown)]
     }

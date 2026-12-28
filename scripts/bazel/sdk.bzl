@@ -1,6 +1,6 @@
 """Native Apple build targets and the existing source-based test fixture seam."""
-load("@nux_machine//:staged.bzl", "MACHINE_HAS_SCENE_COMPONENT_ARTBOARDS", "MACHINE_HAS_SCENE_SYSTEM_BARS", "MACHINE_PURPOSE", "MACHINE_SIMULATOR_ARCHS")
-load("@nux_runtime_release//:source-root.bzl", "RUNTIME_HAS_AUDIO_PROCESSOR_CAPI", "RUNTIME_HAS_SCENE_COMPONENT_ARTBOARDS", "RUNTIME_HAS_SCENE_SYSTEM_BARS", "SDK_SOURCE_ROOT")
+load("@nux_machine//:staged.bzl", "MACHINE_HAS_PRESENTATION_SETTLED", "MACHINE_HAS_SCENE_COMPONENT_ARTBOARDS", "MACHINE_HAS_SCENE_SYSTEM_BARS", "MACHINE_PURPOSE", "MACHINE_SIMULATOR_ARCHS")
+load("@nux_runtime_release//:source-root.bzl", "RUNTIME_HAS_AUDIO_PROCESSOR_CAPI", "RUNTIME_HAS_PRESENTATION_SETTLED", "RUNTIME_HAS_SCENE_COMPONENT_ARTBOARDS", "RUNTIME_HAS_SCENE_SYSTEM_BARS", "SDK_SOURCE_ROOT")
 load("@rules_apple//apple:providers.bzl", "AppleBundleInfo")
 load("@rules_apple//apple/testing/default_runner:ios_xctestrun_runner.bzl", "ios_xctestrun_runner")
 load("@rules_apple//apple/internal/aspects:swift_dynamic_framework_aspect.bzl", "SwiftDynamicFrameworkInfo")
@@ -171,6 +171,9 @@ _MACHINE_HAS_SCENE_SYSTEM_BARS = (
 _MACHINE_HAS_SCENE_COMPONENT_ARTBOARDS = (
     MACHINE_HAS_SCENE_COMPONENT_ARTBOARDS if MACHINE_PURPOSE == "tests-only" else RUNTIME_HAS_SCENE_COMPONENT_ARTBOARDS
 )
+_MACHINE_HAS_PRESENTATION_SETTLED = (
+    MACHINE_HAS_PRESENTATION_SETTLED if MACHINE_PURPOSE == "tests-only" else RUNTIME_HAS_PRESENTATION_SETTLED
+)
 
 def _sdk_nux_machine_select(value):
     branches = {
@@ -202,6 +205,8 @@ def sdk_nux_machine_copts():
         base.append("-DNUX_MACHINE_SCENE_SYSTEM_BARS")
     if _MACHINE_HAS_SCENE_COMPONENT_ARTBOARDS:
         base.append("-DNUX_MACHINE_SCENE_COMPONENT_ARTBOARDS")
+    if _MACHINE_HAS_PRESENTATION_SETTLED:
+        base.append("-DNUX_MACHINE_PRESENTATION_SETTLED")
     branches = {
         "@apple_support//configs:ios_arm64": base,
         "@apple_support//configs:ios_arm64e": base,
@@ -219,6 +224,8 @@ def sdk_nux_machine_defines():
         base.append("NUX_MACHINE_SCENE_SYSTEM_BARS")
     if _MACHINE_HAS_SCENE_COMPONENT_ARTBOARDS:
         base.append("NUX_MACHINE_SCENE_COMPONENT_ARTBOARDS")
+    if _MACHINE_HAS_PRESENTATION_SETTLED:
+        base.append("NUX_MACHINE_PRESENTATION_SETTLED")
     branches = {
         "@apple_support//configs:ios_arm64": base,
         "@apple_support//configs:ios_arm64e": base,

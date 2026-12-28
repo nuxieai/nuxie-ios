@@ -2957,6 +2957,32 @@ package actor NuxMachineEdge {
         }
     }
 
+    /// Report that the native presentation for `shown` has settled on screen
+    /// (`nux_machine_presentation_settled`), flipping `e.presented` to `true`
+    /// and dispatching `presentationend=` at most once per mounted instance.
+    package func presentationSettled(
+        for shown: NuxMachineShown,
+        now: Int64
+    ) async {
+        await inTurn { turn in
+            await deliver(turn, stopped: ()) { delivery in
+                let rows: [NuxMachineRow]
+                do {
+                    rows = try session.presentationSettled(for: shown, now: now)
+                    invalidatePresentedCache()
+                } catch NuxMachineError.unknownInstance, NuxMachineError.ended {
+                    return
+                } catch {
+                    await refused(error, doing: "presentationSettled on \(shown.instance)", now: now, &delivery)
+                    return
+                }
+                if !rows.isEmpty {
+                    await apply(rows, now: now, &delivery)
+                }
+            }
+        }
+    }
+
     /// The person swiped the presentation `swiped` with `gesture`: a
     /// delivery like a close. The swipe goes to the presentation at its
     /// place in what the session shows now, found by its identity, and the

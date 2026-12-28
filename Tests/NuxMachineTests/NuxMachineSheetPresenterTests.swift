@@ -1516,7 +1516,10 @@ final class NuxMachineSheetPresenterTests: XCTestCase {
                                  animatedAs operation: UINavigationController.Operation) async throws {
         XCTAssertNotNil(segment.view.window, "the segment is not on screen, so nothing animates")
         var done = 0
-        segment.setPages(pages) { done += 1 }
+        segment.setPages(pages) { cancelled in
+            XCTAssertFalse(cancelled)
+            done += 1
+        }
         XCTAssertEqual(segment.pages.map(\.shown), pages.map(\.shown))
         XCTAssertNotNil(segment.transitionCoordinator, "the change is not an animated transition")
         XCTAssertEqual(done, 0, "the change was told over before its transition ran")
