@@ -1070,16 +1070,16 @@ final class PrimerPresentationSettledTests: XCTestCase {
         try await assertSlot("pack_settled_count", equals: .number(1), on: edge)
         XCTAssertEqual(recorder.settled.count, 2)
 
-        // Pop back to `/` and wait for UIKit navigation transition + delivery lane to complete
-        // before verifying parent never re-fires and stays settled.
+        // Pop back to `/` and wait for UIKit navigation transition + `.pagesChanged` + delivery lane
+        // to complete before verifying parent never re-fires and stays settled.
         let segmentController = try XCTUnwrap(host.presentedViewController as? NuxMachineSegmentController)
         XCTAssertTrue(presenter.navigate(to: "/"))
-        try await waitUntilAsync("UIKit pop returns to root pack route with no active transition") {
+        try await waitUntilAsync("UIKit pop returns to root pack route and completes segment transition") {
             let routeIsPack = try await edge.topRoute()?.route == "pack"
             let navSettled = await MainActor.run {
                 segmentController.viewControllers.count == 1
                     && segmentController.pages.count == 1
-                    && segmentController.transitionCoordinator == nil
+                    && !presenter.hasInFlightSegmentTransitionForTesting
             }
             return routeIsPack && navSettled
         }

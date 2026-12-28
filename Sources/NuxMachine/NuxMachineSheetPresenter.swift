@@ -529,8 +529,16 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
     /// flushed in bottom-to-top order once attached to a `UIWindow` and pruned
     /// if dismissed, replaced, or ended first.
     private var pendingInlineWindowSettlements: [(segment: NuxMachineSegmentController, pages: [NuxMachineShown])] = []
+    /// Segments whose previous animated `setPages` was cancelled by UIKit, so
+    /// the immediate reconciliation retry runs non-animated and converges in
+    /// one step rather than looping if UIKit keeps cancelling animations.
+    private var nonAnimatedRetrySegmentIDs: Set<NuxMachineShown> = []
     /// Optional hook invoked whenever native page settlements are emitted, for tests.
     package var onPresentationSettledForTesting: (@MainActor ([NuxMachineShown]) -> Void)?
+    /// Whether any mounted segment still has a UIKit presentation, page change, or dismissal in flight.
+    package var hasInFlightSegmentTransitionForTesting: Bool {
+        state.segments.contains { $0.phase != .up }
+    }
     /// Active UIKit native interactive transitions fenced via `presentationBeginNativeInteractive`.
     private var activeNativeInteractive: Set<NuxMachineShown> = []
 
@@ -854,6 +862,7 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
         }
         pendingInlineFadeSettlement = nil
         pendingInlineWindowSettlements.removeAll()
+        nonAnimatedRetrySegmentIDs.removeAll()
         let inlineSegments = inlineIDs.compactMap { segments[$0] } + retiringInlineSegments
         retiringInlineSegments.removeAll()
         let detachInline = {
@@ -1078,6 +1087,7 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
             revealAwaitingInlineReplacement(flushSettlement: false)
             pendingInlineFadeSettlement = nil
             pendingInlineWindowSettlements.removeAll()
+            nonAnimatedRetrySegmentIDs.removeAll()
             toldPlaces = NuxMachineToldPlaces()
             addressSession = nil
             environmentDirty = true
@@ -1297,10 +1307,20 @@ package final class NuxMachineSheetPresenter: NSObject, UISheetPresentationContr
         if awaitingInlineReplacement === segment {
             revealAwaitingInlineReplacement()
         }
+        let allowAnimation = nonAnimatedRetrySegmentIDs.remove(id) == nil
         let routes = pages.map(\.route).joined(separator: " ")
         logger.info("machine.pages \(id.journey).\(id.instance) \(routes, privacy: .public)")
-        segment.setPages(pages.map { page($0, in: loop) }) { [weak self] cancelled in
-            self?.send(.pagesChanged(id, cancelled: cancelled))
+        segment.setPages(pages.map { page($0, in: loop) }, animated: allowAnimation) { [weak self] cancelled in
+            guard let self else { return }
+            if cancelled {
+                self.nonAnimatedRetrySegmentIDs.insert(id)
+            }
+            defer {
+                if cancelled {
+                    self.nonAnimatedRetrySegmentIDs.remove(id)
+                }
+            }
+            self.send(.pagesChanged(id, cancelled: cancelled))
         }
         loop.requestFrame()
     }
