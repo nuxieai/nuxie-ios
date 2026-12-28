@@ -10,18 +10,21 @@ struct NuxieStoreService: PrimerStoreService {
     let transactions: TransactionService
     let previewPurchaseStore: PreviewSimulatedPurchaseStore?
     let identity: IdentityService?
+    let recoverySources: StoreTransactionRecoverySources
     private let resolver = StoreProductResolver()
 
     init(
         products: ProductService,
         transactions: TransactionService,
         previewPurchaseStore: PreviewSimulatedPurchaseStore? = nil,
-        identity: IdentityService? = nil
+        identity: IdentityService? = nil,
+        recoverySources: StoreTransactionRecoverySources = LiveStoreTransactionRecoverySources()
     ) {
         self.products = products
         self.transactions = transactions
         self.previewPurchaseStore = previewPurchaseStore
         self.identity = identity
+        self.recoverySources = recoverySources
     }
 
     /// The product `id`, with its StoreKit introductory offer and the
@@ -71,7 +74,7 @@ struct NuxieStoreService: PrimerStoreService {
             price: found.displayPrice,
             period: renews ? (found.subscriptionPeriod.map { $0.unit.rawValue } ?? "") : "",
             perMonth: renews ? Self.perMonth(found) : nil,
-            owned: await Self.owned(found.id),
+            owned: await owned(found.id),
             offer: offer)
     }
 
@@ -81,7 +84,7 @@ struct NuxieStoreService: PrimerStoreService {
             let distinctId = identity?.getDistinctId() ?? ""
             return await previewPurchaseStore.hasSimulatedPurchase(productId: id, distinctId: distinctId)
         }
-        return await Self.owned(id)
+        return await owned(id)
     }
 
     /// Checkout for the product `id`, offered by `publication`'s version: a
@@ -194,13 +197,11 @@ struct NuxieStoreService: PrimerStoreService {
         return formatter.string(from: (product.price / Decimal(months)) as NSDecimalNumber)
     }
 
-    /// Whether the person's current entitlements hold a verified transaction
-    /// for the product `id`.
-    static func owned(_ id: String) async -> Bool {
-        for await result in Transaction.currentEntitlements {
-            if case .verified(let transaction) = result, transaction.productID == id { return true }
-        }
-        return false
+    /// Whether the person's current entitlements hold a non-revoked verified
+    /// transaction for the product `id`.
+    func owned(_ id: String) async -> Bool {
+        let entitlements = await recoverySources.currentEntitlements()
+        return entitlements.contains { !$0.isRevoked && $0.productId == id }
     }
 }
 

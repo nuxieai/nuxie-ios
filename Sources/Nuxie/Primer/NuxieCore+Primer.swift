@@ -11,7 +11,8 @@ extension NuxieCore {
             products: productService,
             transactions: transactionService,
             previewPurchaseStore: previewPurchaseStore,
-            identity: identity
+            identity: identity,
+            recoverySources: transactionRecoverySources
         )
         let webSurface = NuxieWebSurfaceService(webFunnel: webFunnel)
         let tracks = NuxieTrackService(

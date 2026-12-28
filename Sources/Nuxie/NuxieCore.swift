@@ -85,6 +85,7 @@ final class NuxieCore: @unchecked Sendable {
     let productService: ProductService
     let previewPurchaseStore: PreviewSimulatedPurchaseStore?
     let previewRuntime: PreviewCoreRuntime?
+    let transactionRecoverySources: StoreTransactionRecoverySources
     let transactionObserver: TransactionObserver
     let transactionService: TransactionService
     let systemEvents: SystemEventSink
@@ -374,6 +375,9 @@ final class NuxieCore: @unchecked Sendable {
         let featureServiceBox = LateBoundActorBox<FeatureService>()
         let transactionObserverBox = LateBoundActorBox<TransactionObserver>()
 
+        let transactionRecoverySources = overrides.transactionRecoverySources ?? LiveStoreTransactionRecoverySources()
+        self.transactionRecoverySources = transactionRecoverySources
+
         let transactionObserver = TransactionObserver(
             syncCoordinator: syncCoordinator,
             identity: identity,
@@ -383,7 +387,7 @@ final class NuxieCore: @unchecked Sendable {
             ownershipStore: ownershipStore,
             pendingPurchaseStore: pendingStore,
             eventSink: systemEvents,
-            recoverySources: overrides.transactionRecoverySources ?? LiveStoreTransactionRecoverySources(),
+            recoverySources: transactionRecoverySources,
             dateProvider: dateProvider,
             testStoreEnabled: configuration.testStoreEnabled,
             previewSessionActive: previewRuntime != nil,
