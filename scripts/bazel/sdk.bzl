@@ -1,6 +1,6 @@
 """Native Apple build targets and the existing source-based test fixture seam."""
-load("@nux_machine//:staged.bzl", "MACHINE_HAS_PRESENTATION_SETTLED", "MACHINE_HAS_SCENE_COMPONENT_ARTBOARDS", "MACHINE_HAS_SCENE_SYSTEM_BARS", "MACHINE_PURPOSE", "MACHINE_SIMULATOR_ARCHS")
-load("@nux_runtime_release//:source-root.bzl", "RUNTIME_HAS_AUDIO_PROCESSOR_CAPI", "RUNTIME_HAS_PRESENTATION_SETTLED", "RUNTIME_HAS_SCENE_COMPONENT_ARTBOARDS", "RUNTIME_HAS_SCENE_SYSTEM_BARS", "SDK_SOURCE_ROOT")
+load("@nux_machine//:staged.bzl", "MACHINE_HAS_CONTROL_BLUR", "MACHINE_HAS_PRESENTATION_SETTLED", "MACHINE_HAS_SCENE_COMPONENT_ARTBOARDS", "MACHINE_HAS_SCENE_SYSTEM_BARS", "MACHINE_PURPOSE", "MACHINE_SIMULATOR_ARCHS")
+load("@nux_runtime_release//:source-root.bzl", "RUNTIME_HAS_AUDIO_PROCESSOR_CAPI", "RUNTIME_HAS_CONTROL_BLUR", "RUNTIME_HAS_ISLAND_FRAME_COVERED_BY_OVERLAY", "RUNTIME_HAS_PRESENTATION_SETTLED", "RUNTIME_HAS_SCENE_COMPONENT_ARTBOARDS", "RUNTIME_HAS_SCENE_SYSTEM_BARS", "SDK_SOURCE_ROOT")
 load("@rules_apple//apple:providers.bzl", "AppleBundleInfo")
 load("@rules_apple//apple/testing/default_runner:ios_xctestrun_runner.bzl", "ios_xctestrun_runner")
 load("@rules_apple//apple/internal/aspects:swift_dynamic_framework_aspect.bzl", "SwiftDynamicFrameworkInfo")
@@ -174,6 +174,9 @@ _MACHINE_HAS_SCENE_COMPONENT_ARTBOARDS = (
 _MACHINE_HAS_PRESENTATION_SETTLED = (
     MACHINE_HAS_PRESENTATION_SETTLED if MACHINE_PURPOSE == "tests-only" else RUNTIME_HAS_PRESENTATION_SETTLED
 )
+_MACHINE_HAS_CONTROL_BLUR = (
+    MACHINE_HAS_CONTROL_BLUR if MACHINE_PURPOSE == "tests-only" else RUNTIME_HAS_CONTROL_BLUR
+)
 
 def _sdk_nux_machine_select(value):
     branches = {
@@ -188,11 +191,21 @@ def _sdk_nux_machine_select(value):
 
 def sdk_nux_engine_copts():
     """Swift compiler flags exposing optional NuxC capabilities present in the staged runtime."""
-    return ["-DNUX_AUDIO_PROCESSOR_CAPI"] if RUNTIME_HAS_AUDIO_PROCESSOR_CAPI else []
+    flags = []
+    if RUNTIME_HAS_AUDIO_PROCESSOR_CAPI:
+        flags.append("-DNUX_AUDIO_PROCESSOR_CAPI")
+    if RUNTIME_HAS_ISLAND_FRAME_COVERED_BY_OVERLAY:
+        flags.append("-DNUX_ISLAND_FRAME_COVERED_BY_OVERLAY")
+    return flags
 
 def sdk_nux_engine_defines():
     """Swift defines exposing optional NuxC capabilities present in the staged runtime."""
-    return ["NUX_AUDIO_PROCESSOR_CAPI"] if RUNTIME_HAS_AUDIO_PROCESSOR_CAPI else []
+    defines = []
+    if RUNTIME_HAS_AUDIO_PROCESSOR_CAPI:
+        defines.append("NUX_AUDIO_PROCESSOR_CAPI")
+    if RUNTIME_HAS_ISLAND_FRAME_COVERED_BY_OVERLAY:
+        defines.append("NUX_ISLAND_FRAME_COVERED_BY_OVERLAY")
+    return defines
 
 def sdk_nux_machine_deps():
     """The Nuxie module's iOS-only dependency on NuxMachine across supported iOS architectures."""
@@ -207,6 +220,8 @@ def sdk_nux_machine_copts():
         base.append("-DNUX_MACHINE_SCENE_COMPONENT_ARTBOARDS")
     if _MACHINE_HAS_PRESENTATION_SETTLED:
         base.append("-DNUX_MACHINE_PRESENTATION_SETTLED")
+    if _MACHINE_HAS_CONTROL_BLUR:
+        base.append("-DNUX_MACHINE_CONTROL_BLUR")
     branches = {
         "@apple_support//configs:ios_arm64": base,
         "@apple_support//configs:ios_arm64e": base,
@@ -226,6 +241,8 @@ def sdk_nux_machine_defines():
         base.append("NUX_MACHINE_SCENE_COMPONENT_ARTBOARDS")
     if _MACHINE_HAS_PRESENTATION_SETTLED:
         base.append("NUX_MACHINE_PRESENTATION_SETTLED")
+    if _MACHINE_HAS_CONTROL_BLUR:
+        base.append("NUX_MACHINE_CONTROL_BLUR")
     branches = {
         "@apple_support//configs:ios_arm64": base,
         "@apple_support//configs:ios_arm64e": base,

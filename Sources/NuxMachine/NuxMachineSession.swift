@@ -1525,13 +1525,39 @@ package final class NuxMachineSession: @unchecked Sendable {
     }
 
     /// Live evaluated state of the platform island at `index` of `shown`,
-    /// including all live `option` rows when `controlKind == .select`.
+    /// including all live `option` rows when `controlKind == .select` and
+    /// declarative `focusDesired` when provided by the linked `NuxMachineC` ABI.
     package func islandState(at index: Int, for shown: NuxMachineShown) throws -> NuxMachineIslandState {
-        var rawState = NuxMachineC.NuxMachineIslandState()
-        rawState.struct_size = UInt32(MemoryLayout<NuxMachineC.NuxMachineIslandState>.size)
-        try NuxMachineError.check(
-            nux_machine_scene_island_state(handle, shown.journey, shown.instance, index, &rawState)
-        )
+        let layout = NuxMachineSceneObjects.islandStateLayout
+        let (rawState, focusDesired) = try withUnsafeTemporaryAllocation(
+            byteCount: layout.bufferSize,
+            alignment: layout.alignment
+        ) { raw -> (NuxMachineC.NuxMachineIslandState, Bool?) in
+            raw.initializeMemory(as: UInt8.self, repeating: 0)
+            raw.storeBytes(of: UInt32(layout.bufferSize), as: UInt32.self)
+            try NuxMachineError.check(
+                nux_machine_scene_island_state(
+                    handle,
+                    shown.journey,
+                    shown.instance,
+                    index,
+                    raw.baseAddress!.assumingMemoryBound(to: NuxMachineC.NuxMachineIslandState.self)
+                )
+            )
+            let header = raw.load(as: NuxMachineC.NuxMachineIslandState.self)
+            let writtenSize = Int(header.struct_size)
+            let decodedFocus: Bool?
+            if writtenSize >= layout.focusDesiredMinSize {
+                switch raw.load(fromByteOffset: layout.focusDesiredOffset, as: UInt8.self) {
+                case 1: decodedFocus = false
+                case 2: decodedFocus = true
+                default: decodedFocus = nil
+                }
+            } else {
+                decodedFocus = nil
+            }
+            return (header, decodedFocus)
+        }
         guard let controlKind = NuxMachineIslandControlKind(rawValue: rawState.control_kind) else {
             throw NuxMachineError.unknownAnswer(UInt32(rawState.control_kind))
         }
@@ -1568,7 +1594,8 @@ package final class NuxMachineSession: @unchecked Sendable {
             label: label,
             placeholder: placeholder,
             selectValue: selectValue,
-            options: options
+            options: options,
+            focusDesired: focusDesired
         )
     }
 
@@ -1596,6 +1623,9 @@ package final class NuxMachineSession: @unchecked Sendable {
     /// What it writes lands in the presentation's next round.
     package func control(_ edit: NuxMachineControl, field: NuxieNativeSceneObject, for shown: NuxMachineShown,
                          now: Int64) throws -> [NuxMachineRow] {
+        #if !NUX_MACHINE_CONTROL_BLUR
+        if case .blur = edit { return [] }
+        #endif
         if case .slide(let value) = edit, !value.isFinite {
             throw NuxMachineError.controlDoesNotFit
         }
@@ -1631,6 +1661,13 @@ package final class NuxMachineSession: @unchecked Sendable {
                     nux_machine_control(handle, shown.journey, shown.instance, object,
                                         UInt32(NUX_MACHINE_CONTROL_SELECT), bytes.baseAddress, bytes.count, now)
                 }
+            case .blur:
+                #if NUX_MACHINE_CONTROL_BLUR
+                return nux_machine_control(handle, shown.journey, shown.instance, object,
+                                           UInt32(NUX_MACHINE_CONTROL_BLUR), nil, 0, now)
+                #else
+                return NuxMachineStatus.ok
+                #endif
             }
         }
         return try delivered(status)
@@ -3017,6 +3054,8 @@ package struct NuxMachineIslandState: Equatable, Sendable {
     package let placeholder: String?
     package let selectValue: String?
     package let options: [NuxMachineIslandOption]
+    /// Declarative desired focus state (`focus=<boolean>`): `nil` when unbound.
+    package let focusDesired: Bool?
 
     package init(
         controlKind: NuxMachineIslandControlKind,
@@ -3029,7 +3068,8 @@ package struct NuxMachineIslandState: Equatable, Sendable {
         label: String = "",
         placeholder: String? = nil,
         selectValue: String? = nil,
-        options: [NuxMachineIslandOption] = []
+        options: [NuxMachineIslandOption] = [],
+        focusDesired: Bool? = nil
     ) {
         self.controlKind = controlKind
         self.disabled = disabled
@@ -3042,6 +3082,7 @@ package struct NuxMachineIslandState: Equatable, Sendable {
         self.placeholder = placeholder
         self.selectValue = selectValue
         self.options = options
+        self.focusDesired = focusDesired
     }
 }
 
@@ -3112,12 +3153,39 @@ package enum NuxMachineControl: Equatable, Sendable {
     case toggle(Bool)
     case slide(Double)
     case select(String)
+    case blur
 }
 
 /// Scene objects across the interface: copied out of what the session
 /// lends, and lent in for the length of one call. Internal, not private, so
 /// the machine suite can check the bridge directly.
 enum NuxMachineSceneObjects {
+    /// C ABI layout of `NuxMachineIslandState` through trailing `focus_desired`
+    /// (`uint8_t`), compatible with earlier struct sizes.
+    struct IslandStateLayout {
+        let minSize: Int
+        let focusDesiredOffset: Int
+        let focusDesiredMinSize: Int
+        let bufferSize: Int
+        let alignment: Int
+    }
+
+    static let islandStateLayout: IslandStateLayout = {
+        let optionCountOffset = MemoryLayout<NuxMachineC.NuxMachineIslandState>.offset(of: \.option_count)!
+        let minSize = optionCountOffset + MemoryLayout<Int>.size
+        let focusDesiredOffset = minSize
+        let focusDesiredMinSize = focusDesiredOffset + MemoryLayout<UInt8>.size
+        let alignment = MemoryLayout<NuxMachineC.NuxMachineIslandState>.alignment
+        let paddedSize = (focusDesiredMinSize + alignment - 1) & ~(alignment - 1)
+        let bufferSize = max(MemoryLayout<NuxMachineC.NuxMachineIslandState>.size, paddedSize)
+        return IslandStateLayout(
+            minSize: minSize,
+            focusDesiredOffset: focusDesiredOffset,
+            focusDesiredMinSize: focusDesiredMinSize,
+            bufferSize: bufferSize,
+            alignment: alignment
+        )
+    }()
     /// C ABI layout of `NuxMachineIsland` through trailing
     /// `field_created_id`, `placeholder_created_id`, and `control_kind` fields,
     /// compatible with earlier struct sizes.

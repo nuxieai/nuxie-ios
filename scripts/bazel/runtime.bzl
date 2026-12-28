@@ -80,7 +80,9 @@ def _runtime_repository_impl(ctx):
     runtime_has_system_bars = _bundle_has_scene_system_bars(ctx, raw_runtime)
     runtime_has_component_artboards = _bundle_has_scene_component_artboards(ctx, raw_runtime)
     runtime_has_presentation_settled = _bundle_has_presentation_settled(ctx, raw_runtime)
+    runtime_has_control_blur = _bundle_has_control_blur(ctx, raw_runtime)
     runtime_has_audio_processor_capi = _bundle_has_audio_processor_capi(ctx, raw_runtime)
+    runtime_has_island_frame_covered_by_overlay = _bundle_has_island_frame_covered_by_overlay(ctx, raw_runtime)
     ctx.file("BUILD.bazel", _BUILD)
     ctx.file(
         "source-root.bzl",
@@ -88,7 +90,9 @@ def _runtime_repository_impl(ctx):
         "RUNTIME_HAS_SCENE_SYSTEM_BARS = " + repr(runtime_has_system_bars) + "\n" +
         "RUNTIME_HAS_SCENE_COMPONENT_ARTBOARDS = " + repr(runtime_has_component_artboards) + "\n" +
         "RUNTIME_HAS_PRESENTATION_SETTLED = " + repr(runtime_has_presentation_settled) + "\n" +
-        "RUNTIME_HAS_AUDIO_PROCESSOR_CAPI = " + repr(runtime_has_audio_processor_capi) + "\n",
+        "RUNTIME_HAS_CONTROL_BLUR = " + repr(runtime_has_control_blur) + "\n" +
+        "RUNTIME_HAS_AUDIO_PROCESSOR_CAPI = " + repr(runtime_has_audio_processor_capi) + "\n" +
+        "RUNTIME_HAS_ISLAND_FRAME_COVERED_BY_OVERLAY = " + repr(runtime_has_island_frame_covered_by_overlay) + "\n",
     )
 
 _MACHINE_BUILD = """\
@@ -148,6 +152,22 @@ def _bundle_has_audio_processor_capi(ctx, bundle):
     for rel in _CAPI_HEADER_PATHS:
         header = bundle.get_child(rel)
         if header.exists and "nux_audio_mixer_render_planar" in ctx.read(header):
+            return True
+    return False
+
+def _bundle_has_island_frame_covered_by_overlay(ctx, bundle):
+    """Return True if any slice's nux_capi.generated.h declares covered_by_overlay."""
+    for rel in _CAPI_HEADER_PATHS:
+        header = bundle.get_child(rel)
+        if header.exists and "covered_by_overlay" in ctx.read(header):
+            return True
+    return False
+
+def _bundle_has_control_blur(ctx, bundle):
+    """Return True if any slice's nux_machine.h declares NUX_MACHINE_CONTROL_BLUR."""
+    for rel in _MACHINE_HEADER_PATHS:
+        header = bundle.get_child(rel)
+        if header.exists and "NUX_MACHINE_CONTROL_BLUR" in ctx.read(header):
             return True
     return False
 
@@ -222,6 +242,7 @@ def _machine_repository_impl(ctx):
     has_system_bars = False
     has_component_artboards = False
     has_presentation_settled = False
+    has_control_blur = False
     if local == "1":
         if not staged.exists:
             fail(_UNSTAGED_MACHINE_MESSAGE)
@@ -243,6 +264,7 @@ def _machine_repository_impl(ctx):
         has_system_bars = _bundle_has_scene_system_bars(ctx, staged)
         has_component_artboards = _bundle_has_scene_component_artboards(ctx, staged)
         has_presentation_settled = _bundle_has_presentation_settled(ctx, staged)
+        has_control_blur = _bundle_has_control_blur(ctx, staged)
         if purpose == "tests-only":
             ctx.symlink(staged, "NuxMachine.xcframework")
             ctx.file("BUILD.bazel", _MACHINE_BUILD.format(testonly = "True"))
@@ -251,6 +273,7 @@ def _machine_repository_impl(ctx):
             has_system_bars = False
             has_component_artboards = False
             has_presentation_settled = False
+            has_control_blur = False
             ctx.file("BUILD.bazel", "")
     else:
         ctx.file("BUILD.bazel", "")
@@ -259,7 +282,8 @@ def _machine_repository_impl(ctx):
              "MACHINE_SIMULATOR_ARCHS = " + repr(simulator_archs) + "\n" +
              "MACHINE_HAS_SCENE_SYSTEM_BARS = " + repr(has_system_bars) + "\n" +
              "MACHINE_HAS_SCENE_COMPONENT_ARTBOARDS = " + repr(has_component_artboards) + "\n" +
-             "MACHINE_HAS_PRESENTATION_SETTLED = " + repr(has_presentation_settled) + "\n")
+             "MACHINE_HAS_PRESENTATION_SETTLED = " + repr(has_presentation_settled) + "\n" +
+             "MACHINE_HAS_CONTROL_BLUR = " + repr(has_control_blur) + "\n")
 
 _machine_repository = repository_rule(
     implementation = _machine_repository_impl,

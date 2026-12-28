@@ -434,6 +434,8 @@ package enum NuxieNativePressKind: UInt32, Equatable, Sendable {
     case change = 1
     case submit = 2
     case slide = 4
+    case blur = 5
+    case dismiss = 6
 }
 
 /// An object reference from a command receipt or press report
@@ -666,9 +668,14 @@ package struct NuxieNativeIslandFrame: Equatable, Sendable {
     package let opacity: Float
     package let clips: [NuxieNativeIslandClip]
     package let placeable: Bool
+    /// `true` when an active top-layer `overlay` covers this island (and the
+    /// island is not inside that overlay), signaling the host to yield platform
+    /// view hit-testing to the engine overlay layer.
+    package let coveredByOverlay: Bool
 
     package init(renderRevision: UInt64, worldTransform: CGAffineTransform, frame: CGRect, content: CGRect,
-                 visible: Bool, opacity: Float, clips: [NuxieNativeIslandClip], placeable: Bool) {
+                 visible: Bool, opacity: Float, clips: [NuxieNativeIslandClip], placeable: Bool,
+                 coveredByOverlay: Bool = false) {
         self.renderRevision = renderRevision
         self.worldTransform = worldTransform
         self.frame = frame
@@ -677,6 +684,7 @@ package struct NuxieNativeIslandFrame: Equatable, Sendable {
         self.opacity = opacity
         self.clips = clips
         self.placeable = placeable
+        self.coveredByOverlay = coveredByOverlay
     }
 }
 
@@ -4208,6 +4216,11 @@ private final class NuxieNativePlayerHandle: @unchecked Sendable {
                         CGSize(width: CGFloat(radii.6), height: CGFloat(radii.7)),
                     ])
             }
+            #if NUX_ISLAND_FRAME_COVERED_BY_OVERLAY
+            let coveredByOverlay = frame.covered_by_overlay != 0
+            #else
+            let coveredByOverlay = false
+            #endif
             return NuxieNativeIslandFrame(
                 renderRevision: frame.render_revision,
                 worldTransform: nuxieAffine(frame.world_transform),
@@ -4218,7 +4231,8 @@ private final class NuxieNativePlayerHandle: @unchecked Sendable {
                 visible: frame.visible == 1,
                 opacity: frame.opacity,
                 clips: clips,
-                placeable: frame.placeable == 1)
+                placeable: frame.placeable == 1,
+                coveredByOverlay: coveredByOverlay)
         }
     }
 
@@ -4503,6 +4517,10 @@ private final class NuxieNativePlayerStepResultHandle {
                 kind = .submit
             case UInt32(NUX_PLAYER_PRESS_SLIDE):
                 kind = .slide
+            case 5:
+                kind = .blur
+            case 6:
+                kind = .dismiss
             default:
                 throw NuxieNativeRuntimeError.invalidNativeValue(
                     "unknown player press kind \(view.kind)"

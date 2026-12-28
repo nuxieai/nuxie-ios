@@ -169,6 +169,12 @@ package final class NuxMachineIslandField: UITextField, UITextFieldDelegate, Nux
     /// to may hold the focus, as the last frame read it
     /// ([`NuxMachineIslandRead.focus`]). Until a frame says, it may.
     package private(set) var presentationFocus: NuxMachineFieldFocus = .open
+    /// Last declarative `focus=<boolean>` value applied to this field so focus
+    /// moves only on transitions (rising/falling edges).
+    private var lastAppliedFocusDesired: Bool?
+    /// Suppresses dispatching `.blur` during programmatic `focus=false` or
+    /// host cover/unmount resignation.
+    private var suppressBlurEvent = false
 
     /// The field takes the focus only while its presentation's fields may
     /// ([`presentationFocus`]): never while a step plays inside its page.
@@ -198,6 +204,39 @@ package final class NuxMachineIslandField: UITextField, UITextFieldDelegate, Nux
     /// may hold the focus.
     package func take(_ focus: NuxMachineFieldFocus) {
         presentationFocus = focus
+    }
+
+    /// Resign first responder programmatically without emitting a user `.blur`
+    /// control event (used for declarative `focus=false`, host covers, and unmount).
+    package func resignFirstResponderWithoutBlur() {
+        guard isFirstResponder else { return }
+        suppressBlurEvent = true
+        defer { suppressBlurEvent = false }
+        _ = resignFirstResponder()
+    }
+
+    /// Synchronize UIKit first responder with declarative `focus=<boolean>`:
+    /// - `nil/false -> true`: focuses the field when attached, enabled,
+    ///   uncovered by overlays, and allowed by `presentationFocus`.
+    /// - `true -> false`: resigns first responder without emitting `.blur`.
+    package func applyDeclarativeFocus(_ desired: Bool?, coveredByOverlay: Bool = false) {
+        guard desired != lastAppliedFocusDesired else { return }
+        switch desired {
+        case .some(true):
+            guard window != nil else { return }
+            lastAppliedFocusDesired = true
+            if isEnabled && !coveredByOverlay && presentationFocus == .open && !isFirstResponder {
+                _ = becomeFirstResponder()
+            }
+        case .some(false):
+            let wasTrue = lastAppliedFocusDesired == true
+            lastAppliedFocusDesired = false
+            if wasTrue && isFirstResponder {
+                resignFirstResponderWithoutBlur()
+            }
+        case .none:
+            lastAppliedFocusDesired = nil
+        }
     }
 
     /// A focusing tap at `point`, in the field's space: the field takes the
@@ -544,6 +583,9 @@ package final class NuxMachineIslandField: UITextField, UITextFieldDelegate, Nux
 
     package func textFieldDidEndEditing(_ textField: UITextField) {
         onEditing?(false)
+        if !suppressBlurEvent {
+            send(.blur)
+        }
     }
 
     // MARK: The screen reader
