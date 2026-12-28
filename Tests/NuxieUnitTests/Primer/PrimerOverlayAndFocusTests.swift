@@ -236,5 +236,137 @@ final class PrimerOverlayAndFocusTests: XCTestCase {
         let blurredState = NuxMachineIslandState(controlKind: .input, focusDesired: false)
         XCTAssertEqual(blurredState.focusDesired, false)
     }
+
+    @MainActor
+    func testDeclarativeFocusTransferDeferredDuringKeptAndUnreachableSuppressesOutgoingBlur() async {
+        let firstBox = NuxieNativeSceneObject(localID: 50, path: [], rowKeys: [])
+        let firstObj = NuxieNativeSceneObject(localID: 51, path: [], rowKeys: [])
+        let secondBox = NuxieNativeSceneObject(localID: 52, path: [], rowKeys: [])
+        let secondObj = NuxieNativeSceneObject(localID: 53, path: [], rowKeys: [])
+        let delivery = Self.makeDelivery()
+        let recorded = RecordedControls()
+
+        let first = NuxMachineIslandField(
+            island: NuxMachineIsland(box: firstBox, field: firstObj, placeholder: nil, kind: .text, controlKind: .input),
+            delivery: delivery
+        ) { edit, _, _ in recorded.edits.append(edit) }
+        let second = NuxMachineIslandField(
+            island: NuxMachineIsland(box: secondBox, field: secondObj, placeholder: nil, kind: .text, controlKind: .input),
+            delivery: delivery
+        ) { edit, _, _ in recorded.edits.append(edit) }
+        first.frame = CGRect(x: 20, y: 100, width: 200, height: 44)
+        second.frame = CGRect(x: 20, y: 160, width: 200, height: 44)
+
+        let container = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        container.addSubview(first)
+        container.addSubview(second)
+        let window = Self.makeWindow(holding: container)
+        defer {
+            first.resignFirstResponderWithoutBlur()
+            second.resignFirstResponderWithoutBlur()
+            window.isHidden = true
+        }
+
+        // 1. Focus blocked while presentationFocus == .kept or canAcquireFocus == false stays pending and lands once open & reachable.
+        second.takeFocusPolicy(.kept)
+        second.applyDeclarativeFocus(true, coveredByOverlay: false, canAcquireFocus: true)
+        XCTAssertFalse(second.isFirstResponder, "focus=true must wait during .kept transition")
+        second.takeFocusPolicy(.open)
+        second.applyDeclarativeFocus(true, coveredByOverlay: false, canAcquireFocus: false)
+        XCTAssertFalse(second.isFirstResponder, "focus=true must wait while unreachable/unplaced")
+        second.applyDeclarativeFocus(true, coveredByOverlay: false, canAcquireFocus: true)
+        XCTAssertTrue(second.isFirstResponder, "deferred focus=true must apply once open and reachable")
+
+        // 2. Two-phase declarative move from second -> first (even when first precedes second in array order)
+        //    must resign second WITHOUT emitting `.blur` and focus first.
+        let secondBlurred = second.applyDeclarativeBlur(false)
+        XCTAssertTrue(secondBlurred)
+        XCTAssertFalse(second.isFirstResponder)
+        let firstFocused = first.applyDeclarativeFocusAcquisition(
+            true,
+            coveredByOverlay: false,
+            canAcquireFocus: true,
+            beforeBecomingFirstResponder: { second.resignFirstResponderWithoutBlur() }
+        )
+        XCTAssertTrue(firstFocused)
+        XCTAssertTrue(first.isFirstResponder)
+        await first.editsDelivered()
+        await second.editsDelivered()
+        XCTAssertEqual(recorded.edits, [], "declarative focus transfer must not emit user .blur")
+    }
+
+    @MainActor
+    func testOverlayDismissalTapAndActionDrivenDeclarativeFocusCoordinateWithHeldTap() async {
+        let shown = NuxMachineShown(journey: 1, instance: 1)
+        let boxA = NuxieNativeSceneObject(localID: 60, path: [], rowKeys: [])
+        let fieldObjA = NuxieNativeSceneObject(localID: 61, path: [], rowKeys: [])
+        let boxB = NuxieNativeSceneObject(localID: 62, path: [], rowKeys: [])
+        let fieldObjB = NuxieNativeSceneObject(localID: 63, path: [], rowKeys: [])
+        let delivery = Self.makeDelivery()
+        let recorded = RecordedControls()
+
+        let fieldA = NuxMachineIslandField(
+            island: NuxMachineIsland(box: boxA, field: fieldObjA, placeholder: nil, kind: .text, controlKind: .input),
+            delivery: delivery
+        ) { edit, _, _ in recorded.edits.append(edit) }
+        let fieldB = NuxMachineIslandField(
+            island: NuxMachineIsland(box: boxB, field: fieldObjB, placeholder: nil, kind: .text, controlKind: .input),
+            delivery: delivery
+        ) { edit, _, _ in recorded.edits.append(edit) }
+
+        let islands = NuxMachineIslandsView()
+        islands.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let window = Self.makeWindow(holding: islands)
+        defer {
+            fieldA.resignFirstResponderWithoutBlur()
+            fieldB.resignFirstResponderWithoutBlur()
+            window.isHidden = true
+        }
+
+        let rectA = CGRect(x: 20, y: 100, width: 200, height: 44)
+        let rectB = CGRect(x: 20, y: 200, width: 200, height: 44)
+        islands.place([
+            (box: boxA, field: fieldA, frame: Self.makeFrame(rect: rectA, coveredByOverlay: false), shown: shown),
+            (box: boxB, field: fieldB, frame: Self.makeFrame(rect: rectB, coveredByOverlay: true), shown: shown),
+        ])
+        XCTAssertTrue(fieldA.becomeFirstResponder())
+
+        // 1. Tap starts on covered fieldB while fieldA is focused, overlay dismisses on pointer-down
+        //    (uncovering fieldB before lift), then lift settles -> fieldB MUST NOT gain focus.
+        islands.tapped(pointer: 1, at: CGPoint(x: 50, y: 220))
+        islands.place([
+            (box: boxA, field: fieldA, frame: Self.makeFrame(rect: rectA, coveredByOverlay: false), shown: shown),
+            (box: boxB, field: fieldB, frame: Self.makeFrame(rect: rectB, coveredByOverlay: false), shown: shown),
+        ])
+        islands.heard(
+            [NuxieNativePointerEvent(kind: .up, x: 50, y: 220, pointerID: 1, timestamp: 1)],
+            taken: [],
+            placed: true,
+            forwarded: true
+        )
+        XCTAssertFalse(fieldB.isFirstResponder, "overlay dismissal tap must not focus newly uncovered input underneath")
+        XCTAssertFalse(fieldA.isFirstResponder)
+        await fieldA.editsDelivered()
+
+        // 2. FieldA focused, user taps off-field button whose action declaratively focuses fieldB
+        //    before `heard(...)` runs -> `heard(...)` MUST preserve focus on fieldB.
+        XCTAssertTrue(fieldA.becomeFirstResponder())
+        recorded.edits.removeAll()
+        islands.tapped(pointer: 2, at: CGPoint(x: 50, y: 400))
+        fieldA.resignFirstResponderWithoutBlur()
+        fieldB.applyDeclarativeFocus(true, coveredByOverlay: false, canAcquireFocus: true)
+        islands.noteDeclarativeFocusApplied()
+        XCTAssertTrue(fieldB.isFirstResponder)
+        islands.heard(
+            [NuxieNativePointerEvent(kind: .up, x: 50, y: 400, pointerID: 2, timestamp: 2)],
+            taken: [],
+            placed: true,
+            forwarded: true
+        )
+        XCTAssertTrue(fieldB.isFirstResponder, "off-field tap whose action moved declarative focus must preserve new focus")
+        await fieldA.editsDelivered()
+        await fieldB.editsDelivered()
+        XCTAssertEqual(recorded.edits, [])
+    }
 }
 #endif

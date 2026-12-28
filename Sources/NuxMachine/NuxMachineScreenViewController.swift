@@ -2079,14 +2079,51 @@ package final class NuxMachineScreenViewController: UIViewController {
         }
 
         islands.place(placed)
+        // Phase 1: process outgoing declarative blurs first (suppressing user `.blur`
+        // and canceling any owed keyboard restoration on covered screens).
         for read in reads where read.island.controlKind == .input {
-            if let field = fields[read.island.box] {
-                field.applyDeclarativeFocus(read.state?.focusDesired, coveredByOverlay: read.frame.coveredByOverlay)
+            if let field = fields[read.island.box],
+               field.applyDeclarativeBlur(read.state?.focusDesired),
+               owed?.box == read.island.box {
+                owed = nil
             }
         }
         for read in drawnReads {
-            if let drawn = drawnFields[read.field.box] {
-                drawn.applyEngineFocus(focused: read.state.focused, coveredByOverlay: read.frame.coveredByOverlay)
+            if let drawn = drawnFields[read.field.box],
+               drawn.applyEngineBlur(focused: read.state.focused),
+               owed?.box == read.field.box {
+                owed = nil
+            }
+        }
+        // Phase 2: acquire rising declarative focus only when the screen is
+        // reachable, uncovered by loading/recovery shells, and the island is
+        // visible and placeable; suppress blur on any outgoing responder.
+        let screenInteractive = reachable && shell == .none
+        let resignOutgoingWithoutBlur: () -> Void = { [weak self] in
+            self?.focusedField?.resignFirstResponderWithoutBlur()
+        }
+        for read in reads where read.island.controlKind == .input {
+            let canAcquire = screenInteractive && read.frame.visible && read.frame.placeable
+            if let field = fields[read.island.box],
+               field.applyDeclarativeFocusAcquisition(
+                   read.state?.focusDesired,
+                   coveredByOverlay: read.frame.coveredByOverlay,
+                   canAcquireFocus: canAcquire,
+                   beforeBecomingFirstResponder: resignOutgoingWithoutBlur
+               ) {
+                islands.noteDeclarativeFocusApplied()
+            }
+        }
+        for read in drawnReads {
+            let canAcquire = screenInteractive && read.frame.visible && read.frame.placeable
+            if let drawn = drawnFields[read.field.box],
+               drawn.applyEngineFocusAcquisition(
+                   focused: read.state.focused,
+                   coveredByOverlay: read.frame.coveredByOverlay,
+                   canAcquireFocus: canAcquire,
+                   beforeBecomingFirstResponder: resignOutgoingWithoutBlur
+               ) {
+                islands.noteDeclarativeFocusApplied()
             }
         }
         var boxesForRise: [NuxieNativeSceneObject: CGRect] = [:]

@@ -169,9 +169,11 @@ package final class NuxMachineIslandField: UITextField, UITextFieldDelegate, Nux
     /// to may hold the focus, as the last frame read it
     /// ([`NuxMachineIslandRead.focus`]). Until a frame says, it may.
     package private(set) var presentationFocus: NuxMachineFieldFocus = .open
-    /// Last declarative `focus=<boolean>` value applied to this field so focus
-    /// moves only on transitions (rising/falling edges).
-    private var lastAppliedFocusDesired: Bool?
+    /// Last declarative `focus=<boolean>` value seen from the plan.
+    private var lastDesiredFocus: Bool?
+    /// Whether a rising `focus=true` edge is still waiting for presentation
+    /// transitions/attachment/layout to allow focus acquisition.
+    private var pendingDeclarativeFocus = false
     /// Suppresses dispatching `.blur` during programmatic `focus=false` or
     /// host cover/unmount resignation.
     private var suppressBlurEvent = false
@@ -215,28 +217,73 @@ package final class NuxMachineIslandField: UITextField, UITextFieldDelegate, Nux
         _ = resignFirstResponder()
     }
 
-    /// Synchronize UIKit first responder with declarative `focus=<boolean>`:
-    /// - `nil/false -> true`: focuses the field when attached, enabled,
-    ///   uncovered by overlays, and allowed by `presentationFocus`.
-    /// - `true -> false`: resigns first responder without emitting `.blur`.
-    package func applyDeclarativeFocus(_ desired: Bool?, coveredByOverlay: Bool = false) {
-        guard desired != lastAppliedFocusDesired else { return }
+    /// Phase 1 of declarative focus reconciliation: handle falling (`true -> false`)
+    /// and unbound (`nil`) transitions before any rising focus acquisitions run.
+    /// Returns `true` if a `true -> false` declarative blur occurred.
+    @discardableResult
+    package func applyDeclarativeBlur(_ desired: Bool?) -> Bool {
         switch desired {
-        case .some(true):
-            guard window != nil else { return }
-            lastAppliedFocusDesired = true
-            if isEnabled && !coveredByOverlay && presentationFocus == .open && !isFirstResponder {
-                _ = becomeFirstResponder()
-            }
         case .some(false):
-            let wasTrue = lastAppliedFocusDesired == true
-            lastAppliedFocusDesired = false
+            let wasTrue = lastDesiredFocus == true
+            lastDesiredFocus = false
+            pendingDeclarativeFocus = false
             if wasTrue && isFirstResponder {
                 resignFirstResponderWithoutBlur()
             }
+            return wasTrue
         case .none:
-            lastAppliedFocusDesired = nil
+            lastDesiredFocus = nil
+            pendingDeclarativeFocus = false
+            return false
+        case .some(true):
+            return false
         }
+    }
+
+    /// Phase 2 of declarative focus reconciliation: handle rising (`nil/false -> true`)
+    /// transitions after outgoing resignations have settled. Requests blocked by
+    /// presentation transitions (`.kept`), detachment, or unreachable/unplaced screens
+    /// remain pending until ready. Returns `true` when declarative focus was applied.
+    @discardableResult
+    package func applyDeclarativeFocusAcquisition(
+        _ desired: Bool?,
+        coveredByOverlay: Bool = false,
+        canAcquireFocus: Bool = true,
+        beforeBecomingFirstResponder: (() -> Void)? = nil
+    ) -> Bool {
+        guard desired == true else { return false }
+        if lastDesiredFocus != true {
+            lastDesiredFocus = true
+            pendingDeclarativeFocus = true
+        }
+        guard pendingDeclarativeFocus else { return false }
+        guard window != nil && presentationFocus == .open && canAcquireFocus else {
+            return false
+        }
+        pendingDeclarativeFocus = false
+        guard isEnabled && !coveredByOverlay else { return false }
+        if !isFirstResponder {
+            beforeBecomingFirstResponder?()
+            _ = becomeFirstResponder()
+        }
+        return isFirstResponder
+    }
+
+    /// Synchronize UIKit first responder with declarative `focus=<boolean>` in one call:
+    /// - `nil/false -> true`: focuses the field when attached, enabled,
+    ///   uncovered by overlays, reachable/placed, and allowed by `presentationFocus`.
+    /// - `true -> false`: resigns first responder without emitting `.blur`.
+    package func applyDeclarativeFocus(
+        _ desired: Bool?,
+        coveredByOverlay: Bool = false,
+        canAcquireFocus: Bool = true
+    ) {
+        _ = applyDeclarativeBlur(desired)
+        _ = applyDeclarativeFocusAcquisition(
+            desired,
+            coveredByOverlay: coveredByOverlay,
+            canAcquireFocus: canAcquireFocus
+        )
     }
 
     /// A focusing tap at `point`, in the field's space: the field takes the
