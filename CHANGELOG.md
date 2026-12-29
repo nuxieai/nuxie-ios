@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.17.0
+
+Updates the embedded runtime to [nux-apple-v0.19.0](https://github.com/nuxieai/nux/releases/tag/nux-apple-v0.19.0).
+
+- **Breaking standalone bundle & wire format change (`PRMP` v37 → v44, wire v7 → v8):** `NuxBundleManifest.minSupportedPlanFormat` and `supportedPlanFormat` enforce a strict `PRMP` v44 floor to match `nux-apple-v0.19.0` (adding mutation `then(val)`/`else(err)` failure handling, `parse_digits`/`parse_int`/`parse_number`/`append` builtins, generalized `presentationend=` and reactive `e.presented`, anchored overlays + declarative `focus=`/`blur=`, single-flight `drop` default mutation mode + explicit `latest`, associated-value enums, declarative resource `retry=backoff(...)`, and strict `WIRE_VERSION = 8`). Standalone `.nux` bundles built for `0.16.x` (`planFormat: 37`) or earlier are rejected fail-closed; rebuild bundles with `nux@0.19.0+`.
+
+Nux Apple 0.19.0
+
+Source: `ff814b3301eff225168321ec459d9e501bcb3a19`
+
+Slim-runtime size comparison against immutable `apple-runtime-v0.4.0` (`e2c8ecff2cd80f47b07909888a5fb3699593348d`; SIZE_REPORT SHA-256 `992a2a852993ab5e550bdd218184fae9dd1d3cdb129e96d0a8d19ecc092198af`):
+
+| Artifact | Metric | Before (bytes) | After (bytes) | Delta (bytes) |
+| --- | --- | ---: | ---: | ---: |
+| full-apple | compressedBytes | 82078954 | 19234250 | -62844704 |
+| full-apple | expandedBytes | 252039298 | 41746747 | -210292551 |
+| ios-only | compressedBytes | 49176625 | 11623403 | -37553222 |
+| ios-only | expandedBytes | 150926259 | 25513951 | -125412308 |
+
 ## 0.16.0
 
 Updates the embedded runtime to [nux-apple-v0.18.0](https://github.com/nuxieai/nux/releases/tag/nux-apple-v0.18.0).

@@ -2,7 +2,7 @@
   "suite": "sdk/fast-launch",
   "version": 1,
   "issue": "UNIV-8801",
-  "planFormatVersion": 37,
+  "planFormatVersion": 44,
   "contract": "Cross-SDK fast-launch contract shared by nuxie-ios (reference SDK) and nuxie-android covering compiler-derived entry server-dependency classification (nux_machine_start_entry_requires_server_answers), fail-closed timeout/failure behavior, late live-answer admission, unassigned assigned() experiment reads, counted-event reconciliation barriers, and per-screen asset scoping (nux_machine_scene_screen_assets preserving original global asset ordinals and Presentation::in_scene() transitions).",
   "wireAnswers": {
     "currentEmptyHeldHex": "50524d430405000100000000000000",
@@ -11,8 +11,8 @@
   "plans": {
     "clientReady": {
       "planPath": "sdk/fast-launch/client-ready/plan.bin",
-      "planSha256": "20d02eff0710e0f75d47a163db05dff3fc052b50e5c6ba4715808eaedcef8ee1",
-      "planSizeBytes": 2273,
+      "planSha256": "8f4311632a616cb5b6e19b62e46fadd389a7327d050dec1f005f8c2aa0b51e0a",
+      "planSizeBytes": 2293,
       "starts": [
         {
           "index": 0,
@@ -30,8 +30,8 @@
     },
     "serverGatedCounted": {
       "planPath": "sdk/fast-launch/server-gated-counted/plan.bin",
-      "planSha256": "ac669e680bd62cb59f00cf53aa423b5ea751b4dfe2fda453f53f6d61e7725841",
-      "planSizeBytes": 2348,
+      "planSha256": "fa701fa0b8a5560e4766be29f45e92a58685a765f98433cdd81f28b84a40ff50",
+      "planSizeBytes": 2368,
       "countedEvents": [
         "promo_seen"
       ],
@@ -56,8 +56,8 @@
     },
     "assignedExperiment": {
       "planPath": "sdk/fast-launch/assigned-experiment/plan.bin",
-      "planSha256": "0554b91c45b92af5a1378ec4e69c337347415c513220bcf5be4aa19feda88570",
-      "planSizeBytes": 2846,
+      "planSha256": "e08717301290fdc7cd5f3157960adc7a2e79f97d8ae2f624974cd7f439d88aa0",
+      "planSizeBytes": 2867,
       "starts": [
         {
           "index": 0,
@@ -77,8 +77,8 @@
     },
     "mixedEntries": {
       "planPath": "sdk/fast-launch/mixed-entries/plan.bin",
-      "planSha256": "54ed7ac44be863619d0ff374b5466ba02d9d95d972a44ebd07541d8f8296485b",
-      "planSizeBytes": 3797,
+      "planSha256": "74d7e3a312db58519c04e9d182a62a3f14269a6578785cbfc7d77809594287bb",
+      "planSizeBytes": 3821,
       "starts": [
         {
           "index": 0,
@@ -98,8 +98,8 @@
     },
     "perScreenAssets": {
       "planPath": "sdk/fast-launch/per-screen-assets/plan.bin",
-      "planSha256": "fa74602f455df63598a2376f49aa51e10475c63f34c1091a84471feb4b9b767e",
-      "planSizeBytes": 7727,
+      "planSha256": "5dd8ce336593cbf26937bcd4972d4caf2c7a6671fac1db5edc07e47bc74cfe53",
+      "planSizeBytes": 7763,
       "starts": [
         {
           "index": 0,
