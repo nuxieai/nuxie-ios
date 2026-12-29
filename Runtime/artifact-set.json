@@ -1,11 +1,11 @@
 {
   "schemaVersion": 7,
-  "runtimeVersion": "0.18.0",
-  "buildSourceRevision": "f8ddd659a0dbf21eb2e18356ce8a972ceed98eec",
-  "releaseRevision": "f8ddd659a0dbf21eb2e18356ce8a972ceed98eec",
-  "runtimeIdentity": "0.18.0@f8ddd659a0dbf21eb2e18356ce8a972ceed98eec",
-  "contractFingerprint": "09e41a33a3009593fdd6dec04dbf1d5b3a653e410496a6b4760486d41a7fd21c",
-  "buildInputsHash": "f036ca2c2347d65880095a7d45bbed515da3fb1ab5c62a37dbc34508283da14c",
+  "runtimeVersion": "0.19.0",
+  "buildSourceRevision": "ff814b3301eff225168321ec459d9e501bcb3a19",
+  "releaseRevision": "ff814b3301eff225168321ec459d9e501bcb3a19",
+  "runtimeIdentity": "0.19.0@ff814b3301eff225168321ec459d9e501bcb3a19",
+  "contractFingerprint": "14db8506033ffd187d504dbdb64a03d33b4377d7a46597018069cf2b208b7b07",
+  "buildInputsHash": "5e26387b59fb3cfb8c2a836d2cf49de2ab4ab4fd9f8f4ed095b343fccf6bbd9d",
   "luauBytecodeVersionMin": 3,
   "luauBytecodeVersionMax": 11,
   "artifacts": [
@@ -13,7 +13,7 @@
       "kind": "full-apple",
       "archiveName": "Nux.xcframework.zip",
       "bundleName": "Nux.xcframework",
-      "swiftPackageChecksum": "df55ade1535308d041adacd07481a13f141609ef498a060a2a3e35a5194f6222",
+      "swiftPackageChecksum": "2ed4533c8388e519a54b134b9dad9578cfcbb617610c4789f8c940b80afd4e8b",
       "targets": [
         "aarch64-apple-darwin",
         "aarch64-apple-ios",
@@ -26,7 +26,7 @@
       "kind": "ios-only",
       "archiveName": "Nux-iOS.xcframework.zip",
       "bundleName": "Nux.xcframework",
-      "swiftPackageChecksum": "81553532468941472ad790eac9aad87b4dcbc704e3cf0ba2306640eb4e88580d",
+      "swiftPackageChecksum": "8648b5063d0c9e72f93f77f84ce93a66b0b41626d18a4149b7b17cb01632e9e6",
       "targets": [
         "aarch64-apple-ios",
         "aarch64-apple-ios-sim",

@@ -2,8 +2,8 @@
   "schema": "nuxie.nux-publication.v1",
   "plan": {
     "key": "plan.bin",
-    "sha256": "a8e9dc0788ec238ca5ae830885cc600052011358320e638b61e006c0466fb6fc",
-    "sizeBytes": 2643
+    "sha256": "c6c3617b73469d534b15d64bd28a8852ab9a96f4ece164632db4e6b536093b4e",
+    "sizeBytes": 2663
   },
   "assets": [
     {
