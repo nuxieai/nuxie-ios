@@ -88,16 +88,31 @@ public struct NuxieMigrationState: Codable, Equatable, Sendable {
     }
 }
 
+/// Atomic checkout route resolved under `NuxSettings.lock`.
+enum CheckoutAuthorityRoute {
+    case delegate(NuxiePurchaseDelegate)
+    case native
+    case incumbentBlocked
+}
+
 /// Live purchase settings read by `TransactionService` and `TransactionObserver`.
 protocol PurchaseSettingsProviding: AnyObject, Sendable {
     func purchaseDelegate() -> NuxiePurchaseDelegate?
     func purchaseHandlingMode() -> NuxieConfiguration.PurchaseHandlingMode
     func passiveStoreSync() -> Bool
     func isIncumbentAuthorityBlocked() -> Bool
+    func checkoutAuthorityRoute() -> CheckoutAuthorityRoute
 }
 
 extension PurchaseSettingsProviding {
     func isIncumbentAuthorityBlocked() -> Bool { false }
+
+    func checkoutAuthorityRoute() -> CheckoutAuthorityRoute {
+        if let delegate = purchaseDelegate() {
+            return .delegate(delegate)
+        }
+        return isIncumbentAuthorityBlocked() ? .incumbentBlocked : .native
+    }
 }
 
 /// Thread-safe holder for mutable runtime settings updated after `setup(with:)`.
@@ -180,11 +195,23 @@ final class NuxSettings: PurchaseSettingsProviding, @unchecked Sendable {
         lock.withLock { isIncumbentAuthorityBlockedLocked() }
     }
 
+    func checkoutAuthorityRoute() -> CheckoutAuthorityRoute {
+        lock.withLock {
+            if let delegate = effectiveDelegateLocked() {
+                return .delegate(delegate)
+            }
+            if isIncumbentAuthorityBlockedLocked() {
+                return .incumbentBlocked
+            }
+            return .native
+        }
+    }
+
     func migrationState(forDistinctId activeDistinctId: String) -> NuxieMigrationState? {
         lock.withLock {
             guard let state = _migrationState,
                   let owner = _migrationDistinctId,
-                  owner == activeDistinctId else {
+                  IdentityService.utf8Equal(owner, activeDistinctId) else {
                 return nil
             }
             return state

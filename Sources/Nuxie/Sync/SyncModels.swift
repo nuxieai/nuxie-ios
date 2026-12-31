@@ -1654,6 +1654,7 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
     package var assetBaseUrl: URL?
     package var platformRuntimeIdentifier: String?
     package var migration: NuxieMigrationState?
+    package var migrationDistinctId: String?
     package var isTombstoned: Bool
     package var pendingRegionFactsReset: Bool
     package var publishedETag: String?
@@ -1696,6 +1697,7 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
         assetBaseUrl: URL? = nil,
         platformRuntimeIdentifier: String? = nil,
         migration: NuxieMigrationState? = nil,
+        migrationDistinctId: String? = nil,
         isTombstoned: Bool = false,
         pendingRegionFactsReset: Bool = false,
         publishedETag: String? = nil,
@@ -1723,6 +1725,7 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
         self.assetBaseUrl = assetBaseUrl
         self.platformRuntimeIdentifier = platformRuntimeIdentifier
         self.migration = migration
+        self.migrationDistinctId = migration == nil ? nil : migrationDistinctId
         self.isTombstoned = isTombstoned
         self.pendingRegionFactsReset = pendingRegionFactsReset
         self.publishedETag = publishedETag
@@ -1735,7 +1738,7 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
         case installId, distinctId, revision, heard, lastServerNow, lastServerNowLocalAt, facts
         case published
         case records, answers, answersHave, answersOmittedHave, answersPublishedTag, answersWereOpen
-        case home, assetBaseUrl, platformRuntimeIdentifier, migration, isTombstoned, pendingRegionFactsReset
+        case home, assetBaseUrl, platformRuntimeIdentifier, migration, migrationDistinctId, isTombstoned, pendingRegionFactsReset
         case publishedETag
         case preserveCachedDisksUntilSync
         case verifiedTrustRootFingerprint
@@ -1769,6 +1772,9 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
         self.assetBaseUrl = try container.decodeIfPresent(URL.self, forKey: .assetBaseUrl)
         self.platformRuntimeIdentifier = try container.decodeIfPresent(String.self, forKey: .platformRuntimeIdentifier)
         self.migration = try? container.decodeIfPresent(NuxieMigrationState.self, forKey: .migration)
+        self.migrationDistinctId = self.migration == nil
+            ? nil
+            : (try? container.decodeIfPresent(String.self, forKey: .migrationDistinctId))
         self.isTombstoned = try container.decodeIfPresent(Bool.self, forKey: .isTombstoned) ?? false
         self.pendingRegionFactsReset = try container.decodeIfPresent(Bool.self, forKey: .pendingRegionFactsReset) ?? false
         self.publishedETag = try container.decodeIfPresent(String.self, forKey: .publishedETag)

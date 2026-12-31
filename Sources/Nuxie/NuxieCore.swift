@@ -189,10 +189,10 @@ final class NuxieCore: @unchecked Sendable {
         let initialSnapshot = syncStore.initialSynchronousState
         self.initialInstallId = initialInstall.installId
         self.initialSnapshot = initialSnapshot
-        if previewRuntime == nil, initialSnapshot.distinctId == initialInstall.currentDistinctId {
+        if previewRuntime == nil, !initialSnapshot.isTombstoned {
             self.runtimeSettings.setMigrationState(
                 initialSnapshot.migration,
-                forDistinctId: initialSnapshot.distinctId
+                forDistinctId: initialSnapshot.migrationDistinctId
             )
         }
         startupMetrics.recordCacheHydrated(isWarmCache: syncStore.hasWarmHydratedCache)

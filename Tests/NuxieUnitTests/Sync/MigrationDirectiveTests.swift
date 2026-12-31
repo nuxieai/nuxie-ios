@@ -132,15 +132,40 @@ final class MigrationDirectiveTests: XCTestCase {
         XCTAssertEqual(optedIn.purchaseHandlingMode(), .observer)
         XCTAssertFalse(optedIn.isIncumbentAuthorityBlocked())
 
-        // Clearing delegate while incumbent authority is active blocks native checkout cleanly.
+        // Clearing delegate while incumbent authority is active blocks native checkout atomically.
         optedIn.setPurchaseDelegate(nil)
         XCTAssertTrue(optedIn.isIncumbentAuthorityBlocked())
+        if case .incumbentBlocked = optedIn.checkoutAuthorityRoute() {
+            // expected
+        } else {
+            XCTFail("Expected atomic .incumbentBlocked route when incumbent authority has no delegate")
+        }
+
+        // Byte-exact UTF-8 identity comparison distinguishes canonically equivalent forms.
+        let composed = "user_\u{00E9}"
+        let decomposed = "user_e\u{0301}"
+        optedIn.setMigrationState(
+            NuxieMigrationState(
+                phase: "canary_cutover",
+                experienceCanaryPercent: 25,
+                isInExperienceCanaryCohort: true,
+                billingAuthority: .incumbent
+            ),
+            forDistinctId: composed
+        )
+        XCTAssertNotNil(optedIn.migrationState(forDistinctId: composed))
+        XCTAssertNil(optedIn.migrationState(forDistinctId: decomposed))
 
         // Clearing migration state (e.g. reset / 410 tombstone) restores configured mode.
         let cleared = optedIn.setMigrationState(nil, forDistinctId: nil)
         XCTAssertTrue(cleared)
         XCTAssertFalse(optedIn.isIncumbentAuthorityBlocked())
-        XCTAssertNil(optedIn.migrationState(forDistinctId: "user_a"))
+        if case .native = optedIn.checkoutAuthorityRoute() {
+            // expected
+        } else {
+            XCTFail("Expected .native route after clearing incumbent migration state")
+        }
+        XCTAssertNil(optedIn.migrationState(forDistinctId: composed))
     }
 
     func testSyncStorePersistsMigrationStateAcrossReload() async throws {
@@ -177,11 +202,13 @@ final class MigrationDirectiveTests: XCTestCase {
                 wasOpen: true
             )
             XCTAssertEqual(applied.snapshot.migration, expected)
+            XCTAssertEqual(applied.snapshot.migrationDistinctId, "anon_1")
             await store.close()
         }
 
         let reloaded = try SyncStore(databaseURL: dbURL, initialDistinctId: "anon_1")
         XCTAssertEqual(reloaded.initialSynchronousState.migration, expected)
+        XCTAssertEqual(reloaded.initialSynchronousState.migrationDistinctId, "anon_1")
         await reloaded.close()
     }
 }
