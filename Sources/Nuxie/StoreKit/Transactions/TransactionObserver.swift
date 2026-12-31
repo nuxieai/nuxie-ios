@@ -143,6 +143,7 @@ actor TransactionObserver {
 
     private var updatesTask: Task<Void, Never>?
     private var retryTask: Task<Void, Never>?
+    private var passiveSyncTasks: [UUID: Task<Void, Never>] = [:]
     private var entries: [String: StoredTransactionEvidence] = [:]
     private var ownershipByToken: [UUID: StoredPurchaseAccountOwnership] = [:]
     private var pendingFinishHandlers: [String: @Sendable () async -> Void] = [:]
@@ -188,6 +189,9 @@ actor TransactionObserver {
     deinit {
         updatesTask?.cancel()
         retryTask?.cancel()
+        for task in passiveSyncTasks.values {
+            task.cancel()
+        }
     }
 
     /// Native StoreKit checkout (`.full` without a host delegate) always observes `Transaction.updates`
@@ -205,6 +209,19 @@ actor TransactionObserver {
     /// or when a host `purchaseDelegate` owns StoreKit checkout.
     private var shouldFinishTransactions: Bool {
         settings.purchaseHandlingMode() == .full && settings.purchaseDelegate() == nil
+    }
+
+    /// Pending native Ask-to-Buy / post-crash bindings apply whenever Nuxie ran native StoreKit
+    /// checkout (both `.full` and `.observer` without a host delegate), never for delegate checkouts.
+    private var shouldMatchPendingNativeBinding: Bool {
+        settings.purchaseDelegate() == nil
+    }
+
+    private func cancelPassiveSyncTasks() {
+        for task in passiveSyncTasks.values {
+            task.cancel()
+        }
+        passiveSyncTasks.removeAll()
     }
 
     @discardableResult
@@ -227,7 +244,8 @@ actor TransactionObserver {
             verified,
             reason: .sync,
             requesterDistinctId: nil,
-            commercialContext: nil
+            commercialContext: nil,
+            readOnlyPassive: settings.purchaseDelegate() != nil
         )
     }
 
@@ -240,9 +258,10 @@ actor TransactionObserver {
         await notifyReconcilingState()
 
         guard !testStoreEnabled, !previewSessionActive else { return }
-        guard shouldObserveStorePassively else { return }
 
-        startUpdatesLoopIfNeeded()
+        if shouldObserveStorePassively {
+            startUpdatesLoopIfNeeded()
+        }
 
         if runInitialRecovery {
             await recoverAndFlush()
@@ -259,6 +278,33 @@ actor TransactionObserver {
         } else {
             updatesTask?.cancel()
             updatesTask = nil
+            cancelPassiveSyncTasks()
+        }
+    }
+
+    /// Schedules an orthogonal, non-blocking, strictly read-only passive entitlement scan after
+    /// external delegate purchase/restore so delegate checkout returns and advances journeys
+    /// immediately without waiting on StoreKit enumeration or `/v1/purchase` network I/O.
+    func schedulePassiveEntitlementSync(for distinctId: String) {
+        guard !testStoreEnabled, !previewSessionActive else { return }
+        guard shouldObserveStorePassively else { return }
+        let taskId = UUID()
+        let task = Task { [weak self] in
+            guard let self else { return }
+            _ = await self.syncCurrentEntitlements(purpose: .passiveSync, for: distinctId)
+            await self.clearPassiveSyncTask(taskId)
+        }
+        passiveSyncTasks[taskId] = task
+    }
+
+    private func clearPassiveSyncTask(_ taskId: UUID) {
+        passiveSyncTasks.removeValue(forKey: taskId)
+    }
+
+    /// Awaits any in-flight background passive entitlement scans (used by deterministic unit tests).
+    func awaitPendingPassiveSyncs() async {
+        while let task = passiveSyncTasks.values.first {
+            await task.value
         }
     }
 
@@ -268,6 +314,7 @@ actor TransactionObserver {
         updatesTask = nil
         retryTask?.cancel()
         retryTask = nil
+        cancelPassiveSyncTasks()
         for task in inFlightSubmissions.values {
             task.cancel()
         }
@@ -289,10 +336,11 @@ actor TransactionObserver {
         _ transaction: VerifiedStoreTransaction,
         reason: SyncPurchaseReason,
         requesterDistinctId: String?,
-        commercialContext: PurchaseCommercialContext?
+        commercialContext: PurchaseCommercialContext?,
+        readOnlyPassive: Bool = false
     ) async -> PurchaseSyncOutcome {
         let now = dateProvider.now()
-        let finishRequired = shouldFinishTransactions
+        let finishRequired = !readOnlyPassive && shouldFinishTransactions
         if let finish = transaction.finish, finishRequired {
             pendingFinishHandlers[transaction.transactionId] = finish
         }
@@ -302,7 +350,7 @@ actor TransactionObserver {
         var effectiveDistinctId = requesterDistinctId ?? identity.getDistinctId()
         var effectiveContext = commercialContext
         var matchedPendingKey: String?
-        if reason == .sync, !transaction.isRevoked, shouldFinishTransactions,
+        if reason == .sync, !transaction.isRevoked, !readOnlyPassive, shouldMatchPendingNativeBinding,
            let matched = matchPendingCheckoutBinding(for: transaction, now: now)
         {
             effectiveReason = .purchase
@@ -423,7 +471,7 @@ actor TransactionObserver {
 
         let outcome = await submitAdmittedEntry(
             admitted,
-            finish: transaction.finish,
+            finish: finishRequired ? transaction.finish : nil,
             persistedInitial: persistedInitial
         )
         scheduleRetryIfNeeded()
@@ -436,27 +484,31 @@ actor TransactionObserver {
         let currentDistinctId = identity.getDistinctId()
         await flushPendingPurchases()
 
-        guard shouldObserveStorePassively else { return }
+        guard !Task.isCancelled, shouldObserveStorePassively else { return }
 
+        let startedReadOnly = settings.purchaseDelegate() != nil || settings.purchaseHandlingMode() == .observer
         let unfinished = await recoverySources.unfinishedTransactions()
         for tx in unfinished {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, shouldObserveStorePassively else { return }
             _ = await processVerifiedTransaction(
                 tx,
                 reason: .sync,
                 requesterDistinctId: currentDistinctId,
-                commercialContext: nil
+                commercialContext: nil,
+                readOnlyPassive: startedReadOnly && settings.purchaseDelegate() != nil
             )
         }
 
+        guard !Task.isCancelled, shouldObserveStorePassively else { return }
         let current = await recoverySources.currentEntitlements()
         for tx in current {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, shouldObserveStorePassively else { return }
             _ = await processVerifiedTransaction(
                 tx,
                 reason: .sync,
                 requesterDistinctId: currentDistinctId,
-                commercialContext: nil
+                commercialContext: nil,
+                readOnlyPassive: startedReadOnly && settings.purchaseDelegate() != nil
             )
         }
     }
@@ -467,19 +519,24 @@ actor TransactionObserver {
         for distinctId: String
     ) async -> CurrentEntitlementSyncResult {
         guard !testStoreEnabled, !previewSessionActive else { return CurrentEntitlementSyncResult() }
-        if purpose == .passiveSync && !shouldObserveStorePassively {
+        let isPassiveSync = purpose == .passiveSync
+        if isPassiveSync && !shouldObserveStorePassively {
             return CurrentEntitlementSyncResult()
         }
         var result = CurrentEntitlementSyncResult()
         let entitlements = await recoverySources.currentEntitlements()
         for tx in entitlements {
             guard !Task.isCancelled else { break }
+            if isPassiveSync && !shouldObserveStorePassively {
+                break
+            }
             let reason = purpose.reason(forStoreProductId: tx.productId)
             let outcome = await processVerifiedTransaction(
                 tx,
                 reason: reason,
                 requesterDistinctId: distinctId,
-                commercialContext: nil
+                commercialContext: nil,
+                readOnlyPassive: isPassiveSync
             )
             if reason != .sync {
                 result.record(outcome)
@@ -525,7 +582,7 @@ actor TransactionObserver {
         finish: (@Sendable () async -> Void)?,
         persistedInitial: Bool
     ) async -> PurchaseSyncOutcome {
-        if let finish, shouldFinishTransactions {
+        if let finish, entry.finishRequired, shouldFinishTransactions {
             pendingFinishHandlers[entry.transactionId] = finish
         }
         // Coalesce concurrent submissions for the exact same admissionId.
@@ -597,7 +654,8 @@ actor TransactionObserver {
             let persistedAck = saveEvidence()
 
             // Gate StoreKit finishing strictly on durable persistence of BOTH initial evidence and acknowledgement.
-            if shouldFinishTransactions,
+            if currentEntry.finishRequired,
+               shouldFinishTransactions,
                persistedInitial,
                persistedAck,
                !outboxUnavailable,

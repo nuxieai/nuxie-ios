@@ -159,14 +159,12 @@ actor TransactionService {
                     ),
                     distinctId: distinctId
                 )
-                // When passiveStoreSync is enabled (default), also upload verified StoreKit 2
-                // entitlements silently with `reason: .sync` without ever finishing transactions
-                // or emitting a duplicate `$purchase_completed`.
+                // When passiveStoreSync is enabled (default), schedule an orthogonal read-only
+                // StoreKit 2 entitlement sync with `reason: .sync` off the delegate completion
+                // path so checkout returns and advances journeys immediately without ever
+                // finishing transactions or emitting a duplicate `$purchase_completed`.
                 if settings.passiveStoreSync() {
-                    _ = await transactionObserver.syncCurrentEntitlements(
-                        purpose: .passiveSync,
-                        for: distinctId
-                    )
+                    await transactionObserver.schedulePassiveEntitlementSync(for: distinctId)
                 }
                 return
             case .pending:
@@ -331,7 +329,7 @@ actor TransactionService {
             case .restored:
                 eventSink.emit(SystemEventNames.restoreCompleted, properties: ["source": "external_delegate"], distinctId: distinctId)
                 if settings.passiveStoreSync() {
-                    _ = await transactionObserver.syncCurrentEntitlements(purpose: .passiveSync, for: distinctId)
+                    await transactionObserver.schedulePassiveEntitlementSync(for: distinctId)
                 }
             case .noPurchases:
                 eventSink.emit(SystemEventNames.restoreNoPurchases, properties: ["source": "external_delegate"], distinctId: distinctId)

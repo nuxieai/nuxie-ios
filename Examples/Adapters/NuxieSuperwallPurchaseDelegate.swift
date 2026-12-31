@@ -72,6 +72,8 @@ final class NuxieSuperwallPurchaseDelegate:
                     identifier: product.storeProductId
                 ))
             }
+        } catch StoreKit.StoreKitError.userCancelled {
+            return .cancelled
         } catch {
             return .failed(error)
         }

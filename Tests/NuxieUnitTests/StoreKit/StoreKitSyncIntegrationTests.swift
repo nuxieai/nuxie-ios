@@ -423,7 +423,8 @@ final class StoreKitSyncIntegrationTests: XCTestCase {
         XCTAssertEqual(reqsAfterEnable[0].reason, .sync)
         XCTAssertEqual(events.count(of: SystemEventNames.purchaseCompleted), 1, "Passive sync must NEVER emit duplicate $purchase_completed")
 
-        // 3. Subsequent delegate purchase with passiveStoreSync=true emits one external_delegate completion and syncs with reason `.sync` without finishing.
+        // 3. Subsequent delegate purchase with passiveStoreSync=true returns immediately (off the completion path),
+        // emits one external_delegate completion, and uploads passively in background with reason `.sync` without finishing.
         let secondTx = VerifiedStoreTransaction(
             jwsRepresentation: "jws.coexist.sub.2",
             transactionId: "tx_coexist_2",
@@ -433,15 +434,19 @@ final class StoreKitSyncIntegrationTests: XCTestCase {
         )
         recoverySources.set(current: [activeTx, secondTx], unfinished: [])
         try await service.purchase(product)
+        XCTAssertEqual(events.count(of: SystemEventNames.purchaseCompleted), 2, "Exactly one $purchase_completed per delegate purchase")
+        await observer.awaitPendingPassiveSyncs()
 
         let reqsAfterSecondPurchase = await api.purchaseRequests
         XCTAssertEqual(reqsAfterSecondPurchase.count, 2)
         XCTAssertEqual(reqsAfterSecondPurchase[1].reason, .sync, "Post-delegate passive sync must submit with reason .sync")
-        XCTAssertEqual(events.count(of: SystemEventNames.purchaseCompleted), 2, "Exactly one $purchase_completed per delegate purchase")
+        XCTAssertEqual(events.count(of: SystemEventNames.purchaseCompleted), 2, "Passive background sync must not duplicate $purchase_completed")
         XCTAssertTrue(finishedBox.all().isEmpty, "Post-delegate passive sync must NEVER call Transaction.finish()")
 
-        // 4. Even if purchaseHandlingMode is `.full`, installing a purchaseDelegate prevents finishing.
+        // 4. Even if purchaseHandlingMode is `.full` and delegate is removed mid-flight, an explicit
+        // readOnlyPassive sync never finishes the provider's transaction.
         settings.setPurchaseHandlingMode(.full)
+        settings.setPurchaseDelegate(nil)
         let thirdTx = VerifiedStoreTransaction(
             jwsRepresentation: "jws.coexist.sub.3",
             transactionId: "tx_coexist_3",
@@ -453,10 +458,110 @@ final class StoreKitSyncIntegrationTests: XCTestCase {
             thirdTx,
             reason: .sync,
             requesterDistinctId: "coexist_user",
-            commercialContext: nil
+            commercialContext: nil,
+            readOnlyPassive: true
         )
         XCTAssertEqual(thirdOutcome, .accepted)
-        XCTAssertTrue(finishedBox.all().isEmpty, "Installed purchaseDelegate must prevent Transaction.finish() even if mode is .full")
+        XCTAssertTrue(finishedBox.all().isEmpty, "readOnlyPassive sync must NEVER call Transaction.finish() even after switching to .full")
+
+        await observer.stop()
+    }
+
+    func testObserverWithoutDelegatePreservesDeferredNativeCheckoutRecoveryAndStartupOutboxFlush() async throws {
+        let api = StoreKitMockSyncApi()
+        let store = try SyncStore(
+            databaseURL: tempDir.appendingPathComponent("sync-observer-deferred.db"),
+            initialDistinctId: "observer_native_user"
+        )
+        stores.append(store)
+        let coordinator = SyncCoordinator(api: api, store: store)
+        let identity = IdentityService(initialDistinctId: "observer_native_user", currentDistinctId: "observer_native_user")
+        let scope = PurchaseStorageScope(appIdentifier: "com.nuxie.test", apiKey: "pk_test_1", testStoreEnabled: false)
+        let pendingStore = InMemoryPendingPurchaseStore()
+        let evidenceStore = InMemoryTransactionEvidenceStore()
+        let events = RecordingSystemEventSink()
+        let token = scope.appAccountToken(distinctId: "observer_native_user")
+
+        // Seed a deferred native Ask-to-Buy binding while in `.observer` mode WITHOUT a delegate.
+        let binding = PendingPurchaseRecord(
+            scope: scope,
+            distinctId: "observer_native_user",
+            appAccountToken: token,
+            commercialContext: PurchaseCommercialContext(
+                offer: .direct(productId: "com.app.pro"),
+                storeProductId: "com.app.pro",
+                displayPrice: "$9.99"
+            ),
+            recordedAt: Date(),
+            state: .pending,
+            priorOriginalTransactionIds: []
+        )
+        _ = pendingStore.save(["observer_native_user::com.app.pro": binding])
+
+        // Also seed a persisted unsent evidence entry to prove startup flushes the durable outbox even when passiveStoreSync=false.
+        let unsent = StoredTransactionEvidence(
+            scope: scope,
+            transactionJws: "jws.unsent.startup",
+            transactionId: "tx_unsent_startup",
+            originalTransactionId: "orig_unsent_startup",
+            productId: "com.app.pro",
+            distinctId: "observer_native_user",
+            recordedAt: Date(),
+            isRevoked: false,
+            finishRequired: false,
+            commercialContext: nil,
+            appAccountToken: token,
+            reason: .purchase
+        )
+        _ = evidenceStore.save([unsent.transactionId: unsent])
+
+        let settings = NuxSettings(
+            purchaseDelegate: nil,
+            purchaseHandlingMode: .observer,
+            passiveStoreSync: false
+        )
+        let recoverySources = CountingStoreRecoverySources(current: [], unfinished: [])
+        let observer = TransactionObserver(
+            syncCoordinator: coordinator,
+            identity: identity,
+            settings: settings,
+            scope: scope,
+            evidenceStore: evidenceStore,
+            ownershipStore: InMemoryPurchaseAccountOwnershipStore(),
+            pendingPurchaseStore: pendingStore,
+            eventSink: events,
+            recoverySources: recoverySources
+        )
+
+        // Startup with passiveStoreSync=false must still flush persisted unsent outbox entries without scanning StoreKit.
+        await observer.start(runInitialRecovery: true)
+        XCTAssertEqual(recoverySources.currentReads, 0)
+        XCTAssertEqual(recoverySources.unfinishedReads, 0)
+        let reqsAfterStartup = await api.purchaseRequests
+        XCTAssertEqual(reqsAfterStartup.count, 1, "Startup must flush persisted durable outbox entries even when passiveStoreSync=false")
+
+        // Deferred native checkout approval in `.observer` mode without delegate still matches binding and emits completion without finishing.
+        let finishedBox = HistoryBox<Bool>()
+        let approvedTx = VerifiedStoreTransaction(
+            jwsRepresentation: "jws.observer.deferred",
+            transactionId: "tx_observer_deferred",
+            originalTransactionId: "orig_observer_deferred",
+            productId: "com.app.pro",
+            appAccountToken: token,
+            finish: { finishedBox.append(true) }
+        )
+        let outcome = await observer.processVerifiedTransaction(
+            approvedTx,
+            reason: .sync,
+            requesterDistinctId: nil,
+            commercialContext: nil
+        )
+        XCTAssertEqual(outcome, .accepted)
+        XCTAssertTrue(finishedBox.all().isEmpty, ".observer mode must never finish deferred native transaction")
+        let reqsAfterDeferred = await api.purchaseRequests
+        XCTAssertEqual(reqsAfterDeferred.count, 2)
+        XCTAssertEqual(reqsAfterDeferred[1].reason, .purchase, "Deferred native checkout in .observer mode must preserve .purchase reason")
+        XCTAssertEqual(events.count(of: SystemEventNames.purchaseCompleted), 1)
 
         await observer.stop()
     }

@@ -86,6 +86,8 @@ final class NuxieRevenueCatPurchaseDelegate:
                     identifier: product.storeProductId
                 ))
             }
+        } catch StoreKit.StoreKitError.userCancelled {
+            return .cancelled
         } catch {
             return .failed(error)
         }
