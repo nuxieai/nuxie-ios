@@ -87,11 +87,14 @@ final class MigrationDirectiveTests: XCTestCase {
                 experienceCanaryPercent: 100,
                 isInExperienceCanaryCohort: true,
                 billingAuthority: .nuxie
-            )
+            ),
+            forDistinctId: "user_a"
         )
         XCTAssertFalse(changedOptedOut)
         XCTAssertTrue(optedOut.purchaseDelegate() === delegate)
         XCTAssertEqual(optedOut.purchaseHandlingMode(), .observer)
+        XCTAssertNotNil(optedOut.migrationState(forDistinctId: "user_a"))
+        XCTAssertNil(optedOut.migrationState(forDistinctId: "user_b"))
 
         // Opt-in enabled: switching to `.nuxie` bypasses delegate & enters `.full`,
         // and reverting to `.incumbent` restores `.observer` + the exact delegate!
@@ -107,11 +110,13 @@ final class MigrationDirectiveTests: XCTestCase {
                 experienceCanaryPercent: 50,
                 isInExperienceCanaryCohort: true,
                 billingAuthority: .nuxie
-            )
+            ),
+            forDistinctId: "user_a"
         )
         XCTAssertTrue(switchedToNuxie)
         XCTAssertNil(optedIn.purchaseDelegate())
         XCTAssertEqual(optedIn.purchaseHandlingMode(), .full)
+        XCTAssertFalse(optedIn.isIncumbentAuthorityBlocked())
 
         let rolledBack = optedIn.setMigrationState(
             NuxieMigrationState(
@@ -119,11 +124,23 @@ final class MigrationDirectiveTests: XCTestCase {
                 experienceCanaryPercent: 0,
                 isInExperienceCanaryCohort: false,
                 billingAuthority: .incumbent
-            )
+            ),
+            forDistinctId: "user_a"
         )
         XCTAssertTrue(rolledBack)
         XCTAssertTrue(optedIn.purchaseDelegate() === delegate)
         XCTAssertEqual(optedIn.purchaseHandlingMode(), .observer)
+        XCTAssertFalse(optedIn.isIncumbentAuthorityBlocked())
+
+        // Clearing delegate while incumbent authority is active blocks native checkout cleanly.
+        optedIn.setPurchaseDelegate(nil)
+        XCTAssertTrue(optedIn.isIncumbentAuthorityBlocked())
+
+        // Clearing migration state (e.g. reset / 410 tombstone) restores configured mode.
+        let cleared = optedIn.setMigrationState(nil, forDistinctId: nil)
+        XCTAssertTrue(cleared)
+        XCTAssertFalse(optedIn.isIncumbentAuthorityBlocked())
+        XCTAssertNil(optedIn.migrationState(forDistinctId: "user_a"))
     }
 
     func testSyncStorePersistsMigrationStateAcrossReload() async throws {

@@ -93,6 +93,11 @@ protocol PurchaseSettingsProviding: AnyObject, Sendable {
     func purchaseDelegate() -> NuxiePurchaseDelegate?
     func purchaseHandlingMode() -> NuxieConfiguration.PurchaseHandlingMode
     func passiveStoreSync() -> Bool
+    func isIncumbentAuthorityBlocked() -> Bool
+}
+
+extension PurchaseSettingsProviding {
+    func isIncumbentAuthorityBlocked() -> Bool { false }
 }
 
 /// Thread-safe holder for mutable runtime settings updated after `setup(with:)`.
@@ -103,19 +108,22 @@ final class NuxSettings: PurchaseSettingsProviding, @unchecked Sendable {
     private var _passiveStoreSync: Bool
     private let _allowRemoteBillingAuthoritySwitch: Bool
     private var _migrationState: NuxieMigrationState?
+    private var _migrationDistinctId: String?
 
     init(
         purchaseDelegate: NuxiePurchaseDelegate? = nil,
         purchaseHandlingMode: NuxieConfiguration.PurchaseHandlingMode = .full,
         passiveStoreSync: Bool = true,
         allowRemoteBillingAuthoritySwitch: Bool = false,
-        initialMigrationState: NuxieMigrationState? = nil
+        initialMigrationState: NuxieMigrationState? = nil,
+        initialMigrationDistinctId: String? = nil
     ) {
         self._purchaseDelegate = purchaseDelegate
         self._purchaseHandlingMode = purchaseHandlingMode
         self._passiveStoreSync = passiveStoreSync
         self._allowRemoteBillingAuthoritySwitch = allowRemoteBillingAuthoritySwitch
         self._migrationState = initialMigrationState
+        self._migrationDistinctId = initialMigrationDistinctId
     }
 
     private func effectiveDelegateLocked() -> NuxiePurchaseDelegate? {
@@ -136,6 +144,12 @@ final class NuxSettings: PurchaseSettingsProviding, @unchecked Sendable {
         case .incumbent:
             return .observer
         }
+    }
+
+    private func isIncumbentAuthorityBlockedLocked() -> Bool {
+        _allowRemoteBillingAuthoritySwitch
+            && _migrationState?.billingAuthority == .incumbent
+            && _purchaseDelegate == nil
     }
 
     func purchaseDelegate() -> NuxiePurchaseDelegate? {
@@ -162,21 +176,38 @@ final class NuxSettings: PurchaseSettingsProviding, @unchecked Sendable {
         lock.withLock { _passiveStoreSync = enabled }
     }
 
-    func migrationState() -> NuxieMigrationState? {
-        lock.withLock { _migrationState }
+    func isIncumbentAuthorityBlocked() -> Bool {
+        lock.withLock { isIncumbentAuthorityBlockedLocked() }
     }
 
-    /// Updates cached migration state and returns `true` iff effective checkout
-    /// authority (effective delegate presence or `purchaseHandlingMode`) changed.
+    func migrationState(forDistinctId activeDistinctId: String) -> NuxieMigrationState? {
+        lock.withLock {
+            guard let state = _migrationState,
+                  let owner = _migrationDistinctId,
+                  owner == activeDistinctId else {
+                return nil
+            }
+            return state
+        }
+    }
+
+    /// Updates cached migration state bound to `distinctId` and returns `true`
+    /// iff effective checkout authority (effective delegate presence,
+    /// `purchaseHandlingMode`, or incumbent-block state) changed.
     @discardableResult
-    func setMigrationState(_ state: NuxieMigrationState?) -> Bool {
+    func setMigrationState(_ state: NuxieMigrationState?, forDistinctId distinctId: String?) -> Bool {
         lock.withLock {
             let beforeHasDelegate = effectiveDelegateLocked() != nil
             let beforeMode = effectiveHandlingModeLocked()
+            let beforeBlocked = isIncumbentAuthorityBlockedLocked()
             _migrationState = state
+            _migrationDistinctId = state == nil ? nil : distinctId
             let afterHasDelegate = effectiveDelegateLocked() != nil
             let afterMode = effectiveHandlingModeLocked()
-            return beforeHasDelegate != afterHasDelegate || beforeMode != afterMode
+            let afterBlocked = isIncumbentAuthorityBlockedLocked()
+            return beforeHasDelegate != afterHasDelegate
+                || beforeMode != afterMode
+                || beforeBlocked != afterBlocked
         }
     }
 }

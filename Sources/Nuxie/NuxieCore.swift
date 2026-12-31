@@ -189,8 +189,11 @@ final class NuxieCore: @unchecked Sendable {
         let initialSnapshot = syncStore.initialSynchronousState
         self.initialInstallId = initialInstall.installId
         self.initialSnapshot = initialSnapshot
-        if previewRuntime == nil {
-            self.runtimeSettings.setMigrationState(initialSnapshot.migration)
+        if previewRuntime == nil, initialSnapshot.distinctId == initialInstall.currentDistinctId {
+            self.runtimeSettings.setMigrationState(
+                initialSnapshot.migration,
+                forDistinctId: initialSnapshot.distinctId
+            )
         }
         startupMetrics.recordCacheHydrated(isWarmCache: syncStore.hasWarmHydratedCache)
 
@@ -327,12 +330,17 @@ final class NuxieCore: @unchecked Sendable {
         let transactionObserverBox = LateBoundActorBox<TransactionObserver>()
         let runtimeSettingsRef = self.runtimeSettings
         let suppressBackgroundWork = configuration.internalConfiguration.suppressBackgroundWork
-        let onMigrationDirective: (@Sendable (NuxieMigrationState?) async -> Void)?
+        let onMigrationDirective: (@Sendable (NuxieMigrationState?, String?) -> Void)?
         if previewRuntime == nil {
-            onMigrationDirective = { migration in
-                let authorityChanged = runtimeSettingsRef.setMigrationState(migration)
+            onMigrationDirective = { migration, distinctId in
+                let authorityChanged = runtimeSettingsRef.setMigrationState(
+                    migration,
+                    forDistinctId: distinctId
+                )
                 if authorityChanged, let observer = transactionObserverBox.get() {
-                    await observer.handlePurchaseSettingsChanged(runRecovery: !suppressBackgroundWork)
+                    Task {
+                        await observer.handlePurchaseSettingsChanged(runRecovery: !suppressBackgroundWork)
+                    }
                 }
             }
         } else {

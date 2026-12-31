@@ -20,6 +20,14 @@ enum RestoreClaimError: LocalizedError, Equatable, Sendable {
     }
 }
 
+/// Raised when remote checkout authority (`Decision D6`) is set to `incumbent`
+/// on an opted-in build but no `NuxiePurchaseDelegate` is currently configured.
+struct IncumbentBillingAuthorityUnavailableError: LocalizedError, Equatable, Sendable {
+    var errorDescription: String? {
+        "Remote billing authority is set to incumbent, but no NuxiePurchaseDelegate is configured."
+    }
+}
+
 /// Manages product purchases and purchase restoration across:
 /// 1. `NuxieTestStore` (debug + `pk_test_*` when `testStoreEnabled == true`),
 /// 2. Host-provided `NuxiePurchaseDelegate` (RevenueCat, Superwall, custom),
@@ -177,6 +185,19 @@ actor TransactionService {
                 eventSink.emit(SystemEventNames.purchaseFailed, properties: ["store_product_id": context.storeProductId, "error": error.localizedDescription], distinctId: distinctId)
                 throw StoreKitError.purchaseFailed(error)
             }
+        }
+
+        if settings.isIncumbentAuthorityBlocked() {
+            let error = IncumbentBillingAuthorityUnavailableError()
+            eventSink.emit(
+                SystemEventNames.purchaseFailed,
+                properties: [
+                    "store_product_id": context.storeProductId,
+                    "error": error.localizedDescription,
+                ],
+                distinctId: distinctId
+            )
+            throw StoreKitError.purchaseFailed(error)
         }
 
         // 3. Native StoreKit 2 checkout.
@@ -337,6 +358,16 @@ actor TransactionService {
                 eventSink.emit(SystemEventNames.restoreFailed, properties: ["source": "external_delegate", "error": error.localizedDescription], distinctId: distinctId)
             }
             return result
+        }
+
+        if settings.isIncumbentAuthorityBlocked() {
+            let error = IncumbentBillingAuthorityUnavailableError()
+            eventSink.emit(
+                SystemEventNames.restoreFailed,
+                properties: ["error": error.localizedDescription],
+                distinctId: distinctId
+            )
+            return .failed(error)
         }
 
         let nativeRestore = await nativePurchaseAdapter.restorePurchases()
