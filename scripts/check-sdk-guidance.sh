@@ -109,8 +109,15 @@ grep -Fq 'init(purchases: PurchasesType)' "$revenuecat_adapter" \
 if grep -Fq 'public init(purchases:' "$revenuecat_adapter"; then
   fail 'RevenueCat adapter exposes forgeable provider injection publicly'
 fi
+adapty_adapter='Examples/Adapters/NuxieAdaptyPurchaseDelegate.swift'
+grep -Fq 'init()' "$adapty_adapter" \
+  || fail 'Adapty adapter is missing its shared-instance initializer'
+if grep -Fq 'public init(restoreActiveAccessCheck:' "$adapty_adapter"; then
+  fail 'Adapty adapter exposes forgeable provider injection publicly'
+fi
 for provider_adapter in Examples/Adapters/NuxieRevenueCatPurchaseDelegate.swift \
-  Examples/Adapters/NuxieSuperwallPurchaseDelegate.swift; do
+  Examples/Adapters/NuxieSuperwallPurchaseDelegate.swift \
+  Examples/Adapters/NuxieAdaptyPurchaseDelegate.swift; do
   if grep -Eq 'transaction\.finish' "$provider_adapter"; then
     fail "provider adapter takes transaction sync/finish ownership: $provider_adapter"
   fi

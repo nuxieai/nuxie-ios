@@ -29,6 +29,18 @@ final class NuxieRevenueCatPurchaseDelegate:
         self.purchases = purchases
     }
 
+    /// Configures `configuration` for RevenueCat coexistence:
+    /// `.observer` finishing ownership, `passiveStoreSync` (default `true`, opt-out available),
+    /// and `self` as `purchaseDelegate`.
+    func configure(
+        _ configuration: NuxieConfiguration,
+        passiveStoreSync: Bool = true
+    ) {
+        configuration.purchaseHandlingMode = .observer
+        configuration.passiveStoreSync = passiveStoreSync
+        configuration.purchaseDelegate = self
+    }
+
     func purchase(product: Nuxie.StoreProduct) async -> PurchaseResult {
         // Open StoreKit with Nuxie's retained Product/options to purchase the
         // exact terms shown, including introductory eligibility and billing
@@ -60,9 +72,10 @@ final class NuxieRevenueCatPurchaseDelegate:
                 switch verification {
                 case .verified:
                     // RevenueCat observes, syncs, and finishes this transaction.
-                    // Nuxie records only the checkout outcome. Features do
-                    // not change from this purchase until the planned
-                    // UNIV-5244 support lands.
+                    // Nuxie records the checkout declaration immediately and, when
+                    // `passiveStoreSync` is enabled (default), silently observes the
+                    // verified StoreKit 2 JWS with `reason: "sync"` without ever
+                    // finishing the transaction.
                     return .purchased
                 case .unverified(_, let error): return .failed(error)
                 }
