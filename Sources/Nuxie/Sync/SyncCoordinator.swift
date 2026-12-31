@@ -83,7 +83,7 @@ package actor SyncCoordinator {
     private let onPreviewCommandMetadata: (@Sendable (PreviewCommandMetadata) async -> Void)?
     private let onPreviewSessionEnded: (@Sendable (PreviewSessionEndedReason) async -> Void)?
     private let onPlatformRuntimeIdentifier: (@Sendable (String?) async -> Void)?
-    private let onMigrationDirective: (@Sendable (NuxieMigrationState?) async -> Void)?
+    private let onMigrationDirective: (@Sendable (NuxieMigrationState?, String?) -> Void)?
 
     private struct PendingIdentifyProof: Sendable {
         let distinctId: String
@@ -177,7 +177,7 @@ package actor SyncCoordinator {
         onPreviewCommandMetadata: (@Sendable (PreviewCommandMetadata) async -> Void)? = nil,
         onPreviewSessionEnded: (@Sendable (PreviewSessionEndedReason) async -> Void)? = nil,
         onPlatformRuntimeIdentifier: (@Sendable (String?) async -> Void)? = nil,
-        onMigrationDirective: (@Sendable (NuxieMigrationState?) async -> Void)? = nil
+        onMigrationDirective: (@Sendable (NuxieMigrationState?, String?) -> Void)? = nil
     ) {
         self.api = api
         self.store = store
@@ -354,6 +354,12 @@ package actor SyncCoordinator {
         stamped = stampRuntimeFlags(stamped)
         lastPublishedSnapshot = stamped
         onPublishedCustomDataChanged?(stamped.isTombstoned ? nil : stamped.published?.sdkCustomData)
+        if !isPreviewSession {
+            onMigrationDirective?(
+                stamped.isTombstoned ? nil : stamped.migration,
+                stamped.isTombstoned ? nil : stamped.distinctId
+            )
+        }
         for continuation in subscribers.values {
             continuation.yield(stamped)
         }
@@ -1240,7 +1246,6 @@ package actor SyncCoordinator {
                 let rawRuntimeId = response.platformRuntimeIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let normalizedRuntimeId = (rawRuntimeId?.isEmpty == false) ? rawRuntimeId : nil
                 await onPlatformRuntimeIdentifier?(normalizedRuntimeId)
-                await onMigrationDirective?(response.migration)
             }
             if let metadata = response.previewCommandMetadata {
                 previewCommandMetadata = PreviewCommandMetadata.merge(previewCommandMetadata, metadata)
