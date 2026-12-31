@@ -1064,6 +1064,7 @@ package struct SyncResponse: Codable, Equatable, Sendable {
     package let home: String?
     package let assetBaseUrl: String?
     package let platformRuntimeIdentifier: String?
+    package let migration: NuxieMigrationState?
     package let blobs: [String: SyncInlineBlob]?
     package let pushSeq: Int?
     package let lastPushedExperienceId: String?
@@ -1074,6 +1075,7 @@ package struct SyncResponse: Codable, Equatable, Sendable {
         case taken, now, id, heard, revision, records, answers, published, facts, home
         case assetBaseUrl = "asset_base_url"
         case platformRuntimeIdentifier = "platform_runtime_identifier"
+        case migration
         case blobs
         case pushSeq = "push_seq"
         case lastPushedExperienceId = "last_pushed_experience_id"
@@ -1101,6 +1103,7 @@ package struct SyncResponse: Codable, Equatable, Sendable {
         home: String? = nil,
         assetBaseUrl: String? = nil,
         platformRuntimeIdentifier: String? = nil,
+        migration: NuxieMigrationState? = nil,
         blobs: [String: SyncInlineBlob]? = nil,
         pushSeq: Int? = nil,
         lastPushedExperienceId: String? = nil,
@@ -1119,6 +1122,7 @@ package struct SyncResponse: Codable, Equatable, Sendable {
         self.home = home
         self.assetBaseUrl = assetBaseUrl
         self.platformRuntimeIdentifier = platformRuntimeIdentifier
+        self.migration = migration
         self.blobs = blobs
         self.pushSeq = pushSeq
         self.lastPushedExperienceId = lastPushedExperienceId
@@ -1140,6 +1144,18 @@ package struct SyncResponse: Codable, Equatable, Sendable {
         self.home = try container.decodeIfPresent(String.self, forKey: .home)
         self.assetBaseUrl = try container.decodeIfPresent(String.self, forKey: .assetBaseUrl)
         self.platformRuntimeIdentifier = try container.decodeIfPresent(String.self, forKey: .platformRuntimeIdentifier)
+        if container.contains(.migration) {
+            if let isNil = try? container.decodeNil(forKey: .migration), isNil {
+                self.migration = nil
+            } else if let parsedMigration = try? container.decode(NuxieMigrationState.self, forKey: .migration) {
+                self.migration = parsedMigration
+            } else {
+                LogWarning("SyncResponse ignored malformed migration directive payload")
+                self.migration = nil
+            }
+        } else {
+            self.migration = nil
+        }
         self.pushSeq = try container.decodeIfPresent(Int.self, forKey: .pushSeq)
         self.lastPushedExperienceId = try container.decodeIfPresent(String.self, forKey: .lastPushedExperienceId)
         self.initialExperienceId = try container.decodeIfPresent(String.self, forKey: .initialExperienceId)
@@ -1196,6 +1212,7 @@ package struct SyncResponse: Codable, Equatable, Sendable {
             home: home,
             assetBaseUrl: assetBaseUrl,
             platformRuntimeIdentifier: platformRuntimeIdentifier,
+            migration: migration,
             blobs: blobs,
             pushSeq: headerMeta.pushSeq,
             lastPushedExperienceId: headerMeta.lastPushedExperienceId,
@@ -1636,6 +1653,7 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
     package var home: URL?
     package var assetBaseUrl: URL?
     package var platformRuntimeIdentifier: String?
+    package var migration: NuxieMigrationState?
     package var isTombstoned: Bool
     package var pendingRegionFactsReset: Bool
     package var publishedETag: String?
@@ -1677,6 +1695,7 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
         home: URL? = nil,
         assetBaseUrl: URL? = nil,
         platformRuntimeIdentifier: String? = nil,
+        migration: NuxieMigrationState? = nil,
         isTombstoned: Bool = false,
         pendingRegionFactsReset: Bool = false,
         publishedETag: String? = nil,
@@ -1703,6 +1722,7 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
         self.home = home
         self.assetBaseUrl = assetBaseUrl
         self.platformRuntimeIdentifier = platformRuntimeIdentifier
+        self.migration = migration
         self.isTombstoned = isTombstoned
         self.pendingRegionFactsReset = pendingRegionFactsReset
         self.publishedETag = publishedETag
@@ -1715,7 +1735,7 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
         case installId, distinctId, revision, heard, lastServerNow, lastServerNowLocalAt, facts
         case published
         case records, answers, answersHave, answersOmittedHave, answersPublishedTag, answersWereOpen
-        case home, assetBaseUrl, platformRuntimeIdentifier, isTombstoned, pendingRegionFactsReset
+        case home, assetBaseUrl, platformRuntimeIdentifier, migration, isTombstoned, pendingRegionFactsReset
         case publishedETag
         case preserveCachedDisksUntilSync
         case verifiedTrustRootFingerprint
@@ -1748,6 +1768,7 @@ package struct SyncStateSnapshot: Codable, Equatable, Sendable {
         self.home = try container.decodeIfPresent(URL.self, forKey: .home)
         self.assetBaseUrl = try container.decodeIfPresent(URL.self, forKey: .assetBaseUrl)
         self.platformRuntimeIdentifier = try container.decodeIfPresent(String.self, forKey: .platformRuntimeIdentifier)
+        self.migration = try? container.decodeIfPresent(NuxieMigrationState.self, forKey: .migration)
         self.isTombstoned = try container.decodeIfPresent(Bool.self, forKey: .isTombstoned) ?? false
         self.pendingRegionFactsReset = try container.decodeIfPresent(Bool.self, forKey: .pendingRegionFactsReset) ?? false
         self.publishedETag = try container.decodeIfPresent(String.self, forKey: .publishedETag)

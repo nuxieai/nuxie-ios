@@ -83,6 +83,7 @@ package actor SyncCoordinator {
     private let onPreviewCommandMetadata: (@Sendable (PreviewCommandMetadata) async -> Void)?
     private let onPreviewSessionEnded: (@Sendable (PreviewSessionEndedReason) async -> Void)?
     private let onPlatformRuntimeIdentifier: (@Sendable (String?) async -> Void)?
+    private let onMigrationDirective: (@Sendable (NuxieMigrationState?) async -> Void)?
 
     private struct PendingIdentifyProof: Sendable {
         let distinctId: String
@@ -175,7 +176,8 @@ package actor SyncCoordinator {
         onPublishedCustomDataChanged: (@Sendable (SdkPublicCustomData?) -> Void)? = nil,
         onPreviewCommandMetadata: (@Sendable (PreviewCommandMetadata) async -> Void)? = nil,
         onPreviewSessionEnded: (@Sendable (PreviewSessionEndedReason) async -> Void)? = nil,
-        onPlatformRuntimeIdentifier: (@Sendable (String?) async -> Void)? = nil
+        onPlatformRuntimeIdentifier: (@Sendable (String?) async -> Void)? = nil,
+        onMigrationDirective: (@Sendable (NuxieMigrationState?) async -> Void)? = nil
     ) {
         self.api = api
         self.store = store
@@ -192,6 +194,7 @@ package actor SyncCoordinator {
         self.onPreviewCommandMetadata = onPreviewCommandMetadata
         self.onPreviewSessionEnded = onPreviewSessionEnded
         self.onPlatformRuntimeIdentifier = onPlatformRuntimeIdentifier
+        self.onMigrationDirective = onMigrationDirective
         if let scopedHaveProvider {
             self.defaultScopedHaveProvider = scopedHaveProvider
         } else if let haveProvider {
@@ -1237,6 +1240,7 @@ package actor SyncCoordinator {
                 let rawRuntimeId = response.platformRuntimeIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let normalizedRuntimeId = (rawRuntimeId?.isEmpty == false) ? rawRuntimeId : nil
                 await onPlatformRuntimeIdentifier?(normalizedRuntimeId)
+                await onMigrationDirective?(response.migration)
             }
             if let metadata = response.previewCommandMetadata {
                 previewCommandMetadata = PreviewCommandMetadata.merge(previewCommandMetadata, metadata)
