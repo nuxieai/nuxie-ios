@@ -415,6 +415,7 @@ final class StoreKitSyncIntegrationTests: XCTestCase {
         // 2. Enable passiveStoreSync dynamically -> scans read-only, submits with reason `.sync`, NEVER calls finish(), NEVER duplicates $purchase_completed.
         settings.setPassiveStoreSync(true)
         await observer.handlePurchaseSettingsChanged(runRecovery: true)
+        await observer.awaitPendingPassiveSyncs()
         XCTAssertGreaterThan(recoverySources.currentReads, 0)
         XCTAssertTrue(finishedBox.all().isEmpty, "Observer mode with passiveStoreSync=true must NEVER call Transaction.finish()")
 
@@ -463,6 +464,54 @@ final class StoreKitSyncIntegrationTests: XCTestCase {
         )
         XCTAssertEqual(thirdOutcome, .accepted)
         XCTAssertTrue(finishedBox.all().isEmpty, "readOnlyPassive sync must NEVER call Transaction.finish() even after switching to .full")
+
+        // 5. Existing outbox evidence (already answered with finishRequired=true) encountered during a
+        // readOnlyPassive scan MUST NOT call finish() even when current mode is `.full` without delegate.
+        let seededAnswered = StoredTransactionEvidence(
+            scope: scope,
+            transactionJws: "jws.seeded.answered",
+            transactionId: "tx_seeded_answered",
+            originalTransactionId: "orig_seeded_answered",
+            productId: "com.app.pro.yearly",
+            distinctId: "coexist_user",
+            recordedAt: Date(),
+            isRevoked: false,
+            finishRequired: true,
+            commercialContext: nil,
+            answeredAt: Date(),
+            appAccountToken: nil,
+            reason: .purchase
+        )
+        let seededStore = InMemoryTransactionEvidenceStore()
+        _ = seededStore.save([seededAnswered.transactionId: seededAnswered])
+        let seededObserver = TransactionObserver(
+            syncCoordinator: coordinator,
+            identity: identity,
+            settings: settings,
+            scope: scope,
+            evidenceStore: seededStore,
+            ownershipStore: InMemoryPurchaseAccountOwnershipStore(),
+            eventSink: events,
+            recoverySources: recoverySources
+        )
+        await seededObserver.start(runInitialRecovery: false)
+        let seededTx = VerifiedStoreTransaction(
+            jwsRepresentation: "jws.seeded.answered",
+            transactionId: "tx_seeded_answered",
+            originalTransactionId: "orig_seeded_answered",
+            productId: "com.app.pro.yearly",
+            finish: { finishedBox.append("tx_seeded_answered") }
+        )
+        let seededOutcome = await seededObserver.processVerifiedTransaction(
+            seededTx,
+            reason: .sync,
+            requesterDistinctId: "coexist_user",
+            commercialContext: nil,
+            readOnlyPassive: true
+        )
+        XCTAssertEqual(seededOutcome, .accepted)
+        XCTAssertTrue(finishedBox.all().isEmpty, "readOnlyPassive must NOT finish already-answered evidence even in .full mode")
+        await seededObserver.stop()
 
         await observer.stop()
     }

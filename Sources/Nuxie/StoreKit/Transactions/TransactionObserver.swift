@@ -150,6 +150,7 @@ actor TransactionObserver {
     private var inFlightSubmissions: [UUID: Task<PurchaseSyncOutcome, Never>] = [:]
     private var outboxUnavailable = false
     private var isStarted = false
+    private var lifecycleGeneration: UInt64 = 0
 
     static func outboxRetryDelay(afterAttempts attempts: Int) -> TimeInterval {
         let clamped = max(1, min(attempts, 10))
@@ -273,13 +274,23 @@ actor TransactionObserver {
         if shouldObserveStorePassively {
             let startedNow = startUpdatesLoopIfNeeded()
             if startedNow && runRecovery {
-                await recoverAndFlush()
+                scheduleTrackedRecovery()
             }
         } else {
             updatesTask?.cancel()
             updatesTask = nil
             cancelPassiveSyncTasks()
         }
+    }
+
+    private func scheduleTrackedRecovery() {
+        let taskId = UUID()
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.recoverAndFlush()
+            await self.clearPassiveSyncTask(taskId)
+        }
+        passiveSyncTasks[taskId] = task
     }
 
     /// Schedules an orthogonal, non-blocking, strictly read-only passive entitlement scan after
@@ -310,6 +321,7 @@ actor TransactionObserver {
 
     func stop() {
         isStarted = false
+        lifecycleGeneration &+= 1
         updatesTask?.cancel()
         updatesTask = nil
         retryTask?.cancel()
@@ -337,11 +349,13 @@ actor TransactionObserver {
         reason: SyncPurchaseReason,
         requesterDistinctId: String?,
         commercialContext: PurchaseCommercialContext?,
-        readOnlyPassive: Bool = false
+        readOnlyPassive: Bool = false,
+        readOnlyFinish: Bool = false
     ) async -> PurchaseSyncOutcome {
         let now = dateProvider.now()
-        let finishRequired = !readOnlyPassive && shouldFinishTransactions
-        if let finish = transaction.finish, finishRequired {
+        let allowFinish = !readOnlyPassive && !readOnlyFinish && shouldFinishTransactions
+        let finishRequired = allowFinish
+        if let finish = transaction.finish, allowFinish {
             pendingFinishHandlers[transaction.transactionId] = finish
         }
 
@@ -385,8 +399,9 @@ actor TransactionObserver {
         {
             let outcome = await submitAdmittedEntry(
                 existing,
-                finish: transaction.finish,
-                persistedInitial: !outboxUnavailable
+                finish: allowFinish ? transaction.finish : nil,
+                persistedInitial: !outboxUnavailable,
+                allowFinish: allowFinish
             )
             scheduleRetryIfNeeded()
             return outcome
@@ -401,7 +416,7 @@ actor TransactionObserver {
            effectiveReason == .sync
         {
             if existing.finishRequired,
-               shouldFinishTransactions,
+               allowFinish,
                !outboxUnavailable,
                let finish = transaction.finish ?? pendingFinishHandlers[transaction.transactionId]
             {
@@ -471,8 +486,9 @@ actor TransactionObserver {
 
         let outcome = await submitAdmittedEntry(
             admitted,
-            finish: finishRequired ? transaction.finish : nil,
-            persistedInitial: persistedInitial
+            finish: allowFinish ? transaction.finish : nil,
+            persistedInitial: persistedInitial,
+            allowFinish: allowFinish
         )
         scheduleRetryIfNeeded()
         return outcome
@@ -481,34 +497,41 @@ actor TransactionObserver {
     /// Scans `Transaction.unfinished` and `Transaction.currentEntitlements` and flushes any unsynced outbox items.
     func recoverAndFlush() async {
         guard !testStoreEnabled, !previewSessionActive else { return }
+        let generation = lifecycleGeneration
         let currentDistinctId = identity.getDistinctId()
         await flushPendingPurchases()
 
-        guard !Task.isCancelled, shouldObserveStorePassively else { return }
+        guard !Task.isCancelled, lifecycleGeneration == generation, shouldObserveStorePassively else { return }
 
-        let startedReadOnly = settings.purchaseDelegate() != nil || settings.purchaseHandlingMode() == .observer
+        // Preserve the scan's initial delegate / finishing restrictions across StoreKit suspension
+        // points so a concurrent switch to `.full` cannot retroactively authorize finishing
+        // transactions discovered during a coexistence scan.
+        let startedWithDelegate = settings.purchaseDelegate() != nil
+        let startedWithoutFinish = !shouldFinishTransactions
         let unfinished = await recoverySources.unfinishedTransactions()
         for tx in unfinished {
-            guard !Task.isCancelled, shouldObserveStorePassively else { return }
+            guard !Task.isCancelled, lifecycleGeneration == generation, shouldObserveStorePassively else { return }
             _ = await processVerifiedTransaction(
                 tx,
                 reason: .sync,
                 requesterDistinctId: currentDistinctId,
                 commercialContext: nil,
-                readOnlyPassive: startedReadOnly && settings.purchaseDelegate() != nil
+                readOnlyPassive: startedWithDelegate,
+                readOnlyFinish: startedWithDelegate || startedWithoutFinish
             )
         }
 
-        guard !Task.isCancelled, shouldObserveStorePassively else { return }
+        guard !Task.isCancelled, lifecycleGeneration == generation, shouldObserveStorePassively else { return }
         let current = await recoverySources.currentEntitlements()
         for tx in current {
-            guard !Task.isCancelled, shouldObserveStorePassively else { return }
+            guard !Task.isCancelled, lifecycleGeneration == generation, shouldObserveStorePassively else { return }
             _ = await processVerifiedTransaction(
                 tx,
                 reason: .sync,
                 requesterDistinctId: currentDistinctId,
                 commercialContext: nil,
-                readOnlyPassive: startedReadOnly && settings.purchaseDelegate() != nil
+                readOnlyPassive: startedWithDelegate,
+                readOnlyFinish: startedWithDelegate || startedWithoutFinish
             )
         }
     }
@@ -519,6 +542,7 @@ actor TransactionObserver {
         for distinctId: String
     ) async -> CurrentEntitlementSyncResult {
         guard !testStoreEnabled, !previewSessionActive else { return CurrentEntitlementSyncResult() }
+        let generation = lifecycleGeneration
         let isPassiveSync = purpose == .passiveSync
         if isPassiveSync && !shouldObserveStorePassively {
             return CurrentEntitlementSyncResult()
@@ -526,7 +550,7 @@ actor TransactionObserver {
         var result = CurrentEntitlementSyncResult()
         let entitlements = await recoverySources.currentEntitlements()
         for tx in entitlements {
-            guard !Task.isCancelled else { break }
+            guard !Task.isCancelled, lifecycleGeneration == generation else { break }
             if isPassiveSync && !shouldObserveStorePassively {
                 break
             }
@@ -536,7 +560,8 @@ actor TransactionObserver {
                 reason: reason,
                 requesterDistinctId: distinctId,
                 commercialContext: nil,
-                readOnlyPassive: isPassiveSync
+                readOnlyPassive: isPassiveSync,
+                readOnlyFinish: isPassiveSync
             )
             if reason != .sync {
                 result.record(outcome)
@@ -580,9 +605,10 @@ actor TransactionObserver {
     private func submitAdmittedEntry(
         _ entry: StoredTransactionEvidence,
         finish: (@Sendable () async -> Void)?,
-        persistedInitial: Bool
+        persistedInitial: Bool,
+        allowFinish: Bool = true
     ) async -> PurchaseSyncOutcome {
-        if let finish, entry.finishRequired, shouldFinishTransactions {
+        if let finish, allowFinish, entry.finishRequired, shouldFinishTransactions {
             pendingFinishHandlers[entry.transactionId] = finish
         }
         // Coalesce concurrent submissions for the exact same admissionId.
@@ -591,7 +617,11 @@ actor TransactionObserver {
         }
 
         let task = Task<PurchaseSyncOutcome, Never> {
-            await self.performAdmittedSubmission(entry, persistedInitial: persistedInitial)
+            await self.performAdmittedSubmission(
+                entry,
+                persistedInitial: persistedInitial,
+                allowFinish: allowFinish
+            )
         }
         inFlightSubmissions[entry.admissionId] = task
         let outcome = await task.value
@@ -601,7 +631,8 @@ actor TransactionObserver {
 
     private func performAdmittedSubmission(
         _ entry: StoredTransactionEvidence,
-        persistedInitial: Bool
+        persistedInitial: Bool,
+        allowFinish: Bool = true
     ) async -> PurchaseSyncOutcome {
         guard let currentEntry = entries[entry.transactionId],
               currentEntry.admissionId == entry.admissionId
@@ -610,7 +641,8 @@ actor TransactionObserver {
         }
 
         guard currentEntry.isUnsent else {
-            if currentEntry.finishRequired,
+            if allowFinish,
+               currentEntry.finishRequired,
                shouldFinishTransactions,
                persistedInitial,
                !outboxUnavailable,
@@ -654,7 +686,8 @@ actor TransactionObserver {
             let persistedAck = saveEvidence()
 
             // Gate StoreKit finishing strictly on durable persistence of BOTH initial evidence and acknowledgement.
-            if currentEntry.finishRequired,
+            if allowFinish,
+               currentEntry.finishRequired,
                shouldFinishTransactions,
                persistedInitial,
                persistedAck,
