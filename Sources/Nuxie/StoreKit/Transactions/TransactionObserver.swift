@@ -499,15 +499,17 @@ actor TransactionObserver {
         guard !testStoreEnabled, !previewSessionActive else { return }
         let generation = lifecycleGeneration
         let currentDistinctId = identity.getDistinctId()
-        await flushPendingPurchases()
+        // Capture initial delegate / finishing restrictions BEFORE the first suspension so a
+        // concurrent switch to `.full` during outbox flush or StoreKit enumeration cannot
+        // retroactively authorize finishing transactions discovered during a coexistence scan.
+        let startedWithDelegate = settings.purchaseDelegate() != nil
+        let startedWithoutFinish = !shouldFinishTransactions
+        let scanReadOnlyFinish = startedWithDelegate || startedWithoutFinish
+
+        await flushPendingPurchases(allowFinish: !scanReadOnlyFinish)
 
         guard !Task.isCancelled, lifecycleGeneration == generation, shouldObserveStorePassively else { return }
 
-        // Preserve the scan's initial delegate / finishing restrictions across StoreKit suspension
-        // points so a concurrent switch to `.full` cannot retroactively authorize finishing
-        // transactions discovered during a coexistence scan.
-        let startedWithDelegate = settings.purchaseDelegate() != nil
-        let startedWithoutFinish = !shouldFinishTransactions
         let unfinished = await recoverySources.unfinishedTransactions()
         for tx in unfinished {
             guard !Task.isCancelled, lifecycleGeneration == generation, shouldObserveStorePassively else { return }
@@ -517,7 +519,7 @@ actor TransactionObserver {
                 requesterDistinctId: currentDistinctId,
                 commercialContext: nil,
                 readOnlyPassive: startedWithDelegate,
-                readOnlyFinish: startedWithDelegate || startedWithoutFinish
+                readOnlyFinish: scanReadOnlyFinish
             )
         }
 
@@ -531,7 +533,7 @@ actor TransactionObserver {
                 requesterDistinctId: currentDistinctId,
                 commercialContext: nil,
                 readOnlyPassive: startedWithDelegate,
-                readOnlyFinish: startedWithDelegate || startedWithoutFinish
+                readOnlyFinish: scanReadOnlyFinish
             )
         }
     }
@@ -571,17 +573,23 @@ actor TransactionObserver {
     }
 
     /// Retries all unsynced outbox entries for the active customer immediately (e.g. before `spendFeature` or on foreground).
-    func flushPendingPurchases() async {
+    func flushPendingPurchases(allowFinish: Bool = true) async {
         guard !testStoreEnabled, !previewSessionActive else { return }
         let currentDistinctId = identity.getDistinctId()
+        let effectiveAllowFinish = allowFinish && shouldFinishTransactions
         let pending = entries.values
             .filter { $0.isUnsent && $0.distinctId == currentDistinctId }
             .sorted { $0.recordedAt < $1.recordedAt }
 
         for entry in pending {
             guard !Task.isCancelled else { break }
-            let retainedFinish = pendingFinishHandlers[entry.transactionId]
-            _ = await submitAdmittedEntry(entry, finish: retainedFinish, persistedInitial: !outboxUnavailable)
+            let retainedFinish = effectiveAllowFinish ? pendingFinishHandlers[entry.transactionId] : nil
+            _ = await submitAdmittedEntry(
+                entry,
+                finish: retainedFinish,
+                persistedInitial: !outboxUnavailable,
+                allowFinish: effectiveAllowFinish
+            )
         }
         await notifyReconcilingState()
         scheduleRetryIfNeeded()
