@@ -1283,6 +1283,7 @@ package actor SyncStore {
                 next.platformRuntimeIdentifier = nil
             }
             next.migration = response.migration
+            next.migrationDistinctId = response.migration == nil ? nil : response.id
 
             // 3. Persist install_meta + state_json in the same transaction.
             let stateData = try encodeJSON(next)

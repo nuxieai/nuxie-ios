@@ -152,7 +152,8 @@ actor TransactionService {
         }
 
         // 2. Host-provided Purchase Delegate (RevenueCat, Superwall, Adapty, custom).
-        if let delegate = settings.purchaseDelegate() {
+        switch settings.checkoutAuthorityRoute() {
+        case .delegate(let delegate):
             let result = await delegate.purchase(product: product)
             switch result {
             case .purchased:
@@ -185,9 +186,7 @@ actor TransactionService {
                 eventSink.emit(SystemEventNames.purchaseFailed, properties: ["store_product_id": context.storeProductId, "error": error.localizedDescription], distinctId: distinctId)
                 throw StoreKitError.purchaseFailed(error)
             }
-        }
-
-        if settings.isIncumbentAuthorityBlocked() {
+        case .incumbentBlocked:
             let error = IncumbentBillingAuthorityUnavailableError()
             eventSink.emit(
                 SystemEventNames.purchaseFailed,
@@ -198,6 +197,8 @@ actor TransactionService {
                 distinctId: distinctId
             )
             throw StoreKitError.purchaseFailed(error)
+        case .native:
+            break
         }
 
         // 3. Native StoreKit 2 checkout.
@@ -344,7 +345,8 @@ actor TransactionService {
             }
         }
 
-        if let delegate = settings.purchaseDelegate() {
+        switch settings.checkoutAuthorityRoute() {
+        case .delegate(let delegate):
             let result = await delegate.restorePurchases()
             switch result {
             case .restored:
@@ -358,9 +360,7 @@ actor TransactionService {
                 eventSink.emit(SystemEventNames.restoreFailed, properties: ["source": "external_delegate", "error": error.localizedDescription], distinctId: distinctId)
             }
             return result
-        }
-
-        if settings.isIncumbentAuthorityBlocked() {
+        case .incumbentBlocked:
             let error = IncumbentBillingAuthorityUnavailableError()
             eventSink.emit(
                 SystemEventNames.restoreFailed,
@@ -368,6 +368,8 @@ actor TransactionService {
                 distinctId: distinctId
             )
             return .failed(error)
+        case .native:
+            break
         }
 
         let nativeRestore = await nativePurchaseAdapter.restorePurchases()

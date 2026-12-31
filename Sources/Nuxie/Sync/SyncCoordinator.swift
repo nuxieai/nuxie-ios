@@ -357,7 +357,7 @@ package actor SyncCoordinator {
         if !isPreviewSession {
             onMigrationDirective?(
                 stamped.isTombstoned ? nil : stamped.migration,
-                stamped.isTombstoned ? nil : stamped.distinctId
+                stamped.isTombstoned ? nil : stamped.migrationDistinctId
             )
         }
         for continuation in subscribers.values {
