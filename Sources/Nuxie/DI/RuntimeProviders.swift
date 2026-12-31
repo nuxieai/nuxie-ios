@@ -42,6 +42,52 @@ final class SyncSystemEventSink: SystemEventSink, Sendable {
     }
 }
 
+/// Server-authoritative checkout owner during opt-in remote migration cutover (`Decision D6`).
+public enum NuxieBillingAuthority: String, Codable, Equatable, Sendable {
+    case incumbent
+    case nuxie
+}
+
+/// Server-authoritative provider migration cutover state returned by `POST /v1/sync`.
+public struct NuxieMigrationState: Codable, Equatable, Sendable {
+    public let phase: String
+    public let experienceCanaryPercent: Int
+    public let isInExperienceCanaryCohort: Bool
+    /// Present only when the app opted into remote checkout authority switching (`Decision D6`).
+    public let billingAuthority: NuxieBillingAuthority?
+
+    public init(
+        phase: String,
+        experienceCanaryPercent: Int,
+        isInExperienceCanaryCohort: Bool,
+        billingAuthority: NuxieBillingAuthority? = nil
+    ) {
+        self.phase = phase
+        self.experienceCanaryPercent = experienceCanaryPercent
+        self.isInExperienceCanaryCohort = isInExperienceCanaryCohort
+        self.billingAuthority = billingAuthority
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case phase
+        case experienceCanaryPercent = "experience_canary_percent"
+        case isInExperienceCanaryCohort = "experience_canary_in_cohort"
+        case billingAuthority = "billing_authority"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.phase = try container.decode(String.self, forKey: .phase)
+        self.experienceCanaryPercent = try container.decode(Int.self, forKey: .experienceCanaryPercent)
+        self.isInExperienceCanaryCohort = try container.decode(Bool.self, forKey: .isInExperienceCanaryCohort)
+        if let rawAuthority = try container.decodeIfPresent(String.self, forKey: .billingAuthority) {
+            self.billingAuthority = NuxieBillingAuthority(rawValue: rawAuthority)
+        } else {
+            self.billingAuthority = nil
+        }
+    }
+}
+
 /// Live purchase settings read by `TransactionService` and `TransactionObserver`.
 protocol PurchaseSettingsProviding: AnyObject, Sendable {
     func purchaseDelegate() -> NuxiePurchaseDelegate?
@@ -55,19 +101,45 @@ final class NuxSettings: PurchaseSettingsProviding, @unchecked Sendable {
     private var _purchaseDelegate: NuxiePurchaseDelegate?
     private var _purchaseHandlingMode: NuxieConfiguration.PurchaseHandlingMode
     private var _passiveStoreSync: Bool
+    private let _allowRemoteBillingAuthoritySwitch: Bool
+    private var _migrationState: NuxieMigrationState?
 
     init(
         purchaseDelegate: NuxiePurchaseDelegate? = nil,
         purchaseHandlingMode: NuxieConfiguration.PurchaseHandlingMode = .full,
-        passiveStoreSync: Bool = true
+        passiveStoreSync: Bool = true,
+        allowRemoteBillingAuthoritySwitch: Bool = false,
+        initialMigrationState: NuxieMigrationState? = nil
     ) {
         self._purchaseDelegate = purchaseDelegate
         self._purchaseHandlingMode = purchaseHandlingMode
         self._passiveStoreSync = passiveStoreSync
+        self._allowRemoteBillingAuthoritySwitch = allowRemoteBillingAuthoritySwitch
+        self._migrationState = initialMigrationState
+    }
+
+    private func effectiveDelegateLocked() -> NuxiePurchaseDelegate? {
+        if _allowRemoteBillingAuthoritySwitch && _migrationState?.billingAuthority == .nuxie {
+            return nil
+        }
+        return _purchaseDelegate
+    }
+
+    private func effectiveHandlingModeLocked() -> NuxieConfiguration.PurchaseHandlingMode {
+        guard _allowRemoteBillingAuthoritySwitch,
+              let authority = _migrationState?.billingAuthority else {
+            return _purchaseHandlingMode
+        }
+        switch authority {
+        case .nuxie:
+            return .full
+        case .incumbent:
+            return .observer
+        }
     }
 
     func purchaseDelegate() -> NuxiePurchaseDelegate? {
-        lock.withLock { _purchaseDelegate }
+        lock.withLock { effectiveDelegateLocked() }
     }
 
     func setPurchaseDelegate(_ delegate: NuxiePurchaseDelegate?) {
@@ -75,7 +147,7 @@ final class NuxSettings: PurchaseSettingsProviding, @unchecked Sendable {
     }
 
     func purchaseHandlingMode() -> NuxieConfiguration.PurchaseHandlingMode {
-        lock.withLock { _purchaseHandlingMode }
+        lock.withLock { effectiveHandlingModeLocked() }
     }
 
     func setPurchaseHandlingMode(_ mode: NuxieConfiguration.PurchaseHandlingMode) {
@@ -88,5 +160,23 @@ final class NuxSettings: PurchaseSettingsProviding, @unchecked Sendable {
 
     func setPassiveStoreSync(_ enabled: Bool) {
         lock.withLock { _passiveStoreSync = enabled }
+    }
+
+    func migrationState() -> NuxieMigrationState? {
+        lock.withLock { _migrationState }
+    }
+
+    /// Updates cached migration state and returns `true` iff effective checkout
+    /// authority (effective delegate presence or `purchaseHandlingMode`) changed.
+    @discardableResult
+    func setMigrationState(_ state: NuxieMigrationState?) -> Bool {
+        lock.withLock {
+            let beforeHasDelegate = effectiveDelegateLocked() != nil
+            let beforeMode = effectiveHandlingModeLocked()
+            _migrationState = state
+            let afterHasDelegate = effectiveDelegateLocked() != nil
+            let afterMode = effectiveHandlingModeLocked()
+            return beforeHasDelegate != afterHasDelegate || beforeMode != afterMode
+        }
     }
 }

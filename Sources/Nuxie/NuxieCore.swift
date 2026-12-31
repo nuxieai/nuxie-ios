@@ -137,7 +137,8 @@ final class NuxieCore: @unchecked Sendable {
         self.runtimeSettings = NuxSettings(
             purchaseDelegate: configuration.purchaseDelegate,
             purchaseHandlingMode: configuration.purchaseHandlingMode,
-            passiveStoreSync: configuration.passiveStoreSync
+            passiveStoreSync: configuration.passiveStoreSync,
+            allowRemoteBillingAuthoritySwitch: configuration.allowRemoteBillingAuthoritySwitch
         )
 
         let dateProvider = overrides.dateProvider ?? SystemDateProvider()
@@ -188,6 +189,9 @@ final class NuxieCore: @unchecked Sendable {
         let initialSnapshot = syncStore.initialSynchronousState
         self.initialInstallId = initialInstall.installId
         self.initialSnapshot = initialSnapshot
+        if previewRuntime == nil {
+            self.runtimeSettings.setMigrationState(initialSnapshot.migration)
+        }
         startupMetrics.recordCacheHydrated(isWarmCache: syncStore.hasWarmHydratedCache)
 
         let primerFiles = PrimerFiles(
@@ -318,6 +322,23 @@ final class NuxieCore: @unchecked Sendable {
             inlineProtectionEpochProvider = nil
         }
 
+        // Late-bound boxes bridge SyncCoordinator/TransactionObserver/FeatureService cleanly.
+        let featureServiceBox = LateBoundActorBox<FeatureService>()
+        let transactionObserverBox = LateBoundActorBox<TransactionObserver>()
+        let runtimeSettingsRef = self.runtimeSettings
+        let suppressBackgroundWork = configuration.internalConfiguration.suppressBackgroundWork
+        let onMigrationDirective: (@Sendable (NuxieMigrationState?) async -> Void)?
+        if previewRuntime == nil {
+            onMigrationDirective = { migration in
+                let authorityChanged = runtimeSettingsRef.setMigrationState(migration)
+                if authorityChanged, let observer = transactionObserverBox.get() {
+                    await observer.handlePurchaseSettingsChanged(runRecovery: !suppressBackgroundWork)
+                }
+            }
+        } else {
+            onMigrationDirective = nil
+        }
+
         let syncCoordinator = SyncCoordinator(
             api: api,
             store: syncStore,
@@ -342,7 +363,8 @@ final class NuxieCore: @unchecked Sendable {
             },
             onPreviewCommandMetadata: previewRuntime?.onCommandMetadata,
             onPreviewSessionEnded: previewRuntime?.onSessionEnded,
-            onPlatformRuntimeIdentifier: onPlatformRuntimeIdentifier
+            onPlatformRuntimeIdentifier: onPlatformRuntimeIdentifier,
+            onMigrationDirective: onMigrationDirective
         )
         self.syncCoordinator = syncCoordinator
 
@@ -371,10 +393,6 @@ final class NuxieCore: @unchecked Sendable {
             customStoragePath: purchaseStorageRoot,
             scope: purchaseScope
         )
-
-        // Late-bound closure bridges TransactionObserver <-> FeatureService reconciling state cleanly.
-        let featureServiceBox = LateBoundActorBox<FeatureService>()
-        let transactionObserverBox = LateBoundActorBox<TransactionObserver>()
 
         let transactionRecoverySources = overrides.transactionRecoverySources ?? LiveStoreTransactionRecoverySources()
         self.transactionRecoverySources = transactionRecoverySources

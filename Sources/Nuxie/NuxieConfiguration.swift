@@ -139,6 +139,17 @@ public final class NuxieConfiguration {
     /// Set to `false` to disable passive StoreKit observation completely when another SDK owns billing.
     public var passiveStoreSync: Bool = true
 
+    /// Opt-in flag permitting server-driven checkout authority switching
+    /// (`SyncResponse.migration.billing_authority`, Decision D6) for apps
+    /// deploying observer-mode dual builds (default: `false`).
+    ///
+    /// When `false` (default), remote `billing_authority` directives are ignored
+    /// and checkout authority follows `purchaseDelegate` / `purchaseHandlingMode`.
+    /// When `true`, receiving `billing_authority == "nuxie"` switches runtime
+    /// checkout to native StoreKit 2 (`.full`, bypassing `purchaseDelegate`), and
+    /// receiving `"incumbent"` or `nil` reverts immediately to `.observer` + delegate.
+    public var allowRemoteBillingAuthoritySwitch: Bool = false
+
     /// Enables published Nux Experience execution on iOS when `NuxMachine` is linked (default: `true`).
     ///
     /// Set to `false` to disable experience presentation and file downloads while continuing to use
@@ -182,6 +193,7 @@ struct NuxieSetupConfiguration: Sendable {
     let purchaseHandlingMode: NuxieConfiguration.PurchaseHandlingMode
     let purchaseDelegate: NuxiePurchaseDelegate?
     let passiveStoreSync: Bool
+    let allowRemoteBillingAuthoritySwitch: Bool
     let experiencesEnabled: Bool
     let hapticsEnabled: Bool
     let hapticAdapter: (any NuxHapticAdapter)?
@@ -208,6 +220,7 @@ struct NuxieSetupConfiguration: Sendable {
         self.purchaseHandlingMode = builder.purchaseHandlingMode
         self.purchaseDelegate = builder.purchaseDelegate
         self.passiveStoreSync = builder.passiveStoreSync
+        self.allowRemoteBillingAuthoritySwitch = builder.allowRemoteBillingAuthoritySwitch
         self.experiencesEnabled = builder.experiencesEnabled
         self.hapticsEnabled = builder.hapticsEnabled
         self.hapticAdapter = builder.hapticAdapter

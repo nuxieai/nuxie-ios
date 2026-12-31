@@ -1620,6 +1620,18 @@ public final class NuxieSDK: @unchecked Sendable {
         Task { await observer.handlePurchaseSettingsChanged(runRecovery: runRecovery) }
     }
 
+    /// Current server-authoritative provider migration cutover state from `/v1/sync`, if any.
+    public var migrationState: NuxieMigrationState? {
+        guard let activeCore = lock.withLock({ core }) else { return nil }
+        return activeCore.runtimeSettings.migrationState()
+    }
+
+    /// Convenience accessor for Experience routing canary gating (`true` when no migration
+    /// directive is active or this user is enrolled in the current canary cohort).
+    public var isInMigrationCanaryCohort: Bool {
+        migrationState?.isInExperienceCanaryCohort ?? true
+    }
+
     // MARK: - Testing Hooks
 
     @_spi(Testing)
