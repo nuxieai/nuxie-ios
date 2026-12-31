@@ -155,7 +155,7 @@ Create with `NuxieConfiguration(apiKey:)` and optionally set:
 - `environment`: `.production` by default (use `.production` for Debug, TestFlight, and App Store builds; the publishable key selects test vs live data).
 - `testStoreEnabled`: enables the Debug-only Nuxie Test Store (`pk_test_` keys only).
 - `logLevel`, `enableConsoleLogging`, `redactSensitiveData`: logging & redaction controls.
-- `purchaseDelegate` and `purchaseHandlingMode` (`.full` or `.observer`): StoreKit checkout and transaction finishing ownership.
+- `purchaseDelegate`, `purchaseHandlingMode` (`.full` or `.observer`), and `passiveStoreSync` (`true` by default): StoreKit checkout, transaction finishing ownership, and optional read-only StoreKit 2 sync during provider coexistence.
 
 ### Nuxie Test Store (Debug builds)
 
@@ -171,15 +171,19 @@ Setup refuses `testStoreEnabled = true` with a `pk_live_` key or in Release buil
 
 ### Purchases (optional)
 
-Native StoreKit 2 checkout works out of the box. Provide a `NuxiePurchaseDelegate` only when RevenueCat, Superwall, or your own billing stack owns checkout:
+Native StoreKit 2 checkout works out of the box. Provide a `NuxiePurchaseDelegate` only when RevenueCat, Superwall, Adapty, or your own billing stack owns checkout:
 
 ```swift
-configuration.purchaseHandlingMode = .observer
-configuration.purchaseDelegate = NuxieRevenueCatPurchaseDelegate()
+NuxieRevenueCatPurchaseDelegate().configure(configuration)
 
 // Or:
-configuration.purchaseHandlingMode = .observer
-configuration.purchaseDelegate = NuxieSuperwallPurchaseDelegate()
+NuxieSuperwallPurchaseDelegate().configure(configuration)
+
+// Or:
+NuxieAdaptyPurchaseDelegate().configure(configuration)
+
+// To disable passive read-only StoreKit 2 observation while another SDK owns billing:
+configuration.passiveStoreSync = false
 ```
 
 Verified StoreKit outcomes from checkout, `Transaction.updates`, and startup recovery enter one transaction committer. It deduplicates by transaction identity, persists evidence in the durable purchase outbox, and submits verified JWS receipts to `POST /v1/purchase` so the same transaction surfacing through several StoreKit paths produces one completion and one sync. External delegate declarations bypass StoreKit evidence and deduplicate only per callback operation.

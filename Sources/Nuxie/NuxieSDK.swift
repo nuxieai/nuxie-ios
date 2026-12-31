@@ -1597,12 +1597,27 @@ public final class NuxieSDK: @unchecked Sendable {
     public func setPurchaseDelegate(_ delegate: NuxiePurchaseDelegate?) {
         guard let activeCore = requireCore(logging: "setPurchaseDelegate") else { return }
         activeCore.runtimeSettings.setPurchaseDelegate(delegate)
+        let observer = activeCore.transactionObserver
+        let runRecovery = !activeCore.configuration.internalConfiguration.suppressBackgroundWork
+        Task { await observer.handlePurchaseSettingsChanged(runRecovery: runRecovery) }
     }
 
     /// Updates StoreKit transaction finishing ownership at runtime.
     public func setPurchaseHandlingMode(_ mode: NuxieConfiguration.PurchaseHandlingMode) {
         guard let activeCore = requireCore(logging: "setPurchaseHandlingMode") else { return }
         activeCore.runtimeSettings.setPurchaseHandlingMode(mode)
+        let observer = activeCore.transactionObserver
+        let runRecovery = !activeCore.configuration.internalConfiguration.suppressBackgroundWork
+        Task { await observer.handlePurchaseSettingsChanged(runRecovery: runRecovery) }
+    }
+
+    /// Updates whether passive read-only StoreKit 2 observation runs while in `.observer` or delegate mode.
+    public func setPassiveStoreSync(_ enabled: Bool) {
+        guard let activeCore = requireCore(logging: "setPassiveStoreSync") else { return }
+        activeCore.runtimeSettings.setPassiveStoreSync(enabled)
+        let observer = activeCore.transactionObserver
+        let runRecovery = !activeCore.configuration.internalConfiguration.suppressBackgroundWork
+        Task { await observer.handlePurchaseSettingsChanged(runRecovery: runRecovery) }
     }
 
     // MARK: - Testing Hooks

@@ -34,6 +34,18 @@ final class NuxieSuperwallPurchaseDelegate:
         self.superwall = superwall
     }
 
+    /// Configures `configuration` for Superwall coexistence:
+    /// `.observer` finishing ownership, `passiveStoreSync` (default `true`, opt-out available),
+    /// and `self` as `purchaseDelegate`.
+    func configure(
+        _ configuration: NuxieConfiguration,
+        passiveStoreSync: Bool = true
+    ) {
+        configuration.purchaseHandlingMode = .observer
+        configuration.passiveStoreSync = passiveStoreSync
+        configuration.purchaseDelegate = self
+    }
+
     func purchase(product: Nuxie.StoreProduct) async -> Nuxie.PurchaseResult {
         guard let rawProduct = product.rawProduct else {
             return .failed(NuxieSuperwallBridgeError.storeKitProductUnavailable(
@@ -46,9 +58,10 @@ final class NuxieSuperwallPurchaseDelegate:
                 switch verification {
                 case .verified:
                     // Superwall observes, syncs, and finishes this transaction.
-                    // Nuxie records only the checkout outcome. Features do
-                    // not change from this purchase until the planned
-                    // UNIV-5244 support lands.
+                    // Nuxie records the checkout declaration immediately and, when
+                    // `passiveStoreSync` is enabled (default), silently observes the
+                    // verified StoreKit 2 JWS with `reason: "sync"` without ever
+                    // finishing the transaction.
                     return .purchased
                 case .unverified(_, let error): return .failed(error)
                 }
@@ -85,6 +98,15 @@ final class NuxieSuperwallPurchaseDelegate:
 {
 
     init() {}
+
+    func configure(
+        _ configuration: NuxieConfiguration,
+        passiveStoreSync: Bool = true
+    ) {
+        configuration.purchaseHandlingMode = .observer
+        configuration.passiveStoreSync = passiveStoreSync
+        configuration.purchaseDelegate = self
+    }
 
     func purchase(product: Nuxie.StoreProduct) async -> Nuxie.PurchaseResult {
         .failed(NuxieSuperwallBridgeError.unsupportedPlatform)

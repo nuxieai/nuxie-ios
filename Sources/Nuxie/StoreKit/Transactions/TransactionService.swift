@@ -143,17 +143,11 @@ actor TransactionService {
             }
         }
 
-        // 2. Host-provided Purchase Delegate (RevenueCat, Superwall, custom).
+        // 2. Host-provided Purchase Delegate (RevenueCat, Superwall, Adapty, custom).
         if let delegate = settings.purchaseDelegate() {
             let result = await delegate.purchase(product: product)
             switch result {
             case .purchased:
-                // Also scan StoreKit current entitlements passively so Nuxie `facts` stay in sync
-                // even when another SDK completed checkout on device.
-                _ = await transactionObserver.syncCurrentEntitlements(
-                    purpose: .purchase(storeProductId: context.storeProductId),
-                    for: distinctId
-                )
                 eventSink.emit(
                     SystemEventNames.purchaseCompleted,
                     properties: purchaseCompletionProperties(
@@ -165,6 +159,15 @@ actor TransactionService {
                     ),
                     distinctId: distinctId
                 )
+                // When passiveStoreSync is enabled (default), also upload verified StoreKit 2
+                // entitlements silently with `reason: .sync` without ever finishing transactions
+                // or emitting a duplicate `$purchase_completed`.
+                if settings.passiveStoreSync() {
+                    _ = await transactionObserver.syncCurrentEntitlements(
+                        purpose: .passiveSync,
+                        for: distinctId
+                    )
+                }
                 return
             case .pending:
                 eventSink.emit(SystemEventNames.purchasePending, properties: ["store_product_id": context.storeProductId], distinctId: distinctId)
@@ -326,8 +329,10 @@ actor TransactionService {
             let result = await delegate.restorePurchases()
             switch result {
             case .restored:
-                _ = await transactionObserver.syncCurrentEntitlements(purpose: .restore, for: distinctId)
                 eventSink.emit(SystemEventNames.restoreCompleted, properties: ["source": "external_delegate"], distinctId: distinctId)
+                if settings.passiveStoreSync() {
+                    _ = await transactionObserver.syncCurrentEntitlements(purpose: .passiveSync, for: distinctId)
+                }
             case .noPurchases:
                 eventSink.emit(SystemEventNames.restoreNoPurchases, properties: ["source": "external_delegate"], distinctId: distinctId)
             case .failed(let error):

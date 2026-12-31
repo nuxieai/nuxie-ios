@@ -333,6 +333,201 @@ final class StoreKitSyncIntegrationTests: XCTestCase {
         )
         XCTAssertTrue(refusedFinished.all().isEmpty, "Refused receipt must never be finished on passive recovery")
     }
+
+    func testPassiveStoreSyncEnabledVsDisabledInObserverAndDelegateMode() async throws {
+        let api = StoreKitMockSyncApi()
+        let store = try SyncStore(
+            databaseURL: tempDir.appendingPathComponent("sync-passive.db"),
+            initialDistinctId: "coexist_user"
+        )
+        stores.append(store)
+        let coordinator = SyncCoordinator(api: api, store: store)
+        let identity = IdentityService(initialDistinctId: "coexist_user", currentDistinctId: "coexist_user")
+        let scope = PurchaseStorageScope(appIdentifier: "com.nuxie.test", apiKey: "pk_test_1", testStoreEnabled: false)
+        let delegate = StubExternalPurchaseDelegate()
+        let events = RecordingSystemEventSink()
+        let finishedBox = HistoryBox<String>()
+
+        let activeTx = VerifiedStoreTransaction(
+            jwsRepresentation: "jws.coexist.sub.1",
+            transactionId: "tx_coexist_1",
+            originalTransactionId: "orig_coexist_1",
+            productId: "com.app.pro.yearly",
+            finish: { finishedBox.append("tx_coexist_1") }
+        )
+        let recoverySources = CountingStoreRecoverySources(
+            current: [activeTx],
+            unfinished: [activeTx]
+        )
+
+        // 1. Opt-out (`passiveStoreSync = false`): zero StoreKit scans on start, recover, delegate purchase, or delegate restore.
+        let settings = NuxSettings(
+            purchaseDelegate: delegate,
+            purchaseHandlingMode: .observer,
+            passiveStoreSync: false
+        )
+        let observer = TransactionObserver(
+            syncCoordinator: coordinator,
+            identity: identity,
+            settings: settings,
+            scope: scope,
+            evidenceStore: InMemoryTransactionEvidenceStore(),
+            ownershipStore: InMemoryPurchaseAccountOwnershipStore(),
+            eventSink: events,
+            recoverySources: recoverySources
+        )
+        let service = TransactionService(
+            productService: ProductService(),
+            transactionObserver: observer,
+            identity: identity,
+            settings: settings,
+            eventSink: events,
+            scope: scope,
+            pendingPurchaseStore: InMemoryPendingPurchaseStore()
+        )
+
+        await observer.start(runInitialRecovery: true)
+        await observer.recoverAndFlush()
+        XCTAssertEqual(recoverySources.currentReads, 0, "passiveStoreSync=false must skip currentEntitlements scan")
+        XCTAssertEqual(recoverySources.unfinishedReads, 0, "passiveStoreSync=false must skip unfinishedTransactions scan")
+
+        let product = StoreProduct(
+            productId: "com.app.pro.yearly",
+            storeProductId: "com.app.pro.yearly",
+            placementId: nil,
+            name: "Pro Yearly",
+            price: "$49.99",
+            period: .year
+        )
+        try await service.purchase(product)
+        let restoreOff = try await service.restore()
+        guard case .restored = restoreOff else {
+            return XCTFail("Expected .restored from delegate, got \(restoreOff)")
+        }
+
+        XCTAssertEqual(recoverySources.currentReads, 0, "Delegate purchase/restore must not scan StoreKit when passiveStoreSync=false")
+        let reqsWhenOff = await api.purchaseRequests
+        XCTAssertTrue(reqsWhenOff.isEmpty, "No /v1/purchase calls when passiveStoreSync=false")
+        XCTAssertEqual(events.count(of: SystemEventNames.purchaseCompleted), 1)
+        XCTAssertEqual(events.count(of: SystemEventNames.restoreCompleted), 1)
+        XCTAssertTrue(finishedBox.all().isEmpty)
+
+        // 2. Enable passiveStoreSync dynamically -> scans read-only, submits with reason `.sync`, NEVER calls finish(), NEVER duplicates $purchase_completed.
+        settings.setPassiveStoreSync(true)
+        await observer.handlePurchaseSettingsChanged(runRecovery: true)
+        XCTAssertGreaterThan(recoverySources.currentReads, 0)
+        XCTAssertTrue(finishedBox.all().isEmpty, "Observer mode with passiveStoreSync=true must NEVER call Transaction.finish()")
+
+        let reqsAfterEnable = await api.purchaseRequests
+        XCTAssertEqual(reqsAfterEnable.count, 1, "Deduplicated transaction should be submitted once")
+        XCTAssertEqual(reqsAfterEnable[0].reason, .sync)
+        XCTAssertEqual(events.count(of: SystemEventNames.purchaseCompleted), 1, "Passive sync must NEVER emit duplicate $purchase_completed")
+
+        // 3. Subsequent delegate purchase with passiveStoreSync=true emits one external_delegate completion and syncs with reason `.sync` without finishing.
+        let secondTx = VerifiedStoreTransaction(
+            jwsRepresentation: "jws.coexist.sub.2",
+            transactionId: "tx_coexist_2",
+            originalTransactionId: "orig_coexist_2",
+            productId: "com.app.pro.yearly",
+            finish: { finishedBox.append("tx_coexist_2") }
+        )
+        recoverySources.set(current: [activeTx, secondTx], unfinished: [])
+        try await service.purchase(product)
+
+        let reqsAfterSecondPurchase = await api.purchaseRequests
+        XCTAssertEqual(reqsAfterSecondPurchase.count, 2)
+        XCTAssertEqual(reqsAfterSecondPurchase[1].reason, .sync, "Post-delegate passive sync must submit with reason .sync")
+        XCTAssertEqual(events.count(of: SystemEventNames.purchaseCompleted), 2, "Exactly one $purchase_completed per delegate purchase")
+        XCTAssertTrue(finishedBox.all().isEmpty, "Post-delegate passive sync must NEVER call Transaction.finish()")
+
+        // 4. Even if purchaseHandlingMode is `.full`, installing a purchaseDelegate prevents finishing.
+        settings.setPurchaseHandlingMode(.full)
+        let thirdTx = VerifiedStoreTransaction(
+            jwsRepresentation: "jws.coexist.sub.3",
+            transactionId: "tx_coexist_3",
+            originalTransactionId: "orig_coexist_3",
+            productId: "com.app.pro.yearly",
+            finish: { finishedBox.append("tx_coexist_3") }
+        )
+        let thirdOutcome = await observer.processVerifiedTransaction(
+            thirdTx,
+            reason: .sync,
+            requesterDistinctId: "coexist_user",
+            commercialContext: nil
+        )
+        XCTAssertEqual(thirdOutcome, .accepted)
+        XCTAssertTrue(finishedBox.all().isEmpty, "Installed purchaseDelegate must prevent Transaction.finish() even if mode is .full")
+
+        await observer.stop()
+    }
+
+    func testConfigurationSnapshotsPassiveStoreSyncDefaultAndOptOut() {
+        let defaultConfig = NuxieConfiguration(apiKey: "pk_test_passive_default")
+        XCTAssertTrue(defaultConfig.passiveStoreSync)
+        let defaultSnapshot = NuxieSetupConfiguration(from: defaultConfig)
+        XCTAssertTrue(defaultSnapshot.passiveStoreSync)
+
+        defaultConfig.passiveStoreSync = false
+        XCTAssertTrue(defaultSnapshot.passiveStoreSync, "Mutating builder after snapshot must not alter snapshot")
+
+        let optOutSnapshot = NuxieSetupConfiguration(from: defaultConfig)
+        XCTAssertFalse(optOutSnapshot.passiveStoreSync)
+    }
+}
+
+private final class StubExternalPurchaseDelegate: NuxiePurchaseDelegate, @unchecked Sendable {
+    func purchase(product: StoreProduct) async -> PurchaseResult { .purchased }
+    func restorePurchases() async -> RestoreResult { .restored }
+}
+
+private final class RecordingSystemEventSink: SystemEventSink, @unchecked Sendable {
+    private let lock = NSLock()
+    private var names: [String] = []
+
+    func emit(_ name: String, properties: [String: Any]?, distinctId: String?) {
+        lock.withLock { names.append(name) }
+    }
+
+    func count(of name: String) -> Int {
+        lock.withLock { names.filter { $0 == name }.count }
+    }
+}
+
+private final class CountingStoreRecoverySources: StoreTransactionRecoverySources, @unchecked Sendable {
+    private let lock = NSLock()
+    private var currentEntries: [VerifiedStoreTransaction]
+    private var unfinishedEntries: [VerifiedStoreTransaction]
+    private var _currentReads = 0
+    private var _unfinishedReads = 0
+
+    init(current: [VerifiedStoreTransaction], unfinished: [VerifiedStoreTransaction]) {
+        self.currentEntries = current
+        self.unfinishedEntries = unfinished
+    }
+
+    var currentReads: Int { lock.withLock { _currentReads } }
+    var unfinishedReads: Int { lock.withLock { _unfinishedReads } }
+
+    func set(current: [VerifiedStoreTransaction], unfinished: [VerifiedStoreTransaction]) {
+        lock.withLock {
+            self.currentEntries = current
+            self.unfinishedEntries = unfinished
+        }
+    }
+
+    func currentEntitlements() async -> [VerifiedStoreTransaction] {
+        lock.withLock {
+            _currentReads += 1
+            return currentEntries
+        }
+    }
+
+    func unfinishedTransactions() async -> [VerifiedStoreTransaction] {
+        lock.withLock {
+            _unfinishedReads += 1
+            return unfinishedEntries
+        }
+    }
 }
 
 private final class FailingEvidenceStore: TransactionEvidenceStoreProtocol {

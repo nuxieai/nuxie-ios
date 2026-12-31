@@ -136,7 +136,8 @@ final class NuxieCore: @unchecked Sendable {
         self.previewRuntime = previewRuntime
         self.runtimeSettings = NuxSettings(
             purchaseDelegate: configuration.purchaseDelegate,
-            purchaseHandlingMode: configuration.purchaseHandlingMode
+            purchaseHandlingMode: configuration.purchaseHandlingMode,
+            passiveStoreSync: configuration.passiveStoreSync
         )
 
         let dateProvider = overrides.dateProvider ?? SystemDateProvider()

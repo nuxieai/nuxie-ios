@@ -15,3 +15,7 @@ func revenueCatCheckoutRoute(
 func superwallCheckoutRoute() -> NuxieProviderCheckoutRoute {
     .storeKit
 }
+
+func adaptyCheckoutRoute() -> NuxieProviderCheckoutRoute {
+    .storeKit
+}

@@ -81,11 +81,11 @@ Customer options on `NuxieConfiguration`:
 - `channelMode` (read-only `NuxieRuntimeMode` inferred from `apiKey`) and `showPreviewOverlay` (default `true`, iOS preview pill + fail-closed ended sheet)
 - `logLevel`, `enableConsoleLogging`, and `redactSensitiveData`
 - `testStoreEnabled` for Debug-build purchase testing with a `pk_test_` key
-- `purchaseDelegate` and `purchaseHandlingMode` (`.full` or `.observer`)
+- `purchaseDelegate`, `purchaseHandlingMode` (`.full` or `.observer`), and `passiveStoreSync` (default `true`): controls checkout delegation, StoreKit finishing ownership, and passive read-only StoreKit 2 sync (`reason: "sync"`) when another billing SDK owns StoreKit.
 - `experiencesEnabled` (default `true`): enables published Nux Experience execution on iOS when `NuxMachine` is linked. Setting `experiencesEnabled = false` disables experience subscriptions, file downloads, and presentation while keeping feature gating, event tracking, and StoreKit billing active. On macOS, Mac Catalyst, or builds without a linked `NuxMachine` binary, no experience runner starts even when `experiencesEnabled` is `true`.
 
-`setPurchaseDelegate(_:)` and `setPurchaseHandlingMode(_:)` update future
-purchase behavior. `restorePurchases()` syncs with the App Store (or active
+`setPurchaseDelegate(_:)`, `setPurchaseHandlingMode(_:)`, and `setPassiveStoreSync(_:)` update future
+purchase and passive StoreKit observation behavior. `restorePurchases()` syncs with the App Store (or active
 delegate/Test Store) and submits verified transactions to `POST /v1/purchase`.
 
 ## Host-App Preview Sessions

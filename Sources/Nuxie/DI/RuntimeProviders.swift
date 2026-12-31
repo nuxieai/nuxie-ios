@@ -46,6 +46,7 @@ final class SyncSystemEventSink: SystemEventSink, Sendable {
 protocol PurchaseSettingsProviding: AnyObject, Sendable {
     func purchaseDelegate() -> NuxiePurchaseDelegate?
     func purchaseHandlingMode() -> NuxieConfiguration.PurchaseHandlingMode
+    func passiveStoreSync() -> Bool
 }
 
 /// Thread-safe holder for mutable runtime settings updated after `setup(with:)`.
@@ -53,13 +54,16 @@ final class NuxSettings: PurchaseSettingsProviding, @unchecked Sendable {
     private let lock = NSLock()
     private var _purchaseDelegate: NuxiePurchaseDelegate?
     private var _purchaseHandlingMode: NuxieConfiguration.PurchaseHandlingMode
+    private var _passiveStoreSync: Bool
 
     init(
         purchaseDelegate: NuxiePurchaseDelegate? = nil,
-        purchaseHandlingMode: NuxieConfiguration.PurchaseHandlingMode = .full
+        purchaseHandlingMode: NuxieConfiguration.PurchaseHandlingMode = .full,
+        passiveStoreSync: Bool = true
     ) {
         self._purchaseDelegate = purchaseDelegate
         self._purchaseHandlingMode = purchaseHandlingMode
+        self._passiveStoreSync = passiveStoreSync
     }
 
     func purchaseDelegate() -> NuxiePurchaseDelegate? {
@@ -76,5 +80,13 @@ final class NuxSettings: PurchaseSettingsProviding, @unchecked Sendable {
 
     func setPurchaseHandlingMode(_ mode: NuxieConfiguration.PurchaseHandlingMode) {
         lock.withLock { _purchaseHandlingMode = mode }
+    }
+
+    func passiveStoreSync() -> Bool {
+        lock.withLock { _passiveStoreSync }
+    }
+
+    func setPassiveStoreSync(_ enabled: Bool) {
+        lock.withLock { _passiveStoreSync = enabled }
     }
 }

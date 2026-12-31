@@ -126,8 +126,18 @@ public final class NuxieConfiguration {
     /// Transaction finishing ownership (default: `.full`).
     public var purchaseHandlingMode: PurchaseHandlingMode = .full
 
-    /// Optional purchase delegate for RevenueCat, Superwall, or custom checkout.
+    /// Optional purchase delegate for RevenueCat, Superwall, Adapty, or custom checkout.
     public var purchaseDelegate: NuxiePurchaseDelegate?
+
+    /// Controls passive read-only StoreKit 2 observation (`Transaction.updates`,
+    /// `Transaction.currentEntitlements`, and post-delegate sync) when `purchaseHandlingMode == .observer`
+    /// or a `purchaseDelegate` is installed (default: `true`).
+    ///
+    /// When `true` in `.observer` mode, Nuxie uploads verified StoreKit 2 JWS receipts silently
+    /// with `reason: "sync"` so revenue attribution and entitlement verification stay warm without
+    /// ever calling `Transaction.finish()` or emitting duplicate `$purchase_completed` events.
+    /// Set to `false` to disable passive StoreKit observation completely when another SDK owns billing.
+    public var passiveStoreSync: Bool = true
 
     /// Enables published Nux Experience execution on iOS when `NuxMachine` is linked (default: `true`).
     ///
@@ -171,6 +181,7 @@ struct NuxieSetupConfiguration: Sendable {
     let redactSensitiveData: Bool
     let purchaseHandlingMode: NuxieConfiguration.PurchaseHandlingMode
     let purchaseDelegate: NuxiePurchaseDelegate?
+    let passiveStoreSync: Bool
     let experiencesEnabled: Bool
     let hapticsEnabled: Bool
     let hapticAdapter: (any NuxHapticAdapter)?
@@ -196,6 +207,7 @@ struct NuxieSetupConfiguration: Sendable {
         self.redactSensitiveData = builder.redactSensitiveData
         self.purchaseHandlingMode = builder.purchaseHandlingMode
         self.purchaseDelegate = builder.purchaseDelegate
+        self.passiveStoreSync = builder.passiveStoreSync
         self.experiencesEnabled = builder.experiencesEnabled
         self.hapticsEnabled = builder.hapticsEnabled
         self.hapticAdapter = builder.hapticAdapter

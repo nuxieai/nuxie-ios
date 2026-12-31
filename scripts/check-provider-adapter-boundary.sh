@@ -18,6 +18,8 @@ cp "$repo_root/Examples/Adapters/NuxieRevenueCatPurchaseDelegate.swift" \
   "$fixture_root/Positive/Sources/"
 cp "$repo_root/Examples/Adapters/NuxieSuperwallPurchaseDelegate.swift" \
   "$fixture_root/Positive/Sources/"
+cp "$repo_root/Examples/Adapters/NuxieAdaptyPurchaseDelegate.swift" \
+  "$fixture_root/Positive/Sources/"
 
 copy_documented_provider_snippet() {
   local environment_name="$1"
@@ -39,12 +41,26 @@ copy_documented_provider_snippet \
 copy_documented_provider_snippet \
   NUXIE_SUPERWALL_DOC_SNIPPET \
   DocumentedSuperwallConfiguration.swift
+copy_documented_provider_snippet \
+  NUXIE_ADAPTY_DOC_SNIPPET \
+  DocumentedAdaptyConfiguration.swift
 
 cat > "$fixture_root/Positive/Sources/Smoke.swift" <<'EOF'
 import Nuxie
 
 public func maintainedProviderDelegates() -> [any NuxiePurchaseDelegate] {
-    [NuxieRevenueCatPurchaseDelegate(), NuxieSuperwallPurchaseDelegate()]
+    let rc = NuxieRevenueCatPurchaseDelegate()
+    let sw = NuxieSuperwallPurchaseDelegate()
+    let adapty = NuxieAdaptyPurchaseDelegate()
+
+    let rcConfig = NuxieConfiguration(apiKey: "pk_test_rc")
+    rc.configure(rcConfig)
+    let swConfig = NuxieConfiguration(apiKey: "pk_test_sw")
+    sw.configure(swConfig, passiveStoreSync: false)
+    let adaptyConfig = NuxieConfiguration(apiKey: "pk_test_adapty")
+    adapty.configure(adaptyConfig)
+
+    return [rc, sw, adapty]
 }
 EOF
 
@@ -62,6 +78,9 @@ packages:
   Superwall:
     url: https://github.com/superwall/Superwall-iOS.git
     from: 4.16.3
+  Adapty:
+    url: https://github.com/adaptyteam/AdaptySDK-iOS.git
+    from: 3.10.0
 targets:
   ProviderAdapterBoundary:
     type: framework
@@ -75,6 +94,8 @@ targets:
         product: RevenueCat
       - package: Superwall
         product: SuperwallKit
+      - package: Adapty
+        product: Adapty
     settings:
       CODE_SIGNING_ALLOWED: NO
       GENERATE_INFOPLIST_FILE: YES
