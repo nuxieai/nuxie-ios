@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.18.0
+
+- **Coexistence & migration support (Wave A & Wave E):** adds `passiveStoreSync` coexistence mode (default `true` with opt-out via `NuxieConfiguration.passiveStoreSync` / `NuxieSDK.shared.setPassiveStoreSync(_:)`), read-only StoreKit 2 observation in `.observer`/delegate mode, `NuxieAdaptyPurchaseDelegate` reference adapter, and sync migration directives (`migrationState`, `isInMigrationCanaryCohort`, `NuxieBillingAuthority`, `NuxieConfiguration.allowRemoteBillingAuthoritySwitch`).
+- **Embedded runtime performance & Primer updates (`nux-apple-v0.20.0`):** direct-to-screen leading shaders, static leaf box filter and shader caches, Primer-native instance overrides, preview route jump, and native `appId` verification on identity-bound v1 manifests.
+
+Updates the embedded runtime to [nux-apple-v0.20.0](https://github.com/nuxieai/nux/releases/tag/nux-apple-v0.20.0).
+
+Nux Apple 0.20.0
+
+Source: `26d4eb69370589345adfd748b0766772d41bbe01`
+
+Slim-runtime size comparison against immutable `apple-runtime-v0.4.0` (`e2c8ecff2cd80f47b07909888a5fb3699593348d`; SIZE_REPORT SHA-256 `992a2a852993ab5e550bdd218184fae9dd1d3cdb129e96d0a8d19ecc092198af`):
+
+| Artifact | Metric | Before (bytes) | After (bytes) | Delta (bytes) |
+| --- | --- | ---: | ---: | ---: |
+| full-apple | compressedBytes | 82078954 | 19344121 | -62734833 |
+| full-apple | expandedBytes | 252039298 | 41964419 | -210074879 |
+| ios-only | compressedBytes | 49176625 | 11691184 | -37485441 |
+| ios-only | expandedBytes | 150926259 | 25645023 | -125281236 |
+
 ## 0.17.0
 
 Updates the embedded runtime to [nux-apple-v0.19.0](https://github.com/nuxieai/nux/releases/tag/nux-apple-v0.19.0).
